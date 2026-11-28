@@ -175,6 +175,10 @@ pub(crate) fn add_ptr_level(ty: i64) -> i64 {
     ty + Ty::Ptr as i64
 }
 
+/// The pointer levels a type may have: a level is 2 in a tag's band of
+/// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
+pub(crate) const MAX_PTR_LEVELS: i64 = 49;
+
 /// `ty` with derivation level `level` removed: the function level of a
 /// function-type typedef's tag, which stands for the function as a pointer
 /// one level above its return type, absorbed by the first `*` applied to

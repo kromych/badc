@@ -312,7 +312,7 @@ impl Compiler {
         };
         while self.lex.tk == Token::MulOp {
             self.next()?;
-            p.ty = types::add_ptr_level(p.ty);
+            p.ty = self.ptr_level(p.ty);
             p.levels += 1;
             p.outer_const = false;
             let mut uptr = false;
@@ -480,7 +480,7 @@ impl Compiler {
             let idx = self.lex.curr_id_idx;
             let class = self.symbols[idx].class;
             if class == Token::Fun as i64 || class == Token::Sys as i64 {
-                let fty = self.symbols[idx].type_ + Ty::Ptr as i64;
+                let fty = self.ptr_level(self.symbols[idx].type_);
                 self.pending.fn_ptr_indirection = Some(1);
                 self.pending.fn_ptr_ret_indirection = 0;
                 self.pending.base_is_function_type = true;
@@ -666,7 +666,7 @@ impl Compiler {
                 self.pending.fn_ptr_ret_indirection = 0;
                 self.pending.base_is_function_type = false;
                 self.pending.fn_ptr_type = Some(self.symbols[idx].fn_type.clone());
-                self.symbols[idx].type_ + Ty::Ptr as i64
+                self.ptr_level(self.symbols[idx].type_)
             }
             None => {
                 // The function type the value leads to, whatever the

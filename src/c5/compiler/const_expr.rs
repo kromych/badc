@@ -36,10 +36,10 @@ use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, add_ptr_level, integer_promote, is_floating_scalar,
-    is_floating_ty, is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
-    is_unsigned_ty, is_void_ty, narrow_const_int, pointee_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, unqualified_version_ty, void_ty,
+    LONG_DOUBLE_BIT, UNSIGNED_BIT, integer_promote, is_floating_scalar, is_floating_ty,
+    is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
+    narrow_const_int, pointee_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
+    unqualified_version_ty, void_ty,
 };
 
 /// Compile-time arithmetic value of a constant expression. Integer
@@ -1632,7 +1632,7 @@ impl Compiler {
                 root: ConstRoot::Label(label),
                 elem_size: 1,
                 pointee: None,
-                ty: add_ptr_level(super::types::void_ty()),
+                ty: self.ptr_level(super::types::void_ty()),
                 function: false,
             }));
         }
@@ -2134,7 +2134,7 @@ impl Compiler {
             root: d.root,
             elem_size,
             pointee: (!d.function).then_some(d.ty),
-            ty: add_ptr_level(d.ty),
+            ty: self.ptr_level(d.ty),
             function: d.function,
         })
     }
@@ -2328,7 +2328,7 @@ impl Compiler {
             root: ConstRoot::Data(sym),
             elem_size: span * elem_size,
             pointee: innermost.then_some(elem_ty),
-            ty: add_ptr_level(row),
+            ty: self.ptr_level(row),
             function: false,
         })
     }
@@ -2445,7 +2445,7 @@ impl Compiler {
             self.reject_automatic_compound_literal_root(inner.root)?;
             return Ok(ConstDesig {
                 value: inner.value,
-                ty: inner.ty + Ty::Ptr as i64,
+                ty: self.ptr_level(inner.ty),
                 is_lvalue: false,
                 root: inner.root,
                 function: inner.function,
@@ -2573,7 +2573,7 @@ impl Compiler {
                 ConstVal::Addr(a) => match a.pointee {
                     Some(p) => Ok(ConstDesig {
                         value: a.value,
-                        ty: p + Ty::Ptr as i64,
+                        ty: self.ptr_level(p),
                         is_lvalue: false,
                         root: a.root,
                         function: false,
@@ -2749,7 +2749,7 @@ impl Compiler {
             root: ConstRoot::Data(sym),
             elem_size: (self.size_of_type(elem_ty) as i64).max(1),
             pointee: Some(elem_ty),
-            ty: add_ptr_level(elem_ty),
+            ty: self.ptr_level(elem_ty),
             function: false,
         }
     }
@@ -3372,7 +3372,7 @@ impl Compiler {
                     });
                     let elem_size = pointee.map_or(1, |p| (self.size_of_type(p) as i64).max(1));
                     // A function designator's flat tag is its return type.
-                    let ty = add_ptr_level(pointee.unwrap_or(self.symbols[idx].type_));
+                    let ty = self.ptr_level(pointee.unwrap_or(self.symbols[idx].type_));
                     return Ok(ConstVal::Addr(ConstAddr {
                         value: self.symbols[idx].val,
                         root: ConstRoot::code_or_data(idx, is_fn),

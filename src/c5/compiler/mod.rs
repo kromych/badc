@@ -2426,6 +2426,8 @@ pub struct Compiler {
     /// `with_nesting` so pathological nesting is diagnosed instead
     /// of exhausting the native stack.
     nest_depth: usize,
+    /// Set once a type is given more pointer levels than a tag holds.
+    ptr_levels_past: core::cell::Cell<bool>,
     /// Every label named in the current function, keyed by its
     /// resolved name (see `resolve_label_name`). Ties the parser's
     /// name-keyed view to the AST's flat per-function label-id space,
@@ -3569,6 +3571,7 @@ impl Compiler {
             seh_funclets: 0,
             seh_trys: 0,
             nest_depth: 0,
+            ptr_levels_past: core::cell::Cell::new(false),
             labels: hashbrown::HashMap::new(),
             unresolved_gotos: Vec::new(),
             local_label_scopes: LocalLabelScopes::default(),
@@ -3888,7 +3891,7 @@ impl Compiler {
         let mut out = Vec::new();
         for s in functions {
             let mut text =
-                types::fn_type_spelling(types::add_ptr_level(s.type_), &s.fn_type, 1, &structs);
+                types::fn_type_spelling(self.ptr_level(s.type_), &s.fn_type, 1, &structs);
             for (spelled, name) in &names {
                 text = replace_word(&text, spelled, name);
             }
@@ -3934,7 +3937,7 @@ impl Compiler {
                     types::fn_type_spelling(ty, &f, 1, &structs)
                 }
                 (Some((f, depth)), 0) => {
-                    types::fn_type_spelling(types::add_ptr_level(ty), &f, depth + 1, &structs)
+                    types::fn_type_spelling(self.ptr_level(ty), &f, depth + 1, &structs)
                 }
                 (Some(_), _) => continue,
                 (None, 0) if tagged => continue,
@@ -3970,12 +3973,9 @@ impl Compiler {
                     (0, 0) => alloc::format!("{elem}*"),
                     (0, n) if n < 0 => alloc::format!("{elem} (*)[]"),
                     (0, n) => alloc::format!("{elem} (*)[{n}]"),
-                    (k, 0) => types::fn_type_spelling(
-                        types::add_ptr_level(f.ty),
-                        &f.fn_type,
-                        k + 1,
-                        &structs,
-                    ),
+                    (k, 0) => {
+                        types::fn_type_spelling(self.ptr_level(f.ty), &f.fn_type, k + 1, &structs)
+                    }
                     _ => continue,
                 };
                 for (spelled, name) in &names {

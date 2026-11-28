@@ -64,8 +64,8 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type,
-    fp_result_ty, integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
+    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits, format_type, fp_result_ty,
+    integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
     is_void_ty, narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty,
     segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth, unqualified_version_ty,
@@ -2232,7 +2232,7 @@ impl Compiler {
                 ..super::ObjectRef::declared(bytes, Some(bytes))
             });
         }
-        self.ty = elem_ty + Ty::Ptr as i64;
+        self.ty = self.ptr_level(elem_ty);
         self.ast_emit_str_lit(start_offset, self.ty);
         Ok(())
     }
@@ -2581,7 +2581,7 @@ impl Compiler {
         if let Some((res_ty, res_fn)) = va_arg_result_ty {
             let slot_ty = self.va_arg_slot_ty(res_ty);
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, slot_ty + Ty::Ptr as i64);
+                self.ast_emit_cast(child, self.ptr_level(slot_ty));
             }
             if !(is_struct_value_ty(res_ty)) {
                 self.mark_emit_scalar_load();
@@ -2607,7 +2607,7 @@ impl Compiler {
         let void_ptr_ty = super::types::void_ptr_ty();
         for _ in 0..frame_walk_levels {
             if let Some(child) = self.ast_acc {
-                self.ast_emit_cast(child, void_ptr_ty + Ty::Ptr as i64);
+                self.ast_emit_cast(child, self.ptr_level(void_ptr_ty));
             }
             self.mark_emit_scalar_load();
             self.ty = void_ptr_ty;
@@ -3651,7 +3651,7 @@ impl Compiler {
             // The `CODE_BASE` bias tells the VM a function pointer from a data
             // pointer; the walker resolves the address on the SSA side.
             self.emit_imm(CODE_BASE as i64 + self.symbols[id_idx].val);
-            self.ty = self.symbols[id_idx].type_ + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.symbols[id_idx].type_);
             self.ast_emit_ident(id_idx as u32, self.ty);
             // A following unary `*` is the C99 6.3.2.1p4 no-op at every level
             // (`(****g)(...)` calls `g`).
@@ -3660,7 +3660,7 @@ impl Compiler {
             // An import has no compile-time address; the walker materializes the
             // import's stub address from the binding index in `val`.
             self.emit_imm(CODE_BASE as i64);
-            self.ty = self.symbols[id_idx].type_ + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.symbols[id_idx].type_);
             self.ast_emit_ident(id_idx as u32, self.ty);
             self.pending.fn_ptr_chain_depth = 0;
         }
@@ -3762,7 +3762,7 @@ impl Compiler {
             // from the hidden slot.
             let ptr_slot = self.symbols[id_idx].vla_ptr_slot;
             let vla = self.vla_array_type(self.ty, self.symbols[id_idx].vla_size_slot);
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_emit_vla_base(ptr_slot, self.ty);
             self.pending.last_array_decay_vla = Some(struct_id_of(vla));
         } else if is_array_var {
@@ -4244,7 +4244,7 @@ impl Compiler {
         } else {
             None
         };
-        self.ty += Ty::Ptr as i64;
+        self.ty = self.ptr_level(self.ty);
         if is_struct_value_ty(pre_addr_ty) && !self.value_designates_object() {
             return Err(self.compile_err(Code::INVALID_OPERANDS, "bad address-of"));
         }
@@ -4278,7 +4278,7 @@ impl Compiler {
             self.retag_expr_fn_depth(|_| 1);
         } else if let Some(id) = vla {
             // A variable-length array: its address is the value.
-            self.ty = super::types::struct_ty_for(id) + Ty::Ptr as i64;
+            self.ty = self.ptr_level(super::types::struct_ty_for(id));
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if let Some((elem_ty, dims)) = decayed_array {
@@ -4288,7 +4288,7 @@ impl Compiler {
             // of a pointer to one, a string literal -- so `(*p)[i]`, `p[i][j]`,
             // `p + 1`, `sizeof(&arr)` and `typeof(&arr)` see it.
             let agg = self.array_agg_type(elem_ty, &dims);
-            self.ty = agg + Ty::Ptr as i64;
+            self.ty = self.ptr_level(agg);
             self.drop_operand_array_decay();
             self.retag_expr_fn_depth(|d| d + 1);
         } else if self.pop_trailing_scalar_load() {
@@ -4736,7 +4736,7 @@ impl Compiler {
             );
             if is_load {
                 self.clear_recent_emits();
-                self.ty += Ty::Ptr as i64;
+                self.ty = self.ptr_level(self.ty);
             }
         }
         self.next()?;
@@ -6132,7 +6132,7 @@ impl Compiler {
         // lvalue; the vector's address is its value, as for an array.
         if is_vector_ty(&self.structs, lhs_ty) {
             let elem_ty = self.structs[struct_id_of(lhs_ty)].fields[0].ty;
-            lhs_ty = elem_ty + Ty::Ptr as i64;
+            lhs_ty = self.ptr_level(elem_ty);
             self.ty = lhs_ty;
         }
         let SubscriptIndex {
@@ -6609,7 +6609,7 @@ impl Compiler {
         self.drop_operand_array_decay();
         if self.structs[id].vla_size_slot.is_some() {
             self.pending.last_array_decay_vla = Some(id);
-            self.ty = self.structs[id].fields[0].ty + Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.structs[id].fields[0].ty);
             return;
         }
         let f = &self.structs[id].fields[0];
@@ -7328,7 +7328,7 @@ impl Compiler {
                 t.dims.clear();
                 t.own_bounds = 0;
             }
-            t.ty = add_ptr_level(t.ty);
+            t.ty = self.ptr_level(t.ty);
             if let Some(fpi) = t.fn_ptr_indirection.as_mut() {
                 *fpi += 1;
             }
@@ -7510,7 +7510,7 @@ impl Compiler {
             ret,
         };
         t.fn_ty = Some(FnTypeName { ptr_depth: 0, f });
-        t.ty += Ty::Ptr as i64;
+        t.ty = self.ptr_level(t.ty);
         t.is_function = true;
         t.fn_ptr_indirection = Some(1);
         Ok(())

@@ -871,7 +871,7 @@ impl Compiler {
                 // The type is pre-decayed to a function pointer
                 // (`RET` + one pointer level); the flag lets a
                 // later `NAME *p` declarator absorb the first `*`.
-                let fty = ty + Ty::Ptr as i64;
+                let fty = self.ptr_level(ty);
                 (fty, 1i64, Some(pp), true)
             } else if let Some(pp) = preconsumed_params {
                 // `typedef RET (*NAME)(args);`: the `(*NAME)`
@@ -1773,7 +1773,7 @@ impl Compiler {
             }
             let declared = self.symbols[vm.sym].type_;
             let quals = super::types::ptr_quals_over_array(declared, 0);
-            self.symbols[vm.sym].type_ = (vla_ty + vm.levels * Ty::Ptr as i64) | quals;
+            self.symbols[vm.sym].type_ = self.ptr_levels(vla_ty, vm.levels) | quals;
         }
         self.restore_lex(resume);
         Ok(items)

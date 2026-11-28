@@ -26,7 +26,6 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::decl_base::ImplicitInt;
-use super::types::add_ptr_level;
 
 /// Bundle returned from `parse_function_params` -- keeps the per-param
 /// symbol indices (needed by the function-body binding step) together
@@ -446,7 +445,7 @@ impl Compiler {
             let mut leading_ptr_count = 0;
             while self.lex.tk == Token::MulOp {
                 self.next()?;
-                ty = add_ptr_level(ty);
+                ty = self.ptr_level(ty);
                 leading_ptr_count += 1;
                 let mut uptr = false;
                 while self.lex.tk == Token::TypeQual {
@@ -504,7 +503,7 @@ impl Compiler {
                         .map(|&d| d == super::VLA_ARRAY_SIZE)
                         .collect();
                     let row = self.unspecified_vla_type(ty, &dims[1..], &variable)?;
-                    ty = add_ptr_level(row);
+                    ty = self.ptr_level(row);
                     let carriers = self.take_param_fn_ptr_carriers()?;
                     if let Some((f, depth)) = param_fn_type(carriers, true) {
                         fn_types.push((types.len(), f, depth));

@@ -2206,6 +2206,40 @@ fn the_tree_depth_limit_follows_the_compile_stack() {
     assert_eq!(expr_depth_for_stack(64 << 20), 4_096);
 }
 
+/// A type takes 49 levels of pointer (C17 5.2.4.1 asks for 12): a level
+/// is a step of 2 in a type tag's band of 100, so a 50th read as another
+/// type -- `char` with 50 `*` as a 4-byte object -- and the 500th of a
+/// structure pointer indexed past the structure table. The level past the
+/// limit is refused however it is reached.
+#[test]
+fn a_type_past_the_pointer_level_limit_is_refused() {
+    let stars = |n: usize| "*".repeat(n);
+    let limit = "a type has more than 49 levels of pointer";
+    expect_compiles(
+        &format!(
+            "char {0}p; struct S {{ int a; }} {0}q; typedef int {1}T; T {2}r;\n\
+             _Static_assert(sizeof p == sizeof(void *), \"a pointer\");\n\
+             _Static_assert(sizeof {0}p == 1, \"the char under it\");\n\
+             int main(void) {{ return p != 0 || q != 0 || r != 0; }}\n",
+            stars(49),
+            stars(30),
+            stars(19)
+        ),
+        "49 levels",
+    );
+    for src in [
+        format!("char {}p;", stars(50)),
+        format!("struct S {{ int a; }} {}p;", stars(500)),
+        format!("typedef int {0}T; T {0}p;", stars(30)),
+        format!("int f(void *v) {{ return (int {})v != 0; }}", stars(50)),
+        format!("int {}f(void);", stars(50)),
+        format!("int {}p; int f(void) {{ return &p != 0; }}", stars(49)),
+        format!("int {}a[2]; int f(void) {{ return a != 0; }}", stars(49)),
+    ] {
+        expect_compile_error(&src, limit);
+    }
+}
+
 /// A run of adjacent string literals is one literal with the encoding
 /// prefix any part carries (C99 6.4.5p4), so the first part surveys the
 /// run. A run found to carry none is remembered, and its later parts do

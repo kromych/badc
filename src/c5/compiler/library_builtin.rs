@@ -8,8 +8,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::ATOMIC_LIBCALLS;
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, add_ptr_level, is_struct_value_ty, plain_char_ty,
-    pointer_to_const, void_ty,
+    LONG_DOUBLE_BIT, UNSIGNED_BIT, is_struct_value_ty, plain_char_ty, pointer_to_const, void_ty,
 };
 use crate::c5::symbol::FnParams;
 
@@ -126,7 +125,7 @@ impl Compiler {
                     ty = Some(if pointee_const {
                         pointer_to_const(t)
                     } else {
-                        add_ptr_level(t)
+                        self.ptr_level(t)
                     });
                     pointee_const = false;
                 }
@@ -184,7 +183,7 @@ impl Compiler {
         let tag = self.builtin_va_list_tag();
         self.pending.set_base_array(size, dims, zero_len);
         if is_struct_value_ty(tag) {
-            add_ptr_level(tag)
+            self.ptr_level(tag)
         } else {
             tag
         }

@@ -369,7 +369,7 @@ impl Compiler {
     /// array dimension rides `pending.typedef_base_array_size`, the
     /// same carrier an array-typedef base uses.
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
-        let ptr = super::types::void_ty() + Ty::Ptr as i64;
+        let ptr = self.ptr_level(super::types::void_ty());
         let uint = Ty::Int as i64 | UNSIGNED_BIT;
         let (fields, size): (&[(&str, usize, i64)], usize) = match self.target {
             Target::LinuxX64 => (
@@ -391,7 +391,7 @@ impl Compiler {
                 ],
                 32,
             ),
-            _ => return super::types::plain_char_ty(self.lex.char_signed) + Ty::Ptr as i64,
+            _ => return self.ptr_level(super::types::plain_char_ty(self.lex.char_signed)),
         };
         self.pending.set_base_array(1, Vec::new(), false);
         if let Some(id) = self
@@ -754,10 +754,10 @@ impl Compiler {
     /// ones, with the tag a declared `T (*)[N]` has.
     pub(super) fn array_value_ty(&mut self, elem_ty: i64, dims: &[i64]) -> i64 {
         if dims.len() < 2 {
-            return elem_ty + Ty::Ptr as i64;
+            return self.ptr_level(elem_ty);
         }
         let row = self.array_agg_type(elem_ty, &dims[1..]);
-        super::types::add_ptr_level(row | (elem_ty & super::types::VOLATILE_BIT))
+        self.ptr_level(row | (elem_ty & super::types::VOLATILE_BIT))
     }
 
     /// The type of a variable-length array of `elem_ty` whose byte count the
@@ -857,7 +857,7 @@ impl Compiler {
     ) -> i64 {
         let dims = self.typedef_base_dims();
         let agg = self.array_agg_type(elem_ty, &dims);
-        (agg + ptr_levels * (Ty::Ptr as i64))
+        (self.ptr_levels(agg, ptr_levels))
             | super::types::ptr_quals_over_array(ty, super::types::ptr_depth_of(elem_ty))
     }
 

@@ -805,7 +805,7 @@ impl Compiler {
                     conv_named: self.pending.attrs.call_conv.is_some(),
                     ret,
                 };
-                (ty + Ty::Ptr as i64, 1i64, Some(f), true)
+                (self.ptr_level(ty), 1i64, Some(f), true)
             } else {
                 // An alias of a function-type typedef stays a function type.
                 let f = self.take_decl_fn_type()?;
@@ -956,7 +956,7 @@ impl Compiler {
             pos,
         );
         self.ast_acc = Some(ident);
-        let ptr_ty = cv.ty + Ty::Ptr as i64;
+        let ptr_ty = self.ptr_level(cv.ty);
         let addr = self.ast.push_expr(
             Expr::Unary {
                 op: UnOp::AddrOf,
@@ -2465,7 +2465,7 @@ impl Compiler {
             return Err(self.compile_err(Code::ASM_SYNTAX, what));
         }
         if !decayed {
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_addr_of(in_memory);
         }
         Ok(())
@@ -2927,7 +2927,7 @@ impl Compiler {
         self.expr_or_void(Token::Assign as i64)?;
         self.reject_void_value(self.ty)?;
         if by_address {
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_unary(super::super::ast::UnOp::AddrOf);
         }
         let addr_id = self.ast_acc.take();
@@ -3021,7 +3021,7 @@ impl Compiler {
             self.expr(Token::Assign as i64)?;
             if section == 1 {
                 // Output: take the destination's address.
-                self.ty += Ty::Ptr as i64;
+                self.ty = self.ptr_level(self.ty);
                 self.ast_apply_unary(UnOp::AddrOf);
                 match letter {
                     Some(b'a') => q_addr = self.ast_acc.take(),
@@ -3295,7 +3295,7 @@ impl Compiler {
         self.expr(Token::Assign as i64)?;
         if is_output {
             // The read is stored through the output operand's address.
-            self.ty += Ty::Ptr as i64;
+            self.ty = self.ptr_level(self.ty);
             self.ast_apply_unary(UnOp::AddrOf);
         }
         let arg_id = self.ast_acc.take();

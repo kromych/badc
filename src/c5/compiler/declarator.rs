@@ -29,9 +29,9 @@ use super::super::diag::Code;
 use alloc::format;
 
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Token;
 use super::Compiler;
-use super::types::{add_ptr_level, is_decl_modifier};
+use super::types::is_decl_modifier;
 
 /// One derivation an abstract declarator spells (C99 6.7.6).
 pub(super) enum Derivation {
@@ -141,7 +141,7 @@ impl Compiler {
                 None
             };
             // A type attribute among them applies to the return type.
-            let ret = lbt + ret_ptr_levels * Ty::Ptr as i64;
+            let ret = self.ptr_levels(lbt, ret_ptr_levels);
             let ret = self.apply_function_declarator_attributes(ret)?;
             let f = super::locals::BlockFunction {
                 ret: super::redeclaration::Spelled {
@@ -557,7 +557,7 @@ impl Compiler {
         let mut outer_restrict = false;
         while self.lex.tk == Token::MulOp {
             self.next()?;
-            ty = add_ptr_level(ty);
+            ty = self.ptr_level(ty);
             leading_ptr_count += 1;
             outer_const = false;
             outer_restrict = false;
@@ -664,7 +664,7 @@ impl Compiler {
         if self.lex.tk == '(' && self.paren_opens_param_type_list() {
             self.next()?; // consume `(`
             self.parse_function_params()?; // consumes the matching `)`
-            ty += Ty::Ptr as i64;
+            ty = self.ptr_level(ty);
             self.pending.fn_ptr_indirection = Some(1);
             // An abstract parameter binds no name.
             return Ok((usize::MAX, ty, 0, own_levels + 1));
@@ -972,7 +972,7 @@ impl Compiler {
                 // `RET (name)(args)` parameter: the function type decays
                 // to a pointer to function, the same encoding as
                 // `RET (*name)(args)` (one indirection level).
-                inner_ty += Ty::Ptr as i64;
+                inner_ty = self.ptr_level(inner_ty);
                 group_levels += 1;
                 self.pending.fn_ptr_indirection = Some(1);
                 self.pending.fn_ptr_group_resolved = true;
@@ -1055,7 +1055,7 @@ impl Compiler {
                     });
                     self.param_sizes.push(size);
                 }
-                inner_ty = (pointee + inner_ptr_levels * (Ty::Ptr as i64))
+                inner_ty = (self.ptr_levels(pointee, inner_ptr_levels))
                     | super::types::ptr_quals_over_array(
                         inner_ty,
                         super::types::ptr_depth_of(outer_ty_before_inner),
@@ -1112,7 +1112,7 @@ impl Compiler {
             });
             self.pending.fn_ptr_indirection = Some(1);
             self.pending.fn_own_sig = true;
-            return Ok((idx, ty + Ty::Ptr as i64, 0, own_levels + 1));
+            return Ok((idx, self.ptr_level(ty), 0, own_levels + 1));
         }
 
         self.parse_declarator_bounds(idx, ty, param_ctx, own_levels, false)

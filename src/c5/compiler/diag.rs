@@ -824,6 +824,20 @@ impl Compiler {
         }
     }
 
+    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`]
+    /// is refused at the next token.
+    pub(super) fn ptr_level(&self, ty: i64) -> i64 {
+        if super::types::ptr_depth_of(ty) >= super::types::MAX_PTR_LEVELS {
+            self.ptr_levels_past.set(true);
+        }
+        super::types::add_ptr_level(ty)
+    }
+
+    /// `ty` with `n` more pointer levels.
+    pub(super) fn ptr_levels(&self, ty: i64, n: i64) -> i64 {
+        (0..n).fold(ty, |ty, _| self.ptr_level(ty))
+    }
+
     /// Bound one level of parser recursion. Every recursive cycle in
     /// the grammar (expressions, constant expressions, declarators,
     /// initializer lists, statements) passes through an entry wrapped

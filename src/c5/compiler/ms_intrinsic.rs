@@ -13,8 +13,7 @@ use super::super::op::Intrinsic;
 use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, plain_char_ty,
-    void_ptr_ty, void_ty,
+    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, void_ptr_ty, void_ty,
 };
 
 enum Operand {
@@ -57,7 +56,7 @@ impl Compiler {
             } => {
                 let quals =
                     if konst { CONST_BIT } else { 0 } | if volatile { VOLATILE_BIT } else { 0 };
-                add_ptr_level(apply_qual_bits(self.ms_scalar_ty(to), quals))
+                self.ptr_level(apply_qual_bits(self.ms_scalar_ty(to), quals))
             }
             Param::Value(s) => self.ms_scalar_ty(s),
             Param::Constant(_) => Ty::Int as i64,
@@ -258,7 +257,7 @@ impl Compiler {
     /// form takes none.
     fn parse_ms_va_start(&mut self, name: &str) -> Result<(), C5Error> {
         self.require_variadic_function()?;
-        let list_ty = add_ptr_level(add_ptr_level(plain_char_ty(self.lex.char_signed)));
+        let list_ty = self.ptr_level(self.ptr_level(plain_char_ty(self.lex.char_signed)));
         let list = self.parse_builtin_value(name, 0, list_ty)?;
         let mut rest = alloc::vec::Vec::new();
         let mut tys = alloc::vec::Vec::new();

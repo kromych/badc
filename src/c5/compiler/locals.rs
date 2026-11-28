@@ -1719,7 +1719,7 @@ impl Compiler {
         // The array Ident decays to its base address; the index is the
         // element's byte offset, matching the walker's pre-scaled
         // `Expr::Index` convention.
-        let arr_ty = ty + Ty::Ptr as i64;
+        let arr_ty = self.ptr_level(ty);
         let mut assigns: alloc::vec::Vec<super::super::ast::ExprId> = alloc::vec::Vec::new();
         let mut i: i64 = 0;
         while self.lex.tk != '}' {
@@ -2729,9 +2729,10 @@ impl Compiler {
             // decays to a pointer to its first element -- a row for a
             // multi-dimensional literal.
             value_ty = if inner_dims.is_empty() {
-                elem_ty + Ty::Ptr as i64
+                self.ptr_level(elem_ty)
             } else {
-                self.array_agg_type(elem_ty, inner_dims) + Ty::Ptr as i64
+                let rows = self.array_agg_type(elem_ty, inner_dims);
+                self.ptr_level(rows)
             };
         } else if self.is_traversable_aggregate_ty(t) {
             let sid = struct_id_of(t);

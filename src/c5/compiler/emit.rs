@@ -84,6 +84,13 @@ impl Compiler {
                 alloc::format!("expression nesting too deep: more than {most} levels of operands"),
             ));
         }
+        if self.ptr_levels_past.get() {
+            let most = super::types::MAX_PTR_LEVELS;
+            return Err(self.compile_err(
+                Code::LIMIT,
+                alloc::format!("a type has more than {most} levels of pointer"),
+            ));
+        }
         let prev_tk = self.lex.tk;
         let pre_len = self.data.len() as i64;
         #[cfg(test)]
@@ -711,7 +718,7 @@ impl Compiler {
     /// rightmost fixed parameter and is passed by address (C99 7.15.1.4).
     pub(super) fn va_operand_take_address(&mut self) {
         let ty = self.ty;
-        self.ty += Ty::Ptr as i64;
+        self.ty = self.ptr_level(self.ty);
         if !self.pop_trailing_scalar_load() {
             self.ty = ty;
         }

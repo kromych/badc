@@ -140,7 +140,7 @@ impl Compiler {
             return Ok(None);
         }
         let function = s.class == Token::Fun as i64;
-        let ty = s.type_ + Ty::Ptr as i64;
+        let ty = self.ptr_level(s.type_);
         Ok(match self.symbol_fn(idx) {
             Some((f, _)) if function => Some((ty, (f, 1))),
             Some((f, depth)) if addr => Some((ty, (f, depth + 1))),

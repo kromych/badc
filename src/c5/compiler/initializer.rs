@@ -23,9 +23,9 @@ use super::AnonMember;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
-    add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth, struct_ty_for,
+    is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
+    is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned, struct_id_of,
+    struct_ptr_depth, struct_ty_for,
 };
 
 /// A resolved chained array designator `[i][j]...`: `base` and
@@ -906,7 +906,7 @@ impl Compiler {
     /// The type `__func__` decays to: a pointer to `const char`.
     pub(super) fn func_name_ptr_ty(&self) -> i64 {
         let c = super::types::plain_char_ty(self.lex.char_signed);
-        add_ptr_level(super::types::apply_qual_bits(c, super::types::CONST_BIT))
+        self.ptr_level(super::types::apply_qual_bits(c, super::types::CONST_BIT))
     }
 
     /// Internal-linkage symbol naming the `__func__` storage at `off`, as
@@ -1831,7 +1831,7 @@ impl Compiler {
                         // pointer, array). Skip the whole group by token
                         // balance; such casts do not appear before a
                         // pointer-arithmetic address constant.
-                        cast_type.get_or_insert(add_ptr_level(cast_ty));
+                        cast_type.get_or_insert(self.ptr_level(cast_ty));
                         self.restore_lex(paren_snap);
                         self.next()?; // re-consume `(`
                         let mut depth: i64 = 1;
@@ -2043,7 +2043,7 @@ impl Compiler {
             off,
             sym_idx,
             is_array: final_is_array,
-            ty: cast_type.unwrap_or(add_ptr_level(designated)),
+            ty: cast_type.unwrap_or(self.ptr_level(designated)),
         }))
     }
 
@@ -2376,7 +2376,7 @@ impl Compiler {
                 self.restore_init_checkpoint(cp);
                 return self.parse_constant_init_scalar();
             }
-            let ty = add_ptr_level(elem_ty);
+            let ty = self.ptr_level(elem_ty);
             return Ok(InitLeaf::of(addr as i128, InitElemReloc::Data(None), ty));
         }
         if self.lex.tk == Token::AndOp {
@@ -2720,7 +2720,7 @@ impl Compiler {
             self.symbols[idx].binding.was_referenced = true;
             let ent_pc = self.symbols[idx].val;
             self.next()?;
-            let ty = add_ptr_level(self.symbols[idx].type_);
+            let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(ent_pc as i128, InitElemReloc::Code(idx), ty));
         }
         if class == Token::Num as i64 {
@@ -2739,7 +2739,7 @@ impl Compiler {
             // slot sees an ordinary function pointer.
             let tr_idx = self.ensure_sys_trampoline_sym(idx);
             self.next()?;
-            let ty = add_ptr_level(self.symbols[idx].type_);
+            let ty = self.ptr_level(self.symbols[idx].type_);
             return Ok(InitLeaf::of(0, InitElemReloc::Code(tr_idx), ty));
         }
         if class == Token::Glo as i64 {
@@ -2820,7 +2820,7 @@ impl Compiler {
                 self.restore_init_checkpoint(cp);
                 return self.parse_constant_init_scalar();
             }
-            let ty = add_ptr_level(elem_ty);
+            let ty = self.ptr_level(elem_ty);
             return Ok(InitLeaf::of(
                 off as i128,
                 InitElemReloc::Data(Some(idx)),

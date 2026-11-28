@@ -998,9 +998,13 @@ cover on the subsystems the probes do not reach.
 `storage` writes a known payload to the root filesystem with direct I/O, reads
 it back after dropping the caches and compares it against the source digest,
 then reads the same blocks off the raw device twice. Each read is direct I/O
-first; where `dd` fails or delivers fewer bytes than the payload, the read is
-repeated buffered and the verdict notes it with `dd`'s message, since the
-buffered read still proves the data reached the device. A digest is compared
+first, through `guest/direct_read.py`, which reads into a page-aligned buffer:
+the `dd` of uutils coreutils (0.8.0 in Ubuntu 26.04) passes an unaligned one,
+and a device whose queue asks for 512-byte alignment (virtio-blk, SCSI, loop)
+refuses it with EINVAL, under the stock kernel as under any other. Where the
+direct read fails or delivers fewer bytes than the payload, the read is
+repeated buffered with `dd` and the verdict notes it with the reader's
+message, since the buffered read still proves the data reached the device. A digest is compared
 only once the byte count matched, so an empty or short read is reported as a
 read failure rather than a mismatch. The digests are half of it: the step runs
 the I/O inside one task so the kernel log window that I/O produced is read as

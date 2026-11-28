@@ -961,11 +961,12 @@ def _load_guest(name: str):
     return mod
 
 
-# A dd for the storage script's self-test. A direct read goes as
-# FAKE_DD_DIRECT says and a buffered read of the payload as FAKE_DD_BUFFERED
-# says: ok, fail (dd's message and no bytes), short (half the bytes) or
-# corrupt (one byte changed). The seed and the write always succeed, and a
-# device is never opened: its bytes are derived from its name.
+# A dd for the storage script's self-test, which stands in for the direct
+# reader too (`iflag=direct`). A direct read goes as FAKE_DD_DIRECT says and
+# a buffered read of the payload as FAKE_DD_BUFFERED says: ok, fail (the
+# reader's message and no bytes), short (half the bytes) or corrupt (one
+# byte changed). The seed and the write always succeed, and a device is
+# never opened: its bytes are derived from its name.
 FAKE_DD = r'''
 import hashlib
 import os
@@ -991,6 +992,9 @@ elif src == "/dev/urandom" or "direct" in a.get("oflag", ""):
 else:
     mode = os.environ["FAKE_DD_BUFFERED"]
 out = open(a["of"], "wb") if "of" in a else sys.stdout.buffer
+if mode == "fail" and "direct" in a.get("iflag", ""):
+    sys.stderr.write("direct read: Invalid argument\n")
+    sys.exit(1)
 if mode == "fail":
     sys.stderr.write("dd: IO error: Invalid input\n0+0 records in\n"
                      "0+0 records out\n0 bytes copied, 0.0 s, 0.0 B/s\n")
@@ -1036,7 +1040,10 @@ def run_storage_script(direct: str, buffered: str = "ok") -> tuple[int, dict]:
         for d in ("bin", "shm", "dir"):
             (root / d).mkdir()
         (root / "dd.py").write_text(FAKE_DD)
-        tools = {"dd": f'exec {py} {shlex.quote(str(root / "dd.py"))} "$@"',
+        dd = f"exec {py} {shlex.quote(str(root / 'dd.py'))}"
+        tools = {"dd": f'{dd} "$@"',
+                 "direct-read": f'{dd} if="$1" of="$2" bs=1M iflag=direct '
+                                '${3:+count=$3}',
                  "findmnt": f"echo /dev/{blk}",
                  "lsblk": f"echo {blk}",
                  "sha256sum": f"exec {py} -c 'import hashlib, sys; print("
@@ -1048,12 +1055,44 @@ def run_storage_script(direct: str, buffered: str = "ok") -> tuple[int, dict]:
             tool.chmod(0o755)
         env = dict(os.environ, MB="1", DIR=str(root / "dir"),
                    SHM=str(root / "shm"), FAKE_DD_DIRECT=direct,
+                   DIRECT_READ=str(root / "bin" / "direct-read"),
                    FAKE_DD_BUFFERED=buffered,
                    PATH=f"{root / 'bin'}:{os.environ.get('PATH', '')}")
         r = subprocess.run(["sh", str(LINUX_DIR / "guest" / "storage.sh")],
                            env=env, capture_output=True, text=True,
                            timeout=300)
     return r.returncode, parse_kv(r.stdout + r.stderr)
+
+
+def direct_read_self_test() -> None:
+    """`guest/direct_read.py` on this host: a file read whole and to a
+    limit. Skipped where the host has no O_DIRECT or the temporary
+    directory's filesystem takes none."""
+    import errno
+    import os
+    import tempfile
+    reader = _load_guest("direct_read.py")
+    if not hasattr(os, "O_DIRECT"):
+        return
+    with tempfile.TemporaryDirectory(dir=".") as tmp:
+        src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+        payload = os.urandom(3 * reader.CHUNK + 4096)
+        src.write_bytes(payload)
+        try:
+            n = reader.copy(str(src), str(dst), None)
+        except OSError as e:
+            if e.errno == errno.EINVAL:
+                return
+            raise
+        assert n == len(payload) and dst.read_bytes() == payload, n
+        assert reader.copy(str(src), str(dst), reader.CHUNK) == reader.CHUNK
+        assert dst.read_bytes() == payload[:reader.CHUNK]
+        try:
+            reader.copy(str(Path(tmp) / "absent"), str(dst), None)
+        except FileNotFoundError:
+            pass
+        else:
+            raise AssertionError("a source that is absent was read")
 
 
 def self_test() -> None:
@@ -1128,20 +1167,21 @@ def self_test() -> None:
         "status=fail\nreason=mount\nmount_dmesg=[ 1.0] BUG: at xfs_mountfs\n"))
     assert st == FAIL and "xfs_mountfs" in detail, detail
 
-    # The storage script under the stand-in dd. A direct read the
-    # environment cannot do is reported with dd's message and repeated
-    # buffered; a read failure is never reported as a mismatch, and a
-    # mismatch with the full byte count still is one.
+    # The storage script under the stand-in dd and direct reader. A direct
+    # read the environment cannot do is reported with the reader's message
+    # and repeated buffered; a read failure is never reported as a mismatch,
+    # and a mismatch with the full byte count still is one.
     rc, kv = run_storage_script("fail")
     assert rc == 0 and one(kv, "status") == "pass", kv
     assert one(kv, "file_read") == one(kv, "raw_read") == "buffered", kv
     assert one(kv, "file_direct_error") == (
-        "0 of 1048576 bytes, dd exit 1: dd: IO error: Invalid input"), kv
+        "0 of 1048576 bytes, direct read exit 1: direct read: Invalid "
+        "argument"), kv
     st, detail = storage_verdict(kv)
     assert st == PASS and detail.startswith(
         "file read back buffered, direct I/O failed: 0 of 1048576 bytes, "
-        "dd exit 1: dd: IO error: Invalid input | raw read back buffered"), \
-        detail
+        "direct read exit 1: direct read: Invalid argument | raw read back "
+        "buffered"), detail
     o = Outcome(0, "status=pass\nfile_read=buffered\n"
                    "file_direct_error=0 of 8 bytes, dd exit 1: dd: EIO\n",
                 [], 1.0)
@@ -1158,19 +1198,20 @@ def self_test() -> None:
     rc, kv = run_storage_script("short")
     assert rc == 0 and one(kv, "file_read") == "buffered", kv
     assert one(kv, "file_direct_error") == (
-        "524288 of 1048576 bytes, dd exit 0"), kv
+        "524288 of 1048576 bytes, direct read exit 0"), kv
 
     rc, kv = run_storage_script("fail", buffered="fail")
     assert rc == 1 and one(kv, "status") == "fail", kv
     reason = one(kv, "reason")
     assert reason == (
-        "file read: direct: 0 of 1048576 bytes, dd exit 1: dd: IO error: "
-        "Invalid input; buffered: 0 of 1048576 bytes, dd exit 1: dd: IO "
-        "error: Invalid input"), reason
+        "file read: direct: 0 of 1048576 bytes, direct read exit 1: direct "
+        "read: Invalid argument; buffered: 0 of 1048576 bytes, dd exit 1: "
+        "dd: IO error: Invalid input"), reason
     assert storage_verdict(kv)[0] == FAIL and "digest" not in reason
 
     rc, kv = run_storage_script("corrupt")
     assert rc == 1 and one(kv, "file_read") == "direct", kv
+    direct_read_self_test()
     reason = one(kv, "reason")
     assert reason.startswith("file digest ") and reason.endswith(
         ", read direct") and " does not match the source " in reason, reason

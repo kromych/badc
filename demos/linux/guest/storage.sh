@@ -8,12 +8,15 @@
 # runs the I/O inside one task, and the stage compares that task's own log
 # window against the severity vocabulary.
 #
-# Each read is direct I/O first; when dd fails or delivers fewer bytes than
-# the payload, it is repeated buffered and reported so with dd's message. A
-# digest is compared only once the byte count matched.
+# Each read is direct I/O first, through `direct_read.py`, whose buffer is
+# aligned as a direct read needs; when it fails or delivers fewer bytes than
+# the payload, the read is repeated buffered with dd and reported so with
+# the direct read's message. A digest is compared only once the byte count
+# matched.
 #
 # Environment: MB (payload size), DIR (where the file is written), SHM (a
-# memory-backed directory for the seed and the read-back copy).
+# memory-backed directory for the seed and the read-back copy), DIRECT_READ
+# (the direct reader's command, for a stand-in).
 # Prints key=value; `status` is last.
 
 set -u
@@ -25,28 +28,37 @@ SEED=$SHM/badc-storage-seed
 COPY=$SHM/badc-storage-copy
 ERR=$SHM/badc-storage-err
 FILE="$DIR/badc-storage.bin"
+DIRECT_READ=${DIRECT_READ:-python3 $(dirname "$0")/direct_read.py}
 trap 'rm -f "$SEED" "$COPY" "$ERR" "$FILE"' EXIT
 
 fail() { echo "reason=$1"; echo "status=fail"; exit 1; }
 drop() { echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true; }
 size() { wc -c < "$1" | tr -d ' '; }
 
-# What dd said, less the transfer statistics the byte count already covers.
+# What the reader said, less the transfer statistics the byte count already
+# covers.
 dd_message() {
 	grep -v -e 'records in$' -e 'records out$' -e 'bytes.*copied' "$ERR" |
 		tr '\n' ' ' | sed 's/ *$//'
 }
 
-# read_copy SOURCE FLAGS COUNT: dd SOURCE into the copy. `bytes` and `digest`
-# describe what arrived; `err` says why dd failed or stopped short.
+# read_copy SOURCE MODE COUNT: SOURCE into the copy, read `direct` or
+# `buffered`. `bytes` and `digest` describe what arrived; `err` says why the
+# reader failed or stopped short.
 read_copy() {
 	: > "$COPY"
-	dd if="$1" of="$COPY" bs=1M $2 ${3:+count=$3} 2>"$ERR"
+	if [ "$2" = direct ]; then
+		reader="direct read"
+		$DIRECT_READ "$1" "$COPY" "$3" 2>"$ERR"
+	else
+		reader=dd
+		dd if="$1" of="$COPY" bs=1M ${3:+count=$3} 2>"$ERR"
+	fi
 	rc=$?
 	bytes=$(size "$COPY")
 	digest=$(sha256sum < "$COPY" | cut -d' ' -f1)
 	[ "$rc" = 0 ] && [ "$bytes" = "$BYTES" ] && return 0
-	err="$bytes of $BYTES bytes, dd exit $rc"
+	err="$bytes of $BYTES bytes, $reader exit $rc"
 	msg=$(dd_message)
 	[ -z "$msg" ] || err="$err: $msg"
 	return 1
@@ -55,14 +67,12 @@ read_copy() {
 # read_back NAME SOURCE COUNT: direct I/O first, buffered when that fails.
 read_back() {
 	mode=direct
-	flags=iflag=direct
-	if ! read_copy "$2" "$flags" "$3"; then
+	if ! read_copy "$2" "$mode" "$3"; then
 		echo "${1}_direct_error=$err"
 		direct=$err
 		mode=buffered
-		flags=
 		drop
-		read_copy "$2" "$flags" "$3" ||
+		read_copy "$2" "$mode" "$3" ||
 			fail "$1 read: direct: $direct; buffered: $err"
 	fi
 	echo "${1}_read=$mode"
@@ -101,7 +111,7 @@ echo "file_match=1"
 read_back raw "/dev/$dev" "$MB"
 a=$digest
 drop
-read_copy "/dev/$dev" "$flags" "$MB" || fail "raw read, second pass: $err"
+read_copy "/dev/$dev" "$mode" "$MB" || fail "raw read, second pass: $err"
 [ "$a" = "$digest" ] || fail "raw read differs between passes: $a then $digest"
 echo "raw_match=1"
 echo "status=pass"

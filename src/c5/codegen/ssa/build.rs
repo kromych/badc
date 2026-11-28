@@ -34,20 +34,14 @@ use super::super::ir::{
     LoadKind, MemOrder, NO_VALUE, StoreKind, Terminator, ValueId, quotient_op,
 };
 
-/// Cached `(off, kind, value)` for a previously-pushed
-/// `Inst::LoadLocal` or `Inst::StoreLocal`. A subsequent
-/// `load_local` with the same `(off, kind)` returns the cached
-/// `value` without emitting a new instruction, matching standard
-/// in-block common-subexpression elimination for stack slots.
-/// Entries clear on stores / calls / address-of-local / block
-/// transitions -- anything that could write the slot through
-/// aliasing.
-#[derive(Clone, Copy)]
-struct LocalCacheEntry {
-    off: i64,
-    kind: LoadKind,
-    value: ValueId,
-}
+/// The `Inst::LoadLocal` values a block holds, by slot offset: a
+/// `load_local` of a slot and kind it holds returns that value without a
+/// new instruction, the in-block common-subexpression elimination for
+/// stack slots. A slot's entries go when it is stored to, and all of them
+/// on a call, a store through a pointer, an address-of-local or a block
+/// transition -- anything that could write a slot through aliasing. A
+/// slot is read at a kind or two, so its list is scanned.
+type LocalCache = hashbrown::HashMap<i64, alloc::vec::Vec<(LoadKind, ValueId)>>;
 
 /// A funclet's view of the frames enclosing it: the function a filter or
 /// `__finally` block belongs to and, for a funclet inside a `__finally`
@@ -172,13 +166,8 @@ pub(crate) struct SsaBuilder {
     expected: Option<bool>,
     /// In a filter funclet, the frame of the function it filters for.
     parent_frame: Option<ParentFrame>,
-    /// Per-block CSE cache for `load_local` / `store_local`. The
-    /// list stays short in practice (typical block touches a
-    /// handful of slots), so a linear scan beats a BTreeMap. The
-    /// cache invalidates entirely on calls / generic stores /
-    /// address-of-local / block transitions; individual entries
-    /// invalidate when their slot is `store_local`-overwritten.
-    local_cache: Vec<LocalCacheEntry>,
+    /// Per-block CSE cache for `load_local` / `store_local`.
+    local_cache: LocalCache,
     /// Per-block CSE cache for pure values (`Inst::Imm`,
     /// `Inst::ImmData`, `Inst::ImmCode`, the SSA binops, ...). Keyed
     /// by the value's identity so a repeat lands in O(1); resets on
@@ -295,7 +284,7 @@ impl SsaBuilder {
             seh_current: None,
             expected: None,
             parent_frame: None,
-            local_cache: Vec::new(),
+            local_cache: LocalCache::new(),
             pure_cache: hashbrown::HashMap::new(),
             operand_free: Vec::new(),
             block_starts: Vec::new(),
@@ -1228,12 +1217,11 @@ impl SsaBuilder {
             }
         };
         let volatile = volatile || self.in_seh_region();
-        if !volatile {
-            for entry in &self.local_cache {
-                if entry.off == off && entry.kind == kind {
-                    return entry.value;
-                }
-            }
+        if !volatile
+            && let Some(held) = self.local_cache.get(&off)
+            && let Some(&(_, value)) = held.iter().find(|(k, _)| *k == kind)
+        {
+            return value;
         }
         let v = self.push(Inst::LoadLocal {
             off,
@@ -1248,11 +1236,7 @@ impl SsaBuilder {
             self.mark_f32(v);
         }
         if !volatile {
-            self.local_cache.push(LocalCacheEntry {
-                off,
-                kind,
-                value: v,
-            });
+            self.local_cache.entry(off).or_default().push((kind, v));
         }
         v
     }
@@ -1299,7 +1283,7 @@ impl SsaBuilder {
             }
         };
         let volatile = volatile || self.in_seh_region();
-        self.local_cache.retain(|e| e.off != off);
+        self.local_cache.remove(&off);
         self.push(Inst::StoreLocal {
             off,
             disp: 0,

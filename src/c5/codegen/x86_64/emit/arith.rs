@@ -2235,7 +2235,11 @@ pub(super) fn memory_destinations(
     };
     for block in &func.blocks {
         let range = block.inst_range.clone();
+        // How many instructions of the block ahead of `s` set flags.
+        let mut setters = 0usize;
         for s in range.clone() {
+            let setters_ahead = setters;
+            setters += usize::from(sets_flags(s));
             let Some((at, o, kind)) = stored_at(&func.insts[s as usize]) else {
                 continue;
             };
@@ -2261,7 +2265,7 @@ pub(super) fn memory_destinations(
                 || o >= s
                 || !(single(o) || tested)
                 || !(o + 1..s).all(silent)
-                || (range.start..s).any(|u| sets_flags(u) && !(u == o && tested))
+                || setters_ahead > usize::from(tested && sets_flags(o))
                 || !addressable
             {
                 continue;

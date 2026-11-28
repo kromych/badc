@@ -5795,6 +5795,33 @@ fn many_rethreaded_branches_take_one_tape_rewrite() {
     );
 }
 
+/// A block of thousands of scalar locals, each stored once and read once.
+/// The walker finds a local's cached load by its slot, and the x86-64
+/// emitter counts the flag-setting instructions ahead of a store as it
+/// walks the block, where each searched a list as long as the block. Eight
+/// times the locals take under 24 times the compile's thread CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_wide_block_of_scalars_takes_no_search_per_local() {
+    use core::fmt::Write;
+    let source = |n: usize| {
+        let mut src = String::from("int g(int *p) {\n");
+        for i in 0..n {
+            let _ = writeln!(src, "    int v{i} = p[{i}] * {};", i % 7 + 3);
+        }
+        src.push_str("    int s = 0;\n");
+        for i in 0..n {
+            let _ = writeln!(src, "    s += v{i};");
+        }
+        src + "    return s;\n}\n"
+    };
+    let growth = compile_growth(source, (1000, 8000), false);
+    assert!(
+        growth < 24.0,
+        "8x the locals took {growth:.1}x the CPU time"
+    );
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

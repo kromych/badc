@@ -592,7 +592,7 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
                 None => At::Before(at),
             };
             // The loop's own writes are each checked against the load.
-            let between = blocks_between(func, &succ, &preds, dest, l.header);
+            let between = blocks_between(&succ, &preds, dest, l.header);
             (!between
                 .into_iter()
                 .any(|b| !l.contains(b) && block_writes(b)))
@@ -600,11 +600,10 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
         })
         .collect();
     let mut out: Vec<LoadHoist> = Vec::new();
+    let nests = loop_nests(&loops, func.blocks.len());
     for (b, block) in func.blocks.iter().enumerate() {
         let b = b as BlockId;
-        // The loops holding `b`, outermost first.
-        let mut nest: Vec<usize> = (0..loops.len()).filter(|&l| loops[l].contains(b)).collect();
-        nest.sort_by_key(|&l| core::cmp::Reverse(loops[l].body.len()));
+        let nest = &nests[b as usize];
         if nest.is_empty() {
             continue;
         }
@@ -707,33 +706,66 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
     out
 }
 
+/// The loops holding each block, outermost first, from one walk of the
+/// loops' bodies.
+fn loop_nests(
+    loops: &[crate::c5::codegen::passes::layout::NaturalLoop],
+    nblocks: usize,
+) -> Vec<Vec<usize>> {
+    let mut nests: Vec<Vec<usize>> = vec![Vec::new(); nblocks];
+    for (l, lp) in loops.iter().enumerate() {
+        for &b in &lp.body {
+            nests[b as usize].push(l);
+        }
+    }
+    for nest in &mut nests {
+        nest.sort_by_key(|&l| core::cmp::Reverse(loops[l].body.len()));
+    }
+    nests
+}
+
 /// The blocks on a way from the end of `dest` into `header` that does not
 /// pass `dest` again: reached from its successors and reaching `header`,
-/// neither walk entering `dest`.
+/// neither walk entering `dest`. A block on such a way reaches `header`
+/// itself, so the walk back from `header` bounds the walk ahead, which
+/// then stays in the loop's region and not the rest of the function.
 fn blocks_between(
-    func: &FunctionSsa,
     succ: &super::mem2reg::SuccGraph,
     preds: &[Vec<BlockId>],
     dest: BlockId,
     header: BlockId,
 ) -> Vec<BlockId> {
-    let n = func.blocks.len();
-    let walk = |start: &[BlockId], next: &dyn Fn(BlockId) -> Vec<BlockId>| {
-        let mut seen = vec![false; n];
-        let mut work: Vec<BlockId> = start.iter().copied().filter(|&b| b != dest).collect();
-        while let Some(b) = work.pop() {
-            if core::mem::replace(&mut seen[b as usize], true) {
-                continue;
-            }
-            work.extend(next(b).into_iter().filter(|&s| s != dest));
+    let mut behind: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+    let mut work: Vec<BlockId> = Vec::new();
+    if header != dest {
+        work.push(header);
+    }
+    while let Some(b) = work.pop() {
+        if behind.insert(b) {
+            work.extend(preds[b as usize].iter().copied().filter(|&p| p != dest));
         }
-        seen
-    };
-    let ahead = walk(succ.of(dest), &|b| succ.of(b).to_vec());
-    let behind = walk(&[header], &|b| preds[b as usize].clone());
-    (0..n as BlockId)
-        .filter(|&b| ahead[b as usize] && behind[b as usize])
-        .collect()
+    }
+    let mut between: Vec<BlockId> = Vec::new();
+    let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+    let within = |b: &BlockId| *b != dest && behind.contains(b);
+    work.extend(succ.of(dest).iter().copied().filter(within));
+    while let Some(b) = work.pop() {
+        if seen.insert(b) {
+            between.push(b);
+            work.extend(succ.of(b).iter().copied().filter(within));
+        }
+    }
+    #[cfg(test)]
+    BETWEEN_VISITS.with(|n| n.set(n.get() + (behind.len() + seen.len()) as u64));
+    between.sort_unstable();
+    between
+}
+
+// The blocks `blocks_between` visited on this thread, so a test can bound
+// its walks by count rather than by wall clock.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static BETWEEN_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Identity of a load: two with the same key read the same bytes the
@@ -852,12 +884,12 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
     let inputs = crate::c5::codegen::passes::cse::KeyInputs::new(func);
     let mut group: HashMap<(ValueId, crate::c5::codegen::passes::cse::Key), usize> = HashMap::new();
     let mut out: Vec<PureHoist> = Vec::new();
+    let nests = loop_nests(&loops, func.blocks.len());
     loop {
         let mut grew = false;
         for (b, block) in func.blocks.iter().enumerate() {
             let b = b as BlockId;
-            let mut nest: Vec<usize> = (0..loops.len()).filter(|&l| loops[l].contains(b)).collect();
-            nest.sort_by_key(|&l| core::cmp::Reverse(loops[l].body.len()));
+            let nest = &nests[b as usize];
             if nest.is_empty() {
                 continue;
             }

@@ -5869,6 +5869,34 @@ fn block_scoped_locals_take_live_lists_at_o0() {
     assert_eq!(LISTED.with(|n| n.get()) - before, 1);
 }
 
+/// Thousands of loops one after another. For each, the invariant-code
+/// motion asks which blocks lie between a hoist's destination and the
+/// loop's header: it walks back from the header and ahead only through
+/// what that reached, so the walks stay in the loop's own blocks, where
+/// each covered the rest of the function.
+#[test]
+fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
+    use crate::c5::codegen::ssa::licm::BETWEEN_VISITS;
+    use core::fmt::Write;
+    const LOOPS: u64 = 1000;
+    let mut src = String::from("int f(int *p, int n) {\n    int s = 0;\n");
+    for i in 0..LOOPS {
+        let _ = writeln!(
+            src,
+            "    for (int i = 0; i < n; i++) s += p[i] * {};",
+            i + 1
+        );
+    }
+    src.push_str("    return s;\n}\n");
+    let before = BETWEEN_VISITS.with(|n| n.get());
+    assert!(!object_at(&src, Target::LinuxX64, true).is_empty());
+    let visited = BETWEEN_VISITS.with(|n| n.get()) - before;
+    assert!(
+        (1..=32 * LOOPS).contains(&visited),
+        "{visited} blocks visited for {LOOPS} loops"
+    );
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

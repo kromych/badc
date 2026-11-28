@@ -1104,6 +1104,21 @@ struct RelocTables {
     debug_line: Vec<u8>,
 }
 
+/// A section index is below `SHN_LORESERVE` (ELF gABI, "Sections").
+/// TODO: write the extended count and `SHT_SYMTAB_SHNDX` past it.
+fn check_section_count(n: usize) -> Result<(), C5Error> {
+    if n < SHN_LORESERVE as usize {
+        return Ok(());
+    }
+    Err(C5Error::hard(
+        Code::LIMIT,
+        format!(
+            "the unit needs {n} sections; an object written without the extended section \
+             index table holds fewer than {SHN_LORESERVE}"
+        ),
+    ))
+}
+
 /// Renumbering of the nominal section indices over the sections that
 /// survive: a fixed section that is dropped shifts every index past it, and
 /// the named and tail groups after the fixed set shift by the total.
@@ -1288,7 +1303,7 @@ pub(super) fn write_relocatable_listed(
     w.emit_debug_relocs()?;
     w.drop_unreferenced_section_symbols()?;
     w.bind_group_signatures();
-    w.plan_sections();
+    w.plan_sections()?;
     w.build_shstrtab();
     w.emit_text_section()?;
     w.emit_data_sections()?;
@@ -1796,6 +1811,7 @@ impl<'a> RelocWriter<'a> {
             layout.groups[at].members.push(k);
         }
         let named_base = self.base_sections + layout.groups.len();
+        check_section_count(named_base + layout.carve.table.entries.len())?;
         for k in 0..layout.carve.table.entries.len() {
             layout.carve.shndx.push((named_base + k) as u16);
             layout.carve.sym_idx.push(0);
@@ -4396,8 +4412,17 @@ impl<'a> RelocWriter<'a> {
     }
 
     /// Every relocation table of the fixed set is final here.
-    fn plan_sections(&mut self) {
+    fn plan_sections(&mut self) -> Result<(), C5Error> {
         let (program, build) = (self.program, self.build);
+        let entries = &self.layout.carve.table.entries;
+        check_section_count(
+            self.base_sections
+                + self.layout.groups.len()
+                + entries.len()
+                + entries.iter().filter(|e| !e.relas.is_empty()).count()
+                + 2 * self.relocs.tail_sections.len()
+                + 1,
+        )?;
         let no_dwarf = !build.debug_info;
         // Built ahead of the section count: an empty body drops the
         // section, which the note parser reads as it does a foreign object
@@ -4503,6 +4528,7 @@ impl<'a> RelocWriter<'a> {
         out.comment = comment;
         out.bytes = alloc::vec![0u8; self.class.ehdr_size() as usize];
         out.sh.push(Elf64Shdr::default());
+        Ok(())
     }
 
     /// The section name table: one entry per non-null section in section
@@ -5996,6 +6022,21 @@ fn rewrite_extern_addr_loads_to_abs32(body: &mut [u8], instr_offsets: &[usize]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `e_shnum` and `st_shndx` are 16 bits and the indices from
+    /// `SHN_LORESERVE` up are reserved (ELF gABI, "Sections"): a unit with
+    /// more sections is refused, where its count was written modulo 2^16.
+    #[test]
+    fn a_section_count_past_the_index_range_is_refused() {
+        check_section_count(SHN_LORESERVE as usize - 1).expect("the last index");
+        for n in [SHN_LORESERVE as usize, 66_017] {
+            let err = check_section_count(n).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("the unit needs {n} sections")) && err.contains("[B4002]"),
+                "{err}"
+            );
+        }
+    }
 
     fn empty_program(path: &str) -> Program {
         let mut program = super::super::test_support::empty_program();

@@ -833,26 +833,27 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let words = n.div_ceil(64);
     let nb = f.blocks.len();
 
-    // Per-block gen / kill over the candidate slots. gen = a slot loaded
-    // before it is stored in the block (upward-exposed use); kill = a slot
-    // stored in the block.
-    let mut gen_bits = alloc::vec![0u64; nb * words];
-    let mut kill = alloc::vec![0u64; nb * words];
+    // Per slot, the blocks with an upward-exposed use of it (a load before
+    // any store of the slot in the block) and the blocks that store it.
+    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     for (b, blk) in f.blocks.iter().enumerate() {
-        let mut stored: BTreeSet<usize> = BTreeSet::new();
+        let b = b as BlockId;
         for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
             match inst {
                 Inst::LoadLocal { off, .. } => {
                     if let Some(&bit) = slot_bit.get(off)
-                        && !stored.contains(&bit)
+                        && stores[bit].last() != Some(&b)
+                        && exposed[bit].last() != Some(&b)
                     {
-                        gen_bits[b * words + bit / 64] |= 1u64 << (bit % 64);
+                        exposed[bit].push(b);
                     }
                 }
                 Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        kill[b * words + bit / 64] |= 1u64 << (bit % 64);
-                        stored.insert(bit);
+                    if let Some(&bit) = slot_bit.get(off)
+                        && stores[bit].last() != Some(&b)
+                    {
+                        stores[bit].push(b);
                     }
                 }
                 _ => {}
@@ -860,46 +861,84 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         }
     }
 
-    // Backward liveness to a fixed point. Unlike the SSA-value sets,
-    // which are sparse enough to carry one row of live ids per block,
-    // this relation is dense -- a slot read after a merge stays live
-    // back to its store on every path -- so a bit row per block is the
-    // compact form and each sweep is over words, not members.
-    //
-    // Off a worklist: a block is recomputed only when a successor's
-    // live-in grew, so the sweep count tracks loop depth rather than the
-    // block count. The dataflow is monotone from the empty set, so its
-    // least fixed point -- and hence the result -- does not depend on
-    // the visit order.
+    // The slots live out of each block. A slot read after a merge stays
+    // live back to its store on every path, so in a function of long-lived
+    // locals the relation is dense and a bit row a block is its compact
+    // form, each sweep over words. In one of thousands of block-scoped
+    // locals the rows hold a member or two each and take a bit a slot in
+    // every block; past `ROWS_MAX` words the sets are sought slot by slot
+    // first, and the rows are taken only if those lists would hold more.
     let graph = SuccGraph::new(f);
-    let mut live_in = alloc::vec![0u64; nb * words];
-    let mut live_out = alloc::vec![0u64; nb * words];
-    let mut work: Vec<usize> = (0..nb).collect();
-    let mut queued = alloc::vec![true; nb];
-    while let Some(b) = work.pop() {
-        queued[b] = false;
-        let mut grew = false;
-        for w in 0..words {
-            let mut out = 0u64;
-            for &s in graph.of(b as BlockId) {
-                out |= live_in[s as usize * words + w];
+    let rows = nb.saturating_mul(words);
+    let listed = (rows > super::mem2reg::ROWS_MAX)
+        .then(|| super::mem2reg::slot_live_lists(&graph, nb, &exposed, &stores, rows, true))
+        .flatten();
+    enum LiveOut {
+        Rows(Vec<u64>),
+        Lists(Vec<Vec<u32>>),
+    }
+    let dense = || {
+        let mut gen_bits = alloc::vec![0u64; nb * words];
+        let mut kill = alloc::vec![0u64; nb * words];
+        for bit in 0..n {
+            for &b in &exposed[bit] {
+                gen_bits[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
             }
-            live_out[b * words + w] = out;
-            let v = gen_bits[b * words + w] | (out & !kill[b * words + w]);
-            if v != live_in[b * words + w] {
-                live_in[b * words + w] = v;
-                grew = true;
+            for &b in &stores[bit] {
+                kill[b as usize * words + bit / 64] |= 1u64 << (bit % 64);
             }
         }
-        if grew {
-            for &p in graph.preds_of(b as BlockId) {
-                if !queued[p as usize] {
-                    queued[p as usize] = true;
-                    work.push(p as usize);
+        // Backward liveness to a fixed point off a worklist: a block is
+        // recomputed only when a successor's live-in grew, so the sweep
+        // count tracks loop depth rather than the block count. The
+        // dataflow is monotone from the empty set, so its least fixed
+        // point does not depend on the visit order.
+        let mut live_in = alloc::vec![0u64; nb * words];
+        let mut live_out = alloc::vec![0u64; nb * words];
+        let mut work: Vec<usize> = (0..nb).collect();
+        let mut queued = alloc::vec![true; nb];
+        while let Some(b) = work.pop() {
+            queued[b] = false;
+            let mut grew = false;
+            for w in 0..words {
+                let mut out = 0u64;
+                for &s in graph.of(b as BlockId) {
+                    out |= live_in[s as usize * words + w];
+                }
+                live_out[b * words + w] = out;
+                let v = gen_bits[b * words + w] | (out & !kill[b * words + w]);
+                if v != live_in[b * words + w] {
+                    live_in[b * words + w] = v;
+                    grew = true;
+                }
+            }
+            if grew {
+                for &p in graph.preds_of(b as BlockId) {
+                    if !queued[p as usize] {
+                        queued[p as usize] = true;
+                        work.push(p as usize);
+                    }
                 }
             }
         }
-    }
+        live_out
+    };
+    let live_out = match listed {
+        Some((_, out)) => {
+            #[cfg(test)]
+            LISTED.with(|n| n.set(n.get() + 1));
+            #[cfg(debug_assertions)]
+            for (b, row) in dense().chunks(words).enumerate() {
+                let mut listed = alloc::vec![0u64; words];
+                for &r in &out[b] {
+                    listed[r as usize / 64] |= 1u64 << (r % 64);
+                }
+                debug_assert_eq!(listed, row, "live out of block {b}");
+            }
+            LiveOut::Lists(out)
+        }
+        None => LiveOut::Rows(dense()),
+    };
 
     // Scalar interference. Walk each block backward; `live` starts at
     // live_out[b]. At a StoreLocal def of slot s, s interferes with every
@@ -908,7 +947,15 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let mut interfere = alloc::vec![0u64; n * words];
     let mut live = alloc::vec![0u64; words];
     for (b, blk) in f.blocks.iter().enumerate() {
-        live.copy_from_slice(&live_out[b * words..(b + 1) * words]);
+        match &live_out {
+            LiveOut::Rows(rows) => live.copy_from_slice(&rows[b * words..(b + 1) * words]),
+            LiveOut::Lists(lists) => {
+                live.fill(0);
+                for &r in &lists[b] {
+                    live[r as usize / 64] |= 1u64 << (r % 64);
+                }
+            }
+        }
         let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
         for inst in f.insts[r].iter().rev() {
             match inst {
@@ -1617,6 +1664,13 @@ fn transpose64(a: &mut [u64; 64]) {
         j >>= 1;
         m ^= m << j;
     }
+}
+
+// The functions whose live-out sets this thread took as lists, for a test
+// that a function of block-scoped locals takes them.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static LISTED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Make the `n`-node relation in `rows` (`words` words a row) symmetric:

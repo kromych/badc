@@ -827,7 +827,7 @@ fn slot_live_in_sets(
 
 /// The words of bit rows a function's liveness takes without asking
 /// whether the sets are sparse: 8 MiB a table.
-const ROWS_MAX: usize = 1 << 20;
+pub(crate) const ROWS_MAX: usize = 1 << 20;
 
 /// [`slot_live_in_sets`], with the rows taken unasked up to `rows_max`
 /// words. Past it the sets are sought slot by slot first, which costs what
@@ -882,7 +882,7 @@ fn slot_live_in_sets_within(
     let graph = SuccGraph::new(func);
     let rows = nblocks.saturating_mul(words);
     if rows > rows_max
-        && let Some(lists) = live_in_lists(&graph, nblocks, &exposed, &stores, rows)
+        && let Some((lists, _)) = slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false)
     {
         let sets = LiveInSets::Lists(lists);
         return SlotLiveIn { rank, sets };
@@ -930,22 +930,30 @@ fn slot_live_in_sets_within(
     SlotLiveIn { rank, sets }
 }
 
-/// The live-in sets as a list of ranks a block, or `None` once they hold
-/// more than `most` members. A slot is live into the blocks its exposed
-/// loads are in and, back from each of those, into every predecessor that
-/// does not store it: the least fixed point the rows' dataflow reaches,
-/// one slot at a time.
-fn live_in_lists(
+/// The ranks of the slots in a set, ascending, for each block.
+pub(crate) type SlotLists = Vec<Vec<u32>>;
+
+/// The live-in sets as a list of ranks a block and, with `outs`, the
+/// live-out sets as well, or `None` once they hold more than `most`
+/// members. `exposed[r]` are the blocks that load slot `r` ahead of any
+/// store of it and `stores[r]` the blocks that store it. A slot is live
+/// into the blocks its exposed loads are in and, back from each of those,
+/// out of every predecessor and into each that does not store it: the
+/// least fixed point the rows' dataflow reaches, one slot at a time.
+pub(crate) fn slot_live_lists(
     graph: &SuccGraph,
     nblocks: usize,
     exposed: &[Vec<BlockId>],
     stores: &[Vec<BlockId>],
     most: usize,
-) -> Option<Vec<Vec<u32>>> {
-    let mut lists: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
+    outs: bool,
+) -> Option<(SlotLists, SlotLists)> {
+    let mut ins: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
+    let mut out: Vec<Vec<u32>> = alloc::vec![Vec::new(); if outs { nblocks } else { 0 }];
     // The slot, by rank plus one, each block was last marked for.
     let mut stored: Vec<u32> = alloc::vec![0; nblocks];
     let mut live: Vec<u32> = alloc::vec![0; nblocks];
+    let mut left: Vec<u32> = alloc::vec![0; if outs { nblocks } else { 0 }];
     let mut work: Vec<BlockId> = Vec::new();
     let mut members = 0usize;
     for r in 0..exposed.len() {
@@ -955,16 +963,21 @@ fn live_in_lists(
         }
         for &b in &exposed[r] {
             live[b as usize] = mark;
-            lists[b as usize].push(r as u32);
+            ins[b as usize].push(r as u32);
             work.push(b);
         }
         members += work.len();
         while let Some(b) = work.pop() {
             for &p in graph.preds_of(b) {
                 let p = p as usize;
+                if outs && left[p] != mark {
+                    left[p] = mark;
+                    out[p].push(r as u32);
+                    members += 1;
+                }
                 if stored[p] != mark && live[p] != mark {
                     live[p] = mark;
-                    lists[p].push(r as u32);
+                    ins[p].push(r as u32);
                     work.push(p as BlockId);
                     members += 1;
                 }
@@ -974,7 +987,7 @@ fn live_in_lists(
             return None;
         }
     }
-    Some(lists)
+    Some((ins, out))
 }
 
 // TODO: per-arch lowering of `Inst::Phi`: IR position is a no-op;

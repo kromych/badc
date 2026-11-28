@@ -5846,6 +5846,29 @@ fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
     );
 }
 
+/// A function of thousands of statements, each with a local of its own
+/// that a few of its blocks read and write. A local is live in those
+/// blocks alone, so the frame-slot liveness takes a list of slots a block,
+/// where a bit a slot in every block was 2.2 GB for 16,000 statements; a
+/// debug build checks the lists against those rows.
+#[test]
+fn block_scoped_locals_take_live_lists_at_o0() {
+    use crate::c5::codegen::ssa::slot_coalesce::LISTED;
+    use core::fmt::Write;
+    let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
+    for i in 0..4500 {
+        let _ = writeln!(
+            src,
+            "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
+             if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+        );
+    }
+    src.push_str("    return s;\n}\n");
+    let before = LISTED.with(|n| n.get());
+    assert!(!object_at(&src, Target::LinuxX64, false).is_empty());
+    assert_eq!(LISTED.with(|n| n.get()) - before, 1);
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

@@ -315,6 +315,9 @@ struct Walker<'a> {
     /// it wherever it sits -- C99 6.8.4.2 admits a case label at any
     /// depth, including inside a nested loop.
     switch_dispatch: alloc::vec::Vec<SwitchLabels>,
+    /// [`Self::expected_truth`] of the expressions asked so far: an operand
+    /// of a chain is asked for again at each operator after it.
+    truths: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<bool>>>,
     /// True when the declared return type is a struct returned through
     /// the c5 out-pointer convention, where `return s;` copies the
     /// struct into the hidden out-pointer from slot 2 and returns it.

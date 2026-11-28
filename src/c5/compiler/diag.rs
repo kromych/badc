@@ -401,6 +401,20 @@ impl Compiler {
 
     /// [`Self::expr_const_int`] under `mode`.
     fn const_int(&self, e: ExprId, mode: Fold) -> Option<i64> {
+        if let Expr::IntLit { val, .. } = self.ast.expr(e) {
+            return Some(*val);
+        }
+        let key = (e, mode as u8);
+        if let Some(&held) = self.ast.folds.borrow().get(&key) {
+            return held;
+        }
+        let v = self.fold_int(e, mode);
+        self.ast.folds.borrow_mut().insert(key, v);
+        v
+    }
+
+    /// The fold of `e` from its operands' folds.
+    fn fold_int(&self, e: ExprId, mode: Fold) -> Option<i64> {
         let ice = mode == Fold::Ice;
         match self.ast.expr(e) {
             Expr::IntLit { val, .. } => Some(*val),

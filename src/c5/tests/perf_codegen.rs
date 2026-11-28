@@ -5919,6 +5919,31 @@ fn a_switch_of_many_cases_takes_no_search_per_case() {
     }
 }
 
+/// A `||` of thousands of operands. The parser's integer fold and the
+/// walker's branch prediction keep what they found for an operand, where
+/// each asked again about the whole left operand at every operator after
+/// it. Eight times the operands take under 24 times the compile's thread
+/// CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_long_logical_chain_folds_each_operand_once() {
+    let source = |n: usize| {
+        let terms: Vec<String> = (0..n).map(|i| format!("p[{}]", i % 4000)).collect();
+        format!("int f(int *p) {{ return {}; }}\n", terms.join(" || "))
+    };
+    // The tree is as deep as the chain: the walk takes the driver's stack.
+    let growth = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || compile_growth(source, (500, 4000), false))
+        .expect("spawn the compile thread")
+        .join()
+        .expect("join the compile thread");
+    assert!(
+        growth < 24.0,
+        "8x the operands took {growth:.1}x the CPU time"
+    );
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

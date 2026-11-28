@@ -1017,6 +1017,10 @@ pub(crate) struct Ast {
     pub(crate) nest_marks: Vec<u32>,
     /// Set once a tree is taller than [`MAX_EXPR_DEPTH`].
     pub(crate) too_deep: bool,
+    /// The parser's integer folds of this tree's expressions, by expression
+    /// and fold mode. A fold reads only the expression's own tree, and an
+    /// operand of a chain is asked for again at each operator after it.
+    pub(crate) folds: core::cell::RefCell<hashbrown::HashMap<(ExprId, u8), Option<i64>>>,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].
@@ -1332,6 +1336,8 @@ impl Ast {
     }
 
     pub(crate) fn expr_mut(&mut self, id: ExprId) -> &mut Expr {
+        // What the folds held for it was of the expression as it stood.
+        self.folds.get_mut().retain(|&(e, _), _| e != id);
         &mut self.exprs[id as usize]
     }
 

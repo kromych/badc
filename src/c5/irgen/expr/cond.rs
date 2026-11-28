@@ -65,6 +65,20 @@ impl<'a> Walker<'a> {
     /// expression: through casts, `!`, a comparison with zero, a comma's
     /// value, and `&&` / `||` where one operand decides the result.
     pub(in super::super) fn expected_truth(&self, e: ExprId) -> Option<bool> {
+        // Every prediction derives from one `__builtin_expect` recorded.
+        if self.ast.expected.is_empty() {
+            return None;
+        }
+        if let Some(&held) = self.truths.borrow().get(&e) {
+            return held;
+        }
+        let t = self.predicted_truth(e);
+        self.truths.borrow_mut().insert(e, t);
+        t
+    }
+
+    /// The prediction for `e` from its operands' predictions.
+    fn predicted_truth(&self, e: ExprId) -> Option<bool> {
         if let Some(&t) = self.ast.expected.get(&e) {
             return Some(t);
         }

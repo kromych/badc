@@ -633,9 +633,10 @@ pub(crate) fn dominance_frontiers(func: &FunctionSsa, idom: &[BlockId]) -> Vec<B
             if idom[p as usize] == NO_BLOCK {
                 continue;
             }
+            // A block that holds `b` already was climbed through for another
+            // predecessor, to `b`'s dominator: the rest of the way is done.
             let mut runner = p;
-            while runner != idom[b] {
-                df[runner as usize].insert(b as BlockId);
+            while runner != idom[b] && df[runner as usize].insert(b as BlockId) {
                 runner = idom[runner as usize];
             }
         }

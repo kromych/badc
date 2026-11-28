@@ -1574,6 +1574,7 @@ pub(crate) fn materialize_asm_sections(
     // first touch. Pending entries never outlive a call, so this is also
     // the exact set the settle pass below has to inspect.
     let mut touched: alloc::vec::Vec<(usize, usize)> = alloc::vec::Vec::new();
+    let mut touched_set: hashbrown::HashSet<usize> = hashbrown::HashSet::new();
     let mut errors = alloc::vec::Vec::new();
     for &bi in &subsection_order(blocks) {
         let b = &blocks[bi];
@@ -1590,13 +1591,14 @@ pub(crate) fn materialize_asm_sections(
             non_local: sink_non_local,
             weak: sink_weak,
             warnings: sink_warnings,
+            label_slots,
             ..
         } = &mut *sink;
         let sink_labels = &AsmSinkNames {
             labels,
             sections: by_name,
         };
-        if !touched.iter().any(|&(i, _)| i == sec_idx) {
+        if touched_set.insert(sec_idx) {
             touched.push((sec_idx, sections.at(sec_idx).labels.len()));
         }
         // Labels of earlier calls, which a rebinding here has to move in
@@ -1854,7 +1856,9 @@ pub(crate) fn materialize_asm_sections(
                         // Only this call's entries can be pending; a definition
                         // an earlier call made in this section is a duplicate,
                         // which the label index answers without a walk.
-                        match sec.labels[counted..].iter_mut().find(|l| l.name == *name) {
+                        match (label_slots.find(sec, sec_idx, name, counted))
+                            .map(|i| &mut sec.labels[i])
+                        {
                             // A pending `.globl` entry is the definition site.
                             Some(l) if l.offset == PENDING_LABEL => l.offset = at,
                             Some(_) => {
@@ -1870,15 +1874,19 @@ pub(crate) fn materialize_asm_sections(
                                     "inline asm: duplicate label `{name}` in a named section"
                                 ));
                             }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(name),
-                                offset: at,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: alloc::string::String::from(name),
+                                    offset: at,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: AsmSymType::NoType,
+                                    size: None,
+                                    absolute: None,
+                                },
+                            ),
                         }
                         defined.push(MaterializedLabel {
                             name: orig,
@@ -1939,15 +1947,19 @@ pub(crate) fn materialize_asm_sections(
                         sec.bytes.resize(end as usize, 0);
                         for (e, &off) in entries.iter().zip(&offs) {
                             sec.align = sec.align.max(e.size as u32);
-                            sec.labels.push(AsmSectionLabel {
-                                name: e.label.clone(),
-                                offset: off as u32,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            });
+                            label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: e.label.clone(),
+                                    offset: off as u32,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: AsmSymType::NoType,
+                                    size: None,
+                                    absolute: None,
+                                },
+                            );
                             match &e.value {
                                 AsmPoolValue::Const(v) => {
                                     let at = off as usize;
@@ -2023,50 +2035,53 @@ pub(crate) fn materialize_asm_sections(
                     // `.set name, <constant>` defines an absolute symbol. A
                     // later assignment to the same name wins.
                     AsmSectionItem::AbsSet { name, value } => {
-                        match sec.labels.iter_mut().find(|l| l.name == *name) {
+                        match (label_slots.find(sec, sec_idx, name, 0)).map(|i| &mut sec.labels[i])
+                        {
                             Some(l) => {
                                 l.offset = 0;
                                 l.absolute = Some(*value);
                             }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                absolute: Some(*value),
-                                ..Default::default()
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: name.clone(),
+                                    absolute: Some(*value),
+                                    ..Default::default()
+                                },
+                            ),
                         }
                     }
                     // A section label is local unless `.globl` marked it; record a
                     // pending entry so the definition below keeps that binding.
                     AsmSectionItem::Local(name) => {
-                        match sec
-                            .labels
-                            .iter_mut()
-                            .enumerate()
-                            .find(|(_, l)| l.name == *name)
+                        match (label_slots.find(sec, sec_idx, name, 0))
+                            .map(|i| (i, &mut sec.labels[i]))
                         {
                             Some((i, l)) => {
                                 rebind_label(l, i < counted, sink_non_local, sink_weak, |l| {
                                     l.global = false
                                 })
                             }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: name.clone(),
+                                    offset: PENDING_LABEL,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: AsmSymType::NoType,
+                                    size: None,
+                                    absolute: None,
+                                },
+                            ),
                         }
                     }
                     AsmSectionItem::Global(name) => {
                         global_names.push(name.clone());
-                        match sec
-                            .labels
-                            .iter_mut()
-                            .enumerate()
-                            .find(|(_, l)| l.name == *name)
+                        match (label_slots.find(sec, sec_idx, name, 0))
+                            .map(|i| (i, &mut sec.labels[i]))
                         {
                             // `.globl` may precede its label; record the pending name
                             // as a zero-length forward entry the definition fills in.
@@ -2075,34 +2090,43 @@ pub(crate) fn materialize_asm_sections(
                                     l.global = true
                                 })
                             }
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: name.clone(),
-                                offset: PENDING_LABEL,
-                                global: true,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: None,
-                                absolute: None,
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: name.clone(),
+                                    offset: PENDING_LABEL,
+                                    global: true,
+                                    weak: false,
+                                    sym_type: AsmSymType::NoType,
+                                    size: None,
+                                    absolute: None,
+                                },
+                            ),
                         }
                     }
                     AsmSectionItem::Type { name, sym_type } => {
                         let lname = numeric_label_digits(name)
                             .and_then(|d| num_unique.get(d).map(alloc::string::String::as_str))
                             .unwrap_or(name);
-                        match sec.labels.iter_mut().find(|l| l.name == *lname) {
+                        match (label_slots.find(sec, sec_idx, lname, 0)).map(|i| &mut sec.labels[i])
+                        {
                             // `.type` may precede its label (as `.globl` may): record
                             // it on a pending forward entry the definition fills in.
                             Some(l) => l.sym_type = *sym_type,
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(lname),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: *sym_type,
-                                size: None,
-                                absolute: None,
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: alloc::string::String::from(lname),
+                                    offset: PENDING_LABEL,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: *sym_type,
+                                    size: None,
+                                    absolute: None,
+                                },
+                            ),
                         }
                     }
                     AsmSectionItem::Size { name, expr } => {
@@ -2143,17 +2167,22 @@ pub(crate) fn materialize_asm_sections(
                             .unwrap_or(name);
                         // `.size` may precede its label, as `.globl` and `.type`
                         // may; carry the size on a pending entry until then.
-                        match sec.labels.iter_mut().find(|l| l.name == *tname) {
+                        match (label_slots.find(sec, sec_idx, tname, 0)).map(|i| &mut sec.labels[i])
+                        {
                             Some(l) => l.size = Some(val as u64),
-                            None => sec.labels.push(AsmSectionLabel {
-                                name: alloc::string::String::from(tname),
-                                offset: PENDING_LABEL,
-                                global: false,
-                                weak: false,
-                                sym_type: AsmSymType::NoType,
-                                size: Some(val as u64),
-                                absolute: None,
-                            }),
+                            None => label_slots.push(
+                                sec,
+                                sec_idx,
+                                AsmSectionLabel {
+                                    name: alloc::string::String::from(tname),
+                                    offset: PENDING_LABEL,
+                                    global: false,
+                                    weak: false,
+                                    sym_type: AsmSymType::NoType,
+                                    size: Some(val as u64),
+                                    absolute: None,
+                                },
+                            ),
                         }
                     }
                     AsmSectionItem::Data { width, values } => {
@@ -2709,54 +2738,38 @@ pub(crate) fn materialize_asm_sections(
         }
     }
     AsmErrors::check(errors)?;
-    // `.weak` binds a matching section label weak; a name defined in no
-    // section is a unit-level weak symbol the file-scope parse records.
-    // TODO: this stays a whole-sink scan. The label index cannot serve it as
-    // written: a `.weak` naming a label of its own statement has to see a
-    // definition this call has not published yet. Templates carrying `.weak`
-    // skip the loop entirely, so it is not on the export-table path.
     for (name, size, align) in commons {
         sink.record_common(&name, size, align);
     }
-    for name in &weak_names {
-        let AsmSectionSink {
-            sections,
-            published,
-            non_local,
-            weak,
-            ..
-        } = &mut *sink;
-        for (si, s) in sections.all_mut().iter_mut().enumerate() {
-            for (i, l) in s
-                .labels
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, l)| l.name == *name)
-            {
-                rebind_label(l, i < published[si], non_local, weak, |l| l.weak = true);
-            }
-        }
-    }
-    // The same for `.globl`, whose declaration and definition need not share
-    // a section: `.globl x` in the default section, `x:` under `.rodata`.
-    // The per-section pass above already bound the same-section case; this
-    // reaches the rest.
-    for name in &global_names {
-        let AsmSectionSink {
-            sections,
-            published,
-            non_local,
-            weak,
-            ..
-        } = &mut *sink;
-        for (si, s) in sections.all_mut().iter_mut().enumerate() {
-            for (i, l) in s
-                .labels
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, l)| l.name == *name && l.offset != PENDING_LABEL)
-            {
-                rebind_label(l, i < published[si], non_local, weak, |l| l.global = true);
+    // `.weak` binds every section label of the name weak; a name defined in
+    // no section is a unit-level weak symbol the file-scope parse records.
+    // `.globl` binds the defined ones external: its declaration and
+    // definition need not share a section (`.globl x` in the default
+    // section, `x:` under `.rodata`), and the per-section pass above bound
+    // only the same-section case.
+    let AsmSectionSink {
+        sections,
+        published,
+        non_local,
+        weak,
+        label_slots,
+        ..
+    } = &mut *sink;
+    for (names, global) in [(&weak_names, false), (&global_names, true)] {
+        for name in names {
+            for &(si, li) in label_slots.all(name) {
+                let (si, li) = (si as usize, li as usize);
+                let l = &mut sections.at_mut(si).labels[li];
+                if global && l.offset == PENDING_LABEL {
+                    continue;
+                }
+                rebind_label(l, li < published[si], non_local, weak, |l| {
+                    if global {
+                        l.global = true
+                    } else {
+                        l.weak = true
+                    }
+                });
             }
         }
     }
@@ -2783,20 +2796,19 @@ pub(crate) fn materialize_asm_sections(
             continue;
         };
         let s = sink.sections.at_mut(si);
-        if !s.labels.iter().any(|l| l.name == name) {
-            s.labels.push(AsmSectionLabel {
+        if sink.label_slots.find(s, si, name, 0).is_none() {
+            let label = AsmSectionLabel {
                 name: alloc::string::String::from(name),
                 offset: off as u32,
-                global: false,
-                weak: false,
-                sym_type: AsmSymType::NoType,
-                size: None,
-                absolute: None,
-            });
+                ..Default::default()
+            };
+            sink.label_slots.push(s, si, label);
         }
     }
     for &(sec_idx, from) in &touched {
         let s = sink.sections.at_mut(sec_idx);
+        // The pending entries go and the rest close up over them.
+        sink.label_slots.forget(sec_idx, &s.labels, from);
         let carry: alloc::vec::Vec<(alloc::string::String, AsmSymType, Option<u64>)> = s.labels
             [from..]
             .iter()
@@ -2813,6 +2825,7 @@ pub(crate) fn materialize_asm_sections(
             }
         }
         s.labels.truncate(keep);
+        sink.label_slots.record(sec_idx, &s.labels, from);
         for (name, sym_type, size) in carry {
             sink.record_sym_attrs(&name, sym_type, size);
         }

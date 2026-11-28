@@ -1194,6 +1194,8 @@ struct RelocWriter<'a> {
     syms: Symtab<'a>,
     relocs: RelocTables,
     out: Output,
+    /// `build.asm_sym_decls` by name, formed at the first lookup.
+    decl_index: core::cell::OnceCell<hashbrown::HashMap<&'a str, &'a AsmSymDecl>>,
     #[cfg(feature = "listing")]
     listing: Option<&'a mut Listing>,
 }
@@ -1352,6 +1354,7 @@ impl<'a> RelocWriter<'a> {
             syms: Symtab::default(),
             relocs: RelocTables::default(),
             out: Output::default(),
+            decl_index: core::cell::OnceCell::new(),
             #[cfg(feature = "listing")]
             listing: None,
         }
@@ -2311,7 +2314,15 @@ impl<'a> RelocWriter<'a> {
     /// A unit-level symbol directive an asm template carried outside any
     /// section.
     fn sym_decl(&self, n: &str) -> Option<&'a AsmSymDecl> {
-        self.build.asm_sym_decls.iter().find(|d| d.name == n)
+        let build = self.build;
+        let index = self.decl_index.get_or_init(|| {
+            let mut index = hashbrown::HashMap::with_capacity(build.asm_sym_decls.len());
+            for d in &build.asm_sym_decls {
+                index.entry(d.name.as_str()).or_insert(d);
+            }
+            index
+        });
+        index.get(n).copied()
     }
 
     /// The labels defined inside inline-asm named sections and in the main
@@ -2385,11 +2396,11 @@ impl<'a> RelocWriter<'a> {
             })
             .collect();
         let mut asm_text_label_syms: Vec<AsmTextLabelSym<'a>> = Vec::new();
+        // A section label of the name stands, and so does the first text label.
+        let mut named: hashbrown::HashSet<&str> = asm_labels.iter().map(|a| a.name).collect();
         for l in &build.asm_text_labels {
             let n = l.name.as_str();
-            if asm_labels.iter().any(|a| a.name == n)
-                || asm_text_label_syms.iter().any(|s| s.name == n)
-            {
+            if !named.insert(n) {
                 continue;
             }
             let d = this.sym_decl(n);

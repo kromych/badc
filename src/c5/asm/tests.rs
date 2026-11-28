@@ -2527,6 +2527,80 @@ fn file_scope_asm_sink_walks_stay_linear() {
     );
 }
 
+/// How much more thread CPU time the templates `shape` writes for 8000
+/// take to materialize than those for 1000: rounds interleave the sizes,
+/// the small one run eight times a round, so linear work comes out near 8
+/// and work quadratic in the labels, the sections or the statements near
+/// 64. Returns the sections walked at the larger size as well.
+#[cfg(not(debug_assertions))]
+fn file_asm_growth(shape: impl Fn(usize) -> alloc::vec::Vec<alloc::string::String>) -> (f64, u64) {
+    use crate::c5::tests::thread_cpu_time;
+    use core::time::Duration;
+    const SMALL: usize = 1000;
+    const BATCH: u32 = 8;
+    let (small, large) = (shape(SMALL), shape(SMALL * BATCH as usize));
+    let cost = |templates: &[alloc::string::String], reps: u32| {
+        let (mut total, mut walked) = (Duration::ZERO, 0);
+        for _ in 0..reps {
+            let mut sink = AsmSectionSink::default();
+            let start = thread_cpu_time();
+            materialize_file_asm(templates, true, AsmComments::A64, &|_| Ok(()), &mut sink)
+                .expect("the templates assemble");
+            total += thread_cpu_time() - start;
+            walked = sink.walked();
+        }
+        (total, walked)
+    };
+    let (mut s, mut l, mut walked) = (Duration::ZERO, Duration::ZERO, 0);
+    for _ in 0..4 {
+        s += cost(&small, BATCH).0;
+        let (t, w) = cost(&large, 1);
+        l += t;
+        walked = w;
+    }
+    assert!(!s.is_zero(), "no measurable cost to compare");
+    (l.as_secs_f64() * f64::from(BATCH) / s.as_secs_f64(), walked)
+}
+
+/// A directive naming a label finds it through the sink's label index and
+/// a `.section` finds its section through the block index, so a unit's
+/// assembly costs the same per label however many it holds: in one
+/// section, one section each, or one statement each. Each directive
+/// scanned the section's labels, each `.section` the blocks before it, and
+/// each `.globl` every section's labels.
+#[test]
+#[cfg(not(debug_assertions))]
+fn labels_and_sections_materialize_in_linear_time() {
+    let symbol = |i: usize| {
+        alloc::format!(
+            "\t.globl f{i}\n\t.type f{i}, @object\nf{i}:\n\t.quad 0\n\t.size f{i}, . - f{i}\n"
+        )
+    };
+    let one_section = |n: usize| alloc::vec![(0..n).map(symbol).collect::<alloc::string::String>()];
+    let section_each = |n: usize| {
+        let text = (0..n)
+            .map(|i| alloc::format!("\t.section .data.f{i},\"aw\"\n{}", symbol(i)))
+            .collect::<alloc::string::String>();
+        alloc::vec![text]
+    };
+    let statement_each = |n: usize| {
+        (0..n)
+            .map(|i| alloc::format!("\t.data\n{}", symbol(i)))
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    for (what, (growth, walked)) in [
+        ("one section", file_asm_growth(one_section)),
+        ("a section per label", file_asm_growth(section_each)),
+        ("a statement per label", file_asm_growth(statement_each)),
+    ] {
+        assert!(
+            growth < 20.0,
+            "{what}: 8x the labels took {growth:.1}x the CPU time"
+        );
+        assert!(walked <= 8 * 8000, "{what}: {walked} sections walked");
+    }
+}
+
 /// A second definition of a name in a section an earlier template
 /// pushed is a duplicate, which the sink's label index answers.
 #[test]

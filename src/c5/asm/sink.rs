@@ -29,6 +29,8 @@ pub(crate) struct AsmSectionSink {
     /// measurement. Keyed by identity rather than index so a lookup stays
     /// disjoint from a mutable borrow of the section being laid out.
     pub(crate) labels: AsmSinkLabels,
+    /// Where every label of a name sits, pending ones included.
+    pub(crate) label_slots: AsmLabelSlots,
     /// Per section, how many of its labels the binding counts below hold.
     /// A call's labels join them where it publishes them, so a rebinding
     /// under the mark adjusts the counts and one over it does not.
@@ -67,6 +69,75 @@ pub(crate) fn sink_section_key<'a>(names: &'a AsmSinkSectionNames, name: &str) -
 /// Label name -> (owning section's identity key, offset within it).
 pub(crate) type AsmSinkLabels =
     hashbrown::HashMap<alloc::string::String, (alloc::string::String, i64)>;
+
+/// Label name -> every label of that name the sections hold: (section
+/// index, index in the section's `labels`), ascending within a section.
+/// Every push, settle and restore keeps it, so a directive naming a label
+/// finds it without walking a section's labels.
+#[derive(Debug, Default)]
+pub(crate) struct AsmLabelSlots(
+    hashbrown::HashMap<alloc::string::String, alloc::vec::Vec<(u32, u32)>>,
+);
+
+impl AsmLabelSlots {
+    /// Every label named `name`.
+    pub(crate) fn all(&self, name: &str) -> &[(u32, u32)] {
+        self.0.get(name).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The first label of `sec`, section `si`, named `name` at or past
+    /// index `from`.
+    pub(crate) fn find(
+        &self,
+        sec: &AsmSection,
+        si: usize,
+        name: &str,
+        from: usize,
+    ) -> Option<usize> {
+        let found = (self.all(name).iter())
+            .find(|&&(s, l)| s as usize == si && l as usize >= from)
+            .map(|&(_, l)| l as usize);
+        debug_assert_eq!(
+            found,
+            (sec.labels.iter().enumerate().skip(from))
+                .find(|(_, l)| l.name == name)
+                .map(|(i, _)| i),
+            "label slots of `{name}`"
+        );
+        found
+    }
+
+    /// Append `label` to `sec`, section `si`.
+    pub(crate) fn push(&mut self, sec: &mut AsmSection, si: usize, label: AsmSectionLabel) {
+        let at = (si as u32, sec.labels.len() as u32);
+        self.0.entry_ref(label.name.as_str()).or_default().push(at);
+        sec.labels.push(label);
+    }
+
+    /// Take in the labels of section `si` from index `from` on.
+    pub(crate) fn record(&mut self, si: usize, labels: &[AsmSectionLabel], from: usize) {
+        for (li, l) in labels.iter().enumerate().skip(from) {
+            let at = (si as u32, li as u32);
+            self.0.entry_ref(l.name.as_str()).or_default().push(at);
+        }
+    }
+
+    /// Drop the labels of section `si` from index `from` on, ahead of
+    /// their removal or reordering.
+    pub(crate) fn forget(&mut self, si: usize, labels: &[AsmSectionLabel], from: usize) {
+        for (li, l) in labels.iter().enumerate().skip(from) {
+            let Some(v) = self.0.get_mut(l.name.as_str()) else {
+                continue;
+            };
+            if let Some(at) = v.iter().rposition(|&p| p == (si as u32, li as u32)) {
+                v.remove(at);
+            }
+            if v.is_empty() {
+                self.0.remove(l.name.as_str());
+            }
+        }
+    }
+}
 
 /// The sink state an expression resolves a name against: the labels
 /// earlier statements published and the sections the unit holds.
@@ -254,6 +325,7 @@ impl AsmSectionSink {
             .push(key.clone());
         self.by_key.insert(key, i);
         self.published.push(0);
+        self.label_slots.record(i, &s.labels, 0);
         self.sections.push(s);
         i
     }
@@ -534,6 +606,7 @@ impl AsmSectionSink {
                 v.remove(at);
             }
             self.by_key.remove(&key);
+            self.label_slots.forget(keep + i, &s.labels, 0);
             for (li, l) in s.labels.iter().enumerate() {
                 if li < self.published[keep + i] {
                     count_label_bind(&mut self.non_local, &mut self.weak, l, false);
@@ -552,6 +625,7 @@ impl AsmSectionSink {
             s.bytes.truncate(bytes);
             s.map.truncate(bytes);
             s.relocs.truncate(relocs);
+            self.label_slots.forget(i, &s.labels, labels);
             for (li, l) in s.labels.drain(labels.min(s.labels.len())..).enumerate() {
                 if labels + li < self.published[i] {
                     count_label_bind(&mut self.non_local, &mut self.weak, &l, false);

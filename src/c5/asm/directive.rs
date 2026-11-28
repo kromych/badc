@@ -288,6 +288,7 @@ fn extract_asm_sections_impl(
     let mut code = alloc::string::String::with_capacity(text.len());
     let mut sym_items: alloc::vec::Vec<AsmSectionItem> = alloc::vec::Vec::new();
     let mut blocks: alloc::vec::Vec<AsmSectionBlock> = alloc::vec::Vec::new();
+    let mut first = FirstBlocks::default();
     // The current stream (`None` is the code stream; file-scope asm has none
     // and starts in `.text`), the stream the latest section change left,
     // which `.previous` swaps in, and the `.pushsection` frames. A frame
@@ -295,8 +296,8 @@ fn extract_asm_sections_impl(
     // so a push/pop pair leaves a later `.previous` where the `.section`
     // before the pair put it.
     let mut now: Option<usize> = if file_scope {
-        blocks.push(parse_section_args(".text").expect("`.text` is a section"));
-        Some(0)
+        let text = parse_section_args(".text").expect("`.text` is a section");
+        Some(first.push(&mut blocks, text))
     } else {
         None
     };
@@ -477,15 +478,9 @@ fn extract_asm_sections_impl(
                     (_, s) => s.max(1).next_power_of_two().min(16),
                 });
                 if local {
-                    let idx = match blocks
-                        .iter()
-                        .position(|b| b.name == ".bss" && b.subsection == 0)
-                    {
+                    let idx = match first.base(&blocks, ".bss") {
                         Some(i) => i,
-                        None => {
-                            blocks.push(parse_section_args(".bss")?);
-                            blocks.len() - 1
-                        }
+                        None => first.push(&mut blocks, parse_section_args(".bss")?),
                     };
                     for (t, r) in [
                         (".balign", alloc::format!("{align}")),
@@ -516,9 +511,8 @@ fn extract_asm_sections_impl(
             }
             match tok {
                 ".pushsection" | ".section" => {
-                    let block = reenter_section(&blocks, rest)?;
-                    let idx = blocks.len();
-                    blocks.push(block);
+                    let block = reenter_section(&blocks, &first, rest)?;
+                    let idx = first.push(&mut blocks, block);
                     if tok == ".pushsection" {
                         pushed.push((now, prev));
                     }
@@ -548,15 +542,9 @@ fn extract_asm_sections_impl(
                 // the current base to that section, reusing an existing block of the
                 // same name so repeated switches accumulate into one section.
                 _ if file_scope && base_section_shorthand(tok) => {
-                    let idx = match blocks
-                        .iter()
-                        .position(|b| b.name == tok && b.subsection == 0)
-                    {
+                    let idx = match first.base(&blocks, tok) {
                         Some(i) => i,
-                        None => {
-                            blocks.push(parse_section_args(tok)?);
-                            blocks.len() - 1
-                        }
+                        None => first.push(&mut blocks, parse_section_args(tok)?),
                     };
                     prev = Some(now);
                     now = Some(idx);
@@ -578,12 +566,12 @@ fn extract_asm_sections_impl(
                         alloc::format!("inline asm: bad `.subsection` number `{rest}`")
                     })?;
                     let cur = now.expect("file scope always in a section");
-                    blocks.push(AsmSectionBlock {
+                    let block = AsmSectionBlock {
                         subsection: n,
                         items: alloc::vec::Vec::new(),
                         ..blocks[cur].clone_identity()
-                    });
-                    let idx = blocks.len() - 1;
+                    };
+                    let idx = first.push(&mut blocks, block);
                     prev = Some(now);
                     now = Some(idx);
                     return Ok(());
@@ -678,6 +666,68 @@ fn is_code_mode_directive(tok: &str) -> bool {
     matches!(tok, ".code16" | ".code32" | ".code64")
 }
 
+/// A section's identity: its name, its group's name and the section it is
+/// ordered after.
+type BlockIdentity = (
+    alloc::string::String,
+    Option<alloc::string::String>,
+    Option<alloc::string::String>,
+);
+
+fn block_identity(b: &AsmSectionBlock) -> BlockIdentity {
+    let group = b.group.as_ref().map(|g| g.name.clone());
+    (b.name.clone(), group, b.link.clone())
+}
+
+/// The first block of each section identity and of each name's subsection
+/// 0, which a directive entering a section again asks for. Every block of
+/// a statement list is pushed through it.
+#[derive(Default)]
+struct FirstBlocks {
+    of_section: hashbrown::HashMap<BlockIdentity, usize>,
+    of_base: hashbrown::HashMap<alloc::string::String, usize>,
+}
+
+impl FirstBlocks {
+    fn push(&mut self, blocks: &mut alloc::vec::Vec<AsmSectionBlock>, b: AsmSectionBlock) -> usize {
+        let at = blocks.len();
+        self.of_section.entry(block_identity(&b)).or_insert(at);
+        if b.subsection == 0 {
+            self.of_base.entry_ref(b.name.as_str()).or_insert(at);
+        }
+        blocks.push(b);
+        at
+    }
+
+    /// The first block of `b`'s section.
+    fn same_section<'a>(
+        &self,
+        blocks: &'a [AsmSectionBlock],
+        b: &AsmSectionBlock,
+    ) -> Option<&'a AsmSectionBlock> {
+        let at = self.of_section.get(&block_identity(b)).copied();
+        debug_assert_eq!(
+            at,
+            blocks
+                .iter()
+                .position(|p| block_identity(p) == block_identity(b))
+        );
+        at.map(|i| &blocks[i])
+    }
+
+    /// The first block named `name` in subsection 0.
+    fn base(&self, blocks: &[AsmSectionBlock], name: &str) -> Option<usize> {
+        let at = self.of_base.get(name).copied();
+        debug_assert_eq!(
+            at,
+            blocks
+                .iter()
+                .position(|b| b.name == name && b.subsection == 0)
+        );
+        at
+    }
+}
+
 /// The block a `.section` / `.pushsection` with arguments `rest` opens.
 /// A section is identified by its name, its group and the section it is
 /// ordered after: entering one again without a flags string keeps its
@@ -685,14 +735,11 @@ fn is_code_mode_directive(tok: &str) -> bool {
 /// error -- except for a special name, whose first attributes stand.
 fn reenter_section(
     prior: &[AsmSectionBlock],
+    first: &FirstBlocks,
     rest: &str,
 ) -> Result<AsmSectionBlock, alloc::string::String> {
     let (block, written) = parse_section_directive(rest)?;
-    let group = |b: &AsmSectionBlock| b.group.as_ref().map(|g| g.name.clone());
-    let Some(first) = prior
-        .iter()
-        .find(|b| b.name == block.name && group(b) == group(&block) && b.link == block.link)
-    else {
+    let Some(first) = first.same_section(prior, &block) else {
         return Ok(block);
     };
     let changed = |what: &str| {

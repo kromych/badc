@@ -110,8 +110,9 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # (2.04 on macos-aarch64, 2.02 for linux-x64). One step that searched a
 # per-function list for each function read 2.9, and the searches of the
 # symbol table 7.5. `2N / N asm statements` reads 2.0 to 2.1 on all five
-# targets and read 3.8 to 4.3 while each statement copied the unit's
-# declarations.
+# targets, read 3.8 to 4.3 while each statement copied the unit's
+# declarations, and 3.6 while each label definition scanned its section's
+# labels.
 CEILINGS = {
     "o0_over_o": 0.45,
     "slowest_over_next": 25.0,
@@ -133,8 +134,10 @@ def scaling_source(n: int) -> str:
 
 def asm_source(n: int) -> str:
     """A unit of `n` functions, each with an `asm` statement that declares
-    a symbol."""
-    return "".join(f'void f{i}(void) {{ __asm__(".globl a{i}"); }}\n' for i in range(n))
+    a symbol, and `n` file-scope `asm` statements, each defining one."""
+    declares = "".join(f'void f{i}(void) {{ __asm__(".globl a{i}"); }}\n' for i in range(n))
+    defines = "".join(f'__asm__(".globl g{i}\\ng{i}:\\n\\tret");\n' for i in range(n))
+    return declares + defines
 
 
 def build_once(badc: Path, src: Path, tmp: Path, link: bool) -> float:

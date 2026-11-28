@@ -2194,6 +2194,18 @@ fn an_operator_chain_past_the_tree_depth_limit_is_diagnosed() {
     }
 }
 
+/// The driver's full reservation holds the tallest tree accepted, and a
+/// smaller stack, which a system that refuses the full one gives, bounds
+/// the trees to what it holds: 16 KiB a level.
+#[test]
+fn the_tree_depth_limit_follows_the_compile_stack() {
+    use crate::c5::ast::{MAX_EXPR_DEPTH, expr_depth_for_stack};
+    assert_eq!(expr_depth_for_stack(1 << 30), MAX_EXPR_DEPTH);
+    assert_eq!(expr_depth_for_stack(4 << 30), MAX_EXPR_DEPTH);
+    assert_eq!(expr_depth_for_stack(256 << 20), 16_384);
+    assert_eq!(expr_depth_for_stack(64 << 20), 4_096);
+}
+
 #[test]
 fn a_parenthesized_constant_initializer_is_parsed_once_per_level() {
     // Tokens advanced over, rewinds included, grow with the depth of the

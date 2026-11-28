@@ -1005,6 +1005,31 @@ pub(crate) struct AsmBlockAst {
 /// this many.
 pub(crate) const MAX_EXPR_DEPTH: u32 = 65_536;
 
+/// The stack the walk of one level is allowed: four times what a debug
+/// build took on aarch64, for the other targets' frames.
+const STACK_A_LEVEL: usize = 16 * 1024;
+
+/// The limit in force: [`MAX_EXPR_DEPTH`], or fewer where the compile runs
+/// on a smaller stack than that takes.
+static EXPR_DEPTH: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(MAX_EXPR_DEPTH);
+
+/// The tallest tree a compile thread of `stack` bytes holds the walk of.
+pub(crate) fn expr_depth_for_stack(stack: usize) -> u32 {
+    (stack / STACK_A_LEVEL).min(MAX_EXPR_DEPTH as usize) as u32
+}
+
+/// Bound expression trees to what a compile thread of `stack` bytes holds.
+pub fn fit_expr_depth_to_stack(stack: usize) {
+    let levels = expr_depth_for_stack(stack);
+    EXPR_DEPTH.store(levels, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The tallest tree accepted on this run.
+pub(crate) fn expr_depth_limit() -> u32 {
+    EXPR_DEPTH.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ast {
     pub exprs: Vec<Expr>,
@@ -1300,7 +1325,7 @@ impl Ast {
             let inside = &depths[mark.min(depths.len())..];
             below = inside.iter().copied().max().unwrap_or(0);
         }
-        self.too_deep |= below >= MAX_EXPR_DEPTH;
+        self.too_deep |= below >= expr_depth_limit();
         self.expr_depth.push(below + 1);
         self.exprs.push(e);
         self.expr_src.push(src);

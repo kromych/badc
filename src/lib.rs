@@ -151,8 +151,9 @@ pub use c5::{
     PredefinedKind, PredefinedSymbol, Preprocessed, Profiling, Program, SYSV_TLS_GUARD_OFFSET,
     Sanitize, SanitizerCheck, StackGuard, StackProtect, StackProtector, StructDef, SymVisibility,
     Target, TargetSet, Trace, VariableInfo, Vm, X86ExtOption, X86Features, dep_escape,
-    dep_prerequisites, dep_render, embedded_headers, fixed_register, jit_load, jit_run,
-    jit_run_with_options, mach_o_symbol_name, predefined_symbols, stack_guard_sysreg,
+    dep_prerequisites, dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register,
+    jit_load, jit_run, jit_run_with_options, mach_o_symbol_name, predefined_symbols,
+    stack_guard_sysreg,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{

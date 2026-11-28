@@ -78,7 +78,7 @@ impl Compiler {
     pub(super) fn next(&mut self) -> Result<(), C5Error> {
         // An operator or postfix chain is built in a loop, a token at a time.
         if self.ast.too_deep {
-            let most = super::super::ast::MAX_EXPR_DEPTH;
+            let most = super::super::ast::expr_depth_limit();
             return Err(self.compile_err(
                 Code::LIMIT,
                 alloc::format!("expression nesting too deep: more than {most} levels of operands"),

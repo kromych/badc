@@ -37,5 +37,5 @@ mod stats;
 mod usage;
 mod vm;
 
-pub(crate) use compile::DRIVER_STACK_SIZE;
+pub(crate) use compile::{DRIVER_STACKS, STACK_GRANTED};
 pub(crate) use driver::run;

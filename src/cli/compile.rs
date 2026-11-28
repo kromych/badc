@@ -21,6 +21,15 @@ use super::options::SourceKind;
 /// stack stays at what the compile touches.
 pub(crate) const DRIVER_STACK_SIZE: usize = 1024 * 1024 * 1024;
 
+/// The reservations tried for the driver thread, largest first. A system
+/// that refuses the full one still compiles, its expression trees bounded
+/// to what the stack it gave holds (`fit_expr_depth_to_stack`).
+pub(crate) const DRIVER_STACKS: [usize; 3] = [DRIVER_STACK_SIZE, 256 << 20, 64 << 20];
+
+/// The reservation the driver thread got, which each worker takes too.
+pub(crate) static STACK_GRANTED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(DRIVER_STACK_SIZE);
+
 /// The `-D` list one translation unit preprocesses under. A `.S` has
 /// `__ASSEMBLER__` predefined, and a header shared with assembly gates its
 /// C-only content on it. It goes ahead of the command-line list so
@@ -153,7 +162,7 @@ where
             let failed = &failed;
             let compile = &compile;
             std::thread::Builder::new()
-                .stack_size(DRIVER_STACK_SIZE)
+                .stack_size(STACK_GRANTED.load(Ordering::Relaxed))
                 .spawn_scoped(scope, move || {
                     while !failed.load(Ordering::Relaxed) {
                         let i = next.fetch_add(1, Ordering::Relaxed);

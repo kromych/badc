@@ -75,6 +75,8 @@ pub(crate) fn walk_function(
         cleanup_exits: alloc::collections::BTreeMap::new(),
         switch_dispatch: alloc::vec::Vec::new(),
         truths: Default::default(),
+        aligns: Default::default(),
+        volatiles: Default::default(),
         call_temps: alloc::vec::Vec::new(),
         returns_struct: fun.returns_struct,
         return_struct_size: fun.return_struct_size,

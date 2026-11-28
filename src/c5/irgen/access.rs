@@ -24,6 +24,20 @@ impl<'a> Walker<'a> {
     /// aggregate's members are only as aligned as the aggregate itself. An
     /// element of an array whose own alignment is not known takes its type's.
     fn object_align(&self, e: ExprId) -> Option<u32> {
+        // A link of a member chain asks about the whole chain under it.
+        if !matches!(self.ast.expr(e), Expr::Member { .. } | Expr::Index { .. }) {
+            return self.object_align_of(e);
+        }
+        if let Some(&held) = self.aligns.borrow().get(&e) {
+            return held;
+        }
+        let a = self.object_align_of(e);
+        self.aligns.borrow_mut().insert(e, a);
+        a
+    }
+
+    /// [`Self::object_align`] of `e` from that of the object it is part of.
+    fn object_align_of(&self, e: ExprId) -> Option<u32> {
         match self.ast.expr(e) {
             Expr::Member { obj, field_off, .. } => {
                 Some(offset_align(self.object_align(*obj)?, *field_off))
@@ -62,12 +76,16 @@ impl<'a> Walker<'a> {
         if expr_ty(e).is_some_and(is_volatile_ty) {
             return true;
         }
-        match e {
-            Expr::Member { obj: base, .. } | Expr::Index { array: base, .. } => {
-                self.expr_is_volatile(*base)
-            }
-            _ => false,
+        let (Expr::Member { obj: base, .. } | Expr::Index { array: base, .. }) = e else {
+            return false;
+        };
+        // A link of a member chain asks about the whole chain under it.
+        if let Some(&held) = self.volatiles.borrow().get(&id) {
+            return held;
         }
+        let v = self.expr_is_volatile(*base);
+        self.volatiles.borrow_mut().insert(id, v);
+        v
     }
 
     /// Segment override for an access to an lvalue of type `ty`.

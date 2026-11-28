@@ -318,6 +318,10 @@ struct Walker<'a> {
     /// [`Self::expected_truth`] of the expressions asked so far: an operand
     /// of a chain is asked for again at each operator after it.
     truths: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<bool>>>,
+    /// [`Self::object_align`] and [`Self::expr_is_volatile`] of the member
+    /// and element expressions asked so far.
+    aligns: core::cell::RefCell<hashbrown::HashMap<ExprId, Option<u32>>>,
+    volatiles: core::cell::RefCell<hashbrown::HashMap<ExprId, bool>>,
     /// True when the declared return type is a struct returned through
     /// the c5 out-pointer convention, where `return s;` copies the
     /// struct into the hidden out-pointer from slot 2 and returns it.

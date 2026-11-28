@@ -236,6 +236,8 @@ impl<'a> Walker<'a> {
             cleanup_exits: alloc::collections::BTreeMap::new(),
             switch_dispatch: alloc::vec::Vec::new(),
             truths: Default::default(),
+            aligns: Default::default(),
+            volatiles: Default::default(),
             call_temps: alloc::vec::Vec::new(),
             returns_struct: false,
             return_struct_size: 0,

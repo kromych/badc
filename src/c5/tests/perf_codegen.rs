@@ -5962,6 +5962,30 @@ fn adjacent_string_literals_are_surveyed_once_a_run() {
     assert!(growth < 24.0, "8x the parts took {growth:.1}x the CPU time");
 }
 
+/// `s->n->n->...`, thousands of links. Lowering a link asks what
+/// alignment the object it reaches has and whether it is volatile, each
+/// through the chain under it; the walker keeps both answers, where every
+/// link walked the whole chain again. Eight times the links take under 24
+/// times the compile's thread CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_member_chain_asks_about_each_link_once() {
+    let source = |n: usize| {
+        format!(
+            "struct S {{ struct S *n; int v; }};\nint f(struct S *s) {{ return s{}->v; }}\n",
+            "->n".repeat(n)
+        )
+    };
+    // The tree is as deep as the chain: the walk takes the driver's stack.
+    let growth = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || compile_growth(source, (2000, 16000), false))
+        .expect("spawn the compile thread")
+        .join()
+        .expect("join the compile thread");
+    assert!(growth < 24.0, "8x the links took {growth:.1}x the CPU time");
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

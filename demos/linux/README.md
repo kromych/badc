@@ -811,6 +811,16 @@ modules, an untainted kernel, a clean dmesg, and disk/network I/O. Before
 the install the same probes run against the image's stock kernel, so every
 measurement has a baseline from the same userspace.
 
+A unit that failed under the kernel under test is judged against the same
+unit in the stock boot -- its state in that boot's probe, or the previous
+boot's journal for a oneshot that ran and was unloaded -- and the record
+keeps its `systemctl status` and its journal. One that failed under the stock kernel too is the image's own. One
+that ran clean there fails the boot. One that did not run there has no
+baseline: a timer with a randomized delay starts its service in one boot and
+not in the other, which is how `fwupd-refresh.service` failed an aarch64
+Ubuntu lane with nothing to compare it to. Such a unit is started once more
+and fails the boot only if it fails again.
+
 "Clean dmesg" at boot is the `DMESG_SEVERE` vocabulary: the oops shapes, plus
 the driver-reported faults -- the SCSI sense keys a working device does not
 produce, block I/O errors, filesystem corruption reports and PCI AER. The oops

@@ -1908,6 +1908,101 @@ def probe_data_disk(vm: Target, bus: str) -> dict:
     return out
 
 
+# The unit types a boot starts by itself, for `systemctl show`'s patterns.
+UNIT_GLOBS = "'*.service' '*.socket' '*.mount' '*.swap' '*.path' '*.timer'"
+
+
+def parse_unit_states(text: str) -> dict[str, dict]:
+    """`systemctl show`'s blocks as unit -> state, for the units started in
+    this boot: one that never left `inactive` has no entry."""
+    out: dict[str, dict] = {}
+    for block in text.split("\n\n"):
+        kv = dict(l.split("=", 1) for l in block.splitlines() if "=" in l)
+        if kv.get("Id") and kv.get("InactiveExitTimestampMonotonic", "0") != "0":
+            out[kv["Id"]] = {"active": kv.get("ActiveState", ""),
+                             "result": kv.get("Result", "")}
+    return out
+
+
+def failed_units(vm: Target) -> list[dict]:
+    """The failed units, each with what it said: `systemctl --failed` names
+    a unit and not its reason."""
+    listing = vm.ssh("systemctl --failed --no-legend --plain").stdout
+    out = []
+    for name in [l.split()[0] for l in listing.splitlines() if l.split()]:
+        q = shlex.quote(name)
+        status = vm.ssh(f"systemctl status {q} --no-pager -l -n 0",
+                        sudo=True).stdout.strip()
+        journal = vm.ssh(f"journalctl -b -u {q} --no-pager -o short-monotonic "
+                         f"-n 60", sudo=True, timeout=300).stdout.strip()
+        out.append({"unit": name, "status": status[-2000:],
+                    "journal": journal[-6000:]})
+    return out
+
+
+def judge_failed_units(vm: Target, base: dict, cur: dict, result: dict,
+                       failures: list[str], settle: int = 20) -> None:
+    """Each unit that failed under the kernel under test, against the same
+    unit under the stock kernel. One that failed there too is the image's
+    own. One that ran clean there fails the boot. One that did not run there
+    has no baseline -- a timer with a randomized delay starts its service in
+    one boot and not in the other -- so it is started once more, and fails
+    the boot if it fails again. The record keeps each unit's status and
+    journal with the verdict. `restart` returns once a service has started,
+    which is before one that fails a moment later has: the unit is watched
+    for `settle` seconds.
+
+    The stock boot's state comes from its probe for a unit still loaded then,
+    and from the previous boot's journal for one that ran and was unloaded,
+    as a finished oneshot service is."""
+    before = base.get("units", {})
+    judged = result.setdefault("failed_units", [])
+    for unit in cur.get("failed_units", []):
+        name = unit["unit"]
+        q = shlex.quote(name)
+        said = (unit["journal"].splitlines() or [unit["status"][-200:]])[-1]
+        stock = before.get(name)
+        if stock:
+            stock_failed = stock["active"] == "failed"
+        else:
+            past = vm.ssh(f"journalctl -b -1 -u {q} --no-pager "
+                          f"-o short-monotonic -n 40", sudo=True,
+                          timeout=300).stdout
+            past = "\n".join(l for l in past.splitlines()
+                             if l.strip() and not l.startswith("--"))
+            unit["stock_journal"] = past[-3000:]
+            stock = bool(past)
+            stock_failed = bool(re.search(
+                r"Failed with result|Failed to start", past))
+        if stock and stock_failed:
+            verdict, fails = "it failed under the stock kernel as well", False
+        elif stock:
+            verdict, fails = "it ran clean under the stock kernel", True
+        else:
+            vm.ssh(f"systemctl restart {q}", sudo=True, timeout=900)
+            until = time.monotonic() + settle
+            while True:
+                again = vm.ssh(f"systemctl is-failed {q}").stdout.strip()
+                if again == "failed" or time.monotonic() >= until:
+                    break
+                time.sleep(2)
+            unit["retry"] = vm.ssh(
+                f"journalctl -b -u {q} --no-pager -o short-monotonic -n 20",
+                sudo=True, timeout=300).stdout.strip()[-3000:]
+            fails = again == "failed"
+            verdict = ("it did not run under the stock kernel, and "
+                       + ("failed again" if fails else "passed")
+                       + " when started once more")
+            if fails:
+                said = (unit["retry"].splitlines() or [said])[-1]
+        judged.append({**unit, "verdict": verdict})
+        line = f"{name} failed under the kernel under test; {verdict}: {said}"
+        if fails:
+            failures.append(line)
+        else:
+            log(line)
+
+
 def probes(vm: Target) -> dict:
     out: dict = {}
     out["uname"] = vm.ssh("uname -r", check=True).stdout.strip()
@@ -1931,6 +2026,10 @@ def probes(vm: Target) -> dict:
     out["systemd_state"] = state
     out["multi_user"] = vm.ssh(
         "systemctl is-active multi-user.target").stdout.strip()
+    out["units"] = parse_unit_states(vm.ssh(
+        f"systemctl show {UNIT_GLOBS} --no-pager -p Id -p ActiveState "
+        f"-p Result -p InactiveExitTimestampMonotonic", timeout=300).stdout)
+    out["failed_units"] = failed_units(vm)
     lsmod = vm.ssh("lsmod", check=True).stdout.splitlines()[1:]
     out["modules"] = sorted(l.split()[0] for l in lsmod if l.split())
     out["taint"] = vm.ssh("cat /proc/sys/kernel/tainted").stdout.strip()
@@ -2598,11 +2697,7 @@ def assert_boot(args, vm: Target, base: dict, cur: dict, result: dict,
         failures.append(f"multi-user.target: {cur['multi_user']}")
     if cur["systemd_state"] not in ("running", "degraded"):
         failures.append(f"systemd state: {cur['systemd_state']}")
-    if (cur["systemd_state"] == "degraded"
-            and base["systemd_state"] != "degraded"):
-        failed = vm.ssh("systemctl --failed --no-legend").stdout.strip()
-        failures.append(f"systemd degraded under the kernel under test "
-                        f"only: {failed}")
+    judge_failed_units(vm, base, cur, result, failures)
     if cur["taint"] != "0":
         failures.append(f"kernel tainted: {cur['taint']}")
     if cur["dmesg_severe"]:
@@ -3787,6 +3882,60 @@ def _self_test() -> int:
     assert debian[2].endswith("/etc/default/grub.d/99-badc-tcg.cfg && update-grub"), debian
     assert f"device_timeout_sec={TCG_DEVICE_TIMEOUT}" in debian[2], debian
     assert stock_boot_failure("f.qcow2", "tcg", "timed out").startswith("not measured: ")
+
+    # Unit states: only a unit started in this boot has an entry.
+    states = parse_unit_states(
+        "Id=a.service\nActiveState=active\nResult=success\n"
+        "InactiveExitTimestampMonotonic=5\n\n"
+        "Id=never.service\nActiveState=inactive\nResult=success\n"
+        "InactiveExitTimestampMonotonic=0\n\n"
+        "Id=bad.service\nActiveState=failed\nResult=exit-code\n"
+        "InactiveExitTimestampMonotonic=9\n")
+    assert states == {"a.service": {"active": "active", "result": "success"},
+                      "bad.service": {"active": "failed",
+                                      "result": "exit-code"}}, states
+
+    # A failed unit is judged against the same unit under the stock kernel.
+    class Units(Target):
+        def __init__(self, again):
+            self.again, self.asked = again, []
+
+        def ssh(self, cmd, timeout=120, check=False, sudo=False):
+            self.asked.append(cmd)
+            out = "x"
+            if cmd.startswith("systemctl is-failed"):
+                out = self.again
+            elif cmd.startswith("journalctl -b -1"):
+                out = self.past
+            return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    def judged(stock_units, again="active", past="-- No entries --\n"):
+        vm, fails, result = Units(again), [], {}
+        vm.past = past
+        cur = {"failed_units": [{"unit": "t.service", "status": "s",
+                                 "journal": "j1\nlast line"}]}
+        judge_failed_units(vm, {"units": stock_units}, cur, result, fails,
+                           settle=0)
+        return fails, result["failed_units"][0]["verdict"], vm.asked
+
+    fails, verdict, asked = judged({"t.service": {"active": "failed",
+                                                  "result": "exit-code"}})
+    assert not fails and "stock kernel as well" in verdict and not asked
+    fails, verdict, asked = judged({"t.service": {"active": "active",
+                                                  "result": "success"}})
+    assert fails == ["t.service failed under the kernel under test; it ran "
+                     "clean under the stock kernel: last line"], fails
+    fails, verdict, asked = judged({})
+    assert not fails and verdict.endswith("passed when started once more")
+    assert asked[1] == "systemctl restart t.service", asked
+    # A oneshot the stock boot ran and unloaded is read from its journal.
+    fails, verdict, asked = judged({}, past="[ 9.1] systemd[1]: Finished t.\n")
+    assert len(fails) == 1 and "ran clean under the stock" in verdict, verdict
+    fails, verdict, asked = judged(
+        {}, past="[ 9.1] systemd[1]: t.service: Failed with result 'x'.\n")
+    assert not fails and "stock kernel as well" in verdict, verdict
+    fails, verdict, asked = judged({}, again="failed")
+    assert len(fails) == 1 and "failed again when started once more" in fails[0]
 
     exercise.self_test()
     print("linux packages: self-test ok", flush=True)

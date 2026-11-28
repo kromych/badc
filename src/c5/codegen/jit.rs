@@ -823,19 +823,50 @@ mod jit_impl {
         options: &NativeOptions,
         report: &mut dyn FnMut(&Diagnostic),
     ) -> Result<JitUnit, C5Error> {
-        // Lower the compacted image, as every other lowering consumer
-        // does: the static DCE drops functions only a dead data object
-        // reaches, so an uncompacted `.data` keeps relocations against
-        // functions this build never emits. `segregate` is false --
-        // the data region is one flat mapping with no zero-fill tail.
-        let compacted = shadow::compact_program_data(program, target, false, options.optimizes())?;
-        let mut program = compacted.program;
+        use super::super::LowerMode;
+        let options = NativeOptions {
+            in_process: true,
+            ..options.clone()
+        };
+        let mut program = program.clone();
         // The JIT fills each import's slot with the library's address, so
         // `&puts` and a data slot naming it take that slot's value, as in an
         // image whose loader binds the slots (C99 6.5.9p6).
         program.bind_trampoline_slots = true;
-        let mut build = lower_for_jit(&program, target, options.clone())?;
-        for d in &build.diagnostics {
+        // Lower the compacted image, as every other lowering consumer
+        // does: the static DCE drops functions only a dead data object
+        // reaches, so an uncompacted `.data` keeps relocations against
+        // functions this build never emits. The data region is one flat
+        // mapping with no zero-fill tail. The probe's bodies are the ones
+        // lowered, moved to the packed layout.
+        let whole = program.image_len() == 0
+            || program.finished_functions.is_empty()
+            || shadow::data_dce_disabled();
+        let (program, prebuilt, probed) = if whole {
+            program.data.resize(program.image_len(), 0);
+            program.zero_fill_len = 0;
+            (program, None, Vec::new())
+        } else {
+            let imports = ResolvedImports::resolve(&program)?;
+            let mode = LowerMode::DataLivenessProbe;
+            let probe =
+                super::super::lower_arch(&program, target, options.clone(), &imports, None, mode)?;
+            let mut found = probe
+                .data_liveness
+                .expect("the liveness probe always reports");
+            let identity = shadow::DataMap::identity(&program);
+            let (packed, _, _) = shadow::apply_data_liveness(
+                program,
+                &found.sets,
+                &found.sets.func_pcs,
+                shadow::ZeroFill::Off,
+                true,
+                Some((&mut found.ssa.funcs, &identity)),
+            );
+            (packed, Some(found.ssa), probe.diagnostics)
+        };
+        let mut build = lower_for_jit(&program, target, options, prebuilt)?;
+        for d in probed.iter().chain(&build.diagnostics) {
             report(d);
         }
         // TODO: register unwind data with the language handler for JIT code.
@@ -1940,23 +1971,23 @@ mod jit_impl {
         program: &Program,
         target: Target,
         options: NativeOptions,
+        prebuilt: Option<shadow::PrebuiltSsa>,
     ) -> Result<Build, C5Error> {
         // Same plumbing as `super::lower_for`: resolve once, lower
         // with that view, then stitch the imports back onto the
         // returned `Build` so the JIT loader can populate its
         // fake-GOT region from the same enumeration the lowering
-        // saw.
-        let imports = ResolvedImports::resolve(program)?;
-        let options = NativeOptions {
-            in_process: true,
-            ..options
+        // saw. Prebuilt bodies, not the ASTs, say which imports are used.
+        let imports = match &prebuilt {
+            Some(p) => ResolvedImports::resolve_with(program, &p.funcs)?,
+            None => ResolvedImports::resolve(program)?,
         };
         let mut build = crate::c5::codegen::lower_arch(
             program,
             target,
             options,
             &imports,
-            None,
+            prebuilt,
             crate::c5::codegen::LowerMode::Full,
         )?;
         build.imports = imports;

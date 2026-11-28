@@ -375,6 +375,13 @@ pub(crate) fn produce_ssa_funcs(
     )
 }
 
+// The units whose ASTs this thread walked into SSA, for a test that a
+// lowering walks its unit once.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static SSA_BUILDS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// [`produce_ssa_funcs`] over the graph a lowering builds once.
 pub(crate) fn produce_ssa_funcs_on(
     graph: &ReachGraph,
@@ -382,6 +389,8 @@ pub(crate) fn produce_ssa_funcs_on(
     optimize: bool,
     jump_tables: bool,
 ) -> Result<Vec<FunctionSsa>, C5Error> {
+    #[cfg(test)]
+    SSA_BUILDS.with(|n| n.set(n.get() + 1));
     let program = graph.program;
     if !program.finished_functions.is_empty() {
         // The AST-level pass mirrors compute_live_sets and drops the
@@ -1109,6 +1118,7 @@ pub(crate) fn data_dce_disabled() -> bool {
 }
 
 /// What [`compact_program_data`] produced.
+#[cfg(test)]
 pub(crate) struct Compaction {
     pub program: Program,
     /// Size of the zero-fill region the packed layout moved past the
@@ -1125,7 +1135,9 @@ pub(crate) struct Compaction {
 /// and `__func__` arrays that only those functions named. Live objects
 /// keep their 8-byte alignment (the maximum badc lays `.data` out at) by
 /// aligning each packed interval base. `tls_data` is a separate segment
-/// and is left unchanged.
+/// and is left unchanged. The lowerings compact from their own liveness
+/// probe; this entry serves the tests of the packing.
+#[cfg(test)]
 pub(crate) fn compact_program_data(
     program: &Program,
     target: Target,

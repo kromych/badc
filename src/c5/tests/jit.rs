@@ -428,6 +428,30 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
     .expect("jit_run_with_options failed")
 }
 
+/// The JIT walks a unit's ASTs into SSA once: the bodies its data-liveness
+/// probe builds are the ones it lowers, moved to the packed data layout, as
+/// in the native lowering. The data a dropped function alone names is
+/// packed away either way, so the string the kept one reads still prints.
+#[test]
+fn the_jit_builds_a_units_ssa_once() {
+    use crate::c5::codegen::ssa::shadow::SSA_BUILDS;
+    let src = "static int unused(void) { return printf(\"%s\", \"dropped\"); }\n\
+               static const char *word(int i) { return i ? \"kept\" : \"none\"; }\n\
+               int main(int argc, char **argv) { return word(argc)[0] == 'k' ? 42 : 1; }\n";
+    let program = Compiler::new(super::with_prelude(src))
+        .compile()
+        .expect("compile failed");
+    for opts in [NativeOptions::new(), NativeOptions::new().with_optimize()] {
+        let before = SSA_BUILDS.with(|n| n.get());
+        let exit = beside_others(src, || {
+            jit_run_with_options(&program, &["once".to_string()], opts, &mut |_| {})
+        })
+        .expect("jit_run_with_options failed");
+        assert_eq!(exit, 42);
+        assert_eq!(SSA_BUILDS.with(|n| n.get()) - before, 1);
+    }
+}
+
 // ---- Smoke tests, same shapes as src/c5/tests/native_elf.rs but
 //      driven through the JIT loader. ----
 

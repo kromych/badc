@@ -2206,6 +2206,24 @@ fn the_tree_depth_limit_follows_the_compile_stack() {
     assert_eq!(expr_depth_for_stack(64 << 20), 4_096);
 }
 
+/// A run of adjacent string literals is one literal with the encoding
+/// prefix any part carries (C99 6.4.5p4), so the first part surveys the
+/// run. A run found to carry none is remembered, and its later parts do
+/// not survey its rest again; a run after it is surveyed on its own.
+#[test]
+fn a_string_run_after_an_unprefixed_run_keeps_its_own_prefix() {
+    expect_compiles(
+        "#include <stddef.h>\n\
+         _Static_assert(sizeof(\"ab\" \"cd\" \"ef\") == 7, \"narrow\");\n\
+         _Static_assert(sizeof(\"ab\" L\"cd\") == 5 * sizeof(wchar_t), \"wide later\");\n\
+         _Static_assert(sizeof(L\"ab\" \"cd\") == 5 * sizeof(wchar_t), \"wide first\");\n\
+         _Static_assert(sizeof(\"ab\" \"cd\") == 5, \"narrow again\");\n\
+         _Static_assert(sizeof(\"a\" u\"b\" \"c\") == 4 * 2, \"char16\");\n\
+         int main(void) { return 0; }\n",
+        "string runs",
+    );
+}
+
 #[test]
 fn a_parenthesized_constant_initializer_is_parsed_once_per_level() {
     // Tokens advanced over, rewinds included, grow with the depth of the

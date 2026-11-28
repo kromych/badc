@@ -5944,6 +5944,24 @@ fn a_long_logical_chain_folds_each_operand_once() {
     );
 }
 
+/// Thousands of adjacent string literals: a text written a line a
+/// literal. Each part is a token, and the lexer surveyed the rest of the
+/// run at each for an encoding prefix; it remembers a run it found none
+/// in. Eight times the parts take under 24 times the compile's thread CPU
+/// time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn adjacent_string_literals_are_surveyed_once_a_run() {
+    let source = |n: usize| {
+        let parts: Vec<String> = (0..n)
+            .map(|i| format!("\"line {i} of the text\\n\""))
+            .collect();
+        format!("const char *text = {};\n", parts.join("\n    "))
+    };
+    let growth = compile_growth(source, (2000, 16000), false);
+    assert!(growth < 24.0, "8x the parts took {growth:.1}x the CPU time");
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

@@ -720,6 +720,11 @@ lexer! {
         /// The offset of every newline of `src`, built on the first
         /// [`Self::position_at`], so a position costs the same on any line.
         newlines: core::cell::OnceCell<Vec<u32>>,
+        /// The last run of adjacent string literals surveyed and found to
+        /// carry no encoding prefix, as offsets into `src`: each of its
+        /// parts is lexed as a token of its own and would survey the rest
+        /// of the run again.
+        narrow_run: (usize, usize),
         /// Whether the Microsoft sized integer suffixes are taken (the PE
         /// targets). Set from the target after construction.
         pub ms_int_suffixes: bool,
@@ -912,6 +917,7 @@ impl Lexer {
             src,
             line_index: core::cell::OnceCell::new(),
             newlines: core::cell::OnceCell::new(),
+            narrow_run: (0, 0),
             pos: 0,
             tok_start: 0,
             line: 1,
@@ -1133,8 +1139,8 @@ impl Lexer {
     /// prefixed parts one literal carrying that prefix; two different
     /// prefixes in one run have no defined result and are rejected. Scans
     /// without consuming: the parts are lexed afterwards at the width this
-    /// resolves to.
-    fn survey_string_run(&self, at: usize) -> Result<StrPrefix, C5Error> {
+    /// resolves to. Returns the offset past the run as well.
+    fn survey_string_run(&self, at: usize) -> Result<(StrPrefix, usize), C5Error> {
         let mut pos = at;
         let mut line = self.line;
         let mut found = StrPrefix::None;
@@ -1165,7 +1171,7 @@ impl Lexer {
             loop {
                 match self.src.get(pos) {
                     // Unterminated: the part lexer reports it.
-                    None => return Ok(found),
+                    None => return Ok((found, pos)),
                     Some(&b'\\') => pos += 2,
                     Some(&b'"') => {
                         pos += 1;
@@ -1185,7 +1191,7 @@ impl Lexer {
                 pos += 1;
             }
         }
-        Ok(found)
+        Ok((found, pos))
     }
 
     /// Code point named by a universal character name whose `\u` / `\U`
@@ -2476,7 +2482,16 @@ impl Lexer {
                 // C99 6.4.5p4: a run whose first part is unprefixed is
                 // still one literal carrying a later part's prefix.
                 if c == '"' {
-                    let prefix = self.survey_string_run(self.pos - 1)?;
+                    let at = self.pos - 1;
+                    let prefix = if (self.narrow_run.0..self.narrow_run.1).contains(&at) {
+                        StrPrefix::None
+                    } else {
+                        let (prefix, end) = self.survey_string_run(at)?;
+                        if prefix == StrPrefix::None {
+                            self.narrow_run = (at, end);
+                        }
+                        prefix
+                    };
                     let elem_bytes = self.string_prefix_width(prefix);
                     if elem_bytes > 1 {
                         self.pos -= 1;

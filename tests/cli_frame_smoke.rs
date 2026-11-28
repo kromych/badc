@@ -1376,3 +1376,40 @@ fn stack_protector_notes_the_buffers_gcc_notes() {
     }
     assert!(notes(&["-fstack-protector"]).is_empty());
 }
+
+/// The driver's stack holds the walk of the deepest expression tree the
+/// parser accepts. A sum of 20,000 `int` terms is a tree 40,000 deep, built
+/// in a loop the nesting limit does not count: it compiled in a release
+/// build and overflowed the stack in a debug one. One past the limit is
+/// refused by name.
+#[test]
+fn a_long_operator_chain_compiles_and_one_past_the_limit_is_refused() {
+    let dir = tempdir("operator-chain");
+    let unit = |terms: usize| {
+        let sum = vec!["x"; terms].join(" + ");
+        format!("int f(int x) {{ return {sum}; }}\n")
+    };
+    let src = dir.join("chain.c");
+    std::fs::write(&src, unit(20_000)).expect("write source");
+    let obj = dir.join("chain.o");
+    run(
+        badc().args(["-q", "-c"]).arg(&src).arg("-o").arg(&obj),
+        "compile a long chain",
+    );
+    assert!(obj.metadata().is_ok_and(|m| m.len() > 0), "no object");
+    std::fs::write(&src, unit(40_000)).expect("write source");
+    let refused = badc()
+        .args(["-q", "-c"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .output()
+        .expect("run badc");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success()
+            && stderr.contains("expression nesting too deep: more than 65536")
+            && stderr.contains("[B4002]"),
+        "{stderr}"
+    );
+}

@@ -999,9 +999,24 @@ pub(crate) struct AsmBlockAst {
     pub cleanups: Vec<Vec<StmtId>>,
 }
 
+/// The tallest an expression tree may be. An operator or postfix chain is
+/// built in a loop, so the parser's nesting limit does not bound it, and a
+/// walk of the tree recurses once a level; the driver's stack is sized for
+/// this many.
+pub(crate) const MAX_EXPR_DEPTH: u32 = 65_536;
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Ast {
     pub exprs: Vec<Expr>,
+    /// The height of each expression's tree: one more than its tallest
+    /// operand's. Same length as `exprs`.
+    pub(crate) expr_depth: Vec<u32>,
+    /// `exprs.len()` at the entry of each open level of parser nesting. An
+    /// expression that holds others out of its own fields is built inside
+    /// the level its contents were parsed in.
+    pub(crate) nest_marks: Vec<u32>,
+    /// Set once a tree is taller than [`MAX_EXPR_DEPTH`].
+    pub(crate) too_deep: bool,
     pub stmts: Vec<Stmt>,
     pub decls: Vec<Decl>,
     /// Extended inline-asm descriptors, indexed by [`Expr::InlineAsm`].
@@ -1187,6 +1202,82 @@ macro_rules! visit_data_offsets {
     };
 }
 
+impl Expr {
+    /// Call `f` with each operand. `false` for an expression that holds
+    /// others out of its own fields -- the block of a statement expression,
+    /// the initializer of a compound literal, the operands of an `asm`.
+    fn operands(&self, mut f: impl FnMut(ExprId)) -> bool {
+        match self {
+            Expr::IntLit { .. }
+            | Expr::FloatLit { .. }
+            | Expr::StrLit { .. }
+            | Expr::Ident { .. }
+            | Expr::LabelAddr(_)
+            | Expr::VlaBase { .. }
+            | Expr::VlaSizeof { .. } => {}
+            Expr::Unary { child, .. } | Expr::Cast { child, .. } => f(*child),
+            Expr::Member { obj, .. } => f(*obj),
+            Expr::PreInc { lvalue, .. } | Expr::PostInc { lvalue, .. } => f(*lvalue),
+            Expr::Binary { lhs, rhs, .. }
+            | Expr::Assign { lhs, rhs, .. }
+            | Expr::CompoundAssign { lhs, rhs, .. }
+            | Expr::Comma { lhs, rhs, .. }
+            | Expr::ShortCircuit { lhs, rhs, .. } => {
+                f(*lhs);
+                f(*rhs);
+            }
+            Expr::Index { array, idx, .. } => {
+                f(*array);
+                f(*idx);
+            }
+            Expr::BitfieldAssign { obj, rhs, .. } => {
+                f(*obj);
+                f(*rhs);
+            }
+            Expr::ShuffleVector { a, b, .. } => {
+                f(*a);
+                f(*b);
+            }
+            Expr::MemTransfer { dst, src, .. } => {
+                f(*dst);
+                f(*src);
+            }
+            Expr::Ternary {
+                cond,
+                then_e,
+                else_e,
+                ..
+            } => {
+                f(*cond);
+                f(*then_e);
+                f(*else_e);
+            }
+            Expr::CheckedArith { a, b, dst, .. } => {
+                f(*a);
+                f(*b);
+                f(*dst);
+            }
+            Expr::MemLoop { a, b, len, .. } => {
+                f(*a);
+                f(*b);
+                f(*len);
+            }
+            Expr::Call { callee, args, .. } => {
+                f(*callee);
+                args.iter().for_each(|&a| f(a));
+            }
+            Expr::Intrinsic { args, .. }
+            | Expr::Atomic { args, .. }
+            | Expr::Simd { args, .. }
+            | Expr::MsIntrinsic { args, .. } => args.iter().for_each(|&a| f(a)),
+            Expr::CompoundLiteral { .. } | Expr::StmtExpr { .. } | Expr::InlineAsm(_) => {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 impl Ast {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -1194,6 +1285,19 @@ impl Ast {
 
     pub(crate) fn push_expr(&mut self, e: Expr, src: SrcPos) -> ExprId {
         let id = self.exprs.len() as ExprId;
+        let depths = &self.expr_depth;
+        let mut below = 0u32;
+        let own = e.operands(|op| {
+            below = below.max(depths.get(op as usize).copied().unwrap_or(0));
+        });
+        if !own {
+            // What it holds was built since the level it is parsed in opened.
+            let mark = self.nest_marks.last().map_or(0, |&m| m as usize);
+            let inside = &depths[mark.min(depths.len())..];
+            below = inside.iter().copied().max().unwrap_or(0);
+        }
+        self.too_deep |= below >= MAX_EXPR_DEPTH;
+        self.expr_depth.push(below + 1);
         self.exprs.push(e);
         self.expr_src.push(src);
         id

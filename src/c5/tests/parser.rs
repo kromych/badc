@@ -2178,6 +2178,22 @@ fn deep_expression_nesting_is_diagnosed() {
     expect_compile_error_on_big_stack(src, "expression nesting too deep");
 }
 
+/// An operator or postfix chain is parsed in a loop, so the nesting limit
+/// does not count it, and its tree is as deep as the chain is long: the
+/// height each node records bounds it, where a walk of the tree overflowed
+/// the stack. An `int` addition takes two levels, a `->` one.
+#[test]
+fn an_operator_chain_past_the_tree_depth_limit_is_diagnosed() {
+    let sum = alloc::vec!["x"; 40_000].join(" + ");
+    let chain = "->n".repeat(70_000);
+    for src in [
+        format!("int f(int x) {{ return {sum}; }}"),
+        format!("struct S {{ struct S *n; int v; }}; int f(struct S *s) {{ return s{chain}->v; }}"),
+    ] {
+        expect_compile_error_on_big_stack(src, "expression nesting too deep: more than 65536");
+    }
+}
+
 #[test]
 fn a_parenthesized_constant_initializer_is_parsed_once_per_level() {
     // Tokens advanced over, rewinds included, grow with the depth of the

@@ -76,6 +76,14 @@ impl Compiler {
     // ---- Lexer plumbing ----
 
     pub(super) fn next(&mut self) -> Result<(), C5Error> {
+        // An operator or postfix chain is built in a loop, a token at a time.
+        if self.ast.too_deep {
+            let most = super::super::ast::MAX_EXPR_DEPTH;
+            return Err(self.compile_err(
+                Code::LIMIT,
+                alloc::format!("expression nesting too deep: more than {most} levels of operands"),
+            ));
+        }
         let prev_tk = self.lex.tk;
         let pre_len = self.data.len() as i64;
         #[cfg(test)]

@@ -210,6 +210,12 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   (`-std=c89` through `-std=c17`, `-std=iso9899:*`) and under `-trigraphs` or
   `-ftrigraphs`; `-fno-trigraphs` turns them off. The default dialect, the
   GNU dialects, and C23, which removed them, keep `??` sequences as written.
+- Translation limits (5.2.4.1): blocks, parenthesized expressions,
+  declarators and initializer lists nest 512 deep together, where the
+  standard asks for 127 and 63. An expression's tree is at most 65,536
+  levels deep however it is written: a chain of one operator adds a level
+  a term, two for an `int` addition. A unit past either limit is refused
+  with B4002.
 - `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows.
 - `<uchar.h>` (7.28) on every target. glibc defines its conversions; on macOS
   and Windows badc's runtime defines them over `mbrtowc` and `wcrtomb`. A

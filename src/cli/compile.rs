@@ -11,11 +11,15 @@ use super::options::SourceKind;
 /// Native-stack reservation shared by the driver thread and every
 /// `--jobs` compile worker. The parser caps nesting at `MAX_NEST_DEPTH`
 /// (512); at a measured ~33 KiB/level a debug build's deepest
-/// diagnosable unit needs ~24 MiB, so 64 MiB holds a cross-ISA margin.
+/// diagnosable unit needs ~24 MiB. An expression tree is capped at
+/// `MAX_EXPR_DEPTH` (65,536) levels, and the walk of an `int` sum, two
+/// levels a term, overflowed 64 MiB at 7,900 terms in a debug build on
+/// aarch64 and at 26,700 in a release one: 4.1 KiB a level and 270 MiB
+/// at the cap, so 1 GiB holds both with a cross-ISA margin.
 /// A worker must match the driver, else a deep unit overflows only
 /// under `--jobs`; the reservation is lazily committed, so resident
 /// stack stays at what the compile touches.
-pub(crate) const DRIVER_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const DRIVER_STACK_SIZE: usize = 1024 * 1024 * 1024;
 
 /// The `-D` list one translation unit preprocesses under. A `.S` has
 /// `__ASSEMBLER__` predefined, and a header shared with assembly gates its

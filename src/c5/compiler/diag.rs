@@ -831,7 +831,9 @@ impl Compiler {
             );
         }
         self.nest_depth += 1;
+        self.ast.nest_marks.push(self.ast.exprs.len() as u32);
         let r = f(self);
+        self.ast.nest_marks.pop();
         self.nest_depth -= 1;
         r
     }

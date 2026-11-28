@@ -1386,10 +1386,66 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         )
     };
     // A location: a pointer base, or a frame slot by its offset.
-    #[derive(Clone, Copy, PartialEq)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum At {
         Base(ValueId),
         Slot(i64),
+    }
+    // The byte ranges the later stores of a block write, by location and
+    // start. A store's range is at most 255 bytes, so the ranges that can
+    // cover or overlap given bytes start within 255 of them; a zero fill's
+    // may be longer, and those few are searched.
+    #[derive(Default)]
+    struct Written {
+        near: hashbrown::HashMap<At, BTreeSet<(i64, i64)>>,
+        wide: Vec<(At, i64, i64)>,
+    }
+    const NEAR: i64 = u8::MAX as i64;
+    impl Written {
+        /// Whether one range covers `w` bytes at `at` of `base`.
+        fn covers(&self, base: At, at: i64, w: i64) -> bool {
+            let covers = |a: i64, aw: i64| a <= at && at + w <= a + aw;
+            self.wide
+                .iter()
+                .any(|&(b, a, aw)| b == base && covers(a, aw))
+                || (0..=NEAR).contains(&w)
+                    && self.near.get(&base).is_some_and(|held| {
+                        let from = (at.saturating_add(w).saturating_sub(NEAR), 0);
+                        held.range(from..=(at, NEAR)).any(|&(a, aw)| covers(a, aw))
+                    })
+        }
+
+        fn push(&mut self, base: At, at: i64, w: i64) {
+            if w > NEAR {
+                self.wide.push((base, at, w));
+            } else {
+                self.near.entry(base).or_default().insert((at, w));
+            }
+        }
+
+        /// Keep the ranges of `base` that `w` bytes at `at` do not overlap.
+        fn keep_apart(&mut self, base: At, at: i64, w: i64) {
+            let apart = |a: i64, aw: i64| !(a < at + w && at < a + aw);
+            self.wide.retain(|&(b, a, aw)| b == base && apart(a, aw));
+            self.near.retain(|b, _| *b == base);
+            if w > 0
+                && let Some(held) = self.near.get_mut(&base)
+            {
+                let window = (at.saturating_sub(NEAR), 0)..(at.saturating_add(w), 0);
+                let hit: Vec<(i64, i64)> = (held.range(window))
+                    .filter(|&&(a, aw)| !apart(a, aw))
+                    .copied()
+                    .collect();
+                for r in hit {
+                    held.remove(&r);
+                }
+            }
+        }
+
+        fn clear(&mut self) {
+            self.near.clear();
+            self.wide.clear();
+        }
     }
     let through = |addr: ValueId, disp: i32| {
         let (base, at) = base_disp(func, addr, disp);
@@ -1397,8 +1453,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
     };
     let mut dead = Vec::new();
     for block in &func.blocks {
-        // The byte ranges the block's later stores write, by location.
-        let mut written: Vec<(At, i64, i64)> = Vec::new();
+        let mut written = Written::default();
         for i in block.inst_range.clone().rev() {
             let store = match func.insts[i as usize] {
                 Inst::Store {
@@ -1428,15 +1483,12 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                 _ => None,
             };
             if let Some(((base, at), w, used)) = store {
-                if written
-                    .iter()
-                    .any(|&(b, a, aw)| b == base && a <= at && at + w <= a + aw)
-                {
+                if written.covers(base, at, w) {
                     if !used {
                         dead.push(i);
                     }
                 } else {
-                    written.push((base, at, w));
+                    written.push(base, at, w);
                 }
                 continue;
             }
@@ -1459,7 +1511,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
             };
             if let Some(((base, at), kind)) = read {
                 let w = i64::from(load_width(kind));
-                written.retain(|&(b, a, aw)| b == base && !(a < at + w && at < a + aw));
+                written.keep_apart(base, at, w);
                 continue;
             }
             match func.insts[i as usize] {

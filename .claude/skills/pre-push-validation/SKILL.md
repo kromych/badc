@@ -21,6 +21,12 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
   * on the Linux lanes, `cargo clippy` with `--features full` and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
     checks, as CI's `fmt + clippy` job runs both
+  * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
+    job runs it: the default build, no features, each feature of Cargo.toml
+    alone, the examples and all features, with warnings as errors, in
+    `target/feature-combos`. The library-only rows are `cargo check`. Every
+    other build of the gate is `full`, so an item only a slimmer
+    configuration leaves unused passed all five lanes and failed that job.
   * `cargo test`
   * `cargo test --release` over all test targets (release exercises the JIT + native
     fixture-parity paths that debug builds skip; the integration suites under

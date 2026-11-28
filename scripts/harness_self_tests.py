@@ -32,6 +32,7 @@ CHECKS = [
     ["scripts/snapshots.py", "--self-test"],
     ["scripts/validate_local_boxes.py", "--self-test"],
     ["scripts/cargo_test.py", "--self-test"],
+    ["scripts/feature_combos.py", "--self-test"],
     ["tests/perf/run.py", "--self-test"],
     ["scripts/perf_publish.py", "--self-test"],
     ["scripts/perf_backfill.py", "--self-test"],

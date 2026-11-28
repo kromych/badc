@@ -1035,25 +1035,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: features
-      # Explicit matrix of feature flags. Each row mirrors a way a real
-      # consumer might depend on the crate. If you add a new feature to
-      # Cargo.toml, add a row here so an empty / single-feature config
-      # can't silently regress.
-      - name: default (std)
-        run: cargo build --locked --verbose
-      - name: --no-default-features --lib
-        run: cargo build --locked --no-default-features --lib --verbose
-      # Each gate alone on top of the default, and the examples the
-      # default builds.
-      - name: each feature alone
-        run: |
-          for f in headers optimizer target-aarch64 target-x86_64 inline-asm assembler native-emit debuginfo linker; do
-            cargo build --locked --lib --features "$f"
-          done
-      - name: examples
-        run: cargo build --locked --examples
-      - name: --all-features
-        run: cargo build --locked --all-features --verbose
+      # Each row is a way a consumer can depend on the crate: the default,
+      # no features, each feature of Cargo.toml alone, the examples, all
+      # features. The script reads the features from Cargo.toml, and the
+      # local gate's Linux lanes run it too.
+      - name: every feature configuration
+        run: python3 scripts/feature_combos.py
       # `cargo publish` verifies the tarball with default features only;
       # this builds it with the feature-gated modules `cargo install` uses.
       - name: cargo package --all-features

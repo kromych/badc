@@ -23,15 +23,12 @@
 //! mprotect, optimizer -- runs on `extern crate alloc`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
-// Without `native-emit` the on-disk writers are gated out, leaving
-// their support code (the `Machine` enum, `lower_for`, reloc tables,
-// per-binding metadata read only by the writers) unreferenced; without
-// `linker` (which implies `native-emit`) so is the link's (the relocation
-// kinds it applies, the symbol-version reader, the link map's placement
-// record). Those configurations are deliberate slim builds, so allow the
-// dead code rather than gating each field and helper individually; the
-// `full` build keeps the lint.
-#![cfg_attr(not(feature = "linker"), allow(dead_code))]
+// A build without a feature of `full` gates out the users of code it
+// still compiles: the writers' support without `native-emit`, the link's
+// without `linker`, the emitter for the other architecture without its
+// `target-*`. Those are deliberate slim builds, so they allow the dead
+// code rather than gate each item; the `full` build keeps the lint.
+#![cfg_attr(not(feature = "full"), allow(dead_code))]
 // `+` and `-` at the start of a doc-comment line are heavy-use
 // markdown bullets in this codebase's narrative comments
 // (declarator / parser shapes, ABI option-bit lists). Rust 1.95

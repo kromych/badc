@@ -635,6 +635,9 @@ def posix_steps(
         steps.append("step cargo clippy --all-targets --features full -- -D warnings")
         # The harness self-checks of the same CI job.
         steps.append("step python3 scripts/harness_self_tests.py")
+        # CI's `feature combos` job: every other build here is `full`, where
+        # an item only a slimmer configuration leaves unused is still used.
+        steps.append("step python3 scripts/feature_combos.py")
     # cargo passes a test binary that exits 0 before its last test, which a
     # test running C code in-process can make it do; cargo_test.py fails it.
     steps += [

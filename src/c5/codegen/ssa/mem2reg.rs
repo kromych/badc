@@ -2656,7 +2656,8 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
             redirect[load_id as usize] = Some(x);
         }
     }
-    store_ids.retain(|id| !marked_stores.contains(id));
+    let marked: hashbrown::HashSet<u32> = marked_stores.iter().copied().collect();
+    store_ids.retain(|id| !marked.contains(id));
 
     // Narrow loads keep their own id but become an extension of the
     // reaching value, so their consumers read the same low bytes the

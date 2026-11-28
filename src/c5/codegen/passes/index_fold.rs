@@ -638,6 +638,8 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
     use crate::c5::ir::BlockId;
     let mut steps: Vec<(BlockId, ValueId, ValueId, i64)> = Vec::new();
+    // The first step of a value in a block is the one taken.
+    let mut stepped_in: hashbrown::HashSet<(BlockId, ValueId)> = hashbrown::HashSet::new();
     for (b, block) in func.blocks.iter().enumerate() {
         for q in block.inst_range.clone() {
             let (p, k) = match func.insts[q as usize] {
@@ -660,7 +662,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
             if k != 0
                 && (p as usize) < func.insts.len()
                 && !set_again(&func.insts[p as usize])
-                && !steps.iter().any(|s| s.0 == b as BlockId && s.2 == p)
+                && stepped_in.insert((b as BlockId, p))
             {
                 steps.push((b as BlockId, q, p, k));
             }

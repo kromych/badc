@@ -67,12 +67,12 @@
 //! nor seeds on either discipline.
 
 use super::value_range;
-use crate::c5::codegen::ssa::alias::{Access, Alias};
+use crate::c5::codegen::ssa::alias::{Access, Alias, Term};
 use crate::c5::codegen::ssa::mem2reg::address_free_slots;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
 };
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 /// Access width in bytes for a load kind.
@@ -227,6 +227,160 @@ struct Entry {
     /// load kind's extension; `None` for a store-origin entry, whose
     /// value is the raw stored register.
     load_kind: Option<LoadKind>,
+}
+
+/// A pointer entry's place: its address, displacement and width.
+type Place = (ValueId, i32, u8);
+/// The terms of an address form (`Access::terms`).
+type Terms = alloc::rc::Rc<[(Term, i64)]>;
+/// An entry with its address form's terms and constant, when it has one.
+type Held = (Entry, Option<(Terms, i64)>);
+
+/// The pointer entries of a block. A location has one entry, found by its
+/// place. A store drops what it may write: the entries of its address are
+/// ordered by the bytes they name, and the entries whose address form has
+/// the store's terms by the form's constant, so the store examines those
+/// its bytes can overlap and the entries of other forms, not every entry.
+#[derive(Clone, Default)]
+struct PtrTable {
+    by_addr: hashbrown::HashMap<ValueId, BTreeMap<(i32, u8), Held>>,
+    /// The places of the entries with an address form, by its terms and
+    /// then its constant.
+    by_form: BTreeMap<Terms, BTreeSet<(i64, Place)>>,
+    /// The places of the entries without one.
+    formless: BTreeSet<Place>,
+}
+
+impl PtrTable {
+    fn find(&self, addr: ValueId, disp: i32, width: u8) -> Option<Entry> {
+        Some(self.by_addr.get(&addr)?.get(&(disp, width))?.0)
+    }
+
+    /// The entries at `addr` with displacement `disp`, of any width.
+    fn at(&self, addr: ValueId, disp: i32) -> impl Iterator<Item = &Entry> {
+        (self.by_addr.get(&addr).into_iter())
+            .flat_map(move |m| m.range((disp, 0)..=(disp, u8::MAX)))
+            .map(|(_, held)| &held.0)
+    }
+
+    /// Hold `e`, which `access` reads or writes, for its location, in place
+    /// of what was held for it.
+    fn record(&mut self, e: Entry, access: Option<&Access>) {
+        let place = (e.addr, e.disp, e.width);
+        self.remove(place);
+        let form = access.map(|a| {
+            let terms = match self.by_form.get_key_value(a.terms()) {
+                Some((terms, _)) => terms.clone(),
+                None => Terms::from(a.terms()),
+            };
+            (self.by_form.entry(terms.clone()).or_default()).insert((a.constant(), place));
+            (terms, a.constant())
+        });
+        if form.is_none() {
+            self.formless.insert(place);
+        }
+        (self.by_addr.entry(e.addr).or_default()).insert((e.disp, e.width), (e, form));
+    }
+
+    fn remove(&mut self, place: Place) {
+        let Some(held) = self.by_addr.get_mut(&place.0) else {
+            return;
+        };
+        let Some((_, form)) = held.remove(&(place.1, place.2)) else {
+            return;
+        };
+        if held.is_empty() {
+            self.by_addr.remove(&place.0);
+        }
+        match form {
+            Some((terms, c)) => {
+                if let Some(group) = self.by_form.get_mut(&terms) {
+                    group.remove(&(c, place));
+                    if group.is_empty() {
+                        self.by_form.remove(&terms);
+                    }
+                }
+            }
+            None => {
+                self.formless.remove(&place);
+            }
+        }
+    }
+
+    /// Drop what a store of `width` bytes at `addr + disp` may write. An
+    /// entry stays when it names other bytes of `addr`, or when `apart`,
+    /// which is asked only of an entry with an address form, says the
+    /// store, whose access is `written`, cannot reach it. An entry whose
+    /// form has the store's terms is apart unless its constant is within a
+    /// width of the store's, modulo 2^64 (`Alias::disjoint`).
+    fn kill(
+        &mut self,
+        (addr, disp, width): Place,
+        written: Option<&Access>,
+        mut apart: impl FnMut(&Entry) -> bool,
+    ) {
+        let other_bytes = |p: Place| p.0 == addr && !overlaps(p.1, p.2, disp, width);
+        let mut gone: Vec<Place> = Vec::new();
+        let Some(s) = written else {
+            for (&a, held) in &self.by_addr {
+                gone.extend(
+                    (held.keys())
+                        .map(|&(d, w)| (a, d, w))
+                        .filter(|&p| !other_bytes(p)),
+                );
+            }
+            for p in gone {
+                self.remove(p);
+            }
+            return;
+        };
+        gone.extend(self.formless.iter().copied().filter(|&p| !other_bytes(p)));
+        // The entries `apart` is asked of.
+        let mut asked: Vec<Place> = Vec::new();
+        for (terms, group) in &self.by_form {
+            if **terms != *s.terms() {
+                asked.extend(group.iter().map(|&(_, p)| p));
+                continue;
+            }
+            // An entry is at most 255 bytes wide.
+            let lo = s.constant().wrapping_sub(i64::from(u8::MAX));
+            let hi = s.constant().wrapping_add(s.width() as i64);
+            let (first, last) = ((0, i32::MIN, 0), (ValueId::MAX, i32::MAX, u8::MAX));
+            if lo <= hi {
+                asked.extend(group.range((lo, first)..=(hi, last)).map(|&(_, p)| p));
+            } else {
+                asked.extend(group.range((lo, first)..).map(|&(_, p)| p));
+                asked.extend(group.range(..=(hi, last)).map(|&(_, p)| p));
+            }
+        }
+        for p in asked {
+            if !other_bytes(p) && !apart(&self.by_addr[&p.0][&(p.1, p.2)].0) {
+                gone.push(p);
+            }
+        }
+        // The rule, asked of every entry.
+        #[cfg(debug_assertions)]
+        {
+            let mut all: BTreeSet<Place> = BTreeSet::new();
+            for (&a, held) in &self.by_addr {
+                for (&(d, w), (e, form)) in held {
+                    if !other_bytes((a, d, w)) && !(form.is_some() && apart(e)) {
+                        all.insert((a, d, w));
+                    }
+                }
+            }
+            debug_assert_eq!(all, gone.iter().copied().collect::<BTreeSet<Place>>());
+        }
+        for p in gone {
+            self.remove(p);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_addr.clear();
+        self.by_form.clear();
+        self.formless.clear();
+    }
 }
 
 /// A known-available frame-slot value within the current extended block: the
@@ -472,7 +626,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 .fits(kind);
         (kind, fit)
     };
-    type Tables = (Vec<Entry>, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
+    type Tables = (PtrTable, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
     let mut exits: Vec<Option<Tables>> = alloc::vec![None; func.blocks.len()];
     for b in 0..func.blocks.len() {
         let range = func.blocks[b].inst_range.clone();
@@ -508,7 +662,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 align,
             } = func.insts[i]
                 && let Some((value, kind)) = table
-                    .iter()
+                    .at(src, 0)
                     .find_map(|e| {
                         let Inst::Store {
                             addr, value, kind, ..
@@ -594,10 +748,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let disp = *disp;
                     let kind = *kind;
                     let w = load_width(kind);
-                    let hit = table
-                        .iter()
-                        .find(|e| e.addr == addr && e.disp == disp && e.width == w)
-                        .copied();
+                    let hit = table.find(addr, disp, w);
                     // Only forward when the source is within the
                     // live-range-extension bound; a farther reuse reloads.
                     let hit = hit.filter(|e| span(e.src_idx, i) <= MAX_FORWARD_DISTANCE);
@@ -609,15 +760,20 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // one that did not forward stands in for an entry too
                     // far to serve; one that did leaves the entry it reused.
                     if redirect[i].is_none() {
-                        table.retain(|e| !(e.addr == addr && e.disp == disp && e.width == w));
-                        table.push(Entry {
-                            addr,
-                            disp,
-                            width: w,
-                            value: i as ValueId,
-                            src_idx: idx,
-                            load_kind: Some(kind),
-                        });
+                        let read = accesses[i]
+                            .get_or_insert_with(|| alias.access(func, idx, b as BlockId))
+                            .clone();
+                        table.record(
+                            Entry {
+                                addr,
+                                disp,
+                                width: w,
+                                value: i as ValueId,
+                                src_idx: idx,
+                                load_kind: Some(kind),
+                            },
+                            read.as_ref(),
+                        );
                     }
                 }
                 Inst::Store {
@@ -640,9 +796,8 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let held = resolve(&redirect, value);
                     if !volatile
                         && is_int_store(kind)
-                        && table.iter().any(|e| {
-                            (e.addr, e.disp, e.width) == (addr, disp, w)
-                                && resolve(&redirect, e.value) == held
+                        && table.find(addr, disp, w).is_some_and(|e| {
+                            resolve(&redirect, e.value) == held
                                 && e.load_kind
                                     .is_none_or(|k| k == LoadKind::I64 || narrow_reuse(k).is_some())
                         })
@@ -658,15 +813,14 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // value, so the write can reach it, off its own address
                     // the bytes named.
                     let written = alias.access(func, idx, b as BlockId);
-                    table.retain(|e| {
-                        (e.addr == addr && !overlaps(e.disp, e.width, disp, w))
-                            || written.as_ref().is_some_and(|s| {
-                                let v = e.src_idx as usize;
-                                let at = block_of[v];
-                                let a = accesses[v]
-                                    .get_or_insert_with(|| alias.access(func, v as ValueId, at));
-                                a.as_ref().is_some_and(|a| alias.disjoint(func, a, s))
-                            })
+                    table.kill((addr, disp, w), written.as_ref(), |e| {
+                        written.as_ref().is_some_and(|s| {
+                            let v = e.src_idx as usize;
+                            let at = block_of[v];
+                            let a = accesses[v]
+                                .get_or_insert_with(|| alias.access(func, v as ValueId, at));
+                            a.as_ref().is_some_and(|a| alias.disjoint(func, a, s))
+                        })
                     });
                     indexed.clear();
                     match slot_bytes(func, addr, disp) {
@@ -678,14 +832,16 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     // seeds no forward: a later load of the location
                     // must read memory (C99 6.7.3p6).
                     if let Some(origin) = store_origin(func, kind, value).filter(|_| !volatile) {
-                        table.push(Entry {
+                        let e = Entry {
                             addr,
                             disp,
                             width: w,
                             value,
                             src_idx: idx,
                             load_kind: origin,
-                        });
+                        };
+                        accesses[i].get_or_insert_with(|| written.clone());
+                        table.record(e, written.as_ref());
                     }
                 }
                 // A volatile slot access neither forwards nor seeds

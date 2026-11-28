@@ -101,6 +101,23 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    /// The terms of the address, without its constant. Two accesses of
+    /// equal terms are apart or not by their constants and widths alone.
+    pub(crate) fn terms(&self) -> &[(Term, i64)] {
+        &self.form.terms
+    }
+
+    /// The constant of the address.
+    pub(crate) fn constant(&self) -> i64 {
+        self.form.c
+    }
+
+    pub(crate) fn width(&self) -> u64 {
+        self.width
+    }
+}
+
+impl Access {
     /// The same bytes read from `block`, a dominator its terms are
     /// defined above.
     pub(crate) fn at(mut self, block: BlockId) -> Self {

@@ -5822,6 +5822,30 @@ fn a_wide_block_of_scalars_takes_no_search_per_local() {
     );
 }
 
+/// Thousands of stores through one pointer, most past the displacement an
+/// access folds, so each has an address value of its own. The forwarding
+/// table finds the locations a store can overlap by their address form's
+/// constant, where it asked the alias analysis about every location it
+/// held. Eight times the stores take under 24 times the compile's thread
+/// CPU time at `-O`.
+#[test]
+#[cfg(not(debug_assertions))]
+fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
+    use core::fmt::Write;
+    let source = |n: usize| {
+        let mut src = String::from("void init(int *p, int a) {\n");
+        for i in 0..n {
+            let _ = writeln!(src, "    p[{}] = a + {i};", 5000 + i);
+        }
+        src + "}\n"
+    };
+    let growth = compile_growth(source, (1000, 8000), true);
+    assert!(
+        growth < 24.0,
+        "8x the stores took {growth:.1}x the CPU time"
+    );
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

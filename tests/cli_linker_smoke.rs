@@ -23954,6 +23954,74 @@ fn a_bad_alignment_or_relocation_symbol_fails_the_link_with_a_diagnostic() {
     assert!(ok, "the unpatched library links: {stderr}");
 }
 
+/// What an object's contents make impossible is the object's fault: a
+/// relocation naming the null symbol, and a `.tbss` whose size takes the
+/// thread's block past what a thread-pointer offset reaches. The first was
+/// reported as an internal compiler error; the second sized the
+/// thread-local template, which holds no bytes for zero fill now, and
+/// panicked on the allocation.
+#[test]
+fn an_impossible_relocation_or_tls_size_is_the_inputs_error() {
+    let dir = tempdir("malformed-records");
+    let src = write_source(
+        &dir,
+        "m.c",
+        "extern int ext(int);\n_Thread_local char z[64];\n\
+         int main(void) { z[1] = 1; return ext(z[1]); }\n",
+    );
+    let obj = dir.join("m.o");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj),
+        "compile",
+    );
+    let unit = std::fs::read(&obj).expect("read the object");
+    let null_symbol = elf_with_field(&unit, "", None, Some(0));
+    let mut huge_tbss = unit.clone();
+    let rd = |o: usize, n: usize| {
+        let mut v = [0u8; 8];
+        v[..n].copy_from_slice(&unit[o..o + n]);
+        u64::from_le_bytes(v) as usize
+    };
+    let (shoff, shentsize, shnum, shstrndx) = (rd(0x28, 8), rd(0x3a, 2), rd(0x3c, 2), rd(0x3e, 2));
+    let names = rd(shoff + shstrndx * shentsize + 0x18, 8);
+    let tbss = (0..shnum)
+        .map(|i| shoff + i * shentsize)
+        .find(|&sh| unit[names + rd(sh, 4)..].starts_with(b".tbss\0"))
+        .expect("a .tbss section");
+    huge_tbss[tbss + 0x20..tbss + 0x28].copy_from_slice(&(u64::MAX - 255).to_le_bytes());
+    let bad = dir.join("bad.o");
+    for (bytes, want, code) in [
+        (null_symbol, "unnamed UNDEF symbol", "[B6014]"),
+        (
+            huge_tbss,
+            "zero-initialized thread-local storage",
+            "[B4002]",
+        ),
+    ] {
+        std::fs::write(&bad, bytes).expect("write");
+        let result = Command::new(badc())
+            .args(["-q", "--target=linux-x64", "-shared"])
+            .arg(&bad)
+            .arg("-o")
+            .arg(dir.join("out"))
+            .output()
+            .expect("badc");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            !result.status.success() && stderr.contains(want) && stderr.contains(code),
+            "{want}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("internal compiler error") && !stderr.contains("panicked"),
+            "{stderr}"
+        );
+    }
+}
+
 /// `symbol -> version` for every undefined dynamic symbol an ELF64
 /// image versions, read from `.gnu.version` and `.gnu.version_r`.
 fn elf_import_versions(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {

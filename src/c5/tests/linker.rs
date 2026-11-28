@@ -4909,7 +4909,7 @@ fn thread_local_blocks_merge_on_their_alignment() {
             "{target:?}: the merged block takes the widest alignment"
         );
         assert_eq!(
-            merged.tls_data.len(),
+            merged.tls_data.len() + merged.tls_zero_fill_len,
             98,
             "{target:?}: the second block starts at 32, not 17"
         );

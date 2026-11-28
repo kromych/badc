@@ -398,15 +398,16 @@ pub struct MergedNative {
     /// The image's static symbol table, locals first: every symbol a unit
     /// defines, with the attributes its `.symtab` gave it.
     pub(crate) symbols: Vec<crate::c5::codegen::ImageSymbol>,
-    /// Per-thread TLS image for the merged executable. The first
-    /// [`Self::tls_init_size`] bytes are the initialized `.tdata`
-    /// template; the remainder is `.tbss` zero-fill. The per-format
-    /// writers consume this as `Build::tls_data` / `tls_init_size`
-    /// to lay out PT_TLS (ELF), the TLV section (Mach-O), or the
-    /// `.tls` directory (PE). Empty when no input object carries
-    /// `_Thread_local` storage.
+    /// The initialized `.tdata` template of the merged per-thread block,
+    /// [`Self::tls_init_size`] bytes, which [`Self::tls_zero_fill_len`]
+    /// bytes of `.tbss` follow in the block and hold no bytes here. The
+    /// per-format writers consume these as `Build::tls_data`,
+    /// `tls_init_size` and `tls_zero_fill_len` to lay out PT_TLS (ELF), the
+    /// TLV section (Mach-O), or the `.tls` directory (PE). Empty when no
+    /// input object carries `_Thread_local` storage.
     pub tls_data: Vec<u8>,
     pub tls_init_size: usize,
+    pub tls_zero_fill_len: usize,
     /// Alignment of [`Self::tls_data`]: the largest input alignment, at
     /// least 8. Each unit's block starts on its own alignment inside it.
     pub tls_align: usize,
@@ -589,10 +590,11 @@ fn merged_target(
         | NativeSymSection::DebugLine
         | NativeSymSection::DebugStr
         | NativeSymSection::DebugInfo
-        | NativeSymSection::DebugOther(_) => Err(internal_err(
+        | NativeSymSection::DebugOther(_) => Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
-                "link_native_objects: reference resolves to {section:?}, which has no merged \
+                "reference resolves to {section:?}, which has no merged \
              text or data offset"
             ),
         )),
@@ -1448,6 +1450,7 @@ struct Link<'a> {
     tls_places: Vec<TlsPlace>,
     tls_data: Vec<u8>,
     tls_init_size: usize,
+    tls_zero_fill_len: usize,
     tls_align: usize,
     /// Each defined `_Thread_local` at its unit base plus its offset
     /// within that unit's block.
@@ -1592,10 +1595,11 @@ impl<'a> Link<'a> {
         let machine = objs[0].machine;
         for (i, obj) in objs.iter().enumerate().skip(1) {
             if obj.machine != machine {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::LINK,
                     MODULE,
                     &format!(
-                        "link_native_objects: object {i}'s machine {:?} differs from object 0's {:?}",
+                        "object {i}'s machine {:?} differs from object 0's {:?}",
                         obj.machine, machine,
                     ),
                 ));
@@ -1628,6 +1632,7 @@ impl<'a> Link<'a> {
             tls_places: Vec::new(),
             tls_data: Vec::new(),
             tls_init_size: 0,
+            tls_zero_fill_len: 0,
             tls_align: crate::c5::layout::TLS_ALIGN_MIN,
             tls_symbol_offsets: HashMap::new(),
             tls_defined: BTreeMap::new(),
@@ -1947,15 +1952,32 @@ impl<'a> Link<'a> {
             };
         }
         self.tls_init_size = self.tls_data.len();
+        // The zero fill is placed past the template and holds no bytes. A
+        // block is addressed by a signed 32-bit offset from the thread
+        // pointer (TPOFF32 on x86-64, the widest form any target has).
+        let mut end = self.tls_init_size;
         for (i, obj) in objs.iter().enumerate() {
             if obj.tls_bss_size == 0 {
                 continue;
             }
             let p = &mut self.tls_places[i];
             p.init_len = obj.tls_data.len();
-            p.tbss = place(self.tls_data.len(), p.init_len, obj.tls_align.max(1));
-            self.tls_data.resize(p.tbss + obj.tls_bss_size, 0);
+            p.tbss = place(end, p.init_len, obj.tls_align.max(1));
+            end = (p.tbss.checked_add(obj.tls_bss_size))
+                .filter(|&end| end <= i32::MAX as usize)
+                .ok_or_else(|| {
+                    link_err(
+                        Code::LIMIT,
+                        MODULE,
+                        &format!(
+                            "{}: {} bytes of zero-initialized thread-local storage take \
+                             the thread's block past 2 GiB",
+                            obj.source, obj.tls_bss_size
+                        ),
+                    )
+                })?;
         }
+        self.tls_zero_fill_len = end - self.tls_init_size;
         // A global definition resolves by name. Every object states its
         // own in its symbol table, where a strong definition outranks a
         // weak one; one listed only in the badc note counts as strong.
@@ -2021,7 +2043,8 @@ impl<'a> Link<'a> {
     fn tp_offset(&self, offset: u64) -> i64 {
         match self.machine {
             NativeMachine::X86_64 => {
-                offset as i64 - align_usize(self.tls_data.len(), self.tls_align) as i64
+                let block = self.tls_data.len() + self.tls_zero_fill_len;
+                offset as i64 - align_usize(block, self.tls_align) as i64
             }
             NativeMachine::Aarch64 => (offset + align_usize(16, self.tls_align) as u64) as i64,
         }
@@ -4087,12 +4110,10 @@ impl<'a> Link<'a> {
             | NativeSymSection::RoData
             | NativeSymSection::RelRo
             | NativeSymSection::Data
-            | NativeSymSection::Bss => Err(internal_err(
+            | NativeSymSection::Bss => Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
-                &format!(
-                    "link_native_objects: `.rela.text` reloc targets {:?} symbol",
-                    sym.section,
-                ),
+                &format!("`.rela.text` reloc targets {:?} symbol", sym.section,),
             )),
         }
     }
@@ -4128,10 +4149,11 @@ impl<'a> Link<'a> {
             // `.text`-to-`.data` gap, so they park through the same
             // path that local data refs use.
             if merged_target(def.section, 0, 0, 0).is_err() {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: defined entry for `{}` has non-progbits \
+                        "defined entry for `{}` has non-progbits \
                      section {:?}",
                         sym.name, def.section,
                     ),
@@ -4147,10 +4169,11 @@ impl<'a> Link<'a> {
         }
         if sym.name.is_empty() {
             // Every reloc the writer emits points at a named symbol.
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: reloc at object {unit} offset 0x{:x} points at \
+                    "reloc at object {unit} offset 0x{:x} points at \
                  unnamed UNDEF symbol",
                     reloc.offset,
                 ),
@@ -4380,11 +4403,10 @@ impl<'a> Link<'a> {
                 };
                 let patch = self.text_map[i].at(*text_off) as usize;
                 if patch + 4 > self.text.len() {
-                    return Err(internal_err(
+                    return Err(link_err(
+                        Code::MALFORMED_INPUT,
                         MODULE,
-                        &format!(
-                            "link_native_objects: TLS fixup offset 0x{text_off:x} out of range in object {i}",
-                        ),
+                        &format!("TLS fixup offset 0x{text_off:x} out of range in object {i}",),
                     ));
                 }
                 match self.machine {
@@ -4396,10 +4418,11 @@ impl<'a> Link<'a> {
                         // `merged_offset - merged_size`.
                         let value = if win_teb {
                             if merged_offset > i32::MAX as u64 {
-                                return Err(internal_err(
+                                return Err(link_err(
+                                    Code::RELOCATION,
                                     MODULE,
                                     &format!(
-                                        "link_native_objects: TLS offset 0x{merged_offset:x} exceeds the \
+                                        "TLS offset 0x{merged_offset:x} exceeds the \
                                      i32 immediate",
                                     ),
                                 ));
@@ -4417,10 +4440,11 @@ impl<'a> Link<'a> {
                             self.tp_offset(merged_offset) as u64
                         };
                         if tpoff >= (1 << 24) {
-                            return Err(internal_err(
+                            return Err(link_err(
+                                Code::RELOCATION,
                                 MODULE,
                                 &format!(
-                                    "link_native_objects: TLS TPOFF 0x{tpoff:x} exceeds the \
+                                    "TLS TPOFF 0x{tpoff:x} exceeds the \
                                  hi12/lo12 range",
                                 ),
                             ));
@@ -4440,10 +4464,11 @@ impl<'a> Link<'a> {
                             // `add #lo12` right after it: the variant-1
                             // local-exec pair, or the TEB sequence's last two.
                             if patch + 8 > self.text.len() {
-                                return Err(internal_err(
+                                return Err(link_err(
+                                    Code::MALFORMED_INPUT,
                                     MODULE,
                                     &format!(
-                                        "link_native_objects: TLS fixup offset 0x{text_off:x} out of \
+                                        "TLS fixup offset 0x{text_off:x} out of \
                                      range in object {i}",
                                     ),
                                 ));
@@ -4708,20 +4733,22 @@ impl<'a> Link<'a> {
                 ));
             }
             NativeSymSection::Abs => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: .rela.data ABS symbol `{}` reached the \
+                        ".rela.data ABS symbol `{}` reached the \
                      section-relative path",
                         sym.name,
                     ),
                 ));
             }
             NativeSymSection::Got | NativeSymSection::ImageBase => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: input symbol `{}` carries the {section:?} section",
+                        "input symbol `{}` carries the {section:?} section",
                         sym.name,
                     ),
                 ));
@@ -4731,10 +4758,11 @@ impl<'a> Link<'a> {
             | NativeSymSection::DebugStr
             | NativeSymSection::DebugInfo
             | NativeSymSection::DebugOther(_) => {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: .rela.data points at {:?} symbol `{}`",
+                        ".rela.data points at {:?} symbol `{}`",
                         sym.section, sym.name,
                     ),
                 ));
@@ -4747,10 +4775,11 @@ impl<'a> Link<'a> {
             self.data.len(),
         )
         .map_err(|_| {
-            internal_err(
+            link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: .rela.data target `{}` lives in {:?}",
+                    ".rela.data target `{}` lives in {:?}",
                     sym.name, resolved_section,
                 ),
             )
@@ -4767,9 +4796,10 @@ impl<'a> Link<'a> {
             MergedTarget::Text(o) | MergedTarget::Data(o) => o,
         };
         if off < 0 {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
-                &format!("link_native_objects: .rela.data resolved to negative offset {off}",),
+                &format!(".rela.data resolved to negative offset {off}",),
             ));
         }
         let dest = if in_tls {
@@ -4838,7 +4868,8 @@ impl<'a> Link<'a> {
             other => match self.symbol_offset(unit, sym) {
                 Some(v) => (other, v as i64),
                 None => {
-                    return Err(internal_err(
+                    return Err(link_err(
+                        Code::MALFORMED_INPUT,
                         MODULE,
                         &format!(
                             "pc-relative data slot targets {other:?} symbol `{}`",
@@ -4914,7 +4945,8 @@ impl<'a> Link<'a> {
             &mut self.data
         };
         if slot + 8 > seg.len() {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
                     "{what} data reloc slot 0x{slot:x} past end of segment (len {})",
@@ -5427,10 +5459,11 @@ impl<'a> Link<'a> {
         if let Some(width) = dtp_width {
             let end = patch_off + width;
             if end > section_bytes.len() {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!(
-                        "link_native_objects: DWARF reloc patch at 0x{patch_off:x}+{width} past \
+                        "DWARF reloc patch at 0x{patch_off:x}+{width} past \
                          section end ({} bytes)",
                         section_bytes.len(),
                     ),
@@ -5533,15 +5566,18 @@ impl<'a> Link<'a> {
             }
         };
         let end = patch_off.checked_add(width as usize).ok_or_else(|| {
-            internal_err(MODULE, &format!(
-                "link_native_objects: DWARF reloc offset 0x{patch_off:x} + width {width} overflows",
-            ))
+            link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                &format!("DWARF reloc offset 0x{patch_off:x} + width {width} overflows",),
+            )
         })?;
         if end > section_bytes.len() {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(
-                    "link_native_objects: DWARF reloc patch at 0x{patch_off:x}+{width} past section end \
+                    "DWARF reloc patch at 0x{patch_off:x}+{width} past section end \
                  ({} bytes)",
                     section_bytes.len(),
                 ),
@@ -5738,6 +5774,7 @@ impl<'a> Link<'a> {
             symbols,
             tls_data: self.tls_data,
             tls_init_size: self.tls_init_size,
+            tls_zero_fill_len: self.tls_zero_fill_len,
             tls_align: self.tls_align,
             tls_abs_relocs: self.tls_abs_relocs,
             init_fini_arrays: crate::c5::codegen::InitFiniArrays {
@@ -6083,7 +6120,8 @@ fn relax_slot_load(
         (NativeMachine::Aarch64, R_AARCH64_ADR_GOT_PAGE) => R_AARCH64_ADR_PREL_PG_HI21,
         (NativeMachine::Aarch64, _) => {
             if !got_relax::a64_ldr_to_add(&mut merged.text, at) {
-                return Err(internal_err(
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
                     MODULE,
                     &format!("a GOT low-12 site at .text+{at:#x} is no 64-bit ldr"),
                 ));
@@ -6453,7 +6491,8 @@ fn resolve_weak_undef_to_zero(
         .checked_add(4)
         .is_none_or(|end| end > text.len())
     {
-        return Err(internal_err(
+        return Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
                 "relocation patch offset 0x{patch_offset:x} past end of text (len {})",
@@ -6505,7 +6544,8 @@ fn resolve_weak_undef_to_zero(
 /// stream before indexing rather than panicking on the slice bound.
 fn check_patch_bounds(text: &[u8], offset: usize, width: usize) -> Result<(), C5Error> {
     if offset.checked_add(width).is_none_or(|end| end > text.len()) {
-        return Err(internal_err(
+        return Err(link_err(
+            Code::MALFORMED_INPUT,
             MODULE,
             &format!(
                 "relocation patch offset 0x{offset:x} past end of text (len {})",
@@ -6741,7 +6781,8 @@ fn patch_x86_64_pc32(
 fn patch_aarch64_adr_pg(text: &mut [u8], offset: usize, target: i64) -> Result<(), C5Error> {
     crate::c5::codegen::aarch64::patch::patch_adrp(text, offset, offset as i64, target).map_err(
         |e| {
-            internal_err(
+            link_err(
+                Code::RELOCATION,
                 MODULE,
                 &e.describe(&format!("ADR_PREL_PG_HI21 at 0x{offset:x}")),
             )
@@ -6751,7 +6792,8 @@ fn patch_aarch64_adr_pg(text: &mut [u8], offset: usize, target: i64) -> Result<(
 
 fn patch_aarch64_add_lo12(text: &mut [u8], offset: usize, target: i64) -> Result<(), C5Error> {
     crate::c5::codegen::aarch64::patch::patch_lo12(text, offset, target).map_err(|e| {
-        internal_err(
+        link_err(
+            Code::RELOCATION,
             MODULE,
             &e.describe(&format!("ADD_ABS_LO12_NC at 0x{offset:x}")),
         )
@@ -8897,7 +8939,11 @@ mod tests {
         let b = unit(16, 0x20, &[("b_init", 0), ("b_zero", 16)]);
         let merged = link_native_objects(&[a, b]).expect("link");
         assert_eq!(merged.tls_init_size, 24);
-        assert_eq!(merged.tls_data.len(), 24 + 0x100 + 0x20);
+        // The template holds the initialized bytes; the zero fill is a length.
+        assert_eq!(
+            (merged.tls_data.len(), merged.tls_zero_fill_len),
+            (24, 0x100 + 0x20)
+        );
         assert!(merged.tls_data[..24].iter().all(|&byte| byte == 1));
         let at = |name: &str| {
             merged

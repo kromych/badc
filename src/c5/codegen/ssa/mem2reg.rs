@@ -445,46 +445,90 @@ pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
         .collect()
 }
 
-/// [`dominators`] over a successor graph already built.
+/// [`dominators`] over a successor graph already built: the semi-NCA
+/// algorithm (Georgiadis, "Linear-Time Algorithms for Dominators and
+/// Related Problems", 2005). Semidominators come from one pass over the
+/// depth-first numbering with path compression, and each immediate
+/// dominator from a climb of the tree built so far. The iterative scheme
+/// this replaces walked up the tree once for every predecessor of a merge,
+/// the square of the block count for a chain of blocks that all jump to
+/// one.
 pub(crate) fn dominators_of(graph: &SuccGraph) -> Vec<BlockId> {
+    const UNSEEN: u32 = u32::MAX;
     let n = graph.offsets.len() - 1;
     let mut idom = alloc::vec![NO_BLOCK; n];
     if n == 0 {
         return idom;
     }
-    let po = graph.postorder();
-    // Postorder number per block; entry has the highest number.
-    let mut po_num = alloc::vec![usize::MAX; n];
-    for (i, &b) in po.iter().enumerate() {
-        po_num[b as usize] = i;
-    }
-    idom[0] = 0;
-    // Reverse postorder, entry first.
-    let rpo: Vec<BlockId> = po.iter().rev().copied().collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in &rpo {
-            if b == 0 || po_num[b as usize] == usize::MAX {
-                continue;
-            }
-            let mut new_idom = NO_BLOCK;
-            for &p in graph.preds_of(b) {
-                if idom[p as usize] == NO_BLOCK {
-                    continue;
-                }
-                new_idom = if new_idom == NO_BLOCK {
-                    p
-                } else {
-                    intersect(p, new_idom, &idom, &po_num)
-                };
-            }
-            if new_idom != NO_BLOCK && idom[b as usize] != new_idom {
-                idom[b as usize] = new_idom;
-                changed = true;
-            }
+    // Depth-first preorder from the entry: each block's number, the block
+    // of each number, and each number's parent in the search tree.
+    let mut number = alloc::vec![UNSEEN; n];
+    let mut block: Vec<BlockId> = alloc::vec![0];
+    let mut parent: Vec<u32> = alloc::vec![0];
+    let mut stack: Vec<(BlockId, usize)> = alloc::vec![(0, 0)];
+    number[0] = 0;
+    while let Some(top) = stack.last_mut() {
+        let (b, at) = *top;
+        let Some(&s) = graph.of(b).get(at) else {
+            stack.pop();
+            continue;
+        };
+        top.1 += 1;
+        if number[s as usize] == UNSEEN {
+            number[s as usize] = block.len() as u32;
+            parent.push(number[b as usize]);
+            block.push(s);
+            stack.push((s, 0));
         }
     }
+    let m = block.len();
+    // By number. `semi`: the semidominator. `above` and `least` are the
+    // link-eval forest: a linked vertex's ancestor in it, and the vertex
+    // of least semidominator on the compressed path to that ancestor.
+    let mut semi: Vec<u32> = (0..m as u32).collect();
+    let mut least: Vec<u32> = (0..m as u32).collect();
+    let mut above = alloc::vec![UNSEEN; m];
+    let mut path: Vec<u32> = Vec::new();
+    for w in (1..m).rev() {
+        for &p in graph.preds_of(block[w]) {
+            let v = number[p as usize];
+            if v == UNSEEN {
+                continue;
+            }
+            let mut u = v;
+            if above[v as usize] != UNSEEN {
+                // Compress the path from `v`, top down.
+                let mut x = v;
+                while above[above[x as usize] as usize] != UNSEEN {
+                    path.push(x);
+                    x = above[x as usize];
+                }
+                for y in path.drain(..).rev() {
+                    let a = above[y as usize];
+                    if semi[least[a as usize] as usize] < semi[least[y as usize] as usize] {
+                        least[y as usize] = least[a as usize];
+                    }
+                    above[y as usize] = above[a as usize];
+                }
+                u = least[v as usize];
+            }
+            semi[w] = semi[w].min(semi[u as usize]);
+        }
+        above[w] = parent[w];
+    }
+    // In preorder, a vertex's immediate dominator is the nearest ancestor
+    // of its parent in the dominator tree numbered at or below its
+    // semidominator.
+    let mut up = alloc::vec![0u32; m];
+    for w in 1..m {
+        let mut d = parent[w];
+        while d > semi[w] {
+            d = up[d as usize];
+        }
+        up[w] = d;
+        idom[block[w] as usize] = block[d as usize];
+    }
+    idom[0] = 0;
     idom
 }
 
@@ -561,6 +605,7 @@ impl DomOrder {
 
 /// Walk two finger pointers up the partial dominator tree until they
 /// meet, the block with the smaller postorder number climbing first.
+#[cfg(test)]
 fn intersect(mut b1: BlockId, mut b2: BlockId, idom: &[BlockId], po_num: &[usize]) -> BlockId {
     while b1 != b2 {
         while po_num[b1 as usize] < po_num[b2 as usize] {
@@ -5119,6 +5164,126 @@ mod tests {
                 assert!(members <= 2 * f.blocks.len(), "{members} members");
             }
         }
+    }
+
+    /// The iterative scheme of Cooper, Harvey and Kennedy, the reference
+    /// [`dominators_of`] is checked against.
+    fn dominators_by_iteration(graph: &SuccGraph) -> Vec<BlockId> {
+        let n = graph.offsets.len() - 1;
+        let mut idom = alloc::vec![NO_BLOCK; n];
+        if n == 0 {
+            return idom;
+        }
+        let po = graph.postorder();
+        // Postorder number per block; entry has the highest number.
+        let mut po_num = alloc::vec![usize::MAX; n];
+        for (i, &b) in po.iter().enumerate() {
+            po_num[b as usize] = i;
+        }
+        idom[0] = 0;
+        // Reverse postorder, entry first.
+        let rpo: Vec<BlockId> = po.iter().rev().copied().collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &rpo {
+                if b == 0 || po_num[b as usize] == usize::MAX {
+                    continue;
+                }
+                let mut new_idom = NO_BLOCK;
+                for &p in graph.preds_of(b) {
+                    if idom[p as usize] == NO_BLOCK {
+                        continue;
+                    }
+                    new_idom = if new_idom == NO_BLOCK {
+                        p
+                    } else {
+                        intersect(p, new_idom, &idom, &po_num)
+                    };
+                }
+                if new_idom != NO_BLOCK && idom[b as usize] != new_idom {
+                    idom[b as usize] = new_idom;
+                    changed = true;
+                }
+            }
+        }
+        idom
+    }
+
+    /// A chain of blocks, every other one jumping to the last: a switch of
+    /// ranges tested in turn, each body leaving for the block after it. The
+    /// merge's dominator is the first block, and each body's is a block of
+    /// the chain; eight times the blocks take under 24 times the thread CPU
+    /// time, where the walk up the tree for each of the merge's
+    /// predecessors took 64.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn dominators_of_a_chain_into_one_merge_take_linear_time() {
+        use crate::c5::tests::thread_cpu_time;
+        let chain = |n: usize| {
+            let edges = (0..n).map(|b| match b {
+                b if b + 1 == n => Vec::new(),
+                b if b % 2 == 0 => {
+                    alloc::vec![(b + 1) as BlockId, ((b + 2).min(n - 1)) as BlockId]
+                }
+                _ => alloc::vec![(n - 1) as BlockId],
+            });
+            SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter())
+        };
+        let (small, large) = (chain(20_000), chain(160_000));
+        let cost = |g: &SuccGraph, reps: u32| {
+            let start = thread_cpu_time();
+            for _ in 0..reps {
+                assert_eq!(dominators_of(g)[g.offsets.len() - 2], 0);
+            }
+            thread_cpu_time() - start
+        };
+        let (mut s, mut l) = (core::time::Duration::ZERO, core::time::Duration::ZERO);
+        for _ in 0..4 {
+            s += cost(&small, 8);
+            l += cost(&large, 1);
+        }
+        assert!(!s.is_zero(), "no measurable cost to compare");
+        let growth = l.as_secs_f64() * 8.0 / s.as_secs_f64();
+        assert!(
+            growth < 24.0,
+            "8x the blocks took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// Random flow graphs of up to 24 blocks, some with blocks the entry
+    /// does not reach, and a chain of blocks that all jump to one: the
+    /// dominators agree with the iterative scheme's on each.
+    #[test]
+    fn dominators_agree_with_the_iterative_scheme() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for round in 0..4000 {
+            let n = 1 + next(24);
+            let edges = (0..n).map(|_| {
+                let fan = next(4);
+                (0..fan).map(|_| next(n) as BlockId).collect::<Vec<_>>()
+            });
+            let graph = SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter());
+            assert_eq!(
+                dominators_of(&graph),
+                dominators_by_iteration(&graph),
+                "round {round}"
+            );
+        }
+        const N: usize = 3000;
+        let chain = (0..N).map(|b| match b {
+            b if b + 1 == N => Vec::new(),
+            b if b % 2 == 0 => alloc::vec![(b + 1) as BlockId, ((b + 2).min(N - 1)) as BlockId],
+            _ => alloc::vec![(N - 1) as BlockId],
+        });
+        let graph = SuccGraph::from_edges(chain.collect::<Vec<_>>().into_iter());
+        assert_eq!(dominators_of(&graph), dominators_by_iteration(&graph));
     }
 
     /// Live-in dataflow over a CFG whose block indices run opposite to

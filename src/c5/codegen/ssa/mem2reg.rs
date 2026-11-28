@@ -642,20 +642,31 @@ pub(crate) fn phi_placement(
     result
 }
 
-/// Per-block live-in sets over promotable slots, held as a dense
-/// bitset: `bits[b * words .. (b + 1) * words]` is block `b`'s set,
-/// indexed by each slot's rank in the analyzed slot set.
+/// Per-block live-in sets over promotable slots, indexed by each slot's
+/// rank in the analyzed slot set.
 pub(crate) struct SlotLiveIn {
     rank: alloc::collections::BTreeMap<i64, usize>,
-    words: usize,
-    bits: Vec<u64>,
+    sets: LiveInSets,
+}
+
+enum LiveInSets {
+    /// A bit row a block: `bits[b * words .. (b + 1) * words]` is block
+    /// `b`'s set.
+    Rows { words: usize, bits: Vec<u64> },
+    /// The ranks live into each block, ascending.
+    Lists(Vec<Vec<u32>>),
 }
 
 impl SlotLiveIn {
     pub(crate) fn contains(&self, block: BlockId, slot: i64) -> bool {
-        match self.rank.get(&slot) {
-            Some(&r) => self.bits[block as usize * self.words + r / 64] & (1u64 << (r % 64)) != 0,
-            None => false,
+        let Some(&r) = self.rank.get(&slot) else {
+            return false;
+        };
+        match &self.sets {
+            LiveInSets::Rows { words, bits } => {
+                bits[block as usize * words + r / 64] & (1u64 << (r % 64)) != 0
+            }
+            LiveInSets::Lists(lists) => lists[block as usize].binary_search(&(r as u32)).is_ok(),
         }
     }
 }
@@ -811,37 +822,57 @@ fn slot_live_in_sets(
     promotable: &BTreeSet<i64>,
     escape: &SlotEscape,
 ) -> SlotLiveIn {
+    slot_live_in_sets_within(func, promotable, escape, ROWS_MAX)
+}
+
+/// The words of bit rows a function's liveness takes without asking
+/// whether the sets are sparse: 8 MiB a table.
+const ROWS_MAX: usize = 1 << 20;
+
+/// [`slot_live_in_sets`], with the rows taken unasked up to `rows_max`
+/// words. Past it the sets are sought slot by slot first, which costs what
+/// they hold: a function of thousands of block-scoped locals, each live in
+/// a few of its thousands of blocks, has sets a thousandth the size of its
+/// rows. Where the sets hold more than the rows would, the rows stand.
+fn slot_live_in_sets_within(
+    func: &FunctionSsa,
+    promotable: &BTreeSet<i64>,
+    escape: &SlotEscape,
+    rows_max: usize,
+) -> SlotLiveIn {
     let nblocks = func.blocks.len();
     let rank: alloc::collections::BTreeMap<i64, usize> = promotable
         .iter()
         .enumerate()
         .map(|(i, &s)| (s, i))
         .collect();
-    let words = promotable.len().div_ceil(64).max(1);
-    // gen_set[B]: slots with an upward-exposed load (loaded before any
-    // store of that slot in B). kill[B]: slots stored in B.
-    let mut gen_set: Vec<u64> = alloc::vec![0; nblocks * words];
-    let mut kill: Vec<u64> = alloc::vec![0; nblocks * words];
-    let mut stored: Vec<u64> = alloc::vec![0; words];
+    let n = promotable.len();
+    let words = n.div_ceil(64).max(1);
+    // Per slot, the blocks with an upward-exposed load of it (one before
+    // any store of the slot in the block) and the blocks that store it.
+    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     let mut cursor = escape.cursor();
     for (b, block) in func.blocks.iter().enumerate() {
-        stored.fill(0);
-        cursor.enter(b as BlockId);
+        let b = b as BlockId;
+        cursor.enter(b);
         for inst in &func.insts[block.inst_range.start as usize..block.inst_range.end as usize] {
             cursor.step(inst);
             match inst {
                 Inst::LoadLocal { disp: 0, off, .. } => {
                     if let Some(&r) = rank.get(off)
-                        && stored[r / 64] & (1u64 << (r % 64)) == 0
+                        && stores[r].last() != Some(&b)
+                        && exposed[r].last() != Some(&b)
                         && !cursor.escaped(*off)
                     {
-                        gen_set[b * words + r / 64] |= 1u64 << (r % 64);
+                        exposed[r].push(b);
                     }
                 }
                 Inst::StoreLocal { disp: 0, off, .. } => {
-                    if let Some(&r) = rank.get(off) {
-                        stored[r / 64] |= 1u64 << (r % 64);
-                        kill[b * words + r / 64] |= 1u64 << (r % 64);
+                    if let Some(&r) = rank.get(off)
+                        && stores[r].last() != Some(&b)
+                    {
+                        stores[r].push(b);
                     }
                 }
                 _ => {}
@@ -849,6 +880,24 @@ fn slot_live_in_sets(
         }
     }
     let graph = SuccGraph::new(func);
+    let rows = nblocks.saturating_mul(words);
+    if rows > rows_max
+        && let Some(lists) = live_in_lists(&graph, nblocks, &exposed, &stores, rows)
+    {
+        let sets = LiveInSets::Lists(lists);
+        return SlotLiveIn { rank, sets };
+    }
+    // gen_set[B]: the slots exposed in B. kill[B]: the slots stored in B.
+    let mut gen_set: Vec<u64> = alloc::vec![0; nblocks * words];
+    let mut kill: Vec<u64> = alloc::vec![0; nblocks * words];
+    for r in 0..n {
+        for &b in &exposed[r] {
+            gen_set[b as usize * words + r / 64] |= 1u64 << (r % 64);
+        }
+        for &b in &stores[r] {
+            kill[b as usize * words + r / 64] |= 1u64 << (r % 64);
+        }
+    }
     let mut live_in: Vec<u64> = alloc::vec![0; nblocks * words];
     let mut queued: Vec<bool> = alloc::vec![true; nblocks];
     let mut worklist: Vec<BlockId> = graph.backward_worklist();
@@ -874,11 +923,58 @@ fn slot_live_in_sets(
             }
         }
     }
-    SlotLiveIn {
-        rank,
+    let sets = LiveInSets::Rows {
         words,
         bits: live_in,
+    };
+    SlotLiveIn { rank, sets }
+}
+
+/// The live-in sets as a list of ranks a block, or `None` once they hold
+/// more than `most` members. A slot is live into the blocks its exposed
+/// loads are in and, back from each of those, into every predecessor that
+/// does not store it: the least fixed point the rows' dataflow reaches,
+/// one slot at a time.
+fn live_in_lists(
+    graph: &SuccGraph,
+    nblocks: usize,
+    exposed: &[Vec<BlockId>],
+    stores: &[Vec<BlockId>],
+    most: usize,
+) -> Option<Vec<Vec<u32>>> {
+    let mut lists: Vec<Vec<u32>> = alloc::vec![Vec::new(); nblocks];
+    // The slot, by rank plus one, each block was last marked for.
+    let mut stored: Vec<u32> = alloc::vec![0; nblocks];
+    let mut live: Vec<u32> = alloc::vec![0; nblocks];
+    let mut work: Vec<BlockId> = Vec::new();
+    let mut members = 0usize;
+    for r in 0..exposed.len() {
+        let mark = r as u32 + 1;
+        for &b in &stores[r] {
+            stored[b as usize] = mark;
+        }
+        for &b in &exposed[r] {
+            live[b as usize] = mark;
+            lists[b as usize].push(r as u32);
+            work.push(b);
+        }
+        members += work.len();
+        while let Some(b) = work.pop() {
+            for &p in graph.preds_of(b) {
+                let p = p as usize;
+                if stored[p] != mark && live[p] != mark {
+                    live[p] = mark;
+                    lists[p].push(r as u32);
+                    work.push(p as BlockId);
+                    members += 1;
+                }
+            }
+        }
+        if members > most {
+            return None;
+        }
     }
+    Some(lists)
 }
 
 // TODO: per-arch lowering of `Inst::Phi`: IR position is a no-op;
@@ -4911,6 +5007,97 @@ mod tests {
              slot -1; instead got v{ret_v} = {:?}",
             f.insts[ret_v as usize],
         );
+    }
+
+    /// A chain of diamonds, each storing a slot of its own in both arms
+    /// and loading it at the join, and one slot stored at the entry and
+    /// loaded at every join. The sets hold a member or two a block, so past
+    /// the row limit they are lists, which answer as the rows do. Where the
+    /// last join loads every slot and nothing stores them, each is live
+    /// through every block: the lists would hold more than the rows, and
+    /// the rows stand.
+    #[test]
+    fn sparse_slot_liveness_is_lists_that_answer_as_the_rows_do() {
+        const K: usize = 64;
+        let (load, store) = (
+            |off: i64| Inst::LoadLocal {
+                disp: 0,
+                off,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+            |off: i64| Inst::StoreLocal {
+                off,
+                disp: 0,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+        );
+        for scoped in [true, false] {
+            let mut insts = alloc::vec![Inst::Imm(1), store(-1)];
+            let mut blocks: Vec<Block> = Vec::new();
+            for d in 0..K {
+                let (head, own) = ((4 * d) as BlockId, -(d as i64) - 2);
+                let at = insts.len() as u32;
+                let lead = if d == 0 { 0 } else { at };
+                blocks.push(Block {
+                    start_pc: 0,
+                    inst_range: lead..at,
+                    terminator: Terminator::Bz {
+                        cond: 0,
+                        target: head + 1,
+                        fall_through: head + 2,
+                    },
+                });
+                for _ in 0..2 {
+                    insts.push(store(if scoped { own } else { -1 }));
+                    let at = insts.len() as u32;
+                    blocks.push(Block {
+                        start_pc: 0,
+                        inst_range: at - 1..at,
+                        terminator: Terminator::Jmp(head + 3),
+                    });
+                }
+                let at = insts.len() as u32;
+                let last = d + 1 == K;
+                if scoped {
+                    insts.push(load(own));
+                } else if last {
+                    insts.extend((2..=K as i64 + 1).map(|s| load(-s)));
+                }
+                insts.push(load(-1));
+                blocks.push(Block {
+                    start_pc: 0,
+                    inst_range: at..insts.len() as u32,
+                    terminator: match last {
+                        true => Terminator::Return(Some(at)),
+                        false => Terminator::Jmp(head + 4),
+                    },
+                });
+            }
+            let f = func_with(insts, blocks);
+            let promotable: BTreeSet<i64> = (1..=K as i64 + 1).map(|s| -s).collect();
+            let escape = SlotEscape::new(&f, &promotable);
+            let rows = slot_live_in_sets_within(&f, &promotable, &escape, usize::MAX);
+            let sought = slot_live_in_sets_within(&f, &promotable, &escape, 0);
+            assert!(matches!(rows.sets, LiveInSets::Rows { .. }));
+            assert_eq!(matches!(sought.sets, LiveInSets::Lists(_)), scoped);
+            for b in 0..f.blocks.len() as BlockId {
+                for &slot in &promotable {
+                    assert_eq!(
+                        rows.contains(b, slot),
+                        sought.contains(b, slot),
+                        "block {b}, slot {slot}"
+                    );
+                }
+            }
+            if let LiveInSets::Lists(lists) = &sought.sets {
+                let members: usize = lists.iter().map(Vec::len).sum();
+                assert!(members <= 2 * f.blocks.len(), "{members} members");
+            }
+        }
     }
 
     /// Live-in dataflow over a CFG whose block indices run opposite to

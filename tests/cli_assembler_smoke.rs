@@ -3958,6 +3958,58 @@ fn an_error_in_an_expansion_is_reported_at_its_body_line() {
     }
 }
 
+/// A count or a location counter past what a section holds is an error at
+/// its line, and nothing is laid out for it: a label's and a relocation's
+/// offset in a section have 32 bits. An `.org` target keeps all its bits,
+/// and a repeat of nothing expands to nothing however often.
+#[test]
+fn a_size_past_the_section_limit_is_an_error_at_its_line() {
+    for target in ["linux-x64", "linux-aarch64"] {
+        for (name, body, at, what) in [
+            (
+                "fill.s",
+                "\t.text\n\t.fill 0x400000000, 1, 0\n",
+                "fill.s:2: error",
+                "would hold 0x400000000 bytes",
+            ),
+            (
+                "space.s",
+                "\t.data\n\t.byte 1\n\t.space 0x100000000\n",
+                "space.s:3: error",
+                "would hold 0x100000001 bytes",
+            ),
+            (
+                "org.s",
+                "\t.data\n\t.byte 1\n\t.org 0x100001000\n\t.byte 2\n",
+                "org.s:3: error",
+                "would hold 0x100001000 bytes",
+            ),
+            (
+                "rept.s",
+                "\t.data\n\t.rept 0x7fffffffffff\n\t.byte 1\n\t.endr\n",
+                "rept.s:2: error",
+                "`.rept 0x7fffffffffff` expands",
+            ),
+        ] {
+            let errors = assembly_errors(target, name, body, &[]);
+            assert_eq!(error_positions(&errors), [at], "{target}: {errors:#?}");
+            assert!(errors[0].contains(what), "{target}: {}", errors[0]);
+        }
+        let d = dir(&format!("limits-{target}"));
+        let body = "\t.data\n\t.rept 0x7fffffffffff\n\t.endr\n\t.byte 7\n\t.org 0x1000\n\
+                    \t.fill 16, 4, 0x11223344\n\t.space 5\n";
+        write(&d, "ok.s", body);
+        let object = format!("--target={target}");
+        run_ok(&d, &["-q", "-c", &object, "ok.s", "-o", "ok.o"]);
+        let data = section_data(&std::fs::read(d.join("ok.o")).unwrap(), ".data");
+        assert_eq!(data.len(), 0x1000 + 64 + 5, "{target}");
+        assert_eq!(
+            (data[0], &data[0x1000..0x1004]),
+            (7, &[0x44, 0x33, 0x22, 0x11][..])
+        );
+    }
+}
+
 /// The layout's errors are each reported at their lines too.
 #[test]
 fn every_layout_error_is_reported_at_its_line() {

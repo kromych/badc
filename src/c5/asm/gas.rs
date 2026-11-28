@@ -518,7 +518,19 @@ fn expand_gas_statements(
                 i = next;
                 let table = &st.equ;
                 match eval_asm_expr_with_labels(rest, &|t| table.get(t).copied()) {
+                    // An empty body expands to nothing however often.
+                    Some(_) if body.iter().all(|s| s.trim().is_empty()) => {}
                     Some(n) => {
+                        // The expansion's text is bounded as a section is:
+                        // each statement of it lays at least nothing.
+                        let text: i64 = body.iter().map(|s| s.len() as i64 + 1).sum();
+                        if n.max(0).saturating_mul(text) > super::section::MAX_SECTION_BYTES {
+                            return Err(st.fatal(alloc::format!(
+                                "inline asm: `.rept {rest}` expands its {text}-character body \
+                                 past {:#x} characters",
+                                super::section::MAX_SECTION_BYTES
+                            )));
+                        }
                         for _ in 0..n.max(0) {
                             let d = depth + 1;
                             expand_gas_body(&body, body_lines, false, st, out, inst_width, d)?;

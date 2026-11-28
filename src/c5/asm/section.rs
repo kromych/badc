@@ -101,7 +101,7 @@ pub(crate) enum AsmSectionItem {
     },
     /// `.org n[, fill]`: pad to section offset `n` with `fill`, zero by
     /// default.
-    Org(u32, u8),
+    Org(u64, u8),
     /// `.org label + expr[, fill]`: pad to a section-local label's offset plus
     /// a constant expression (`.org 2b + %c3`, a table entry padded to its
     /// size).
@@ -851,6 +851,23 @@ pub(crate) struct AsmSection {
 
 /// Offset marking a `.globl` seen before its label definition.
 pub(crate) const PENDING_LABEL: u32 = u32::MAX;
+
+/// The most bytes a section holds: a label's and a relocation's offset have
+/// 32 bits, and the last value is [`PENDING_LABEL`].
+pub(crate) const MAX_SECTION_BYTES: i64 = PENDING_LABEL as i64 - 1;
+
+/// `Err` for a section that would hold `bytes`, when that is past
+/// [`MAX_SECTION_BYTES`]. A count or a location counter is checked here
+/// before anything is laid out for it.
+pub(crate) fn check_section_size(bytes: i64) -> Result<(), alloc::string::String> {
+    if (0..=MAX_SECTION_BYTES).contains(&bytes) {
+        return Ok(());
+    }
+    Err(alloc::format!(
+        "inline asm: the section would hold {bytes:#x} bytes, past the {MAX_SECTION_BYTES:#x} \
+         a 32-bit section offset addresses"
+    ))
+}
 
 /// ELF symbol type set by a section's `.type name, @function|@object`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

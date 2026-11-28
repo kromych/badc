@@ -444,6 +444,11 @@ fn eval_org_target(
 
 /// Byte length of one item inside a `.rept` body. Only fixed-length,
 /// label-free items repeat; anything else is rejected.
+/// An `.org` target as a location counter; one past `i64` is past any section.
+fn org_target(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 fn rept_item_len(
     item: &AsmSectionItem,
     const_of: &dyn Fn(u8) -> Option<i64>,
@@ -453,7 +458,7 @@ fn rept_item_len(
         AsmSectionItem::Bytes(bs) => bs.len() as i64,
         AsmSectionItem::CodeBytes { bytes, relocs, .. } if relocs.is_empty() => bytes.len() as i64,
         AsmSectionItem::Fill { count, unit, .. } => {
-            eval_fill_count(count, const_of)? * *unit as i64
+            (eval_fill_count(count, const_of)?.max(0)).saturating_mul(*unit as i64)
         }
         _ => {
             return Err(alloc::string::String::from(
@@ -551,6 +556,7 @@ pub(crate) fn push_a64_stream_layout(
                 "inline asm: `.org` moves backwards",
             ));
         }
+        check_section_size(target)?;
         out.resize(target as usize, fill);
         Ok(1)
     }
@@ -562,13 +568,13 @@ pub(crate) fn push_a64_stream_layout(
             let n = eval_fill_count_with(count, at as i64, const_of, resolve).ok_or_else(|| {
                 alloc::format!("inline asm: fill count `{count}` is not a constant expression")
             })?;
-            push_fill(out, n.max(0), *unit, *value);
+            push_fill(out, n.max(0), *unit, *value)?;
             if out.len() > at {
                 data.push((at, out.len() - at));
             }
             Ok(1)
         }
-        AsmSectionItem::Org(n, fill) => org(out, *n as i64, *fill),
+        AsmSectionItem::Org(n, fill) => org(out, org_target(*n), *fill),
         AsmSectionItem::OrgLabel {
             label,
             addend,
@@ -1292,7 +1298,7 @@ fn measure_round_inner(
                                 0
                             }
                         };
-                        at += n.max(0) * *unit as i64;
+                        at = at.saturating_add(n.max(0).saturating_mul(*unit as i64));
                     }
                     AsmSectionItem::Bytes(bs) => at += bs.len() as i64,
                     AsmSectionItem::CodeBytes { bytes, short, .. } => {
@@ -1317,7 +1323,7 @@ fn measure_round_inner(
                     AsmSectionItem::Align { spec, max, .. } => {
                         at += align_gap(at, spec.bytes(&|_| None)? as i64, *max);
                     }
-                    AsmSectionItem::Org(n, _) => at = at.max(*n as i64),
+                    AsmSectionItem::Org(n, _) => at = at.max(org_target(*n)),
                     AsmSectionItem::OrgLabel { label, addend, .. } => {
                         let digits = numeric_label_digits(label).unwrap_or(label);
                         let base = map
@@ -1396,6 +1402,13 @@ fn measure_round_inner(
                         // Padding before an instruction depends on the offset the
                         // iteration starts at, so the body is measured per
                         // repetition where it can pad at all.
+                        // What the repetitions lay at the least, checked ahead
+                        // of walking them.
+                        let mut unit_len = 0i64;
+                        for it in items {
+                            unit_len = unit_len.saturating_add(rept_item_len(it, const_of)?);
+                        }
+                        check_section_size(at.saturating_add(n.max(0).saturating_mul(unit_len)))?;
                         if items
                             .iter()
                             .any(|it| matches!(it, AsmSectionItem::CodeBytes { .. }))
@@ -1412,10 +1425,6 @@ fn measure_round_inner(
                                 }
                             }
                         } else {
-                            let mut unit_len = 0i64;
-                            for it in items {
-                                unit_len += rept_item_len(it, const_of)?;
-                            }
                             at += n.max(0) * unit_len;
                             if n > 0 {
                                 state = step_map_state(item, state, exec);
@@ -1426,7 +1435,7 @@ fn measure_round_inner(
                 if !matches!(item, AsmSectionItem::Rept { .. }) {
                     state = step_map_state(item, state, exec);
                 }
-                Ok(())
+                check_section_size(at)
             };
             measure_item().map_err(|text| AsmErrors::at(li.line, text))?;
         }
@@ -1705,15 +1714,18 @@ pub(crate) fn materialize_asm_sections(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
+                        check_section_size(target)?;
                         sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::Org(n, fill) => {
-                        if (*n as usize) < sec.bytes.len() {
+                        let target = org_target(*n);
+                        if target < sec.bytes.len() as i64 {
                             return Err(alloc::string::String::from(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
-                        sec.bytes.resize(*n as usize, *fill);
+                        check_section_size(target)?;
+                        sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::OrgExpr(expr, fill) => {
                         let key = section_key(b);
@@ -1735,6 +1747,7 @@ pub(crate) fn materialize_asm_sections(
                                 "inline asm: `.org` moves backwards",
                             ));
                         }
+                        check_section_size(target)?;
                         sec.bytes.resize(target as usize, *fill);
                     }
                     AsmSectionItem::Rept { count, items } => {
@@ -1751,6 +1764,9 @@ pub(crate) fn materialize_asm_sections(
                                 )
                             })?;
                         for _ in 0..n.max(0) {
+                            // A repetition that lays nothing leaves every
+                            // later one nothing to lay.
+                            let before = sec.bytes.len();
                             for it in items {
                                 if matches!(it, AsmSectionItem::CodeBytes { .. }) {
                                     let pad = insn_align_gap(
@@ -1784,7 +1800,7 @@ pub(crate) fn materialize_asm_sections(
                                     }
                                     AsmSectionItem::Fill { count, unit, value } => {
                                         let n = eval_fill_count(count, const_of)?;
-                                        push_fill(&mut sec.bytes, n, *unit, *value);
+                                        push_fill(&mut sec.bytes, n, *unit, *value)?;
                                     }
                                     _ => {
                                         return Err(alloc::string::String::from(
@@ -1804,6 +1820,9 @@ pub(crate) fn materialize_asm_sections(
                                 sec.map_state =
                                     step_map_state(it, sec.map_state, b.flags.contains('x'));
                             }
+                            if sec.bytes.len() == before {
+                                break;
+                            }
                         }
                     }
                     AsmSectionItem::Bytes(bs) => sec.bytes.extend_from_slice(bs),
@@ -1822,7 +1841,7 @@ pub(crate) fn materialize_asm_sections(
                                     "inline asm: fill count `{count}` is not a constant expression"
                                 )
                             })?;
-                        push_fill(&mut sec.bytes, n.max(0), *unit, *value);
+                        push_fill(&mut sec.bytes, n.max(0), *unit, *value)?;
                     }
                     AsmSectionItem::Label(name) => {
                         // A numeric label carries its per-instance-unique symbol.

@@ -1059,7 +1059,7 @@ pub(crate) fn parse_section_item(
             };
             let rest = rest.trim();
             if let Some(n) = parse_raw_int(rest).filter(|&n| n >= 0) {
-                return Ok(AsmSectionItem::Org(n as u32, fill));
+                return Ok(AsmSectionItem::Org(n as u64, fill));
             }
             // `.org label + expr`: the target is a section-local label's offset
             // plus a constant. Split on the first `+`; the label must be a
@@ -1507,12 +1507,27 @@ pub(crate) fn eval_fill_count_with(
 }
 
 /// Append `count` repetitions of one fill unit: the low `unit` bytes of the
-/// value zero-extended to eight, little-endian.
-pub(crate) fn push_fill(out: &mut alloc::vec::Vec<u8>, count: i64, unit: u8, value: u32) {
+/// value zero-extended to eight, little-endian. A count that would take the
+/// section past [`super::section::MAX_SECTION_BYTES`] appends nothing.
+pub(crate) fn push_fill(
+    out: &mut alloc::vec::Vec<u8>,
+    count: i64,
+    unit: u8,
+    value: u32,
+) -> Result<(), alloc::string::String> {
+    let add = count.max(0).saturating_mul(i64::from(unit));
+    super::section::check_section_size((out.len() as i64).saturating_add(add))?;
     let bytes = (value as u64).to_le_bytes();
-    for _ in 0..count {
-        out.extend_from_slice(&bytes[..unit as usize]);
+    let unit = &bytes[..unit as usize];
+    if unit.iter().all(|&b| b == unit[0]) {
+        out.resize(out.len() + add as usize, unit.first().copied().unwrap_or(0));
+    } else {
+        out.reserve(add as usize);
+        for _ in 0..count.max(0) {
+            out.extend_from_slice(unit);
+        }
     }
+    Ok(())
 }
 
 /// Split a directive's leading symbol name from the rest of its operands.

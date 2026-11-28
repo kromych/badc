@@ -80,6 +80,9 @@ pub(super) struct SwitchLabels {
     promoted: i64,
     /// The converted labels as closed ranges, disjoint per 6.8.4.2p3.
     ranges: Vec<(i128, i128)>,
+    /// Each range's end and place in `ranges`, by its start in the order
+    /// of the promoted type.
+    by_start: alloc::collections::BTreeMap<u128, (i128, usize)>,
 }
 
 /// A binding a block-scope declaration hides, restored at the block's exit.
@@ -509,6 +512,7 @@ impl Compiler {
             operand_ty,
             promoted,
             ranges: Vec::new(),
+            by_start: Default::default(),
         });
         self.switch_defaults.push(false);
         self.enter_switch();
@@ -649,12 +653,18 @@ impl Compiler {
             );
             return Ok(None);
         }
+        // A start's place in the promoted type's order, as an unsigned key.
+        let key = |v: i128| (v as u128) ^ if unsigned { 0 } else { 1 << 127 };
+        // The ranges are disjoint, so back from the last that starts at or
+        // before `b` their ends fall too: those that reach `a` overlap. The
+        // one written first is the one named.
         let overlap = self.switch_cases.last().and_then(|labels| {
-            labels
-                .ranges
-                .iter()
-                .find(|&&(c, d)| !less(d, a) && !less(b, c))
-                .map(|&(c, _)| if less(a, c) { c } else { a })
+            (labels.by_start.range(..=key(b)).rev())
+                .take_while(|&(_, &(d, _))| !less(d, a))
+                .map(|(_, &(_, at))| at)
+                .min()
+                .map(|at| labels.ranges[at].0)
+                .map(|c| if less(a, c) { c } else { a })
         });
         if let Some(first) = overlap {
             return Err(self.compile_err(
@@ -663,6 +673,7 @@ impl Compiler {
             ));
         }
         if let Some(labels) = self.switch_cases.last_mut() {
+            labels.by_start.insert(key(a), (b, labels.ranges.len()));
             labels.ranges.push((a, b));
         }
         Ok(Some((a, b)))

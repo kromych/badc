@@ -5897,6 +5897,28 @@ fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
     );
 }
 
+/// A switch of thousands of cases. The parser finds a label's overlap in
+/// the ranges ordered by start, the walker a case's block by its value,
+/// and the successors of a jump table drop repeated targets through a
+/// set, where each searched every earlier label or target. Eight times
+/// the cases take under 24 times the compile's thread CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_switch_of_many_cases_takes_no_search_per_case() {
+    use core::fmt::Write;
+    let source = |n: usize| {
+        let mut src = String::from("int f(int x) {\n    switch (x) {\n");
+        for i in 0..n {
+            let _ = writeln!(src, "    case {i}: return {};", i * 7 % 1000);
+        }
+        src + "    }\n    return -1;\n}\n"
+    };
+    for optimize in [false, true] {
+        let growth = compile_growth(source, (2000, 16000), optimize);
+        assert!(growth < 24.0, "8x the cases took {growth:.1}x the CPU time");
+    }
+}
+
 /// Run-once loops: threading each loop's entry past its test retires the
 /// loop, whose phis' readers then read the entry values. The pass goes on
 /// past each retired loop, so eight times the loops take under 24 times

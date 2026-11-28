@@ -248,6 +248,8 @@ struct AddrConst {
 struct SwitchLabels {
     /// `(value, block)` per `case`.
     cases: alloc::vec::Vec<(i128, BlockId)>,
+    /// The block of each value in `cases`.
+    block_of: hashbrown::HashMap<i128, BlockId>,
     /// `(low, high, block)` per GNU `case lo ... hi`.
     ranges: alloc::vec::Vec<(i128, i128, BlockId)>,
     /// The block for `default`, when the switch has one.

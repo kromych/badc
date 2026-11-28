@@ -144,11 +144,19 @@ pub(crate) fn successors(
         } => alloc::vec![*target, *fall_through],
         Terminator::GotoIndirect { .. } => cg_targets.to_vec(),
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
+            // A short table is searched; a long one would take a search
+            // an entry for each of its entries.
+            let entries = &jump_tables[*table as usize];
             let mut out: Vec<BlockId> = Vec::new();
-            for &t in &jump_tables[*table as usize] {
-                if !out.contains(&t) {
-                    out.push(t);
+            if entries.len() <= 32 {
+                for &t in entries {
+                    if !out.contains(&t) {
+                        out.push(t);
+                    }
                 }
+            } else {
+                let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
+                out.extend(entries.iter().copied().filter(|&t| seen.insert(t)));
             }
             out
         }

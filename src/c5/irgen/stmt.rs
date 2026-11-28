@@ -221,16 +221,12 @@ impl<'a> Walker<'a> {
                 let val = *val;
                 let body_id = *body;
                 let blk = self.switch_dispatch.last().and_then(|d| {
-                    d.cases
-                        .iter()
-                        .find(|(v, _)| *v == val)
-                        .map(|&(_, b)| b)
-                        .or_else(|| {
-                            d.ranges
-                                .iter()
-                                .find(|(lo, _, _)| *lo == val)
-                                .map(|&(_, _, b)| b)
-                        })
+                    d.block_of.get(&val).copied().or_else(|| {
+                        d.ranges
+                            .iter()
+                            .find(|(lo, _, _)| *lo == val)
+                            .map(|&(_, _, b)| b)
+                    })
                 });
                 self.walk_case_marker(b, blk, body_id)
             }
@@ -435,14 +431,11 @@ impl<'a> Walker<'a> {
     /// Reserve a block for every `case` value and for `default`,
     /// descending into nested statements but not into a nested switch,
     /// whose labels belong to it (C99 6.8.4.2).
-    #[allow(clippy::type_complexity)]
     fn collect_switch_cases(
         &mut self,
         b: &mut SsaBuilder,
         stmt_id: StmtId,
-        cases: &mut alloc::vec::Vec<(i128, BlockId)>,
-        ranges: &mut alloc::vec::Vec<(i128, i128, BlockId)>,
-        default_blk: &mut Option<BlockId>,
+        labels: &mut SwitchLabels,
     ) {
         match self.ast.stmt(stmt_id) {
             Stmt::Case { val, hi, body } => {
@@ -454,34 +447,33 @@ impl<'a> Walker<'a> {
                 // disc <= hi` test, so a range spanning millions of
                 // values needs no per-value expansion.
                 let blk = b.new_block();
-                if val == hi {
-                    if !cases.iter().any(|(cv, _)| *cv == val) {
-                        cases.push((val, blk));
-                    }
-                } else {
-                    ranges.push((val, hi, blk));
+                if val != hi {
+                    labels.ranges.push((val, hi, blk));
+                } else if let hashbrown::hash_map::Entry::Vacant(e) = labels.block_of.entry(val) {
+                    e.insert(blk);
+                    labels.cases.push((val, blk));
                 }
-                self.collect_switch_cases(b, body, cases, ranges, default_blk);
+                self.collect_switch_cases(b, body, labels);
             }
             Stmt::Default { body } => {
                 let body = *body;
-                if default_blk.is_none() {
-                    *default_blk = Some(b.new_block());
+                if labels.default.is_none() {
+                    labels.default = Some(b.new_block());
                 }
-                self.collect_switch_cases(b, body, cases, ranges, default_blk);
+                self.collect_switch_cases(b, body, labels);
             }
             Stmt::Compound(items) => {
                 let items = items.clone();
                 for s in items {
-                    self.collect_switch_cases(b, s, cases, ranges, default_blk);
+                    self.collect_switch_cases(b, s, labels);
                 }
             }
             Stmt::If { then_s, else_s, .. } => {
                 let then_s = *then_s;
                 let else_s = *else_s;
-                self.collect_switch_cases(b, then_s, cases, ranges, default_blk);
+                self.collect_switch_cases(b, then_s, labels);
                 if let Some(e) = else_s {
-                    self.collect_switch_cases(b, e, cases, ranges, default_blk);
+                    self.collect_switch_cases(b, e, labels);
                 }
             }
             Stmt::While { body, .. }
@@ -489,7 +481,7 @@ impl<'a> Walker<'a> {
             | Stmt::For { body, .. }
             | Stmt::Labeled { body, .. } => {
                 let body = *body;
-                self.collect_switch_cases(b, body, cases, ranges, default_blk);
+                self.collect_switch_cases(b, body, labels);
             }
             // A nested switch owns its own case labels; every other
             // statement carries none.
@@ -1150,15 +1142,9 @@ impl<'a> Walker<'a> {
         // C99 6.8.4.2: a case label at any depth scopes to the nearest
         // switch, so a marker inside a nested loop is reachable from
         // this dispatcher.
-        let mut cases: alloc::vec::Vec<(i128, BlockId)> = alloc::vec::Vec::new();
-        let mut ranges: alloc::vec::Vec<(i128, i128, BlockId)> = alloc::vec::Vec::new();
-        let mut default_blk: Option<BlockId> = None;
-        self.collect_switch_cases(b, body_id, &mut cases, &mut ranges, &mut default_blk);
-        let labels = SwitchLabels {
-            cases,
-            ranges,
-            default: default_blk,
-        };
+        let mut labels = SwitchLabels::default();
+        self.collect_switch_cases(b, body_id, &mut labels);
+        let default_blk = labels.default;
 
         // The labels hold their values converted to the promoted type of
         // the controlling expression (C99 6.8.4.2p5), whose signedness

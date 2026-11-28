@@ -6115,7 +6115,7 @@ mod tests {
         // is a second address site, reached only when `.text` holds code.
         build.text = alloc::vec![0x90; 4];
         build.func_ent_pcs = alloc::vec![0];
-        build.pc_to_native = alloc::vec![0];
+        build.pc_to_native = alloc::vec![0].into();
         build.func_names = alloc::vec![alloc::string::String::from("f")];
         let program = empty_program("test.s");
         let bytes = write_relocatable(

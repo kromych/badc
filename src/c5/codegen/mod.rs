@@ -2202,6 +2202,109 @@ pub struct ExportForm {
     pub private: bool,
 }
 
+/// A map from PC to the native offset its code starts at, read as the
+/// table the lowering fills: `usize::MAX` where a PC in range has none.
+/// The lowering's PCs are dense, so its map is that table. A link's PCs are
+/// offsets into the merged code, of which only the function entries and
+/// the relocation targets are named, so its map holds those alone.
+#[derive(Debug, Clone)]
+pub(crate) enum PcMap {
+    Table(Vec<usize>),
+    Sparse {
+        len: usize,
+        at: hashbrown::HashMap<usize, usize>,
+    },
+}
+
+impl Default for PcMap {
+    fn default() -> Self {
+        PcMap::Table(Vec::new())
+    }
+}
+
+impl From<Vec<usize>> for PcMap {
+    fn from(table: Vec<usize>) -> Self {
+        PcMap::Table(table)
+    }
+}
+
+impl FromIterator<usize> for PcMap {
+    fn from_iter<I: IntoIterator<Item = usize>>(iter: I) -> Self {
+        PcMap::Table(iter.into_iter().collect())
+    }
+}
+
+impl PcMap {
+    /// An empty map that holds only the entries set.
+    pub(crate) fn sparse() -> Self {
+        PcMap::Sparse {
+            len: 0,
+            at: hashbrown::HashMap::new(),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            PcMap::Table(t) => t.len(),
+            PcMap::Sparse { len, .. } => *len,
+        }
+    }
+
+    pub(crate) fn get(&self, pc: usize) -> Option<&usize> {
+        match self {
+            PcMap::Table(t) => t.get(pc),
+            PcMap::Sparse { len, at } => (pc < *len).then(|| at.get(&pc).unwrap_or(&usize::MAX)),
+        }
+    }
+
+    pub(crate) fn last(&self) -> Option<&usize> {
+        self.get(self.len().checked_sub(1)?)
+    }
+
+    /// Append an entry for the PC `len()`.
+    pub(crate) fn push(&mut self, native: usize) {
+        match self {
+            PcMap::Table(t) => t.push(native),
+            PcMap::Sparse { len, at } => {
+                at.insert(*len, native);
+                *len += 1;
+            }
+        }
+    }
+
+    /// Set `pc`'s entry, extending the map to hold it.
+    pub(crate) fn set(&mut self, pc: usize, native: usize) {
+        match self {
+            PcMap::Table(t) => {
+                if t.len() <= pc {
+                    t.resize(pc + 1, usize::MAX);
+                }
+                t[pc] = native;
+            }
+            PcMap::Sparse { len, at } => {
+                *len = (*len).max(pc + 1);
+                at.insert(pc, native);
+            }
+        }
+    }
+
+    /// Extend the map to `len` PCs, the new ones without an entry.
+    pub(crate) fn extend_to(&mut self, new_len: usize) {
+        match self {
+            PcMap::Table(t) if t.len() < new_len => t.resize(new_len, usize::MAX),
+            PcMap::Sparse { len, .. } => *len = (*len).max(new_len),
+            PcMap::Table(_) => {}
+        }
+    }
+}
+
+impl core::ops::Index<usize> for PcMap {
+    type Output = usize;
+    fn index(&self, pc: usize) -> &usize {
+        self.get(pc).expect("a PC the map holds")
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Build {
     /// What the lowering's sink reported, at the level each row
@@ -2331,7 +2434,7 @@ pub(crate) struct Build {
     /// `usize::MAX` for indices that aren't a recognized PC. The
     /// last entry is the total code length, so `[i+1] - [i]` gives
     /// the byte length covered between PCs `i` and `i+1`.
-    pub pc_to_native: Vec<usize>,
+    pub pc_to_native: PcMap,
     /// `ent_pc` of every function the lowering emitted, in
     /// lowering (= emission) order. The DWARF builder iterates
     /// this to produce one `Subprog` per function.

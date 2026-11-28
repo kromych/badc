@@ -3989,7 +3989,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         text_pcrel_relocs: alloc::vec::Vec::new(),
         text_abs_relocs: alloc::vec::Vec::new(),
         func_fixups,
-        pc_to_native: st.pc_to_native,
+        pc_to_native: st.pc_to_native.into(),
         func_ent_pcs: st.func_ent_pcs,
         func_ends: st.func_ends,
         patchable_entries: st.patchable_entries,

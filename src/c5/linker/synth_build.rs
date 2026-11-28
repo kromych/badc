@@ -35,6 +35,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::c5::codegen::PcMap;
 use crate::c5::codegen::{
     AddrPart, Build, CopyRelocReq, DataFixup, DynamicExport, DynamicExportSection, ElfImageOptions,
     EmitStream, EmitTarget, EmittedFinalReloc, ExecForm, FuncFixup, GotFixup, ImportKind,
@@ -123,7 +124,7 @@ pub fn write_native_image_from_merged_ex(
     opts: &ImageOptions,
 ) -> Result<Vec<u8>, C5Error> {
     let (program, build) = synth_program_and_build(
-        merged,
+        Merged::Kept(merged),
         plt,
         entry_name,
         subsystem,
@@ -137,10 +138,12 @@ pub fn write_native_image_from_merged_ex(
 
 /// As [`write_native_image_from_merged_ex`]; a PE image whose
 /// `pdb_path` is given names that program database in its debug
-/// directory and comes with it, and carries `resources` in `.rsrc`.
+/// directory and comes with it, and carries `resources` in `.rsrc`. The
+/// code, data, thread-local and unwind streams of `merged` move into the
+/// image's build and are empty on return.
 #[allow(clippy::too_many_arguments)]
 pub fn write_native_image_and_pdb(
-    merged: &MergedNative,
+    merged: &mut MergedNative,
     plt: &[PltTrampoline],
     entry_name: &str,
     subsystem: Option<crate::c5::preprocessor::Subsystem>,
@@ -152,7 +155,7 @@ pub fn write_native_image_and_pdb(
     resources: &[Vec<u8>],
 ) -> Result<crate::c5::object::NativeImage, C5Error> {
     let (program, mut build) = synth_program_and_build(
-        merged,
+        Merged::Given(merged),
         plt,
         entry_name,
         subsystem,
@@ -166,9 +169,89 @@ pub fn write_native_image_and_pdb(
     crate::c5::object::write_native_image_and_pdb(&program, &build, target)
 }
 
+/// The byte streams of a merged link that a build holds unchanged.
+struct Streams {
+    text: Vec<u8>,
+    data: Vec<u8>,
+    tls_data: Vec<u8>,
+    eh_frame: Vec<crate::c5::codegen::EhFrameBlock>,
+    /// `.debug_info`, `.debug_abbrev`, `.debug_line` and `.debug_str`.
+    debug: [Vec<u8>; 4],
+    /// The other debug sections in the link's order, `.debug_frame` marked.
+    debug_other: Vec<(bool, Vec<u8>)>,
+}
+
+impl Streams {
+    fn copied(m: &MergedNative) -> Self {
+        let debug = [&m.debug_info, &m.debug_abbrev, &m.debug_line, &m.debug_str];
+        Streams {
+            text: m.text.clone(),
+            data: m.data.clone(),
+            tls_data: m.tls_data.clone(),
+            eh_frame: m.eh_frame.clone(),
+            debug: debug.map(Clone::clone),
+            debug_other: (m.debug_other.iter())
+                .map(|s| (s.name == ".debug_frame", s.bytes.clone()))
+                .collect(),
+        }
+    }
+
+    fn taken(m: &mut MergedNative) -> Self {
+        use core::mem::take;
+        Streams {
+            text: take(&mut m.text),
+            data: take(&mut m.data),
+            tls_data: take(&mut m.tls_data),
+            eh_frame: take(&mut m.eh_frame),
+            debug: [
+                take(&mut m.debug_info),
+                take(&mut m.debug_abbrev),
+                take(&mut m.debug_line),
+                take(&mut m.debug_str),
+            ],
+            debug_other: (m.debug_other.iter_mut())
+                .map(|s| (s.name == ".debug_frame", take(&mut s.bytes)))
+                .collect(),
+        }
+    }
+
+    /// Fill the places `build` holds for the streams. Its debug sections
+    /// are absent when the image carries none.
+    fn place(self, build: &mut Build) {
+        (build.text, build.data) = (self.text, self.data);
+        (build.tls_data, build.eh_frame) = (self.tls_data, self.eh_frame);
+        let Some(d) = &mut build.merged_dwarf else {
+            return;
+        };
+        let [info, abbrev, line, strs] = self.debug;
+        (d.debug_info, d.debug_abbrev, d.debug_line, d.debug_str) = (info, abbrev, line, strs);
+        // `other` keeps the link's order, and the build holds the first
+        // `.debug_frame`.
+        let (mut others, mut frame) = (d.other.iter_mut(), Some(&mut d.debug_frame));
+        for (is_frame, bytes) in self.debug_other {
+            let to = if is_frame {
+                frame.take()
+            } else {
+                others.next()
+            };
+            if let Some(to) = to {
+                to.bytes = bytes;
+            }
+        }
+    }
+}
+
+/// The merged link a build is synthesized from. The build copies the code,
+/// data, thread-local and unwind streams of a kept one and takes those of a
+/// given one, whose caller reads them no further.
+enum Merged<'a> {
+    Kept(&'a MergedNative),
+    Given(&'a mut MergedNative),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn synth_program_and_build(
-    merged: &MergedNative,
+    mut source: Merged<'_>,
     plt: &[PltTrampoline],
     entry_name: &str,
     subsystem: Option<crate::c5::preprocessor::Subsystem>,
@@ -177,6 +260,10 @@ fn synth_program_and_build(
     shared_lib_name: Option<&str>,
     opts: &ImageOptions,
 ) -> Result<(Program, Build), C5Error> {
+    let merged: &MergedNative = match &source {
+        Merged::Kept(m) => m,
+        Merged::Given(m) => m,
+    };
     check_target_machine(target, merged.machine)?;
     // A shared library has no process entry point (ELF ET_DYN sets
     // e_entry = 0, and the Mach-O / PE writers skip the start stub),
@@ -287,7 +374,7 @@ fn synth_program_and_build(
     } else {
         Vec::new()
     };
-    let build = Build {
+    let mut build = Build {
         diagnostics: Vec::new(),
         seh_handler: (merged.defined.get(super::link::LANGUAGE_HANDLER))
             .filter(|s| matches!(s.section, NativeSymSection::Text))
@@ -310,7 +397,7 @@ fn synth_program_and_build(
         import_hints,
         asm_unwind: Vec::new(),
         compact_unwind: merged.compact_unwind.clone(),
-        eh_frame: merged.eh_frame.clone(),
+        eh_frame: Vec::new(),
         data_import_binds,
         tls_data_import_binds,
         canonical_imports,
@@ -350,9 +437,9 @@ fn synth_program_and_build(
             })
             .cloned()
             .collect(),
-        text: merged.text.clone(),
+        text: Vec::new(),
         text_align: merged.text_align,
-        data: merged.data.clone(),
+        data: Vec::new(),
         data_ro_len: merged.data_ro_len,
         data_relro_len: merged.data_relro_len,
         pic_link: false,
@@ -406,7 +493,7 @@ fn synth_program_and_build(
         ssa_line_rows: Vec::new(),
         imports,
         abi: target.abi(),
-        tls_data: merged.tls_data.clone(),
+        tls_data: Vec::new(),
         tls_init_size: merged.tls_init_size,
         tls_zero_fill_len: 0,
         tls_align: merged.tls_align,
@@ -473,7 +560,7 @@ fn synth_program_and_build(
         // dumping zero-length placeholders.
         debug_info: !opts.strip_debug && !merged.debug_info.is_empty(),
         unwind_tables: false,
-        merged_dwarf: synth_merged_dwarf(merged).filter(|_| !opts.strip_debug),
+        merged_dwarf: synth_merged_dwarf(merged, !opts.strip_debug),
         pdb_path: None,
         resources: Vec::new(),
         pe: opts.pe,
@@ -481,6 +568,12 @@ fn synth_program_and_build(
         plt_trampoline_offsets,
     };
 
+    // The streams, by copy or by move: the build held their places above.
+    match &mut source {
+        Merged::Kept(m) => Streams::copied(m),
+        Merged::Given(m) => Streams::taken(m),
+    }
+    .place(&mut build);
     Ok((program, build))
 }
 
@@ -579,24 +672,21 @@ struct FunctionTable {
     ent_pcs: Vec<usize>,
     names: Vec<String>,
     prologue_native: alloc::collections::BTreeMap<usize, usize>,
-    pc_to_native: Vec<usize>,
+    pc_to_native: PcMap,
 }
 
 impl FunctionTable {
     fn note(&mut self, merged: &MergedNative, name: &str, pc: usize) {
         self.ent_pcs.push(pc);
         self.names.push(name.to_string());
-        if self.pc_to_native.len() < pc + 1 {
-            self.pc_to_native.resize(pc + 1, usize::MAX);
-        }
-        self.pc_to_native[pc] = pc;
+        self.pc_to_native.set(pc, pc);
         if let Some(&post_native) = merged.prologue_ends.get(&(pc as u64)) {
             self.prologue_native.insert(pc, post_native as usize);
         }
     }
 }
 
-fn function_table(merged: &MergedNative, pc_to_native: Vec<usize>) -> FunctionTable {
+fn function_table(merged: &MergedNative, pc_to_native: PcMap) -> FunctionTable {
     let mut table = FunctionTable {
         ent_pcs: Vec::new(),
         names: Vec::new(),
@@ -991,7 +1081,15 @@ fn synth_data_pcrel(merged: &MergedNative) -> Vec<crate::c5::codegen::DataPcRelR
 
 /// The pre-baked DWARF byte streams of every input unit, concatenated
 /// and rebased by the link. `None` when no unit carried DWARF.
-fn synth_merged_dwarf(merged: &MergedNative) -> Option<crate::c5::codegen::MergedDwarf> {
+/// The debug sections' relocations and names, when `wanted`; their bytes
+/// reach the build with the other streams.
+fn synth_merged_dwarf(
+    merged: &MergedNative,
+    wanted: bool,
+) -> Option<crate::c5::codegen::MergedDwarf> {
+    if !wanted {
+        return None;
+    }
     if merged.debug_info.is_empty()
         && merged.debug_abbrev.is_empty()
         && merged.debug_line.is_empty()
@@ -1012,17 +1110,17 @@ fn synth_merged_dwarf(merged: &MergedNative) -> Option<crate::c5::codegen::Merge
     };
     let section = |s: &super::link::MergedDebugSection| crate::c5::codegen::MergedDwarfSection {
         name: s.name.clone(),
-        bytes: s.bytes.clone(),
+        bytes: Vec::new(),
         text_relocs: s.text_relocs.iter().map(text_reloc).collect(),
         data_relocs: s.data_relocs.iter().map(data_reloc).collect(),
     };
     let (frames, other): (Vec<_>, Vec<_>) =
         (merged.debug_other.iter()).partition(|s| s.name == ".debug_frame");
     Some(crate::c5::codegen::MergedDwarf {
-        debug_info: merged.debug_info.clone(),
-        debug_abbrev: merged.debug_abbrev.clone(),
-        debug_line: merged.debug_line.clone(),
-        debug_str: merged.debug_str.clone(),
+        debug_info: Vec::new(),
+        debug_abbrev: Vec::new(),
+        debug_line: Vec::new(),
+        debug_str: Vec::new(),
         debug_info_text_relocs: merged
             .debug_info_text_relocs
             .iter()
@@ -1827,52 +1925,28 @@ fn synth_abs_relocs(relocs: &[DataAbsReloc]) -> (Vec<DataReloc>, Vec<CodeReloc>)
     (data_relocs, code_relocs)
 }
 
-/// `code_relocs` and `exports` reference functions by `ent_pc`.
-/// The writer indexes `pc_to_native` with that PC to recover the
-/// native code offset. For the synthesizer the PC is already the
-/// byte offset within merged text, so the table is identity over
-/// the entries each consumer references. Builds a Vec keyed by the
-/// maximum PC actually referenced; entries outside the referenced
-/// set stay `usize::MAX` and surface as a "missing ent_pc" error
-/// if the writer reaches them.
-///
-/// TODO: the table spans the whole merged `.text`, so a large link
-/// allocates and fills eight bytes per code byte for a map that is the
-/// identity. Removing it needs `Build::pc_to_native` to express the
-/// identity case, which the direct-lowering path shares.
+/// `code_relocs` and `exports` reference functions by `ent_pc`, and the
+/// writer reads the map at that PC for the native code offset. A link's PC
+/// is already the offset within the merged text, so each PC a consumer
+/// names maps to itself; a PC in range that none names has no entry and
+/// surfaces as a "missing ent_pc" error if a writer reaches it.
 fn synth_pc_to_native(
     text: &[u8],
     code_relocs: &[CodeReloc],
     exports: &[ExportedFunction],
-) -> Vec<usize> {
+) -> PcMap {
+    let mut map = PcMap::sparse();
     if code_relocs.is_empty() && exports.is_empty() {
-        return Vec::new();
+        return map;
     }
-    let mut max_pc = 0u64;
     for r in code_relocs {
-        if r.target_ent_pc > max_pc {
-            max_pc = r.target_ent_pc;
-        }
+        map.set(r.target_ent_pc as usize, r.target_ent_pc as usize);
     }
     for e in exports {
-        if (e.ent_pc as u64) > max_pc {
-            max_pc = e.ent_pc as u64;
-        }
+        map.set(e.ent_pc, e.ent_pc);
     }
-    let len = (max_pc as usize).saturating_add(1).max(text.len());
-    let mut table = alloc::vec![usize::MAX; len];
-    for r in code_relocs {
-        let pc = r.target_ent_pc as usize;
-        if pc < table.len() {
-            table[pc] = pc;
-        }
-    }
-    for e in exports {
-        if e.ent_pc < table.len() {
-            table[e.ent_pc] = e.ent_pc;
-        }
-    }
-    table
+    map.extend_to(text.len());
+    map
 }
 
 /// Surface user-defined Text-section symbols as ExportedFunction
@@ -1965,6 +2039,44 @@ fn synth_plt_offsets(
 mod tests {
     use super::*;
     use crate::c5::linker::link::MergedSymbol;
+
+    /// A link's PCs are offsets into the merged code, so its PC map names
+    /// the relocation targets and the exports alone and reads as the table
+    /// over the whole text that it replaces: an entry of one word a code
+    /// byte, `usize::MAX` between the named ones.
+    #[test]
+    fn the_links_pc_map_holds_only_the_pcs_it_names() {
+        let text = alloc::vec![0u8; 1 << 20];
+        let relocs = [CodeReloc {
+            data_offset: 0,
+            target_ent_pc: 0x8000,
+            addend: 0,
+        }];
+        let exports = [ExportedFunction {
+            name: "f".into(),
+            ent_pc: 0x100,
+        }];
+        let map = synth_pc_to_native(&text, &relocs, &exports);
+        let mut table = alloc::vec![usize::MAX; text.len()];
+        (table[0x100], table[0x8000]) = (0x100, 0x8000);
+        assert!(matches!(&map, PcMap::Sparse { at, .. } if at.len() == 2));
+        assert_eq!(map.len(), table.len());
+        for pc in [0, 0xff, 0x100, 0x101, 0x8000, text.len() - 1, text.len()] {
+            assert_eq!(map.get(pc), table.get(pc), "pc {pc:#x}");
+        }
+        assert_eq!((map[0x100], map[5]), (0x100, usize::MAX));
+        // The code length ends the map, and a PC past the text extends it.
+        let (mut map, mut table) = (map, table);
+        map.push(text.len());
+        table.push(text.len());
+        map.set(text.len() + 8, 7);
+        table.resize(text.len() + 9, usize::MAX);
+        table[text.len() + 8] = 7;
+        assert_eq!((map.len(), map.last()), (table.len(), table.last()));
+        assert_eq!(map.get(text.len()), table.get(text.len()));
+        assert_eq!(map.get(text.len() + 3), table.get(text.len() + 3));
+        assert!(synth_pc_to_native(&text, &[], &[]).get(0).is_none());
+    }
 
     fn tiny_aarch64_main() -> MergedNative {
         let mut defined = alloc::collections::BTreeMap::new();

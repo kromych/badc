@@ -1637,7 +1637,7 @@ fn emit_image(cli: &Cli, image: ImageInputs, stats: &mut LinkStats) {
         .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()))
         .map(|p| p.to_string_lossy().into_owned());
     let write_result = badc::write_native_image_and_pdb(
-        &merged,
+        &mut merged,
         &plt,
         entry_name,
         image.subsystem,

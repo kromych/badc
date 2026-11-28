@@ -1001,7 +1001,7 @@ pub(crate) mod test_support {
             got_fixups: Vec::new(),
             data_fixups: Vec::new(),
             func_fixups: Vec::new(),
-            pc_to_native: Vec::new(),
+            pc_to_native: Default::default(),
             func_ent_pcs: Vec::new(),
             func_ends: Vec::new(),
             patchable_entries: Vec::new(),

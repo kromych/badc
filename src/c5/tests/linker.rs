@@ -17801,7 +17801,8 @@ fn link_map_reports_contributions_symbols_and_archive_members() {
     arch_o.source = "liba.a(archmem.o)".to_string();
     let mut merged = link_native_objects(&[main_o, helper_o, arch_o]).expect("link");
     let plt = emit_x86_64_plt(&mut merged, crate::DataImportSlots::Stub).expect("plt");
-    let exe = crate::write_native_image_and_pdb(
+    let opts = crate::ImageOptions::default();
+    let kept = crate::write_native_image_from_merged_ex(
         &merged,
         &plt,
         "main",
@@ -17809,11 +17810,26 @@ fn link_map_reports_contributions_symbols_and_archive_members() {
         OutputKind::Executable,
         target,
         None,
-        &crate::ImageOptions::default(),
+        &opts,
+    )
+    .expect("write executable");
+    assert!(!merged.text.is_empty());
+    let exe = crate::write_native_image_and_pdb(
+        &mut merged,
+        &plt,
+        "main",
+        None,
+        OutputKind::Executable,
+        target,
+        None,
+        &opts,
         None,
         &[],
     )
     .expect("write executable");
+    // The image's build takes the merged streams where the borrowing call
+    // copies them; the map below reads what stays.
+    assert!(exe.image == kept && merged.text.is_empty() && merged.data.is_empty());
     let pulls = [ArchiveInclusion {
         member: "liba.a(archmem.o)".to_string(),
         referenced_by: "main.o".to_string(),
@@ -19160,7 +19176,7 @@ fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
         }
         .expect("plt");
         let image = crate::write_native_image_and_pdb(
-            &merged,
+            &mut merged,
             &plt,
             "main",
             None,

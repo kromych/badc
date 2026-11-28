@@ -5219,7 +5219,7 @@ mod tests {
             let b = shaped(|b| {
                 b.func_names = vec![String::from("__c5_entry")];
                 b.func_ent_pcs = vec![0];
-                b.pc_to_native = vec![0];
+                b.pc_to_native = vec![0].into();
             });
             let w = ElfImageWriter::new(&program, &b, machine).unwrap();
             assert!(
@@ -5431,7 +5431,7 @@ mod tests {
             b.exec_form = ExecForm::Placed;
             b.func_names = vec![String::from("__c5_entry")];
             b.func_ent_pcs = vec![0];
-            b.pc_to_native = vec![0];
+            b.pc_to_native = vec![0].into();
             b.data = vec![0; 16];
             b.data_relocs.push(crate::c5::program::DataReloc {
                 data_offset: 0,

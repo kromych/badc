@@ -105,6 +105,28 @@ const _: () = {
     assert!(core::mem::size_of::<Elf32Dyn>() == 8);
 };
 
+/// The widest alignment an ELF input section may ask: the widest gcc gives
+/// an object on ELF (its `MAX_OFILE_ALIGNMENT`). The data image is placed
+/// from one alignment, so each of its regions costs that many bytes.
+pub(crate) const MAX_SECTION_ALIGN: u64 = 1 << 28;
+
+/// Why the alignment of an input's section `index` cannot stand: it is not
+/// 0 or a power of two (ELF gABI, "Sections"), or it is past
+/// [`MAX_SECTION_ALIGN`].
+pub(crate) fn section_align_fault(index: usize, align: u64) -> Option<(Code, String)> {
+    if align != 0 && !align.is_power_of_two() {
+        let text = format!("section {index}: sh_addralign {align:#x} is not a power of two");
+        return Some((Code::MALFORMED_INPUT, text));
+    }
+    (align > MAX_SECTION_ALIGN).then(|| {
+        let text = format!(
+            "section {index}: sh_addralign {align:#x} exceeds {MAX_SECTION_ALIGN:#x}, the \
+             widest alignment the linker places a section on"
+        );
+        (Code::LIMIT, text)
+    })
+}
+
 /// Read a `#[repr(C)]` ELF record at byte offset `off`. Bounds-
 /// checks before reading; copies the bytes into an aligned local
 /// to dodge the unaligned-load requirement on architectures that
@@ -402,8 +424,14 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                 match sym.st_info & 0xf {
                     STT_OBJECT => {
                         if let Ok(home) = shdr(sym.st_shndx as usize) {
+                            let index = sym.st_shndx as usize;
+                            if let Some((code, text)) =
+                                section_align_fault(index, home.sh_addralign)
+                            {
+                                return Err(link_err(code, MODULE, &text));
+                            }
                             let off = sym.st_value.wrapping_sub(home.sh_addr);
-                            let mut align = home.sh_addralign.max(1).next_power_of_two();
+                            let mut align = home.sh_addralign.max(1);
                             while off % align != 0 {
                                 align /= 2;
                             }
@@ -1521,7 +1549,13 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         input_section_records(&shdrs, shstrtab_bytes, roles.tdata.len(), &blobs)?;
     let (symbols, unique, shndx_map) =
         decode_symbols(bytes, &shdrs, symtab_sh_i, &blobs, &roles, &record_of)?;
-    let relocs = decode_relocs(bytes, &shdrs, &roles.rela_sections, &shndx_map)?;
+    let relocs = decode_relocs(
+        bytes,
+        &shdrs,
+        &roles.rela_sections,
+        &shndx_map,
+        symbols.len(),
+    )?;
     let init_funcs = decode_init_arrays(bytes, &shdrs, &roles.init_array_sections, &symbols)?;
     let mut note = match roles.badc_note {
         Some(i) => BadcNote::parse(section_slice(bytes, &shdrs[i])?)?,
@@ -1547,7 +1581,7 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
     for &i in &roles.deplibs {
         default_libs.extend(nul_separated(section_slice(bytes, &shdrs[i])?));
     }
-    let debug = debug_sections(bytes, &shdrs, shstrtab_bytes, &roles)?;
+    let debug = debug_sections(bytes, &shdrs, shstrtab_bytes, &roles, symbols.len())?;
     let comdats = elf_comdats(
         bytes,
         &shdrs,
@@ -1713,6 +1747,9 @@ fn read_elf_headers(bytes: &[u8]) -> Result<(NativeMachine, Vec<Elf64Shdr>, &[u8
         // clang gives `.eh_frame`; the link reads it as SHT_PROGBITS.
         if machine == NativeMachine::X86_64 && sh.sh_type == SHT_X86_64_UNWIND {
             sh.sh_type = SHT_PROGBITS;
+        }
+        if let Some((code, text)) = section_align_fault(i, sh.sh_addralign) {
+            return Err(link_err(code, MODULE, &text));
         }
         shdrs.push(sh);
     }
@@ -2306,11 +2343,33 @@ struct FamilyRelocs {
 /// family of the section its `sh_info` names. ELF says `.rela.bss` is
 /// ill-formed (BSS bytes are zero-init and carry no relocs), and a TU
 /// without `.rela.text` / `.rela.data` is valid.
+/// `Err` for entry `entry` of relocation section `section` when the symbol
+/// it names is not one of the symbol table's `n_syms`.
+fn check_reloc_sym(
+    sym_idx: usize,
+    n_syms: usize,
+    section: usize,
+    entry: usize,
+) -> Result<(), C5Error> {
+    if sym_idx < n_syms.max(1) {
+        return Ok(());
+    }
+    Err(link_err(
+        Code::MALFORMED_INPUT,
+        MODULE,
+        &format!(
+            "relocation {entry} of section {section} names symbol {sym_idx}; the symbol \
+             table has {n_syms} entries"
+        ),
+    ))
+}
+
 fn decode_relocs(
     bytes: &[u8],
     shdrs: &[Elf64Shdr],
     rela_sections: &[usize],
     shndx_map: &ShndxMap,
+    n_syms: usize,
 ) -> Result<FamilyRelocs, C5Error> {
     let mut relocs = FamilyRelocs::default();
     for &rela_sh_i in rela_sections {
@@ -2356,6 +2415,7 @@ fn decode_relocs(
         for j in 0..n_relocs {
             let rela: Elf64Rela = read_struct(rela_bytes, j * ELF64_RELA_SIZE)?;
             let sym_idx = (rela.r_info >> 32) as usize;
+            check_reloc_sym(sym_idx, n_syms, rela_sh_i, j)?;
             let rtype = (rela.r_info & 0xffff_ffff) as u32;
             dest.push(NativeReloc {
                 offset: target_base + rela.r_offset,
@@ -2782,6 +2842,7 @@ fn debug_sections(
     shdrs: &[Elf64Shdr],
     shstrtab_bytes: &[u8],
     roles: &SectionRoles,
+    n_syms: usize,
 ) -> Result<DebugSections, C5Error> {
     let copy = |idx: Option<usize>| -> Result<Vec<u8>, C5Error> {
         match idx {
@@ -2791,7 +2852,7 @@ fn debug_sections(
     };
     let relocs = |idx: Option<usize>| -> Result<Vec<NativeReloc>, C5Error> {
         match idx {
-            Some(i) => parse_rela(bytes, &shdrs[i]),
+            Some(i) => parse_rela(bytes, &shdrs[i], i, n_syms),
             None => Ok(Vec::new()),
         }
     };
@@ -2826,7 +2887,12 @@ fn debug_sections(
 /// `.rela.debug_line` so the linker can rebase address slots
 /// inside the DWARF byte streams without growing a parallel
 /// `text_relocs` / `data_relocs` pair per section.
-fn parse_rela(bytes: &[u8], sh: &Elf64Shdr) -> Result<Vec<NativeReloc>, C5Error> {
+fn parse_rela(
+    bytes: &[u8],
+    sh: &Elf64Shdr,
+    section: usize,
+    n_syms: usize,
+) -> Result<Vec<NativeReloc>, C5Error> {
     if sh.sh_size == 0 {
         return Ok(Vec::new());
     }
@@ -2849,6 +2915,7 @@ fn parse_rela(bytes: &[u8], sh: &Elf64Shdr) -> Result<Vec<NativeReloc>, C5Error>
         let rela: Elf64Rela = read_struct(body, i * entsize)?;
         // ELF64 `r_info` packs the symbol index in the high 32 bits and
         // the relocation type in the low 32 (ELF64_R_SYM / _R_TYPE).
+        check_reloc_sym((rela.r_info >> 32) as usize, n_syms, section, i)?;
         out.push(NativeReloc {
             offset: rela.r_offset,
             sym_idx: (rela.r_info >> 32) as usize,
@@ -3718,6 +3785,54 @@ mod tests {
             err.to_string().contains("unhandled sh_type 1879048193"),
             "{err}"
         );
+    }
+
+    /// A section's alignment is 0 or a power of two (ELF gABI, "Sections")
+    /// and one the linker places, and a relocation names a symbol the
+    /// table holds: an object that breaks either is reported, where an
+    /// alignment of 2^63 sized a buffer and an index past the table
+    /// reached the link.
+    #[test]
+    fn a_bad_alignment_or_relocation_symbol_is_reported() {
+        let object = |align: u64, sym: u32| {
+            let mut symtab = Vec::new();
+            push_test_sym(&mut symtab, 0, 0, 0, 0, 0);
+            push_test_sym(&mut symtab, 0, 0x03, 5, 0, 0);
+            let mut rela_data = Vec::new();
+            push_test_rela(&mut rela_data, 0, sym, 1, 0);
+            build_test_elf(
+                EM_X86_64,
+                &[
+                    SecPlan::strtab(".strtab", vec![0]),
+                    SecPlan::symtab(".symtab", symtab, 2, 2),
+                    SecPlan::progbits(".text", vec![0xc3]).aligned(align),
+                    SecPlan::progbits(".data", vec![0u8; 8]),
+                    SecPlan::rela(".rela.data", rela_data, 3, 5),
+                ],
+            )
+        };
+        parse_native_elf(&object(16, 1)).expect("a well-formed object");
+        parse_native_elf(&object(MAX_SECTION_ALIGN, 0)).expect("the widest alignment");
+        for (align, sym, want) in [
+            (3, 1, "section 4: sh_addralign 0x3 is not a power of two"),
+            (
+                1 << 63,
+                1,
+                "sh_addralign 0x8000000000000000 exceeds 0x10000000",
+            ),
+            (1 << 29, 1, "sh_addralign 0x20000000 exceeds 0x10000000"),
+            (16, 2, "names symbol 2; the symbol table has 2 entries"),
+            (
+                16,
+                0xfffff,
+                "names symbol 1048575; the symbol table has 2 entries",
+            ),
+        ] {
+            let err = parse_native_elf(&object(align, sym))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(want), "{align:#x}, symbol {sym}: {err}");
+        }
     }
 
     /// A `.rodata` an `SHT_RELA` targets cannot ride the stream the

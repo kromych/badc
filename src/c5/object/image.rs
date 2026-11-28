@@ -14,6 +14,19 @@ fn internal(msg: alloc::string::String) -> C5Error {
     C5Error::internal(&msg)
 }
 
+/// The error for a 32-bit displacement the image's layout puts out of
+/// reach, in GNU ld's words. The inputs decide it, by their sizes and their
+/// alignments, so it is the link's error and not the writer's.
+pub(crate) fn out_of_reach(format: &str, what: &str, value: i64) -> C5Error {
+    C5Error::hard(
+        super::super::diag::Code::RELOCATION,
+        alloc::format!(
+            "relocation truncated to fit: {format} {what}: the displacement {value:#x} does \
+             not fit 32 bits"
+        ),
+    )
+}
+
 /// The data image past the read-only prefix with every pointer initializer
 /// resolved to its link-time address (the writer's load-time relocation
 /// slides it) and every object-linked pc-relative slot holding `target -
@@ -126,9 +139,11 @@ pub(crate) fn bake_data_relocs(
             continue;
         }
         let Ok(v) = i32::try_from(value) else {
-            return Err(internal(format!(
-                "{format}: data pcrel slot {off:#x}: displacement {value:#x} exceeds 32 bits"
-            )));
+            return Err(out_of_reach(
+                format,
+                &format!("data pcrel slot {off:#x}"),
+                value,
+            ));
         };
         data[off..off + 4].copy_from_slice(&v.to_le_bytes());
     }
@@ -233,10 +248,11 @@ pub(crate) fn patch_jump_table(
     for r in rel32 {
         let value = (text_vmaddr + r.text_offset) as i64 - (jt_vmaddr + r.base_offset) as i64;
         let Ok(v) = i32::try_from(value) else {
-            return Err(internal(format!(
-                "{format}: {slot} slot {:#x}: displacement {value:#x} exceeds 32 bits",
-                r.slot_offset,
-            )));
+            return Err(out_of_reach(
+                format,
+                &format!("{slot} slot {:#x}", r.slot_offset),
+                value,
+            ));
         };
         let at = r.slot_offset as usize;
         table[at..at + 4].copy_from_slice(&v.to_le_bytes());

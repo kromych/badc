@@ -393,10 +393,12 @@ fn patch_data_pcrel_relocs(
             continue;
         }
         let Ok(v) = i32::try_from(value) else {
-            return Err(internal_err(
+            return Err(link_err(
+                Code::RELOCATION,
                 MODULE,
                 &format!(
-                    "data pcrel reloc at slot 0x{slot:x}: displacement 0x{value:x} exceeds 32 bits",
+                    "relocation truncated to fit: data pcrel slot {slot:#x}: the displacement \
+                     {value:#x} does not fit 32 bits",
                 ),
             ));
         };

@@ -270,9 +270,15 @@ fn read_value<'a>(
     c: &mut Cursor<'a>,
     s: &Sections<'a>,
     h: &UnitHeader,
-    form: u16,
-    implicit: i64,
+    mut form: u16,
+    mut implicit: i64,
 ) -> Option<Value<'a>> {
+    // DW_FORM_indirect: the form follows as a ULEB128 (DWARF 5, 7.5.3). One
+    // that names itself again is followed here, not by a call per byte.
+    while form == 0x16 {
+        form = u16::try_from(c.uleb()?).ok()?;
+        implicit = 0;
+    }
     let unit_ref = |off: u64| {
         Some(Value::Ref(
             h.offset.checked_add(usize::try_from(off).ok()?)?,
@@ -322,10 +328,6 @@ fn read_value<'a>(
         0x13 => unit_ref(c.u32()?.into())?,
         0x14 => unit_ref(c.u64()?)?,
         0x15 => unit_ref(c.uleb()?)?,
-        0x16 => {
-            let form = u16::try_from(c.uleb()?).ok()?;
-            return read_value(c, s, h, form, 0);
-        }
         0x17 => Value::Unsigned(c.sized(h.offset_size)?),
         0x19 => Value::Unsigned(1),
         0x1a | 0x1b | 0x22 | 0x23 | 0x1f01 | 0x1f02 => {
@@ -758,7 +760,10 @@ impl<'a> UnitReader<'_, 'a> {
                     .filter(|r| r.tag == DW_TAG_SUBRANGE_TYPE)
                     .map(|r| {
                         unsigned(r.attr(DW_AT_COUNT))
-                            .or_else(|| unsigned(r.attr(DW_AT_UPPER_BOUND)).map(|u| u + 1))
+                            // An upper bound of -1 is an array of no elements.
+                            .or_else(|| {
+                                unsigned(r.attr(DW_AT_UPPER_BOUND)).map(|u| u.wrapping_add(1))
+                            })
                     })
                     .collect();
                 if dims.is_empty() {
@@ -1068,6 +1073,37 @@ mod tests {
     use crate::c5::codegen::ssa::cfi::{write_sleb128, write_uleb128};
 
     /// One abbreviation: code, tag, children, `(attribute, form)` pairs.
+    /// DW_FORM_indirect names its form in the data (DWARF 5, 7.5.3). A
+    /// run of them, each naming the next, is read in a loop: it recursed
+    /// once per byte, as deep as an input chose.
+    #[test]
+    fn a_run_of_indirect_forms_is_followed_without_recursion() {
+        let mut data = vec![0x16u8; 1 << 20];
+        data.extend([0x0b, 42]);
+        let s = Sections {
+            info: &data,
+            abbrev: &[],
+            str: &[],
+            line: &[],
+            line_str: &[],
+        };
+        let h = UnitHeader {
+            offset: 0,
+            dies: 0,
+            end: data.len(),
+            version: 5,
+            abbrev: 0,
+            addr_size: 8,
+            offset_size: 4,
+        };
+        let mut c = Cursor::at(&data, 0);
+        let value = read_value(&mut c, &s, &h, 0x16, 0);
+        assert!(matches!(value, Some(Value::Unsigned(42))));
+        // A run that ends with the data is malformed, not a fault.
+        let run = vec![0x16u8; 64];
+        assert!(read_value(&mut Cursor::at(&run, 0), &s, &h, 0x16, 0).is_none());
+    }
+
     fn abbrev(out: &mut Vec<u8>, code: u64, tag: u16, children: bool, attrs: &[(u16, u16)]) {
         write_uleb128(out, code);
         write_uleb128(out, tag.into());

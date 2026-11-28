@@ -177,13 +177,29 @@ pub fn parse_lds_object(source: &str, bytes: Vec<u8>) -> Result<LdsObject, C5Err
     if shnum == 0 && shoff != 0 {
         shnum = read_shdr(shoff)?.sh_size as usize;
     }
+    // The table lies in the file, so a count it cannot hold allocates
+    // nothing.
+    let table = shnum.checked_mul(shdr_size);
+    if (table.and_then(|n| n.checked_add(shoff))).is_none_or(|end| end > bytes.len()) {
+        return Err(link_err(
+            Code::MALFORMED_INPUT,
+            MODULE,
+            &format!("{source}: section header table runs past end of file"),
+        ));
+    }
     let mut shdrs: Vec<Elf64Shdr> = Vec::with_capacity(shnum);
     for i in 0..shnum {
-        shdrs.push(read_shdr(shoff + i * shdr_size)?);
+        let sh = read_shdr(shoff + i * shdr_size)?;
+        if let Some((code, text)) =
+            crate::c5::linker::object::section_align_fault(i, sh.sh_addralign)
+        {
+            return Err(link_err(code, MODULE, &format!("{source}: {text}")));
+        }
+        shdrs.push(sh);
     }
     let mut shstrndx = ehdr.e_shstrndx as usize;
     if shstrndx == SHN_XINDEX as usize {
-        shstrndx = shdrs[0].sh_link as usize;
+        shstrndx = shdrs.first().map_or(0, |sh| sh.sh_link) as usize;
     }
     let shstr = section_bytes(&bytes, shdrs.get(shstrndx), source)?;
     let sec_name = |sh: &Elf64Shdr| -> String { strz(shstr, sh.sh_name as usize) };
@@ -353,9 +369,23 @@ pub fn parse_lds_object(source: &str, bytes: Vec<u8>) -> Result<LdsObject, C5Err
             } else {
                 r_addend
             };
+            // The index is one of the symbol table's, 0 standing for none.
+            let sym = class.reloc_sym(r_info);
+            if sym as usize >= symbols.len().max(1) {
+                return Err(link_err(
+                    Code::MALFORMED_INPUT,
+                    MODULE,
+                    &format!(
+                        "{source}: relocation {k} of `{}' names symbol {sym}; the symbol \
+                         table has {} entries",
+                        sections[target].name,
+                        symbols.len()
+                    ),
+                ));
+            }
             list.push(RawReloc {
                 offset: r_offset,
-                sym: class.reloc_sym(r_info),
+                sym,
                 rtype,
                 addend,
             });
@@ -428,8 +458,8 @@ fn rel_addend(
             ),
         ));
     };
-    let end = offset + width as u64;
-    if sec.shtype == SHT_NOBITS || end > sec.size {
+    let end = offset.checked_add(width as u64);
+    if sec.shtype == SHT_NOBITS || end.is_none_or(|end| end > sec.size) {
         return Err(link_err(
             Code::RELOCATION,
             MODULE,

@@ -1515,9 +1515,11 @@ impl<'a> PeWriter<'a> {
                 text[site..site + 8].copy_from_slice(&value.to_le_bytes());
             } else {
                 let Ok(v) = i32::try_from(value) else {
-                    return Err(Self::internal(format!(
-                        "PE: text pcrel field {site:#x}: displacement {value:#x} exceeds 32 bits"
-                    )));
+                    return Err(super::image::out_of_reach(
+                        "PE",
+                        &format!("text pcrel field {site:#x}"),
+                        value,
+                    ));
                 };
                 text[site..site + 4].copy_from_slice(&v.to_le_bytes());
             }
@@ -3638,9 +3640,7 @@ fn patch_direct_call(
             let after = call_offset_in_text + 5;
             let delta = target_offset_in_text as i64 - after as i64;
             if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-                return Err(C5Error::internal(format!(
-                    "PE: rel32 displacement {delta} doesn't fit in 32 bits"
-                )));
+                return Err(super::image::out_of_reach("PE", "rel32", delta));
             }
             let disp32 = delta as i32;
             let off = (call_offset_in_text + 1) as usize;
@@ -3678,9 +3678,7 @@ fn patch_x86_64_disp32(
 ) -> Result<(), C5Error> {
     let delta = target_rva - after_rva as i64;
     if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-        return Err(C5Error::internal(format!(
-            "PE: disp32 {delta} doesn't fit in 32 bits"
-        )));
+        return Err(super::image::out_of_reach("PE", "disp32", delta));
     }
     let disp32 = delta as i32;
     text[disp32_off..disp32_off + 4].copy_from_slice(&disp32.to_le_bytes());

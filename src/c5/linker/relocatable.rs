@@ -307,7 +307,11 @@ pub fn parse_et_rel(bytes: &[u8], source: &str) -> Result<EtRel, C5Error> {
     }
     let mut shdrs: Vec<Elf64Shdr> = Vec::with_capacity(shnum);
     for i in 0..shnum {
-        shdrs.push(read_struct(bytes, e_shoff + i * ELF64_SHDR_SIZE)?);
+        let sh: Elf64Shdr = read_struct(bytes, e_shoff + i * ELF64_SHDR_SIZE)?;
+        if let Some((code, text)) = super::object::section_align_fault(i, sh.sh_addralign) {
+            return Err(link_err(code, MODULE, &format!("{source}: {text}")));
+        }
+        shdrs.push(sh);
     }
     let shstrndx = match ehdr.e_shstrndx {
         SHN_XINDEX => shdrs.first().map_or(0, |sh| sh.sh_link) as usize,

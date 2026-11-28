@@ -1320,9 +1320,7 @@ fn patch_call_qword_rip32(
     let after = instr_vmaddr + call_len;
     let delta = target_vmaddr as i64 - after as i64;
     if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-        return Err(C5Error::internal(format!(
-            "ELF: {label} disp {delta} doesn't fit in 32 bits"
-        )));
+        return Err(super::image::out_of_reach("ELF", label, delta));
     }
     let disp32 = delta as i32;
     let disp_file_off = code.file_at(instr_offset_in_code + call_len - 4);
@@ -1342,9 +1340,7 @@ fn patch_rip_disp32(
     let after = code.vmaddr_at(field) + 4;
     let delta = target_vmaddr as i64 - after as i64;
     if !(i32::MIN as i64..=i32::MAX as i64).contains(&delta) {
-        return Err(C5Error::internal(format!(
-            "ELF: {label} disp {delta} doesn't fit in 32 bits"
-        )));
+        return Err(super::image::out_of_reach("ELF", label, delta));
     }
     let disp32 = delta as i32;
     let disp_file_off = code.file_at(field);
@@ -4431,9 +4427,11 @@ impl<'a> ElfImageWriter<'a> {
                 continue;
             }
             let Ok(v) = i32::try_from(value) else {
-                return Err(Self::internal(format!(
-                    "ELF: text pcrel field {file_off:#x}: displacement {value:#x} exceeds 32 bits"
-                )));
+                return Err(super::image::out_of_reach(
+                    "ELF",
+                    &format!("text pcrel field {file_off:#x}"),
+                    value,
+                ));
             };
             self.out[file_off..file_off + 4].copy_from_slice(&v.to_le_bytes());
         }
@@ -4535,6 +4533,31 @@ fn write_phdr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A displacement the image's layout puts out of a 32-bit field's
+    /// reach follows from the inputs' sizes and alignments: it is a
+    /// relocation error (GNU ld's "relocation truncated to fit"), not an
+    /// internal one.
+    #[test]
+    fn an_out_of_reach_displacement_is_a_relocation_error() {
+        let code = CodePlacement {
+            file_off: 0,
+            vmaddr: 0x1000,
+        };
+        let mut out = [0u8; 16];
+        patch_rip_disp32(&mut out, code, 0, 0x2000, "GOT fixup").expect("in reach");
+        assert_eq!(out[..4], 0xffcu32.to_le_bytes());
+        for target in [0x1_0000_0000u64, 0xc000_0000] {
+            let err = patch_rip_disp32(&mut out, code, 0, target, "GOT fixup").unwrap_err();
+            let text = err.to_string();
+            assert!(
+                text.contains("relocation truncated to fit: ELF GOT fixup")
+                    && text.contains("[B6012]"),
+                "{text}"
+            );
+            assert!(!text.contains("internal compiler error"), "{text}");
+        }
+    }
 
     fn tiny_program() -> Program {
         super::super::test_support::empty_program()

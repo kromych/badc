@@ -501,11 +501,19 @@ pub fn parse_native_mach_o(bytes: &[u8]) -> Result<NativeObject, C5Error> {
     for s in &mut sects {
         let has_relocs = s.nreloc != 0;
         s.family = classify(s, has_relocs)?;
-        if s.align > 32 {
+        // The field is an exponent. The loader slides an image by whole
+        // pages, so a loaded section keeps no alignment past one.
+        let page = crate::c5::layout::MACHO_PAGE_SIZE;
+        if s.family != SectionFamily::Discard && s.align > page.trailing_zeros() {
             return Err(link_err(
-                Code::MALFORMED_INPUT,
+                Code::LIMIT,
                 MODULE,
-                &format!("section `{}` requests 2^{} alignment", s.label(), s.align,),
+                &format!(
+                    "section `{}` requests 2^{} alignment, which exceeds the {page}-byte page \
+                     the loader slides an image by",
+                    s.label(),
+                    s.align,
+                ),
             ));
         }
     }

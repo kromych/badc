@@ -23816,6 +23816,144 @@ fn a_malformed_archive_is_not_reported_as_an_internal_error() {
     );
 }
 
+/// An ELF64 file with `sh_addralign` of the section named `name` set to
+/// `align`, or with the first `SHT_RELA` entry naming symbol `sym`.
+fn elf_with_field(bytes: &[u8], name: &str, align: Option<u64>, sym: Option<u32>) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let rd16 = |o: usize| u16::from_le_bytes([bytes[o], bytes[o + 1]]) as usize;
+    let rd32 = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+    let rd64 = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap()) as usize;
+    let (shoff, shentsize, shnum, shstrndx) = (rd64(0x28), rd16(0x3a), rd16(0x3c), rd16(0x3e));
+    let names = rd64(shoff + shstrndx * shentsize + 0x18);
+    let mut patched = false;
+    for i in 0..shnum {
+        let sh = shoff + i * shentsize;
+        let at = names + rd32(sh);
+        let end = at + bytes[at..].iter().position(|&b| b == 0).unwrap();
+        if let (Some(align), true) = (align, &bytes[at..end] == name.as_bytes()) {
+            out[sh + 0x30..sh + 0x38].copy_from_slice(&align.to_le_bytes());
+            patched = true;
+        }
+        // SHT_RELA: r_info's high half is the symbol index.
+        if let (Some(sym), 4, false) = (sym, rd32(sh + 4), patched) {
+            let entry = rd64(sh + 0x18);
+            out[entry + 12..entry + 16].copy_from_slice(&sym.to_le_bytes());
+            patched = true;
+        }
+    }
+    assert!(patched, "no field to patch in the object");
+    out
+}
+
+/// A section alignment that is not a power of two (ELF gABI, "Sections")
+/// or is wider than the linker places, and a relocation naming a symbol
+/// the table does not hold, are reported in every link mode: the hosted
+/// link, the linker-script link, and a shared library read for a copy
+/// relocation. Each was a panic or an allocation the size of the field.
+#[test]
+fn a_bad_alignment_or_relocation_symbol_fails_the_link_with_a_diagnostic() {
+    let dir = tempdir("malformed-fields");
+    let compile = |name: &str, body: &str, opts: &[&str]| {
+        let src = write_source(&dir, &format!("{name}.c"), body);
+        let out = dir.join(format!("{name}.o"));
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=linux-x64"]).args(opts);
+        run(cmd.arg(&src).arg("-o").arg(&out), "compile");
+        std::fs::read(&out).expect("read the object")
+    };
+    let unit = compile(
+        "m",
+        "extern int ext(int);\nint g = 5;\nint main(void) { return ext(g); }\n",
+        &["-c"],
+    );
+    let lib = compile(
+        "lib",
+        "int shared = 5;\nint ext(int x) { return x + shared; }\n",
+        &["-shared"],
+    );
+    let user = compile(
+        "user",
+        "extern int shared;\nint main(void) { return shared - 5; }\n",
+        &["-fno-pic", "-c"],
+    );
+    let script = write_source(
+        &dir,
+        "t.lds",
+        "ENTRY(main) SECTIONS { . = 0x400000; .text : { *(.text*) } .data : { *(.data*) } }\n",
+    );
+    let wide = "exceeds 0x10000000, the widest alignment the linker places a section on";
+    let odd = "is not a power of two";
+    let stray = "names symbol 1048575; the symbol table has";
+    let cases = [
+        (".text", Some(1u64 << 63), None, wide, "[B4002]"),
+        (".data", Some(1 << 29), None, wide, "[B4002]"),
+        (".text", Some(3), None, odd, "[B6014]"),
+        ("", None, Some(0xfffffu32), stray, "[B6014]"),
+    ];
+    let link = |inputs: &[&Path], opts: &[&str]| {
+        let mut cmd = Command::new(badc());
+        cmd.args(["-q", "--target=linux-x64"])
+            .args(opts)
+            .args(inputs);
+        let result = cmd.arg("-o").arg(dir.join("out")).output().expect("badc");
+        (
+            result.status.success(),
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        )
+    };
+    let bad = dir.join("bad.o");
+    for (section, align, sym, want, code) in cases {
+        std::fs::write(&bad, elf_with_field(&unit, section, align, sym)).expect("write");
+        let script_opt = script.to_str().expect("utf-8 path");
+        for opts in [
+            &["-shared"][..],
+            &["-T", script_opt],
+            &["-shared", "-T", script_opt],
+        ] {
+            let (ok, stderr) = link(&[&bad], opts);
+            assert!(
+                !ok && stderr.contains(want) && stderr.contains(code),
+                "{section} {align:?} {sym:?} under {opts:?}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("internal compiler error") && !stderr.contains("panicked"),
+                "{opts:?}: {stderr}"
+            );
+        }
+    }
+    // e_shnum 0 defers the count to section header 0's sh_size (ELF gABI,
+    // "ELF Header"); the table it describes lies in the file.
+    let mut counted = unit.clone();
+    let shoff = u64::from_le_bytes(counted[0x28..0x30].try_into().unwrap()) as usize;
+    counted[0x3c..0x3e].copy_from_slice(&0u16.to_le_bytes());
+    counted[shoff + 0x20..shoff + 0x28].copy_from_slice(&(1u64 << 60).to_le_bytes());
+    std::fs::write(&bad, counted).expect("write");
+    let (ok, stderr) = link(&[&bad], &["-T", script.to_str().expect("utf-8 path")]);
+    assert!(
+        !ok && stderr.contains("section header table runs past end of file"),
+        "a section count past the file: {stderr}"
+    );
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    // The shared library's `.data` holds the object a copy relocation takes.
+    let (user_o, lib_so) = (dir.join("user.o"), dir.join("libbad.so"));
+    std::fs::write(&user_o, &user).expect("write");
+    for (align, want, code) in [
+        ((1u64 << 63) + 1, odd, "[B6014]"),
+        (1 << 40, wide, "[B4002]"),
+    ] {
+        std::fs::write(&lib_so, elf_with_field(&lib, ".data", Some(align), None)).expect("write");
+        let (ok, stderr) = link(&[&user_o, &lib_so], &["-no-pie"]);
+        assert!(
+            !ok && stderr.contains(want) && stderr.contains(code),
+            "shared library alignment {align:#x}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    }
+    std::fs::write(&lib_so, &lib).expect("write");
+    let (ok, stderr) = link(&[&user_o, &lib_so], &["-no-pie"]);
+    assert!(ok, "the unpatched library links: {stderr}");
+}
+
 /// `symbol -> version` for every undefined dynamic symbol an ELF64
 /// image versions, read from `.gnu.version` and `.gnu.version_r`.
 fn elf_import_versions(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {

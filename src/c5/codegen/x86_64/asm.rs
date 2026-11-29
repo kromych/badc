@@ -2647,26 +2647,22 @@ fn split_asm_operands(rest: &str) -> Vec<&str> {
     out
 }
 
-/// Mnemonics whose bare (non-`$`) operand is the address itself rather than a
-/// reference to be dereferenced: `lea` computes it, the branches transfer to
-/// it.
-fn takes_bare_address(mnem: &str) -> bool {
+/// The branches, whose bare (non-`$`) operand is the address transferred to
+/// rather than a reference to be dereferenced.
+fn is_branch(mnem: &str) -> bool {
     matches!(
         mnem,
-        "lea"
-            | "leaw"
-            | "leal"
-            | "leaq"
-            | "call"
-            | "callw"
-            | "calll"
-            | "callq"
-            | "jmp"
-            | "jmpw"
-            | "jmpl"
-            | "jmpq"
+        "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq"
     ) || super::emit::jcc_cond(mnem).is_some()
         || super::emit::short_branch_opcode(mnem).is_some()
+}
+
+/// Mnemonics that consume a substituted `%cN` / `%PN` operand as an address
+/// rather than dereference it: the branches, and `lea`, which computes it.
+/// A symbol or an integer written bare is a memory reference to `lea` as to
+/// any other instruction.
+fn takes_bare_address(mnem: &str) -> bool {
+    matches!(mnem, "lea" | "leaw" | "leal" | "leaq") || is_branch(mnem)
 }
 
 /// Segment-override prefix byte for a leading `%%fs:` / `%%gs:` (or the
@@ -3368,7 +3364,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // absolute memory reference without the `$` an immediate
                 // carries. The literal form is the whole address; a symbol
                 // form takes a relocation in the displacement field.
-                if (indirect || !takes_bare_address(mnem_tok)) && !tok.starts_with('%') {
+                if (indirect || !is_branch(mnem_tok)) && !tok.starts_with('%') {
                     if let Some(v) = parse_int(tok)
                         && let Ok(disp) = i32::try_from(v)
                     {

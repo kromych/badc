@@ -1845,6 +1845,32 @@ mod code_mode_tests {
         );
     }
 
+    /// A symbol or an integer written bare is a memory reference to `lea`
+    /// as to any instruction but a branch: it computes the absolute address
+    /// through the disp32 form. A compiler writes it for the address of a
+    /// static object in code that is not position-independent. Bytes from
+    /// clang's assembler.
+    #[test]
+    fn file_scope_x86_lea_of_a_bare_address() {
+        let (bytes, relocs) = assemble_relocs(
+            ".pushsection .t,\"ax\"\n\
+             leaq target_cell, %rax\n\
+             leal target_cell+8, %ecx\n\
+             leaq 0x1234, %rdx\n\
+             .popsection\n",
+        );
+        #[rustfmt::skip]
+        let want = [
+            0x48, 0x8d, 0x04, 0x25, 0, 0, 0, 0,
+            0x8d, 0x0c, 0x25, 0, 0, 0, 0,
+            0x48, 0x8d, 0x14, 0x25, 0x34, 0x12, 0, 0,
+        ];
+        assert_eq!(bytes, want);
+        let sites: alloc::vec::Vec<(u32, &str, i64)> =
+            relocs.iter().map(|r| (r.0, r.3.as_str(), r.4)).collect();
+        assert_eq!(sites, [(4, "target_cell", 0), (11, "target_cell", 8)]);
+    }
+
     /// The half-register moves copy a quadword between memory and one half
     /// of an XMM register; a compiler writes them to spill and fill one.
     /// With a register source the opcodes are `movhlps` and `movlhps`, so

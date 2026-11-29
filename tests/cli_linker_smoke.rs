@@ -195,6 +195,47 @@ fn a_comdat_group_in_two_objects_links_once() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// `n_sect` numbers a Mach-O image's sections in one byte
+/// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
+/// with wrapped counts and indices, which the loader killed; it is refused,
+/// and the most the writer can number links.
+#[test]
+fn a_mach_o_image_of_more_sections_than_n_sect_numbers_is_refused() {
+    let dir = tempdir("macho-sections");
+    let unit = |sections: usize| {
+        let mut src = String::new();
+        for i in 0..sections {
+            src += &format!("__attribute__((section(\"s{i}\"), used)) int v{i} = {i};\n");
+        }
+        src + "__thread int t = 3;\nstatic int z[100];\n\
+               int main(void) { z[5] = t; return z[5] + v0 - 3; }\n"
+    };
+    let link = |sections: usize| {
+        let src = write_source(&dir, &format!("m{sections}.c"), &unit(sections));
+        Command::new(badc())
+            .args(["-q", "-g", "--target=macos-aarch64"])
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join(format!("m{sections}")))
+            .output()
+            .expect("badc")
+    };
+    let most = link(239);
+    assert!(
+        most.status.success(),
+        "{}",
+        String::from_utf8_lossy(&most.stderr)
+    );
+    let past = link(240);
+    let stderr = String::from_utf8_lossy(&past.stderr);
+    assert!(
+        !past.status.success()
+            && stderr.contains("240 named sections")
+            && stderr.contains("[B4002]"),
+        "{stderr}"
+    );
+}
+
 /// `ar x` writes a member to a file of the current directory named by the
 /// last component of its name (POSIX `ar`, OPERANDS): a GNU short name, a BSD
 /// `#1/` name and a GNU long name, with `..` components or absolute, land

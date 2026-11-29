@@ -139,10 +139,8 @@ impl Compiler {
         } else {
             // The operand is parsed and everything it emitted dropped (C99
             // 6.5.3.4: unevaluated); the array-decay hints carry a decayed
-            // array's shape. The PC counter and the relocation symbol shadow,
-            // parallel to the relocations, are rewound with the code.
+            // array's shape. The PC counter is rewound with the code.
             let saved_text_len = self.next_ent_pc;
-            let saved_code_reloc_sym_idx = self.code_reloc_sym_idx.len();
             // The `(` belongs to the operand: restore it for the expression
             // parser's own postfix loop.
             if had_paren {
@@ -169,7 +167,6 @@ impl Compiler {
             let function = self.value_is_fn_designator();
             self.next_ent_pc = saved_text_len;
             self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_code_reloc_sym_idx);
             self.drop_operand_array_decay();
             if function {
                 self.function_type_layout(true)
@@ -251,7 +248,6 @@ impl Compiler {
         // The call dispatch consumed `__builtin_object_size (`.
         let saved_ty = self.ty;
         let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
         let saved_acc = self.ast_acc.take();
         let vstack_depth = self.ast_vstack.len();
         self.drop_operand_array_decay();
@@ -263,7 +259,6 @@ impl Compiler {
         let operand = self.ast_acc.take();
         self.next_ent_pc = saved_text_len;
         self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
         self.ast_vstack.truncate(vstack_depth);
         self.ast_acc = saved_acc;
         self.drop_operand_array_decay();
@@ -592,7 +587,6 @@ impl Compiler {
             // (same rollback set as the unevaluated `sizeof` operand).
             let saved_ty = me.ty;
             let saved_text_len = me.next_ent_pc;
-            let saved_reloc = me.code_reloc_sym_idx.len();
             let saved_acc = me.ast_acc.take();
             let vstack_depth = me.ast_vstack.len();
             let p = &mut me.pending;
@@ -605,7 +599,6 @@ impl Compiler {
             me.expr_or_void(Token::Assign as i64)?;
             me.next_ent_pc = saved_text_len;
             me.clear_recent_emits();
-            me.code_reloc_sym_idx.truncate(saved_reloc);
             me.ast_vstack.truncate(vstack_depth);
             me.ast_acc = saved_acc;
             me.ty = saved_ty;
@@ -787,13 +780,11 @@ impl Compiler {
             }
             let saved_ty = self.ty;
             let saved_text_len = self.next_ent_pc;
-            let saved_reloc = self.code_reloc_sym_idx.len();
             self.unevaluated(|c| c.expr_or_void(Token::Inc as i64))?;
             let expr_ty = self.ty;
             let function = self.value_is_fn_designator();
             self.next_ent_pc = saved_text_len;
             self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_reloc);
             self.ty = saved_ty;
             if function {
                 return Ok(self.function_type_layout(false));
@@ -810,13 +801,11 @@ impl Compiler {
             }
             let saved_ty = self.ty;
             let saved_text_len = self.next_ent_pc;
-            let saved_reloc = self.code_reloc_sym_idx.len();
             self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
             let expr_ty = self.ty;
             let function = self.value_is_fn_designator();
             self.next_ent_pc = saved_text_len;
             self.clear_recent_emits();
-            self.code_reloc_sym_idx.truncate(saved_reloc);
             self.ty = saved_ty;
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected to close `_Alignof`"));

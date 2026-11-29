@@ -61,6 +61,22 @@ fn pop_tail_past<T>(v: &mut alloc::vec::Vec<T>, past: impl Fn(&T) -> bool) -> us
     len - v.len() + usize::from(!v.is_empty())
 }
 
+/// [`pop_tail_past`] for pointer-slot records: those whose slot is at or
+/// past `end` go, and each slot is released from `slots`.
+fn pop_slots_past<T>(
+    v: &mut alloc::vec::Vec<T>,
+    slots: &mut alloc::collections::BTreeSet<u64>,
+    end: u64,
+    slot: impl Fn(&T) -> u64,
+) -> usize {
+    let len = v.len();
+    while let Some(at) = v.last().map(&slot).filter(|&at| at >= end) {
+        v.pop();
+        slots.remove(&at);
+    }
+    len - v.len() + usize::from(!v.is_empty())
+}
+
 /// The binding fields a callee `Ident` records, and the function type the
 /// name led to with them.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,9 +211,10 @@ impl Compiler {
     /// boundary could split a live object, a stale padding range or
     /// alignment mark would describe live bytes as padding, a
     /// staged-literal symbol left anchored there would claim storage
-    /// an unrelated object owns, a stale pointer slot would relocate
-    /// those bytes, and a check's descriptor or file name interned there
-    /// would be read out of them.
+    /// an unrelated object owns, a stale pointer slot -- to data, a
+    /// function, an external, or a label -- would relocate those bytes, and
+    /// a check's descriptor or file name interned there would be read out
+    /// of them.
     ///
     /// Every entry records an offset at or near the data length at its
     /// push, so entries at or past `len` form a suffix; dropping them
@@ -213,7 +230,7 @@ impl Compiler {
             + self.data_align_marks.len()
             + self.staged_literal_syms.len()
             + self.func_name_objects.len()
-            + self.data_relocs.len();
+            + self.init_reloc_records();
         let mut examined = pop_tail_past(&mut self.data_object_starts, |&s| s >= end);
         examined += pop_tail_past(&mut self.data_pad_ranges, |r| r.0 >= end);
         if let Some(last) = self.data_pad_ranges.last_mut() {
@@ -246,15 +263,14 @@ impl Compiler {
         // The retired `__func__` storage is gone, so a later reference
         // must materialize it again rather than resolve to the offset.
         examined += pop_tail_past(&mut self.func_name_objects, |&(.., o)| o >= end);
-        let slot_past = |r: &crate::c5::program::DataReloc| r.data_offset >= end as u64;
-        while let Some(slot) =
-            (self.data_relocs.last().filter(|r| slot_past(r))).map(|r| r.data_offset)
-        {
-            self.data_relocs.pop();
-            self.init_reloc_slots.remove(&slot);
-            examined += 1;
-        }
-        examined += usize::from(!self.data_relocs.is_empty());
+        let (slots, past) = (&mut self.init_reloc_slots, end as u64);
+        examined += pop_slots_past(&mut self.data_relocs, slots, past, |r| r.data_offset);
+        examined += pop_slots_past(&mut self.extern_data_relocs, slots, past, |r| r.data_offset);
+        examined += pop_slots_past(&mut self.code_relocs, slots, past, |r| r.data_offset);
+        self.code_reloc_sym_idx.truncate(self.code_relocs.len());
+        examined += pop_slots_past(&mut self.pending_label_relocs, slots, past, |r| {
+            r.data_offset
+        });
         if self.ubsan_interned_end > end {
             self.ubsan_types.retain(|_, at| *at < end);
             self.ubsan_files.retain(|_, at| *at < end);
@@ -271,7 +287,15 @@ impl Compiler {
         debug_assert!(self.data_align_marks.iter().all(|&(off, _)| off < end));
         debug_assert!(self.staged_literal_syms.iter().all(|&(off, _)| off < end));
         debug_assert!(self.func_name_objects.iter().all(|&(.., o)| o < end));
-        debug_assert!(!self.data_relocs.iter().any(slot_past));
+        debug_assert!(self.data_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert!(self.extern_data_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert!(self.code_relocs.iter().all(|r| r.data_offset < past));
+        debug_assert_eq!(self.code_relocs.len(), self.code_reloc_sym_idx.len());
+        debug_assert!(
+            self.pending_label_relocs
+                .iter()
+                .all(|r| r.data_offset < past)
+        );
     }
 
     /// Skip tokens until the matching close paren. Caller has

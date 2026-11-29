@@ -804,7 +804,7 @@ impl Compiler {
     }
 
     /// Relocation records staged so far: what a walk over all of them examines.
-    fn init_reloc_records(&self) -> usize {
+    pub(super) fn init_reloc_records(&self) -> usize {
         self.code_relocs.len()
             + self.data_relocs.len()
             + self.extern_data_relocs.len()
@@ -3487,9 +3487,11 @@ impl Compiler {
 
     pub(super) fn restore_init_checkpoint(&mut self, cp: InitCheckpoint) {
         self.next_ent_pc = cp.next_ent_pc;
-        // The records below are about to go, so their slots are free
-        // again. One record per slot, so releasing a popped record's
-        // offset cannot release a surviving record's.
+        // By length, ahead of the data: a record staged since the
+        // checkpoint may name a slot below the checkpoint's data end, in
+        // an object reserved before it. The records are about to go, so
+        // their slots are free again; one record per slot, so releasing a
+        // popped record's offset cannot release a surviving record's.
         let mut popped = alloc::vec::Vec::new();
         let off = |r: &crate::c5::program::DataReloc| r.data_offset;
         popped.extend(self.data_relocs.iter().skip(cp.data_relocs).map(off));
@@ -3516,12 +3518,12 @@ impl Compiler {
             self.init_reloc_slots.remove(&slot);
         }
         self.data_relocs.truncate(cp.data_relocs);
-        self.truncate_data(cp.data);
-        self.data_object_starts.truncate(cp.data_object_starts);
         self.code_relocs.truncate(cp.code_relocs);
         self.code_reloc_sym_idx.truncate(cp.code_reloc_sym_idx);
         self.extern_data_relocs.truncate(cp.extern_data_relocs);
         self.pending_label_relocs.truncate(cp.pending_label_relocs);
+        self.truncate_data(cp.data);
+        self.data_object_starts.truncate(cp.data_object_starts);
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which
         // has to land on the truncated list (`rewind_speculation`).

@@ -623,7 +623,6 @@ impl Compiler {
 
     fn parse_unevaluated_expr_ty(&mut self, comma_operands: bool) -> Result<(i64, bool), C5Error> {
         let saved_text_len = self.next_ent_pc;
-        let saved_code_reloc_sym_idx = self.code_reloc_sym_idx.len();
         let saved_ast_acc = self.ast_acc;
         let saved_vstack = self.ast_vstack.len();
         // Array-decay hints record that the operand's value came
@@ -704,7 +703,6 @@ impl Compiler {
         self.pending.indirect_callee_ret_fn_ptr = saved_callee_ret;
         self.next_ent_pc = saved_text_len;
         self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_code_reloc_sym_idx);
         self.ast_acc = saved_ast_acc;
         self.ast_vstack.truncate(saved_vstack);
         Ok((expr_ty, designator))

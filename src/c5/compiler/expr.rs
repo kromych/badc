@@ -6722,7 +6722,6 @@ impl Compiler {
         // leaves it (6.5.1.1p2), discard everything the parse pushed
         // (unevaluated per the same paragraph).
         let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
         let saved_ast_acc = self.ast_acc;
         let saved_vstack = self.ast_vstack.len();
         self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
@@ -6734,7 +6733,6 @@ impl Compiler {
             .map(|(f, d)| (f, d.max(1)));
         self.next_ent_pc = saved_text_len;
         self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
         self.ast_acc = saved_ast_acc;
         self.ast_vstack.truncate(saved_vstack);
         self.consume(b',', "`,` expected after `_Generic` controlling expression")?;
@@ -6850,7 +6848,6 @@ impl Compiler {
         &mut self,
     ) -> Result<(Option<super::super::ast::ExprId>, i64), C5Error> {
         let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
         let saved_ast_acc = self.ast_acc;
         let saved_vstack = self.ast_vstack.len();
         let saved_ty = self.ty;
@@ -6859,7 +6856,6 @@ impl Compiler {
         self.ty = saved_ty;
         self.next_ent_pc = saved_text_len;
         self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
         self.ast_acc = saved_ast_acc;
         self.ast_vstack.truncate(saved_vstack);
         result.map(|_| (node, ty))
@@ -6873,7 +6869,6 @@ impl Compiler {
         let snap = self.lex.snapshot();
         let data_start = self.data.len();
         let saved_text_len = self.next_ent_pc;
-        let saved_reloc = self.code_reloc_sym_idx.len();
         let saved_ast_acc = self.ast_acc;
         let saved_vstack = self.ast_vstack.len();
         let saved_ty = self.ty;
@@ -6882,7 +6877,6 @@ impl Compiler {
         self.ty = saved_ty;
         self.next_ent_pc = saved_text_len;
         self.clear_recent_emits();
-        self.code_reloc_sym_idx.truncate(saved_reloc);
         self.ast_acc = saved_ast_acc;
         self.ast_vstack.truncate(saved_vstack);
         self.rewind_speculation(snap, data_start);

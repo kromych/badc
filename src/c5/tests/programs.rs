@@ -3314,6 +3314,57 @@ fn speculative_init_parse_data_rewind() {
     assert_eq!(run_fixture("speculative_init_parse_data_rewind.c"), 0);
 }
 
+/// A relocated static object declared in an operand that is parsed and
+/// dropped (C17 6.5.1.1p3, 6.5.3.4p2) goes whole, whatever its pointer
+/// names: data, an external, a function, a label. A label's relocation
+/// stayed behind a rewound association and relocated the first word of the
+/// object placed there next, and a function's left its symbol list a
+/// record short of its relocations.
+#[test]
+fn a_dropped_operands_static_takes_its_relocations_with_it() {
+    let statics = [
+        ("static int *q = &e;", "*q"),
+        ("static int *q = &e2;", "*q"),
+        ("static int (*q)(void) = fn2;", "q()"),
+        ("static void *q = &&l; l:;", "(q != 0)"),
+        (
+            "static void *q[4] = {&e2, fn2, \"s\", &&l}; l:;",
+            "(q[x] != 0)",
+        ),
+    ];
+    let operands = [
+        ("_Generic(x, int: 1, default: ({ D U; }))", 1),
+        ("_Generic(({ D U; }), int: 1, default: 2)", 1),
+        ("(int)sizeof(({ D U; })) == sizeof(int)", 1),
+        ("(int)_Alignof(__typeof__(({ D U; }))) == _Alignof(int)", 1),
+        (
+            "__builtin_types_compatible_p(__typeof__(({ D U; })), int)",
+            1,
+        ),
+        ("__builtin_choose_expr(1, 1, ({ D U; }))", 1),
+        ("__builtin_constant_p(({ D U; })) + 1", 1),
+    ];
+    for (decl, used) in statics {
+        for (operand, want) in operands {
+            let operand = operand.replace('D', decl).replace('U', used);
+            let src = format!(
+                "int e = 7;
+                 int e2 = 9;
+                 int fn2(void) {{ return 4; }}
+                 int f(int x) {{ return {operand}; }}
+                 static long tail[4] = {{1, 2, 3, 4}};
+                 static const char *names[2] = {{\"a\", \"b\"}};
+                 int main(void) {{
+                     if (tail[0] != 1 || tail[1] != 2 || tail[2] != 3 || tail[3] != 4) return 1;
+                     if (names[0][0] != 'a' || names[1][0] != 'b') return 2;
+                     return f(0) == {want} ? 0 : 3;
+                 }}"
+            );
+            assert_eq!(run_str(&src), 0, "{decl} in {operand}");
+        }
+    }
+}
+
 /// An object alias keeps its declared type; only its symbol binds to the
 /// target's storage.
 #[test]

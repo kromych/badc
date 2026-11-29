@@ -593,6 +593,8 @@ lexer! {
         /// Byte offset in `src` where the current token begins.
         tok_start: usize,
         pub line: usize,
+        /// The end token was produced, and `line` is the input's last line.
+        at_end: bool,
         /// Name of the file `self.line` is counting within. Updated
         /// when the lexer crosses a GNU-style line marker (`# N "file"
         /// [flags]`) or a C99 `#line N "file"` directive emitted by
@@ -921,6 +923,7 @@ impl Lexer {
             pos: 0,
             tok_start: 0,
             line: 1,
+            at_end: false,
             file: String::from("<source>"),
             tk: Tok::EOF,
             ival: 0,
@@ -2073,6 +2076,12 @@ impl Lexer {
         self.char_prefix = StrPrefix::None;
         loop {
             if self.pos >= self.src.len() {
+                // The input ends on its last line: the newline that ends
+                // that line opens no other.
+                if !self.at_end && self.src.last() == Some(&b'\n') {
+                    self.line = self.line.saturating_sub(1);
+                }
+                self.at_end = true;
                 self.tk = Tok::EOF;
                 return Ok(());
             }

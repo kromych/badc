@@ -4668,6 +4668,29 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// An error at the end of the input names the input's last line. The end
+/// token stood on the line after the final newline, one the file does not
+/// have: a one-line file reported line 2.
+#[test]
+fn an_error_at_the_end_of_input_names_the_last_line() {
+    for (src, line) in [
+        ("int x = (", 1),
+        ("int x = (\n", 1),
+        ("int x = (\n\n\n", 3),
+        ("int f(void) {\n    return (", 2),
+        ("int f(void) {\n    return (\n", 2),
+    ] {
+        let refused = Compiler::new(src.to_string())
+            .compile()
+            .expect_err("compiles")
+            .to_string();
+        assert!(
+            refused.contains(&format!(":{line}: ")),
+            "{src:?}: {refused}"
+        );
+    }
+}
+
 /// Input that ends inside any construct ends the parse with a diagnostic.
 /// Loops that skip tokens to a closing one did not ask for the end of
 /// input: a `_Generic` association's expression and the operand list of

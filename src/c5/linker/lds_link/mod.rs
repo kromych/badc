@@ -309,6 +309,9 @@ impl SharedInput {
 #[derive(Debug, Clone)]
 pub struct LdsOptions {
     pub emit: LdsEmit,
+    /// Render the link map, for `-Map` and `--print-map`:
+    /// [`LdsResult::map`] is empty without it.
+    pub map: bool,
     /// `-shared` rather than `-pie`. Both emit `ET_DYN`; the two
     /// differ in the output kind a diagnostic names.
     pub shared: bool,
@@ -414,6 +417,7 @@ impl Default for LdsOptions {
     fn default() -> Self {
         LdsOptions {
             emit: LdsEmit::Exec,
+            map: false,
             shared: false,
             entry_override: None,
             max_page_size: 0x1000,
@@ -1398,7 +1402,10 @@ impl<'a> LdsLinker<'a> {
 
         // Assemble the image.
         let image = self.write_image(&emit_order, &shndx_of_out, contents, phdrs, syms, entry)?;
-        let map = self.render_map(&emit_order);
+        let map = match self.opts.map {
+            true => self.render_map(&emit_order),
+            false => String::new(),
+        };
         Ok(LdsResult {
             image,
             map,

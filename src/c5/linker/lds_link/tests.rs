@@ -585,6 +585,28 @@ fn two_objects() -> Vec<LdsObject> {
     ]
 }
 
+/// The link map is text the link writes for `-Map` and `--print-map`. It
+/// was rendered on every link; it is rendered when the options ask, and
+/// the image does not depend on it.
+#[test]
+fn the_link_map_is_rendered_when_asked_for() {
+    let script = parse_linker_script(SCRIPT).expect("script parses");
+    let plain = link_with_script(&script, two_objects(), &LdsOptions::default()).expect("links");
+    let opts = LdsOptions {
+        map: true,
+        ..Default::default()
+    };
+    let mapped = link_with_script(&script, two_objects(), &opts).expect("links");
+    assert!(plain.map.is_empty());
+    assert!(
+        mapped.map.starts_with("Memory Configuration"),
+        "{}",
+        mapped.map
+    );
+    assert!(mapped.map.contains(".text"), "{}", mapped.map);
+    assert_eq!(plain.image, mapped.image);
+}
+
 #[test]
 fn script_link_places_sections_and_symbols() {
     let script = parse_linker_script(SCRIPT).expect("script parses");

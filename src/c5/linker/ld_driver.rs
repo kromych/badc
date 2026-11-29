@@ -1188,6 +1188,7 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
         } else {
             LdsEmit::Exec
         },
+        map: a.map_path.is_some() || a.print_map,
         shared: a.shared_object,
         entry_override: a.entry.clone(),
         gc_sections: a.gc_sections,

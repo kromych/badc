@@ -219,6 +219,7 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         } else {
             badc::LdsEmit::Exec
         },
+        map: cli.link.map_path.is_some() || cli.link.print_map,
         shared,
         entry_override: cli.link.entry.clone(),
         // The defaults: 2 MiB on x86-64, 64 KiB on aarch64, 4 KiB

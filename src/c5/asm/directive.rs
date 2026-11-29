@@ -1173,6 +1173,24 @@ pub(crate) fn parse_section_item(
         ".extern" | ".arch" | ".arch_extension" | ".cpu" | ".ltorg" | ".loc" => {
             Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
         }
+        // AArch64 build attributes, which gcc writes on every unit for the
+        // BTI, PAC and GCS feature bits. No attribute section is written,
+        // and an object without one declares what a zero value does: the
+        // feature is not relied on. A feature that is set has no record.
+        ".aeabi_subsection" if is_aarch64 => Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new())),
+        ".aeabi_attribute" if is_aarch64 => {
+            match rest
+                .rsplit(',')
+                .next()
+                .and_then(|v| parse_raw_int(v.trim()))
+            {
+                Some(0) => Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new())),
+                _ => Err(alloc::format!(
+                    "inline asm: the build attribute `{}` is not recorded",
+                    rest.trim()
+                )),
+            }
+        }
         // `.file "name"` names the unit's STT_FILE symbol; the numbered
         // DWARF form is line-table input like `.loc` and deposits nothing.
         ".file" => {

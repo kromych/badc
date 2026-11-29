@@ -270,6 +270,29 @@ fn extract_and_materialize() {
     );
 }
 
+/// gcc ends every AArch64 unit with its build attributes. A feature bit of
+/// zero is what an object with no attribute section declares, and is
+/// read; a bit that is set has no record in the object and is refused
+/// rather than dropped.
+#[test]
+fn an_aarch64_build_attribute_of_zero_is_read() {
+    let parse = |attrs: &str, aarch64: bool| {
+        let text = alloc::format!(
+            ".pushsection .t,\"ax\"\n.aeabi_subsection aeabi_feature_and_bits, optional, ULEB128\n\
+             {attrs}\n.popsection\n"
+        );
+        extract_asm_sections(&text, aarch64).map(|_| ())
+    };
+    let unset = ".aeabi_attribute Tag_Feature_BTI, 0\n.aeabi_attribute Tag_Feature_GCS, 0";
+    assert_eq!(parse(unset, true), Ok(()));
+    let refused = parse(".aeabi_attribute Tag_Feature_BTI, 1", true).unwrap_err();
+    assert!(
+        refused.contains("`Tag_Feature_BTI, 1` is not recorded"),
+        "{refused}"
+    );
+    assert!(parse(unset, false).is_err());
+}
+
 /// `.att_syntax`, which a compiler's output opens with, selects the syntax
 /// read here and deposits nothing; its `noprefix` form is not read, and
 /// the directive is x86's alone.

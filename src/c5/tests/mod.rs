@@ -1440,39 +1440,20 @@ pub(crate) fn cpu_growth(
     l.as_secs_f64() * f64::from(batch) / s.as_secs_f64()
 }
 
-/// [`cpu_growth`] of a loop over `n` steps is near the 8 its input grew by,
-/// and of a loop over `n * n` near 64. Both sides run one copy of the loop:
-/// two inlined copies need not cost the same a step.
+/// [`cpu_growth`] takes the least sample of each side, so a disturbed one
+/// does not move the result. The samples are given: a loop timed here
+/// costs a step what the host's frequency scaling makes it cost.
 #[test]
 #[cfg(not(debug_assertions))]
-fn cpu_growth_tells_linear_work_from_quadratic() {
-    use core::hint::black_box;
-    #[inline(never)]
-    fn spin(steps: u64) -> u64 {
-        let mut acc = 0u64;
-        for i in 0..steps {
-            acc = black_box(acc.wrapping_mul(31) ^ i);
-        }
-        acc
-    }
-    let cost = |steps: u64, reps: u32| {
-        let start = thread_cpu_time();
-        for _ in 0..reps {
-            black_box(spin(black_box(steps)));
-        }
-        thread_cpu_time() - start
-    };
-    let (small, large) = (300u64, 2_400u64);
-    let linear = cpu_growth((8, 8), || cost(small * 500, 8), || cost(large * 500, 1));
-    let square = cpu_growth((8, 8), || cost(small * small, 8), || cost(large * large, 1));
-    assert!(
-        (4.0..16.0).contains(&linear),
-        "linear work grew {linear:.1}x"
+fn cpu_growth_takes_the_least_sample_of_each_side() {
+    let ms = core::time::Duration::from_millis;
+    let (mut small, mut large) = ([9, 3, 5, 4].into_iter(), [40, 24, 900, 25].into_iter());
+    let growth = cpu_growth(
+        (4, 8),
+        || ms(small.next().unwrap()),
+        || ms(large.next().unwrap()),
     );
-    assert!(
-        (32.0..128.0).contains(&square),
-        "quadratic work grew {square:.1}x"
-    );
+    assert!((growth - 64.0).abs() < 1e-9, "{growth}");
 }
 
 /// A function with more values live at once than the register allocator

@@ -3086,6 +3086,30 @@ fn an_address_constant_below_its_object_relocates() {
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
+/// A load that fails leaves the thread as it was. On macOS the write mode
+/// of the `MAP_JIT` regions is the thread's ("Porting Just-In-Time
+/// Compilers to Apple Silicon", `pthread_jit_write_protect_np`): a load
+/// that ended after its units were mapped left it on, and a call into a
+/// module already loaded on the thread faulted.
+#[test]
+fn a_failed_load_leaves_the_loaded_modules_callable() {
+    let load = |src: &str| {
+        let front = crate::CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.into(), crate::Target::host(), front)
+            .compile()
+            .expect("compiles");
+        crate::jit_load(&program, NativeOptions::default(), &mut |_| {})
+    };
+    let module = load("int add(int a, int b) { return a + b; }").expect("loads");
+    let add: extern "C" fn(i32, i32) -> i32 =
+        unsafe { core::mem::transmute(module.symbol("add").expect("add")) };
+    assert_eq!(add(2, 3), 5);
+    crate::c5::codegen::FAIL_ONCE_PLACED.with(|f| f.set(true));
+    let failed = load("int one(void) { return 1; }");
+    assert!(failed.is_err(), "the load was to fail once placed");
+    assert_eq!(add(2, 3), 5);
+}
+
 /// A program loaded without running `main` -- it has none -- exposes each
 /// function and object it defines with external linkage: its constructor
 /// ran before `jit_load` returned, a call through a returned address reads

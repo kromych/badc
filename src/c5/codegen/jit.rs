@@ -50,6 +50,14 @@ use super::super::error::C5Error;
 use super::super::program::Program;
 use super::{NativeOptions, Target};
 
+#[cfg(test)]
+thread_local! {
+    /// Set by a test: the next load on this thread fails once its units are
+    /// placed.
+    pub(crate) static FAIL_ONCE_PLACED: core::cell::Cell<bool> =
+        const { core::cell::Cell::new(false) };
+}
+
 /// Compile, lower, and run `program` in-process. Returns the exit
 /// code as it would appear from a child process. `args` becomes the
 /// hosted program's argv. Discards what the lowering reports; a
@@ -1343,6 +1351,12 @@ mod jit_impl {
             UnitDef::Text(off) => bases[r.unit].0 + off as u64,
             UnitDef::Data(off) => bases[r.unit].1 + off,
         };
+        #[cfg(test)]
+        if super::FAIL_ONCE_PLACED.with(|f| f.take()) {
+            return Err(C5Error::internal(String::from(
+                "a load made to fail once placed",
+            )));
+        }
         for (unit, at) in bound.iter().zip(&mut placed) {
             patch_unit(target, unit, at)?;
             let code =
@@ -2071,6 +2085,13 @@ mod jit_impl {
     struct JitRegion {
         ptr: *mut u8,
         len: usize,
+        /// macOS: the thread is in write mode for this region, from its
+        /// mapping until `make_executable`. A region dropped in between,
+        /// on a load that failed, puts the thread back in execute mode:
+        /// the bit covers every `MAP_JIT` region of the thread, the ones
+        /// of modules already loaded included.
+        #[cfg(target_os = "macos")]
+        writing: core::cell::Cell<bool>,
     }
 
     impl JitRegion {
@@ -2136,6 +2157,8 @@ mod jit_impl {
             Ok(JitRegion {
                 ptr: ptr as *mut u8,
                 len,
+                #[cfg(target_os = "macos")]
+                writing: core::cell::Cell::new(true),
             })
         }
 
@@ -2232,6 +2255,7 @@ mod jit_impl {
                 // both bits set); the toggle is what the hardware
                 // enforces per-access.
                 jit_write_protect(true);
+                self.writing.set(false);
             }
             #[cfg(target_os = "windows")]
             {
@@ -3145,6 +3169,10 @@ mod jit_impl {
 
     impl Drop for JitRegion {
         fn drop(&mut self) {
+            #[cfg(target_os = "macos")]
+            if self.writing.get() {
+                unsafe { jit_write_protect(true) };
+            }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unsafe {
                 unsafe extern "C" {

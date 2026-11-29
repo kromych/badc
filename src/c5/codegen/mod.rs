@@ -87,6 +87,8 @@ pub(crate) fn require_whole_addr(part: AddrPart, label: &str) -> Result<(), erro
     )))
 }
 
+#[cfg(test)]
+pub(crate) use jit::FAIL_ONCE_PLACED;
 #[cfg(feature = "linker")]
 pub use jit::jit_run_with_sources;
 pub use jit::{JitModule, jit_load, jit_run, jit_run_with_options};

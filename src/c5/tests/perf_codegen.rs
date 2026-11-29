@@ -5937,6 +5937,31 @@ fn a_chain_of_merges_threads_in_one_pass() {
     );
 }
 
+/// A line of blocks, each reached by the one before it alone, hands store
+/// forwarding's tables along. Each block copied what the last one ended
+/// with, a copy that grew with the line: 8,000 `&&` operands took 1.55 s
+/// at -O and take 0.31 s. The copies left are those of a block with two
+/// heirs, and do not grow with the line.
+#[test]
+fn a_line_of_blocks_hands_its_forwarding_state_along() {
+    use crate::c5::codegen::passes::store_forward::STATE_COPIES;
+    let copies = |n: usize| {
+        let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
+        let src = format!(
+            "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
+            terms.join(" && ")
+        );
+        STATE_COPIES.with(|c| c.set(0));
+        object_at(&src, Target::LinuxX64, true);
+        STATE_COPIES.with(|c| c.get())
+    };
+    let (short, long) = (copies(8), copies(64));
+    assert!(
+        long <= short + 2,
+        "{short} copies for 8 links, {long} for 64"
+    );
+}
+
 /// A `||` of thousands of operands. The parser's integer fold and the
 /// walker's branch prediction keep what they found for an operand, where
 /// each asked again about the whole left operand at every operator after

@@ -579,6 +579,64 @@ fn store_bits_directly(func: &mut FunctionSsa) {
     }
 }
 
+// Exit states copied on this thread, for a test of what a line of blocks
+// costs.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static STATE_COPIES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Per block, the blocks yet to start from what it ends with: those it
+/// alone reaches, so it dominates them and no other path enters.
+struct Heirs(Vec<u32>);
+
+impl Heirs {
+    fn new(preds: &[Vec<BlockId>]) -> Self {
+        let mut left = alloc::vec![0u32; preds.len()];
+        for (b, p) in preds.iter().enumerate() {
+            if let [p] = p.as_slice()
+                && *p as usize != b
+            {
+                left[*p as usize] += 1;
+            }
+        }
+        Heirs(left)
+    }
+
+    /// What block `b` starts with: its one predecessor's exit state, taken
+    /// by the last block to start from it and copied by the others, so a
+    /// line of blocks hands one state along.
+    fn start<T: Clone + Default>(
+        &mut self,
+        exits: &mut [Option<T>],
+        preds: &[Vec<BlockId>],
+        b: usize,
+    ) -> T {
+        let [p] = preds[b].as_slice() else {
+            return T::default();
+        };
+        let p = *p as usize;
+        if p == b {
+            return T::default();
+        }
+        self.0[p] -= 1;
+        let state = match self.0[p] {
+            0 => exits[p].take(),
+            _ => {
+                #[cfg(test)]
+                STATE_COPIES.with(|c| c.set(c.get() + 1));
+                exits[p].clone()
+            }
+        };
+        state.unwrap_or_default()
+    }
+
+    /// Whether a block is yet to start from `b`'s exit state.
+    fn awaited(&self, b: usize) -> bool {
+        self.0[b] != 0
+    }
+}
+
 pub(crate) fn run(funcs: &mut [FunctionSsa], objects: &[(i64, i64)]) {
     // A `__try` region's stores are the handler's to read.
     for func in funcs.iter_mut().filter(|f| !f.has_seh()) {
@@ -628,12 +686,11 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
     };
     type Tables = (PtrTable, Vec<IndexedEntry>, Vec<SlotEntry>, Vec<Copied>);
     let mut exits: Vec<Option<Tables>> = alloc::vec![None; func.blocks.len()];
+    let mut heirs = Heirs::new(&preds);
     for b in 0..func.blocks.len() {
         let range = func.blocks[b].inst_range.clone();
-        let (mut table, mut indexed, mut slot_table, mut copies) = match preds[b].as_slice() {
-            [p] if *p as usize != b => exits[*p as usize].clone().unwrap_or_default(),
-            _ => Default::default(),
-        };
+        let (mut table, mut indexed, mut slot_table, mut copies) =
+            heirs.start(&mut exits, &preds, b);
         for idx in range {
             let i = idx as usize;
             if i >= func.insts.len() {
@@ -1133,7 +1190,9 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 }
             }
         }
-        exits[b] = Some((table, indexed, slot_table, copies));
+        if heirs.awaited(b) {
+            exits[b] = Some((table, indexed, slot_table, copies));
+        }
     }
     for (idx, inst) in rewrites {
         func.insts[idx] = inst;
@@ -1614,11 +1673,9 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
         alloc::vec![None; func.blocks.len()];
     let mut folds: Vec<(usize, i64)> = Vec::new();
 
+    let mut heirs = Heirs::new(&preds);
     for b in order {
-        let (mut table, mut slot_table) = match preds[b].as_slice() {
-            [p] if *p as usize != b => exit_tables[*p as usize].clone().unwrap_or_default(),
-            _ => (Vec::new(), Vec::new()),
-        };
+        let (mut table, mut slot_table) = heirs.start(&mut exit_tables, &preds, b);
         let range = func.blocks[b].inst_range.clone();
         for idx in range {
             let i = idx as usize;
@@ -1769,7 +1826,9 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 }
             }
         }
-        exit_tables[b] = Some((table, slot_table));
+        if heirs.awaited(b) {
+            exit_tables[b] = Some((table, slot_table));
+        }
     }
 
     if folds.is_empty() {

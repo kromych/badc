@@ -627,6 +627,11 @@ fn parse_fp_imm(s: &str) -> Option<u8> {
         Some(r) => (true, r),
         None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
+    // A decimal exponent, which gcc writes on every one (`1.0e+0`).
+    let (s, exp10) = match s.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, exp.parse::<i32>().ok()?),
+        None => (s, 0),
+    };
     let (int_part, frac_part) = s.split_once('.').unwrap_or((s, ""));
     if int_part.is_empty() && frac_part.is_empty() {
         return None;
@@ -644,6 +649,12 @@ fn parse_fp_imm(s: &str) -> Option<u8> {
     let mut den: i64 = 1;
     for _ in 0..frac_part.len() {
         den = den.checked_mul(10)?;
+    }
+    for _ in 0..exp10.unsigned_abs() {
+        match exp10 > 0 {
+            true => num = num.checked_mul(10)?,
+            false => den = den.checked_mul(10)?,
+        }
     }
     // value = num/den = (16+m) * 2^(e-4); for each e, num * 2^(4-e) must be a
     // multiple of den whose quotient is in 16..=31.
@@ -1126,8 +1137,7 @@ fn parse_extend(spec: &str, idx_is64: bool) -> Result<(u8, Option<u8>), String> 
     }
     let shift = match it.next() {
         Some(a) => Some(
-            a.strip_prefix('#')
-                .and_then(parse_int)
+            shift_amount(a)
                 .filter(|v| (0..=4).contains(v))
                 .ok_or_else(|| format!("inline asm: bad index shift `{a}`"))? as u8,
         ),
@@ -1556,6 +1566,13 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     // system registers and local labels are matched above.
     if let Some(v) = parse_int(tok) {
         return Ok(AsmOpndA64::Imm(v));
+    }
+    // A floating-point immediate without the `#`, as gcc writes it
+    // (`fmov d0, 1.0e+0`); a name does not start with a digit or a sign.
+    if tok.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
+        && let Some(fp) = parse_fp_imm(tok)
+    {
+        return Ok(AsmOpndA64::FpImm(fp));
     }
     // `:lo12:sym` (with an optional `#`): a symbol's low 12 bits.
     let bare = tok.strip_prefix('#').unwrap_or(tok);
@@ -3120,6 +3137,35 @@ mod tests {
         // A bad prefetch op and a register (non-memory) operand are rejected.
         assert!(parse_template(b"prfm bogus, [x0]").is_err());
         assert!(parse_template(b"prfm pldl1keep, x0").is_err());
+    }
+
+    /// gas makes the `#` optional before every immediate, and gcc leaves it
+    /// out: a floating-point immediate with a decimal exponent and the
+    /// shift amount of an index register read as their `#` forms do. A
+    /// value `fmov` cannot hold stays refused.
+    #[test]
+    fn an_immediate_reads_without_its_hash() {
+        for (bare, hashed) in [
+            ("fmov d0, 1.0e+0", "fmov d0, #1.0"),
+            ("fmov s1, 2.5e-1", "fmov s1, #0.25"),
+            ("fmov d3, -1.25e+1", "fmov d3, #-12.5"),
+            ("fmov d4, 1.0e+1", "fmov d4, #10.0"),
+            ("fmov d2, #3.0e+0", "fmov d2, #3.0"),
+            ("ldr x0, [x1, x2, lsl 3]", "ldr x0, [x1, x2, lsl #3]"),
+            ("ldr w0, [x1, w2, sxtw 2]", "ldr w0, [x1, w2, sxtw #2]"),
+        ] {
+            let (bare, hashed) = (
+                parse_template(bare.as_bytes()).expect(bare),
+                parse_template(hashed.as_bytes()).expect(hashed),
+            );
+            assert_eq!(bare[0].operands, hashed[0].operands);
+        }
+        assert_eq!(parse_fp_imm("1.0e+0"), parse_fp_imm("1.0"));
+        assert_eq!(parse_fp_imm("3.1e+1"), parse_fp_imm("31.0"));
+        assert_eq!(parse_fp_imm("1.25e-1"), parse_fp_imm("0.125"));
+        for text in ["1.0e+2", "1.1", "1.0e", "e+1"] {
+            assert_eq!(parse_fp_imm(text), None, "{text}");
+        }
     }
 
     /// The operand a label goes in takes no register: a name there is a

@@ -34,6 +34,11 @@ The generators:
                 repeated, swapped and replaced: `badc` ends each with a diagnostic or
                 an object, never a panic, an internal error, a signal or a
                 timeout. No reference takes part.
+  assembly      another generator's program as the reference compiler's `-S`
+                output: `badc` assembles and links what the reference
+                assembles and links, and the two programs print the same. A
+                statement `badc` refuses as unsupported skips the program.
+                ELF hosts only.
 
 A mismatch saves the program under `--keep` and fails the run. The reference
 is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
@@ -57,11 +62,12 @@ RUN_TIMEOUT = 20
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False, mutated=False):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False, assembly=False):
         self.files = files
         self.ref_flags = list(ref_flags)
         self.calls = calls
         self.mutated = mutated
+        self.assembly = assembly
 
 
 # Undefined behavior traps, which needs no sanitizer runtime on the host.
@@ -938,8 +944,12 @@ SPLICED = (
 ).split() + ["\n#if 0\n", "\n#endif\n", "\n#define M(x) x\n", "M("]
 
 
+# The generators that rewrite another's program.
+DERIVED = ("mutated", "assembly")
+
+
 def gen_mutated(rnd):
-    name = rnd.choice([n for n in GENERATORS if n != "mutated"])
+    name = rnd.choice([n for n in GENERATORS if n not in DERIVED])
     files = generate(name, rnd.randrange(1 << 16)).files
     tokens = TOKEN.findall(files[rnd.choice(sorted(f for f in files if f.endswith(".c")))])
     for _ in range(rnd.randint(1, 3)):
@@ -968,6 +978,12 @@ def gen_mutated(rnd):
     return Case({k: v for k, v in files.items() if k == "main.c" or k.endswith(".h")}, mutated=True)
 
 
+def gen_assembly(rnd):
+    name = rnd.choice([n for n in GENERATORS if n not in DERIVED and n != "calls"])
+    case = generate(name, rnd.randrange(1 << 16))
+    return Case(case.files, case.ref_flags, assembly=True)
+
+
 GENERATORS = {
     "initializers": gen_initializers,
     "dropped": gen_dropped,
@@ -980,6 +996,7 @@ GENERATORS = {
     "vla": gen_vla,
     "permute": gen_permute,
     "mutated": gen_mutated,
+    "assembly": gen_assembly,
 }
 
 
@@ -1091,6 +1108,36 @@ def check_ends(case, _cc, badc, cwd):
     return "ok", ""
 
 
+def check_assembly(case, cc, badc, cwd):
+    """`check_run` over the reference compiler's assembly of the program,
+    assembled and linked by the reference and by `badc`."""
+    # clang's address-significance table and its preferred alignment are
+    # directives GNU as has not; a set alignment is written as `.p2align`.
+    clang = "clang" in run([cc, "--version"], cwd).stdout
+    flavor = ["-fno-addrsig", "-falign-functions=16"] if clang else []
+    # badc links a position-independent executable, as in `check_calls`.
+    written = run([cc, "-w", "-O1", "-fPIE", *case.ref_flags, *flavor, "-S", "main.c", "-o", "main.s"], cwd)
+    if written.returncode != 0:
+        return "skip", "reference: " + first_error(written)
+    built = run([cc, *case.ref_flags, "main.s", "-o", "ref"], cwd)
+    if built.returncode != 0:
+        return "skip", "reference: " + first_error(built)
+    want, failure = output_of("./ref", cwd)
+    if want is None:
+        return "skip", "reference: " + failure
+    built = run([badc, "-q", "main.s", "-o", "out"], cwd)
+    if built.returncode != 0:
+        refused = first_error(built)
+        # A statement the assembler does not read is refused, not misread.
+        return ("skip" if "[assembler]" in refused else "differ"), "badc: " + refused
+    got, failure = output_of("./out", cwd)
+    if got is None:
+        return "differ", f"badc: {failure}"
+    if got != want:
+        return "differ", "badc: " + first_difference(want, got)
+    return "ok", ""
+
+
 def reference_compiler(named):
     for cc in [named] if named else ["clang", "gcc", "cc"]:
         if shutil.which(cc):
@@ -1107,6 +1154,9 @@ def fuzz(args):
     names = args.only or list(GENERATORS)
     failed = False
     for name in names:
+        if name == "assembly" and not sys.platform.startswith("linux"):
+            print("shape_fuzz: assembly: not run, the host's assembly is not ELF")
+            continue
         tally = {"ok": 0, "skip": 0, "differ": 0}
         for seed in range(args.seed, args.seed + args.count):
             case = generate(name, seed)
@@ -1114,7 +1164,12 @@ def fuzz(args):
                 for path, text in case.files.items():
                     with open(os.path.join(cwd, path), "w") as f:
                         f.write(text)
-                check = check_ends if case.mutated else check_calls if case.calls else check_run
+                check = (
+                    check_ends if case.mutated
+                    else check_assembly if case.assembly
+                    else check_calls if case.calls
+                    else check_run
+                )
                 verdict, detail = check(case, cc, badc, cwd)
                 tally[verdict] += 1
                 if verdict == "differ":

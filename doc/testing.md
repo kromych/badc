@@ -223,6 +223,14 @@ or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`
 at `-O0` and `-O` has to end each with a diagnostic or an object, and a
 panic, an internal compiler error, a signal or a timeout fails the seed.
 
+The `assembly` generator hands another generator's program to the reference
+compiler for its `-S` output (`-O1 -fPIE`; for clang also `-fno-addrsig
+-falign-functions=16`, which keep it to directives GNU as has). The
+reference assembles and links that file, `badc` assembles and links it, and
+what the two programs print is compared. A statement `badc` refuses as
+unsupported skips the seed; a link error or a different output fails it. It
+runs on ELF hosts.
+
 | option | effect |
 |---|---|
 | `--only <generator>` | run one generator; repeatable |

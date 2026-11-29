@@ -44,7 +44,9 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     variable-length arrays, ...), built by the lane's reference compiler and by
     badc at -O0 and -O, the outputs compared, and 20 of those programs with
     tokens cut, dropped and replaced, which badc has to end with a diagnostic
-    or an object. It needs a C compiler on the lane.
+    or an object. On the Linux lanes 20 more go through the reference
+    compiler's `-S` output, which badc assembles and links. It needs a C
+    compiler on the lane.
   * the gating demos, enumerated in `GATING_DEMOS` in the script -- openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,

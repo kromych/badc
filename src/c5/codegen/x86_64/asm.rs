@@ -1517,6 +1517,20 @@ fn sse_mov(name: &str) -> Option<Mnemonic> {
         })
 }
 
+/// The compare and the imm8 predicate a mnemonic of gas's `cmp<predicate>
+/// {ss,sd,ps,pd}` family spells (Intel SDM, CMPPS: eq 0, lt 1, le 2,
+/// unord 3, neq 4, nlt 5, nle 6, ord 7).
+fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
+    const PREDICATES: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];
+    let body = name.strip_prefix("cmp")?;
+    ["cmpss", "cmpsd", "cmpps", "cmppd"]
+        .into_iter()
+        .find_map(|compare| {
+            let predicate = body.strip_suffix(&compare[3..])?;
+            Some((compare, PREDICATES.iter().position(|p| *p == predicate)?))
+        })
+}
+
 /// SSE immediate-operand ops: the packed shuffles `pshuf{d,lw,hw}` (opcode 0x70,
 /// the prefix selecting the variant) and the shifts-by-immediate `ps{ll,rl,ra}
 /// {w,d,q}` / `ps{ll,rl}dq` (opcode 0x71/0x72/0x73, a `/digit` opcode extension).
@@ -3232,6 +3246,16 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // branches below), so resolve its case once here.
         let folded = fold_mnemonic_case(mnem_tok);
         let mnem_tok = folded.as_deref().unwrap_or(mnem_tok);
+        // A compare spelled with its predicate is the compare with that
+        // immediate: `cmpneqsd a, b` is `cmpsd $4, a, b`.
+        let spelled;
+        let (mnem_tok, rest) = match sse_cmp_predicate(mnem_tok) {
+            Some((compare, predicate)) => {
+                spelled = format!("${predicate}, {rest}");
+                (compare, spelled.as_str())
+            }
+            None => (mnem_tok, rest),
+        };
         let (mnemonic, suffix) = match force_vex {
             true => vex_requested(mnem_tok).map(|m| (m, None)),
             false => split_mnemonic(mnem_tok),
@@ -6767,6 +6791,34 @@ mod tests {
             enc(Mnemonic::Mov, Some(AsmRegSize::Quad), &ops),
             [0x4A, 0x8B, 0x04, 0x8D, 0, 0, 0, 0]
         );
+    }
+
+    /// gas spells an SSE compare with its predicate, and a compiler writes
+    /// that spelling: the statement is the compare with the predicate's
+    /// immediate first. `cmpsd` and `cmpss` themselves name no predicate.
+    #[test]
+    fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
+        for (text, compare, predicate) in [
+            ("cmpeqss %xmm1, %xmm2", "cmpss", 0),
+            ("cmpltpd %xmm3, %xmm4", "cmppd", 1),
+            ("cmplesd %xmm1, %xmm0", "cmpsd", 2),
+            ("cmpunordps %xmm1, %xmm9", "cmpps", 3),
+            ("cmpneqsd %xmm1, %xmm0", "cmpsd", 4),
+            ("cmpnltps %xmm1, %xmm0", "cmpps", 5),
+            ("cmpnless %xmm11, %xmm0", "cmpss", 6),
+            ("cmpordsd %xmm1, %xmm0", "cmpsd", 7),
+        ] {
+            let spelled = parse_template(text.as_bytes()).expect(text);
+            let (_, operands) = text.split_once(' ').unwrap();
+            let plain = format!("{compare} ${predicate}, {operands}");
+            let plain = parse_template(plain.as_bytes()).expect(text);
+            assert_eq!(spelled[0].mnemonic, plain[0].mnemonic, "{text}");
+            assert_eq!(spelled[0].operands, plain[0].operands, "{text}");
+            assert_eq!(spelled[0].operands[0], AsmOpnd::Imm(predicate), "{text}");
+        }
+        assert_eq!(sse_cmp_predicate("cmpsd"), None);
+        assert_eq!(sse_cmp_predicate("cmpxchg"), None);
+        assert_eq!(sse_cmp_predicate("cmpneqsd"), Some(("cmpsd", 4)));
     }
 
     /// A register is written with `%`, so the target of a direct branch

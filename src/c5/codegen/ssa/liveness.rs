@@ -801,10 +801,10 @@ impl Liveness {
     /// single-definition values interfere iff one definition lies in
     /// the other's live range.
     /// The per-pair form of the relation [`Liveness::interference`] builds
-    /// a graph of. The passes read the graph; this is the reference the
-    /// congruence-class test and the `codegen_test` allocation audit hold
-    /// it to.
-    #[cfg(any(test, feature = "codegen_test"))]
+    /// a graph of. The passes read the graph and the allocation check the
+    /// sweep of [`Liveness::for_each_point`]; this is the reference the
+    /// tests hold both to.
+    #[cfg(test)]
     pub(crate) fn interfere(&self, func: &FunctionSsa, a: ValueId, b: ValueId) -> bool {
         if a == b {
             return false;
@@ -1136,6 +1136,58 @@ impl Liveness {
         out.sort_unstable_by_key(|(site, _)| *site);
         out
     }
+
+    /// Walk each block backward and give `at` every instruction with the
+    /// values live at the point just after it, its own result among them
+    /// when a later instruction reads it. The leading phis of a block are
+    /// one point and each is given with all of them live: one parallel
+    /// copy per incoming edge writes every phi, a dead one included. This
+    /// is the relation [`Liveness::interference`] builds its graph from and
+    /// [`Liveness::interfere`] answers a pair at a time.
+    #[cfg(any(test, feature = "codegen_test"))]
+    pub(crate) fn for_each_point(
+        &self,
+        func: &FunctionSsa,
+        mut at: impl FnMut(ValueId, &mut SparseValueSet),
+    ) {
+        let n = func.insts.len();
+        let mut live = SparseValueSet::new(n, track_occupancy(func, n));
+        for (b, blk) in func.blocks.iter().enumerate() {
+            live.clear();
+            self.blocks.for_each_live_out(b as BlockId, |v| {
+                live.insert(v);
+            });
+            blk.terminator.for_each_operand(|v| {
+                if v != NO_VALUE && (v as usize) < n {
+                    live.insert(v);
+                }
+            });
+            let phis = (blk.inst_range.clone())
+                .take_while(|&i| matches!(func.insts[i as usize], Inst::Phi { .. }))
+                .count() as u32;
+            let phi_end = blk.inst_range.start + phis;
+            for idx in (phi_end..blk.inst_range.end).rev() {
+                let inst = &func.insts[idx as usize];
+                at(idx, &mut live);
+                if super::reg_alloc::produces_value(inst) {
+                    live.remove(idx);
+                }
+                if self.reads(idx) {
+                    for_each_read_operand(inst, &self.reads, |op| {
+                        if op != NO_VALUE && (op as usize) < n {
+                            live.insert(op);
+                        }
+                    });
+                }
+            }
+            for idx in blk.inst_range.start..phi_end {
+                live.insert(idx);
+            }
+            for idx in blk.inst_range.start..phi_end {
+                at(idx, &mut live);
+            }
+        }
+    }
 }
 
 /// Registers of the values at each point of a function, one bit per
@@ -1167,7 +1219,7 @@ fn track_occupancy(func: &FunctionSsa, scans: usize) -> bool {
 /// of the whole set grow with the function. Insertion stays a load, a
 /// test and a store; only a word's first member appends to the
 /// occupancy list, and its last one leaving takes the word out.
-struct SparseValueSet {
+pub(crate) struct SparseValueSet {
     bits: Vec<u64>,
     /// The words holding a member, each once. Empty when `track` is
     /// false.
@@ -1255,7 +1307,7 @@ impl SparseValueSet {
     }
 
     /// Call `f` with every member, in no particular order.
-    fn for_each(&mut self, mut f: impl FnMut(ValueId)) {
+    pub(crate) fn for_each(&mut self, mut f: impl FnMut(ValueId)) {
         let mut emit = |w: u32, mut word: u64| {
             while word != 0 {
                 f(w * 64 + word.trailing_zeros());

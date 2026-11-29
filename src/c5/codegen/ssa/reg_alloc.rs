@@ -3784,43 +3784,6 @@ fn check_allocation(
         blk.terminator.for_each_operand(|v| read(&term, v));
     }
 
-    // Cross-call discipline: caller-saved registers do not survive a call.
-    for (c, inst) in func.insts.iter().enumerate() {
-        if !covered(c) || inst.call_conv().is_none() {
-            continue;
-        }
-        let (gpr, fpr) = call_clobbers(inst, target, target, FixedRegs::NONE);
-        let cid = c as ValueId;
-        // A register the call saves and restores around itself.
-        let kept = (call_saves.iter())
-            .find(|(site, _)| *site == cid)
-            .map_or(&[][..], |(_, s)| s.as_slice());
-        let kept = |r: u8, fp: bool| kept.iter().any(|s| s.reg == r && s.is_fp == fp);
-        for v in 0..func.insts.len() {
-            let vid = v as ValueId;
-            if vid == cid || !covered(v) || !liveness.live_after(func, vid, cid) {
-                continue;
-            }
-            match places.get(v).copied().unwrap_or(Place::None) {
-                Place::IntReg(r) if kept(r, false) => {}
-                Place::FpReg(r) if kept(r, true) => {}
-                Place::IntReg(r) if banks.caller_gprs.contains(&r) || gpr & (1 << r) != 0 => {
-                    report(alloc::format!(
-                        "cross-call: v{v} in int reg {r}, which the call at v{c} may change, \
-                         is live across it"
-                    ))
-                }
-                Place::FpReg(r) if banks.caller_fprs.contains(&r) || fpr & (1 << r) != 0 => {
-                    report(alloc::format!(
-                        "cross-call: v{v} in fp reg {r}, which the call at v{c} may change, \
-                         is live across it"
-                    ))
-                }
-                _ => {}
-            }
-        }
-    }
-
     // Register class: a value's place must match its register file.
     for (v, inst) in func.insts.iter().enumerate() {
         if !covered(v) || !produces_value(inst) {
@@ -3873,8 +3836,11 @@ fn check_allocation(
         }
     }
 
-    // Distinct location: interfering values must hold distinct physical
-    // locations. Group by place and check interference only within a group.
+    // Cross-call discipline and distinct location, from the values live
+    // just after each call and each definition: a caller-saved register
+    // does not survive a call, and a value's place holds no other value
+    // live where it is written. One sweep, so the check costs what the
+    // interference graph does and not the square of a place's values.
     let key = |p: Place| -> Option<(u8, u32)> {
         match p {
             Place::IntReg(r) => Some((0, r as u32)),
@@ -3883,27 +3849,61 @@ fn check_allocation(
             Place::None => None,
         }
     };
-    let mut by_place: alloc::collections::BTreeMap<(u8, u32), Vec<usize>> =
-        alloc::collections::BTreeMap::new();
-    for (v, p) in places.iter().enumerate() {
-        if let (true, Some(k)) = (covered(v), key(*p)) {
-            by_place.entry(k).or_default().push(v);
-        }
-    }
-    for (k, vs) in &by_place {
-        for i in 0..vs.len() {
-            for j in (i + 1)..vs.len() {
-                let (a, b) = (vs[i] as ValueId, vs[j] as ValueId);
-                if liveness.interfere(func, a, b) && !(k.0 < 2 && shares(a, b)) {
-                    report(alloc::format!(
-                        "interference: v{} and v{} share place {k:?} yet interfere",
-                        vs[i],
-                        vs[j]
-                    ));
+    let key_of = |v: ValueId| key(places.get(v as usize).copied().unwrap_or(Place::None));
+    let mut shared: Vec<(ValueId, ValueId)> = Vec::new();
+    liveness.for_each_point(func, |at, live| {
+        let inst = &func.insts[at as usize];
+        if inst.call_conv().is_some() {
+            let (gpr, fpr) = call_clobbers(inst, target, target, FixedRegs::NONE);
+            // A register the call saves and restores around itself.
+            let kept = (call_saves.iter())
+                .find(|(site, _)| *site == at)
+                .map_or(&[][..], |(_, s)| s.as_slice());
+            let kept = |r: u8, fp: bool| kept.iter().any(|s| s.reg == r && s.is_fp == fp);
+            live.for_each(|v| {
+                if v == at || !covered(v as usize) {
+                    return;
                 }
-            }
+                match places.get(v as usize).copied().unwrap_or(Place::None) {
+                    Place::IntReg(r) if kept(r, false) => {}
+                    Place::FpReg(r) if kept(r, true) => {}
+                    Place::IntReg(r) if banks.caller_gprs.contains(&r) || gpr & (1 << r) != 0 => {
+                        report(alloc::format!(
+                            "cross-call: v{v} in int reg {r}, which the call at v{at} may \
+                             change, is live across it"
+                        ))
+                    }
+                    Place::FpReg(r) if banks.caller_fprs.contains(&r) || fpr & (1 << r) != 0 => {
+                        report(alloc::format!(
+                            "cross-call: v{v} in fp reg {r}, which the call at v{at} may \
+                             change, is live across it"
+                        ))
+                    }
+                    _ => {}
+                }
+            });
         }
-    }
+        let Some(k) = key_of(at) else {
+            return;
+        };
+        live.for_each(|w| {
+            let pair = (at.min(w), at.max(w));
+            if w == at
+                || !covered(w as usize)
+                || key_of(w) != Some(k)
+                || (k.0 < 2 && shares(pair.0, pair.1))
+                || shared.contains(&pair)
+            {
+                return;
+            }
+            shared.push(pair);
+            report(alloc::format!(
+                "interference: v{} and v{} share place {k:?} yet interfere",
+                pair.0,
+                pair.1
+            ));
+        });
+    });
 
     // Parameter shuffle clobber: the entry placement moves each
     // parameter from its distinct incoming argument register to its home.
@@ -7110,6 +7110,59 @@ mod tests {
         }
     }
 
+    /// The sweep the allocation check walks gives, at each definition, the
+    /// values the pairwise reference says are live there: over the functions
+    /// of five fixtures with loops, switches, computed gotos, and calls, the
+    /// pairs it finds are the pairs [`Liveness::interfere`] answers.
+    #[test]
+    fn the_point_sweep_finds_the_pairs_the_reference_answers() {
+        use super::super::liveness::Liveness;
+        let mut pairs_checked = 0usize;
+        for path in [
+            "tests/fixtures/c/quicksort.c",
+            "tests/fixtures/c/computed_goto_dispatch_phis.c",
+            "tests/fixtures/c/values_saved_around_branch_arms.c",
+            "tests/fixtures/c/scope_exit_storage.c",
+            "tests/fixtures/c/c4.c",
+        ] {
+            for func in lift(path) {
+                let n = func.insts.len() as ValueId;
+                if n > 700 {
+                    continue;
+                }
+                let live = Liveness::compute(&func);
+                let value = |v: ValueId| produces_value(&func.insts[v as usize]);
+                let mut swept = alloc::collections::BTreeSet::new();
+                live.for_each_point(&func, |at, set| {
+                    if value(at) {
+                        set.for_each(|w| {
+                            if w != at {
+                                swept.insert((at.min(w), at.max(w)));
+                            }
+                        });
+                    }
+                });
+                let mut answered = alloc::collections::BTreeSet::new();
+                for a in (0..n).filter(|&a| value(a)) {
+                    for b in ((a + 1)..n).filter(|&b| value(b)) {
+                        if live.interfere(&func, a, b) {
+                            answered.insert((a, b));
+                        }
+                    }
+                }
+                let only_swept: Vec<_> = swept.difference(&answered).take(4).collect();
+                let only_answered: Vec<_> = answered.difference(&swept).take(4).collect();
+                assert!(
+                    only_swept.is_empty() && only_answered.is_empty(),
+                    "{path} `{}`: swept only {only_swept:?}, answered only {only_answered:?}",
+                    func.name
+                );
+                pairs_checked += answered.len();
+            }
+        }
+        assert!(pairs_checked > 2_000, "{pairs_checked} pairs compared");
+    }
+
     /// The allocation check passes what the allocator places and stops
     /// the compile on a placement that breaks an invariant: here an
     /// integer value moved to an FP register.
@@ -7163,6 +7216,72 @@ mod tests {
             .map(|s| s.as_str())
             .unwrap_or_default();
         assert!(text.starts_with("ICE: allocation check: `f`:"), "{text}");
+    }
+
+    /// The check's sweep reports two values live at once in one register,
+    /// and a value in a caller-saved register across a call.
+    #[cfg(feature = "codegen_test")]
+    #[test]
+    fn the_allocation_check_reports_a_shared_register_and_a_value_across_a_call() {
+        let target = Target::LinuxX64;
+        let src = "long g(long);\n\
+                   long f(long a, long b) { return a * b + g(a); }\n\
+                   int main(void) { return (int)f(2, 3); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let check = |places: &[Place]| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_allocation(
+                    func,
+                    places,
+                    (target, &banks),
+                    &liveness,
+                    &fp_const,
+                    &alloc.use_counts,
+                    (&|_, _| false, &alloc.call_saves),
+                )
+            }))
+            .map_err(|m| {
+                m.downcast_ref::<alloc::string::String>()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(check(&alloc.places), Ok(()));
+        // The product's operands are live together, and the product
+        // across the call.
+        let n = func.insts.len() as ValueId;
+        let in_reg = |v: ValueId| matches!(alloc.places[v as usize], Place::IntReg(_));
+        let (a, b) = (0..n)
+            .flat_map(|a| ((a + 1)..n).map(move |b| (a, b)))
+            .find(|&(a, b)| in_reg(a) && in_reg(b) && liveness.interfere(func, a, b))
+            .expect("two register values live together");
+        let mut shared = alloc.places.clone();
+        shared[b as usize] = shared[a as usize];
+        let text = check(&shared).expect_err("two live values in one place pass");
+        assert!(text.contains("interference:"), "{text}");
+        let across = liveness.values_live_after(func, &|inst| inst.call_conv().is_some());
+        let (site, kept) = across.first().expect("a call");
+        let v = (kept.iter().copied())
+            .find(|v| v != site && in_reg(*v))
+            .expect("a register value across the call");
+        let mut clobbered = alloc.places.clone();
+        clobbered[v as usize] = Place::IntReg(banks.caller_gprs[0]);
+        let text = check(&clobbered).expect_err("a caller-saved value across a call passes");
+        assert!(text.contains("cross-call: v"), "{text}");
     }
 
     /// A definition the emit skips writes no register: homed in the

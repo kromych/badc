@@ -3086,6 +3086,41 @@ fn an_address_constant_below_its_object_relocates() {
     assert_eq!(jit_exit(src, &[]), 0);
 }
 
+/// A program whose static storage this process cannot hold, or that lies
+/// past the reach of the code addressing it, is refused with a limit. The
+/// interpreter and the JIT materialized the zero-filled storage with an
+/// allocation whose failure ended the process, and the JIT reported 64 GiB
+/// of it as an internal error at the fixup that could not reach.
+#[test]
+fn static_storage_past_what_a_run_can_hold_is_a_limit() {
+    let front = crate::CompileOptions::default();
+    let program = |src: &str| {
+        Compiler::with_options(src.into(), crate::Target::host(), front.clone())
+            .compile()
+            .expect("compiles")
+    };
+    let huge = "static char big[0x400000000000];\nint main(void) { return big[5]; }\n";
+    // A host that hands out the address space runs the program instead.
+    match crate::Vm::new(program(huge)).run() {
+        Err(refused) => assert!(format!("{refused}").contains("static storage"), "{refused}"),
+        Ok(status) => assert_eq!(status, 0),
+    }
+    for src in [
+        huge,
+        "int main(void) { static char b[1LL << 36]; b[1LL << 35] = 3; return b[1LL << 35] - 3; }\n",
+    ] {
+        let refused = crate::jit_run(&program(src), &[]).expect_err("ran");
+        let text = format!("{refused}");
+        assert!(
+            text.contains("static storage") && text.contains("[B4002]"),
+            "{text}"
+        );
+    }
+    // An object nothing reads takes no storage in the JIT's image.
+    let dead = "extern char a[0x7fffffffffff];\nint main(void) { return sizeof a == 0; }\n";
+    assert_eq!(crate::jit_run(&program(dead), &[]).expect("runs"), 0);
+}
+
 /// A load that fails leaves the thread as it was. On macOS the write mode
 /// of the `MAP_JIT` regions is the thread's ("Porting Just-In-Time
 /// Compilers to Apple Silicon", `pthread_jit_write_protect_np`): a load

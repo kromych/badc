@@ -847,11 +847,26 @@ mod jit_impl {
         // functions this build never emits. The data region is one flat
         // mapping with no zero-fill tail. The probe's bodies are the ones
         // lowered, moved to the packed layout.
+        // The data is one flat mapping within the code's reach, zero-filled
+        // storage included: past it there is nothing to lay out.
+        let within_reach = |bytes: u64| match bytes >= CODE_REACH {
+            false => Ok(()),
+            true => Err(C5Error::hard(
+                Code::LIMIT,
+                format!(
+                    "JIT: the program's {bytes} bytes of static storage are past the \
+                     {CODE_REACH}-byte reach of the code that addresses them"
+                ),
+            )),
+        };
         let whole = program.image_len() == 0
             || program.finished_functions.is_empty()
             || shadow::data_dce_disabled();
         let (program, prebuilt, probed) = if whole {
-            program.data.resize(program.image_len(), 0);
+            let image_len = program.image_len();
+            within_reach(image_len as u64)?;
+            reserve_image(&mut program.data, image_len)?;
+            program.data.resize(image_len, 0);
             program.zero_fill_len = 0;
             (program, None, Vec::new())
         } else {
@@ -862,6 +877,13 @@ mod jit_impl {
             let mut found = probe
                 .data_liveness
                 .expect("the liveness probe always reports");
+            // An object runs to the next one's start.
+            let (starts, end) = (&found.sets.starts, program.image_len() as i64);
+            let ends = starts.iter().skip(1).chain(core::iter::once(&end));
+            let live = (starts.iter().zip(ends).zip(&found.sets.data_live))
+                .filter(|&(_, &live)| live)
+                .map(|((start, end), _)| (end - start).max(0) as u64);
+            within_reach(live.fold(0u64, u64::saturating_add))?;
             let identity = shadow::DataMap::identity(&program);
             let (packed, _, _) = shadow::apply_data_liveness(
                 program,
@@ -1172,16 +1194,25 @@ mod jit_impl {
         code_vmaddr: u64,
     }
 
+    /// Room in `data` for an image of `len` bytes, or the limit: a failed
+    /// `resize` ends the process.
+    fn reserve_image(data: &mut Vec<u8>, len: usize) -> Result<(), C5Error> {
+        data.try_reserve_exact(len.saturating_sub(data.len()))
+            .map_err(|_| {
+                C5Error::hard(
+                    Code::LIMIT,
+                    format!(
+                        "the program's static storage is {len} bytes, more than this run can hold"
+                    ),
+                )
+            })
+    }
+
     /// How far apart `build`'s code and data may lie: the code addresses the
     /// data pc-relatively -- a signed 32-bit displacement on x86-64, `adrp`'s
     /// 4 GiB on AArch64 -- and a pc-relative word of the data image into the
     /// code bounds the distance further.
     fn code_data_reach(build: &Build) -> u64 {
-        let code_reach: u64 = if cfg!(target_arch = "x86_64") {
-            1 << 31
-        } else {
-            1 << 32
-        };
         (build.data_pcrel_relocs.iter())
             .filter(|r| !r.target_in_data)
             .map(|r| match (r.branch26, r.width) {
@@ -1189,8 +1220,16 @@ mod jit_impl {
                 (false, 4) => 1 << 31,
                 _ => u64::MAX,
             })
-            .fold(code_reach, u64::min)
+            .fold(CODE_REACH, u64::min)
     }
+
+    /// How far code addresses data pc-relatively: a signed 32-bit
+    /// displacement on x86-64, `adrp`'s 4 GiB on AArch64.
+    const CODE_REACH: u64 = if cfg!(target_arch = "x86_64") {
+        1 << 31
+    } else {
+        1 << 32
+    };
 
     /// Map `unit`'s data, and its code with the read-only blob at its tail.
     fn place_unit(unit: &BoundUnit) -> Result<PlacedUnit, C5Error> {
@@ -1204,6 +1243,16 @@ mod jit_impl {
         };
         let data_vmaddr = data.as_ref().map(|r| r.as_ptr() as u64).unwrap_or(0);
         let reach = code_data_reach(build);
+        if build.data.len() as u64 >= reach {
+            return Err(C5Error::hard(
+                Code::LIMIT,
+                format!(
+                    "JIT: the program's {} bytes of data are past the {reach}-byte reach of \
+                     the code that addresses them",
+                    build.data.len()
+                ),
+            ));
+        }
         let near = data.is_some().then_some(reach).map(|reach| Near {
             data: data_vmaddr,
             span: build.data.len() as u64,

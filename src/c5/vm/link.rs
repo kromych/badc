@@ -286,6 +286,21 @@ fn unreachable_object(unit: &VmUnit, name: &str) -> C5Error {
 
 /// Join `units`, the program first; a reference nothing defines is refused
 /// unless the name is weak, then the null address.
+/// `len` zero bytes, their pages untouched, or `None` where the allocation
+/// fails: `vec![0; len]` ends the process there.
+fn zeroed(len: usize) -> Option<Vec<u8>> {
+    if len == 0 {
+        return Some(Vec::new());
+    }
+    let layout = core::alloc::Layout::array::<u8>(len).ok()?;
+    // SAFETY: the layout's size is not zero, a null result is checked, and
+    // the vector takes zero bytes with the capacity they were allocated at.
+    unsafe {
+        let bytes = alloc::alloc::alloc_zeroed(layout);
+        (!bytes.is_null()).then(|| Vec::from_raw_parts(bytes, len, len))
+    }
+}
+
 pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
     let mut bases = Vec::with_capacity(units.len());
     let (mut pc, mut data, mut tls, mut binding) = (0usize, 0u64, 0u64, 0i64);
@@ -328,7 +343,15 @@ pub(super) fn link(units: Vec<VmUnit>) -> Result<Linked, C5Error> {
         }
     };
     let tls_block = (data as usize).next_multiple_of(tls_align);
-    let mut image = alloc::vec![0u8; tls_block + tls as usize];
+    let image_len = tls_block + tls as usize;
+    let mut image = zeroed(image_len).ok_or_else(|| {
+        C5Error::hard(
+            crate::c5::diag::Code::LIMIT,
+            alloc::format!(
+                "the program's static storage is {image_len} bytes, more than this run can hold"
+            ),
+        )
+    })?;
     let stdio = ssa::reserve_stdio(&mut image);
     let mut out = Linked {
         funcs: Vec::new(),

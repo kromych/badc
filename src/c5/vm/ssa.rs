@@ -269,7 +269,22 @@ impl Memory {
         self
     }
 
+    /// The last allocation that starts at or below `addr`, the one that
+    /// holds `addr` if any does: the bump heap hands out increasing
+    /// addresses, so the registry is ordered by start.
+    fn allocation_below(&self, addr: usize) -> Option<usize> {
+        let above = self.allocations.partition_point(|a| a.start <= addr);
+        above.checked_sub(1)
+    }
+
+    /// The allocation `malloc` returned `p` for.
+    fn allocation_at(&self, p: usize) -> Option<usize> {
+        self.allocation_below(p)
+            .filter(|&i| self.allocations[i].start == p)
+    }
+
     fn record_allocation(&mut self, start: usize, len: usize) {
+        debug_assert!(self.allocations.last().is_none_or(|a| a.start < start));
         let id = self.next_alloc_id;
         self.next_alloc_id += 1;
         self.allocations.push(Allocation {
@@ -297,8 +312,9 @@ impl Memory {
         if (self.stack_base..self.heap_base).contains(&addr) {
             return Ok(());
         }
-        for alloc in &self.allocations {
-            if addr >= alloc.start && addr < alloc.start + alloc.len {
+        if let Some(at) = self.allocation_below(addr) {
+            let alloc = &self.allocations[at];
+            if addr < alloc.start + alloc.len {
                 if alloc.freed {
                     return Err(C5Error::Runtime(format!(
                         "use-after-free: {} access at 0x{addr:x} inside freed allocation #{} (start=0x{:x}, len={})",
@@ -2439,7 +2455,7 @@ fn dispatch_callext<H: Host>(
                 return Ok(guest_alloc(mem, Some(n)));
             }
             let p = ptr as usize;
-            let Some(old) = mem.allocations.iter().position(|a| a.start == p) else {
+            let Some(old) = mem.allocation_at(p) else {
                 return Err(C5Error::Runtime(format!(
                     "realloc of unknown pointer 0x{p:x} (not returned by malloc)"
                 )));
@@ -2468,7 +2484,8 @@ fn dispatch_callext<H: Host>(
                 return Ok(0);
             }
             let p = ptr as usize;
-            match mem.allocations.iter_mut().find(|a| a.start == p) {
+            let found = mem.allocation_at(p);
+            match found.map(|at| &mut mem.allocations[at]) {
                 Some(alloc) if alloc.freed => {
                     return Err(C5Error::Runtime(format!(
                         "double free: allocation #{} at 0x{p:x} freed twice",

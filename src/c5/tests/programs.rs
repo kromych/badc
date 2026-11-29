@@ -8560,6 +8560,45 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
+/// Under pointer tracking an access, a `free` and a `realloc` find their
+/// allocation by a search of the registry, which the bump heap keeps in
+/// address order, where each walked it from the start: 40,000 blocks took
+/// 15 times as long as 10,000. Four times the blocks take under ten times
+/// the thread CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn pointer_tracking_finds_an_allocation_without_a_walk() {
+    let unit = |n: usize| {
+        format!(
+            "static int *p[{n}];\n\
+             int main(void) {{\n\
+                 long s = 0;\n\
+                 for (int i = 0; i < {n}; i++) {{ p[i] = malloc(sizeof(int)); *p[i] = i; }}\n\
+                 for (int i = 0; i < {n}; i += 2) p[i] = realloc(p[i], 2 * sizeof(int));\n\
+                 for (int i = 0; i < {n}; i++) s += *p[i];\n\
+                 for (int i = 0; i < {n}; i++) free(p[i]);\n\
+                 return s != (long){n} * ({n} - 1) / 2;\n\
+             }}\n"
+        )
+    };
+    let programs = [compile_str(&unit(10_000)), compile_str(&unit(40_000))];
+    let cost = |program: &crate::Program, reps: u32| {
+        let start = super::thread_cpu_time();
+        for _ in 0..reps {
+            let run = crate::Vm::new(program.clone())
+                .with_pointer_tracking()
+                .run();
+            assert_eq!(run.expect("runs"), 0);
+        }
+        super::thread_cpu_time() - start
+    };
+    let growth = super::cpu_growth((4, 4), || cost(&programs[0], 4), || cost(&programs[1], 1));
+    assert!(
+        growth < 10.0,
+        "4x the blocks took {growth:.1}x the CPU time"
+    );
+}
+
 #[test]
 #[cfg(not(debug_assertions))]
 fn local_label_parse_cost_is_linear_in_declaration_count() {

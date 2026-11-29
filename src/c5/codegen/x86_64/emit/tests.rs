@@ -1848,8 +1848,9 @@ mod code_mode_tests {
     /// A branch through a `.set` alias takes the location of the name the
     /// chain ends at and the binding of the name written: a local alias of a
     /// global resolves in place, a global or weak one keeps its relocation at
-    /// the long form's width. A data field keeps the name written. Bytes from
-    /// GNU as 2.46.1.
+    /// the long form's width, against its own name. A data field keeps the
+    /// name written. Bytes from GNU as 2.46.1; the relocation targets are
+    /// GNU as 2.47's and clang's.
     #[test]
     fn file_scope_x86_branch_binds_as_the_alias_name_does() {
         let (bytes, relocs) = assemble_relocs(
@@ -1888,12 +1889,12 @@ mod code_mode_tests {
         assert_eq!(
             sites,
             [
-                (9, "gtgt", -4),
-                (14, "gtgt", -4),
+                (9, "ga", -4),
+                (14, "wa", -4),
                 (19, "gtgt", -4),
-                (23, "la", 0),
+                (23, "la", 0)
             ],
-            "an instruction field names the chain end, a data field the name written"
+            "a rebindable alias names itself, in an instruction field and a data field"
         );
     }
 

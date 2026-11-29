@@ -2645,15 +2645,15 @@ pub(crate) fn materialize_asm_sections(
                                         continue;
                                     }
                                     // The chain end replaces the name written
-                                    // where the link cannot rebind the reference,
-                                    // or where the end is a name the link binds
-                                    // too. Reducing a rebindable reference to a
-                                    // location pins it to this unit's definition.
-                                    let end_binds = matches!(
-                                        &t.target,
-                                        AsmSectionTarget::Symbol(e) if non_local.contains(e.as_str())
-                                    );
-                                    if local || end_binds {
+                                    // where the link cannot rebind the
+                                    // reference, or where this unit gives the
+                                    // end no location: an assignment to an
+                                    // undefined name defines nothing. A
+                                    // rebindable name assigned a location here
+                                    // is a symbol of its own (`.weak api`,
+                                    // `api = impl`), whose references a strong
+                                    // definition elsewhere takes.
+                                    if local || t.space.is_none() {
                                         r.target = t.target;
                                     }
                                 }

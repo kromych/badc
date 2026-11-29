@@ -10061,6 +10061,51 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     );
 }
 
+/// A name assigned another's location and bound weak or global is a symbol
+/// of its own: a call to it relocates against it, as gas and clang write
+/// it, so a strong definition elsewhere takes the call. The assembler
+/// followed the assignment to its end when the end was a global name and
+/// relocated against that, which bound the call to this unit's definition.
+/// An assignment to a name the unit does not define gives no location, and
+/// the reference is to that name.
+#[test]
+fn a_call_to_a_weak_alias_relocates_against_the_alias() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    for (target, call, ret) in [
+        (Target::LinuxX64, "call", "ret"),
+        (Target::LinuxAarch64, "bl", "ret"),
+    ] {
+        let src = format!(
+            "asm(\".text\\n.globl impl\\nimpl:\\n\\t{ret}\\n\"\n\
+             \".globl caller\\ncaller:\\n\\t{call} api\\n\\t{call} gapi\\n\"\n\
+             \"\\t{call} lapi\\n\\t{call} uapi\\n\\t{ret}\\n\"\n\
+             \".weak api\\napi = impl\\n.globl gapi\\ngapi = impl\\nlapi = impl\\n\"\n\
+             \".weak uapi\\nuapi = elsewhere\\n\");\n"
+        );
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src, target, options)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse ET_REL");
+        let mut targets: Vec<&str> = (obj.text_relocs.iter())
+            .map(|r| obj.symbols[r.sym_idx].name.as_str())
+            .collect();
+        targets.sort_unstable();
+        // The local name's call is resolved in place.
+        assert_eq!(targets, ["api", "elsewhere", "gapi"], "{target:?}");
+        let api = obj.symbols.iter().find(|s| s.name == "api").expect("api");
+        let imp = obj.symbols.iter().find(|s| s.name == "impl").expect("impl");
+        assert_eq!((api.binding, api.value), (2, imp.value), "{target:?}");
+    }
+}
+
 #[test]
 fn weak_alias_used_bindings_in_relocatable() {
     // `weak` binds STB_WEAK on definitions and declarations;

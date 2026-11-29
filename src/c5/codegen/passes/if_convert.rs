@@ -125,6 +125,11 @@ fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
     true
 }
 
+/// Whether `preds` are `a` and `b`, in either order, and no other.
+fn only_preds(preds: &[BlockId], a: BlockId, b: BlockId) -> bool {
+    matches!(*preds, [p, q] if [p, q] == [a, b] || [p, q] == [b, a])
+}
+
 /// The conversion of the branch ending `head`, when it qualifies.
 fn qualify(
     func: &FunctionSsa,
@@ -159,11 +164,7 @@ fn qualify(
         (_, Some(k)) if k == on_true => (alloc::vec![on_false], k, head, on_false),
         _ => return None,
     };
-    let mut join_preds = preds[join as usize].clone();
-    join_preds.sort_unstable();
-    let mut want = alloc::vec![from_true, from_false];
-    want.sort_unstable();
-    if join_preds != want || join == head {
+    if !only_preds(&preds[join as usize], from_true, from_false) || join == head {
         return None;
     }
     let jrange = func.blocks[join as usize].inst_range.clone();
@@ -332,6 +333,15 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
 mod tests {
     use super::*;
     use crate::c5::ir::{Block, InstSrc};
+
+    /// A join has its two arms as predecessors, in either order, and no third.
+    #[test]
+    fn a_join_has_its_two_arms_and_no_other_predecessor() {
+        assert!(only_preds(&[4, 7], 4, 7) && only_preds(&[7, 4], 4, 7));
+        for preds in [&[4][..], &[4, 4], &[4, 7, 9], &[4, 9], &[]] {
+            assert!(!only_preds(preds, 4, 7), "{preds:?}");
+        }
+    }
 
     fn block(inst_range: core::ops::Range<u32>, terminator: Terminator) -> Block {
         Block {

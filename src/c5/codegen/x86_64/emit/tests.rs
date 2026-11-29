@@ -1845,10 +1845,8 @@ mod code_mode_tests {
         );
     }
 
-    /// `vmovss` and `vmovsd` load and store a scalar; a compiler built for
-    /// AVX writes them for every floating-point constant and spill. The
-    /// form between two registers merges and takes three operands, so two
-    /// are refused. Bytes from clang's assembler.
+    /// `vmovss` and `vmovsd` load and store a scalar; between two registers
+    /// they take three operands. Bytes from clang's assembler.
     #[test]
     fn file_scope_x86_scalar_vex_moves() {
         let bytes = assemble(
@@ -1874,10 +1872,7 @@ mod code_mode_tests {
     }
 
     /// A symbol or an integer written bare is a memory reference to `lea`
-    /// as to any instruction but a branch: it computes the absolute address
-    /// through the disp32 form. A compiler writes it for the address of a
-    /// static object in code that is not position-independent. Bytes from
-    /// clang's assembler.
+    /// as to any instruction but a branch. Bytes from clang's assembler.
     #[test]
     fn file_scope_x86_lea_of_a_bare_address() {
         let (bytes, relocs) = assemble_relocs(
@@ -1899,11 +1894,9 @@ mod code_mode_tests {
         assert_eq!(sites, [(4, "target_cell", 0), (11, "target_cell", 8)]);
     }
 
-    /// The half-register moves copy a quadword between memory and one half
-    /// of an XMM register; a compiler writes them to spill and fill one.
-    /// With a register source the opcodes are `movhlps` and `movlhps`, so
-    /// that form is refused, as gas and clang refuse it. Bytes from
-    /// clang's assembler.
+    /// The half-register moves copy a quadword between memory and half an
+    /// XMM register; with a register source the opcodes are other
+    /// instructions and the form is refused. Bytes from clang's assembler.
     #[test]
     fn file_scope_x86_half_register_moves() {
         let bytes = assemble(

@@ -117,8 +117,7 @@ pub(crate) enum AsmOpndA64 {
     FpImm(u8),
     /// A `lsl #n` shift modifier (move-wide).
     Lsl(u32),
-    /// A `msl #n` modifier: the shift of `movi` / `mvni` that fills the
-    /// vacated bits with ones.
+    /// A `msl #n` modifier of `movi` / `mvni`.
     Msl(u32),
     /// A system register named in a `mrs` / `msr`, resolved to its 16-bit
     /// `op0:op1:CRn:CRm:op2` field.
@@ -1574,8 +1573,7 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     if let Some(v) = parse_int(tok) {
         return Ok(AsmOpndA64::Imm(v));
     }
-    // A floating-point immediate without the `#`, as gcc writes it
-    // (`fmov d0, 1.0e+0`); a name does not start with a digit or a sign.
+    // A floating-point immediate without the `#` (`fmov d0, 1.0e+0`).
     if tok.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
         && let Some(fp) = parse_fp_imm(tok)
     {
@@ -2186,8 +2184,7 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                     && label_num(tok).is_none()
                     && let Some(expr) = split_sym_addend(tok)
                 {
-                    // The location counter and a symbol read as they do
-                    // anywhere; a register reading gives way to the name.
+                    // A register reading gives way to the name.
                     operands.push(match parse_operand(op) {
                         Ok(o @ (AsmOpndA64::Sym { .. } | AsmOpndA64::Here(_))) => o,
                         _ => AsmOpndA64::Sym {
@@ -2218,10 +2215,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
     Ok(insns)
 }
 
-/// The operand of `mnem` that is a label: B, BL, B.cond, CBZ / CBNZ,
-/// TBZ / TBNZ, ADR, ADRP and the literal loads (Arm ARM C6.2). No register
-/// goes there, and gas reads a name in it as a symbol whatever the name
-/// spells: a C object named `p3` or a function named `w1`.
+/// The operand of `mnem` that is a label (Arm ARM C6.2). No register goes
+/// there, so gas reads a name in it as a symbol whatever it spells.
 fn label_operand(mnem: &str) -> Option<usize> {
     let conditional = |m: &str| {
         let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
@@ -3146,10 +3141,8 @@ mod tests {
         assert!(parse_template(b"prfm pldl1keep, x0").is_err());
     }
 
-    /// gas makes the `#` optional before every immediate, and gcc leaves it
-    /// out: a floating-point immediate with a decimal exponent and the
-    /// shift amount of an index register read as their `#` forms do. A
-    /// value `fmov` cannot hold stays refused.
+    /// gas makes the `#` optional before an immediate, and gcc leaves it
+    /// out; a value `fmov` cannot hold stays refused.
     #[test]
     fn an_immediate_reads_without_its_hash() {
         for (bare, hashed) in [
@@ -3176,9 +3169,7 @@ mod tests {
     }
 
     /// The operand a label goes in takes no register: a name there is a
-    /// symbol whatever it spells, as gas reads it. A C function named `w1`
-    /// and an object named `p3` are referenced so by a compiler's output.
-    /// Register operands elsewhere in the same instructions stay registers.
+    /// symbol whatever it spells, as gas reads it.
     #[test]
     fn a_name_in_a_label_operand_is_a_symbol_whatever_it_spells() {
         let sym = |name: &str| AsmOpndA64::Sym {
@@ -3210,7 +3201,6 @@ mod tests {
             let insns = parse_template(text.as_bytes()).expect(text);
             assert_eq!(insns[0].sym_target.as_deref(), Some(name), "{text}");
         }
-        // Outside a label operand the names are the registers.
         let insns = parse_template(b"add x0, x1, x2\n\tblr x7").unwrap();
         assert!(
             insns

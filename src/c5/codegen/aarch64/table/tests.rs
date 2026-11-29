@@ -47,10 +47,8 @@ fn extend(option: u8, amount: u8) -> Opnd {
     Opnd::Extend { option, amount }
 }
 
-/// `movi` and `mvni` of 32-bit elements with the `msl` shift, which fills
-/// the vacated bits with ones: gcc writes `mvni v31.2s, 0x7f, msl 16` for
-/// a vector of one constant. The words are clang's assembler's. The shift
-/// is 8 or 16 and the element 32 bits; no other form has an encoding.
+/// `movi` and `mvni` of 32-bit elements with the `msl` shift of 8 or 16;
+/// no other form has an encoding. The words are clang's assembler's.
 #[test]
 fn movi_and_mvni_take_the_msl_shift() {
     let v = |num: u8, q: bool| Opnd::VecReg { num, size: 2, q };
@@ -124,8 +122,6 @@ fn scalar_fp_forms_a_compiler_writes_are_encoded() {
     ] {
         assert_eq!(enc(mnem, ops), word, "{mnem} {ops:?}");
     }
-    // Operands of two widths, fraction bits past the integer's width and a
-    // byte that is neither all ones nor all zeros name no encoding.
     assert!(encode("fmadd", &[d(0), s(1), d(2), d(3)]).is_err());
     assert!(encode("scvtf", &[s(0), w(0), Opnd::Imm(33)]).is_err());
     assert!(encode("fcvtzs", &[w(0), s(0), Opnd::Imm(33)]).is_err());

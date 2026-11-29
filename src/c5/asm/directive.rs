@@ -541,9 +541,7 @@ fn extract_asm_sections_impl(
                 // File-scope base-section shorthands (`.text`, `.data`, ...): switch
                 // the current base to that section, reusing an existing block of the
                 // same name so repeated switches accumulate into one section. An
-                // operand is the subsection to assemble onto (gas, `.text
-                // subsection`): `.text 1` is `.text` and `.subsection 1` in one
-                // change of section.
+                // operand is the subsection (gas, `.text subsection`).
                 _ if file_scope && base_section_shorthand(tok) => {
                     let base = match first.base(&blocks, tok) {
                         Some(i) => i,
@@ -1173,10 +1171,8 @@ pub(crate) fn parse_section_item(
         ".extern" | ".arch" | ".arch_extension" | ".cpu" | ".ltorg" | ".loc" => {
             Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
         }
-        // AArch64 build attributes, which gcc writes on every unit for the
-        // BTI, PAC and GCS feature bits. No attribute section is written,
-        // and an object without one declares what a zero value does: the
-        // feature is not relied on. A feature that is set has no record.
+        // AArch64 build attributes. None is recorded: a zero value says
+        // what their absence does, and a set one is refused.
         ".aeabi_subsection" if is_aarch64 => Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new())),
         ".aeabi_attribute" if is_aarch64 => {
             match rest
@@ -1244,9 +1240,7 @@ pub(crate) fn parse_section_item(
         ".code16" | ".code32" | ".code64" if !is_aarch64 => {
             Ok(AsmSectionItem::Code(alloc::string::String::from(tok)))
         }
-        // `.att_syntax [prefix]` selects the syntax the statements are read
-        // in; Intel-syntax text was restated before this pass. The
-        // `noprefix` form is not read.
+        // `.att_syntax [prefix]`: the syntax read here; `noprefix` is not.
         ".att_syntax" if !is_aarch64 && matches!(rest.trim(), "" | "prefix") => {
             Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
         }

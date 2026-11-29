@@ -924,9 +924,8 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let base = 0x1E20_0800u32 | if d0 { 0x40_0000 } else { 0 };
         return Ok(base | (opc << 12) | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
-    // Scalar FP fused multiply-add: `<fmadd|fmsub|fnmadd|fnmsub> Dd, Dn, Dm,
-    // Da`, one width. o1 (bit 21) negates the product, o0 (bit 15) subtracts
-    // it.
+    // `<fmadd|fmsub|fnmadd|fnmsub> Dd, Dn, Dm, Da`: o1 (bit 21) negates
+    // the product, o0 (bit 15) subtracts it.
     if let Some(op) = match mnemonic {
         "fmadd" => Some(0u32),
         "fmsub" => Some(0x8000),
@@ -949,8 +948,7 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let sources = ((rm as u32) << 16) | ((ra as u32) << 10) | ((rn as u32) << 5);
         return Ok(base | sources | (rd as u32));
     }
-    // Scalar FP conditional select `fcsel Dd, Dn, Dm, cond` and conditional
-    // compare `fccmp|fccmpe Dn, Dm, #nzcv, cond`, one width.
+    // `fcsel Dd, Dn, Dm, cond` and `fccmp|fccmpe Dn, Dm, #nzcv, cond`.
     if mnemonic == "fcsel"
         && let [
             Opnd::VReg { num: rd, is_d: d0 },
@@ -979,8 +977,7 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let sources = ((rm as u32) << 16) | ((cond as u32) << 12) | ((rn as u32) << 5);
         return Ok(base | sources | signaling | (nzcv as u32));
     }
-    // `movi Dd, #imm`: each byte of the 64-bit immediate is all ones or all
-    // zeros, a bit a byte in a:b:c (bits 18..16) and d:e:f:g:h (bits 9..5).
+    // `movi Dd, #imm`: a bit of a:b:c:d:e:f:g:h for each byte of ones.
     if mnemonic == "movi"
         && let [
             Opnd::VReg {
@@ -1143,8 +1140,7 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "ucvtf" => Some(0x1_0000),
         _ => None,
     } {
-        // The fixed-point form `Vd, Rn, #fbits` holds 64 - fbits in `scale`
-        // (bits 15..10); fbits is at most the integer's width.
+        // Fixed point `Vd, Rn, #fbits`: `scale` (bits 15..10) is 64 - fbits.
         if let [
             Opnd::VReg { num: rd, is_d },
             Opnd::Reg { num: rn, is64, .. },
@@ -1180,7 +1176,6 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "fcvtzu" => Some(0x1_0000),
         _ => None,
     } {
-        // The fixed-point form `Rd, Vn, #fbits`, as for `scvtf`.
         if let [
             Opnd::Reg { num: rd, is64, .. },
             Opnd::VReg { num: rn, is_d },
@@ -2293,8 +2288,7 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // immediate cmodes. mvni is not defined for byte or .2d. The logical
     // immediates orr/bic take the odd cmodes and only the half/word
     // arrangements.
-    // `<movi|mvni> Vd.<2s|4s>, #imm8, msl #<8|16>`: the shift that fills the
-    // vacated low bits with ones, cmode 110x.
+    // `<movi|mvni> Vd.<2s|4s>, #imm8, msl #<8|16>`: cmode 110x.
     if let "movi" | "mvni" = mnemonic
         && let [
             Opnd::VecReg {

@@ -11538,11 +11538,9 @@ int main(void) {\n\
     return 0;\n\
 }\n";
 
-// A program calling the libgcc / compiler-rt __int128 shift, multiply,
-// negate, compare and bit-count helpers through their prototypes, as a gcc
-// object does: AArch64 gcc calls `__ashlti3`, `__ashrti3` and `__lshrti3`
-// for a shift by a variable. The expected values are computed apart from
-// badc's own arithmetic.
+// A program calling libgcc's __int128 shift, multiply, negate, compare and
+// bit-count helpers through their prototypes, as a gcc object does. The
+// expected values are computed apart from badc's own arithmetic.
 #[cfg(not(windows))]
 const TI_INTEGER_SRC: &str = "\
 typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\

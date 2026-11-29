@@ -173,9 +173,7 @@ fn reg_number(name: &str, t: CfiTarget) -> Option<u64> {
     if let Some(rest) = n.strip_prefix('r').filter(|_| t.arch == CfiArch::Aarch64) {
         return rest.parse::<u64>().ok().filter(|&v| v < 32);
     }
-    // A view of a register names the register's column, as gas reads it:
-    // the general registers under `x` and `w`, the vector registers from 64
-    // under each of their widths (DWARF for the Arm 64-bit Architecture).
+    // Each view of a register names its column, as gas reads it.
     let numbered = |prefix: char, below: u64| {
         let digits = n.strip_prefix(prefix)?;
         digits.parse::<u64>().ok().filter(|&v| v < below)
@@ -1817,10 +1815,8 @@ mod seh_tests {
 
 #[cfg(test)]
 mod frame_tests {
-    /// A `.cfi_*` operand names a register by any of its views, as a
-    /// compiler writes `w29`, `w30` and `b8` for the frame pointer, the
-    /// link register and a callee-saved vector register. The columns are
-    /// the ones GNU as 2.47 writes for the same names.
+    /// A `.cfi_*` operand names a register by any of its views (`w29`,
+    /// `b8`). The columns are the ones GNU as 2.47 writes.
     #[test]
     fn an_aarch64_register_view_names_the_registers_column() {
         let t = CfiTarget {

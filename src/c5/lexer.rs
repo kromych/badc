@@ -2076,8 +2076,7 @@ impl Lexer {
         self.char_prefix = StrPrefix::None;
         loop {
             if self.pos >= self.src.len() {
-                // The input ends on its last line: the newline that ends
-                // that line opens no other.
+                // The final newline ends the last line and opens no other.
                 if !self.at_end && self.src.last() == Some(&b'\n') {
                     self.line = self.line.saturating_sub(1);
                 }

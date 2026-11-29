@@ -270,10 +270,8 @@ fn extract_and_materialize() {
     );
 }
 
-/// gcc ends every AArch64 unit with its build attributes. A feature bit of
-/// zero is what an object with no attribute section declares, and is
-/// read; a bit that is set has no record in the object and is refused
-/// rather than dropped.
+/// An AArch64 build attribute of zero is what an object with no attribute
+/// section declares, and is read; one that is set is refused, not dropped.
 #[test]
 fn an_aarch64_build_attribute_of_zero_is_read() {
     let parse = |attrs: &str, aarch64: bool| {

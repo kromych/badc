@@ -2645,14 +2645,8 @@ pub(crate) fn materialize_asm_sections(
                                         continue;
                                     }
                                     // The chain end replaces the name written
-                                    // where the link cannot rebind the
-                                    // reference, or where this unit gives the
-                                    // end no location: an assignment to an
-                                    // undefined name defines nothing. A
-                                    // rebindable name assigned a location here
-                                    // is a symbol of its own (`.weak api`,
-                                    // `api = impl`), whose references a strong
-                                    // definition elsewhere takes.
+                                    // unless the link may rebind that name and
+                                    // this unit gives the end a location.
                                     if local || t.space.is_none() {
                                         r.target = t.target;
                                     }

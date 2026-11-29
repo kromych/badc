@@ -8560,11 +8560,9 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
-/// Under pointer tracking an access, a `free` and a `realloc` find their
-/// allocation by a search of the registry, which the bump heap keeps in
-/// address order, where each walked it from the start: 40,000 blocks took
-/// 15 times as long as 10,000. Four times the blocks take under ten times
-/// the thread CPU time.
+/// Under pointer tracking an access, a `free` and a `realloc` search the
+/// ordered registry for their allocation: four times the blocks take
+/// under ten times the thread CPU time, where a walk took fifteen.
 #[test]
 #[cfg(not(debug_assertions))]
 fn pointer_tracking_finds_an_allocation_without_a_walk() {

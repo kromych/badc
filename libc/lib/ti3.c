@@ -1,10 +1,6 @@
-// The __int128 shift, multiply, negate, compare and bit-count helpers of
-// libgcc and compiler-rt (`__ashlti3` and family), which gcc calls where
-// badc computes inline: a variable 128-bit shift on AArch64. Offered on
-// demand and apart from the division helpers, as those are apart from
-// compiler_rt.c.
-
-// TODO: Windows, with divti3.c.
+// libgcc's __int128 shift, multiply, negate, compare and bit-count
+// helpers, which gcc calls where badc computes inline. On demand, apart
+// from divti3.c. TODO: Windows, with divti3.c.
 #if defined(__SIZEOF_INT128__) && !defined(_WIN32)
 
 typedef unsigned __int128 __bcrt_u128;
@@ -21,7 +17,7 @@ __bcrt_s128 __multi3(__bcrt_s128 a, __bcrt_s128 b) {
 
 __bcrt_s128 __negti2(__bcrt_s128 a) { return (__bcrt_s128)(0 - (__bcrt_u128)a); }
 
-// 0, 1 or 2 for less, equal or greater.
+// 0, 1, 2: less, equal, greater.
 int __cmpti2(__bcrt_s128 a, __bcrt_s128 b) { return (a > b) - (a < b) + 1; }
 int __ucmpti2(__bcrt_u128 a, __bcrt_u128 b) { return (a > b) - (a < b) + 1; }
 

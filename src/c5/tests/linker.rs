@@ -10062,10 +10062,8 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
 }
 
 /// `.text N` and `.data N` assemble onto subsection N of the section (gas,
-/// ".text subsection"), laid out after every lower-numbered one: a
-/// compiler writes a replacement sequence that must stay out of the
-/// fall-through path as `.text 1`. The operand was dropped, which put the
-/// sequence inline, where `.subsection 1` put it at the section's end.
+/// ".text subsection"), laid out after every lower-numbered one, as
+/// `.subsection N` does.
 #[test]
 fn a_section_directives_operand_is_the_subsection() {
     use crate::c5::compiler::CompileOptions;
@@ -10099,11 +10097,7 @@ fn a_section_directives_operand_is_the_subsection() {
 
 /// A name assigned another's location and bound weak or global is a symbol
 /// of its own: a call to it relocates against it, as gas and clang write
-/// it, so a strong definition elsewhere takes the call. The assembler
-/// followed the assignment to its end when the end was a global name and
-/// relocated against that, which bound the call to this unit's definition.
-/// An assignment to a name the unit does not define gives no location, and
-/// the reference is to that name.
+/// it. An assignment to an undefined name is a reference to that name.
 #[test]
 fn a_call_to_a_weak_alias_relocates_against_the_alias() {
     use crate::c5::compiler::CompileOptions;

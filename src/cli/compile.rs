@@ -45,9 +45,7 @@ pub(crate) fn tu_defines(kind: SourceKind, defines: &[(String, String)]) -> Vec<
 }
 
 /// Worker-thread count for `count` independent units: N capped at the
-/// unit count, where N is `--jobs` or, absent it, the host's available
-/// parallelism. `-jN` bounds the units compiled at once as it does for
-/// make and for a compiler's own `-flto=N`, so `-j1` is sequential.
+/// unit count, where N is `--jobs` or the host's available parallelism.
 pub(crate) fn worker_count(jobs: Option<usize>, count: usize) -> usize {
     let n = jobs.unwrap_or_else(|| {
         std::thread::available_parallelism()

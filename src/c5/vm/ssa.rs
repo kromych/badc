@@ -269,9 +269,8 @@ impl Memory {
         self
     }
 
-    /// The last allocation that starts at or below `addr`, the one that
-    /// holds `addr` if any does: the bump heap hands out increasing
-    /// addresses, so the registry is ordered by start.
+    /// The last allocation at or below `addr`; the bump heap keeps the
+    /// registry ordered by start.
     fn allocation_below(&self, addr: usize) -> Option<usize> {
         let above = self.allocations.partition_point(|a| a.start <= addr);
         above.checked_sub(1)

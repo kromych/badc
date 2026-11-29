@@ -2750,8 +2750,6 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
         ".p2align 2b-1b",
         ".p2alignw 4, 0x1234",
         ".p2alignl 4, 0x12345678",
-        // The exponent form reaches what the byte form does: an object
-        // aligned to 64 KiB is `.p2align 16` in a compiler's output.
         ".p2align 13",
         ".p2align 16, 0x0",
         ".p2align 31",

@@ -1436,7 +1436,6 @@ fn sse2_op(name: &str) -> Option<Mnemonic> {
         ("minsd", 0xF2, 0x5D), ("maxsd", 0xF2, 0x5F), ("sqrtsd", 0xF2, 0x51),
         ("addss", 0xF3, 0x58), ("subss", 0xF3, 0x5C), ("mulss", 0xF3, 0x59), ("divss", 0xF3, 0x5E),
         ("minss", 0xF3, 0x5D), ("maxss", 0xF3, 0x5F), ("sqrtss", 0xF3, 0x51),
-        // The scalar compares that set EFLAGS, quiet and signaling.
         ("ucomisd", 0x66, 0x2E), ("ucomiss", 0, 0x2E), ("comisd", 0x66, 0x2F), ("comiss", 0, 0x2F),
         // Packed single (no prefix) / double (0x66).
         ("addps", 0, 0x58), ("subps", 0, 0x5C), ("mulps", 0, 0x59), ("divps", 0, 0x5E),
@@ -1502,8 +1501,7 @@ fn sse_mov(name: &str) -> Option<Mnemonic> {
         row("movupd",   0x66, Some(0x10), Some(0x11), 1),
         row("movsd",    0xF2, Some(0x10), Some(0x11), 1),
         row("movss",    0xF3, Some(0x10), Some(0x11), 1),
-        // The half-register moves, between memory and one quadword of the
-        // register.
+        // The half-register moves between memory and one quadword.
         row("movlps",   0x00, Some(0x12), Some(0x13), 1),
         row("movhps",   0x00, Some(0x16), Some(0x17), 1),
         row("movlpd",   0x66, Some(0x12), Some(0x13), 1),
@@ -1523,9 +1521,8 @@ fn sse_mov(name: &str) -> Option<Mnemonic> {
         })
 }
 
-/// The compare and the imm8 predicate a mnemonic of gas's `cmp<predicate>
-/// {ss,sd,ps,pd}` family spells (Intel SDM, CMPPS: eq 0, lt 1, le 2,
-/// unord 3, neq 4, nlt 5, nle 6, ord 7).
+/// The compare and imm8 predicate gas's `cmp<predicate>{ss,sd,ps,pd}`
+/// spells (Intel SDM, CMPPS).
 fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
     const PREDICATES: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];
     let body = name.strip_prefix("cmp")?;
@@ -1765,8 +1762,7 @@ fn vex_op(name: &str) -> Option<Mnemonic> {
         "vmovapd" => Some((1, Some(0x28), 0x29)),
         "vmovdqu" => Some((2, Some(0x6F), 0x7F)),
         "vmovdqa" => Some((1, Some(0x6F), 0x7F)),
-        // The scalar moves to and from memory; between registers they
-        // merge and take three operands.
+        // Scalar moves to and from memory; registers take three operands.
         "vmovss" => Some((2, Some(0x10), 0x11)),
         "vmovsd" => Some((3, Some(0x10), 0x11)),
         "vmovntdq" => Some((1, None, 0xE7)),
@@ -2651,8 +2647,7 @@ fn split_asm_operands(rest: &str) -> Vec<&str> {
     out
 }
 
-/// The branches, whose bare (non-`$`) operand is the address transferred to
-/// rather than a reference to be dereferenced.
+/// The branches: a bare (non-`$`) operand is the address transferred to.
 fn is_branch(mnem: &str) -> bool {
     matches!(
         mnem,
@@ -2661,10 +2656,8 @@ fn is_branch(mnem: &str) -> bool {
         || super::emit::short_branch_opcode(mnem).is_some()
 }
 
-/// Mnemonics that consume a substituted `%cN` / `%PN` operand as an address
-/// rather than dereference it: the branches, and `lea`, which computes it.
-/// A symbol or an integer written bare is a memory reference to `lea` as to
-/// any other instruction.
+/// Mnemonics that take a substituted `%cN` / `%PN` as an address rather
+/// than dereference it: the branches, and `lea`.
 fn takes_bare_address(mnem: &str) -> bool {
     matches!(mnem, "lea" | "leaw" | "leal" | "leaq") || is_branch(mnem)
 }
@@ -3252,8 +3245,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // branches below), so resolve its case once here.
         let folded = fold_mnemonic_case(mnem_tok);
         let mnem_tok = folded.as_deref().unwrap_or(mnem_tok);
-        // A compare spelled with its predicate is the compare with that
-        // immediate: `cmpneqsd a, b` is `cmpsd $4, a, b`.
+        // `cmpneqsd a, b` is `cmpsd $4, a, b`.
         let spelled;
         let (mnem_tok, rest) = match sse_cmp_predicate(mnem_tok) {
             Some((compare, predicate)) => {
@@ -3274,8 +3266,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // template defines as a label resolves locally instead. The name may
         // embed operand references (`call helper_%c0`), which are
         // substituted at emit time, so the text is kept verbatim here. A
-        // register is written with `%`, so a name that spells one is a
-        // symbol too (`call dl`).
+        // name that spells a register is a symbol too: registers take `%`.
         let bare = crate::c5::asm::split_reloc_op(rest).map_or_else(|| String::from(rest), |b| b.0);
         let is_symbol_target = !rest.is_empty()
             && (crate::c5::asm::is_asm_symbol_template(&bare)
@@ -4881,8 +4872,7 @@ fn encode_bespoke(
             match (xmm(&src), MemRm::of(&src), xmm(&dst), MemRm::of(&dst)) {
                 (Some(sn), _, Some(dn), _) => {
                     let op = dir(load_op, "register")?;
-                    // With a register source the half-register opcodes are
-                    // `movhlps` and `movlhps`.
+                    // With a register source these are `movhlps` / `movlhps`.
                     if map == 1 && matches!(op, 0x12 | 0x16) {
                         return Err(String::from(
                             "inline asm: this SSE move takes a memory operand",
@@ -6811,9 +6801,8 @@ mod tests {
         );
     }
 
-    /// gas spells an SSE compare with its predicate, and a compiler writes
-    /// that spelling: the statement is the compare with the predicate's
-    /// immediate first. `cmpsd` and `cmpss` themselves name no predicate.
+    /// An SSE compare spelled with its predicate is the compare with that
+    /// immediate first; `cmpsd` and `cmpss` themselves name none.
     #[test]
     fn a_compare_spelled_with_its_predicate_takes_that_immediate() {
         for (text, compare, predicate) in [
@@ -6839,10 +6828,8 @@ mod tests {
         assert_eq!(sse_cmp_predicate("cmpneqsd"), Some(("cmpsd", 4)));
     }
 
-    /// A register is written with `%`, so the target of a direct branch
-    /// that spells one is a symbol, as gas and clang read it: a C function
-    /// named `dl` is called so by a compiler's output. The indirect forms
-    /// keep their register.
+    /// A register is written with `%`, so a direct branch target that
+    /// spells one is a symbol; the indirect forms keep their register.
     #[test]
     fn a_branch_target_that_spells_a_register_is_a_symbol() {
         for (text, name) in [
@@ -7092,8 +7079,7 @@ mod tests {
                 [0x66, 0x0F, op, 0xC1]
             );
         }
-        // The scalar compares that set EFLAGS: `0F 2E` quiet, `0F 2F`
-        // signaling, `66` for the double. The bytes are clang's.
+        // `0F 2E` quiet, `0F 2F` signaling; the bytes are clang's.
         for (name, prefix, op, bytes) in [
             ("ucomisd", 0x66u8, 0x2Eu8, &[0x66u8, 0x0F, 0x2E, 0xC1][..]),
             ("comisd", 0x66, 0x2F, &[0x66, 0x0F, 0x2F, 0xC1]),

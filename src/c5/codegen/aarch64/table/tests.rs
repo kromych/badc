@@ -47,6 +47,46 @@ fn extend(option: u8, amount: u8) -> Opnd {
     Opnd::Extend { option, amount }
 }
 
+/// `movi` and `mvni` of 32-bit elements with the `msl` shift, which fills
+/// the vacated bits with ones: gcc writes `mvni v31.2s, 0x7f, msl 16` for
+/// a vector of one constant. The words are clang's assembler's. The shift
+/// is 8 or 16 and the element 32 bits; no other form has an encoding.
+#[test]
+fn movi_and_mvni_take_the_msl_shift() {
+    let v = |num: u8, q: bool| Opnd::VecReg { num, size: 2, q };
+    for (mnem, ops, word) in [
+        (
+            "mvni",
+            [v(31, false), Opnd::Imm(0x7f), Opnd::Msl(16)],
+            0x2F03_D7FFu32,
+        ),
+        (
+            "movi",
+            [v(1, false), Opnd::Imm(2), Opnd::Msl(16)],
+            0x0F00_D441,
+        ),
+        (
+            "movi",
+            [v(2, true), Opnd::Imm(0xff), Opnd::Msl(8)],
+            0x4F07_C7E2,
+        ),
+        (
+            "mvni",
+            [v(30, true), Opnd::Imm(0x7f), Opnd::Msl(8)],
+            0x6F03_C7FE,
+        ),
+    ] {
+        assert_eq!(enc(mnem, &ops), word, "{mnem} {ops:?}");
+    }
+    assert!(encode("movi", &[v(1, false), Opnd::Imm(2), Opnd::Msl(24)]).is_err());
+    let halves = Opnd::VecReg {
+        num: 1,
+        size: 1,
+        q: false,
+    };
+    assert!(encode("movi", &[halves, Opnd::Imm(2), Opnd::Msl(8)]).is_err());
+}
+
 /// The scalar floating-point forms a compiler writes for a contracted
 /// multiply-add, a select, a chained comparison, a conversion by a power
 /// of two and a zeroed register. The words are clang's assembler's.

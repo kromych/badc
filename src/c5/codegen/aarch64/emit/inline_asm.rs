@@ -2634,6 +2634,7 @@ fn concrete_opnd(o: &super::asm::AsmOpndA64) -> Option<super::table::Opnd> {
         AsmOpndA64::Imm(v) => Opnd::Imm(v),
         AsmOpndA64::FpImm(v) => Opnd::FpImm(v),
         AsmOpndA64::Lsl(s) => Opnd::Lsl(s),
+        AsmOpndA64::Msl(s) => Opnd::Msl(s),
         AsmOpndA64::Shift { kind, amount } => Opnd::Shift { kind, amount },
         AsmOpndA64::Extend { option, amount } => Opnd::Extend { option, amount },
         AsmOpndA64::SysReg(f) => Opnd::SysReg(f),

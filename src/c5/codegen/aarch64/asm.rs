@@ -117,6 +117,9 @@ pub(crate) enum AsmOpndA64 {
     FpImm(u8),
     /// A `lsl #n` shift modifier (move-wide).
     Lsl(u32),
+    /// A `msl #n` modifier: the shift of `movi` / `mvni` that fills the
+    /// vacated bits with ones.
+    Msl(u32),
     /// A system register named in a `mrs` / `msr`, resolved to its 16-bit
     /// `op0:op1:CRn:CRm:op2` field.
     SysReg(u16),
@@ -1398,6 +1401,10 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     if let Some(rest) = keyword_rest(tok, "lsl") {
         let amt = shift_amount(rest).ok_or_else(|| format!("inline asm: bad shift `{tok}`"))?;
         return Ok(AsmOpndA64::Lsl(amt as u32));
+    }
+    if let Some(rest) = keyword_rest(tok, "msl") {
+        let amt = shift_amount(rest).ok_or_else(|| format!("inline asm: bad shift `{tok}`"))?;
+        return Ok(AsmOpndA64::Msl(amt as u32));
     }
     // The remaining shifted-register kinds `<lsr|asr|ror> #n`.
     if let Some(kind) = ["lsr", "asr", "ror"]

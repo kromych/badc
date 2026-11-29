@@ -346,6 +346,8 @@ pub(crate) enum Opnd {
     /// An `lsl #shift` modifier operand. In a shifted-register group it is the
     /// LSL kind; in an extended-register one, the width's identity extend.
     Lsl(u32),
+    /// An `msl #shift` modifier operand of `movi` / `mvni`.
+    Msl(u32),
     /// A shifted-register `<lsr|asr|ror> #amount` modifier (`kind` 1..3; LSL
     /// arrives as [`Opnd::Lsl`], which the extended forms also accept).
     Shift {
@@ -2274,6 +2276,24 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // immediate cmodes. mvni is not defined for byte or .2d. The logical
     // immediates orr/bic take the odd cmodes and only the half/word
     // arrangements.
+    // `<movi|mvni> Vd.<2s|4s>, #imm8, msl #<8|16>`: the shift that fills the
+    // vacated low bits with ones, cmode 110x.
+    if let "movi" | "mvni" = mnemonic
+        && let [
+            Opnd::VecReg {
+                num: rd,
+                size: 2,
+                q,
+            },
+            Opnd::Imm(imm @ 0..=0xFF),
+            Opnd::Msl(shift @ (8 | 16)),
+        ] = *ops
+    {
+        let fixed = 0x0F00_C400u32 | if q { 1 << 30 } else { 0 };
+        let op = if mnemonic == "mvni" { 1u32 << 29 } else { 0 };
+        let (v, by16) = (imm as u32, u32::from(shift == 16) << 12);
+        return Ok(fixed | op | by16 | ((v >> 5) << 16) | ((v & 0x1F) << 5) | (rd as u32));
+    }
     if let "movi" | "mvni" | "orr" | "bic" = mnemonic
         && let Some((rd, size, q, imm, shift)) = match *ops {
             [Opnd::VecReg { num, size, q }, Opnd::Imm(v)] => Some((num, size, q, v, 0i64)),

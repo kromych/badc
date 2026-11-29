@@ -661,7 +661,7 @@ impl Compiler {
         let count: i64 = if unspecified {
             -1
         } else {
-            dims.iter().product()
+            dims.iter().fold(1, |n, &d| self.bounded_size(n, d))
         };
         let elem_size = self.size_of_type(elem_ty) as i64;
         let mut name = alloc::format!("__array_{}", elem_ty);
@@ -702,7 +702,7 @@ impl Compiler {
             size: if unspecified {
                 0
             } else {
-                (count * elem_size) as usize
+                self.bounded_size(count, elem_size) as usize
             },
             align: self.align_of_type(elem_ty),
             explicit_align: 0,

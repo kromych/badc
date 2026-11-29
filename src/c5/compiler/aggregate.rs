@@ -785,7 +785,7 @@ impl Compiler {
             let field_storage = if is_empty_aggregate {
                 0
             } else if field_array_size > 0 {
-                elem_size * field_array_size as usize
+                self.element_count(field_array_size, elem_size as i64)? as usize
             } else if field_array_size < 0 {
                 // Flexible array member (`T v[]`, C99
                 // 6.7.2.1p16): contributes no storage to the
@@ -841,11 +841,19 @@ impl Compiler {
             } else {
                 layout.offset = round_up(layout.offset, field_align);
                 let off = layout.offset;
+                // Each term is at most `PTRDIFF_MAX`, so the sum does not wrap.
                 layout.offset += field_storage;
                 off
             };
             if is_union && field_storage > layout.offset {
                 layout.offset = field_storage;
+            }
+            if layout.offset > super::types::MAX_OBJECT_BYTES as usize {
+                let kind = if is_union { "union" } else { "structure" };
+                return Err(self.compile_err(
+                    Code::LIMIT,
+                    alloc::format!("size of the {kind} is too large"),
+                ));
             }
         }
         Ok(MemberPlacement {

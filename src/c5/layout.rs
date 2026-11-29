@@ -366,7 +366,7 @@ pub(crate) struct ZeroRegionPlacement {
 impl DataRemap for ZeroRegionPlacement {
     fn in_data(&self, off: i64) -> bool {
         (0..=self.data_len).contains(&off)
-            || (ZERO_REGION_BASE..=ZERO_REGION_BASE + self.len).contains(&off)
+            || (ZERO_REGION_BASE..=ZERO_REGION_BASE.saturating_add(self.len)).contains(&off)
     }
 
     fn remap(&self, off: i64, _anchor: i64) -> Option<i64> {

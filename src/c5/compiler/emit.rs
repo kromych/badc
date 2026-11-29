@@ -107,6 +107,9 @@ impl Compiler {
                 alloc::format!("a type has more than {most} levels of pointer"),
             ));
         }
+        if self.size_past.get() {
+            return Err(self.compile_err(Code::LIMIT, "size of the type is too large"));
+        }
         let prev_tk = self.lex.tk;
         let pre_len = self.data.len() as i64;
         #[cfg(test)]

@@ -4668,6 +4668,35 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// An object type holds at most the lower half of a 48-bit address space.
+/// A product of bounds or a sum of member sizes past that wrapped, so
+/// `sizeof` and the layout were wrong, a debug build overflowed, and an
+/// `extern` array of `PTRDIFF_MAX` bytes ended the compile in an allocation
+/// failure. Each form is refused, and a type at the bound is taken.
+#[test]
+fn a_type_past_the_object_size_limit_is_refused() {
+    for src in [
+        "extern char a[0x4000000000000000][4]; int main(void) { return (int)sizeof a; }",
+        "typedef char T[0x4000000000000000]; typedef T U[8]; int main(void) { return 0; }",
+        "struct A { char x[0x400000000000]; }; struct B { struct A a[8]; }; int main(void) { return 0; }",
+        "struct A { char x[0x400000000000]; }; struct B { struct A a, b, c; }; int main(void) { return 0; }",
+        "union U { char c; long x[0x100000000000]; }; int main(void) { return 0; }",
+        "extern char a[0x7fffffffffffffff]; int main(void) { return (int)sizeof a; }",
+        "int main(void) { return (int)sizeof(long[0x10000000][0x10000000]); }",
+        "int f(short (*p)[0x400000000000][2]) { return (int)sizeof *p; } int main(void) { return 0; }",
+        "int main(void) { static long a[0x100000000000]; return (int)sizeof a; }",
+        "char g[0x800000000000]; int main(void) { return 0; }",
+    ] {
+        expect_compile_error(src, "is too large");
+    }
+    let at_the_bound = "extern char a[0x7fffffffffff];
+        struct S { char x[0x3fffffffffff]; char y[0x400000000000]; };
+        _Static_assert(sizeof a == 0x7fffffffffff, \"an array at the bound\");
+        _Static_assert(sizeof(struct S) == 0x7fffffffffff, \"a structure at the bound\");
+        int main(void) { return 0; }";
+    let _ = super::compile_str(at_the_bound);
+}
+
 /// A statement expression whose last item is not an expression statement has
 /// type `void` (GCC manual, "Statements and Declarations in Expressions"): a
 /// generic selection sees `void`, the value is no initializer (C17 6.5.16.1p1

@@ -872,7 +872,7 @@ impl Compiler {
             ));
         }
         let elem_size = self.size_of_type(type_name.ty) as i64;
-        Ok(type_name.dims.iter().fold(elem_size, |n, &d| n * d))
+        (type_name.dims.iter()).try_fold(elem_size, |n, &d| self.element_count(n, d))
     }
 
     /// `__alignof__` on an object or a member chain (`name`, `name.f`,

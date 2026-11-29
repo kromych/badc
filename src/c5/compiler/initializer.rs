@@ -496,6 +496,12 @@ impl Compiler {
     /// in the zero region: its bytes stay out of `.data`, which the unit's
     /// image places them past.
     pub(super) fn reserve_zero_bytes(&mut self, align: usize, bytes: usize) -> i64 {
+        // Each object is at most `MAX_OBJECT_BYTES`; a region of 2^15 of
+        // them is past what an image holds, and its offsets stay in `i64`.
+        if self.zero_region.len > (super::types::MAX_OBJECT_BYTES as usize) << 15 {
+            self.size_past.set(true);
+            return crate::c5::layout::ZERO_REGION_BASE;
+        }
         self.zero_region.reserve(align, bytes)
     }
 

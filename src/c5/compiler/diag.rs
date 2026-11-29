@@ -824,6 +824,26 @@ impl Compiler {
         }
     }
 
+    /// `count` elements of `each` elements or bytes apiece, at most
+    /// [`MAX_OBJECT_BYTES`](super::types::MAX_OBJECT_BYTES): a larger
+    /// product names no object the target can hold.
+    pub(super) fn element_count(&self, count: i64, each: i64) -> Result<i64, C5Error> {
+        (count.checked_mul(each))
+            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .ok_or_else(|| self.compile_err(Code::LIMIT, "size of the array is too large"))
+    }
+
+    /// [`Self::element_count`] where a type is built with no error to
+    /// return: past the bound the product is 0 and the next token reports it.
+    pub(super) fn bounded_size(&self, count: i64, each: i64) -> i64 {
+        (count.checked_mul(each))
+            .filter(|&n| n <= super::types::MAX_OBJECT_BYTES)
+            .unwrap_or_else(|| {
+                self.size_past.set(true);
+                0
+            })
+    }
+
     /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`]
     /// is refused at the next token.
     pub(super) fn ptr_level(&self, ty: i64) -> i64 {

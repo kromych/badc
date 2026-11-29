@@ -179,6 +179,11 @@ pub(crate) fn add_ptr_level(ty: i64) -> i64 {
 /// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
 pub(crate) const MAX_PTR_LEVELS: i64 = 49;
 
+/// The largest object type, in bytes: what the lower half of a 48-bit
+/// address space holds, the most an image of any target here can. C17
+/// 5.2.4.1 asks for 65,535.
+pub(crate) const MAX_OBJECT_BYTES: i64 = (1 << 47) - 1;
+
 /// `ty` with derivation level `level` removed: the function level of a
 /// function-type typedef's tag, which stands for the function as a pointer
 /// one level above its return type, absorbed by the first `*` applied to

@@ -2885,8 +2885,9 @@ impl Compiler {
     /// stack frame entries stay aligned.
     pub(super) fn local_storage_slots(&self, ty: i64, array_size: i64) -> i64 {
         if array_size > 0 {
+            // The declarator bounded the product at `PTRDIFF_MAX`.
             let bytes = (self.size_of_type(ty) as i64) * array_size;
-            (bytes + 7) / 8
+            bytes / 8 + i64::from(bytes % 8 != 0)
         } else {
             self.slots_of_type(ty)
         }

@@ -2428,6 +2428,9 @@ pub struct Compiler {
     nest_depth: usize,
     /// Set once a type is given more pointer levels than a tag holds.
     ptr_levels_past: core::cell::Cell<bool>,
+    /// A type was built whose size is past `PTRDIFF_MAX`
+    /// ([`Self::bounded_size`]); the next token reports it.
+    size_past: core::cell::Cell<bool>,
     /// Every label named in the current function, keyed by its
     /// resolved name (see `resolve_label_name`). Ties the parser's
     /// name-keyed view to the AST's flat per-function label-id space,
@@ -3572,6 +3575,7 @@ impl Compiler {
             seh_trys: 0,
             nest_depth: 0,
             ptr_levels_past: core::cell::Cell::new(false),
+            size_past: core::cell::Cell::new(false),
             labels: hashbrown::HashMap::new(),
             unresolved_gotos: Vec::new(),
             local_label_scopes: LocalLabelScopes::default(),

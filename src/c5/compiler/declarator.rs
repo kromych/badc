@@ -1257,7 +1257,7 @@ impl Compiler {
             for m in inner.into_iter().flatten() {
                 dims.push(m);
                 if array_size > 0 {
-                    array_size *= m;
+                    array_size = self.element_count(array_size, m)?;
                 }
             }
             // C99 6.7.7p3: when the base type is a typedef whose
@@ -1287,7 +1287,7 @@ impl Compiler {
                         dims.push(typedef_dim);
                     }
                     if array_size > 0 {
-                        array_size *= typedef_dim;
+                        array_size = self.element_count(array_size, typedef_dim)?;
                     }
                 } else if typedef_dim < 0 && self.pending.typedef_base_zero_len {
                     // The elements are zero-length arrays, of size zero
@@ -1296,6 +1296,9 @@ impl Compiler {
                     // to the alias points to.
                     ty = self.array_agg_type(ty, &[0]);
                 }
+            }
+            if array_size > 0 {
+                self.element_count(array_size, self.size_of_type(ty) as i64)?;
             }
             // Deferred-outer multi-dim arrays (`T arr[][N]`,
             // `T arr[][N][M]`, ...): the outermost dimension's count

@@ -540,11 +540,28 @@ fn extract_asm_sections_impl(
                 }
                 // File-scope base-section shorthands (`.text`, `.data`, ...): switch
                 // the current base to that section, reusing an existing block of the
-                // same name so repeated switches accumulate into one section.
+                // same name so repeated switches accumulate into one section. An
+                // operand is the subsection to assemble onto (gas, `.text
+                // subsection`): `.text 1` is `.text` and `.subsection 1` in one
+                // change of section.
                 _ if file_scope && base_section_shorthand(tok) => {
-                    let idx = match first.base(&blocks, tok) {
+                    let base = match first.base(&blocks, tok) {
                         Some(i) => i,
                         None => first.push(&mut blocks, parse_section_args(tok)?),
+                    };
+                    let idx = match rest.trim() {
+                        "" | "0" => base,
+                        number => {
+                            let subsection = number.parse().map_err(|_| {
+                                alloc::format!("inline asm: bad `{tok}` subsection `{rest}`")
+                            })?;
+                            let block = AsmSectionBlock {
+                                subsection,
+                                items: alloc::vec::Vec::new(),
+                                ..blocks[base].clone_identity()
+                            };
+                            first.push(&mut blocks, block)
+                        }
                     };
                     prev = Some(now);
                     now = Some(idx);

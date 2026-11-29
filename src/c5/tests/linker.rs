@@ -10061,6 +10061,42 @@ fn interprocedural_param_range_folds_out_of_line_sign_assert() {
     );
 }
 
+/// `.text N` and `.data N` assemble onto subsection N of the section (gas,
+/// ".text subsection"), laid out after every lower-numbered one: a
+/// compiler writes a replacement sequence that must stay out of the
+/// fall-through path as `.text 1`. The operand was dropped, which put the
+/// sequence inline, where `.subsection 1` put it at the section's end.
+#[test]
+fn a_section_directives_operand_is_the_subsection() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::linker::parse_native_elf;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "asm(\".text\\n.globl f\\nf:\\n\\tnop\\n\"\n\
+               \".text 1\\n.globl r\\nr:\\n\\tnop\\n\"\n\
+               \".text\\n.globl g\\ng:\\n\\tnop\\n\"\n\
+               \".data\\n.globl a\\na:\\n\\t.byte 1\\n\"\n\
+               \".data 2\\n.globl c\\nc:\\n\\t.byte 3\\n\"\n\
+               \".data\\n.globl b\\nb:\\n\\t.byte 2\\n\");\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let options = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src.to_string(), target, options)
+            .compile()
+            .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+        let obj = parse_native_elf(&bytes).expect("parse ET_REL");
+        let at = |name: &str| {
+            let found = obj.symbols.iter().find(|s| s.name == name);
+            found.unwrap_or_else(|| panic!("{name}")).value
+        };
+        assert!(at("f") < at("g") && at("g") < at("r"), "{target:?}: text");
+        assert!(at("a") < at("b") && at("b") < at("c"), "{target:?}: data");
+    }
+}
+
 /// A name assigned another's location and bound weak or global is a symbol
 /// of its own: a call to it relocates against it, as gas and clang write
 /// it, so a strong definition elsewhere takes the call. The assembler

@@ -7904,6 +7904,33 @@ fn a_ucrt_program_starts_with_the_legacy_wide_specifiers() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// On a Windows host `__security_cookie` is set before `main`, as the C
+/// runtime's `__security_init_cookie` sets it from its entry point: a
+/// `/GS` frame of a linked object compares its canary with a value that
+/// is not the link-time default, and whose top 16 bits are zero.
+#[cfg(windows)]
+#[test]
+fn the_security_cookie_is_set_before_main() {
+    let dir = tempdir("pe-security-cookie");
+    write_source(
+        &dir,
+        "c.c",
+        "extern unsigned long long __security_cookie;\n\
+         int main(void) {\n\
+         return __security_cookie != 0x2B992DDFA232ULL && __security_cookie >> 48 == 0 ? 0 : 1; }\n",
+    );
+    run(
+        Command::new(badc())
+            .args(["c.c", "-o", "c.exe"])
+            .current_dir(&dir),
+        "build the program",
+    );
+    let status = Command::new(dir.join("c.exe"))
+        .status()
+        .expect("run the image");
+    assert_eq!(status.code(), Some(0));
+}
+
 /// MSVC's `#pragma section` declares a section and `__declspec(allocate)`
 /// places an object in it, which the image keeps as its own section under
 /// the name's first eight bytes, as link.exe writes it.

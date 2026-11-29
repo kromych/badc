@@ -480,6 +480,23 @@ impl Compiler {
         (elem, stores)
     }
 
+    /// [`Self::parse_declarator`] for a declaration, a member or a typedef,
+    /// whose declarator names what it declares (C17 6.7.6p1; the abstract
+    /// form is a type name's and a parameter's, 6.7.7).
+    pub(super) fn parse_named_declarator(
+        &mut self,
+        base: i64,
+    ) -> Result<(usize, i64, i64, bool), C5Error> {
+        let declared = self.parse_declarator(base)?;
+        match declared.0 {
+            usize::MAX => Err(self.compile_err(
+                Code::SYNTAX,
+                "identifier expected in declaration (the declarator names nothing)",
+            )),
+            _ => Ok(declared),
+        }
+    }
+
     /// Parse a declarator over `base`. Returns the symbol it declares
     /// (`usize::MAX` for an abstract one), its type (the element type for
     /// an array), its outermost array count (0 for no array, -1 for `[]`

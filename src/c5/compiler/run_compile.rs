@@ -639,7 +639,8 @@ impl Compiler {
         // list -- for diagnostics that would otherwise point at the
         // function body's opening brace parsed further below.
         let signature_at = self.site();
-        let (id_idx, mut ty, mut array_size, mut zero_len_array) = self.parse_declarator(bt)?;
+        let (id_idx, mut ty, mut array_size, mut zero_len_array) =
+            self.parse_named_declarator(bt)?;
         // A list the declarator consumed (`T (*f(args))(...)`) may name a
         // parameter like `f`; the rest of the declarator describes `f`.
         if let Some(params) = self.pending.fn_params.take() {
@@ -1652,50 +1653,48 @@ impl Compiler {
                 ) = base_fn.clone();
                 self.pending.param_decl_context = true;
                 let decl_at = self.site();
-                let (decl_idx, mut decl_ty, decl_arr, _) = self.parse_declarator(base)?;
+                let (decl_idx, mut decl_ty, decl_arr, _) = self.parse_named_declarator(base)?;
                 if implicit_int {
                     let what = decl_base::ImplicitInt::Declarator(decl_idx);
                     self.report_implicit_int(what, decl_at)?;
                 }
                 let carriers = self.take_param_fn_ptr_carriers()?;
                 let (fn_ptr_indirection, fn_ptr_ret_indirection, _) = carriers;
-                if decl_idx != usize::MAX {
-                    // An array parameter is adjusted to a pointer to its
-                    // element type (6.7.5.3p7), a row for more than one
-                    // bound; the bounds leave the symbol with it. An array
-                    // typedef no derivation took is the parameter's type.
-                    let typedef_array =
-                        self.pending.typedef_base_array_size != 0 && !self.pending.base_array_taken;
-                    if decl_arr != 0 {
-                        let dims = core::mem::take(&mut self.symbols[decl_idx].array_dims);
-                        self.symbols[decl_idx].inner_array_size = 0;
-                        decl_ty = self.array_value_ty(decl_ty, &dims);
-                    } else if typedef_array {
-                        let dims = self.typedef_base_dims();
-                        decl_ty = self.array_value_ty(decl_ty, &dims);
-                    }
-                    if let Some(pos) = params.indices.iter().position(|&pi| pi == decl_idx) {
-                        declared[pos] = true;
-                        self.symbols[decl_idx].type_ = decl_ty;
-                        self.symbols[decl_idx].incomplete_enum_tag = base_enum_tag;
-                        // The adjusted pointer is one more level above a
-                        // function-pointer element.
-                        let adjusted = decl_arr != 0 || typedef_array;
-                        let fn_type = super::function::param_fn_type(carriers, adjusted);
-                        self.symbols[decl_idx].fn_type =
-                            fn_type.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
-                        params.note_fn_type(pos, fn_type);
-                        self.symbols[decl_idx].fn_ptr_indirection =
-                            fn_ptr_indirection + i64::from(adjusted && fn_ptr_indirection > 0);
-                        self.symbols[decl_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
-                        params.types[pos] = decl_ty;
-                        params.note_enum_tag(pos, base_enum_tag);
-                    } else {
-                        return Err(self.compile_err(
-                            Code::INVALID_DECLARATION,
-                            "old-style parameter declaration names a non-parameter",
-                        ));
-                    }
+                // An array parameter is adjusted to a pointer to its
+                // element type (6.7.5.3p7), a row for more than one
+                // bound; the bounds leave the symbol with it. An array
+                // typedef no derivation took is the parameter's type.
+                let typedef_array =
+                    self.pending.typedef_base_array_size != 0 && !self.pending.base_array_taken;
+                if decl_arr != 0 {
+                    let dims = core::mem::take(&mut self.symbols[decl_idx].array_dims);
+                    self.symbols[decl_idx].inner_array_size = 0;
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                } else if typedef_array {
+                    let dims = self.typedef_base_dims();
+                    decl_ty = self.array_value_ty(decl_ty, &dims);
+                }
+                if let Some(pos) = params.indices.iter().position(|&pi| pi == decl_idx) {
+                    declared[pos] = true;
+                    self.symbols[decl_idx].type_ = decl_ty;
+                    self.symbols[decl_idx].incomplete_enum_tag = base_enum_tag;
+                    // The adjusted pointer is one more level above a
+                    // function-pointer element.
+                    let adjusted = decl_arr != 0 || typedef_array;
+                    let fn_type = super::function::param_fn_type(carriers, adjusted);
+                    self.symbols[decl_idx].fn_type =
+                        fn_type.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
+                    params.note_fn_type(pos, fn_type);
+                    self.symbols[decl_idx].fn_ptr_indirection =
+                        fn_ptr_indirection + i64::from(adjusted && fn_ptr_indirection > 0);
+                    self.symbols[decl_idx].fn_ptr_ret_indirection = fn_ptr_ret_indirection;
+                    params.types[pos] = decl_ty;
+                    params.note_enum_tag(pos, base_enum_tag);
+                } else {
+                    return Err(self.compile_err(
+                        Code::INVALID_DECLARATION,
+                        "old-style parameter declaration names a non-parameter",
+                    ));
                 }
                 self.accept_declarator_separator()?;
             }

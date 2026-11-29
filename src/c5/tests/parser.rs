@@ -4668,6 +4668,36 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// A declaration's declarator, a member's and a typedef's name what they
+/// declare (C17 6.7.6p1); the abstract form belongs to a type name and a
+/// prototype's parameter (6.7.7, 6.7.6.3). A grouped abstract declarator
+/// in a declaration reached the symbol table with no symbol and indexed
+/// out of bounds, at file scope, in a block, in a member list and in a
+/// typedef; an old-style parameter declaration skipped it.
+#[test]
+fn a_declaration_whose_declarator_names_nothing_is_refused() {
+    for src in [
+        "int (*)[3];",
+        "int (void);",
+        "static int (*)(int) = 0;",
+        "typedef int (*);",
+        "struct S { int (*)(void); int a; };",
+        "void f(void) { int (*)[3]; }",
+        "void f(void) { extern int (*); }",
+        "void f(void) { typedef int (*)(void); }",
+        "int f(a) int (*); { return 0; }",
+    ] {
+        expect_compile_error(src, "identifier expected in declaration");
+    }
+    let named = "struct S { int : 3; int a : 2; struct { int b; }; int (*p)(void); int (q); };\n\
+                 int g(int (*)[3], int[4], int(void), int (*)(int), int(int));\n\
+                 int h(a, b) int (*a)(void); int(b); { return b + (a == 0); }\n\
+                 int (y) = sizeof(int (*)[3]) == sizeof(int (*)(void));\n\
+                 int main(void) { int (z) = 1; typedef int (*T)(void); T t = 0;\n\
+                 return h(t, y - z) - 1; }\n";
+    assert_eq!(super::run_str(named), 0);
+}
+
 /// A source file does not end in a partial comment (C17 5.1.1.2p1, phase
 /// 3). A comment left open took the rest of the file with it and the unit
 /// compiled from what stood before; it is an error at the line that opens

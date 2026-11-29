@@ -356,7 +356,7 @@ impl Compiler {
             self.pending.in_member_declarator = true;
             self.pending.member_decl_save = None;
             let declarator_at = self.site();
-            let declared = self.parse_declarator(field_base);
+            let declared = self.parse_named_declarator(field_base);
             self.pending.in_member_declarator = saved_member_ctx;
             let (id_idx, mut field_ty, mut field_array_size, mut field_zero_len) = declared?;
             if implicit_int {

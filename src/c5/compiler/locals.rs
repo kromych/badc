@@ -525,7 +525,7 @@ impl Compiler {
             let saved_vla = core::mem::replace(&mut self.pending.vla_allowed, true);
             // Filled by a declarator group holding its entity's own list.
             self.pending.fn_params = None;
-            let (loc_idx, ty, mut array_size, mut zero_len) = self.parse_declarator(lbt)?;
+            let (loc_idx, ty, mut array_size, mut zero_len) = self.parse_named_declarator(lbt)?;
             self.pending.vla_allowed = saved_vla;
             self.emit_vm_bound_stores(loc_idx, is_extern)?;
             let (ty, array_size_vla) = self.vla_typed_object(ty, array_size)?;

@@ -732,12 +732,9 @@ impl Compiler {
             // evaluated when the declaration is reached; the type keeps the
             // byte count that evaluation stores.
             let saved_vla = core::mem::replace(&mut self.pending.vla_allowed, true);
-            let declared = self.parse_declarator(lbt);
+            let declared = self.parse_named_declarator(lbt);
             self.pending.vla_allowed = saved_vla;
             let (id_idx, mut ty, mut td_array, mut td_zero_len) = declared?;
-            if id_idx == usize::MAX {
-                return Err(self.compile_err(Code::INVALID_DECLARATION, "typedef requires a name"));
-            }
             let declarator_is_bare_void = base_was_void && is_void_ty(ty);
             self.emit_vm_bound_stores(id_idx, false)?;
             // An array of a variable-length array type is one too, its byte

@@ -195,6 +195,92 @@ fn a_comdat_group_in_two_objects_links_once() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// `ar x` writes a member to a file of the current directory named by the
+/// last component of its name (POSIX `ar`, OPERANDS): a GNU short name, a BSD
+/// `#1/` name and a GNU long name, with `..` components or absolute, land
+/// beside one another and nowhere else, and a name with no last component
+/// is refused. Each was written to the path its name spelled.
+#[test]
+fn ar_x_writes_each_member_under_the_last_component_of_its_name() {
+    let dir = tempdir("ar-x-names");
+    let (work, outside) = (dir.join("work"), dir.join("outside"));
+    for d in [&work, &outside] {
+        std::fs::create_dir_all(d).expect("create a directory");
+    }
+    let header = |name: &str, size: usize| {
+        format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644).into_bytes()
+    };
+    let member = |name: &str, body: &[u8]| {
+        let mut m = header(name, body.len());
+        m.extend_from_slice(body);
+        if body.len() % 2 == 1 {
+            m.push(b'\n');
+        }
+        m
+    };
+    let archive = |members: &[Vec<u8>]| [b"!<arch>\n".to_vec(), members.concat()].concat();
+    let absolute = format!("{}/absolute.txt", outside.display());
+    let long_names = format!("../outside/long_relative_name.txt/\n{absolute}/\n");
+    let second = long_names.find('\n').unwrap() + 1;
+    let bsd_name = "../outside/bsd.txt\0\0";
+    let archives = [
+        ("short.a", archive(&[member("../outside/s/", b"short")])),
+        (
+            "bsd.a",
+            archive(&[member(
+                &format!("#1/{}", bsd_name.len()),
+                &[bsd_name.as_bytes(), b"bsd"].concat(),
+            )]),
+        ),
+        (
+            "long.a",
+            archive(&[
+                member("//", long_names.as_bytes()),
+                member("/0", b"relative"),
+                member(&format!("/{second}"), b"absolute"),
+            ]),
+        ),
+    ];
+    for (name, bytes) in &archives {
+        std::fs::write(dir.join(name), bytes).expect("write an archive");
+        run(
+            Command::new(badc())
+                .args(["--ar", "x"])
+                .arg(dir.join(name))
+                .current_dir(&work),
+            "extract",
+        );
+    }
+    let read = |name: &str| std::fs::read(work.join(name)).ok();
+    assert_eq!(read("s").as_deref(), Some(&b"short"[..]));
+    assert_eq!(read("bsd.txt").as_deref(), Some(&b"bsd"[..]));
+    assert_eq!(
+        read("long_relative_name.txt").as_deref(),
+        Some(&b"relative"[..])
+    );
+    assert_eq!(read("absolute.txt").as_deref(), Some(&b"absolute"[..]));
+    let escaped: Vec<_> = std::fs::read_dir(&outside)
+        .expect("list")
+        .flatten()
+        .collect();
+    assert!(
+        escaped.is_empty(),
+        "written outside the directory: {escaped:?}"
+    );
+    std::fs::write(dir.join("dots.a"), archive(&[member("../", b"none")])).expect("write");
+    let refused = Command::new(badc())
+        .args(["--ar", "x"])
+        .arg(dir.join("dots.a"))
+        .current_dir(&work)
+        .output()
+        .expect("badc");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && stderr.contains("names no file"),
+        "{stderr}"
+    );
+}
+
 /// A displaced `GRP_COMDAT` group goes with what its sections hold (System V
 /// gABI, "Section Groups"): its relocations, so a symbol only the displaced
 /// copy names is no undefined reference, and its `.init_array` entry, so the

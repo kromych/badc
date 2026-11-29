@@ -44,6 +44,7 @@ pub(super) static EMBEDDED_COMPILER_RT: &[(&str, &str)] = &[
         include_str!("../../libc/lib/stack_protector.c"),
     ),
     ("divti3.c", include_str!("../../libc/lib/divti3.c")),
+    ("ti3.c", include_str!("../../libc/lib/ti3.c")),
     ("ubsan.c", include_str!("../../libc/lib/ubsan.c")),
     (
         "crash_report.c",

@@ -11538,6 +11538,74 @@ int main(void) {\n\
     return 0;\n\
 }\n";
 
+// A program calling the libgcc / compiler-rt __int128 shift, multiply,
+// negate, compare and bit-count helpers through their prototypes, as a gcc
+// object does: AArch64 gcc calls `__ashlti3`, `__ashrti3` and `__lshrti3`
+// for a shift by a variable. The expected values are computed apart from
+// badc's own arithmetic.
+#[cfg(not(windows))]
+const TI_INTEGER_SRC: &str = "\
+typedef unsigned __int128 u128; typedef __int128 s128; typedef unsigned long long u64;\n\
+extern s128 __ashlti3(s128, int);\n\
+extern s128 __ashrti3(s128, int);\n\
+extern s128 __lshrti3(s128, int);\n\
+extern s128 __multi3(s128, s128);\n\
+extern s128 __negti2(s128);\n\
+extern int __cmpti2(s128, s128);\n\
+extern int __ucmpti2(u128, u128);\n\
+extern int __clzti2(u128);\n\
+extern int __ctzti2(u128);\n\
+extern int __ffsti2(s128);\n\
+extern int __popcountti2(u128);\n\
+extern int __parityti2(u128);\n\
+#define W(h, l) (((u128)(h) << 64) | (u64)(l))\n\
+int main(void) {\n\
+    u128 n = W(0x0123456789abcdefULL, 0xfedcba987654321fULL);\n\
+    s128 m = -(s128)n;\n\
+    if ((u128)__ashlti3((s128)n, 67) != W(0xf6e5d4c3b2a190f8ULL, 0)) return 1;\n\
+    if ((u128)__ashlti3((s128)n, 0) != n) return 2;\n\
+    if ((u128)__ashrti3(m, 5) != W(0xfff6e5d4c3b2a190ULL, 0x80091a2b3c4d5e6fULL)) return 3;\n\
+    if (__ashrti3(m, 127) != -1) return 4;\n\
+    if ((u128)__lshrti3(m, 77) != W(0, 0x0007f6e5d4c3b2a1ULL)) return 5;\n\
+    if ((u128)__lshrti3(m, 64) != W(0, 0xfedcba9876543210ULL)) return 6;\n\
+    if ((u128)__multi3((s128)n, (s128)W(0x0000000100000001ULL, 3))\n\
+        != W(0x789abcee13579beeULL, 0xfc962fc962fc965dULL)) return 7;\n\
+    if ((u128)__negti2((s128)n) != W(0xfedcba9876543210ULL, 0x0123456789abcde1ULL)) return 8;\n\
+    if (__cmpti2(m, (s128)n) != 0 || __cmpti2(m, m) != 1 || __cmpti2((s128)n, m) != 2) return 9;\n\
+    if (__ucmpti2((u128)m, n) != 2 || __ucmpti2(n, (u128)m) != 0) return 10;\n\
+    if (__clzti2(n) != 7 || __clzti2(1) != 127 || __ctzti2(n) != 0) return 11;\n\
+    if (__ctzti2(W(8, 0)) != 67 || __ffsti2(0) != 0 || __ffsti2((s128)W(8, 0)) != 68) return 12;\n\
+    if (__popcountti2(n) != 68 || __parityti2(n) != 0 || __parityti2(W(1, 6)) != 1) return 13;\n\
+    return 0;\n\
+}\n";
+
+// The embedded compiler-rt object supplies them on demand, with libgcc's
+// results.
+#[cfg(not(windows))]
+#[test]
+fn int128_integer_helpers_resolve_on_demand() {
+    let dir = tempdir("ti-integer");
+    let src = write_source(&dir, "m.c", TI_INTEGER_SRC);
+    let exe = dir.join("m");
+    run(
+        Command::new(badc())
+            .arg("-o")
+            .arg(&exe)
+            .arg(&src)
+            .current_dir(&dir),
+        "link the __int128 integer helpers",
+    );
+    let out = Command::new(&exe)
+        .output()
+        .expect("run the __int128 integer helpers");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an __int128 helper disagrees with libgcc: stderr={:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 // The embedded compiler-rt object supplies the __int128 division helpers a
 // program references, with libgcc's results.
 #[cfg(not(windows))]

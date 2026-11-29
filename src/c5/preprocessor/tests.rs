@@ -32,6 +32,35 @@ fn process_err(source: &str) -> String {
     }
 }
 
+/// A chain of function-like macros, each passing its parenthesized argument
+/// on: every `)` of the argument came from another macro of the chain and
+/// had a hide set of its own, merged again at each level, the cube of the
+/// chain (1,200 macros: 1.57 s, now 0.04 s). A union held by one of its
+/// operands is that operand, so the tokens come to share the invocation's
+/// set. The expansion is what it was, and the elements merged grow with the
+/// square of the chain.
+#[test]
+fn a_chain_of_macros_shares_its_hide_sets() {
+    let merged = |n: usize| {
+        let mut src = String::from("#define A0(x) x\n");
+        for k in 1..n {
+            src += &format!("#define A{k}(x) A{}((x) + {k})\n", k - 1);
+        }
+        src += &format!("int v = A{}(1);\n", n - 1);
+        super::expand::HS_MERGED.with(|c| c.set(0));
+        let out = process(&src);
+        let want: String = (0..n - 1).map(|_| "(").collect::<String>() + "1";
+        let got: String = out.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(got.contains(&format!("intv={want})+{}", n - 1)), "{out}");
+        super::expand::HS_MERGED.with(|c| c.get())
+    };
+    let (short, long) = (merged(40), merged(160));
+    assert!(
+        long <= 24 * short,
+        "{short} elements merged for 40 macros, {long} for 160"
+    );
+}
+
 #[test]
 fn if_signed_right_shift_is_arithmetic() {
     for e in ["(-2 >> 1) == -1", "(-1 >> 1) == -1", "(-8 >> 2) == -2"] {

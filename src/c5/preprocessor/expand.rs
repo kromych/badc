@@ -23,6 +23,13 @@ use super::{FnMacro, Preprocessor, SavedMacro};
 use crate::c5::codegen::Target;
 use crate::c5::ident::{self, Dollar, key};
 
+// Hide-set elements merged on this thread, for a test of what a chain of
+// macros costs.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static HS_MERGED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum TokKind {
     Ident,
@@ -434,6 +441,10 @@ impl<'a> Exp<'a> {
         self.close_set(start)
     }
 
+    /// The union of two sets: the id of the one that holds the other, when
+    /// one does. Tokens of a macro's argument that came from the macros
+    /// around it then share the invocation's set, where a set of their own
+    /// each would be merged again at every level of a chain of macros.
     fn hs_union(&mut self, a: u32, b: u32) -> u32 {
         let (ra, rb) = (self.set_range(a), self.set_range(b));
         let start = self.ar.hs_pool.len();
@@ -446,6 +457,14 @@ impl<'a> Exp<'a> {
         }
         self.ar.hs_pool.extend_from_within(i..ra.end);
         self.ar.hs_pool.extend_from_within(j..rb.end);
+        let len = self.ar.hs_pool.len() - start;
+        #[cfg(test)]
+        HS_MERGED.with(|c| c.set(c.get() + len as u64));
+        let held = [(ra.len(), a), (rb.len(), b)];
+        if let Some(&(_, whole)) = held.iter().find(|&&(n, _)| n == len) {
+            self.ar.hs_pool.truncate(start);
+            return whole;
+        }
         self.close_set(start)
     }
 

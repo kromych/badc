@@ -5912,6 +5912,31 @@ fn a_switch_of_many_cases_takes_no_search_per_case() {
     }
 }
 
+/// `&&` under `__builtin_expect` is a line of merges, each feeding the
+/// next, that threads from its last link to its first. The scan went
+/// forward only, so each link took a pass of its own and the analyses
+/// built for it: 4,000 links took 7.7 s at -O. The scan returns to a
+/// threaded predecessor, and the passes do not grow with the chain.
+#[test]
+fn a_chain_of_merges_threads_in_one_pass() {
+    use crate::c5::codegen::passes::thread_phi_branches::PASSES;
+    let passes = |n: usize| {
+        let terms: Vec<String> = (0..n).map(|i| format!("p[{i}]")).collect();
+        let src = format!(
+            "int g(void);\nint f(int *p) {{ if (__builtin_expect({}, 1)) return g(); return 0; }}\n",
+            terms.join(" && ")
+        );
+        PASSES.with(|c| c.set(0));
+        object_at(&src, Target::LinuxX64, true);
+        PASSES.with(|c| c.get())
+    };
+    let (short, long) = (passes(8), passes(64));
+    assert!(
+        long <= short + 2,
+        "{short} passes for 8 links, {long} for 64"
+    );
+}
+
 /// A `||` of thousands of operands. The parser's integer fold and the
 /// walker's branch prediction keep what they found for an operand, where
 /// each asked again about the whole left operand at every operator after

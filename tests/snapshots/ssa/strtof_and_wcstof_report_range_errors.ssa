@@ -52,7 +52,7 @@ fn ent_pc=26 n_params=0 variadic=false locals=4
     v224 Imm(0)                                           -> x0
     terminator Jmp(b4)
   block 4  start_pc=0
-    v145 Phi { incoming=[b8:v430, b16:v431, b24:v432, b32:v433, b40:v434, b3:v224, b12:v268, b20:v312, b28:v356, b36:v400, b60:v443, b58:v441, b56:v439, b54:v437, b52:v435, b61:v444, b59:v442, b57:v440, b55:v438, b53:v436], kind=I64 } -> x0
+    v145 Phi { incoming=[b8:v430, b16:v431, b24:v432, b32:v433, b40:v434, b3:v224, b12:v268, b20:v312, b28:v356, b36:v400, b60:v443, b61:v444, b58:v441, b59:v442, b56:v439, b57:v440, b54:v437, b55:v438, b52:v435, b53:v436], kind=I64 } -> x0
     v146 Imm(1)                                           -> -
     v147 BinopI { op=and, lhs=v145, rhs_imm=4294967295 }  -> -
     v148 Extend { value=v145, kind=I32 }                  -> -

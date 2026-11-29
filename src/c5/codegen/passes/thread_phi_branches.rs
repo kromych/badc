@@ -55,6 +55,8 @@ struct Site {
 /// whether any edge moved; the caller prunes a merge left without
 /// predecessors.
 pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
+    #[cfg(test)]
+    PASSES.with(|c| c.set(c.get() + 1));
     let mut pending = repair::Pending::new(func);
     let changed = thread_all(func, &mut pending);
     repair::settle(func, pending);
@@ -80,6 +82,11 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
     // The scan resumes at a rethread's block rather than restarting,
     // bounded by the block count.
     let mut rethreads = func.blocks.len();
+    // A threaded predecessor that is itself a site is one its own thread
+    // may now decide: the scan goes back to it, as many times as there
+    // are blocks. A chain of merges that each feed the next threads from
+    // its last link to its first this way, in one pass.
+    let mut returns = func.blocks.len();
     let mut b = 0;
     'blocks: while b < func.blocks.len() {
         if dead[b] {
@@ -104,12 +111,17 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
         }
         let escaping = escaping_phis(func, pending, &block_of, &readers, &site);
         let contained = escaping.as_ref().is_some_and(BTreeSet::is_empty);
+        let mut next = b + 1;
         for (p, succ) in decided {
             if contained {
                 if thread(func, pending, &block_of, &mut readers, &site, p, succ) {
                     cut.extend(reach.moved((&preds, &succs), (p, site.head, succ)));
                     move_edge(&mut preds, &mut succs, p, site.head, succ);
                     changed = true;
+                    if (p as usize) < next && returns > 0 {
+                        returns -= 1;
+                        next = p as usize;
+                    }
                 }
                 continue;
             }
@@ -168,7 +180,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
             }
             reach.restore(&died);
         }
-        b += 1;
+        b = next;
     }
     changed
 }
@@ -385,10 +397,12 @@ impl Reach {
 }
 
 // Blocks the reachability updates visit on this thread, so a test can
-// bound their work by count rather than by wall clock.
+// bound their work by count rather than by wall clock; and the passes
+// over a function.
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static REACH_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    pub(crate) static PASSES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 fn count_visits(_n: usize) {

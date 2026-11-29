@@ -1421,12 +1421,9 @@ pub(crate) fn thread_cpu_time() -> core::time::Duration {
 }
 
 /// How many times the thread CPU time of `large` is that of one of the
-/// `batch` runs `small` makes: linear work comes out near `batch`, work
-/// quadratic in the input near its square. What runs beside a sample only
-/// adds to it -- through the caches and memory they share and, on a
-/// virtual machine, through the time its processor was not running -- so
-/// the least of `rounds` interleaved samples of each side is the one
-/// disturbed least. The two are printed for a bound that fails.
+/// `batch` runs `small` makes. What runs beside a sample only adds to it,
+/// so the least of `rounds` interleaved samples of each side is taken;
+/// the two are printed for a bound that fails.
 #[cfg(not(debug_assertions))]
 pub(crate) fn cpu_growth(
     (rounds, batch): (u32, u32),
@@ -1443,26 +1440,31 @@ pub(crate) fn cpu_growth(
     l.as_secs_f64() * f64::from(batch) / s.as_secs_f64()
 }
 
-/// [`cpu_growth`] of a loop over `n` steps is near the 8 its input grew
-/// by, and of a loop over `n * n` near 64: the bounds the tests set between
-/// the two tell them apart.
+/// [`cpu_growth`] of a loop over `n` steps is near the 8 its input grew by,
+/// and of a loop over `n * n` near 64. Both sides run one copy of the loop:
+/// two inlined copies need not cost the same a step.
 #[test]
 #[cfg(not(debug_assertions))]
 fn cpu_growth_tells_linear_work_from_quadratic() {
-    let spin = |steps: u64, reps: u32| {
+    use core::hint::black_box;
+    #[inline(never)]
+    fn spin(steps: u64) -> u64 {
+        let mut acc = 0u64;
+        for i in 0..steps {
+            acc = black_box(acc.wrapping_mul(31) ^ i);
+        }
+        acc
+    }
+    let cost = |steps: u64, reps: u32| {
         let start = thread_cpu_time();
         for _ in 0..reps {
-            let mut acc = 0u64;
-            for i in 0..steps {
-                acc = core::hint::black_box(acc.wrapping_mul(31) ^ i);
-            }
-            core::hint::black_box(acc);
+            black_box(spin(black_box(steps)));
         }
         thread_cpu_time() - start
     };
     let (small, large) = (300u64, 2_400u64);
-    let linear = cpu_growth((8, 8), || spin(small * 500, 8), || spin(large * 500, 1));
-    let square = cpu_growth((8, 8), || spin(small * small, 8), || spin(large * large, 1));
+    let linear = cpu_growth((8, 8), || cost(small * 500, 8), || cost(large * 500, 1));
+    let square = cpu_growth((8, 8), || cost(small * small, 8), || cost(large * large, 1));
     assert!(
         (4.0..16.0).contains(&linear),
         "linear work grew {linear:.1}x"

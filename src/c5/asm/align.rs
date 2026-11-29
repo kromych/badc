@@ -117,11 +117,11 @@ pub(crate) enum AlignSpec {
 }
 
 /// The byte alignment a resolved operand denotes: a power-of-two byte count,
-/// or two raised to an exponent up to 12. A zero count is an alignment of
-/// one. `None` when the operand is out of range.
+/// or two raised to an exponent, either up to 2^31. A zero count is an
+/// alignment of one. `None` when the operand is out of range.
 fn align_spec_value(v: i64, pow2: bool) -> Option<u32> {
     if pow2 {
-        return (0..=12).contains(&v).then(|| 1u32 << v);
+        return (0..=31).contains(&v).then(|| 1u32 << v);
     }
     u32::try_from(v)
         .ok()

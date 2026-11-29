@@ -270,6 +270,29 @@ fn extract_and_materialize() {
     );
 }
 
+/// `.zero` is `.skip` under another name (gas, "Zero"): it takes the fill
+/// operand `.skip` takes. The bytes are the ones clang lays down for a
+/// vector constant of one repeated byte.
+#[test]
+fn zero_takes_the_fill_operand_skip_takes() {
+    let text = ".pushsection .d,\"aw\"\n.zero 4, 0xfc\n.zero 3\n.skip 2, 7\n.popsection\n";
+    let AsmExtract { blocks, .. } = extract_asm_sections(text, false).unwrap().unwrap();
+    let mut sink = AsmSectionSink::default();
+    materialize_asm_sections(
+        &blocks,
+        &AsmOperandResolver::NONE,
+        &|_| None,
+        &|_| None,
+        false,
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(
+        sink.section(0).bytes,
+        [0xfc, 0xfc, 0xfc, 0xfc, 0, 0, 0, 7, 7]
+    );
+}
+
 /// A constant expression is computed in 64 bits and wraps, as gas and
 /// clang's assembler compute it: each value below is the 8 bytes both lay
 /// down for a `.quad` of the expression. The negation of 2^63, the bit

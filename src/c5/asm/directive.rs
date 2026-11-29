@@ -1369,7 +1369,7 @@ pub(crate) fn parse_fill_operands<'a>(
             // A unit above eight is clamped rather than rejected.
             (size.min(8) as u8, num(fields.next())?.unwrap_or(0) as u32)
         }
-        ".zero" => (1u8, 0u32),
+        // `.zero` is `.skip` under another name, fill operand included.
         _ => (1u8, num(fields.next())?.unwrap_or(0) as u32 & 0xff),
     };
     if fields.next().is_some() {

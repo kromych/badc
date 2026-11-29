@@ -5749,7 +5749,6 @@ fn compile_growth(
     optimize: bool,
 ) -> f64 {
     use super::thread_cpu_time;
-    use core::time::Duration;
     let (a, b) = (source(small), source(large));
     let times = (large / small) as u32;
     let cost = |src: &str, reps: u32| {
@@ -5759,13 +5758,7 @@ fn compile_growth(
         }
         thread_cpu_time() - start
     };
-    let (mut ta, mut tb) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..4 {
-        ta += cost(&a, times);
-        tb += cost(&b, 1);
-    }
-    assert!(!ta.is_zero(), "no measurable compile time to compare");
-    tb.as_secs_f64() * f64::from(times) / ta.as_secs_f64()
+    super::cpu_growth((8, times), || cost(&a, times), || cost(&b, 1))
 }
 
 /// Branches on a merged constant whose value is also read past the
@@ -6054,10 +6047,8 @@ fn wide_vectors(n: usize) -> String {
 }
 
 /// How much more thread CPU time `pass` takes over the walked `wide` of
-/// `large` vectors than of `small`, each after `prep`: rounds interleave
-/// the two sizes and are summed, the small one run `large / small` times a
-/// round, so linear work comes out near that ratio and work quadratic in
-/// the block near its square.
+/// `large` vectors than of `small`, each after `prep`: [`super::cpu_growth`]
+/// of the pass alone, the small one run `large / small` times a round.
 #[cfg(not(debug_assertions))]
 fn wide_block_growth(
     optimize: bool,
@@ -6096,13 +6087,7 @@ fn wide_block_growth(
         }
         total
     };
-    let (mut s, mut l) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..ROUNDS {
-        s += cost(&small, batch);
-        l += cost(&large, 1);
-    }
-    assert!(!s.is_zero(), "no measurable cost to compare");
-    l.as_secs_f64() * f64::from(batch) / s.as_secs_f64()
+    super::cpu_growth((ROUNDS, batch), || cost(&small, batch), || cost(&large, 1))
 }
 
 /// The -O0 slot coalescing of a block with thousands of vectors live at

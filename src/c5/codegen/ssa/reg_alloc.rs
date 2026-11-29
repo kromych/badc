@@ -8592,15 +8592,14 @@ int main(void) { return 0; }
         bound: f64,
         run: impl Fn(&mut FunctionSsa),
     ) {
-        let (mut t1, mut tn) = (core::time::Duration::MAX, core::time::Duration::MAX);
-        for _ in 0..8 {
-            t1 = t1.min(cpu_cost(small, times, &run));
-            tn = tn.min(cpu_cost(large, 1, &run));
-        }
-        let growth = tn.as_secs_f64() * f64::from(times) / t1.as_secs_f64();
+        let growth = crate::c5::tests::cpu_growth(
+            (8, times),
+            || cpu_cost(small, times, &run),
+            || cpu_cost(large, 1, &run),
+        );
         assert!(
             growth < bound,
-            "{what}: {t1:?}, {times} times the input {tn:?} ({growth:.1}x)"
+            "{what}: {times} times the input took {growth:.1}x"
         );
     }
 

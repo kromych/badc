@@ -8566,9 +8566,7 @@ fn local_label_parse_cost_is_linear_in_declaration_count() {
     // End-to-end cover for the lookup-count test's property, free of its
     // instrumentation: `__label__` parse costs per name, not per name pair
     // (keyed bindings 7.5x, the per-block scan they replaced 100x). Timed
-    // on the thread's CPU clock, which excludes waiting; rounds interleave
-    // the units and are summed, so core-speed changes fall on both sides.
-    use core::time::Duration;
+    // on the thread's CPU clock, which excludes waiting.
     const ROUNDS: u32 = 16;
     const BATCH: u32 = 8;
     let units = [local_label_unit(800), local_label_unit(12800)];
@@ -8579,19 +8577,14 @@ fn local_label_parse_cost_is_linear_in_declaration_count() {
         }
         super::thread_cpu_time() - start
     };
-    let (mut small, mut large) = (Duration::ZERO, Duration::ZERO);
-    for _ in 0..ROUNDS {
-        small += cost(&units[0], BATCH);
-        large += cost(&units[1], 1);
-    }
-    assert!(!small.is_zero(), "no measurable parse cost to compare");
-    let growth = large.as_secs_f64() * f64::from(BATCH) / small.as_secs_f64();
+    let growth = super::cpu_growth(
+        (ROUNDS, BATCH),
+        || cost(&units[0], BATCH),
+        || cost(&units[1], 1),
+    );
     assert!(
         growth < 32.0,
-        "`__label__` parse grew {growth:.1}x for 16x the names \
-         ({:.3e}s -> {:.3e}s of CPU per compile)",
-        small.as_secs_f64() / f64::from(ROUNDS * BATCH),
-        large.as_secs_f64() / f64::from(ROUNDS),
+        "`__label__` parse grew {growth:.1}x for 16x the names"
     );
 }
 

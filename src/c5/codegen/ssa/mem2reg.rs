@@ -5239,13 +5239,7 @@ mod tests {
             }
             thread_cpu_time() - start
         };
-        let (mut s, mut l) = (core::time::Duration::ZERO, core::time::Duration::ZERO);
-        for _ in 0..4 {
-            s += cost(&small, 8);
-            l += cost(&large, 1);
-        }
-        assert!(!s.is_zero(), "no measurable cost to compare");
-        let growth = l.as_secs_f64() * 8.0 / s.as_secs_f64();
+        let growth = crate::c5::tests::cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
         assert!(
             growth < 24.0,
             "8x the blocks took {growth:.1}x the CPU time"

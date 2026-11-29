@@ -177,6 +177,63 @@ pub(crate) fn predecessors(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
     preds
 }
 
+/// The predecessors past which a merge's incoming lists are indexed.
+const MERGE_INDEX_MIN: usize = 16;
+
+// Incoming entries [`income`] searched on this thread, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static INCOMING_SEARCHES: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Where each predecessor of a merge of [`MERGE_INDEX_MIN`] or more stands
+/// in the incoming list of the merge's first phi, so no list is searched
+/// for each edge. [`income`] checks a position against the list it reads.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MergeIndex(alloc::collections::BTreeMap<(BlockId, BlockId), u32>);
+
+impl MergeIndex {
+    pub(crate) fn new(func: &FunctionSsa) -> Self {
+        let mut index = alloc::collections::BTreeMap::new();
+        for (b, blk) in func.blocks.iter().enumerate() {
+            let first = (!blk.inst_range.is_empty())
+                .then(|| func.insts.get(blk.inst_range.start as usize))
+                .flatten();
+            let Some(Inst::Phi { incoming, .. }) = first else {
+                continue;
+            };
+            if incoming.len() >= MERGE_INDEX_MIN {
+                for (k, &(p, _)) in incoming.iter().enumerate() {
+                    index.entry((b as BlockId, p)).or_insert(k as u32);
+                }
+            }
+        }
+        MergeIndex(index)
+    }
+
+    /// Where `pred` stands in the lists of `succ`'s phis, when indexed.
+    pub(crate) fn position(&self, succ: BlockId, pred: BlockId) -> Option<usize> {
+        self.0.get(&(succ, pred)).map(|&k| k as usize)
+    }
+}
+
+/// The value a phi's `incoming` list takes from `pred`: the entry at `at`
+/// ([`MergeIndex::position`]) when it names `pred`, else the first to.
+pub(crate) fn income(
+    incoming: &[(BlockId, ValueId)],
+    at: Option<usize>,
+    pred: BlockId,
+) -> Option<ValueId> {
+    match at.and_then(|k| incoming.get(k)) {
+        Some(&(p, v)) if p == pred => Some(v),
+        _ => {
+            #[cfg(test)]
+            INCOMING_SEARCHES.with(|c| c.set(c.get() + incoming.len() as u64));
+            incoming.iter().find(|e| e.0 == pred).map(|e| e.1)
+        }
+    }
+}
+
 /// Successor adjacency for a function's CFG in flat form: block `b`'s
 /// successors, in branch order, are `targets[offsets[b]..offsets[b+1]]`.
 /// Built once per walk so a CFG traversal does not re-derive -- and

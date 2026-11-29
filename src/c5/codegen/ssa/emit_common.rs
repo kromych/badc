@@ -1230,6 +1230,33 @@ pub(crate) fn phi_income_reads_no_place(
     }
 }
 
+/// Each phi of `succ` that names `pred`, the value it takes from `pred`,
+/// and its kind: what the edge moves. `alloc` allocates `func`.
+pub(crate) fn edge_phis<'a>(
+    func: &'a super::super::ir::FunctionSsa,
+    alloc: &super::reg_alloc::Allocation,
+    pred: super::super::ir::BlockId,
+    succ: super::super::ir::BlockId,
+) -> impl Iterator<
+    Item = (
+        super::super::ir::ValueId,
+        super::super::ir::ValueId,
+        super::super::ir::LoadKind,
+    ),
+> + 'a {
+    use super::super::ir::Inst;
+    let at = alloc.incoming_at(func, pred, succ);
+    let phis = (func.blocks[succ as usize].inst_range.clone()).map_while(move |id| {
+        match &func.insts[id as usize] {
+            Inst::Phi { incoming, kind } => Some((id, incoming, *kind)),
+            _ => None,
+        }
+    });
+    phis.filter_map(move |(id, incoming, kind)| {
+        Some((id, super::mem2reg::income(incoming, at, pred)?, kind))
+    })
+}
+
 /// Collect every phi of `succ` that names `pred`. A register reg-to-reg move
 /// can overwrite a register a pending spill store still reads, so register
 /// and stack-slot operands of one file are scheduled together. An FP phi
@@ -1251,29 +1278,23 @@ pub(crate) fn edge_moves(
     };
     let place =
         |v: super::super::ir::ValueId| alloc.places.get(v as usize).copied().unwrap_or(Place::None);
-    for id in func.blocks[succ as usize].inst_range.clone() {
-        let Inst::Phi { incoming, kind } = &func.insts[id as usize] else {
-            break;
-        };
-        let Some((_, src_v)) = incoming.iter().find(|(p, _)| *p == pred) else {
-            continue;
-        };
-        if *kind == LoadKind::SvePredicate {
+    for (id, src_v, kind) in edge_phis(func, alloc, pred, succ) {
+        if kind == LoadKind::SvePredicate {
             let at = |v| alloc.sve.pred_place(v);
-            if let (Some(s), Some(d)) = (at(*src_v), at(id))
+            if let (Some(s), Some(d)) = (at(src_v), at(id))
                 && s != d
             {
                 m.pred.push((s, d));
             }
             continue;
         }
-        let (src_place, dst_place) = (place(*src_v), place(id));
+        let (src_place, dst_place) = (place(src_v), place(id));
         if matches!(dst_place, Place::None)
-            || matches!(func.insts.get(*src_v as usize), Some(Inst::Undef))
+            || matches!(func.insts.get(src_v as usize), Some(Inst::Undef))
         {
             continue;
         }
-        let wide = super::reg_alloc::VecWidth::of_load(*kind);
+        let wide = super::reg_alloc::VecWidth::of_load(kind);
         let phi_is_fp = matches!(
             kind,
             LoadKind::F32
@@ -1288,7 +1309,7 @@ pub(crate) fn edge_moves(
         if phi_is_fp {
             // `phi_class` never coalesces a constant into an FP phi's class,
             // wherever the constant is placed; the move rebuilds it.
-            if let Inst::Imm(bits) = func.insts[*src_v as usize] {
+            if let Inst::Imm(bits) = func.insts[src_v as usize] {
                 let is_f64 = matches!(
                     kind,
                     LoadKind::F64 | LoadKind::V128 | LoadKind::V256 | LoadKind::V512

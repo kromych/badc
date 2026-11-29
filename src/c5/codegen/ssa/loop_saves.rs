@@ -28,7 +28,7 @@
 //! chain of regions, and the colorer weighs the saves around each of them
 //! up to the innermost loop.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
@@ -160,6 +160,7 @@ impl Regions<'_> {
         let (Store::End(at) | Store::Start(at)) = r.store;
         let mut cost = self.weight(at);
         let mut reloads: Vec<Reload> = Vec::new();
+        let mut placed: BTreeSet<Reload> = BTreeSet::new();
         for &(b, s, at) in &r.exits {
             // A phi of the node's own class at the target takes the value
             // in place on this edge alone.
@@ -171,7 +172,7 @@ impl Regions<'_> {
             if kept && matches!(at, Reload::Start(_)) {
                 return None;
             }
-            if !reloads.contains(&at) {
+            if placed.insert(at) {
                 let (Reload::Start(x) | Reload::End(x)) = at;
                 cost = cost.saturating_add(self.weight(x));
                 reloads.push(at);
@@ -617,6 +618,12 @@ fn number(regions: &mut [Region]) {
     }
 }
 
+// Predecessors asked on this thread whether an arm holds them, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PREDS_ASKED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// Each arm's exit edges, with the load of a value live into the target at
 /// the start of a target whose predecessors all lie in the arm and which
 /// heads no loop, or at the end of an exiting block that jumps and stores
@@ -630,6 +637,8 @@ fn arm_exits(
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
     let preheaders: BTreeSet<BlockId> = shapes.iter().map(|s| s.preheader).collect();
     let mut exits: Vec<(u32, BlockId, BlockId, Option<Reload>)> = Vec::new();
+    // Whether an arm holds every predecessor of a target, asked once.
+    let mut all_inside: BTreeMap<(u32, BlockId), bool> = BTreeMap::new();
     for (b, block) in func.blocks.iter().enumerate() {
         let jumps = matches!(block.terminator, Terminator::Jmp(_));
         let end = (jumps && succs[b].len() == 1 && !preheaders.contains(&(b as BlockId)))
@@ -638,7 +647,13 @@ fn arm_exits(
             let mut r = out.home[b];
             while r != NO_REGION && !out.holds(r, s) {
                 if !out.loops[r as usize].is_loop {
-                    let dedicated = preds[s as usize].iter().all(|&p| out.holds(r, p));
+                    let dedicated = *(all_inside.entry((r, s))).or_insert_with(|| {
+                        preds[s as usize].iter().all(|&p| {
+                            #[cfg(test)]
+                            PREDS_ASKED.with(|c| c.set(c.get() + 1));
+                            out.holds(r, p)
+                        })
+                    });
                     let at = if dedicated && !headers.contains(&s) {
                         Some(Reload::Start(s))
                     } else {

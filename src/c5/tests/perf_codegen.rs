@@ -5962,6 +5962,48 @@ fn a_line_of_blocks_hands_its_forwarding_state_along() {
     );
 }
 
+/// A switch whose cases all reach one merge gives it a predecessor a label
+/// and a phi a variable. Walked for each edge, its lists cost the square of
+/// the labels (8,000 of 16 variables: 20.2 s at -O, now 3.74 s); the entries
+/// searched, read, and asked about grow with the labels.
+#[test]
+fn a_wide_merge_is_not_walked_for_each_edge() {
+    use crate::c5::codegen::passes::split_crit_edges::PHI_ENTRIES_READ;
+    use crate::c5::codegen::ssa::loop_saves::PREDS_ASKED;
+    use crate::c5::codegen::ssa::mem2reg::INCOMING_SEARCHES;
+    const VARS: usize = 16;
+    let counts = |n: usize| {
+        let vars: Vec<String> = (0..VARS).map(|j| format!("v{j}")).collect();
+        let mut src = format!("int f(int x) {{\n    int {} = 0;\n", vars.join(" = 0, "));
+        src += "    switch (x) {\n";
+        for i in 0..n {
+            let sets: Vec<String> = (vars.iter().enumerate())
+                .map(|(j, v)| format!("{v} = {};", i * (j + 3) % 1000))
+                .collect();
+            src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
+        }
+        src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
+        let counters = [&INCOMING_SEARCHES, &PHI_ENTRIES_READ, &PREDS_ASKED];
+        counters.iter().for_each(|c| c.with(|c| c.set(0)));
+        object_at(&src, Target::LinuxX64, true);
+        counters.map(|c| c.with(|c| c.get()))
+    };
+    let (short, long) = (counts(64), counts(512));
+    for (what, (s, l)) in ["searched", "read", "asked"]
+        .iter()
+        .zip(short.iter().zip(long))
+    {
+        assert!(
+            *s > 0 || *what == "searched",
+            "nothing {what} for 64 labels"
+        );
+        assert!(
+            l <= 16 * s.max(&64),
+            "{s} {what} for 64 labels, {l} for 512"
+        );
+    }
+}
+
 /// A `||` of thousands of operands. The parser's integer fold and the
 /// walker's branch prediction keep what they found for an operand, where
 /// each asked again about the whole left operand at every operator after

@@ -173,17 +173,17 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
         (at, from)
     };
     let uses = compute_use_counts(func);
+    let merges = crate::c5::codegen::ssa::mem2reg::MergeIndex::new(func);
     let agree = |d: BlockId, p: BlockId, q: BlockId| {
-        let income = |incoming: &[(BlockId, crate::c5::ir::ValueId)], e: BlockId| {
-            incoming.iter().find(|&&(x, _)| x == e).map(|&(_, v)| v)
-        };
+        use crate::c5::codegen::ssa::mem2reg::income;
+        let (at_p, at_q) = (merges.position(d, p), merges.position(d, q));
         p == q
             || func.blocks[d as usize]
                 .inst_range
                 .clone()
                 .all(|i| match &func.insts[i as usize] {
                     Inst::Phi { incoming, .. } if uses[i as usize] > 0 => {
-                        match (income(incoming, p), income(incoming, q)) {
+                        match (income(incoming, at_p, p), income(incoming, at_q, q)) {
                             (Some(x), Some(y)) => {
                                 x == y
                                     || fold(&func.insts, x)

@@ -24,6 +24,7 @@
 //! empty so the emit's per-block walk sees no body instructions and
 //! falls straight to `emit_phi_predecessor_moves` + the terminator.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, Terminator};
@@ -103,43 +104,56 @@ fn split_label_addresses(func: &mut FunctionSsa) {
     }
 }
 
+// Phi entries the pass read on this thread, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PHI_ENTRIES_READ: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 fn run_one(func: &mut FunctionSsa) {
     if func.blocks.is_empty() {
         return;
     }
     split_label_addresses(func);
     let n_original = func.blocks.len();
+    // The `(successor, predecessor)` pairs a phi names, the edges with
+    // moves, gathered once: a wide merge is not searched for each edge.
+    let mut named: BTreeSet<(BlockId, BlockId)> = BTreeSet::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        for id in block.inst_range.clone() {
+            let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
+                break;
+            };
+            #[cfg(test)]
+            PHI_ENTRIES_READ.with(|c| c.set(c.get() + incoming.len() as u64));
+            named.extend(incoming.iter().map(|&(p, _)| (b as BlockId, p)));
+        }
+    }
     // Splits to apply, deferred so we don't mutate the block list
-    // while we walk it. Each entry is `(pred, original_succ)`.
+    // while we walk it. Each entry is `(pred, original_succ)`; a
+    // predecessor's are adjacent.
     let mut splits: Vec<(BlockId, BlockId)> = Vec::new();
     for (idx, block) in func.blocks.iter().enumerate().take(n_original) {
         // An indirect branch lands on the labels' own addresses.
         if matches!(block.terminator, Terminator::GotoIndirect { .. }) {
             continue;
         }
-        let succs = successors(&block.terminator, &func.jump_tables);
+        let mut succs = successors(&block.terminator, &func.jump_tables);
         if succs.len() < 2 {
             continue;
         }
-        let first = splits.len();
-        for succ in succs {
-            if (succ as usize) >= n_original {
-                continue;
-            }
-            // One split per (pred, succ) pair: a `Bz target=S
-            // fall_through=S` names the same successor twice, and both
-            // arms route through the one synthetic block.
-            if splits[first..].iter().any(|&(_, s)| s == succ) {
-                continue;
-            }
-            // Skip an edge the emit produces no moves for: without a phi
-            // naming this predecessor there is nothing to run on the
-            // alternate edge.
-            if !edge_carries_phi_moves(func, idx as BlockId, succ) {
-                continue;
-            }
-            splits.push((idx as BlockId, succ));
-        }
+        // One split per (pred, succ) pair: a `Bz target=S fall_through=S`
+        // names the same successor twice. An edge no phi names has no moves.
+        succs.dedup();
+        let moved = |&succ: &BlockId| {
+            (succ as usize) < n_original && named.contains(&(succ, idx as BlockId))
+        };
+        splits.extend(
+            succs
+                .into_iter()
+                .filter(moved)
+                .map(|succ| (idx as BlockId, succ)),
+        );
     }
     if splits.is_empty() {
         return;
@@ -149,40 +163,36 @@ fn run_one(func: &mut FunctionSsa) {
     // skips the body loop trivially and falls through to the
     // phi-move + terminator pass.
     let insts_end = func.insts.len() as u32;
-    for (pred, original_succ) in splits {
-        let new_id = func.blocks.len() as BlockId;
-        func.push_block_in_scope_of(
-            Block {
-                start_pc: 0,
-                inst_range: insts_end..insts_end,
-                terminator: Terminator::Jmp(original_succ),
-            },
-            pred,
-        );
-        // Rewire the predecessor's terminator: every reference to
-        // `original_succ` becomes `new_id`. A predecessor may
-        // legitimately reference the same successor via both arms
-        // (`Bz target=S fall_through=S`); in that case both arms
-        // route through the same synthetic block, which still
-        // produces the right phi-moves once per edge taken.
+    // `(original_succ, pred)` to the block now on that edge.
+    let mut on_edge: BTreeMap<(BlockId, BlockId), BlockId> = BTreeMap::new();
+    for of_pred in splits.chunk_by(|a, b| a.0 == b.0) {
+        let pred = of_pred[0].0;
+        for &(_, original_succ) in of_pred {
+            let new_id = func.blocks.len() as BlockId;
+            func.push_block_in_scope_of(
+                Block {
+                    start_pc: 0,
+                    inst_range: insts_end..insts_end,
+                    terminator: Terminator::Jmp(original_succ),
+                },
+                pred,
+            );
+            on_edge.insert((original_succ, pred), new_id);
+        }
+        // Every reference of the predecessor's terminator to a split
+        // successor, both arms or each table entry naming it, becomes the
+        // one block that runs the phi-moves and jumps on.
+        let to = |b: BlockId| on_edge.get(&(b, pred)).copied().unwrap_or(b);
         let term = func.blocks[pred as usize].terminator;
-        let new_term = match term {
+        func.blocks[pred as usize].terminator = match term {
             Terminator::Bz {
                 cond,
                 target,
                 fall_through,
             } => Terminator::Bz {
                 cond,
-                target: if target == original_succ {
-                    new_id
-                } else {
-                    target
-                },
-                fall_through: if fall_through == original_succ {
-                    new_id
-                } else {
-                    fall_through
-                },
+                target: to(target),
+                fall_through: to(fall_through),
             },
             Terminator::Bnz {
                 cond,
@@ -190,47 +200,29 @@ fn run_one(func: &mut FunctionSsa) {
                 fall_through,
             } => Terminator::Bnz {
                 cond,
-                target: if target == original_succ {
-                    new_id
-                } else {
-                    target
-                },
-                fall_through: if fall_through == original_succ {
-                    new_id
-                } else {
-                    fall_through
-                },
+                target: to(target),
+                fall_through: to(fall_through),
             },
-            // Retarget every table entry naming the split successor;
-            // repeated entries (case-value holes on the default block)
-            // all route through the one synthetic block. An asm-goto
-            // row is retargeted the same way: the label branch lands
-            // on the synthetic block, which runs the phi-moves and
-            // jumps on.
             Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
                 for t in func.jump_tables[table as usize].iter_mut() {
-                    if *t == original_succ {
-                        *t = new_id;
-                    }
+                    *t = to(*t);
                 }
                 term
             }
             other => other,
         };
-        func.blocks[pred as usize].terminator = new_term;
-        // Rewire phi incomings at the original successor: every
-        // entry naming `pred` now names `new_id`. Each split owns
-        // a unique (pred, original_succ) pair, so this never
-        // double-rewrites a single phi incoming.
-        let start = func.blocks[original_succ as usize].inst_range.start;
-        let end = func.blocks[original_succ as usize].inst_range.end;
-        for id in start..end {
-            let inst = &mut func.insts[id as usize];
-            let Inst::Phi { incoming, .. } = inst else {
+    }
+    // A phi entry naming a split predecessor names the block on that edge.
+    let merges: BTreeSet<BlockId> = on_edge.keys().map(|&(succ, _)| succ).collect();
+    for succ in merges {
+        for id in func.blocks[succ as usize].inst_range.clone() {
+            let Inst::Phi { incoming, .. } = &mut func.insts[id as usize] else {
                 continue;
             };
+            #[cfg(test)]
+            PHI_ENTRIES_READ.with(|c| c.set(c.get() + incoming.len() as u64));
             for (b, _) in incoming.iter_mut() {
-                if *b == pred {
+                if let Some(&new_id) = on_edge.get(&(succ, *b)) {
                     *b = new_id;
                 }
             }
@@ -251,16 +243,11 @@ fn successors(term: &Terminator, jump_tables: &[Vec<BlockId>]) -> Vec<BlockId> {
             fall_through,
             ..
         } => alloc::vec![*target, *fall_through],
-        // Distinct targets only, so a table's repeated entries yield
-        // one split per (pred, succ) edge.
+        // Distinct targets, in the table's order: one split per edge.
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
-            let mut out: Vec<BlockId> = Vec::new();
-            for &t in &jump_tables[*table as usize] {
-                if !out.contains(&t) {
-                    out.push(t);
-                }
-            }
-            out
+            let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+            let table = jump_tables[*table as usize].iter();
+            table.copied().filter(|&t| seen.insert(t)).collect()
         }
         // An indirect branch's successors live on the function, not the
         // terminator; `run_one` skips such a predecessor outright.

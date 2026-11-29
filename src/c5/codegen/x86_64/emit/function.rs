@@ -63,15 +63,8 @@ fn edge_plan(
     let reg = |v: super::super::ir::ValueId| int_reg(place_of(alloc, v)).map_or(0u16, |r| 1 << r.0);
     let mut moved = 0u16;
     for s in succs {
-        for id in func.blocks[s as usize].inst_range.clone() {
-            let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                break;
-            };
-            for &(p, src) in incoming {
-                if p == b {
-                    moved |= reg(id) | reg(src);
-                }
-            }
+        for (id, src, _) in super::ssa::emit_common::edge_phis(func, alloc, b, s) {
+            moved |= reg(id) | reg(src);
         }
     }
     let end = masks.block_end[b as usize];

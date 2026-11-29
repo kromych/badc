@@ -691,6 +691,7 @@ mod tests {
             f32_values: alloc::vec![false; n],
             high_observed: Vec::new(),
             high_clear: Vec::new().into(),
+            merge_at: Default::default(),
             wide: alloc::vec![crate::c5::codegen::ssa::reg_alloc::VecWidth::Scalar; n],
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),

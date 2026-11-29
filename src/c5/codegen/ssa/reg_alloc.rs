@@ -212,6 +212,8 @@ pub(crate) struct Allocation {
     /// Filled when first asked for ([`Allocation::high_clear`]): one aarch64
     /// lowering reads it, and only of the allocation that is emitted.
     pub high_clear: core::cell::OnceCell<Vec<bool>>,
+    /// The wide merges' positions, filled by [`Allocation::incoming_at`].
+    pub merge_at: core::cell::OnceCell<super::mem2reg::MergeIndex>,
     /// Per-value comparison operand width (see
     /// `passes::narrow`). True marks an integer comparison the emit
     /// issues in the 32-bit register form. Empty or out-of-range
@@ -399,6 +401,20 @@ impl Allocation {
         use crate::c5::codegen::passes::drop_redundant_extend::compute_high_clear;
         let table = self.high_clear.get_or_init(|| compute_high_clear(func));
         table.get(v as usize).copied().unwrap_or(false)
+    }
+
+    /// [`super::mem2reg::MergeIndex::position`] over `func`, which this
+    /// allocates.
+    pub(crate) fn incoming_at(
+        &self,
+        func: &FunctionSsa,
+        pred: crate::c5::ir::BlockId,
+        succ: crate::c5::ir::BlockId,
+    ) -> Option<usize> {
+        let index = self
+            .merge_at
+            .get_or_init(|| super::mem2reg::MergeIndex::new(func));
+        index.position(succ, pred)
     }
 
     /// True when no instruction and no terminator reads `v`. Unknown
@@ -1486,16 +1502,8 @@ fn x86_scratch_starved(
             staged |= super::super::x86_64::emit::moves_stage(&m.int)
                 || !m.fp_const.is_empty()
                 || !m.pred.is_empty();
-            for id in func.blocks[s as usize].inst_range.clone() {
-                let Inst::Phi { incoming, .. } = &func.insts[id as usize] else {
-                    break;
-                };
-                for &(p, src) in incoming {
-                    if p as usize == b {
-                        moved.extend([id, src]);
-                    }
-                }
-            }
+            let phis = super::emit_common::edge_phis(func, alloc, b as crate::c5::ir::BlockId, s);
+            moved.extend(phis.flat_map(|(id, src, _)| [id, src]));
         }
         let touched = moved.iter().fold(0, |m, &v| m | reg(v));
         if staged && starved(&X86_MOVE_ORDER, touched) {
@@ -2182,6 +2190,7 @@ fn allocate_keeping(
             f32_values: Vec::new(),
             high_observed: Vec::new(),
             high_clear: Vec::new().into(),
+            merge_at: Default::default(),
             cmp32: Vec::new(),
             div32: Vec::new(),
             count_nonzero: Vec::new(),
@@ -3223,6 +3232,7 @@ fn allocate_keeping(
             func,
         ),
         high_clear: core::cell::OnceCell::new(),
+        merge_at: core::cell::OnceCell::new(),
         cmp32: func.cmp32.clone(),
         div32: func.div32.clone(),
         count_nonzero: if target.is_x86_64() {

@@ -1478,12 +1478,11 @@ impl Compiler {
     }
 
     /// The value type of a statement expression: the type of its value
-    /// expression, or `Ty::Int` when it has none.
+    /// expression, or `void` when its last item is not an expression
+    /// statement (GCC manual, "Statements and Declarations in Expressions").
     fn stmt_expr_result_ty(&self, block: super::super::ast::StmtId, value_item: u32) -> i64 {
         self.stmt_expr_value(block, value_item)
-            .map_or(super::super::token::Ty::Int as i64, |e| {
-                self.ast.expr_value_ty(e)
-            })
+            .map_or(super::types::void_ty(), |e| self.ast.expr_value_ty(e))
     }
 
     /// The value expression of a statement expression: the expression

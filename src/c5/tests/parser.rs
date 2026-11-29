@@ -4668,6 +4668,35 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// A statement expression whose last item is not an expression statement has
+/// type `void` (GCC manual, "Statements and Declarations in Expressions"): a
+/// generic selection sees `void`, the value is no initializer (C17 6.5.16.1p1
+/// through 6.7.9p11), and the form stands where a `void` expression may. It
+/// had type `int` and value 0.
+#[test]
+fn a_statement_expression_without_a_value_expression_is_void() {
+    let src = "int g;
+        int main(void) {
+            int a = _Generic(({ int x = 1; }), int: 1, default: 0);
+            ({ int x = 1; g += x; });
+            ({ if (g) g++; });
+            ({ });
+            (void)({ int k = 3; });
+            g ? ({ g++; int z = 0; }) : (void)0;
+            int v = ({ g += 2; g; });
+            int w = ({ l: g; });
+            return a == 0 && g == 5 && v == 5 && w == 5 ? 0 : 1;
+        }";
+    assert_eq!(super::run_str(src), 0);
+    for value in [
+        "int y = ({ int x = 1; });",
+        "int y = 1 + ({ if (y) y++; });",
+    ] {
+        let src = format!("int main(void) {{ int y = 0; {{ {value} }} return y; }}");
+        expect_compile_error(&src, "`void` expression used as a value");
+    }
+}
+
 #[test]
 fn every_conversion_to_a_pointer_takes_the_same_null_pointer_constants() {
     // C99 6.3.2.3p3 with 6.6p6: an integer constant expression of value 0,

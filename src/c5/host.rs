@@ -139,6 +139,12 @@ mod std_host {
         fd_table: HashMap<i64, File>,
         next_fd: i64,
         started: std::time::Instant,
+        /// The handles the loader returned and has not closed, each with
+        /// the opens it stands for. A program's `dlsym` and `dlclose` name
+        /// one of these: the host loader dereferences what it is given.
+        libraries: HashMap<i64, u32>,
+        /// The failure of a call refused here, for the next `dlerror`.
+        loader_error: Option<String>,
     }
 
     impl Default for StdHost {
@@ -149,11 +155,50 @@ mod std_host {
                 fd_table: HashMap::new(),
                 next_fd: 3,
                 started: std::time::Instant::now(),
+                libraries: HashMap::new(),
+                loader_error: None,
             }
         }
     }
 
+    /// The handles `dlsym` takes that no `dlopen` returns: `RTLD_DEFAULT`
+    /// and `RTLD_NEXT`, and on macOS `RTLD_SELF` and `RTLD_MAIN_ONLY`.
+    #[cfg(target_os = "macos")]
+    const PSEUDO_HANDLES: &[i64] = &[-1, -2, -3, -5];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const PSEUDO_HANDLES: &[i64] = &[0, -1];
+    #[cfg(windows)]
+    const PSEUDO_HANDLES: &[i64] = &[];
+
     impl StdHost {
+        /// Record a handle the loader returned.
+        fn opened(&mut self, handle: i64) -> i64 {
+            if handle != 0 {
+                *self.libraries.entry(handle).or_insert(0) += 1;
+            }
+            handle
+        }
+
+        /// Whether `handle` is one the loader returned and has not closed
+        /// (POSIX `dlsym`: a handle "returned from a call to dlopen()").
+        fn is_open(&mut self, handle: i64, call: &str) -> bool {
+            let open = self.libraries.contains_key(&handle);
+            if !open {
+                self.loader_error = Some(format!("{call}: invalid handle {handle:#x}"));
+            }
+            open
+        }
+
+        /// Drop one open of `handle`.
+        fn closed(&mut self, handle: i64) {
+            if let Some(opens) = self.libraries.get_mut(&handle) {
+                *opens -= 1;
+                if *opens == 0 {
+                    self.libraries.remove(&handle);
+                }
+            }
+        }
+
         fn install(&mut self, file: File) -> i64 {
             let fd = self.next_fd;
             self.next_fd += 1;
@@ -328,9 +373,13 @@ mod std_host {
                         // mirror that with a 0 handle.
                         Err(_) => return 0,
                     };
-                    unsafe { dlopen(cs.as_ptr(), flags_c) as i64 }
+                    let handle = unsafe { dlopen(cs.as_ptr(), flags_c) as i64 };
+                    self.opened(handle)
                 }
-                None => unsafe { dlopen(std::ptr::null(), flags_c) as i64 },
+                None => {
+                    let handle = unsafe { dlopen(std::ptr::null(), flags_c) as i64 };
+                    self.opened(handle)
+                }
             }
         }
 
@@ -346,6 +395,9 @@ mod std_host {
                 Ok(cs) => cs,
                 Err(_) => return 0,
             };
+            if !PSEUDO_HANDLES.contains(&handle) && !self.is_open(handle, "dlsym") {
+                return 0;
+            }
             unsafe { dlsym(handle as *mut _, cs.as_ptr()) as i64 }
         }
 
@@ -354,6 +406,10 @@ mod std_host {
             unsafe extern "C" {
                 fn dlclose(handle: *mut std::os::raw::c_void) -> std::os::raw::c_int;
             }
+            if !self.is_open(handle, "dlclose") {
+                return -1;
+            }
+            self.closed(handle);
             unsafe { dlclose(handle as *mut _) as i64 }
         }
 
@@ -361,6 +417,9 @@ mod std_host {
         fn dlerror(&mut self) -> Option<String> {
             unsafe extern "C" {
                 fn dlerror() -> *const std::os::raw::c_char;
+            }
+            if let Some(refused) = self.loader_error.take() {
+                return Some(refused);
             }
             let ptr = unsafe { dlerror() };
             if ptr.is_null() {
@@ -400,9 +459,13 @@ mod std_host {
                         Ok(cs) => cs,
                         Err(_) => return 0,
                     };
-                    unsafe { LoadLibraryA(cs.as_ptr()) as i64 }
+                    let handle = unsafe { LoadLibraryA(cs.as_ptr()) as i64 };
+                    self.opened(handle)
                 }
-                None => unsafe { GetModuleHandleA(std::ptr::null()) as i64 },
+                None => {
+                    let handle = unsafe { GetModuleHandleA(std::ptr::null()) as i64 };
+                    self.opened(handle)
+                }
             }
         }
 
@@ -415,7 +478,7 @@ mod std_host {
                     name: *const std::os::raw::c_char,
                 ) -> *mut std::os::raw::c_void;
             }
-            if handle == 0 {
+            if !PSEUDO_HANDLES.contains(&handle) && !self.is_open(handle, "dlsym") {
                 return 0;
             }
             let cs = match std::ffi::CString::new(name) {
@@ -431,9 +494,10 @@ mod std_host {
             unsafe extern "system" {
                 fn FreeLibrary(h: Hmodule) -> std::os::raw::c_int;
             }
-            if handle == 0 {
+            if !self.is_open(handle, "dlclose") {
                 return -1;
             }
+            self.closed(handle);
             // FreeLibrary returns nonzero on success, zero on
             // failure -- the inverse of POSIX dlclose. Translate.
             let r = unsafe { FreeLibrary(handle as Hmodule) };
@@ -442,6 +506,9 @@ mod std_host {
 
         #[cfg(windows)]
         fn dlerror(&mut self) -> Option<String> {
+            if let Some(refused) = self.loader_error.take() {
+                return Some(refused);
+            }
             unsafe extern "system" {
                 fn GetLastError() -> u32;
                 fn FormatMessageA(

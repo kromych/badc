@@ -3085,6 +3085,30 @@ fn release(v: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
+/// The host's `dlsym` and `dlclose` take a handle its `dlopen` returned
+/// and has not closed (POSIX `dlsym`: a handle "returned from a call to
+/// dlopen()"). Any other value was passed to the host loader, which
+/// dereferences it; it is refused, with a `dlerror` message.
+#[test]
+fn the_host_loader_takes_only_a_handle_it_returned() {
+    use crate::c5::host::Host;
+    let mut host = crate::StdHost::default();
+    assert_eq!(host.dlsym(0xdead_beef, "f"), 0);
+    let refused = host.dlerror().unwrap_or_default();
+    assert!(refused.contains("invalid handle 0xdeadbeef"), "{refused}");
+    assert_ne!(host.dlclose(0xdead_beef), 0);
+    assert!(host.dlerror().is_some());
+    // RTLD_NOW; the program's own image.
+    let own = host.dlopen(None, 2);
+    assert_ne!(own, 0);
+    assert_eq!(host.dlopen(None, 2), own, "one image, one handle");
+    if cfg!(unix) {
+        assert_eq!(host.dlclose(own), 0);
+        assert_eq!(host.dlclose(own), 0, "the second open");
+        assert_ne!(host.dlclose(own), 0, "closed as often as opened");
+    }
+}
+
 /// The host glibc's release, from `gnu_get_libc_version`; `None` on a host
 /// whose C library is not glibc.
 #[cfg(all(unix, any(target_os = "macos", target_os = "linux")))]

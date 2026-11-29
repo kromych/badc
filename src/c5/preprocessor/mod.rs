@@ -2189,6 +2189,20 @@ impl Preprocessor {
         // preserves the one-for-one line count that `__LINE__` and every
         // diagnostic depend on.
         let stripped = unfold_and_strip_placed(&source);
+        // C17 5.1.1.2p1, phase 3: a source file does not end in a partial
+        // comment. The rest of the file would be read as part of it.
+        if let Some(at) = stripped.open_comment {
+            let line = 1 + source.as_bytes()[..at]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            return Err(C5Error::at(
+                Code::INVALID_TOKEN,
+                filename,
+                line,
+                "unterminated comment",
+            ));
+        }
         let placed = Placed {
             stripped: &stripped,
             source: &source,

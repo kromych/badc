@@ -4668,6 +4668,27 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// A source file does not end in a partial comment (C17 5.1.1.2p1, phase
+/// 3). A comment left open took the rest of the file with it and the unit
+/// compiled from what stood before; it is an error at the line that opens
+/// it. A comment closed by the file's last bytes, a line comment on the
+/// last line and `/*` in a string literal are none.
+#[test]
+fn a_comment_left_open_at_the_end_of_a_file_is_an_error() {
+    expect_compile_error(
+        "int main(void) { return 0; }\n/* never closed\nint y;\n",
+        "unterminated comment",
+    );
+    expect_compile_error("int main(void) { return 0; } /*", "unterminated comment");
+    for src in [
+        "int main(void) { return 0; } /* closed at the end */",
+        "const char *s = \"/* not a comment\";\nint main(void) { return s[0] - 47; } // the last line",
+        "int main(void) { return 0; } /**/",
+    ] {
+        assert_eq!(super::run_str(src), 0, "{src}");
+    }
+}
+
 /// An object type holds at most the lower half of a 48-bit address space.
 /// A product of bounds or a sum of member sizes past that wrapped, so
 /// `sizeof` and the layout were wrong, a debug build overflowed, and an

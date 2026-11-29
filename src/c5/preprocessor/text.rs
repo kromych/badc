@@ -161,6 +161,8 @@ struct Fuse<'a> {
     /// comment; a logical line end discards it.
     slash: bool,
     slash_pos: usize,
+    /// Where the block comment being scanned opened.
+    block_open: usize,
     /// Half-seen `*` inside a block comment.
     star: bool,
     /// Start of the retained span not yet flushed to `out`. Splices,
@@ -207,6 +209,7 @@ impl<'a> Fuse<'a> {
                         b'*' => {
                             self.flush_to(self.slash_pos);
                             self.copied = pos + 1;
+                            self.block_open = self.slash_pos;
                             self.mode = ScanMode::Block;
                             self.star = false;
                             self.commented = true;
@@ -386,6 +389,8 @@ pub(super) fn unfold_and_strip(source: &str) -> String {
 pub(super) struct Stripped {
     pub text: String,
     spans: Vec<(u32, u32)>,
+    /// Where the source opens a block comment it does not close.
+    pub open_comment: Option<usize>,
 }
 
 impl Stripped {
@@ -448,6 +453,7 @@ pub(super) fn unfold_and_strip_placed(source: &str) -> Stripped {
         esc: false,
         slash: false,
         slash_pos: 0,
+        block_open: 0,
         star: false,
         copied: 0,
         commented: false,
@@ -579,6 +585,7 @@ pub(super) fn unfold_and_strip_placed(source: &str) -> Stripped {
         f.flush_to(n);
     }
     Stripped {
+        open_comment: (open && f.mode == ScanMode::Block).then_some(f.block_open),
         text: f.out,
         spans: f.spans,
     }

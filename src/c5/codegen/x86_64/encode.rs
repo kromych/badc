@@ -605,7 +605,7 @@ pub(crate) fn emit_mov_mem_r(code: &mut CodeBuf, base: Reg, disp: i32, src: Reg)
     super::table::encode_into(code, Mnem::Mov, Some(8), &[mw(base, disp, 8), rw(src, 8)]);
 }
 
-/// `MOV [base + disp], r16` -- 16-bit store.
+/// `MOV [base + disp], r16` -- 16-bit store of the low half-word of `src`.
 pub(crate) fn emit_mov_mem_r16(code: &mut CodeBuf, base: Reg, disp: i32, src: Reg) {
     super::table::encode_into(code, Mnem::Mov, Some(2), &[mw(base, disp, 2), rw(src, 2)]);
 }
@@ -722,25 +722,6 @@ pub(crate) fn emit_movsx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: 
 /// `unsigned short` / `u16` lvalue reads. Encoding: `REX.W + 0F B7 /r`.
 pub(crate) fn emit_movzx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Movzx, None, &[rw(dst, 8), mw(base, disp, 2)]);
-}
-
-/// `MOV [base + disp], r16` -- 16-bit memory store of the low half-
-/// word of `src`. Encoding: `66` prefix (operand-size override to
-/// 16-bit) + optional REX (no W) + `89 /r`. Companion to
-/// [`emit_movsx_r_mem16`] / [`emit_movzx_r_mem16`] for the
-/// `StoreKind::I16` lowering.
-pub(crate) fn emit_mov_mem16_r(code: &mut CodeBuf, base: Reg, disp: i32, src: Reg) {
-    let at = code.len();
-    emit_byte(code, 0x66);
-    let needs_rex = src.high() || base.high();
-    if needs_rex {
-        emit_byte(code, rex(false, src.high(), false, base.high()));
-    }
-    emit_byte(code, 0x89);
-    emit_modrm_mem(code, src, base, disp);
-    code.describe(at, || {
-        format!("movw {}, {}", t::gpr(src.0, 2), t::mem_at(base.0, disp))
-    });
 }
 
 /// `LEA r64, [base + disp]` -- compute effective address.
@@ -3299,6 +3280,20 @@ mod tests {
         let mut buf = CodeBuf::default();
         f(&mut buf);
         buf.into_bytes()
+    }
+
+    /// The 16-bit store, over the low and the extended registers, a
+    /// base that takes a displacement byte, and one that takes a SIB.
+    /// Bytes from LLVM's assembler.
+    #[test]
+    fn mov_mem_r16() {
+        let b = |base, disp, src| assemble(|c| emit_mov_mem_r16(c, Reg(base), disp, Reg(src)));
+        assert_eq!(b(1, 8, 0), [0x66, 0x89, 0x41, 0x08]);
+        assert_eq!(b(9, 8, 8), [0x66, 0x45, 0x89, 0x41, 0x08]);
+        assert_eq!(b(5, -8, 6), [0x66, 0x89, 0x75, 0xF8]);
+        let sib = [0x66, 0x44, 0x89, 0x94, 0x24, 0x00, 0x10, 0x00, 0x00];
+        assert_eq!(b(4, 0x1000, 10), sib);
+        assert_eq!(b(13, 0, 0), [0x66, 0x41, 0x89, 0x45, 0x00]);
     }
 
     /// Bytes from LLVM's assembler.

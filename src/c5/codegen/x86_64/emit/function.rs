@@ -2341,7 +2341,7 @@ fn emit_struct_stack_param_copy(
                 }
                 2 => {
                     super::encode::emit_movzx_r_mem16(code, Reg::R10, src_base, src);
-                    super::encode::emit_mov_mem16_r(code, dst_base, dst, Reg::R10);
+                    super::encode::emit_mov_mem_r16(code, dst_base, dst, Reg::R10);
                 }
                 _ => {
                     super::encode::emit_movzx_r_mem8(code, Reg::R10, src_base, src);

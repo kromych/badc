@@ -5862,6 +5862,45 @@ fn block_scoped_locals_take_live_lists_at_o0() {
     assert_eq!(LISTED.with(|n| n.get()) - before, 1);
 }
 
+/// 18,000 scalar locals at function scope, more than the slot interference
+/// matrix is built for: 9,000 read once more at the end, 9,000 written and
+/// read at once. Colored by spans, the first keep their values across every
+/// other store, and the sums match a loop's.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+#[test]
+fn locals_colored_by_spans_keep_their_values() {
+    use crate::c5::codegen::ssa::slot_coalesce::SPANNED;
+    use crate::{Compiler, NativeOptions, jit_run_with_options};
+    let each = |line: &dyn Fn(usize) -> String| (1000..10000).map(line).collect::<String>();
+    let src = format!(
+        "static long unrolled(const long *p) {{\n    long r = 0, s = 0;\n{}{}{}{}\
+         \x20   return r * 31 + s;\n}}\n\
+         static long looped(const long *p) {{\n    long r = 0, s = 0;\n\
+         \x20   for (long k = 1000; k < 10000; k++) {{\n\
+         \x20       long a = p[k & 63] + k;\n        long t = a * 3;\n\
+         \x20       r += t ^ k;\n        s += a;\n    }}\n    return r * 31 + s;\n}}\n\
+         int main(void) {{\n    long p[64];\n\
+         \x20   for (int i = 0; i < 64; i++) p[i] = i * 7 + 1;\n\
+         \x20   return unrolled(p) != looped(p);\n}}\n",
+        each(&|k| format!("    long a{k} = p[{k} & 63] + {k};\n")),
+        each(&|k| format!("    long t{k};\n")),
+        each(&|k| format!("    t{k} = a{k} * 3; r += t{k} ^ {k};\n")),
+        each(&|k| format!("    s += a{k};\n")),
+    );
+    let program = Compiler::new(src).compile().expect("compile");
+    let before = SPANNED.with(|n| n.get());
+    let args = ["p".to_string()];
+    let exit = jit_run_with_options(&program, &args, NativeOptions::new(), &mut |_| {});
+    assert_eq!(SPANNED.with(|n| n.get()) - before, 1, "colored by spans");
+    assert_eq!(exit.expect("run"), 0);
+}
+
 /// Thousands of loops one after another. For each, the invariant-code
 /// motion asks which blocks lie between a hoist's destination and the
 /// loop's header: it walks back from the header and ahead only through

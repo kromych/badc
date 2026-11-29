@@ -833,33 +833,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let words = n.div_ceil(64);
     let nb = f.blocks.len();
 
-    // Per slot, the blocks with an upward-exposed use of it (a load before
-    // any store of the slot in the block) and the blocks that store it.
-    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        let b = b as BlockId;
-        for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
-            match inst {
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off)
-                        && stores[bit].last() != Some(&b)
-                        && exposed[bit].last() != Some(&b)
-                    {
-                        exposed[bit].push(b);
-                    }
-                }
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off)
-                        && stores[bit].last() != Some(&b)
-                    {
-                        stores[bit].push(b);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let (exposed, stores) = slot_accesses(f, &slot_bit);
 
     // The slots live out of each block. A slot read after a merge stays
     // live back to its store on every path, so in a function of long-lived
@@ -873,10 +847,6 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let listed = (rows > super::mem2reg::ROWS_MAX)
         .then(|| super::mem2reg::slot_live_lists(&graph, nb, &exposed, &stores, rows, true))
         .flatten();
-    enum LiveOut {
-        Rows(Vec<u64>),
-        Lists(Vec<Vec<u32>>),
-    }
     let dense = || {
         let mut gen_bits = alloc::vec![0u64; nb * words];
         let mut kill = alloc::vec![0u64; nb * words];
@@ -940,56 +910,20 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         None => LiveOut::Rows(dense()),
     };
 
-    // Scalar interference. Walk each block backward; `live` starts at
-    // live_out[b]. At a StoreLocal def of slot s, s interferes with every
-    // other live slot, then leaves the live set; a LoadLocal use adds its
-    // slot. The walk fills s's row; the columns follow in one pass.
-    let mut interfere = alloc::vec![0u64; n * words];
-    let mut live = alloc::vec![0u64; words];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        match &live_out {
-            LiveOut::Rows(rows) => live.copy_from_slice(&rows[b * words..(b + 1) * words]),
-            LiveOut::Lists(lists) => {
-                live.fill(0);
-                for &r in &lists[b] {
-                    live[r as usize / 64] |= 1u64 << (r % 64);
-                }
-            }
+    // Interfering slots take distinct colors: greedily in slot order over
+    // the interference matrix, or by spans where the matrix would not fit.
+    let (color, ncolors) = if n.saturating_mul(words) > MATRIX_MAX {
+        #[cfg(test)]
+        SPANNED.with(|n| n.set(n.get() + 1));
+        color_by_spans(f, &slot_bit, (&exposed, &stores), &live_out)
+    } else {
+        let interfere = scalar_interference(f, &slot_bit, &live_out);
+        let mut greedy = Greedy::new(n);
+        for i in 0..n {
+            greedy.color(i, &interfere[i * words..(i + 1) * words], |_| true);
         }
-        let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
-        for inst in f.insts[r].iter().rev() {
-            match inst {
-                Inst::StoreLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        for w in 0..words {
-                            let mut m = live[w];
-                            if w == bit / 64 {
-                                m &= !(1u64 << (bit % 64));
-                            }
-                            interfere[bit * words + w] |= m;
-                        }
-                        live[bit / 64] &= !(1u64 << (bit % 64));
-                    }
-                }
-                Inst::LoadLocal { off, .. } => {
-                    if let Some(&bit) = slot_bit.get(off) {
-                        live[bit / 64] |= 1u64 << (bit % 64);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    symmetrize(&mut interfere, n, words);
-
-    // Greedy coloring in slot order: interfering slots get distinct colors.
-    let mut greedy = Greedy::new(n);
-    for i in 0..n {
-        greedy.color(i, &interfere[i * words..(i + 1) * words], |_| true);
-    }
-    let ncolors = greedy.size.len();
-    let color = greedy.color;
+        (greedy.color, greedy.size.len())
+    };
 
     // Group lifetime: a shareable group is busy from its first event (a
     // store, or the address take that every access data-depends on) to its
@@ -1651,6 +1585,178 @@ fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
     }
 }
 
+/// Per slot, the blocks with an upward-exposed use of it (a load before any
+/// store of the slot in the block) and the blocks that store it.
+fn slot_accesses(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+) -> (Vec<Vec<BlockId>>, Vec<Vec<BlockId>>) {
+    let n = slot_bit.len();
+    let mut exposed: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    let mut stores: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        let b = b as BlockId;
+        for inst in &f.insts[blk.inst_range.start as usize..blk.inst_range.end as usize] {
+            match inst {
+                Inst::LoadLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off)
+                        && stores[bit].last() != Some(&b)
+                        && exposed[bit].last() != Some(&b)
+                    {
+                        exposed[bit].push(b);
+                    }
+                }
+                Inst::StoreLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off)
+                        && stores[bit].last() != Some(&b)
+                    {
+                        stores[bit].push(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (exposed, stores)
+}
+
+/// The slots live out of each block: a bit row a block, or the slots' ranks.
+enum LiveOut {
+    Rows(Vec<u64>),
+    Lists(Vec<Vec<u32>>),
+}
+
+impl LiveOut {
+    /// Call `each` with every slot live out of block `b`, of `words` a row.
+    fn for_each(&self, b: usize, words: usize, mut each: impl FnMut(usize)) {
+        match self {
+            LiveOut::Lists(lists) => lists[b].iter().for_each(|&r| each(r as usize)),
+            LiveOut::Rows(rows) => {
+                for (w, &word) in rows[b * words..(b + 1) * words].iter().enumerate() {
+                    let mut bits = word;
+                    while bits != 0 {
+                        each(w * 64 + bits.trailing_zeros() as usize);
+                        bits &= bits - 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The words of scalar interference matrix [`coalesce`] builds, 32 MiB:
+/// 16,384 slots. A function of more colors its slots by their spans.
+const MATRIX_MAX: usize = 1 << 22;
+
+/// The scalar slots' interference, a symmetric bit row a slot. Each block
+/// is walked backward from its live-out set: a `StoreLocal`'s slot interferes
+/// with every other live slot and leaves the set; a `LoadLocal`'s joins it.
+fn scalar_interference(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+    live_out: &LiveOut,
+) -> Vec<u64> {
+    let n = slot_bit.len();
+    let words = n.div_ceil(64);
+    let mut interfere = alloc::vec![0u64; n * words];
+    let mut live = alloc::vec![0u64; words];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        match live_out {
+            LiveOut::Rows(rows) => live.copy_from_slice(&rows[b * words..(b + 1) * words]),
+            LiveOut::Lists(_) => {
+                live.fill(0);
+                live_out.for_each(b, words, |r| live[r / 64] |= 1u64 << (r % 64));
+            }
+        }
+        let r = blk.inst_range.start as usize..blk.inst_range.end as usize;
+        for inst in f.insts[r].iter().rev() {
+            match inst {
+                Inst::StoreLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off) {
+                        for w in 0..words {
+                            let mut m = live[w];
+                            if w == bit / 64 {
+                                m &= !(1u64 << (bit % 64));
+                            }
+                            interfere[bit * words + w] |= m;
+                        }
+                        live[bit / 64] &= !(1u64 << (bit % 64));
+                    }
+                }
+                Inst::LoadLocal { off, .. } => {
+                    if let Some(&bit) = slot_bit.get(off) {
+                        live[bit / 64] |= 1u64 << (bit % 64);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    symmetrize(&mut interfere, n, words);
+    interfere
+}
+
+/// Color the scalar slots by their spans of the tape, with no matrix: from
+/// a slot's first access to its last, out to the start of each block it is
+/// live into (an exposed load, or live out and not stored) and the end of
+/// each it is live out of. A store of a slot lies in the span of each slot
+/// live there, so interfering slots overlap; by span start each takes the
+/// lowest color no overlapping span holds. Returns the colors and their count.
+fn color_by_spans(
+    f: &FunctionSsa,
+    slot_bit: &BTreeMap<i64, usize>,
+    (exposed, stores): (&[Vec<BlockId>], &[Vec<BlockId>]),
+    live_out: &LiveOut,
+) -> (Vec<usize>, usize) {
+    use alloc::collections::BinaryHeap;
+    use core::cmp::Reverse;
+    let n = slot_bit.len();
+    let words = n.div_ceil(64);
+    let mut span = alloc::vec![(u32::MAX, 0u32); n];
+    let mut touch = |s: usize, at: u32| span[s] = (span[s].0.min(at), span[s].1.max(at));
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for i in blk.inst_range.clone() {
+            if let Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } = &f.insts[i as usize]
+                && let Some(&s) = slot_bit.get(off)
+            {
+                touch(s, i);
+            }
+        }
+        live_out.for_each(b, words, |s| {
+            touch(s, blk.inst_range.end);
+            if stores[s].binary_search(&(b as BlockId)).is_err() {
+                touch(s, blk.inst_range.start);
+            }
+        });
+    }
+    for (s, blocks) in exposed.iter().enumerate() {
+        for &b in blocks {
+            touch(s, f.blocks[b as usize].inst_range.start);
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&s| (span[s].0, s));
+    let mut color = alloc::vec![usize::MAX; n];
+    let mut busy: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    let mut free: BTreeSet<usize> = BTreeSet::new();
+    let mut ncolors = 0;
+    for s in order {
+        while let Some(&Reverse((end, c))) = busy.peek()
+            && end < span[s].0
+        {
+            busy.pop();
+            free.insert(c);
+        }
+        let c = free.pop_first().unwrap_or_else(|| {
+            ncolors += 1;
+            ncolors - 1
+        });
+        color[s] = c;
+        busy.push(Reverse((span[s].1, c)));
+    }
+    (color, ncolors)
+}
+
 /// Transpose a 64x64 bit block: bit `k` of `a[i]` moves to bit `i` of `a[k]`.
 fn transpose64(a: &mut [u64; 64]) {
     let mut j = 32;
@@ -1667,10 +1773,12 @@ fn transpose64(a: &mut [u64; 64]) {
 }
 
 // The functions whose live-out sets this thread took as lists, for a test
-// that a function of block-scoped locals takes them.
+// that a function of block-scoped locals takes them, and those whose slots
+// it colored by spans.
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static LISTED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    pub(crate) static SPANNED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 /// Make the `n`-node relation in `rows` (`words` words a row) symmetric:
@@ -2825,6 +2933,97 @@ mod tests {
             "{BLOCKS} blocks took {reads} edge-list reads: the group lifetimes \
              are being iterated rather than swept over the condensation"
         );
+    }
+
+    fn local(off: i64, store: bool) -> Inst {
+        match store {
+            true => Inst::StoreLocal {
+                disp: 0,
+                off,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+            false => Inst::LoadLocal {
+                disp: 0,
+                off,
+                kind: LoadKind::I64,
+                volatile: false,
+            },
+        }
+    }
+
+    /// Random flow graphs of loads and stores of up to 12 slots: two slots
+    /// the interference matrix has apart never take one color by spans.
+    #[test]
+    fn spans_keep_interfering_slots_apart() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        for round in 0..4000 {
+            let (nb, n) = (1 + next(8), 2 + next(11));
+            let mut insts = alloc::vec![Inst::Imm(0)];
+            let mut blocks = Vec::new();
+            for b in 0..nb {
+                let lo = insts.len() as u32 - u32::from(b == 0);
+                for _ in 0..next(7) {
+                    insts.push(local(-1 - next(n) as i64, next(2) == 0));
+                }
+                let to = |b: usize| b as BlockId;
+                let end = match next(3) {
+                    _ if b + 1 == nb => Terminator::Return(None),
+                    0 => Terminator::Jmp(to(next(nb))),
+                    _ => Terminator::Bz {
+                        cond: 0,
+                        target: to(next(nb)),
+                        fall_through: to(next(nb)),
+                    },
+                };
+                blocks.push((lo, insts.len() as u32, end));
+            }
+            let f = multi_block(insts, blocks, n as i64);
+            let slot_bit: BTreeMap<i64, usize> = (0..n).map(|k| (-1 - k as i64, k)).collect();
+            let (exposed, stores) = slot_accesses(&f, &slot_bit);
+            let graph = SuccGraph::new(&f);
+            let lists = crate::c5::codegen::ssa::mem2reg::slot_live_lists;
+            let (_, out) = lists(&graph, nb, &exposed, &stores, usize::MAX, true).unwrap();
+            let live = LiveOut::Lists(out);
+            let apart = scalar_interference(&f, &slot_bit, &live);
+            let (color, ncolors) = color_by_spans(&f, &slot_bit, (&exposed, &stores), &live);
+            for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                assert!(color[i] < ncolors);
+                if apart[i] >> j & 1 == 1 {
+                    assert_ne!(color[i], color[j], "round {round}: slots {i} and {j}");
+                }
+            }
+        }
+    }
+
+    /// More scalar slots in one block than the interference matrix is built
+    /// for: 9,000 stored and loaded at once, 9,000 held to the end. They are
+    /// colored by spans, and the first 9,000 share a slot.
+    #[test]
+    fn slots_past_the_matrix_are_colored_by_spans() {
+        const N: i64 = 9000;
+        let mut insts = alloc::vec![Inst::Imm(0)];
+        insts.extend((0..N).map(|k| local(-1 - k, true)));
+        insts.extend((0..N).flat_map(|k| [local(-1 - N - k, true), local(-1 - N - k, false)]));
+        insts.extend((0..N).map(|k| local(-1 - k, false)));
+        let end = insts.len() as u32;
+        let mut f = multi_block(
+            insts,
+            alloc::vec![(0, end, Terminator::Return(None))],
+            2 * N,
+        );
+        SPANNED.with(|n| n.set(0));
+        coalesce(&mut f, false, false);
+        assert_eq!(SPANNED.with(|n| n.get()), 1);
+        assert_eq!(f.locals, N + 1);
     }
 
     /// A relation of `n` nodes, each pair related with chance `1/odds`.

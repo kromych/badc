@@ -313,25 +313,6 @@ impl Folded {
     }
 }
 
-/// Width of an integer load; the FP kinds keep their register class.
-fn int_width(kind: LoadKind) -> Option<i64> {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => Some(1),
-        LoadKind::I16 | LoadKind::U16 => Some(2),
-        LoadKind::I32 | LoadKind::U32 => Some(4),
-        LoadKind::I64 => Some(8),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => None,
-    }
-}
-
 /// An `Extern` base names its symbol through the reference table.
 fn bind(func: &mut FunctionSsa, v: ValueId, a: AddrConst) {
     if let AddrConst::Extern { sym, .. } = a {
@@ -691,7 +672,7 @@ pub(crate) fn fold_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) -> bool {
             },
             _ => continue,
         };
-        let Some(width) = int_width(kind) else {
+        let Some(width) = kind.int_bytes().map(i64::from) else {
             continue;
         };
         let Some(off) = data_addr_folded(func, &ext, &folded, addr, disp) else {
@@ -816,19 +797,6 @@ fn frame_addr(func: &FunctionSsa, mut v: ValueId, mut off: i64) -> Option<i64> {
     None
 }
 
-fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind;
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// What fills a tracked frame range.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filled {
@@ -902,7 +870,7 @@ fn loaded_from(func: &FunctionSsa, ext: &BTreeSet<u32>, value: ValueId, w: i64) 
         LoadKind::V256 => 32,
         LoadKind::F64 => 8,
         LoadKind::F32 => 4,
-        k => int_width(*k)?,
+        k => i64::from(k.int_bytes()?),
     };
     (width == w)
         .then(|| data_addr(func, ext, *addr, i64::from(*disp)))
@@ -976,7 +944,7 @@ fn walk_block(
             } => {
                 let (zero, w) = (
                     !*volatile && matches!(func.insts.get(*value as usize), Some(Inst::Imm(0))),
-                    store_width(*kind),
+                    i64::from(kind.object_bytes()),
                 );
                 let loaded = (!*volatile)
                     .then(|| loaded_from(func, ext, *value, w))
@@ -1004,7 +972,7 @@ fn walk_block(
                 ..
             } => {
                 let a = off.wrapping_mul(8) + i64::from(*disp);
-                let w = store_width(*kind);
+                let w = i64::from(kind.object_bytes());
                 kill(state, a, a + w);
                 if !*volatile && matches!(func.insts.get(*value as usize), Some(Inst::Imm(0))) {
                     state.insert(a, (a + w, Filled::Zero));
@@ -1022,7 +990,7 @@ fn walk_block(
                 volatile: false,
                 ..
             } if fold => {
-                let (kind, Some(w)) = (*kind, int_width(*kind)) else {
+                let (kind, Some(w)) = (*kind, kind.int_bytes().map(i64::from)) else {
                     continue;
                 };
                 let Some(a) = frame_addr(func, *addr, *disp as i64) else {
@@ -1051,7 +1019,7 @@ fn walk_block(
                 kind,
                 volatile: false,
             } if fold => {
-                let (kind, Some(w)) = (*kind, int_width(*kind)) else {
+                let (kind, Some(w)) = (*kind, kind.int_bytes().map(i64::from)) else {
                     continue;
                 };
                 let a = off.wrapping_mul(8);

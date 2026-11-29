@@ -47,31 +47,6 @@ use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, Val
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
-fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
 /// How a `disp == 0` load of width `lw` reads back a store of `sk`.
 enum LoadForward {
     /// Reuse the stored value unchanged (same width, integer).
@@ -87,7 +62,7 @@ fn forward_kind(sk: StoreKind, lk: LoadKind) -> LoadForward {
         sk,
         StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
     );
-    if !int_store || store_width(sk) != 8 {
+    if !int_store || sk.object_bytes() != 8 {
         // The register-resident value is a full 64-bit store; a narrower
         // store leaves the upper bits of the read undefined relative to
         // the spilled image, so restrict forwarding to the 64-bit case.
@@ -295,7 +270,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
                         // single full-width non-volatile store at offset 0;
                         // any other store shape disqualifies the slot.
                         let full =
-                            *disp == 0 && store_width(*kind) == 8 && !*volatile && *align == 0;
+                            *disp == 0 && kind.object_bytes() == 8 && !*volatile && *align == 0;
                         let u = slots.entry(s).or_insert_with(SlotUse::empty);
                         if !u.disqualified && u.store_idx == 0 && full {
                             u.store_idx = idx;
@@ -405,7 +380,7 @@ fn promote_once(func: &mut FunctionSsa, strict_align: bool) -> bool {
             let mut load_actions: Vec<(u32, LoadForward)> = Vec::new();
             let mut ok = true;
             for &(lidx, lk) in &u.loads {
-                if lidx <= u.store_idx || load_width(lk) > 8 {
+                if lidx <= u.store_idx || lk.bytes() > 8 {
                     ok = false;
                     break;
                 }
@@ -603,7 +578,7 @@ fn clear_range(m: &mut BTreeMap<i64, Piece>, lo: i64, hi: i64) {
 /// covers exactly, or zero from a fill containing it. An FP load reads
 /// another register class, so it never forwards.
 fn piece_fwd(p: &Piece, at: i64, kind: LoadKind) -> Option<PieceFwd> {
-    let w = i64::from(load_width(kind));
+    let w = i64::from(kind.bytes());
     if matches!(
         kind,
         LoadKind::F32
@@ -734,7 +709,7 @@ fn scan_block(
             } => {
                 if let Some((s, off)) = tracked(addr) {
                     let at = off + *disp as i64;
-                    let w = store_width(*kind);
+                    let w = kind.object_bytes();
                     let m = pieces.entry(s).or_default();
                     clear_range(m, at, at + w as i64);
                     // An FP store leaves the range unknown: its value

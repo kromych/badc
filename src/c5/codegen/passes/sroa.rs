@@ -196,7 +196,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                             &mut fps[p as usize],
                             false,
                             off + *disp as i64,
-                            load_width(*kind),
+                            i64::from(kind.bytes()),
                         );
                     }
                 }
@@ -212,7 +212,7 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                             &mut fps[p as usize],
                             true,
                             off + *disp as i64,
-                            store_width(*kind),
+                            i64::from(kind.object_bytes()),
                         );
                     }
                     if let Some((p, _)) = at(*value) {
@@ -812,7 +812,7 @@ fn split_objects(
                     && let Some(&cells) = cells_of.get(&base)
                 {
                     let off = off + *disp as i64;
-                    let width = load_width(*kind);
+                    let width = i64::from(kind.bytes());
                     if !*volatile && !consumed[i] {
                         dead_reads.push((i as u32, base));
                     } else if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
@@ -841,7 +841,7 @@ fn split_objects(
                     && let Some(&cells) = cells_of.get(&base)
                 {
                     let off = off + *disp as i64;
-                    let width = store_width(*kind);
+                    let width = i64::from(kind.object_bytes());
                     if *volatile || width > 8 || off < 0 || off + width > cells * 8 {
                         declined.insert(base);
                     } else {
@@ -1557,7 +1557,7 @@ fn canonical_access(inst: &Inst, slot: i64, d: i64, width: i64) -> Vec<Inst> {
                 });
             }
             let from = at(seq.len() - 1);
-            let w = load_width(kind);
+            let w = i64::from(kind.bytes());
             match kind {
                 LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => seq.push(Inst::Extend {
                     value: from,
@@ -1574,7 +1574,7 @@ fn canonical_access(inst: &Inst, slot: i64, d: i64, width: i64) -> Vec<Inst> {
             seq
         }
         Inst::Store { value, kind, .. } => {
-            let w = store_width(kind);
+            let w = i64::from(kind.object_bytes());
             if kind == StoreKind::F64 {
                 return alloc::vec![
                     Inst::FpCast {
@@ -1996,31 +1996,6 @@ fn same_fields(
     !address_live.contains(&c.base)
         && !address_live.contains(&to)
         && inside(c.base, c.off).eq(inside(to, 0))
-}
-
-fn load_width(kind: LoadKind) -> i64 {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-fn store_width(kind: StoreKind) -> i64 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
 }
 
 /// Resolve `v` to `(base_slot, byte_offset)` when it is a `LocalAddr`

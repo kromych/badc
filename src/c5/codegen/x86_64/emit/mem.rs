@@ -1220,7 +1220,7 @@ pub(super) fn emit_abs_indexed(
             scale,
             kind,
             ..
-        } => (*base, *index, *scale, int_store_width(*kind)),
+        } => (*base, *index, *scale, kind.int_bytes().map_or(0, u32::from)),
         _ => return fail("indexed access: absolute base on a widening index"),
     };
     if width == 0 || u32::from(scale) != width {
@@ -1379,7 +1379,7 @@ pub(super) fn emit_pc_rel(
             let Some(rs) = materialize_int(code, place_of(alloc, *value), S1, frame) else {
                 return fail("Store: value Place not int reg / spill");
             };
-            let width = int_store_width(*kind) as u8;
+            let width = kind.int_bytes().unwrap_or(0);
             let field = super::encode::emit_store_disp32(code, width, Disp32Mem::Rip, rs);
             record(code, field);
             mirror_int_dst(code, dst, rs, frame);
@@ -1468,7 +1468,14 @@ pub(super) fn emit_store(
         return fail("Store: value Place not int reg / spill");
     };
     match bound {
-        Some(a) => emit_narrow_store(code, frame, rs, (base, disp), int_store_width(kind), a),
+        Some(a) => emit_narrow_store(
+            code,
+            frame,
+            rs,
+            (base, disp),
+            kind.int_bytes().map_or(0, u32::from),
+            a,
+        ),
         None => emit_store_kind_mem(code, kind, base, disp, rs, seg),
     }
     // Stored value also feeds dst when the allocator wants it
@@ -1869,23 +1876,6 @@ fn int_load_shape(kind: LoadKind) -> (u32, bool) {
         | LoadKind::V512
         | LoadKind::SveVector
         | LoadKind::SvePredicate => (0, false),
-    }
-}
-
-/// Byte width of an integer store kind.
-fn int_store_width(kind: StoreKind) -> u32 {
-    match kind {
-        StoreKind::I64 => 8,
-        StoreKind::I32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F32
-        | StoreKind::F64
-        | StoreKind::F80
-        | StoreKind::F128
-        | StoreKind::V128
-        | StoreKind::V256
-        | StoreKind::V512 => 0,
     }
 }
 

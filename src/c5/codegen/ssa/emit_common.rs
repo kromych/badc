@@ -461,38 +461,6 @@ pub(crate) fn scan_param_slot_usage(
     (seeded, addr_taken, needed)
 }
 
-/// Byte width a load kind reads. The x87 and binary128 forms read the
-/// whole 16-byte object.
-fn load_kind_width(kind: super::super::ir::LoadKind) -> u32 {
-    use super::super::ir::LoadKind;
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Byte width a store kind writes. `F80` writes 10 of the object's 16
-/// bytes and leaves the padding, so it covers only that much.
-fn store_kind_width(kind: super::super::ir::StoreKind) -> u32 {
-    use super::super::ir::StoreKind;
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 => 10,
-        StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// Bytes the prologue writes into a register-carried parameter's cell: the
 /// argument register, whole, at every declared width. The rest of the cell
 /// it never writes.
@@ -543,12 +511,12 @@ pub(crate) fn param_cell_written_first(
             Inst::LocalAddr(_) => escapes[cell] = true,
             Inst::LoadLocal { disp, kind, .. } => {
                 if !is_dead_pure(inst, idx as super::super::ir::ValueId, alloc) {
-                    let end = i64::from(*disp) + i64::from(load_kind_width(*kind));
+                    let end = i64::from(*disp) + i64::from(u32::from(kind.bytes()));
                     widest_load[cell] = widest_load[cell].max(end.max(0) as u32);
                 }
             }
             Inst::StoreLocal { disp: 0, kind, .. } if first_in_entry => {
-                written[cell] = store_kind_width(*kind);
+                written[cell] = u32::from(kind.bytes());
             }
             _ => {}
         }

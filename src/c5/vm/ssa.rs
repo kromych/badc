@@ -1443,10 +1443,10 @@ fn run_inst<H: Host>(
                     "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
                 )));
             }
-            mem.check_data_access(a as usize, store_width(*kind), AccessKind::Write)?;
+            mem.check_data_access(a as usize, usize::from(kind.bytes()), AccessKind::Write)?;
             if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
                 let bytes = frame.vbytes(*value)?;
-                mem.write_bytes(a as usize, &bytes[..store_width(*kind)])?;
+                mem.write_bytes(a as usize, &bytes[..usize::from(kind.bytes())])?;
                 return Ok(());
             }
             let stored = narrow_store(frame.regs[*value as usize], *kind);
@@ -4915,32 +4915,10 @@ fn vec_binop(
 
 fn load_width(kind: LoadKind) -> usize {
     match kind {
-        // The x87 read covers the 10 significant bytes; the binary128
-        // read covers all 16.
+        // The x87 read covers the 10 significant bytes of the 16 the
+        // object takes.
         LoadKind::F80 => 10,
-        LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-    }
-}
-
-fn store_width(kind: StoreKind) -> usize {
-    match kind {
-        // The x87 store (`fstp` m80) writes 10 bytes and leaves the 6
-        // padding bytes untouched; binary128 writes 16.
-        StoreKind::F80 => 10,
-        StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
+        k => usize::from(k.bytes()),
     }
 }
 

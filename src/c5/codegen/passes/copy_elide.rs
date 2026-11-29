@@ -573,19 +573,6 @@ fn covers(spans: &[(i64, i64)], size: i64) -> bool {
     at >= size
 }
 
-pub(super) fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind::*;
-    match kind {
-        I8 => 1,
-        I16 => 2,
-        I32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
-    }
-}
-
 /// The plan for the copy at `mcpy`, when the temporary at `slot`
 /// qualifies: its address reaches nothing but the writes it owns and
 /// that copy, every write is in `[start, mcpy)`, and nothing else in the
@@ -636,7 +623,7 @@ fn plan_one(
                     volatile: false,
                     ..
                 }) if *addr == a as ValueId => {
-                    spans.push((off + *disp as i64, store_width(*kind)));
+                    spans.push((off + *disp as i64, i64::from(kind.object_bytes())));
                     writes.push(u);
                     reached = true;
                 }

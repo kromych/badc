@@ -435,7 +435,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
                             pc,
                             base,
                             off.map(|o| o + *disp as i64),
-                            load_width(*kind),
+                            i64::from(kind.bytes()),
                         ) {
                             raw_events.push((pc, base, READ));
                         }
@@ -458,7 +458,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
                             pc,
                             base,
                             off.map(|o| o + *disp as i64),
-                            store_width(*kind),
+                            i64::from(kind.object_bytes()),
                         ) {
                             raw_events.push((pc, base, WRITE));
                         }
@@ -1558,32 +1558,6 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
 // An extended-precision access covers 10 bytes of the 16 its ABI object
 // reserves; the reserved size is the figure here, since a wider extent
 // only adds interference and the pass lets no store kill a group.
-fn load_width(kind: crate::c5::ir::LoadKind) -> i64 {
-    use crate::c5::ir::LoadKind::*;
-    match kind {
-        I8 | U8 => 1,
-        I16 | U16 => 2,
-        I32 | U32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
-        SveVector | SvePredicate => 0,
-    }
-}
-
-fn store_width(kind: crate::c5::ir::StoreKind) -> i64 {
-    use crate::c5::ir::StoreKind::*;
-    match kind {
-        I8 => 1,
-        I16 => 2,
-        I32 | F32 => 4,
-        I64 | F64 => 8,
-        F80 | F128 | V128 => 16,
-        V256 => 32,
-        V512 => 64,
-    }
-}
 
 /// Per slot, the blocks with an upward-exposed use of it (a load before any
 /// store of the slot in the block) and the blocks that store it.

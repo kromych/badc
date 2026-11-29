@@ -184,33 +184,6 @@ pub(super) fn access_align(at: u32, width: u32) -> u8 {
     if at >= width { 0 } else { at as u8 }
 }
 
-/// Byte width of a scalar load kind.
-pub(super) fn load_kind_width(kind: LoadKind) -> u32 {
-    match kind {
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Byte width of a scalar store kind.
-pub(super) fn store_kind_width(kind: StoreKind) -> u32 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// Integer load kind for a `width`-byte access. Unsigned below eight
 /// bytes: a bit transfer must not sign-extend from the unit's top bit.
 pub(super) fn load_kind_for_width(width: u32) -> LoadKind {

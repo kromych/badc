@@ -96,7 +96,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
         else {
             continue;
         };
-        let cells = cells_of(off, disp, super::copy_elide::store_width(kind));
+        let cells = cells_of(off, disp, i64::from(kind.object_bytes()));
         if used == 0 && !cells.clone().any(kept) {
             func.insts[v] = Inst::Imm(0);
             for cell in cells.filter(|&c| !placed(c)) {
@@ -135,7 +135,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
                 kind,
                 volatile: false,
                 ..
-            } => (addr, i64::from(disp), super::copy_elide::store_width(kind)),
+            } => (addr, i64::from(disp), i64::from(kind.object_bytes())),
             _ => continue,
         };
         let Some((off, disp)) = slot_of(dst) else {

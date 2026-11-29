@@ -712,18 +712,6 @@ fn devirtualize_indirect_calls(
     changed
 }
 
-fn store_width(kind: StoreKind) -> i64 {
-    match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// Whether `addr`'s defining instruction is `LocalAddr(slot)`.
 fn addr_is_slot(func: &FunctionSsa, addr: ValueId, slot: i64) -> bool {
     slot_base_offset(func, addr, slot).is_some()
@@ -1220,7 +1208,7 @@ fn candidacy(
             match inst {
                 Inst::Store {
                     addr, disp, kind, ..
-                } => stores[0] = Some((*addr, *disp as i64, store_width(*kind))),
+                } => stores[0] = Some((*addr, *disp as i64, i64::from(kind.object_bytes()))),
                 Inst::Mcpy { dst, size, .. } | Inst::Mzero { dst, size, .. } => {
                     stores[0] = Some((*dst, 0, *size))
                 }

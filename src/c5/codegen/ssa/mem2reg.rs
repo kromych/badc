@@ -2283,7 +2283,7 @@ pub(crate) fn run(func: &mut FunctionSsa) -> Vec<i64> {
 /// and one bounded below its width, keep the address
 /// ([`crate::c5::codegen::passes::index_fold::local_form`]).
 fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
-    use crate::c5::codegen::passes::index_fold::{load_width, local_form, store_width};
+    use crate::c5::codegen::passes::index_fold::local_form;
     let mut direct: Vec<bool> = (func.insts.iter())
         .map(|i| matches!(i, Inst::LocalAddr(_)))
         .collect();
@@ -2335,10 +2335,10 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
         let (off, disp, w) = match *inst {
             Inst::LoadLocal {
                 off, disp, kind, ..
-            } => (off, disp, load_width(kind)),
+            } => (off, disp, kind.bytes()),
             Inst::StoreLocal {
                 off, disp, kind, ..
-            } => (off, disp, store_width(kind)),
+            } => (off, disp, kind.object_bytes()),
             _ => continue,
         };
         let seen = width.entry(off).or_insert(w);

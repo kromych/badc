@@ -1,7 +1,7 @@
 //! C11 7.17 atomic operations and the read-modify-write place a
 //! `++` / `--` / `op=` lvalue resolves to.
 
-use super::access::{load_kind_for, load_place, store_kind_for, store_kind_width, store_place};
+use super::access::{load_kind_for, load_place, store_kind_for, store_place};
 use super::bitfield::{extract_bitfield, merge_into_bitfield};
 use super::types::{is_float_ty, is_floating_scalar, type_size_bytes};
 use super::*;
@@ -699,7 +699,10 @@ impl<'a> Walker<'a> {
             return Ok(RmwPlace::Slot(*val));
         }
         let addr = self.walk_expr_lvalue(b, lvalue)?;
-        let align = self.lvalue_align(lvalue, store_kind_width(store_kind_for(ty, self.target)));
+        let align = self.lvalue_align(
+            lvalue,
+            u32::from((store_kind_for(ty, self.target)).object_bytes()),
+        );
         Ok(RmwPlace::Addr { addr, seg, align })
     }
 }

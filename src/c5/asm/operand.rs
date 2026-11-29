@@ -81,25 +81,6 @@ fn load_int_kind(kind: LoadKind) -> Option<(u8, bool)> {
     })
 }
 
-/// Width of an integer [`StoreKind`]; `None` for the FP kinds.
-fn store_int_width(kind: StoreKind) -> Option<u8> {
-    Some(match kind {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 => 4,
-        StoreKind::I64 => 8,
-        StoreKind::F32
-        | StoreKind::F64
-        | StoreKind::F80
-        | StoreKind::F128
-        | StoreKind::V128
-        | StoreKind::V256
-        | StoreKind::V512 => {
-            return None;
-        }
-    })
-}
-
 /// `c` truncated to `width` bytes, then sign- or zero-extended to 64 bits.
 fn extend_to(c: i64, width: u8, signed: bool) -> i64 {
     if width >= 8 {
@@ -426,7 +407,7 @@ fn reaching_local_stores(
                     volatile,
                     ..
                 } if *o == off => {
-                    if *volatile || store_int_width(*kind) != Some(lw) {
+                    if *volatile || kind.int_bytes() != Some(lw) {
                         return None;
                     }
                     out.push(*value);
@@ -470,7 +451,7 @@ fn reaching_local_stores(
 /// Whether a store of `kind` at `disp` past slot `o` overlaps the `lw` bytes at slot `off`.
 fn writes_read_bytes(o: i64, disp: i32, kind: StoreKind, off: i64, lw: u8) -> bool {
     let at = o * 8 + i64::from(disp);
-    let w = i64::from(store_int_width(kind).unwrap_or(16));
+    let w = i64::from(kind.int_bytes().unwrap_or(16));
     at < off * 8 + i64::from(lw) && off * 8 < at + w
 }
 

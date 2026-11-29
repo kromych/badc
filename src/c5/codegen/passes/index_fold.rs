@@ -39,35 +39,6 @@ use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FunctionSsa, IndexExt, Inst, LoadKind, StoreKind, ValueId};
 
-/// Access width in bytes for a load kind. Used by the displacement
-/// fold, which applies to integer and floating accesses alike (the
-/// immediate-offset emit honors `disp` for every kind on both targets).
-pub(crate) fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Access width in bytes for a store kind. See [`load_width`].
-pub(crate) fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// The transfer unit an emit's scaled displacement field is expressed
 /// in. A 16-byte `long double` object moves as two 8-byte halves, so
 /// its displacement scales by 8 and reaches half as far.
@@ -88,7 +59,7 @@ pub(crate) fn displacement_fits(disp: i64, w: u8) -> bool {
 fn int_load_width(kind: LoadKind) -> Option<u8> {
     match kind {
         LoadKind::F32 | LoadKind::F64 | LoadKind::F80 | LoadKind::F128 => None,
-        k => Some(load_width(k)),
+        k => Some(k.bytes()),
     }
 }
 
@@ -97,7 +68,7 @@ fn int_load_width(kind: LoadKind) -> Option<u8> {
 fn int_store_width(kind: StoreKind) -> Option<u8> {
     match kind {
         StoreKind::F32 | StoreKind::F64 | StoreKind::F80 | StoreKind::F128 => None,
-        k => Some(store_width(k)),
+        k => Some(k.object_bytes()),
     }
 }
 
@@ -105,7 +76,7 @@ fn int_store_width(kind: StoreKind) -> Option<u8> {
 /// a double.
 fn scaled_load_width(kind: LoadKind) -> Option<u8> {
     match kind {
-        LoadKind::F32 | LoadKind::F64 => Some(load_width(kind)),
+        LoadKind::F32 | LoadKind::F64 => Some(kind.bytes()),
         k => int_load_width(k),
     }
 }
@@ -113,7 +84,7 @@ fn scaled_load_width(kind: LoadKind) -> Option<u8> {
 /// [`scaled_load_width`] for a store.
 fn scaled_store_width(kind: StoreKind) -> Option<u8> {
     match kind {
-        StoreKind::F32 | StoreKind::F64 => Some(store_width(kind)),
+        StoreKind::F32 | StoreKind::F64 => Some(kind.object_bytes()),
         k => int_store_width(k),
     }
 }
@@ -438,7 +409,7 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, load_width(*kind), *disp, *align),
+            } => (*addr, kind.bytes(), *disp, *align),
             Inst::Store {
                 addr,
                 disp,
@@ -446,7 +417,7 @@ fn foldable_displaced_addresses(
                 align,
                 pc_rel: false,
                 ..
-            } => (*addr, store_width(*kind), *disp, *align),
+            } => (*addr, kind.object_bytes(), *disp, *align),
             _ => continue,
         };
         if cand.contains_key(&addr) {
@@ -520,7 +491,7 @@ pub(crate) fn local_form(inst: &Inst, off: i64, strict_align: bool) -> Option<In
             volatile,
             align,
             ..
-        } if !under(load_width(kind), align) => Some(Inst::LoadLocal {
+        } if !under(kind.bytes(), align) => Some(Inst::LoadLocal {
             off,
             disp,
             kind,
@@ -533,7 +504,7 @@ pub(crate) fn local_form(inst: &Inst, off: i64, strict_align: bool) -> Option<In
             volatile,
             align,
             ..
-        } if !under(store_width(kind), align) => Some(Inst::StoreLocal {
+        } if !under(kind.object_bytes(), align) => Some(Inst::StoreLocal {
             off,
             disp,
             value,
@@ -704,7 +675,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
                     align,
                     pc_rel: false,
                     ..
-                }) if addr == p => Some((disp, load_width(kind), align)),
+                }) if addr == p => Some((disp, kind.bytes(), align)),
                 Some(&Inst::Store {
                     addr,
                     disp,
@@ -713,7 +684,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
                     align,
                     pc_rel: false,
                     ..
-                }) if addr == p && value != p => Some((disp, store_width(kind), align)),
+                }) if addr == p && value != p => Some((disp, kind.object_bytes(), align)),
                 _ => None,
             };
             access.is_some_and(|(disp, w, align)| {

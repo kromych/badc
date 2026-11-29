@@ -75,33 +75,6 @@ use crate::c5::ir::{
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-/// Access width in bytes for a load kind.
-fn load_width(kind: LoadKind) -> u8 {
-    match kind {
-        LoadKind::I64 | LoadKind::F64 => 8,
-        LoadKind::I32 | LoadKind::U32 | LoadKind::F32 => 4,
-        LoadKind::I16 | LoadKind::U16 => 2,
-        LoadKind::I8 | LoadKind::U8 => 1,
-        LoadKind::F80 | LoadKind::F128 | LoadKind::V128 => 16,
-        LoadKind::V256 => 32,
-        LoadKind::V512 => 64,
-        LoadKind::SveVector | LoadKind::SvePredicate => 0,
-    }
-}
-
-/// Access width in bytes for a store kind.
-fn store_width(kind: StoreKind) -> u8 {
-    match kind {
-        StoreKind::I64 | StoreKind::F64 => 8,
-        StoreKind::I32 | StoreKind::F32 => 4,
-        StoreKind::I16 => 2,
-        StoreKind::I8 => 1,
-        StoreKind::F80 | StoreKind::F128 | StoreKind::V128 => 16,
-        StoreKind::V256 => 32,
-        StoreKind::V512 => 64,
-    }
-}
-
 /// True for the integer store kinds the pass forwards from. Floating
 /// stores still clear aliasing entries but never seed a forward, so an
 /// integer load that punned the same address reads memory.
@@ -524,7 +497,7 @@ fn take(
             false
         }
         Some(Reuse::Masked) => {
-            let rhs_imm = (1i64 << (8 * load_width(kind))) - 1;
+            let rhs_imm = (1i64 << (8 * kind.bytes())) - 1;
             rewrites.push((
                 i,
                 Inst::BinopI {
@@ -731,7 +704,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                             && addr == src
                             && e.disp == 0
                             && value == e.value
-                            && i64::from(store_width(kind)) == size
+                            && i64::from(kind.object_bytes()) == size
                             && whole(kind, e.src_idx))
                         .then_some((value, kind))
                     })
@@ -745,7 +718,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                             };
                             (e.off * 8 + i64::from(e.disp) == at
                                 && value == e.value
-                                && i64::from(store_width(kind)) == size
+                                && i64::from(kind.object_bytes()) == size
                                 && whole(kind, e.src_idx))
                             .then_some((value, kind))
                         })
@@ -804,7 +777,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let addr = *addr;
                     let disp = *disp;
                     let kind = *kind;
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     let hit = table.find(addr, disp, w);
                     // Only forward when the source is within the
                     // live-range-extension bound; a farther reuse reloads.
@@ -846,7 +819,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     let value = *value;
                     let kind = *kind;
                     let volatile = *volatile;
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     // A store of the bytes an entry says the location holds
                     // writes nothing: it goes, and nothing it would clear
                     // changes.
@@ -915,7 +888,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                     if !slots.contains(&off) && !exposed.contains(&off) {
                         continue;
                     }
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     let same = |e: &SlotEntry| e.off == off && e.disp == disp && e.width == w;
                     // A load no entry serves seeds one for the next load of its kind.
                     let hit = slot_table
@@ -1028,7 +1001,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         indexed.clear();
                     }
                     let at = off * 8 + i64::from(disp);
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     slot_table
                         .retain(|e| !overlaps64(e.off * 8 + i64::from(e.disp), e.width, at, w));
                     if let Some(origin) = store_origin(func, kind, value)
@@ -1037,7 +1010,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                         slot_table.push(SlotEntry {
                             off,
                             disp,
-                            width: store_width(kind),
+                            width: kind.object_bytes(),
                             value,
                             src_idx: idx,
                             load_kind: origin,
@@ -1099,7 +1072,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 } => {
                     let (base, index, ext, scale, kind) =
                         (*base, *index, *index_ext, *scale, *kind);
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     let same = |e: &IndexedEntry| {
                         (e.base, e.index, e.index_ext, e.scale, e.width)
                             == (base, index, ext, scale, w)
@@ -1147,7 +1120,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                             index: *index,
                             index_ext: *index_ext,
                             scale: *scale,
-                            width: store_width(*kind),
+                            width: kind.object_bytes(),
                             value: *value,
                             src_idx: idx,
                             load_kind: origin,
@@ -1340,7 +1313,7 @@ fn copy_source(
     else {
         return None;
     };
-    let (at, w) = (i64::from(disp), i64::from(load_width(kind)));
+    let (at, w) = (i64::from(disp), i64::from(kind.bytes()));
     let c = copies
         .iter()
         .rev()
@@ -1524,7 +1497,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     ..
                 } => Some((
                     through(addr, disp),
-                    i64::from(store_width(kind)),
+                    i64::from(kind.object_bytes()),
                     uses[i as usize] > 0,
                 )),
                 Inst::StoreLocal {
@@ -1535,7 +1508,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                     ..
                 } if slots => Some((
                     (At::Slot(off), i64::from(disp)),
-                    i64::from(store_width(kind)),
+                    i64::from(kind.object_bytes()),
                     uses[i as usize] > 0,
                 )),
                 Inst::Mzero { dst, size, .. } => Some((through(dst, 0), size, false)),
@@ -1569,7 +1542,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
                 _ => None,
             };
             if let Some(((base, at), kind)) = read {
-                let w = i64::from(load_width(kind));
+                let w = i64::from(kind.bytes());
                 written.keep_apart(base, at, w);
                 continue;
             }
@@ -1688,7 +1661,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     addr, disp, kind, ..
                 } => {
                     let (addr, disp) = base_disp(func, addr, disp);
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     if let Some(e) = table
                         .iter()
                         .find(|e| e.addr == addr && e.disp == disp && e.width == w)
@@ -1705,7 +1678,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile: false,
                     ..
                 } => {
-                    let w = load_width(kind);
+                    let w = kind.bytes();
                     if let Some(e) = slot_table.iter().find(|e| e.off == off && e.width == w)
                         && let Some(c) = const_for_load(e.bits, kind)
                     {
@@ -1721,7 +1694,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     ..
                 } => {
                     let (addr, disp) = base_disp(func, addr, disp);
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     table.retain(|e| e.addr == addr && !overlaps64(e.disp, e.width, disp, w));
                     slot_table.retain(|e| !exposed.contains(&e.off));
                     if let Some(bits) = stored_const(func, value, kind, volatile) {
@@ -1743,7 +1716,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 } => {
                     table.clear();
                     let at = off * 8 + i64::from(disp);
-                    let w = store_width(kind);
+                    let w = kind.object_bytes();
                     slot_table.retain(|e| !overlaps64(e.off * 8, e.width, at, w));
                     if disp == 0
                         && (slots.contains(&off) || exposed.contains(&off))
@@ -1751,7 +1724,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     {
                         slot_table.push(ConstSlotEntry {
                             off,
-                            width: store_width(kind),
+                            width: kind.object_bytes(),
                             bits,
                         });
                     }

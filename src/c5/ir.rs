@@ -1453,6 +1453,24 @@ impl StoreKind {
             StoreKind::V512 => 64,
         }
     }
+
+    /// The size of the object the store writes into, as [`LoadKind::bytes`]
+    /// has it: 16 for the x87 format, whose store writes 10.
+    pub(crate) fn object_bytes(self) -> u8 {
+        match self {
+            StoreKind::F80 => 16,
+            k => k.bytes(),
+        }
+    }
+
+    /// The bytes of an integer store; `None` for the other kinds.
+    pub(crate) fn int_bytes(self) -> Option<u8> {
+        matches!(
+            self,
+            StoreKind::I8 | StoreKind::I16 | StoreKind::I32 | StoreKind::I64
+        )
+        .then(|| self.bytes())
+    }
 }
 
 /// Integer / FP binary opcode. The planner's choice between
@@ -3642,6 +3660,33 @@ mod tests {
     /// Renumbering through the walker must reach a segment access's address
     /// and stored value. A walk that dropped them left the operands pointing
     /// at pre-rewrite values.
+    /// A store kind's object takes what the load kind of its name reads,
+    /// the x87 store writing 10 of those 16 bytes; the integer kinds alone
+    /// have an integer width.
+    #[test]
+    fn a_store_kinds_object_is_its_load_kinds() {
+        use {LoadKind as L, StoreKind as S};
+        let pairs = [
+            (S::I8, L::I8),
+            (S::I16, L::I16),
+            (S::I32, L::I32),
+            (S::I64, L::I64),
+            (S::F32, L::F32),
+            (S::F64, L::F64),
+            (S::F80, L::F80),
+            (S::F128, L::F128),
+            (S::V128, L::V128),
+            (S::V256, L::V256),
+            (S::V512, L::V512),
+        ];
+        for (s, l) in pairs {
+            assert_eq!(s.object_bytes(), l.bytes(), "{s:?}");
+            assert_eq!(s.int_bytes(), l.int_bytes(), "{s:?}");
+            assert_eq!(s.bytes() == s.object_bytes(), s != S::F80, "{s:?}");
+        }
+        assert_eq!(S::F80.bytes(), 10);
+    }
+
     #[test]
     fn segment_access_operands_are_renumbered() {
         let mut load = Inst::SegLoad {

@@ -1,7 +1,7 @@
 //! Postfix expressions: calls, member access, subscripting,
 //! postfix increment and compound literals (C99 6.5.2).
 
-use super::super::access::{load_kind_for, load_kind_width, load_place, seg_copy_bytes};
+use super::super::access::{load_kind_for, load_place, seg_copy_bytes};
 use super::super::atomic::{RmwOpen, RmwPlace};
 use super::super::types::{
     arg_value_ty, arg_width, extend_scalar_call_result, is_float_ty, is_floating_scalar,
@@ -925,7 +925,7 @@ impl<'a> Walker<'a> {
         let kind = load_kind_for(ty, self.target);
         let vol = self.expr_is_volatile(id);
         let seg = self.access_seg(id, ty)?;
-        let align = self.member_align(obj, field_off, load_kind_width(kind));
+        let align = self.member_align(obj, field_off, u32::from(kind.bytes()));
         Ok(load_place(b, addr, kind, seg, vol, align))
     }
 

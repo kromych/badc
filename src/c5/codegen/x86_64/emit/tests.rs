@@ -1845,6 +1845,39 @@ mod code_mode_tests {
         );
     }
 
+    /// The half-register moves copy a quadword between memory and one half
+    /// of an XMM register; a compiler writes them to spill and fill one.
+    /// With a register source the opcodes are `movhlps` and `movlhps`, so
+    /// that form is refused, as gas and clang refuse it. Bytes from
+    /// clang's assembler.
+    #[test]
+    fn file_scope_x86_half_register_moves() {
+        let bytes = assemble(
+            ".pushsection .t,\"ax\"\n\
+             movlps %xmm0, (%rsp)\n\
+             movlps 40(%rsp), %xmm9\n\
+             movhps %xmm1, 8(%rax,%rcx,4)\n\
+             movhps (%rdi), %xmm2\n\
+             movlpd %xmm1, 112(%rsp)\n\
+             movlpd (%r8), %xmm12\n\
+             movhpd %xmm3, (%rsi)\n\
+             .popsection\n",
+        );
+        #[rustfmt::skip]
+        let want = [
+            0x0f, 0x13, 0x04, 0x24,
+            0x44, 0x0f, 0x12, 0x4c, 0x24, 0x28,
+            0x0f, 0x17, 0x4c, 0x88, 0x08,
+            0x0f, 0x16, 0x17,
+            0x66, 0x0f, 0x13, 0x4c, 0x24, 0x70,
+            0x66, 0x45, 0x0f, 0x12, 0x20,
+            0x66, 0x0f, 0x17, 0x1e,
+        ];
+        assert_eq!(bytes, want);
+        let refused = assemble_err(".pushsection .t,\"ax\"\nmovlps %xmm1, %xmm0\n.popsection\n");
+        assert!(refused.contains("takes a memory operand"), "{refused}");
+    }
+
     /// A branch through a `.set` alias takes the location of the name the
     /// chain ends at and the binding of the name written: a local alias of a
     /// global resolves in place, a global or weak one keeps its relocation at

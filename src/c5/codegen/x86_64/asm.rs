@@ -1502,6 +1502,12 @@ fn sse_mov(name: &str) -> Option<Mnemonic> {
         row("movupd",   0x66, Some(0x10), Some(0x11), 1),
         row("movsd",    0xF2, Some(0x10), Some(0x11), 1),
         row("movss",    0xF3, Some(0x10), Some(0x11), 1),
+        // The half-register moves, between memory and one quadword of the
+        // register.
+        row("movlps",   0x00, Some(0x12), Some(0x13), 1),
+        row("movhps",   0x00, Some(0x16), Some(0x17), 1),
+        row("movlpd",   0x66, Some(0x12), Some(0x13), 1),
+        row("movhpd",   0x66, Some(0x16), Some(0x17), 1),
         row("movntdqa", 0x66, Some(0x2A), None,       2),
         row("movntdq",  0x66, None,       Some(0xE7), 1),
         row("movntps",  0x00, None,       Some(0x2B), 1),
@@ -4875,6 +4881,13 @@ fn encode_bespoke(
             match (xmm(&src), MemRm::of(&src), xmm(&dst), MemRm::of(&dst)) {
                 (Some(sn), _, Some(dn), _) => {
                     let op = dir(load_op, "register")?;
+                    // With a register source the half-register opcodes are
+                    // `movhlps` and `movlhps`.
+                    if map == 1 && matches!(op, 0x12 | 0x16) {
+                        return Err(String::from(
+                            "inline asm: this SSE move takes a memory operand",
+                        ));
+                    }
                     if dn >= 8 || sn >= 8 {
                         code.push(rex(false, dn >= 8, false, sn >= 8));
                     }

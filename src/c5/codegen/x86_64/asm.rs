@@ -3243,12 +3243,13 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // parsed as a register / immediate / memory operand. A name the
         // template defines as a label resolves locally instead. The name may
         // embed operand references (`call helper_%c0`), which are
-        // substituted at emit time, so the text is kept verbatim here.
+        // substituted at emit time, so the text is kept verbatim here. A
+        // register is written with `%`, so a name that spells one is a
+        // symbol too (`call dl`).
         let bare = crate::c5::asm::split_reloc_op(rest).map_or_else(|| String::from(rest), |b| b.0);
         let is_symbol_target = !rest.is_empty()
             && (crate::c5::asm::is_asm_symbol_template(&bare)
                 || crate::c5::asm::is_asm_branch_expr(&bare))
-            && reg_by_name(&bare).is_none()
             && !names.contains(&bare.as_str());
         if (matches!(
             mnem_tok,
@@ -6766,6 +6767,32 @@ mod tests {
             enc(Mnemonic::Mov, Some(AsmRegSize::Quad), &ops),
             [0x4A, 0x8B, 0x04, 0x8D, 0, 0, 0, 0]
         );
+    }
+
+    /// A register is written with `%`, so the target of a direct branch
+    /// that spells one is a symbol, as gas and clang read it: a C function
+    /// named `dl` is called so by a compiler's output. The indirect forms
+    /// keep their register.
+    #[test]
+    fn a_branch_target_that_spells_a_register_is_a_symbol() {
+        for (text, name) in [
+            ("call dl", "dl"),
+            ("jmp rax", "rax"),
+            ("je cl", "cl"),
+            ("callq r8", "r8"),
+        ] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].sym_exprs, [name], "{text}");
+            assert!(insns[0].operands.is_empty(), "{text}");
+        }
+        for text in ["call *%rax", "jmp *%r8"] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert!(insns[0].sym_exprs.is_empty(), "{text}");
+            assert!(
+                matches!(insns[0].operands[0], AsmOpnd::Reg { .. }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

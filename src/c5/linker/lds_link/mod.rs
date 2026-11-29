@@ -582,6 +582,10 @@ enum ChunkSrc {
     Bytes(Vec<u8>),
     /// Fill pattern applied over the range.
     Pad(Vec<u8>),
+    /// The architecture's padding, for a gap the script gave no fill for.
+    ArchPad {
+        code: bool,
+    },
     /// Zero-initialized area reserved for erratum workaround veneers,
     /// written after relocations settle the instruction bytes.
     Veneers,
@@ -1326,7 +1330,16 @@ impl<'a> LdsLinker<'a> {
             if o.shtype == SHT_NOBITS {
                 continue;
             }
-            let mut buf = alloc::vec![0u8; o.size as usize];
+            let held = usize::try_from(o.size)
+                .ok()
+                .and_then(crate::c5::zeroed_bytes);
+            let mut buf = held.ok_or_else(|| {
+                let text = format!(
+                    "output section `{}' is {} bytes, more than this link can hold",
+                    o.name, o.size
+                );
+                link_err(Code::LIMIT, MODULE, &text)
+            })?;
             for (off, len, src) in &o.chunks {
                 let (off, len) = (*off as usize, *len as usize);
                 match src {
@@ -1345,6 +1358,9 @@ impl<'a> LdsLinker<'a> {
                                 buf[off + k] = pat[k % pat.len()];
                             }
                         }
+                    }
+                    ChunkSrc::ArchPad { code } => {
+                        layout::arch_fill(&mut buf[off..off + len], self.machine, *code);
                     }
                     ChunkSrc::Veneers => {}
                 }

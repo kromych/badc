@@ -585,6 +585,24 @@ fn two_objects() -> Vec<LdsObject> {
     ]
 }
 
+/// A gap is padded when the image is written, and a section the process
+/// cannot hold is a limit: a script that moves the location counter 128
+/// TiB inside a section ended the link in a failed allocation.
+#[test]
+fn an_output_section_the_link_cannot_hold_is_a_limit() {
+    let text = "SECTIONS { . = 0x10000; .text : { *(.text*) }\n\
+                .data : { *(.data*) . = . + 0x7fff00000000; } }";
+    let script = parse_linker_script(text).expect("script parses");
+    let refused = link_with_script(&script, two_objects(), &LdsOptions::default())
+        .expect_err("links")
+        .to_string();
+    assert!(
+        refused.contains("more than this link can hold"),
+        "{refused}"
+    );
+    assert!(refused.contains("[B4002]"), "{refused}");
+}
+
 /// The link map is text the link writes for `-Map` and `--print-map`. It
 /// was rendered on every link; it is rendered when the options ask, and
 /// the image does not depend on it.

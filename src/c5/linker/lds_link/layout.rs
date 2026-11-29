@@ -26,39 +26,25 @@ fn fill_pattern(v: u64) -> Vec<u8> {
     be[first..].to_vec()
 }
 
-/// A gap's padding: the script's fill pattern where it gave one, the
-/// architecture's otherwise.
-fn pad_bytes(fill: &Option<Vec<u8>>, machine: u16, code: bool, len: u64) -> Vec<u8> {
-    match fill {
-        Some(f) => f.clone(),
-        None => arch_fill(machine, code, len as usize),
-    }
-}
-
-/// Padding bytes for a gap a script gave no fill for: the architecture's,
-/// a NOP sequence in a code section and zeros everywhere else, so padding
-/// a control-flow
-/// path reaches is not an instruction stream of its own.
-fn arch_fill(machine: u16, code: bool, len: usize) -> Vec<u8> {
-    if !code || len == 0 {
-        return alloc::vec![0u8; len];
-    }
+/// Write the padding of a gap a script gave no fill for over `gap`, which
+/// holds zeros: a NOP sequence in a code section, so padding a control-flow
+/// path reaches is not an instruction stream of its own, and zeros
+/// everywhere else.
+pub(super) fn arch_fill(gap: &mut [u8], machine: u16, code: bool) {
+    let len = gap.len();
     match machine {
-        EM_386 | EM_X86_64 => {
-            let mut v = alloc::vec![0x90u8; len];
+        EM_386 | EM_X86_64 if code => {
+            gap.fill(0x90);
             for k in (0..len.saturating_sub(1)).step_by(2) {
-                v[k] = 0x66;
+                gap[k] = 0x66;
             }
-            v
         }
-        EM_AARCH64 if len.is_multiple_of(4) => {
-            let mut v = Vec::with_capacity(len);
-            for _ in 0..len / 4 {
-                v.extend_from_slice(&[0x1f, 0x20, 0x03, 0xd5]);
+        EM_AARCH64 if code && len.is_multiple_of(4) => {
+            for word in gap.as_chunks_mut::<4>().0 {
+                *word = [0x1f, 0x20, 0x03, 0xd5];
             }
-            v
         }
-        _ => alloc::vec![0u8; len],
+        _ => {}
     }
 }
 
@@ -101,7 +87,6 @@ struct ChunkLayout {
     all_nobits: bool,
     /// Pad bytes are NOPs in a code section.
     code: bool,
-    machine: u16,
 }
 
 impl ChunkLayout {
@@ -109,9 +94,11 @@ impl ChunkLayout {
     /// section is zero fill.
     fn move_to(&mut self, to: u64, pad: bool) {
         if to > self.off && pad && !self.all_nobits {
-            let len = to - self.off;
-            let pad = pad_bytes(&self.fill, self.machine, self.code, len);
-            self.chunks.push((self.off, len, ChunkSrc::Pad(pad)));
+            let src = match &self.fill {
+                Some(pattern) => ChunkSrc::Pad(pattern.clone()),
+                None => ChunkSrc::ArchPad { code: self.code },
+            };
+            self.chunks.push((self.off, to - self.off, src));
         }
         self.off = to;
     }
@@ -289,7 +276,6 @@ impl<'a> LdsLinker<'a> {
             file_bytes: false,
             all_nobits: inputs.all_nobits,
             code: self.section_input_flags(oi) & SHF_EXECINSTR != 0,
-            machine: self.machine,
         };
         self.lay_out_pieces(oi, start, alloc, &mut lay);
         let size = lay.end;

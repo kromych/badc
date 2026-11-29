@@ -128,6 +128,21 @@ pub use runtime::{embedded_compiler_rt, embedded_libc, embedded_runtime, embedde
 #[cfg(feature = "linker")]
 pub use symbol::Linkage;
 
+/// `len` zero bytes, their pages untouched, or `None` where the allocation
+/// fails: `vec![0; len]` ends the process there.
+pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
+    if len == 0 {
+        return Some(alloc::vec::Vec::new());
+    }
+    let layout = core::alloc::Layout::array::<u8>(len).ok()?;
+    // SAFETY: the layout's size is not zero, a null result is checked, and
+    // the vector takes zero bytes with the capacity they were allocated at.
+    unsafe {
+        let bytes = alloc::alloc::alloc_zeroed(layout);
+        (!bytes.is_null()).then(|| alloc::vec::Vec::from_raw_parts(bytes, len, len))
+    }
+}
+
 /// Base offset that separates the code address space from the data /
 /// stack address spaces. Function-pointer values seen by user code are
 /// `CODE_BASE + text_pc`; return addresses pushed by Jsr/Jsri/bootstrap

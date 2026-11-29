@@ -301,6 +301,23 @@ impl Compiler {
         );
     }
 
+    /// Advance to the first token `at` accepts. The input ending before
+    /// one is an error: nothing closes `what`.
+    pub(super) fn skip_to(
+        &mut self,
+        what: &str,
+        mut at: impl FnMut(super::super::token::Tok) -> bool,
+    ) -> Result<(), C5Error> {
+        while !at(self.lex.tk) {
+            if self.lex.tk == 0 {
+                let text = alloc::format!("unterminated {what}");
+                return Err(self.compile_err(Code::SYNTAX, text));
+            }
+            self.next()?;
+        }
+        Ok(())
+    }
+
     /// Skip tokens until the matching close paren. Caller has
     /// just consumed the opening `(`; on exit, `tk` is one past
     /// the matching `)`. Tracks nested parens and stops when the

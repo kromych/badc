@@ -7536,6 +7536,9 @@ impl Compiler {
             if depth == 0 && (tk == ',' || tk == ')') {
                 return Ok(names);
             }
+            if tk == 0 {
+                return Err(self.generic_association_error());
+            }
             if tk == Token::Id && !member && self.symbols[self.lex.curr_id_idx].class != 0 {
                 names.push(self.lex.curr_id_idx);
             }

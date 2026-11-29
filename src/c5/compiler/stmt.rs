@@ -1781,14 +1781,10 @@ impl Compiler {
     /// content is a clobber with no machine effect.
     fn skip_asm_operand_region(&mut self) -> Result<(), C5Error> {
         let mut depth = 0i32;
-        while !(self.lex.tk == ')' && depth == 0) {
-            if self.lex.tk == '(' {
-                depth += 1;
-            } else if self.lex.tk == ')' {
-                depth -= 1;
-            }
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| {
+            depth += i32::from(tk == '(') - i32::from(tk == ')');
+            depth < 0
+        })?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")
     }
@@ -2929,9 +2925,7 @@ impl Compiler {
         let addr_id = self.ast_acc.take();
         self.consume(b')', "`)` expected after asm operand")?;
         // Consume any remaining `: inputs : clobbers` up to the close.
-        while self.lex.tk != ')' as i64 {
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| tk == ')')?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
         let Some(addr) = addr_id else {
@@ -3297,9 +3291,7 @@ impl Compiler {
         let arg_id = self.ast_acc.take();
         self.consume(b')', "`)` expected after aarch64 asm operand")?;
         // Consume any remaining `: inputs : clobbers` up to the close.
-        while self.lex.tk != ')' {
-            self.next()?;
-        }
+        self.skip_to("`asm` statement", |tk| tk == ')')?;
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
         let Some(arg) = arg_id else {
@@ -3330,13 +3322,9 @@ impl Compiler {
         kind: super::super::op::Intrinsic,
     ) -> Result<(), C5Error> {
         // A barrier carries no in/out operand; a `(` would introduce one.
-        while self.lex.tk != ')' {
-            if self.lex.tk == '(' {
-                return Err(
-                    self.compile_err(Code::ASM_SYNTAX, "aarch64 barrier asm takes no operands")
-                );
-            }
-            self.next()?;
+        self.skip_to("`asm` statement", |tk| tk == ')' || tk == '(')?;
+        if self.lex.tk == '(' {
+            return Err(self.compile_err(Code::ASM_SYNTAX, "aarch64 barrier asm takes no operands"));
         }
         self.next()?; // consume ')'
         self.consume(b';', "`;` expected after `asm(...)`")?;
@@ -3383,9 +3371,7 @@ impl Compiler {
         // discarded by paren balance (`skip_attribute_specifiers` writes
         // `pending` state that belongs to a declaration).
         if self.at_fallthrough_statement() {
-            while self.lex.tk != ';' {
-                self.next()?;
-            }
+            self.skip_to("attribute", |tk| tk == ';')?;
             self.next()?;
             let pos = self.ast_src_pos();
             let mark = self

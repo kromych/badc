@@ -4668,6 +4668,55 @@ fn a_comma_operator_of_constants_folds_to_its_right_operand() {
     );
 }
 
+/// Input that ends inside any construct ends the parse with a diagnostic.
+/// Loops that skip tokens to a closing one did not ask for the end of
+/// input: a `_Generic` association's expression and the operand list of
+/// an `asm` hint, barrier or system-register statement left open at the
+/// end of the file never ended. Every prefix of a program holding those
+/// constructs is parsed, for each instruction set.
+#[test]
+fn input_that_ends_inside_a_construct_ends_the_parse() {
+    const BODY: &str = "struct S { int a : 3; int (*p)(void); struct { int b; }; };\n\
+        typedef int (*T)(int);\n\
+        enum E { E0, E1 = sizeof(struct S) };\n\
+        static int g(int x) { return x + 1; }\n\
+        int f(int x) {\n\
+        __label__ out;\n\
+        int v[] = { [1] = 2, [0] = _Generic(x, int: ({ static int (*q)(int) = g; q(1); }), default: 0) };\n\
+        struct S s = { .a = 1, .p = 0, .b = (int)sizeof(struct S) };\n\
+        for (;;) { ASM if (x) goto out; }\n\
+        out:\n\
+        switch (x) { case 1: x += v[0]; __attribute__((fallthrough)); default: x -= s.a; }\n\
+        return x ? x : _Generic((T)0, T: __builtin_choose_expr(1, E1, (x)), default: 2);\n\
+        }\n\
+        int main(void) { return f(1) == 0; }\n";
+    let x86 = "__asm__(\"pause\" : : : \"memory\");";
+    let arm = "unsigned long tp; __asm__(\"yield\" : : : \"memory\"); \
+        __asm__(\"isb\" : : : \"memory\"); __asm__(\"mrs %0, tpidr_el0\" : \"=r\"(tp)); \
+        __asm__(\"msr tpidr_el0, %0\" : : \"r\"(tp));";
+    for (target, asm) in [
+        (crate::Target::LinuxX64, x86),
+        (crate::Target::LinuxAarch64, arm),
+    ] {
+        let src = BODY.replace("ASM", asm);
+        Compiler::with_target(src.clone(), target)
+            .compile()
+            .expect("the whole program compiles");
+        let (parsed, progress) = std::sync::mpsc::channel();
+        let prefixes = src.clone();
+        std::thread::spawn(move || {
+            for cut in 0..prefixes.len() {
+                let _ = Compiler::with_target(prefixes[..cut].to_string(), target).compile();
+                let _ = parsed.send(cut);
+            }
+        });
+        for cut in 0..src.len() {
+            let ended = progress.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(ended.is_ok(), "the parse of {:?} did not end", &src[..cut]);
+        }
+    }
+}
+
 /// A declaration's declarator, a member's and a typedef's name what they
 /// declare (C17 6.7.6p1); the abstract form belongs to a type name and a
 /// prototype's parameter (6.7.7, 6.7.6.3). A grouped abstract declarator

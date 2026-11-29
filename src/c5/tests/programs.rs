@@ -3365,6 +3365,60 @@ fn a_dropped_operands_static_takes_its_relocations_with_it() {
     }
 }
 
+/// C17 6.7.9p19, p21: a brace-enclosed initializer for a subobject
+/// initializes all of it, so a member an earlier designator set and the
+/// list leaves out is zero, as is a pointer the earlier one relocated. A
+/// structure member, an element of an array of structures and, with values
+/// computed at run time, a row of an array kept the earlier value.
+#[test]
+fn a_braced_initializer_starts_its_subobject_over() {
+    let types = "struct in { int a, b; };
+                 struct out { struct in i; int c; };
+                 struct ptrs { void *p[3]; long v; };
+                 int e = 7;
+                 int fn(void) { return 4; }
+                 int id(int v) { return v; }";
+    let objects = [
+        // Static storage, automatic with constants, automatic at run time.
+        ("static", "1", "2", "3"),
+        ("", "1", "2", "3"),
+        ("", "id(1)", "id(2)", "id(3)"),
+    ];
+    for (storage, one, two, three) in objects {
+        let src = format!(
+            "{types}
+             int main(void) {{
+                 {storage} struct out x = {{ .i.a = {one}, .i = {{ .b = {two} }} }};
+                 {storage} struct out y = {{ .i = {{ 5, 6 }}, .c = {three}, .i = {{ .b = {two} }} }};
+                 {storage} struct out xs[2] = {{ [1].i.a = {one}, [1] = {{ .c = {three} }} }};
+                 {storage} int rows[2][2] = {{ [0][0] = {one}, [0] = {{ [1] = {two} }} }};
+                 {storage} struct in ends[3] = {{ [2] = {{ {one}, {two} }}, [0] = {{ .b = {two} }},
+                                                [2] = {{ .a = {three} }} }};
+                 if (x.i.a != 0 || x.i.b != 2 || x.c != 0) return 1;
+                 if (y.i.a != 0 || y.i.b != 2 || y.c != 3) return 2;
+                 if (xs[1].i.a != 0 || xs[1].i.b != 0 || xs[1].c != 3) return 3;
+                 if (rows[0][0] != 0 || rows[0][1] != 2 || rows[1][0] != 0) return 4;
+                 if (ends[2].a != 3 || ends[2].b != 0 || ends[0].a != 0 || ends[0].b != 2) return 5;
+                 return 0;
+             }}"
+        );
+        assert_eq!(run_str(&src), 0, "{storage} {one}");
+    }
+    let relocated = format!(
+        "{types}
+         static struct ptrs one = {{ .p = {{ &e, fn, \"s\" }}, .p = {{ [1] = 0 }}, .v = 5 }};
+         static struct ptrs two[2] = {{ [1].p[2] = &e, [1].p[0] = fn, [1] = {{ .v = 6 }} }};
+         static struct {{ struct ptrs in; long w; }} three = {{ .in.p[1] = \"s\", .in = {{ .v = 7 }}, .w = 8 }};
+         int main(void) {{
+             if (one.p[0] || one.p[1] || one.p[2] || one.v != 5) return 1;
+             if (two[1].p[0] || two[1].p[1] || two[1].p[2] || two[1].v != 6) return 2;
+             if (three.in.p[0] || three.in.p[1] || three.in.p[2] || three.in.v != 7) return 3;
+             return three.w == 8 ? 0 : 4;
+         }}"
+    );
+    assert_eq!(run_str(&relocated), 0);
+}
+
 /// An object alias keeps its declared type; only its symbol binds to the
 /// target's storage.
 #[test]
@@ -8451,6 +8505,31 @@ fn initializer_cost_is_linear_in_element_count() {
         large_sweep > small_sweep * 32,
         "a full sweep per roll-back no longer outgrows the bound \
          ({small_sweep} -> {large_sweep}); the check above proves nothing"
+    );
+}
+
+/// A table of structures, each with a brace-enclosed array of pointers:
+/// a braced member asks of an earlier initializer's relocations in its
+/// own bytes, by slot. It swept every relocation staged so far, the
+/// square of the row count over the table.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_braced_member_of_each_row_asks_only_of_its_own_slots() {
+    let once = |rows: usize| {
+        let mut src =
+            String::from("struct s { const char *names[2]; int v; };\nstruct s tab[] = {\n");
+        for r in 0..rows {
+            src.push_str(&format!("  {{ {{\"a\", \"b\"}}, {r} }},\n"));
+        }
+        src.push_str("};\nint main(void) { return tab[1].v - 1; }\n");
+        crate::c5::compiler::INIT_BOOKKEEPING.with(|c| c.set((0, 0, 0)));
+        let _ = compile_str(&src);
+        crate::c5::compiler::INIT_BOOKKEEPING.with(|c| c.get().0)
+    };
+    let (small, large) = (once(500), once(8000));
+    assert!(
+        large < small.max(500) * 32,
+        "16 times the rows examined {small} -> {large} bookkeeping entries"
     );
 }
 

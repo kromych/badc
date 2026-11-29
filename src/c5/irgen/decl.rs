@@ -149,7 +149,9 @@ impl<'a> Walker<'a> {
             .filter(|e| e.bitfield.is_none())
             .filter_map(|e| {
                 let bytes = match e.value {
-                    RuntimeInitValue::Copy { bytes, .. } => bytes,
+                    RuntimeInitValue::Copy { bytes, .. } | RuntimeInitValue::Zero { bytes } => {
+                        bytes
+                    }
                     RuntimeInitValue::Expr(_) if is_long_double_scalar(e.ty) => 0,
                     // A pointer to a structure shares its band; only a
                     // structure value takes the structure's size.
@@ -182,16 +184,30 @@ impl<'a> Walker<'a> {
             return;
         }
         let dst = b.local_addr(slot);
-        if byte == 0 && !vol {
-            b.mzero(dst, size, SLOT_ALIGN);
-            return;
-        }
-        if mem_transfer_accesses(size, SLOT_ALIGN) > MAX_MEM_FILL_ACCESSES {
+        let stores = byte != 0 || vol;
+        if stores && mem_transfer_accesses(size, SLOT_ALIGN) > MAX_MEM_FILL_ACCESSES {
             let bytes = b.imm(size);
             self.fill_loop(b, dst, bytes, byte, vol);
             return;
         }
-        for (off, width) in mem_transfer_chunks(size, SLOT_ALIGN) {
+        Self::fill_inline(b, dst, (size, SLOT_ALIGN), byte, vol);
+    }
+
+    /// Store `byte` over `size` bytes at `dst`, aligned to `align`: one
+    /// `Mzero` for a zero byte of an object that is not volatile, else a
+    /// store a unit, no byte past `size` written.
+    fn fill_inline(
+        b: &mut SsaBuilder,
+        dst: ValueId,
+        (size, align): (i64, u32),
+        byte: u8,
+        vol: bool,
+    ) {
+        if byte == 0 && !vol {
+            b.mzero(dst, size, align);
+            return;
+        }
+        for (off, width) in mem_transfer_chunks(size, align) {
             let p = if off == 0 {
                 dst
             } else {
@@ -408,6 +424,17 @@ impl<'a> Walker<'a> {
                                     }
                                 }
                             }
+                            continue;
+                        }
+                        RuntimeInitValue::Zero { bytes } => {
+                            let base = b.local_addr(slot);
+                            let dst = if elem.offset == 0 {
+                                base
+                            } else {
+                                b.binop_imm(BinOp::Add, base, elem.offset)
+                            };
+                            let span = (bytes, offset_align(SLOT_ALIGN, elem.offset));
+                            Self::fill_inline(b, dst, span, 0, is_volatile_ty(ty));
                             continue;
                         }
                         RuntimeInitValue::Expr(value) => value,

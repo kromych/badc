@@ -222,6 +222,50 @@ pub(super) enum InitTarget {
     Runtime { local_val: i64, base: i64 },
 }
 
+/// The stores a runtime aggregate initializer has staged, in list order,
+/// and the bytes they write as disjoint spans, end by start.
+#[derive(Default)]
+pub(super) struct RuntimeInitStores {
+    list: Vec<super::super::ast::RuntimeInitElement>,
+    written: alloc::collections::BTreeMap<i64, i64>,
+}
+
+impl RuntimeInitStores {
+    /// Stage `e`, which writes `bytes` bytes.
+    fn push(&mut self, e: super::super::ast::RuntimeInitElement, bytes: i64) {
+        let (mut lo, mut hi) = (e.offset, e.offset + bytes.max(0));
+        self.list.push(e);
+        if let Some((&start, &end)) = self.written.range(..lo).next_back()
+            && end >= lo
+        {
+            (lo, hi) = (start, hi.max(end));
+        }
+        while let Some((&start, &end)) = self.written.range(lo..=hi).next() {
+            self.written.remove(&start);
+            hi = hi.max(end);
+        }
+        if lo < hi {
+            self.written.insert(lo, hi);
+        }
+    }
+
+    /// Whether a staged store writes a byte of `[lo, hi)`.
+    fn writes_into(&self, lo: i64, hi: i64) -> bool {
+        let below = self.written.range(..hi).next_back();
+        below.is_some_and(|(_, &end)| end > lo)
+    }
+
+    pub(super) fn take(&mut self) -> Vec<super::super::ast::RuntimeInitElement> {
+        self.written.clear();
+        core::mem::take(&mut self.list)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.list.clear();
+        self.written.clear();
+    }
+}
+
 /// The sub-object a C99 6.7.8p7 designator list resolves to: its byte
 /// offset and field record, plus the run a GNU `[lo ... hi]` step selects
 /// (`extra` sub-objects after the first, `stride` bytes apart), which the
@@ -1198,13 +1242,12 @@ impl Compiler {
         for k in 0..count {
             let v = self.string_init_elem(lit, k);
             let value = self.ast_emit_int_lit(v, elem_ty);
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: base + (k * lit.elem_bytes) as i64,
-                    value: super::super::ast::RuntimeInitValue::Expr(value),
-                    ty: elem_ty,
-                    bitfield: None,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: base + (k * lit.elem_bytes) as i64,
+                value: super::super::ast::RuntimeInitValue::Expr(value),
+                ty: elem_ty,
+                bitfield: None,
+            });
         }
     }
 
@@ -3594,9 +3637,58 @@ impl Compiler {
             ));
         }
         self.next()?;
+        self.restart_subobject(target, self.structs[struct_id].size);
         self.fill_struct_fields_t(struct_id, target, true)?;
         self.next()?; // consume `}`
         Ok(())
+    }
+
+    /// A brace-enclosed initializer initializes all of its subobject, the
+    /// members it leaves out to zero (C17 6.7.9p21), and overrides what an
+    /// earlier initializer gave a part of it (p19): the `bytes` bytes at
+    /// `target` start over as zero ahead of the list.
+    fn restart_subobject(&mut self, target: InitTarget, bytes: usize) {
+        match target {
+            InitTarget::Data { base } => {
+                let end = (base + bytes).min(self.data.len());
+                if base < end {
+                    if self.init_reloc_in(base, end) {
+                        self.clear_init_relocs_in(base, end);
+                    }
+                    self.data[base..end].fill(0);
+                }
+            }
+            InitTarget::Runtime { base, .. } => self.restart_runtime_subobject(base, bytes as i64),
+        }
+    }
+
+    /// [`Self::restart_subobject`] for a local: a zero fill where a staged
+    /// store wrote into the subobject, which the object's own zero fill
+    /// came before.
+    pub(super) fn restart_runtime_subobject(&mut self, base: i64, bytes: i64) {
+        use super::super::ast::{RuntimeInitElement, RuntimeInitValue};
+        if bytes > 0
+            && self
+                .pending_local_runtime_elements
+                .writes_into(base, base + bytes)
+        {
+            self.stage_runtime_store(RuntimeInitElement {
+                offset: base,
+                value: RuntimeInitValue::Zero { bytes },
+                ty: Ty::Char as i64,
+                bitfield: None,
+            });
+        }
+    }
+
+    /// Stage a store of the local being initialized.
+    pub(super) fn stage_runtime_store(&mut self, e: super::super::ast::RuntimeInitElement) {
+        use super::super::ast::RuntimeInitValue;
+        let bytes = match e.value {
+            RuntimeInitValue::Copy { bytes, .. } | RuntimeInitValue::Zero { bytes } => bytes,
+            RuntimeInitValue::Expr(_) => self.size_of_type(e.ty) as i64,
+        };
+        self.pending_local_runtime_elements.push(e, bytes);
     }
 
     /// A GNU cast to union `struct_id` as a constant initializer at `base`,
@@ -4618,7 +4710,9 @@ impl Compiler {
             // char rows) string literals.
             let elem_size = self.size_of_type(field.ty);
             let region = elem_size * field.array_size as usize;
-            self.clear_init_relocs_in(field_base, field_base + region);
+            if self.init_reloc_in(field_base, field_base + region) {
+                self.clear_init_relocs_in(field_base, field_base + region);
+            }
             for b in &mut self.data[field_base..field_base + region] {
                 *b = 0;
             }
@@ -4874,13 +4968,12 @@ impl Compiler {
             let elem_ty = self.ty;
             self.ast_assign();
             if let Some(value) = value {
-                self.pending_local_runtime_elements
-                    .push(super::super::ast::RuntimeInitElement {
-                        offset: field_base,
-                        value: super::super::ast::RuntimeInitValue::Expr(value),
-                        ty: elem_ty,
-                        bitfield: None,
-                    });
+                self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                    offset: field_base,
+                    value: super::super::ast::RuntimeInitValue::Expr(value),
+                    ty: elem_ty,
+                    bitfield: None,
+                });
             }
             return Ok(true);
         }
@@ -4915,13 +5008,12 @@ impl Compiler {
             } else {
                 None
             };
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: field_base,
-                    value: super::super::ast::RuntimeInitValue::Expr(value),
-                    ty: field.ty,
-                    bitfield,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: field_base,
+                value: super::super::ast::RuntimeInitValue::Expr(value),
+                ty: field.ty,
+                bitfield,
+            });
         }
         Ok(false)
     }
@@ -4993,14 +5085,12 @@ impl Compiler {
                 let v = self.ast_acc;
                 self.ast_assign();
                 if let Some(value) = v {
-                    self.pending_local_runtime_elements.push(
-                        super::super::ast::RuntimeInitElement {
-                            offset: at,
-                            value: super::super::ast::RuntimeInitValue::Expr(value),
-                            ty,
-                            bitfield: None,
-                        },
-                    );
+                    self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                        offset: at,
+                        value: super::super::ast::RuntimeInitValue::Expr(value),
+                        ty,
+                        bitfield: None,
+                    });
                 }
                 Ok(())
             }

@@ -740,11 +740,14 @@ pub(crate) struct SehFunclet {
 /// range designator (`[lo ... hi] = expr`) in an automatic
 /// initializer: the expression is evaluated once into the range's
 /// first span and every further span copies its bytes, matching the
-/// reference compilers' once-evaluation semantics.
+/// reference compilers' once-evaluation semantics. The zero form starts
+/// over a subobject that a brace-enclosed initializer takes after an
+/// earlier initializer wrote into it (C17 6.7.9p19, p21).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum RuntimeInitValue {
     Expr(ExprId),
     Copy { src_off: i64, bytes: i64 },
+    Zero { bytes: i64 },
 }
 
 /// One stored element in a runtime aggregate initializer.

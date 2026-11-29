@@ -2401,7 +2401,7 @@ pub struct Compiler {
     /// The optional `zero_init` is filled by the preceding
     /// `emit_local_array_init` Mcpy-zero prelude (struct path);
     /// the array path has no zero prelude today.
-    pub(super) pending_local_runtime_elements: Vec<super::ast::RuntimeInitElement>,
+    pending_local_runtime_elements: initializer::RuntimeInitStores,
 
     // --- Lex-time scope depth ---
     /// Number of currently-open `break`-eligible scopes
@@ -3564,7 +3564,7 @@ impl Compiler {
             synthetic_ssa_funcs: Vec::new(),
             pending_local_init_ast: None,
             pending_local_aggregate_ast: None,
-            pending_local_runtime_elements: Vec::new(),
+            pending_local_runtime_elements: Default::default(),
             loop_break_depth: 0,
             loop_continue_depth: 0,
             seh_contexts: Vec::new(),

@@ -101,7 +101,7 @@ impl Compiler {
     fn drain_pending_local_init(&mut self) -> super::super::ast::LocalInit {
         let scalar = self.pending_local_init_ast.take();
         let aggregate = self.pending_local_aggregate_ast.take();
-        let runtime_elements = core::mem::take(&mut self.pending_local_runtime_elements);
+        let runtime_elements = self.pending_local_runtime_elements.take();
         if let Some(e) = scalar {
             super::super::ast::LocalInit::Scalar(e)
         } else if !runtime_elements.is_empty() {
@@ -139,7 +139,7 @@ impl Compiler {
     ) -> (
         Option<super::super::ast::ExprId>,
         Option<super::super::ast::LocalInitPrelude>,
-        alloc::vec::Vec<super::super::ast::RuntimeInitElement>,
+        super::initializer::RuntimeInitStores,
     ) {
         (
             self.pending_local_init_ast.take(),
@@ -153,7 +153,7 @@ impl Compiler {
         saved: (
             Option<super::super::ast::ExprId>,
             Option<super::super::ast::LocalInitPrelude>,
-            alloc::vec::Vec<super::super::ast::RuntimeInitElement>,
+            super::initializer::RuntimeInitStores,
         ),
     ) {
         self.pending_local_init_ast = saved.0;
@@ -3155,6 +3155,7 @@ impl Compiler {
         self.next()?; // consume `{`
         let child = &dims[1..];
         let total: i64 = dims.iter().product();
+        self.restart_runtime_subobject(base, total * elem_size);
         // Flat element cursor; designators and entries move it the same
         // way as in `collect_array_initializer`.
         let mut cursor: i64 = 0;
@@ -3297,16 +3298,15 @@ impl Compiler {
         ty: i64,
     ) {
         for k in 1..=extra {
-            self.pending_local_runtime_elements
-                .push(super::super::ast::RuntimeInitElement {
-                    offset: src_off + k * span,
-                    value: super::super::ast::RuntimeInitValue::Copy {
-                        src_off,
-                        bytes: span,
-                    },
-                    ty,
-                    bitfield: None,
-                });
+            self.stage_runtime_store(super::super::ast::RuntimeInitElement {
+                offset: src_off + k * span,
+                value: super::super::ast::RuntimeInitValue::Copy {
+                    src_off,
+                    bytes: span,
+                },
+                ty,
+                bitfield: None,
+            });
         }
     }
 

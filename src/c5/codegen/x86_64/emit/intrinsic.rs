@@ -3044,10 +3044,16 @@ pub(super) fn emit_vec_insert(
         }
         let base = match place_of(alloc, vec) {
             Place::None => rd,
-            b => match materialize_wide(code, w, b, Reg(sa), frame) {
-                Some(r) => r.0,
-                None => return fail("VecInsert: vector has no place"),
-            },
+            b => {
+                let got = match alloc.scalar_as_vector(vec) {
+                    true => materialize_fp(code, b, Reg(sa), frame),
+                    false => materialize_wide(code, w, b, Reg(sa), frame),
+                };
+                match got {
+                    Some(r) => r.0,
+                    None => return fail("VecInsert: vector has no place"),
+                }
+            }
         };
         let mnem = if bytes == 64 {
             "vinserti32x4"
@@ -3180,6 +3186,7 @@ fn emit_vec_insert_gpr(
     if blank != Some(true) && !matches!(base, Place::None) {
         let got = match (w, bytes) {
             (_, 8) => materialize_fp(code, base, Reg(rd), frame),
+            _ if alloc.scalar_as_vector(vec) => materialize_fp(code, base, Reg(rd), frame),
             (VecWidth::V128, _) => materialize_v128(code, base, Reg(rd), frame),
             _ => materialize_wide(code, w, base, Reg(rd), frame),
         };

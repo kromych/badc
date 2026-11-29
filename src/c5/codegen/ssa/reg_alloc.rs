@@ -389,6 +389,14 @@ impl Allocation {
         produces_fp_result(inst) || self.fp_const.get(v as usize).copied().unwrap_or(false)
     }
 
+    /// Whether `v` is a scalar where an instruction reads it as a vector
+    /// operand: its place holds 8 bytes, the low lane, and a scalar load of
+    /// it clears the lanes above. A 16-byte load of its slot reads another
+    /// value's cell.
+    pub(crate) fn scalar_as_vector(&self, v: ValueId) -> bool {
+        self.wide.get(v as usize) == Some(&VecWidth::Scalar)
+    }
+
     /// True when no consumer of `v` reads its bits above bit 31, so a
     /// 32-bit widening of it produces bits nothing observes. Unknown
     /// values count as observed.

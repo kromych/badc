@@ -1453,7 +1453,9 @@ fn emit_vec_insert(
     let base = place_of(alloc, vec);
     if blank != Some(true) && !matches!(base, Place::None) {
         let qn = match bytes {
-            16 => materialize_v128(code, base, qd, frame, scratch.secondary),
+            16 if !alloc.scalar_as_vector(vec) => {
+                materialize_v128(code, base, qd, frame, scratch.secondary)
+            }
             _ => materialize_fp(code, base, qd, frame),
         };
         let Some(qn) = qn else {

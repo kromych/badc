@@ -118,6 +118,7 @@ impl Fixture {
 /// `.unverified(RUNNERS)` or `.skip(RUNNERS, why)` for the runners it stays
 /// off.
 pub(super) const FIXTURES: &[Fixture] = &[
+    row("two_stored_doubles_read_as_a_vector.c", 0),
     row("frame_without_pointer_borrows.c", 0),
     row("frame_slots_without_a_red_zone.c", 0),
     row("hfa_argument_ahead_of_narrow_stack_arguments.c", 0),

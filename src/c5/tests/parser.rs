@@ -4680,11 +4680,11 @@ fn a_type_past_the_object_size_limit_is_refused() {
         "typedef char T[0x4000000000000000]; typedef T U[8]; int main(void) { return 0; }",
         "struct A { char x[0x400000000000]; }; struct B { struct A a[8]; }; int main(void) { return 0; }",
         "struct A { char x[0x400000000000]; }; struct B { struct A a, b, c; }; int main(void) { return 0; }",
-        "union U { char c; long x[0x100000000000]; }; int main(void) { return 0; }",
+        "union U { char c; long long x[0x100000000000]; }; int main(void) { return 0; }",
         "extern char a[0x7fffffffffffffff]; int main(void) { return (int)sizeof a; }",
-        "int main(void) { return (int)sizeof(long[0x10000000][0x10000000]); }",
+        "int main(void) { return (int)sizeof(long long[0x10000000][0x10000000]); }",
         "int f(short (*p)[0x400000000000][2]) { return (int)sizeof *p; } int main(void) { return 0; }",
-        "int main(void) { static long a[0x100000000000]; return (int)sizeof a; }",
+        "int main(void) { static long long a[0x100000000000]; return (int)sizeof a; }",
         "char g[0x800000000000]; int main(void) { return 0; }",
     ] {
         expect_compile_error(src, "is too large");

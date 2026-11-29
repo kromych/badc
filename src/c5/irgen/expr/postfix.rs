@@ -364,11 +364,7 @@ impl<'a> Walker<'a> {
             if variadic
                 && is_struct_value_ty(ty_tag)
                 && self.struct_size(ty_tag) <= 8
-                && !self.agg_arg_in_regs(args.conv, ty_tag, |c| {
-                    c.is_empty()
-                        || c.iter()
-                            .any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
-                })
+                && self.agg_arg_rides_as_integer(args.conv, ty_tag)
             {
                 let vol = is_volatile_ty(ty_tag) || self.expr_is_volatile(args.exprs[i]);
                 args.vals[i] = self.small_aggregate_bits(b, args.vals[i], ty_tag, vol);
@@ -454,25 +450,24 @@ impl<'a> Walker<'a> {
         true
     }
 
-    /// Whether a by-value aggregate argument of `ty` is passed in registers
-    /// on `conv`'s ABI whose classes satisfy `test`: an empty list is an
-    /// aggregate passed in nothing, an SSE or vector class the SIMD bank.
-    fn agg_arg_in_regs(
-        &self,
-        conv: crate::c5::codegen::CallConv,
-        ty: i64,
-        test: impl FnOnce(&[RegClass]) -> bool,
-    ) -> bool {
+    /// Whether a by-value aggregate argument of `ty`, at most an eightbyte,
+    /// is passed on `conv`'s ABI as its bytes in one general-purpose
+    /// register. Not one the ABI gives no register (an empty aggregate), the
+    /// SIMD bank, or memory: System V 3.2.3 sends an aggregate with an
+    /// unaligned field there whatever its size.
+    fn agg_arg_rides_as_integer(&self, conv: crate::c5::codegen::CallConv, ty: i64) -> bool {
+        use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
         let Some(desc) =
             crate::c5::compiler::host_abi_agg_desc_conv(self.structs, self.target, conv, ty)
         else {
-            return false;
+            return true;
         };
-        let abi = self.target.abi_for(conv);
-        matches!(
-            crate::c5::codegen::abi_classify::classify_aggregate(&desc, abi, false),
-            crate::c5::codegen::abi_classify::AggClass::Regs(ref c) if test(c)
-        )
+        match classify_aggregate(&desc, self.target.abi_for(conv), false) {
+            AggClass::Regs(c) => {
+                !c.is_empty() && !(c.iter()).any(|r| matches!(r, RegClass::Sse | RegClass::Vector))
+            }
+            _ => false,
+        }
     }
 
     /// Record argument `i`'s host-ABI aggregate layout in `aggs`, which

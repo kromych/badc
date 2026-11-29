@@ -14365,6 +14365,48 @@ fn variadic_aggregates_cross_the_system_compiler_boundary() {
     );
 }
 
+// A packed aggregate passed through `...` crosses the system compiler
+// boundary both ways. System V AMD64 3.2.3 sends an aggregate with an
+// unaligned field to memory whatever its size; one of at most eight bytes
+// rode in a general-purpose register at a variadic call, so the callee read
+// the stack past it. AAPCS64 has no such class.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn variadic_packed_aggregates_cross_the_system_compiler_boundary() {
+    let Some(cc) = host_cc() else {
+        eprintln!(
+            "skipping variadic_packed_aggregates_cross_the_system_compiler_boundary: \
+             no system C compiler"
+        );
+        return;
+    };
+    let common = "#include <stdarg.h>\n\
+        typedef long long ll;\n\
+        struct in { unsigned short s; int i; } __attribute__((packed));\n\
+        struct odd { char c; struct in n; };\n\
+        struct pk { char c; int i; } __attribute__((packed));\n\
+        struct pd { char c; double d; } __attribute__((packed));\n\
+        static ll packed(int n, ...)\n\
+        { va_list ap; va_start(ap, n);\n\
+          struct odd o = va_arg(ap, struct odd); struct pk p = va_arg(ap, struct pk);\n\
+          struct pd q = va_arg(ap, struct pd); ll t = va_arg(ap, ll); va_end(ap);\n\
+          return o.c + o.n.s * 10 + o.n.i * 100 + p.c * 1000 + p.i * 10000\n\
+            + (ll)(q.d * 4) * 100000 + q.c * 3 + t * 7 + n; }\n\
+        static ll packed_after(ll r0, ll r1, ll r2, ll r3, ll r4, ...)\n\
+        { va_list ap; va_start(ap, r4);\n\
+          struct pk p = va_arg(ap, struct pk); ll t = va_arg(ap, ll);\n\
+          struct odd o = va_arg(ap, struct odd); va_end(ap);\n\
+          return p.c + p.i * 10 + t * 100 + o.c * 1000 + o.n.s * 10000 + o.n.i * 100000\n\
+            + r0 + r4; }\n\
+        struct fns { ll (*packed)(int, ...); ll (*packed_after)(ll, ll, ll, ll, ll, ...); };\n\
+        static int drive(const struct fns *f, int base)\n\
+        { struct odd o = { 1, { 2, 3 } }; struct pk p = { 4, 5 }; struct pd q = { 6, 1.5 };\n\
+          if (f->packed(9, o, p, q, 8LL) != 654404) return base + 1;\n\
+          if (f->packed_after(1, 0, 0, 0, 7, p, 6LL, o) != 321662) return base + 2;\n\
+          return 0; }\n";
+    drive_across_the_system_compiler(&cc, "va-packed-interop", common, "packed, packed_after");
+}
+
 // `va_arg` of an aggregate with floating-point members crosses the system
 // compiler boundary both ways. AAPCS64 passes an HFA in the SIMD registers,
 // one per element, and a Linux callee reads each element from its own

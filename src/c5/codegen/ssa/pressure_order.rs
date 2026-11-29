@@ -17,10 +17,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::liveness::BlockLiveness;
-use super::reg_alloc::{
-    BankCapacity, compute_use_counts, for_each_operand, operands_read, produces_fp_result,
-    produces_pred_result, produces_value,
-};
+use super::operands::{compute_use_counts, for_each_operand, operands_read};
+use super::reg_alloc::{BankCapacity, produces_fp_result, produces_pred_result, produces_value};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 /// A bank index per value: 0 integer, 1 floating-point and vector.

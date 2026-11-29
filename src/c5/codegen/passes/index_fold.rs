@@ -197,14 +197,14 @@ fn dead(func: &FunctionSsa, counts: &[u32], inst: &Inst, i: usize) -> bool {
 }
 
 fn use_counts(func: &FunctionSsa) -> Vec<u32> {
-    let mut counts = crate::c5::codegen::ssa::reg_alloc::operand_reads(func);
+    let mut counts = crate::c5::codegen::ssa::operands::operand_reads(func);
     // A pure value nothing reads goes with the emit's dead-pure skip, and
     // its operands lose that use.
     let mut dead: Vec<usize> = (0..counts.len())
         .filter(|&i| counts[i] == 0 && func.is_pure(&func.insts[i]))
         .collect();
     while let Some(i) = dead.pop() {
-        crate::c5::codegen::ssa::reg_alloc::for_each_operand(&func.insts[i], |v| {
+        crate::c5::codegen::ssa::operands::for_each_operand(&func.insts[i], |v| {
             if let Some(c) = counts.get_mut(v as usize)
                 && *c > 0
             {
@@ -640,7 +640,7 @@ pub(crate) fn rebase_on_steps(func: &mut FunctionSsa) {
         }
     }
     // A step nothing reads would be set only for the rebased accesses.
-    let live = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let live = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     steps.retain(|s| live[s.1 as usize] > 0);
     if steps.is_empty() {
         return;

@@ -1407,7 +1407,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
     if func.has_seh() {
         return;
     }
-    let uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let reads = |inst: &Inst| {
         matches!(
             inst,

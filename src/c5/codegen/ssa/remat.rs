@@ -19,10 +19,8 @@ use alloc::vec::Vec;
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 use super::Target;
 use super::mem2reg::{SuccGraph, predecessors};
-use super::reg_alloc::{
-    block_weights, compute_use_counts, drop_unread_incomes, for_each_operand, is_call_site,
-    operands_read, tls_addr_is_call,
-};
+use super::operands::{compute_use_counts, for_each_operand, operands_read};
+use super::reg_alloc::{block_weights, drop_unread_incomes, is_call_site, tls_addr_is_call};
 use super::tape::{At, Insertion};
 
 const NO_BLOCK: BlockId = BlockId::MAX;

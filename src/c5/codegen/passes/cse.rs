@@ -35,9 +35,9 @@
 //! tape-order rewrite consumes it, so no hash order reaches the output.
 
 use crate::c5::codegen::ssa::liveness::BlockLiveness;
+use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand, operands_read};
 use crate::c5::codegen::ssa::reg_alloc::{
-    BankCapacity, compute_use_counts, for_each_operand, operands_read, produces_fp_result,
-    produces_pred_result, produces_value,
+    BankCapacity, produces_fp_result, produces_pred_result, produces_value,
 };
 use crate::c5::ir::{
     BinOp, BitCountOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, Marks, NO_VALUE,

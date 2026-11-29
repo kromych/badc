@@ -265,7 +265,7 @@ enum LiveSets {
 }
 
 /// Whether instruction `idx`'s operands count as read: `reads` from
-/// [`super::reg_alloc::operands_read`], every instruction past its end.
+/// [`super::operands::operands_read`], every instruction past its end.
 fn reads_at(reads: &[bool], idx: ValueId) -> bool {
     reads.get(idx as usize).copied().unwrap_or(true)
 }
@@ -273,7 +273,7 @@ fn reads_at(reads: &[bool], idx: ValueId) -> bool {
 /// `inst`'s operands that are emitted values: one whose instruction emits
 /// nothing (`reads` clear for it) holds no place, so it keeps nothing live.
 fn for_each_read_operand(inst: &Inst, reads: &[bool], mut f: impl FnMut(ValueId)) {
-    super::reg_alloc::for_each_operand(inst, |op| {
+    super::operands::for_each_operand(inst, |op| {
         if reads_at(reads, op) {
             f(op);
         }
@@ -289,12 +289,12 @@ impl BlockLiveness {
     /// [`Self::compute_reading`] over the reads the emitted instructions make.
     #[cfg(test)]
     pub(crate) fn compute(func: &FunctionSsa) -> Self {
-        let counts = super::reg_alloc::compute_use_counts(func);
-        Self::compute_reading(func, &super::reg_alloc::operands_read(func, &counts))
+        let counts = super::operands::compute_use_counts(func);
+        Self::compute_reading(func, &super::operands::operands_read(func, &counts))
     }
 
     /// The live sets when instruction `i`'s operands are read iff
-    /// `reads[i]` ([`super::reg_alloc::operands_read`]).
+    /// `reads[i]` ([`super::operands::operands_read`]).
     pub(crate) fn compute_reading(func: &FunctionSsa, reads: &[bool]) -> Self {
         let nblocks = func.blocks.len();
         let n = func.insts.len();
@@ -622,7 +622,7 @@ pub(crate) struct Liveness {
     /// Drives the O(1) `block_has_use_after` query.
     last_use_pos: Vec<u32>,
     /// Per instruction: whether its operands are read
-    /// ([`super::reg_alloc::operands_read`]).
+    /// ([`super::operands::operands_read`]).
     reads: Vec<bool>,
 }
 
@@ -630,8 +630,8 @@ impl Liveness {
     /// [`Self::compute_reading`] over the reads the emitted instructions make.
     #[cfg(test)]
     pub(crate) fn compute(func: &FunctionSsa) -> Self {
-        let counts = super::reg_alloc::compute_use_counts(func);
-        Self::compute_reading(func, super::reg_alloc::operands_read(func, &counts))
+        let counts = super::operands::compute_use_counts(func);
+        Self::compute_reading(func, super::operands::operands_read(func, &counts))
     }
 
     /// The liveness when instruction `i`'s operands are read iff `reads[i]`.
@@ -1789,9 +1789,9 @@ mod tests {
             universe: dense.universe.clone(),
             live: LiveSets::Sparse(BlockLiveness::solve_sparse(
                 &func,
-                &super::super::reg_alloc::operands_read(
+                &super::super::operands::operands_read(
                     &func,
-                    &super::super::reg_alloc::compute_use_counts(&func),
+                    &super::super::operands::compute_use_counts(&func),
                 ),
                 &graph,
                 &dense.rank,
@@ -2034,8 +2034,8 @@ mod tests {
                 blk(3..4, Terminator::Return(Some(3))),
             ],
         );
-        let counts = super::super::reg_alloc::compute_use_counts(&func);
-        let reads = super::super::reg_alloc::operands_read(&func, &counts);
+        let counts = super::super::operands::compute_use_counts(&func);
+        let reads = super::super::operands::operands_read(&func, &counts);
         let graph = super::super::mem2reg::SuccGraph::new(&func);
         let dense = BlockLiveness::compute_reading(&func, &reads);
         assert!(!dense.live_in(1, 0) && dense.live_in(2, 0));
@@ -2053,8 +2053,8 @@ mod tests {
     #[test]
     fn both_solutions_skip_the_reads_of_a_skipped_instruction() {
         let func = read_only_by_a_skipped_instruction(true);
-        let counts = super::super::reg_alloc::compute_use_counts(&func);
-        let reads = super::super::reg_alloc::operands_read(&func, &counts);
+        let counts = super::super::operands::compute_use_counts(&func);
+        let reads = super::super::operands::operands_read(&func, &counts);
         let graph = super::super::mem2reg::SuccGraph::new(&func);
         let dense = BlockLiveness::compute_reading(&func, &reads);
         assert_eq!(dense.universe, [2]);

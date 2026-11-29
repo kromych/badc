@@ -25,7 +25,7 @@
 //! Rewrites are in place: the tape neither grows nor renumbers, and the
 //! parts drop out through the allocator's dead-pure scan.
 
-use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, StoreKind, ValueId};
 use alloc::vec::Vec;
 

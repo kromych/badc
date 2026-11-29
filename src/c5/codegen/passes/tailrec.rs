@@ -51,7 +51,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::inline::{map_v, remap_inst_operands, remap_terminator};
-use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+use crate::c5::codegen::ssa::operands::for_each_operand;
 use crate::c5::ir::{
     BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };

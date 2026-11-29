@@ -1446,7 +1446,7 @@ pub(super) fn page_only_data(
                 folded[*addr as usize] = true;
                 whole[*value as usize] = true;
             }
-            _ => super::ssa::reg_alloc::for_each_operand(inst, |op| whole[op as usize] = true),
+            _ => super::ssa::operands::for_each_operand(inst, |op| whole[op as usize] = true),
         }
     }
     for block in &func.blocks {

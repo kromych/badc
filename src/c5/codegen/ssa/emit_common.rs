@@ -4103,7 +4103,7 @@ mod tests {
     #[test]
     fn entry_read_run_ends_at_the_first_register_write() {
         use super::super::super::ir::{Block, FunctionSsa, Inst, StoreKind, Terminator};
-        use super::super::reg_alloc::compute_use_counts;
+        use super::super::operands::compute_use_counts;
         let part = |idx| Inst::ParamPart {
             idx,
             part: 0,

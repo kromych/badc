@@ -130,7 +130,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// nothing outside them reads, and each phi there that is read takes the
 /// same value over either arm. Returns whether any terminator changed.
 pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, for_each_operand};
+    use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand};
     let block_of = block_index(func);
     let n = func.insts.len();
     // A value read outside its block other than by a phi on an edge out
@@ -252,7 +252,7 @@ pub(crate) fn fold_converging_arms(func: &mut FunctionSsa) -> bool {
 /// symbol address, a range-settled comparison), so stripping it any
 /// earlier starves them.
 pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, for_each_operand};
+    use crate::c5::codegen::ssa::operands::{compute_use_counts, for_each_operand};
     use crate::c5::ir::{BinOp, LoadKind};
     // `(lhs, negate)` when `v` is an integer zero test of `lhs`;
     // `negate` for the `==` form, which inverts the branch sense.
@@ -448,7 +448,8 @@ fn narrow_param(func: &FunctionSsa, v: crate::c5::ir::ValueId) -> bool {
 ///
 /// Runs after [`strip_zero_test_conds`], which leaves the low-word test.
 pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> bool {
-    use crate::c5::codegen::ssa::reg_alloc::{compute_use_counts, flags_survive};
+    use crate::c5::codegen::ssa::operands::compute_use_counts;
+    use crate::c5::codegen::ssa::reg_alloc::flags_survive;
     use crate::c5::ir::BinOp;
     let uses = compute_use_counts(func);
     let mut changed = false;
@@ -535,7 +536,7 @@ pub(crate) fn low_word_xor_to_compare(func: &mut FunctionSsa, is_x86: bool) -> b
 pub(crate) fn test_decrements(func: &mut FunctionSsa) {
     use crate::c5::codegen::ssa::liveness::{self, AT_END};
     use crate::c5::codegen::ssa::mem2reg::{predecessors, successors};
-    use crate::c5::codegen::ssa::reg_alloc::compute_use_counts;
+    use crate::c5::codegen::ssa::operands::compute_use_counts;
     use crate::c5::codegen::ssa::tape::{self, At, Insertion};
     use crate::c5::ir::{BinOp, NO_VALUE, ValueId};
     let live = compute_use_counts(func);

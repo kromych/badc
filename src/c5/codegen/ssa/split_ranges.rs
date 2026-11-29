@@ -140,7 +140,7 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
             {
                 continue;
             }
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if op == NO_VALUE || op as usize >= n || !spilled(op) {
                     return;
                 }
@@ -290,7 +290,7 @@ fn plan_heads(func: &FunctionSsa, alloc: &Allocation) -> Vec<Head> {
             }
             // A read past the block's copy point is the copy's.
             let counted = end.is_none_or(|e| idx <= e);
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if counted && (op as usize) < n && is_open[op as usize] {
                     reads[op as usize] += 1;
                 }
@@ -450,7 +450,7 @@ pub(super) fn spill_traffic_by_block(func: &FunctionSsa, alloc: &Allocation) -> 
                 let moved = saves.len() + saves.iter().filter(|s| !s.stored).count();
                 *total = total.saturating_add(wb.saturating_mul(moved as u64));
             }
-            super::reg_alloc::for_each_operand(inst, |op| {
+            super::operands::for_each_operand(inst, |op| {
                 if spilled(op) {
                     *total = total.saturating_add(wb);
                 }

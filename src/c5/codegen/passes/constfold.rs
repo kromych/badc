@@ -39,7 +39,8 @@
 //! in-place, so `inst_src` / `f32_values` stay parallel. Operand
 //! `Imm`s made dead are reaped by the emit's use-count DCE.
 
-use crate::c5::codegen::ssa::reg_alloc::{for_each_operand, operand_reads, produces_fp_result};
+use crate::c5::codegen::ssa::operands::{for_each_operand, operand_reads};
+use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
 use crate::c5::ir::{
     BinOp, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId, is_comparison_op,
 };

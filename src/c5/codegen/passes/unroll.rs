@@ -1263,7 +1263,7 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+    use crate::c5::codegen::ssa::operands::for_each_operand;
     use crate::c5::ir::{BinOp, LoadKind, StoreKind};
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {

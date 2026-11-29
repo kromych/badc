@@ -607,7 +607,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
                     // Everything else -- asm, atomics, intrinsics, phis,
                     // segment accesses, non-address arithmetic -- launders
                     // or retains the address.
-                    super::reg_alloc::for_each_operand(other, |v| {
+                    super::operands::for_each_operand(other, |v| {
                         if let Some((base, _)) = base_of(v) {
                             escaped.insert(pc, base);
                         }

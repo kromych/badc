@@ -869,7 +869,7 @@ pub(crate) fn compute_live_sets(
             }
             // An address keeps its referent only if emitted: the use counts
             // behind the emitters' dead-code skip.
-            let counts = super::reg_alloc::compute_use_counts(f);
+            let counts = super::operands::compute_use_counts(f);
             for blk in &f.blocks {
                 for i in blk.inst_range.clone() {
                     match &f.insts[i as usize] {

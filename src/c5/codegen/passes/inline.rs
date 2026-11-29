@@ -42,7 +42,7 @@ use alloc::vec::Vec;
 use crate::c5::codegen::Abi;
 use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
 use crate::c5::codegen::ssa::emit_common::ExternFnTarget;
-use crate::c5::codegen::ssa::reg_alloc::for_each_operand;
+use crate::c5::codegen::ssa::operands::for_each_operand;
 use crate::c5::diag::{Code, Level, Sink};
 use crate::c5::ir::{
     AsmConstraint, BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
@@ -4775,8 +4775,8 @@ const SELF_INLINE_GROWTH: usize = 4;
 
 /// The most values live across one of the function's own recursive calls.
 fn live_across_self_calls(f: &FunctionSsa) -> usize {
-    use crate::c5::codegen::ssa::{liveness::Liveness, reg_alloc};
-    let reads = reg_alloc::operands_read(f, &reg_alloc::compute_use_counts(f));
+    use crate::c5::codegen::ssa::{liveness::Liveness, operands};
+    let reads = operands::operands_read(f, &operands::compute_use_counts(f));
     let ent = f.ent_pc;
     let own = |i: &Inst| matches!(i, Inst::Call { target_pc, .. } if *target_pc == ent);
     (Liveness::compute_reading(f, reads)

@@ -107,7 +107,7 @@ struct Conversion {
 /// them go into the tape in one insertion.
 fn convert_all(func: &mut FunctionSsa, target: Target) -> bool {
     let preds = predecessors(func);
-    let uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let mut converted = alloc::vec![false; func.blocks.len()];
     let mut plan: Vec<Conversion> = Vec::new();
     for head in 0..func.blocks.len() as BlockId {

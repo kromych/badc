@@ -757,7 +757,7 @@ fn param_reextend_kinds(func: &FunctionSsa) -> Vec<Option<LoadKind>> {
         }
     };
     for inst in &func.insts {
-        crate::c5::codegen::ssa::reg_alloc::for_each_operand(inst, |v| bump(&mut use_counts, v));
+        crate::c5::codegen::ssa::operands::for_each_operand(inst, |v| bump(&mut use_counts, v));
     }
     for block in &func.blocks {
         block
@@ -1208,7 +1208,7 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
         }
     }
     // Per phi: its normalization and the blocks where one is read.
-    let uses = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let uses = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let mut norm_of: Vec<Option<(Norm, Vec<BlockId>)>> = alloc::vec![None; n];
     for (i, inst) in func.insts.iter().enumerate() {
         if let Some((v, norm)) = Norm::of(inst)

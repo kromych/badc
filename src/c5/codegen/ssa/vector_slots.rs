@@ -603,7 +603,7 @@ fn split_wide_reads(func: &mut FunctionSsa) {
 pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
     zero_high_lanes(func);
     fp_lane_reads(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let lane_load = |inst: &Inst| {
         matches!(
             inst,
@@ -663,7 +663,7 @@ pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
 /// A 64-bit lane of a 16-byte vector that only a bit cast to a double
 /// reads, read as the double (`FpCast { BitsFp }` of a `VecExtract`).
 fn fp_lane_reads(func: &mut FunctionSsa) {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     for v in 0..func.insts.len() {
         let Inst::FpCast {
             kind: super::super::ir::FpCastKind::BitsFp,
@@ -707,7 +707,7 @@ fn bits_of_pair(func: &FunctionSsa, v: ValueId) -> Option<ValueId> {
 /// insert into the low lane of a vector of no value, each read once: the
 /// vector under the low insert becomes the zero and the high insert a copy.
 fn zero_high_lanes(func: &mut FunctionSsa) {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let half = |k: StoreKind| matches!(k, StoreKind::I64 | StoreKind::F64);
     let sites: Vec<(usize, ValueId, ValueId)> = (func.insts.iter().enumerate())
         .filter_map(|(v, inst)| {

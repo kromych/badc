@@ -309,9 +309,9 @@ fn plan_of(func: &FunctionSsa, target: Target, fixed: FixedRegs, frame: bool) ->
         return Vec::new();
     }
     let weights = super::reg_alloc::block_weights(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let fp_imm = if frame {
-        let reads = super::reg_alloc::operands_read(func, &uses);
+        let reads = super::operands::operands_read(func, &uses);
         super::reg_alloc::fp_constants(func, target, &reads)
     } else {
         Vec::new()
@@ -567,7 +567,7 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
         .collect();
     let bound = sym_of(&func.extern_imm_data_refs);
     let weights = super::reg_alloc::block_weights(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let succ = super::mem2reg::SuccGraph::new(func);
     let block_writes = |b: BlockId| {
         (func.blocks[b as usize].inst_range.clone())
@@ -870,7 +870,7 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
     }
     let block_of = block_of(func);
     let weights = super::reg_alloc::block_weights(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     // Where each value is available once the plan stands: its block, or
     // the destination it moves to, with its position there; and whether
     // it moves, its copy then preceding any later one at that position.
@@ -1086,7 +1086,7 @@ fn losing_copies(
                 continue;
             }
             charge(v, weights[b]);
-            super::reg_alloc::for_each_operand(inst, |o| charge(o, weights[b]));
+            super::operands::for_each_operand(inst, |o| charge(o, weights[b]));
         }
         block.terminator.for_each_operand(|o| charge(o, weights[b]));
     }
@@ -1945,7 +1945,7 @@ mod tests {
         let mut f = loop_func(vec![Inst::ImmData(0x20), load(BODY), sink(BODY + 1)]);
         let hoists = plan(&f, Target::LinuxAarch64);
         apply(&mut f, &hoists);
-        let uses = super::super::reg_alloc::compute_use_counts(&f);
+        let uses = super::super::operands::compute_use_counts(&f);
         let site = f.blocks[2]
             .inst_range
             .clone()

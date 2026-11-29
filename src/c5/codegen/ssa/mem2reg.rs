@@ -107,7 +107,7 @@ fn candidate_slots(func: &FunctionSsa) -> BTreeSet<i64> {
 /// spliced call leaves for an argument it passed by address, makes none.
 pub(crate) fn address_free_slots(func: &FunctionSsa) -> BTreeSet<i64> {
     let mut slots = candidate_slots(func);
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::LocalAddr(off) = inst
             && uses.get(v).is_none_or(|&n| n > 0)
@@ -808,7 +808,7 @@ impl SlotEscape {
         let nblocks = func.blocks.len();
         let mut rank: alloc::collections::BTreeMap<i64, usize> =
             alloc::collections::BTreeMap::new();
-        let uses = super::reg_alloc::compute_use_counts(func);
+        let uses = super::operands::compute_use_counts(func);
         for (v, inst) in func.insts.iter().enumerate() {
             if let Inst::LocalAddr(off) = inst
                 && candidates.contains(off)
@@ -1195,8 +1195,8 @@ pub(crate) fn zero_read_undefs(func: &mut FunctionSsa) {
         return;
     }
     drop_undefined_stores(func);
-    let counts = super::reg_alloc::compute_use_counts(func);
-    let reads = super::reg_alloc::operands_read(func, &counts);
+    let counts = super::operands::compute_use_counts(func);
+    let reads = super::operands::operands_read(func, &counts);
     let lows: BTreeSet<ValueId> = func
         .insts
         .iter()
@@ -1235,7 +1235,7 @@ fn drop_undefined_stores(func: &mut FunctionSsa) {
     if !func.insts.iter().any(|i| matches!(i, Inst::Undef)) {
         return;
     }
-    let counts = super::reg_alloc::compute_use_counts(func);
+    let counts = super::operands::compute_use_counts(func);
     for v in 0..func.insts.len() {
         if let Inst::StoreLocal {
             value,
@@ -1260,7 +1260,7 @@ fn undefine_covered_zeros(func: &mut FunctionSsa) {
     {
         return;
     }
-    let counts = super::reg_alloc::compute_use_counts(func);
+    let counts = super::operands::compute_use_counts(func);
     let zeros: Vec<ValueId> = func
         .insts
         .iter()
@@ -2017,7 +2017,7 @@ enum Arm {
 /// blocks with no other predecessor, as an inlined aggregate return's
 /// merge reaches the caller's copy.
 fn split_address_phi_loads(func: &mut FunctionSsa) -> bool {
-    let uses = super::reg_alloc::compute_use_counts(func);
+    let uses = super::operands::compute_use_counts(func);
     let preds = predecessors(func);
     let quiet = |inst: &Inst| {
         inst.is_pure()
@@ -2289,7 +2289,7 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
             }
             _ => None,
         };
-        super::reg_alloc::for_each_operand(inst, |op| {
+        super::operands::for_each_operand(inst, |op| {
             // The address operand once; a stored address escapes.
             if through == Some(op) {
                 through = None;

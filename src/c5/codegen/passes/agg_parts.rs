@@ -411,7 +411,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     // The parts are read at the head of the entry block and stored past
     // the reads opening it, so the entry parallel copy places every read
     // (`emit_common::entry_read_run`).
-    let counts = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(func);
+    let counts = crate::c5::codegen::ssa::operands::compute_use_counts(func);
     let reads = crate::c5::codegen::ssa::emit_common::entry_read_run(func, &counts);
     let store_at = reads.last().map_or(entry_at, |&v| At::After(v as ValueId));
     let mut stores = Vec::new();
@@ -949,7 +949,7 @@ mod tests {
                 .filter(|&&v| matches!(f.insts[v], Inst::ParamPart { .. }))
                 .count();
             assert!(parts >= 2, "{target:?}: {t}");
-            let counts = crate::c5::codegen::ssa::reg_alloc::compute_use_counts(&f);
+            let counts = crate::c5::codegen::ssa::operands::compute_use_counts(&f);
             let run = crate::c5::codegen::ssa::emit_common::entry_read_run(&f, &counts);
             assert_eq!(run, reads, "{target:?}: {t}");
         }

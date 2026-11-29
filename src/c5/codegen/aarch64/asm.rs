@@ -1782,11 +1782,9 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         // operand reference (`.long %c0`) or an expression over template
         // labels (`.byte 662b-661b`) resolves its value at emit time; the
         // directive keyword rides the mnemonic field.
-        // `.word` always takes this path: its element is 4 bytes on AArch64,
-        // where the shared raw-byte reader lays down the 2-byte default.
         if let Some((tok, rest)) = piece.split_once(char::is_whitespace)
-            && crate::c5::asm::data_directive_width(tok).is_some()
-            && (tok == ".word" || crate::c5::asm::parse_raw_template(piece.as_bytes()).is_none())
+            && crate::c5::asm::data_directive_width(tok, true).is_some()
+            && crate::c5::asm::parse_raw_template(piece.as_bytes(), true).is_none()
         {
             let mut operands = Vec::new();
             for a in split_operands(rest) {
@@ -1810,10 +1808,10 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         // directive of constants keeps its keyword in the mnemonic field so
         // the emitter classifies its bytes as it does the operand-referencing
         // form; a bare machine-byte run carries no keyword.
-        if let Some(bytes) = crate::c5::asm::parse_raw_template(piece.as_bytes()) {
+        if let Some(bytes) = crate::c5::asm::parse_raw_template(piece.as_bytes(), true) {
             let tok = piece.split_whitespace().next().unwrap_or_default();
             insns.push(AsmInsnA64 {
-                mnemonic: match crate::c5::asm::data_directive_width(tok) {
+                mnemonic: match crate::c5::asm::data_directive_width(tok, true) {
                     Some(_) => String::from(tok),
                     None => String::new(),
                 },

@@ -270,6 +270,33 @@ fn extract_and_materialize() {
     );
 }
 
+/// A data directive's element in a named section is the architecture's:
+/// AArch64 reads `.word` as 4 bytes and `.xword` and `.dword` as 8, x86
+/// reads `.word` and `.value` as 2 and has neither of the other two.
+#[test]
+fn a_data_directive_in_a_named_section_has_the_architectures_width() {
+    let size = |text: &str, aarch64: bool| -> Result<usize, alloc::string::String> {
+        let text = alloc::format!(".pushsection .d,\"aw\"\n{text}\n.popsection\n");
+        let AsmExtract { blocks, .. } = extract_asm_sections(&text, aarch64)?.unwrap();
+        let mut sink = AsmSectionSink::default();
+        materialize_asm_sections(
+            &blocks,
+            &AsmOperandResolver::NONE,
+            &|_| None,
+            &|_| None,
+            aarch64,
+            &mut sink,
+        )?;
+        Ok(sink.section(0).bytes.len())
+    };
+    assert_eq!(size(".word 1\n.hword 2\n.xword 3\n.dword 4", true), Ok(22));
+    assert_eq!(size(".word 1\n.value 2\n.quad 3", false), Ok(12));
+    for (text, aarch64) in [(".xword 1", false), (".dword 1", false), (".value 1", true)] {
+        let refused = size(text, aarch64).expect_err(text);
+        assert!(refused.contains("unsupported directive"), "{refused}");
+    }
+}
+
 #[test]
 fn align_fill_and_max_skip() {
     // `.balign`/`.p2align`/`.align` fill: an executable section defaults to

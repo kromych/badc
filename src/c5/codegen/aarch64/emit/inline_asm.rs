@@ -338,8 +338,8 @@ fn encode_deferred_asm_region(
                 map_state = crate::c5::asm::step_map_state(item, map_state, true);
                 continue;
             }
-            let class =
-                crate::c5::asm::data_directive_class(&insn.mnemonic).unwrap_or(MapClass::Code);
+            let class = crate::c5::asm::data_directive_class(&insn.mnemonic, true)
+                .unwrap_or(MapClass::Code);
             if class == MapClass::Code {
                 a64_align_asm_stream(&mut bytes, &mut data_ranges, &mut map_state);
             }
@@ -1684,8 +1684,8 @@ impl<'a> TemplateStream<'a> {
             }
             // Every item but a data directive lays down instructions (raw bytes
             // the parser encoded, `.inst`, an assembled mnemonic).
-            let class =
-                crate::c5::asm::data_directive_class(&insn.mnemonic).unwrap_or(MapClass::Code);
+            let class = crate::c5::asm::data_directive_class(&insn.mnemonic, true)
+                .unwrap_or(MapClass::Code);
             if class == MapClass::Code {
                 a64_align_asm_stream(out.code, out.text_data_ranges, &mut self.map_state);
             }
@@ -1700,7 +1700,7 @@ impl<'a> TemplateStream<'a> {
                 );
                 continue;
             }
-            if let Some(w) = crate::c5::asm::data_directive_width(&insn.mnemonic) {
+            if let Some(w) = crate::c5::asm::data_directive_width(&insn.mnemonic, true) {
                 self.encode_data_directive(insn, w, class, ops, out)?;
                 continue;
             }
@@ -1773,8 +1773,6 @@ impl<'a> TemplateStream<'a> {
     ) -> Result<(), alloc::string::String> {
         use super::super::map_syms::MapClass;
         use super::asm::AsmOpndA64;
-        // `.word` is target-dependent: 4 bytes on AArch64.
-        let w = if insn.mnemonic == ".word" { 4 } else { w };
         if class == MapClass::Data {
             out.text_data_ranges
                 .push((out.code.len(), w * insn.operands.len()));

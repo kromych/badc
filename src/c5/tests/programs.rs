@@ -533,6 +533,16 @@ fn the_interpreter_refuses_an_unmodelled_aarch64_template() {
             ".inst 0x8b010000\n\tmov %0, %1",
             "an instruction word other than a hint or a barrier",
         ),
+        // A word of constants reaches the model as bytes, whatever the
+        // directive that wrote it.
+        (
+            ".long 0x8b010000\n\tmov %0, %1",
+            "an instruction word other than a hint or a barrier",
+        ),
+        (
+            ".word 0x8b010000\n\tmov %0, %1",
+            "an instruction word other than a hint or a barrier",
+        ),
         ("b 1f\n1:\tmov %0, %1", "`b`"),
         ("fmov v0.4s, #1.0\n\tmov %0, %1", "this `fmov` form"),
         (

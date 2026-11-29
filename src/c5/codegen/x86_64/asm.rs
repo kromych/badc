@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 
 use super::super::super::ir::AsmRegSize;
 use crate::c5::asm::AsmSectionItem;
-use crate::c5::asm::x86_data_directive_width as data_directive_width;
+use crate::c5::asm::data_directive_width;
 
 /// The width of one operand of a VEX form: `Vl` operands carry the
 /// instruction's vector length (VEX.L) and so must all name the same bank;
@@ -2967,7 +2967,7 @@ fn parse_align_directive(name: &str, rest: &str) -> Result<AsmSectionItem, Strin
 /// A directive with an argument that is not constant is not a raw-byte piece;
 /// its values resolve at emit time.
 fn parse_raw_bytes(piece: &str) -> Option<Vec<u8>> {
-    let width = data_directive_width(piece.split_whitespace().next()?);
+    let width = data_directive_width(piece.split_whitespace().next()?, false);
     if let Some(w) = width {
         let args = piece[piece.find(char::is_whitespace)?..].trim();
         let mut out = Vec::new();
@@ -3081,7 +3081,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
         // an operand reference (`.long %c0`) or an expression over template
         // labels (`.byte 662b-661b`) resolves its value at emit time.
         if let Some((tok, rest)) = piece.split_once(char::is_whitespace)
-            && let Some(w) = data_directive_width(tok)
+            && let Some(w) = data_directive_width(tok, false)
             && parse_raw_bytes(piece).is_none()
         {
             let mut operands = Vec::new();

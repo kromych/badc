@@ -1983,6 +1983,46 @@ pub(crate) fn free_fp_register(
 /// Allocate physical placements for every value in `func`. See
 /// the module docs for the algorithm.
 pub(crate) fn allocate(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
+    let alloc = allocate_rounds(func, target, fixed);
+    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+    verify_scratch_sites(func, target, &alloc);
+    alloc
+}
+
+/// [`check_scratch_sites`] where [`verify_allocation`] checks.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+fn verify_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
+    if cfg!(debug_assertions)
+        || ALLOCATION_CHECK.with(|c| c.get())
+        || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
+    {
+        check_scratch_sites(func, target, alloc);
+    }
+}
+
+/// What [`allocate`] leaves true on x86-64: no value holds a register of
+/// [`X86_SCRATCH_PAIR`] at a site whose plan then has fewer than two
+/// scratch registers, so a site borrows the pair at worst.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
+    let Some(sites) = alloc.scratch_sites.as_ref() else {
+        return;
+    };
+    if let Some(&v) = x86_scratch_starved(func, target, alloc, sites, false).first() {
+        let msg = alloc::format!(
+            "scratch: v{v} holds {:?} at a site left fewer than two scratch registers",
+            alloc.places[v as usize]
+        );
+        eprintln!(
+            "VERIFY-VIOLATION fn={} ent_pc={}: {msg}",
+            func.name, func.ent_pc
+        );
+        panic!("ICE: allocation check: `{}`: {msg}", func.name);
+    }
+}
+
+/// The rounds of [`allocate`].
+fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
     for round in 1..=SCRATCH_ROUNDS {
         let alloc = allocate_keeping(func, target, fixed, &pair_off);
@@ -3735,6 +3775,10 @@ fn verify_allocation(
 /// * Block coverage: no instruction or terminator inside a block reads a
 ///   value covered by no block's `inst_range`.
 /// * Asm outputs: an `AsmOut` follows its statement in its block.
+/// * Scratch pair: on x86-64, no value a call, an inline-asm statement or
+///   a jump through a register reads, and none living across the statement
+///   or out of that block, holds a register of [`X86_SCRATCH_PAIR`]: those
+///   lowerings take the pair unasked.
 ///
 /// The placement invariants are checked over the covered values only --
 /// the tape the emit walks. `prune_unreachable` leaves a deleted block's
@@ -3854,8 +3898,47 @@ fn check_allocation(
     };
     let key_of = |v: ValueId| key(places.get(v as usize).copied().unwrap_or(Place::None));
     let mut shared: Vec<(ValueId, ValueId)> = Vec::new();
+    // Scratch pair: the x86-64 lowering of a call, of an inline-asm
+    // statement and of a jump through a register takes the pair without
+    // asking who holds it, so no value such a site reads, and none living
+    // across an asm statement or out of such a block, holds it.
+    let in_pair = |v: ValueId| match places.get(v as usize) {
+        Some(&Place::IntReg(r)) if target.is_x86_64() && covered(v as usize) => {
+            X86_SCRATCH_PAIR.contains(&r).then_some(r)
+        }
+        _ => None,
+    };
+    let pair_free = |v: ValueId, held: &str| {
+        if let Some(r) = in_pair(v) {
+            report(alloc::format!(
+                "scratch: v{v} holds r{r} of the scratch pair, {held}"
+            ));
+        }
+    };
+    let tls = tls_addr_is_call(target, func);
     liveness.for_each_point(func, |at, live| {
         let inst = &func.insts[at as usize];
+        let asm = matches!(inst, Inst::InlineAsm { .. });
+        if asm || is_call_site(inst, tls) {
+            let held = alloc::format!("which the lowering of v{at} takes: it reads the value");
+            for_each_operand(inst, |op| {
+                pair_free(op, &held);
+                if let Some(parts @ Inst::AggParts { .. }) = func.insts.get(op as usize) {
+                    for_each_operand(parts, |p| pair_free(p, &held));
+                }
+            });
+        }
+        if asm {
+            let held = alloc::format!("which the asm statement v{at} takes: it lives across it");
+            live.for_each(|w| {
+                if w != at {
+                    pair_free(w, &held);
+                }
+            });
+        }
+        if matches!(inst, Inst::AsmOut { .. }) {
+            pair_free(at, "which its asm statement takes");
+        }
         if inst.call_conv().is_some() {
             let (gpr, fpr) = call_clobbers(inst, target, target, FixedRegs::NONE);
             // A register the call saves and restores around itself.
@@ -3907,6 +3990,18 @@ fn check_allocation(
             ));
         });
     });
+
+    for (b, blk) in func.blocks.iter().enumerate() {
+        if matches!(
+            blk.terminator,
+            Terminator::JumpTable { .. } | Terminator::GotoIndirect { .. }
+        ) {
+            let held = alloc::format!("which b{b}'s jump through a register takes");
+            (liveness.block_liveness())
+                .for_each_live_out(b as crate::c5::ir::BlockId, |v| pair_free(v, &held));
+            blk.terminator.for_each_operand(|v| pair_free(v, &held));
+        }
+    }
 
     // Parameter shuffle clobber: the entry placement moves each
     // parameter from its distinct incoming argument register to its home.
@@ -7327,6 +7422,68 @@ mod tests {
         clobbered[v as usize] = Place::IntReg(banks.caller_gprs[0]);
         let text = check(&clobbered).expect_err("a caller-saved value across a call passes");
         assert!(text.contains("cross-call: v"), "{text}");
+        // The call's lowering takes the scratch pair without asking who
+        // holds it: an operand there is one it would overwrite.
+        let mut operand = None;
+        for_each_operand(&func.insts[*site as usize], |op| {
+            if operand.is_none() && in_reg(op) && !kept.contains(&op) {
+                operand = Some(op);
+            }
+        });
+        let mut taken = alloc.places.clone();
+        taken[operand.expect("a register operand") as usize] = Place::IntReg(X86_SCRATCH_PAIR[0]);
+        let text = check(&taken).expect_err("a call operand in the scratch pair passes");
+        assert!(
+            text.contains("scratch: v") && text.contains("of the scratch pair"),
+            "{text}"
+        );
+    }
+
+    /// A value in the scratch pair at a site whose own values leave it
+    /// fewer than two scratch registers is what the allocation rounds end
+    /// without; the check reports one.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_allocation_check_reports_a_value_in_the_pair_at_a_starved_site() {
+        let target = Target::LinuxX64;
+        let names: Vec<String> = (0..12).map(|i| alloc::format!("v{i}")).collect();
+        let loads: String = (names.iter().enumerate())
+            .map(|(i, n)| alloc::format!("long {n} = p[{i}]; "))
+            .collect();
+        let src = alloc::format!(
+            "long f(long *p) {{ {loads}return ({}) ^ ({}); }}\n\
+             int main(void) {{ return 0; }}\n",
+            names.join(" + "),
+            names.join(" * ")
+        );
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src, target)
+                .compile()
+                .expect("compile"),
+            target,
+            true,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let mut alloc = super::allocate(func, target, FixedRegs::NONE);
+        check_scratch_sites(func, target, &alloc);
+        let in_pair = |p: &Place| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r));
+        let v = (alloc.places.iter().enumerate())
+            .find(|(v, p)| in_pair(p) && produces_value(&func.insts[*v]))
+            .map(|(v, _)| v)
+            .expect("twelve values live at once reach the pair");
+        // Every register read or written at the site: no scratch is left.
+        alloc.scratch_sites.as_mut().expect("sites").masks.touched[v] = u16::MAX;
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_scratch_sites(func, target, &alloc)
+        }));
+        let text = stopped.expect_err("a starved site passes");
+        let text = text
+            .downcast_ref::<alloc::string::String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(text.contains("fewer than two scratch registers"), "{text}");
     }
 
     /// A definition the emit skips writes no register: homed in the

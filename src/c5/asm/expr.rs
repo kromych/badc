@@ -127,14 +127,12 @@ impl AsmExprValue {
         } else {
             (rhs.pos, rhs.neg)
         };
-        self.add = self
-            .add
-            .checked_add(if sub {
-                rhs.add.checked_neg().ok_or("overflow")?
-            } else {
-                rhs.add
-            })
-            .ok_or("overflow in expression")?;
+        // gas computes in 64 bits and wraps: `-9223372036854775808` is the
+        // negation of a literal that already holds that bit pattern.
+        self.add = match sub {
+            true => self.add.wrapping_sub(rhs.add),
+            false => self.add.wrapping_add(rhs.add),
+        };
         let place = |slot: &mut Option<AsmExprTerm>,
                      t: Option<AsmExprTerm>|
          -> Result<(), alloc::string::String> {
@@ -528,7 +526,7 @@ fn val_mul(
         let rhs = val_unary(b, s, i, ctx)?;
         let (a, c) = (val_abs(v, "arithmetic op")?, val_abs(rhs, "arithmetic op")?);
         let r = match op {
-            b'*' => a.checked_mul(c).ok_or("overflow in expression")?,
+            b'*' => a.wrapping_mul(c),
             b'/' | b'%' if c == 0 => {
                 if !ctx.lax_div {
                     return Err(alloc::string::String::from("division by zero"));

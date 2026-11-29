@@ -270,6 +270,25 @@ fn extract_and_materialize() {
     );
 }
 
+/// A constant expression is computed in 64 bits and wraps, as gas and
+/// clang's assembler compute it: each value below is the 8 bytes both lay
+/// down for a `.quad` of the expression. The negation of 2^63, the bit
+/// pattern its literal already holds, was refused as an overflow, and so
+/// was every sum and product past the signed range.
+#[test]
+fn a_constant_expression_wraps_at_64_bits() {
+    for (text, want) in [
+        ("-9223372036854775808", i64::MIN),
+        ("0x7fffffffffffffff + 1", i64::MIN),
+        ("0x4000000000000000 * 4", 0),
+        ("0x7fffffffffffffff * 3", 0x7fff_ffff_ffff_fffd),
+        ("-(-9223372036854775808)", i64::MIN),
+        ("9223372036854775807 - -9223372036854775807", -2),
+    ] {
+        assert_eq!(super::eval_const_expr(text), Some(want), "{text}");
+    }
+}
+
 /// A data directive's element in a named section is the architecture's:
 /// AArch64 reads `.word` as 4 bytes and `.xword` and `.dword` as 8, x86
 /// reads `.word` and `.value` as 2 and has neither of the other two.

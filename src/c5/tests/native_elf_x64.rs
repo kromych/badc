@@ -1426,7 +1426,6 @@ fn foreign_caller_r13_preserved() {
 /// callee meet badc's at -O0 and -O. Each went through memory.
 #[test]
 fn ymm_vectors_cross_calls_with_cc() {
-    use crate::{CompileOptions, OutputKind};
     let Some(cc) = host_cc() else {
         eprintln!("skipping ymm_vectors_cross_calls_with_cc: no system C compiler");
         return;
@@ -1456,13 +1455,66 @@ int main(void) {\n\
         return 1;\n\
     return badc_calls(5) == (5 + 1 + 20) + (5 + 4 + 20) * 1000 ? 0 : 2;\n\
 }\n";
+    ymm_units_agree_with_cc(&cc, BADC, MAIN);
+}
+
+/// A structure or union whose only member is a 32-byte vector is that
+/// vector to the calling convention (System V AMD64 3.2.3: SSE and three
+/// SSEUP eightbytes), nested or not, and one of eight floats is MEMORY.
+/// The wrappers went through memory, where a cc-compiled `-mavx2` unit
+/// does not look.
+#[test]
+fn structures_of_one_ymm_vector_cross_calls_with_cc() {
+    let Some(cc) = host_cc() else {
+        eprintln!(
+            "skipping structures_of_one_ymm_vector_cross_calls_with_cc: no system C compiler"
+        );
+        return;
+    };
+    const TYPES: &str = "typedef float v8sf __attribute__((vector_size(32)));\n\
+typedef double v4df __attribute__((vector_size(32)));\n\
+typedef struct { v8sf v; } S;\n\
+typedef union { v4df v; } U;\n\
+typedef struct { S s; } N;\n\
+typedef struct { float f[8]; } A;\n";
+    const BADC: &str = "S badc_s(S a, int k, U b, N c, A d, S e) {\n\
+    S r; r.v = a.v + c.s.v + e.v; r.v[0] += k + (float)b.v[3] + d.f[5]; return r;\n\
+}\n\
+extern U cc_u(U a, S b, double x);\n\
+double badc_calls(double x) {\n\
+    U a; a.v = (v4df){1, 2, 3, 4};\n\
+    S b; b.v = (v8sf){1, 2, 3, 4, 5, 6, 7, 8};\n\
+    U r = cc_u(a, b, x);\n\
+    return r.v[0] + r.v[3] * 100;\n\
+}\n";
+    const MAIN: &str = "extern S badc_s(S a, int k, U b, N c, A d, S e);\n\
+extern double badc_calls(double x);\n\
+U cc_u(U a, S b, double x) { U r; r.v = a.v * 2; r.v[0] += b.v[7] + x; return r; }\n\
+int main(void) {\n\
+    S a, e; N c; U b; A d;\n\
+    for (int i = 0; i < 8; i++) {\n\
+        a.v[i] = i; c.s.v[i] = 10 * i; e.v[i] = 100 * i; d.f[i] = 1000 + i;\n\
+    }\n\
+    for (int i = 0; i < 4; i++) b.v[i] = 0.5 + i;\n\
+    S r = badc_s(a, 7, b, c, d, e);\n\
+    if (r.v[0] != 1015.5f || r.v[1] != 111 || r.v[7] != 777) return 1;\n\
+    return badc_calls(0.25) == 810.25 ? 0 : 2;\n\
+}\n";
+    let (badc_unit, main_unit) = (format!("{TYPES}{BADC}"), format!("{TYPES}{MAIN}"));
+    ymm_units_agree_with_cc(&cc, &badc_unit, &main_unit);
+}
+
+/// Build `badc_unit` with badc at -O0 and -O and `main_unit` with the
+/// system compiler under `-mavx2`, link each pair, and run it to exit 0.
+fn ymm_units_agree_with_cc(cc: &std::ffi::OsStr, badc_unit: &str, main_unit: &str) {
+    use crate::{CompileOptions, OutputKind};
     let dir = super::unique_temp_path("badc-elf64-ymm", "dir", "");
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let main_path = dir.join("main.c");
-    std::fs::write(&main_path, MAIN).expect("write main");
+    std::fs::write(&main_path, main_unit).expect("write main");
     for optimize in [false, true] {
         let prog = Compiler::with_options(
-            BADC.to_string(),
+            badc_unit.to_string(),
             Target::LinuxX64,
             CompileOptions::default()
                 .with_no_entry_point(true)
@@ -1483,7 +1535,7 @@ int main(void) {\n\
         let obj_path = dir.join(format!("badc{}.o", u8::from(optimize)));
         let exe_path = dir.join(format!("ymm{}", u8::from(optimize)));
         std::fs::write(&obj_path, &obj).expect("write badc object");
-        let status = Command::new(&cc)
+        let status = Command::new(cc)
             .args(["-O2", "-mavx2"])
             .arg(&main_path)
             .arg(&obj_path)

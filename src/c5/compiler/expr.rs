@@ -2920,6 +2920,8 @@ impl Compiler {
         match classes.as_slice() {
             [RegClass::Sse] => return Some((VaArgDesc::FLOAT, 0)),
             [RegClass::Vector] => return Some((VaArgDesc::VECTOR, 0)),
+            // A ymm register takes a named argument only.
+            [RegClass::Vector256] => return Some((VaArgDesc::MEMORY, 0)),
             c if c.iter().all(|c| *c == RegClass::Integer)
                 && c.len() == desc.size.div_ceil(8) as usize =>
             {

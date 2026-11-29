@@ -1247,8 +1247,11 @@ fn flatten_leaves(
     // object, not its lanes: both classify it by its whole width (System
     // V AMD64 psABI 3.2.3, AAPCS64 6.4.2 Stage C.1), so the traversal
     // stops here. At any other width neither has a vector rule and the
-    // lanes are the members.
-    if sd.is_vector && crate::c5::codegen::abi_classify::is_abi_vector_width(sd.size as u32) {
+    // lanes are the members, but for System V's 32-byte vector: SSE and
+    // three SSEUP eightbytes, a ymm register.
+    let whole = crate::c5::codegen::abi_classify::is_abi_vector_width(sd.size as u32)
+        || (sd.size == 32 && target == Target::LinuxX64);
+    if sd.is_vector && whole {
         out.push(FlatField {
             offset: base_off,
             size: sd.size as u32,

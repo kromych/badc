@@ -217,7 +217,8 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   a term, two for an `int` addition. An object type holds at most
   2^47 - 1 bytes, the lower half of a 48-bit address space, where the
   standard asks for 65,535; gcc and clang take array types up to
-  `PTRDIFF_MAX` and 2^61 bytes. A unit past a limit is refused with B4002.
+  `PTRDIFF_MAX` and 2^61 bytes. The macro expansion of one line holds at
+  most 2^24 tokens. A unit past a limit is refused with B4002.
 - `MB_LEN_MAX` is the C library's: 16 on Linux, 6 on macOS, 5 on Windows.
 - `<uchar.h>` (7.28) on every target. glibc defines its conversions; on macOS
   and Windows badc's runtime defines them over `mbrtowc` and `wcrtomb`. A

@@ -1954,6 +1954,31 @@ fn unterminated_quote_stops_at_end_of_line() {
     assert!(!out.contains("64-bit image"), "comment leaked: {out}");
 }
 
+/// A chain of macros each naming the one before it twice doubles the
+/// tokens a link: forty links are 2^39 tokens. The expansion ran until the
+/// 32-bit index of its hideset arena wrapped, 14 s and 14 GB in, and a
+/// slice from it panicked. A line's expansion is bounded and refused past
+/// the bound; one within it expands as before.
+#[test]
+fn a_line_that_expands_past_the_token_bound_is_refused() {
+    let chain = |links: usize| {
+        let mut src = String::from("#define A0 x\n");
+        for k in 1..=links {
+            src += &format!("#define A{k} A{} A{}\n", k - 1, k - 1);
+        }
+        src + &format!("A{links}\n")
+    };
+    super::expand::EXPANSION_BOUND.with(|b| b.set(1 << 12));
+    let within = process(&chain(11));
+    let refused = process_err(&chain(40));
+    super::expand::EXPANSION_BOUND.with(|b| b.set(0));
+    assert_eq!(within.matches('x').count(), 1 << 11);
+    assert!(
+        refused.contains("a macro expands to more than 4096 tokens"),
+        "{refused}"
+    );
+}
+
 /// The bound applies to the primitive: text after an unterminated quote
 /// is line-local, so the next line's comment is stripped as usual.
 #[test]

@@ -7,6 +7,7 @@ use super::options::Mode;
 pub(crate) enum LinkInputCli {
     Object(String),
     Archive { path: String, whole: bool },
+    Shared(String),
 }
 
 /// Script-driven link: parse the script, read every object (pulling
@@ -58,8 +59,24 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
         |o: &badc::LdsObject| -> Vec<String> { o.defined_globals().map(String::from).collect() };
     let mut slots: Vec<Slot> = Vec::new();
     let mut have_lazy = false;
+    let mut libs: Vec<badc::SharedInput> = Vec::new();
     for input in &inputs {
         match input {
+            // A shared object resolves the references it defines and is
+            // recorded as a dependency (System V gABI, "Dynamic Linking").
+            LinkInputCli::Shared(path) => {
+                let bytes = match std::fs::read(path) {
+                    Ok(b) => b,
+                    Err(e) => missing(path, &e),
+                };
+                let name = (std::path::Path::new(path).file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match badc::SharedInput::read(&bytes, &name, false) {
+                    Ok(lib) => libs.push(lib),
+                    Err(e) => fail(format!("error: {path}: {e}")),
+                }
+            }
             LinkInputCli::Object(path) => {
                 let bytes = match std::fs::read(path) {
                     Ok(b) => b,
@@ -231,6 +248,7 @@ pub(crate) fn run_script_link(cli: &Cli, script: &std::path::Path, inputs: Vec<L
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
         undefined: cli.link.required.clone(),
+        shared_libs: libs,
         ..Default::default()
     };
     // `refuse_link_options` asked the same table before the link began.

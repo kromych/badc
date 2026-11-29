@@ -559,7 +559,10 @@ impl Inputs {
                     link_inputs.push(LinkInputCli::Object(a.clone()));
                     named.push(Named::Input(LinkInput::Object(a.clone())));
                 }
-                InputKind::Shared => named.push(Named::SharedPath(a.clone())),
+                InputKind::Shared => {
+                    link_inputs.push(LinkInputCli::Shared(a.clone()));
+                    named.push(Named::SharedPath(a.clone()));
+                }
                 InputKind::Archive => {
                     archives.push(a.clone());
                     link_inputs.push(LinkInputCli::Archive {

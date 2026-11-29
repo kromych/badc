@@ -23,7 +23,6 @@ use super::lds::parse_linker_script;
 use super::lds_link::{
     LdsEmit, LdsObject, LdsOptions, OrphanHandling, SharedInput, parse_lds_object,
 };
-use super::object::read_dynamic_image;
 use super::relocatable::{
     DiscardLocals, EM_386, EM_AARCH64, EM_X86_64, EtRel, LdScript, RelinkOptions, link_relocatable,
     link_relocatable_with_map, parse_et_rel, parse_module_script,
@@ -960,16 +959,13 @@ fn collect_inputs<T: InputObject>(
             let bytes = std::fs::read(path)
                 .map_err(|e| ld_err(format!("cannot read `{}`: {e}", path.display())))?;
             if is_shared_object(&bytes) {
-                let mut lib = read_dynamic_image(&bytes)
+                let name = (path.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let lib = SharedInput::read(&bytes, &name, as_needed)
                     .map_err(|e| ld_err(format!("`{}`: {e}", path.display())))?;
-                if lib.soname.is_empty() {
-                    lib.soname = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                }
                 lib_paths.push(path.to_path_buf());
-                libs.push(SharedInput { lib, as_needed });
+                libs.push(lib);
                 continue;
             }
             // A non-ELF input is a linker script naming further ones,

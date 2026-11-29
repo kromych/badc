@@ -195,6 +195,68 @@ fn a_comdat_group_in_two_objects_links_once() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// A shared object named on the command line takes part in a script link
+/// as it does in any other: it resolves the references it defines and is
+/// recorded as a dependency (System V gABI, "Dynamic Linking"). The
+/// driver's script link dropped the operand, so the link failed with an
+/// undefined reference.
+#[test]
+fn a_shared_library_operand_takes_part_in_a_script_link() {
+    let dir = tempdir("script-link-shared");
+    let lib_src = write_source(&dir, "u.c", "int usym(void) { return 3; }\n");
+    let unit_src = write_source(
+        &dir,
+        "n.s",
+        "\t.text\n\t.globl _start\n_start:\tcall usym@PLT\n\tret\n",
+    );
+    let script = write_source(
+        &dir,
+        "s.lds",
+        "SECTIONS { . = 0x400000; .text : { *(.text*) } .data : { *(.data*) } }\n",
+    );
+    let (lib, unit, image) = (dir.join("libu.so"), dir.join("n.o"), dir.join("t.elf"));
+    let target = ["-q", "-w", "--target=linux-x64"];
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-shared")
+            .arg(&lib_src)
+            .arg("-o")
+            .arg(&lib),
+        "build the shared library",
+    );
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-c")
+            .arg(&unit_src)
+            .arg("-o")
+            .arg(&unit),
+        "assemble the unit",
+    );
+    run(
+        Command::new(badc())
+            .args(target)
+            .arg("-T")
+            .arg(&script)
+            .args([&unit, &lib])
+            .arg("-o")
+            .arg(&image),
+        "link under the script",
+    );
+    let bytes = std::fs::read(&image).expect("read the image");
+    let (tags, dynstr) = elf_dynamic_tags(&bytes);
+    const DT_NEEDED: u64 = 1;
+    let needed: Vec<&str> = (tags.iter().filter(|t| t.0 == DT_NEEDED))
+        .map(|t| {
+            let at = dynstr + t.1 as usize;
+            let end = at + bytes[at..].iter().position(|&b| b == 0).unwrap();
+            std::str::from_utf8(&bytes[at..end]).unwrap()
+        })
+        .collect();
+    assert_eq!(needed, ["libu.so"]);
+}
+
 /// `n_sect` numbers a Mach-O image's sections in one byte
 /// (`<mach-o/nlist.h>`, `MAX_SECT`). An image of more sections was written
 /// with wrapped counts and indices, which the loader killed; it is refused,

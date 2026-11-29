@@ -140,7 +140,8 @@ pub use lds::{LinkerScript, parse_linker_script};
 #[cfg(feature = "std")]
 #[allow(unused_imports)]
 pub use lds_link::{
-    LdsEmit, LdsObject, LdsOptions, LdsResult, OrphanHandling, link_with_script, parse_lds_object,
+    LdsEmit, LdsObject, LdsOptions, LdsResult, OrphanHandling, SharedInput, link_with_script,
+    parse_lds_object,
 };
 #[cfg(feature = "std")]
 #[allow(unused_imports)]

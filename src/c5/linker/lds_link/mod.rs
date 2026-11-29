@@ -293,6 +293,19 @@ pub struct SharedInput {
     pub as_needed: bool,
 }
 
+impl SharedInput {
+    /// The shared object in `bytes`, an operand of the link. One with no
+    /// `DT_SONAME` is recorded under `file_name`, as the dynamic loader
+    /// will look for it (System V gABI, "Shared Object Dependencies").
+    pub fn read(bytes: &[u8], file_name: &str, as_needed: bool) -> Result<Self, C5Error> {
+        let mut lib = super::object::read_dynamic_image(bytes)?;
+        if lib.soname.is_empty() {
+            lib.soname = file_name.into();
+        }
+        Ok(SharedInput { lib, as_needed })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LdsOptions {
     pub emit: LdsEmit,

@@ -2131,8 +2131,7 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         if matches!(mnem, "bl" | "b") {
             let is_symbol_target = !rest.is_empty()
                 && label_num(rest).is_none()
-                && crate::c5::asm::is_asm_symbol_template(rest)
-                && parse_reg(rest).is_none();
+                && crate::c5::asm::is_asm_symbol_template(rest);
             if is_symbol_target {
                 insns.push(AsmInsnA64 {
                     mnemonic: String::from(mnem),
@@ -2153,11 +2152,27 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         };
         let mut operands = Vec::new();
         if !rest.is_empty() {
-            for op in split_operands(rest) {
+            let label_at = label_operand(mnem);
+            for (k, op) in split_operands(rest).into_iter().enumerate() {
                 // A template label named as an operand is a branch / `adr`
                 // target this stream resolves; direction does not apply, a
                 // name has one definition. Register names stay registers.
                 let tok = op.trim();
+                if label_at == Some(k)
+                    && label_num(tok).is_none()
+                    && let Some(expr) = split_sym_addend(tok)
+                {
+                    // The location counter and a symbol read as they do
+                    // anywhere; a register reading gives way to the name.
+                    operands.push(match parse_operand(op) {
+                        Ok(o @ (AsmOpndA64::Sym { .. } | AsmOpndA64::Here(_))) => o,
+                        _ => AsmOpndA64::Sym {
+                            expr: String::from(expr),
+                            spec: SymSpec::Addr,
+                        },
+                    });
+                    continue;
+                }
                 match label_num(tok).filter(|_| parse_reg(tok).is_none()) {
                     Some(num) => operands.push(AsmOpndA64::Label {
                         num,
@@ -2177,6 +2192,24 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         });
     }
     Ok(insns)
+}
+
+/// The operand of `mnem` that is a label: B, BL, B.cond, CBZ / CBNZ,
+/// TBZ / TBNZ, ADR, ADRP and the literal loads (Arm ARM C6.2). No register
+/// goes there, and gas reads a name in it as a symbol whatever the name
+/// spells: a C object named `p3` or a function named `w1`.
+fn label_operand(mnem: &str) -> Option<usize> {
+    let conditional = |m: &str| {
+        let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
+        cond.and_then(cond_code).is_some()
+    };
+    Some(match mnem {
+        "b" | "bl" => 0,
+        "cbz" | "cbnz" | "adr" | "adrp" | "ldr" | "ldrsw" | "prfm" => 1,
+        "tbz" | "tbnz" => 2,
+        m if conditional(m) => 0,
+        _ => return None,
+    })
 }
 
 /// Assign an AArch64 register number to each register operand of the statement,
@@ -3087,6 +3120,51 @@ mod tests {
         // A bad prefetch op and a register (non-memory) operand are rejected.
         assert!(parse_template(b"prfm bogus, [x0]").is_err());
         assert!(parse_template(b"prfm pldl1keep, x0").is_err());
+    }
+
+    /// The operand a label goes in takes no register: a name there is a
+    /// symbol whatever it spells, as gas reads it. A C function named `w1`
+    /// and an object named `p3` are referenced so by a compiler's output.
+    /// Register operands elsewhere in the same instructions stay registers.
+    #[test]
+    fn a_name_in_a_label_operand_is_a_symbol_whatever_it_spells() {
+        let sym = |name: &str| AsmOpndA64::Sym {
+            expr: String::from(name),
+            spec: SymSpec::Addr,
+        };
+        for (text, at, name) in [
+            ("adrp x9, p3", 1, "p3"),
+            ("adr x0, d0", 1, "d0"),
+            ("cbz x1, v2", 1, "v2"),
+            ("cbnz w1, x2", 1, "x2"),
+            ("tbz w3, #1, x30", 2, "x30"),
+            ("b.eq s4", 0, "s4"),
+            ("bne sp", 0, "sp"),
+            ("ldr x2, z3", 1, "z3"),
+            ("adrp x9, s+12", 1, "s+12"),
+            ("adr x1, w0 - 4", 1, "w0 - 4"),
+        ] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].operands[at], sym(name), "{text}");
+            if at > 0 {
+                assert!(
+                    matches!(insns[0].operands[0], AsmOpndA64::Reg { .. }),
+                    "{text}"
+                );
+            }
+        }
+        for (text, name) in [("bl w1", "w1"), ("b x7", "x7")] {
+            let insns = parse_template(text.as_bytes()).expect(text);
+            assert_eq!(insns[0].sym_target.as_deref(), Some(name), "{text}");
+        }
+        // Outside a label operand the names are the registers.
+        let insns = parse_template(b"add x0, x1, x2\n\tblr x7").unwrap();
+        assert!(
+            insns
+                .iter()
+                .flat_map(|i| &i.operands)
+                .all(|o| matches!(o, AsmOpndA64::Reg { .. }))
+        );
     }
 
     #[test]

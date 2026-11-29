@@ -749,7 +749,7 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 size,
                 align,
             } = func.insts[i]
-                && let (base, at) = base_disp(func, dst, 0)
+                && let (base, at) = super::byteload::resolve_base_offset(func, dst, 0)
                 && let Some(&Inst::LocalAddr(off)) = func.insts.get(base as usize)
             {
                 copies.push(Copied {
@@ -1227,44 +1227,6 @@ fn const_for_load(bits: i64, kind: LoadKind) -> Option<i64> {
     }
 }
 
-/// The `(base, displacement)` an access address denotes, following the
-/// constant pointer additions the builder emits for a member or an
-/// element at a fixed offset. `super::index_fold` folds these into the
-/// access's own `disp` field, but it runs after the fixed point this
-/// serves, so the store and the load of one member still reach here as
-/// two separate additions off the same base.
-fn base_disp(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
-    let mut base = addr;
-    let mut off = disp as i64;
-    // Each step consumes one addition; a chain longer than this is not
-    // a member path the builder produced.
-    for _ in 0..8 {
-        let (lhs, k) = match func.insts.get(base as usize) {
-            Some(Inst::BinopI {
-                op: crate::c5::ir::BinOp::Add,
-                lhs,
-                rhs_imm,
-            }) => (*lhs, *rhs_imm),
-            Some(Inst::Binop {
-                op: crate::c5::ir::BinOp::Add,
-                lhs,
-                rhs,
-            }) => match (func.insts.get(*lhs as usize), func.insts.get(*rhs as usize)) {
-                (_, Some(Inst::Imm(k))) => (*lhs, *k),
-                (Some(Inst::Imm(k)), _) => (*rhs, *k),
-                _ => break,
-            },
-            _ => break,
-        };
-        let Some(next) = off.checked_add(k) else {
-            break;
-        };
-        base = lhs;
-        off = next;
-    }
-    (base, off)
-}
-
 /// Byte ranges `[a, a+aw)` and `[b, b+bw)` overlap, at the widened
 /// displacements [`base_disp`] produces.
 fn overlaps64(a: i64, aw: u8, b: i64, bw: u8) -> bool {
@@ -1273,7 +1235,7 @@ fn overlaps64(a: i64, aw: u8, b: i64, bw: u8) -> bool {
 
 /// The slot byte an access through a slot's `LocalAddr` plus constants names.
 fn slot_bytes(func: &FunctionSsa, addr: ValueId, disp: i32) -> Option<i64> {
-    let (base, at) = base_disp(func, addr, disp);
+    let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
     match func.insts.get(base as usize)? {
         Inst::LocalAddr(off) => off.checked_mul(8)?.checked_add(at),
         _ => None,
@@ -1323,7 +1285,7 @@ fn copy_source(
         0 => c.align,
         d => c.align.min(1 << d.trailing_zeros()),
     };
-    let (s, sat) = base_disp(func, c.src, i32::try_from(delta).ok()?);
+    let (s, sat) = super::byteload::resolve_base_offset(func, c.src, i32::try_from(delta).ok()?);
     match func.insts.get(s as usize)? {
         &Inst::LocalAddr(off) if i64::from(proven) >= w => Some(Inst::LoadLocal {
             off,
@@ -1480,7 +1442,7 @@ pub(crate) fn drop_overwritten_stores(func: &mut FunctionSsa, slots: bool) {
         }
     }
     let through = |addr: ValueId, disp: i32| {
-        let (base, at) = base_disp(func, addr, disp);
+        let (base, at) = super::byteload::resolve_base_offset(func, addr, disp);
         (At::Base(base), at)
     };
     let mut dead = Vec::new();
@@ -1660,7 +1622,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                 Inst::Load {
                     addr, disp, kind, ..
                 } => {
-                    let (addr, disp) = base_disp(func, addr, disp);
+                    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
                     let w = kind.bytes();
                     if let Some(e) = table
                         .iter()
@@ -1693,7 +1655,7 @@ pub(crate) fn fold_const_loads(func: &mut FunctionSsa) -> bool {
                     volatile,
                     ..
                 } => {
-                    let (addr, disp) = base_disp(func, addr, disp);
+                    let (addr, disp) = super::byteload::resolve_base_offset(func, addr, disp);
                     let w = kind.object_bytes();
                     table.retain(|e| e.addr == addr && !overlaps64(e.disp, e.width, disp, w));
                     slot_table.retain(|e| !exposed.contains(&e.off));

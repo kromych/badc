@@ -142,38 +142,36 @@ pub(super) fn eval_const(func: &FunctionSsa, v: ValueId, depth: u32) -> Option<i
     }
 }
 
-/// Trace an access address to a base value plus a constant byte
-/// offset, seeded with the access's own `disp`.
+/// The `(base, displacement)` an access address denotes, seeded with the
+/// access's own `disp`: the constant additions the builder emits for a
+/// member or an element at a fixed offset are followed to their base, as
+/// `super::index_fold` folds them into `disp` later. A chain of more than
+/// 16, or one whose sum leaves 64 bits, stops where it stands.
 pub(super) fn resolve_base_offset(func: &FunctionSsa, addr: ValueId, disp: i32) -> (ValueId, i64) {
     let mut base = addr;
     let mut off = disp as i64;
     for _ in 0..16 {
-        match func.insts.get(base as usize) {
+        let (next, k) = match func.insts.get(base as usize) {
             Some(Inst::BinopI {
                 op: BinOp::Add,
                 lhs,
                 rhs_imm,
-            }) => {
-                off += *rhs_imm;
-                base = *lhs;
-            }
+            }) => (*lhs, *rhs_imm),
             Some(Inst::Binop {
                 op: BinOp::Add,
                 lhs,
                 rhs,
-            }) => {
-                if let Some(k) = eval_const(func, *rhs, 0) {
-                    off += k;
-                    base = *lhs;
-                } else if let Some(k) = eval_const(func, *lhs, 0) {
-                    off += k;
-                    base = *rhs;
-                } else {
-                    break;
-                }
-            }
+            }) => match (eval_const(func, *rhs, 0), eval_const(func, *lhs, 0)) {
+                (Some(k), _) => (*lhs, k),
+                (None, Some(k)) => (*rhs, k),
+                (None, None) => break,
+            },
             _ => break,
-        }
+        };
+        let Some(sum) = off.checked_add(k) else {
+            break;
+        };
+        (base, off) = (next, sum);
     }
     (base, off)
 }
@@ -1311,6 +1309,29 @@ mod tests {
         );
         run_one(&mut f, true);
         assert!(matches!(f.insts[4], Inst::Binop { op: BinOp::Or, .. }));
+    }
+
+    /// An address is its base and the sum of the constants added to it,
+    /// either side of an addition; a sum that leaves 64 bits is not taken,
+    /// and the address stays where the chain stood.
+    #[test]
+    fn an_address_resolves_to_its_base_and_offset() {
+        let add = |lhs, rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        };
+        let sum = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 2,
+            rhs: 1,
+        };
+        let insts = alloc::vec![param(0), add(0, 8), Inst::Imm(4), sum, add(3, i64::MAX)];
+        let f = fresh(insts, Terminator::Return(None));
+        assert_eq!(super::resolve_base_offset(&f, 3, 2), (0, 14));
+        assert_eq!(super::resolve_base_offset(&f, 4, -12), (0, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, 0), (3, i64::MAX));
+        assert_eq!(super::resolve_base_offset(&f, 4, 1), (4, 1));
     }
 
     /// `p[0]=v; p[1]=v>>8; p[2]=v>>16; p[3]=v>>24` is the target's

@@ -270,6 +270,21 @@ fn extract_and_materialize() {
     );
 }
 
+/// `.att_syntax`, which a compiler's output opens with, selects the syntax
+/// read here and deposits nothing; its `noprefix` form is not read, and
+/// the directive is x86's alone.
+#[test]
+fn att_syntax_is_the_syntax_read() {
+    let parse = |text: &str, aarch64: bool| extract_asm_sections(text, aarch64).map(|_| ());
+    for text in [".att_syntax\n", ".att_syntax prefix\n"] {
+        let text = alloc::format!(".pushsection .t,\"ax\"\n{text}.byte 1\n.popsection\n");
+        assert_eq!(parse(&text, false), Ok(()), "{text}");
+        assert!(parse(&text, true).is_err(), "{text}");
+    }
+    let text = ".pushsection .t,\"ax\"\n.att_syntax noprefix\n.popsection\n";
+    assert!(parse(text, false).is_err());
+}
+
 /// `.zero` is `.skip` under another name (gas, "Zero"): it takes the fill
 /// operand `.skip` takes. The bytes are the ones clang lays down for a
 /// vector constant of one repeated byte.

@@ -1226,6 +1226,12 @@ pub(crate) fn parse_section_item(
         ".code16" | ".code32" | ".code64" if !is_aarch64 => {
             Ok(AsmSectionItem::Code(alloc::string::String::from(tok)))
         }
+        // `.att_syntax [prefix]` selects the syntax the statements are read
+        // in; Intel-syntax text was restated before this pass. The
+        // `noprefix` form is not read.
+        ".att_syntax" if !is_aarch64 && matches!(rest.trim(), "" | "prefix") => {
+            Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
+        }
         ".weak" => {
             let name = rest.trim();
             if !is_asm_symbol_name(name) {

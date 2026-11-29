@@ -37,6 +37,12 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
     binary by its exit status alone.
+  * on the Linux and macOS lanes, `scripts/shape_fuzz.py --count 20`: 20 generated
+    programs each of ten constructs csmith does not emit (designated initializers
+    that override one another, structure layout, structures passed between badc
+    and the lane's own compiler, floating point, `__int128`, `switch`,
+    variable-length arrays, ...), built by the lane's reference compiler and by
+    badc at -O0 and -O, the outputs compared. It needs a C compiler on the lane.
   * the gating demos, enumerated in `GATING_DEMOS` in the script -- openssl
     (Linux lanes, one configuration per box per run, below), sqlite3, lua,
     miniz, monocypher, stb, tweetnacl, quickjs, raylib, curl, libmill, libdill,
@@ -98,7 +104,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     box offers no nesting (the aarch64 box does not).
 
 The macOS lane runs in the working tree with no transport, and runs the build,
-the release test suite and the POSIX demo set. It skips the kernel step (that
+the release test suite, the generated shapes and the POSIX demo set. It skips the kernel step (that
 corpus is Linux-only), the pressure rerun, the clippy step and the harness
 self-checks (CI runs them on Linux only, and the pre-push hook lints on this host
 already).

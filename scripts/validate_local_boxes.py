@@ -647,6 +647,9 @@ def posix_steps(
         # `debug_assert!` holds only there: a violated invariant passes the
         # release run and fails CI (c13fed07f reached CI that way).
         "step python3 scripts/cargo_test.py --features full",
+        # Generated programs of the constructs csmith does not emit, against
+        # the lane's own compiler: 200 programs, under two minutes.
+        "step python3 scripts/shape_fuzz.py --count 20",
     ]
     if box.kind == "linux":
         # CI additionally runs the suite under register-pressure caps

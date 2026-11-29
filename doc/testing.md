@@ -12,6 +12,7 @@ fuzzing, the benchmarks, CI, and the checks to run before a push.
 * [Coverage](#coverage)
 * [Fuzzing](#fuzzing)
   * [csmith](#csmith)
+  * [Generated shapes](#generated-shapes)
   * [Reducing a case](#reducing-a-case)
   * [Assembler encodings](#assembler-encodings)
 * [Benchmarks](#benchmarks)
@@ -200,6 +201,32 @@ kept as an asset of the `fuzz-cases-v1` release with its reduction beside it,
 and names the csmith version, since a seed reproduces only with the same
 generator. A run with no new signature files nothing; the job summary has the
 counts either way.
+
+### Generated shapes
+
+```sh
+python3 scripts/shape_fuzz.py --count 50 --keep shapes
+```
+
+csmith emits no designated initializer, no floating point, no `__int128`, no
+variable-length array, no `switch`, and nothing that crosses a compiler
+boundary. `scripts/shape_fuzz.py` has a generator for each: a program is a
+function of the generator's name and a seed, the reference compiler and
+`badc -O0` and `badc -O` build it, and what the three print is compared. The
+`calls` generator builds a callee and a caller with each compiler in turn and
+links every pairing with badc. Where a generator cannot rule out undefined
+behavior by construction, the reference build traps on it and the program is
+skipped.
+
+| option | effect |
+|---|---|
+| `--only <generator>` | run one generator; repeatable |
+| `--seed N`, `--count N` | the first seed and the seeds per generator |
+| `--cc <compiler>` | the reference; by default `clang`, else `gcc`, else `cc` |
+| `--keep <dir>` | save the programs that differ |
+
+The local gate runs 20 seeds of each on the Linux and macOS lanes, and the
+daily fuzz workflow 200 from a seed that follows the run number.
 
 ### Reducing a case
 

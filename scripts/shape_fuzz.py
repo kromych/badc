@@ -1,0 +1,1114 @@
+#!/usr/bin/env python3
+"""Differential checks of `badc` over generated programs, one construct each.
+
+`csmith_fuzz.py` covers what csmith emits. csmith emits no designated
+initializer, no floating point, no `__int128`, no variable-length array, no
+`switch`, and nothing that crosses a compiler boundary. Each generator here
+writes small programs of one such construct from a seed; the reference
+compiler and `badc -O0` / `badc -O` build them, and what the programs print is
+compared. A generator avoids undefined behavior by construction where it can,
+and otherwise the reference build carries the sanitizers and a program they
+stop is skipped.
+
+The generators:
+
+  initializers  nested designated initializers that override one another
+                (C17 6.7.9p19, p21), static, constant and at run time
+  dropped       a relocated static declared in an operand that is parsed and
+                not evaluated (`sizeof`, `_Generic`, `typeof`, ...)
+  layout        the bytes and bits of structures: bit-fields, zero widths,
+                `#pragma pack`, nesting
+  calls         structures passed and returned by value, fixed and variadic,
+                with the callee and the caller built by different compilers
+  constexpr     integer constant expressions as a static initializer, an
+                enumerator, an array bound and a case label, against the
+                same expression evaluated at run time
+  floats        floating-point and integer arithmetic and conversions,
+                folded and at run time
+  int128        the same for `__int128`
+  switch        dense and sparse labels, ranges, nesting, eight controlling
+                types
+  vla           variable-length arrays, over-aligned locals, `alloca`
+  permute       loops that permute many live variables, with calls between
+
+A mismatch saves the program under `--keep` and fails the run. The reference
+is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
+pairing with `badc`, which reads the reference compiler's objects on each
+host. TODO: a `cl` reference for the Windows hosts.
+"""
+
+import argparse
+import itertools
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RUN_TIMEOUT = 20
+
+
+class Case:
+    """One generated program: its files and how the reference builds it."""
+
+    def __init__(self, files, ref_flags=(), calls=False):
+        self.files = files
+        self.ref_flags = list(ref_flags)
+        self.calls = calls
+
+
+# Undefined behavior traps, which needs no sanitizer runtime on the host.
+SANITIZE = ["-fsanitize=undefined", "-fsanitize-undefined-trap-on-error"]
+
+
+# --- initializers ---------------------------------------------------------
+
+INIT_PRELUDE = """#include <stdio.h>
+int g0 = 10, g1 = 11, g2 = 12;
+int f0(void) { return 20; } int f1(void) { return 21; }
+struct bits { unsigned a : 3; int b : 5; unsigned c : 9; char tag; };
+struct leaf { int *p; int (*f)(void); const char *s; char name[4]; struct bits bf; };
+struct node { struct leaf l; struct leaf ls[2]; short w[3]; long tail; };
+__attribute__((noinline)) int id(int v) { return v; }
+static int pv(int *p) { return p == &g0 ? 0 : p == &g1 ? 1 : p == &g2 ? 2 : p ? 9 : -1; }
+static int fv(int (*f)(void)) { return f ? f() : -1; }
+static int sv(const char *s) { return s ? s[0] : -1; }
+"""
+
+
+def gen_initializers(rnd):
+    counter = itertools.count(1)
+
+    def num(rt, lim=7):
+        v = next(counter) % lim
+        return f"id({v})" if rt and rnd.random() < 0.6 else str(v)
+
+    def ptr():
+        return rnd.choice(["&g0", "&g1", "&g2", "0"])
+
+    def fn():
+        return rnd.choice(["f0", "f1", "0"])
+
+    def bits(rt):
+        items = []
+        for _ in range(rnd.randint(0, 3)):
+            items.append(
+                rnd.choice(
+                    [f".a = {num(rt)}", f".b = {num(rt)}", f".c = {num(rt, 300)}", f".tag = {num(rt)}"]
+                )
+            )
+        return "{ " + ", ".join(items) + " }"
+
+    def leaf(rt):
+        items = []
+        for _ in range(rnd.randint(0, 5)):
+            k = rnd.randrange(9)
+            if k == 0:
+                items.append(f".p = {ptr()}")
+            elif k == 1:
+                items.append(f".f = {fn()}")
+            elif k == 2:
+                items.append(".s = " + rnd.choice(['"ab"', '"q"', "0"]))
+            elif k == 3:
+                items.append(".name = " + rnd.choice(['"xy"', '"z"', "{ 65, 66 }", "{ [2] = 67 }"]))
+            elif k == 4:
+                items.append(f".name[{rnd.randrange(4)}] = {num(rt)}")
+            elif k == 5:
+                items.append(f".bf = {bits(rt)}")
+            elif k == 6:
+                items.append(f".bf.{rnd.choice(['a', 'b', 'tag'])} = {num(rt)}")
+            elif k == 7:
+                items.append(f".bf.c = {num(rt, 300)}")
+            else:
+                items.append(f".p = {ptr()}, .f = {fn()}")
+        return "{ " + ", ".join(items) + " }"
+
+    def node(rt):
+        items = []
+        for _ in range(rnd.randint(2, 7)):
+            k = rnd.randrange(10)
+            if k == 0:
+                items.append(f".l = {leaf(rt)}")
+            elif k == 1:
+                items.append(".l." + rnd.choice(["p = &g1", "f = f1", 's = "k"', "bf.a = 5", "name[1] = 70"]))
+            elif k == 2:
+                items.append(f".ls[{rnd.randrange(2)}] = {leaf(rt)}")
+            elif k == 3:
+                items.append(".ls = { " + ", ".join(leaf(rt) for _ in range(rnd.randint(0, 2))) + " }")
+            elif k == 4:
+                member = rnd.choice(
+                    ["p = &g2", "f = f0", 's = "m"', "bf.b = 3", "bf = { .c = 257 }", 'name = "no"']
+                )
+                items.append(f".ls[{rnd.randrange(2)}].{member}")
+            elif k == 5:
+                items.append(".w = { " + ", ".join(num(rt) for _ in range(rnd.randint(0, 3))) + " }")
+            elif k == 6:
+                items.append(f".w[{rnd.randrange(3)}] = {num(rt)}")
+            elif k == 7:
+                items.append(f".tail = {num(rt)}")
+            elif k == 8:
+                items.append(f".ls = {{ [{rnd.randrange(2)}] = {leaf(rt)} }}")
+            else:
+                items.append(f".l.bf = {bits(rt)}")
+        return "{ " + ", ".join(items) + " }"
+
+    def leaf_reads(p):
+        reads = [f"pv({p}.p)", f"fv({p}.f)", f"sv({p}.s)"]
+        reads += [f"{p}.name[{k}]" for k in range(4)]
+        return reads + [f"(int){p}.bf.a", f"(int){p}.bf.b", f"(int){p}.bf.c", f"{p}.bf.tag"]
+
+    def node_reads(p):
+        reads = leaf_reads(p + ".l") + leaf_reads(p + ".ls[0]") + leaf_reads(p + ".ls[1]")
+        return reads + [f"{p}.w[{k}]" for k in range(3)] + [f"(int){p}.tail"]
+
+    # Two at file scope, one static local, one automatic of constants, two
+    # automatic with values computed at run time.
+    objects = [node(i >= 4) for i in range(6)]
+    src = INIT_PRELUDE
+    src += "".join(f"static struct node t{i} = {objects[i]};\n" for i in range(2))
+    src += "int main(void) {\n"
+    src += f"    static struct node t2 = {objects[2]};\n"
+    src += "".join(f"    struct node t{i} = {objects[i]};\n" for i in range(3, 6))
+    for i in range(6):
+        reads = node_reads(f"t{i}")
+        src += f'    printf("t{i}:' + " %d" * len(reads) + '\\n", ' + ", ".join(reads) + ");\n"
+    return Case({"main.c": src + "    return 0;\n}\n"})
+
+
+# --- dropped --------------------------------------------------------------
+
+DROPPED_STATICS = [
+    ("static int *q = &e;", "*q"),
+    ("static int *q = &e2;", "*q"),
+    ("static int (*q)(void) = fn2;", "q()"),
+    ("static void *q = &&l; l:;", "(q != 0)"),
+    ('static void *q[4] = {&e2, fn2, "s", &&l}; l:;', "(q[x & 3] != 0)"),
+    ('static const char *q = "stale";', "q[0]"),
+]
+DROPPED_OPERANDS = [
+    "_Generic(x, int: 1, default: ({ D U; }))",
+    "_Generic(({ D U; }), int: 1, default: 2)",
+    "(int)sizeof(({ D U; }))",
+    "(int)_Alignof(__typeof__(({ D U; })))",
+    "__builtin_types_compatible_p(__typeof__(({ D U; })), int)",
+    "__builtin_choose_expr(1, 1, ({ D U; }))",
+    "__builtin_constant_p(({ D U; })) + 1",
+    "1 ? 1 : ({ D U; })",
+    "!(0 && ({ D U; }))",
+]
+
+
+def gen_dropped(rnd):
+    (decl, use), operand = rnd.choice(DROPPED_STATICS), rnd.choice(DROPPED_OPERANDS)
+    operand = operand.replace("D", decl).replace("U", use)
+    src = f"""#include <stdio.h>
+int e = 7;
+int e2 = 9;
+int fn2(void) {{ return 4; }}
+static long head[3] = {{11, 12, 13}};
+int f(int x) {{ return {operand}; }}
+static long tail[6] = {{1, 2, 3, 4, 5, 6}};
+static const char *names[3] = {{"a", "b", "c"}};
+int main(void) {{
+    printf("%ld %ld %ld | %ld %ld %ld %ld %ld %ld %s%s%s %d\\n", head[0], head[1], head[2],
+           tail[0], tail[1], tail[2], tail[3], tail[4], tail[5], names[0], names[1], names[2], f(0));
+    return 0;
+}}
+"""
+    return Case({"main.c": src})
+
+
+# --- layout ---------------------------------------------------------------
+
+LAYOUT_SCALARS = [
+    "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned",
+    "long", "unsigned long", "long long", "unsigned long long", "float", "double", "void *",
+    "_Bool", "enum E",
+]
+# The widest bit-field every data model takes for the type.
+BITFIELD_BITS = {
+    "char": 8, "signed char": 8, "unsigned char": 8, "short": 16, "unsigned short": 16,
+    "int": 32, "unsigned": 32, "long": 32, "unsigned long": 32, "long long": 64,
+    "unsigned long long": 64, "_Bool": 1,
+}
+
+
+def gen_layout(rnd):
+    src = "#include <stdio.h>\n#include <string.h>\n#include <stddef.h>\nenum E { E0, E1, E2 = 100000 };\n"
+    src += (
+        "static void dump(const char *tag, const void *p, int n) {\n"
+        "    const unsigned char *b = (const unsigned char *)p; int i;\n"
+        '    printf("%s ", tag); for (i = 0; i < n; i++) printf("%02x", b[i]); printf("\\n"); }\n'
+    )
+    body, types = "", []
+    for si in range(rnd.randint(6, 10)):
+        name = f"S{si}"
+        kw = "union" if rnd.random() < 0.1 else "struct"
+        pack = rnd.choice([0, 0, 0, 0, 1, 2, 4, 8])
+        members, probes, named = [], "", False
+        fill = "    memset(&s, 0, sizeof s); memset(&s.{m}, 0xff, sizeof s.{m}); "
+        for mi in range(rnd.randint(1, 8)):
+            m = f"m{mi}"
+            show = f'dump("{name}.{m}", &s, (int)sizeof s);\n'
+            k = rnd.randrange(12)
+            if k < 4:
+                members.append(f"{rnd.choice(LAYOUT_SCALARS)} {m};")
+                probes += fill.format(m=m) + show
+            elif k == 4:
+                members.append(f"{rnd.choice(LAYOUT_SCALARS)} {m}[{rnd.randint(1, 3)}];")
+                probes += fill.format(m=m) + show
+            elif k == 5 and types:
+                inner_kw, inner = rnd.choice(types)
+                members.append(f"{inner_kw} {inner} {m};")
+                probes += fill.format(m=m) + show
+            elif k == 6:
+                members.append(f"{rnd.choice(list(BITFIELD_BITS))} : 0;")
+                continue
+            elif k == 7:
+                t = rnd.choice(list(BITFIELD_BITS))
+                members.append(f"{t} : {rnd.randint(1, BITFIELD_BITS[t])};")
+                continue
+            else:
+                t = rnd.choice(list(BITFIELD_BITS))
+                members.append(f"{t} {m} : {rnd.randint(1, BITFIELD_BITS[t])};")
+                ones = "1" if t == "_Bool" else f"({t})-1"
+                probes += f"    memset(&s, 0, sizeof s); s.{m} = {ones}; " + show
+            named = True
+        if not named:
+            members.append("int tail;")
+        if pack:
+            src += f"#pragma pack(push, {pack})\n"
+        src += f"{kw} {name} {{ " + " ".join(members) + " };\n"
+        if pack:
+            src += "#pragma pack(pop)\n"
+        body += (
+            f'  {{ {kw} {name} s; printf("{name}: size %d align %d\\n", (int)sizeof s, '
+            f"(int)_Alignof({kw} {name}));\n{probes}  }}\n"
+        )
+        types.append((kw, name))
+    return Case({"main.c": src + "int main(void) {\n" + body + "  return 0;\n}\n"})
+
+
+# --- calls ----------------------------------------------------------------
+
+CALL_SCALARS = [
+    "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned",
+    "long", "unsigned long", "long long", "float", "double", "void *", "_Bool",
+]
+FLOATING = ("float", "double", "long double")
+PROMOTED = {
+    "char": "int", "signed char": "int", "unsigned char": "int", "short": "int",
+    "unsigned short": "int", "_Bool": "int", "float": "double",
+}
+
+
+def gen_calls(rnd):
+    scalars = CALL_SCALARS + ["long double", "__int128"]
+
+    def set_leaf(expr, ty, n):
+        if ty == "void *":
+            return f"    {expr} = (void *)(unsigned long)(k * 16 + {n} * 8);\n"
+        if ty == "_Bool":
+            return f"    {expr} = (k + {n}) & 1;\n"
+        if ty == "long double":
+            return f"    {expr} = ((k + {n}) & 1) ? {n}.25L : {n}.5L;\n"
+        if ty in FLOATING:
+            return f"    {expr} = ({ty})(k * 2 + {n}) / 4;\n"
+        return f"    {expr} = ({ty})(k * 7 + {n} * 3 + 1);\n"
+
+    def sum_leaf(expr, ty, mul=31):
+        if ty == "void *":
+            return f"    h = h * {mul} + (unsigned long){expr};\n"
+        if ty == "long double":
+            return f"    h = h * {mul} + ld_bits({expr});\n"
+        if ty in FLOATING:
+            return f"    h = h * {mul} + (unsigned long)(long)({expr} * 4);\n"
+        return f"    h = h * {mul} + (unsigned long)(long){expr};\n"
+
+    # A `long double` is set from constants and summed by its bytes, the
+    # x87 format's ten: where the type is software floating point, the
+    # reference compiler's arithmetic on it calls a library badc does not link.
+    hdr = (
+        "#include <float.h>\n#include <stdarg.h>\n#include <stddef.h>\n#include <stdio.h>\n"
+        "#include <string.h>\n"
+        "#define LD_BYTES (LDBL_MANT_DIG == 64 ? 10 : sizeof(long double))\n"
+        "static inline unsigned long ld_bits(long double v) {\n"
+        "    unsigned char b[sizeof v]; unsigned long h = 0; unsigned i;\n"
+        "    memcpy(b, &v, sizeof v);\n"
+        "    for (i = 0; i < LD_BYTES; i++) h = h * 257 + b[i];\n    return h;\n}\n"
+    )
+    makers, sums, layout = "", "", ""
+    structs = []  # (name, keyword, passes through `...`)
+    for si in range(rnd.randint(4, 8)):
+        name = f"S{si}"
+        union = rnd.random() < 0.12
+        kw = "union" if union else "struct"
+        attr = rnd.choice(["", "", "", "", "", " __attribute__((packed))", " __attribute__((aligned(16)))"])
+        members, sets, cks, offs, n = [], "", "", "", 0
+        for mi in range(rnd.randint(1, 6)):
+            m = f"m{mi}"
+            at = f'    printf(" {name}.{m}@%d", (int)offsetof({kw} {name}, {m}));\n'
+            k = rnd.randrange(10)
+            n += 1
+            if k == 5 and not union:
+                ty, count = rnd.choice(scalars), rnd.randint(1, 3)
+                members.append(f"{ty} {m}[{count}];")
+                for e in range(count):
+                    sets += set_leaf(f"s.{m}[{e}]", ty, n + e)
+                    cks += sum_leaf(f"s.{m}[{e}]", ty)
+                offs += at
+            elif k == 6 and structs and not union:
+                inner, inner_kw, _ = rnd.choice(structs)
+                members.append(f"{inner_kw} {inner} {m};")
+                sets += f"    s.{m} = mk_{inner}(k + {n});\n"
+                cks += f"    h = h * 31 + ck_{inner}(s.{m});\n"
+                offs += at
+            elif k in (7, 8) and not union:
+                ty = rnd.choice(["int", "unsigned", "unsigned char", "short", "unsigned long", "long", "_Bool"])
+                width = rnd.randint(1, {"unsigned char": 8, "short": 16, "_Bool": 1}.get(ty, 32))
+                if rnd.random() < 0.08:
+                    members.append(f"{ty} : 0;")
+                members.append(f"{ty} {m} : {width};")
+                mask = min((1 << (width - 1)) - 1, 1000) if width > 1 else 1
+                sets += f"    s.{m} = ({ty})((k + {n}) & {mask});\n"
+                cks += f"    h = h * 31 + (unsigned long)(long)s.{m};\n"
+            else:
+                ty = rnd.choice(scalars)
+                members.append(f"{ty} {m};")
+                # A union is read through the member it was written through.
+                if not union or mi == 0:
+                    sets += set_leaf(f"s.{m}", ty, n)
+                    cks += sum_leaf(f"s.{m}", ty)
+                offs += at
+        hdr += f"{kw} {name} {{ " + " ".join(members) + f" }}{attr};\n"
+        makers += (
+            f"static inline {kw} {name} mk_{name}(unsigned k) {{\n    {kw} {name} s;\n"
+            f"    __builtin_memset(&s, 0, sizeof s);\n{sets}    return s;\n}}\n"
+        )
+        sums += (
+            f"static inline unsigned long ck_{name}({kw} {name} s) {{\n"
+            f"    unsigned long h = {si + 1};\n{cks}    return h;\n}}\n"
+        )
+        layout += (
+            f'    printf("{name}: size %d align %d", (int)sizeof({kw} {name}), '
+            f'(int)_Alignof({kw} {name}));\n{offs}    printf("\\n");\n'
+        )
+        # An over-aligned aggregate through `...` is left out: the reference
+        # compilers place it differently from where their own `va_arg` reads.
+        structs.append((name, kw, "aligned" not in attr))
+    hdr += makers + sums
+    protos, callee, caller, count = "", "", "", 8
+    for j in range(count):
+        variadic = j >= 6
+        params = []
+        for _ in range(rnd.randint(1, 9)):
+            pool = [s for s in structs if s[2]] if variadic else structs
+            if pool and rnd.random() < 0.55:
+                name, kw, _ = rnd.choice(pool)
+                params.append((f"{kw} {name}", name))
+            else:
+                params.append((rnd.choice(scalars + ["int", "double", "long"]), None))
+        ret = rnd.choice(structs) if rnd.random() < 0.7 else None
+        rty = f"{ret[1]} {ret[0]}" if ret else "unsigned long"
+        if variadic:
+            sig = f"{rty} callee{j}(int n, ...)"
+            body = sig + " {\n    va_list ap; va_start(ap, n);\n    unsigned long h = (unsigned long)n;\n"
+            for ty, name in params:
+                if name:
+                    body += f"    {{ {ty} a = va_arg(ap, {ty}); h = h * 131 + ck_{name}(a); }}\n"
+                else:
+                    body += f"    {{ {ty} a = ({ty})va_arg(ap, {PROMOTED.get(ty, ty)});\n"
+                    body += sum_leaf("a", ty, 131) + "    }\n"
+            body += "    va_end(ap);\n"
+            args = ["3"]
+        else:
+            sig = f"{rty} callee{j}(" + ", ".join(f"{ty} a{i}" for i, (ty, _) in enumerate(params)) + ")"
+            body = sig + " {\n    unsigned long h = 5;\n"
+            for i, (ty, name) in enumerate(params):
+                body += f"    h = h * 131 + ck_{name}(a{i});\n" if name else sum_leaf(f"a{i}", ty, 131)
+            args = []
+        protos += sig + ";\n"
+        body += f"    seen[{j}] = h;\n"
+        callee += body + (f"    return mk_{ret[0]}({j + 40});\n" if ret else "    return h ^ 0x55;\n") + "}\n"
+        for i, (ty, name) in enumerate(params):
+            if name:
+                args.append(f"mk_{name}({i + j})")
+            elif ty == "void *":
+                args.append(f"(void *)(unsigned long){i * 8 + 64}")
+            elif ty in FLOATING:
+                args.append(f"({ty}){i * 2 + j + 1} / 4")
+            elif ty == "_Bool":
+                args.append(f"(_Bool){(i + j) & 1}")
+            else:
+                args.append(f"({ty}){i * 5 + j + 3}")
+        call = f"callee{j}(" + ", ".join(args) + ")"
+        result = f"ck_{ret[0]}(r)" if ret else "r"
+        caller += f'    {{ {rty} r = {call}; printf("f{j}: seen %lx ret %lx\\n", seen[{j}], {result}); }}\n'
+    hdr += f"extern unsigned long seen[{count}];\n" + protos
+    return Case(
+        {
+            "abi.h": hdr,
+            "callee.c": f'#include "abi.h"\nunsigned long seen[{count}];\n' + callee,
+            "caller.c": '#include "abi.h"\nint main(void) {\n' + layout + caller + "    return 0;\n}\n",
+        },
+        calls=True,
+    )
+
+
+# --- expressions ----------------------------------------------------------
+
+INT_TYPES = [
+    "_Bool", "char", "signed char", "unsigned char", "short", "unsigned short", "int", "unsigned",
+    "long", "unsigned long", "long long", "unsigned long long",
+]
+INT_VALUES = [
+    0, 1, 2, 3, 5, 7, 8, 15, 16, 31, 32, 63, 64, 100, 127, 128, 255, 256, 1000, 32767, 32768,
+    65535, 65536, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x7FFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+]
+
+
+class Leaves:
+    """The operands of a program's expressions: each a typed constant, and a
+    volatile object holding it for the form evaluated at run time."""
+
+    def __init__(self):
+        self.decls = ""
+        self.count = 0
+
+    def add(self, ty, constant):
+        name = f"v{self.count}"
+        self.count += 1
+        self.decls += f"volatile {ty} {name} = {constant};\n"
+        return (constant, name)
+
+
+def both(text, *operands):
+    """`text` with `{0}`, `{1}`, ... filled from the constant forms and from
+    the run-time forms of `operands`."""
+    return tuple(text.format(*(o[i] for o in operands)) for i in range(2))
+
+
+def gen_constexpr(rnd):
+    leaves = Leaves()
+
+    def expr(depth):
+        if depth == 0 or rnd.random() < 0.15:
+            ty, v = rnd.choice(INT_TYPES), rnd.choice(INT_VALUES)
+            sign = "-" if rnd.random() < 0.3 else ""
+            return leaves.add(ty, f"(({ty})({sign}{v}ULL))")
+        k = rnd.randrange(20)
+        a = expr(depth - 1)
+        # Most arithmetic is unsigned, where it cannot overflow: a program
+        # the sanitizer stops checks nothing.
+        wrap = rnd.choice(["", "(unsigned)", "(unsigned long long)", "(unsigned long long)"])
+        if k < 6:
+            unary = ["((" + rnd.choice(INT_TYPES) + ")({0}))", "(~{0})", "(!{0})", f"(-{wrap}{{0}})", "(+{0})",
+                     "((long long)sizeof({0}))"]
+            return both(unary[k], a)
+        b = expr(depth - 1)
+        if k < 9:
+            return both(f"({wrap}{{0}} " + "+-*"[k - 6] + " {1})", a, b)
+        if k < 11:
+            return both("({1} ? {0} " + "/%"[k - 9] + " {1} : {0})", a, b)
+        if k < 13:
+            return both("({0} " + ["<<", ">>"][k - 11] + " ({1} & 7))", a, b)
+        if k < 16:
+            return both("({0} " + "&|^"[k - 13] + " {1})", a, b)
+        if k < 18:
+            return both("({0} " + rnd.choice(["<", ">", "<=", ">=", "==", "!="]) + " {1})", a, b)
+        if k == 18:
+            return both("({0} " + rnd.choice(["&&", "||"]) + " {1})", a, b)
+        return both("({0} ? {1} : {2})", a, b, expr(depth - 1))
+
+    exprs = [expr(rnd.randint(2, 4)) for _ in range(12)]
+    src = "#include <stdio.h>\n" + leaves.decls
+    for i, (c, _) in enumerate(exprs):
+        src += f"static const long long S{i} = (long long)({c});\n"
+        src += f"enum {{ EN{i} = (int)(({c}) & 0x7fff) }};\n"
+        src += f"static char A{i}[((({c}) & 7) + 1)];\n"
+    src += "int main(void) {\n"
+    for i, (c, r) in enumerate(exprs):
+        src += (
+            f"    {{ long long r = (long long)({r}); long long p = (long long)({c}); int sw = 0;\n"
+            f"      switch ((int)(r & 0x7fff)) {{ case EN{i}: sw = 1; }}\n"
+            f'      printf("{i}: %lld %lld %lld %d %d %d %d\\n", S{i}, p, r, EN{i}, (int)sizeof(A{i}),\n'
+            f"             (int)sizeof({r}), sw); }}\n"
+        )
+    return Case({"main.c": src + "    return 0;\n}\n"}, SANITIZE)
+
+
+def gen_int128(rnd):
+    leaves = Leaves()
+    types = ["int", "unsigned", "long", "unsigned long", "short", "unsigned char"]
+    types += ["__int128", "unsigned __int128"] * 2
+    values = [0, 1, 2, 3, 7, 10, 255, 65537, 0x7FFFFFFF, 0xFFFFFFFF, 0x100000000,
+              0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 1000000007, 0x123456789ABCDEF]
+    wide = "(unsigned __int128)"
+
+    def expr(depth):
+        if depth == 0 or rnd.random() < 0.15:
+            ty = rnd.choice(types)
+            if "128" in ty and rnd.random() < 0.7:
+                hi, lo = rnd.choice(values), rnd.choice(values)
+                return leaves.add(ty, f"(({ty})(((({wide}{hi}ULL)) << 64) | {lo}ULL))")
+            sign = "-" if rnd.random() < 0.3 else ""
+            return leaves.add(ty, f"(({ty})({sign}{rnd.choice(values)}ULL))")
+        k = rnd.randrange(22)
+        a = expr(depth - 1)
+        if k < 6:
+            unary = ["((" + rnd.choice(types) + ")({0}))", "(~{0})", "(!{0})", f"(-{wide}{{0}})",
+                     "((__int128){0})", f"({wide}{{0}})"]
+            return both(unary[k], a)
+        b = expr(depth - 1)
+        if k < 9:
+            return both(f"({wide}{{0}} " + "+-*"[k - 6] + " {1})", a, b)
+        if k < 11:
+            return both("({1} ? {0} " + "/%"[k - 9] + " {1} : {0})", a, b)
+        if k < 13:
+            op = "/%"[k - 11]
+            return both("(({1} != 0 && {1} != -1) ? (__int128){0} " + op + " (__int128){1} : (__int128){0})", a, b)
+        if k < 16:
+            shift = [f"({wide}{{0}} << ({{1}} & 127))", f"({wide}{{0}} >> ({{1}} & 127))",
+                     "((__int128){0} >> ({1} & 127))"]
+            return both(shift[k - 13], a, b)
+        if k < 19:
+            return both("({0} " + "&|^"[k - 16] + " {1})", a, b)
+        if k < 21:
+            return both("({0} " + rnd.choice(["<", ">", "<=", ">=", "==", "!="]) + " {1})", a, b)
+        return both("({0} ? {1} : {2})", a, b, expr(depth - 1))
+
+    exprs = [expr(rnd.randint(2, 4)) for _ in range(12)]
+    src = (
+        "#include <stdio.h>\n"
+        "static void show(const char *t, int i, unsigned __int128 v) {\n"
+        '    printf("%s%d: %016llx%016llx\\n", t, i, (unsigned long long)(v >> 64), (unsigned long long)v); }\n'
+    ) + leaves.decls
+    for i, (c, _) in enumerate(exprs):
+        src += f"static const unsigned __int128 S{i} = {wide}({c});\n"
+    src += "int main(void) {\n"
+    for i, (c, r) in enumerate(exprs):
+        src += f'    show("s", {i}, S{i}); show("p", {i}, {wide}({c})); show("r", {i}, {wide}({r}));\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, SANITIZE)
+
+
+FP_DOUBLES = [
+    "0.0", "1.0", "0.5", "3.0", "0.1", "1e10", "1e-10", "3.14159265358979", "16777216.0",
+    "16777217.0", "9007199254740993.0", "1e308", "1e-308", "4.9e-324", "1.7976931348623157e308",
+    "2147483648.0", "4294967296.0", "9223372036854775808.0", "0.3333333333333333", "123456.789",
+]
+FP_FLOATS = [
+    "0.0f", "1.0f", "0.5f", "3.0f", "0.1f", "1e10f", "1e-10f", "16777216.0f", "3.4028235e38f",
+    "1.4e-45f", "1e-38f", "2147483648.0f", "0.33333334f", "123456.79f",
+]
+FP_INTS = [
+    ("int", ["0", "1", "-1", "7", "16777217", "2147483647", "(-2147483647 - 1)", "1000000"]),
+    ("unsigned", ["0U", "1U", "4294967295U", "2147483648U", "16777217U"]),
+    ("long long", ["0LL", "-1LL", "9007199254740993LL", "9223372036854775807LL", "4294967296LL"]),
+    ("unsigned long long", ["0ULL", "18446744073709551615ULL", "9223372036854775808ULL",
+                            "9007199254740993ULL"]),
+    ("short", ["(short)-5", "(short)32767"]),
+    ("unsigned char", ["(unsigned char)200"]),
+]
+# Each integer type with the binary64 bounds its values convert within.
+FP_RANGES = [
+    ("int", "-2147483648.0", "2147483647.0"),
+    ("unsigned", "0.0", "4294967295.0"),
+    ("long long", "-9223372036854775808.0", "9223372036854774784.0"),
+    ("unsigned long long", "0.0", "18446744073709549568.0"),
+    ("short", "-32768.0", "32767.0"),
+    ("unsigned char", "0.0", "255.0"),
+]
+
+
+def gen_floats(rnd):
+    leaves = Leaves()
+
+    def expr(depth):
+        if depth == 0 or rnd.random() < 0.15:
+            k = rnd.randrange(10)
+            if k < 4:
+                ty, c = "double", rnd.choice(FP_DOUBLES)
+            elif k < 7:
+                ty, c = "float", rnd.choice(FP_FLOATS)
+            else:
+                ty, values = rnd.choice(FP_INTS)
+                c = rnd.choice(values)
+            if ty in FLOATING and rnd.random() < 0.25:
+                c = "-" + c
+            return leaves.add(ty, f"(({ty})({c}))")
+        k = rnd.randrange(16)
+        a = expr(depth - 1)
+        if k == 3:
+            ty, lo, hi = rnd.choice(FP_RANGES)
+            return both(f"(((double){{0}} >= {lo} && (double){{0}} <= {hi}) ? ({ty}){{0}} : ({ty})3)", a)
+        if k < 6:
+            return both(["((float){0})", "((double){0})", "(-{0})", "", "((_Bool){0})", "(!{0})"][k], a)
+        b = expr(depth - 1)
+        if k == 9:
+            return both("({0} / ((double){1} != 0.0 ? (double){1} : 1.5))", a, b)
+        if k < 9:
+            shape = rnd.choice(["((double){0} OP {1})", "((float){0} OP (float){1})", "({0} OP (double){1})"])
+            return both(shape.replace("OP", "+-*"[k - 6]), a, b)
+        if k < 12:
+            return both("((double){0} " + rnd.choice(["<", ">", "<=", ">=", "==", "!="]) + " (double){1})", a, b)
+        if k == 12:
+            return both("((float){0} " + rnd.choice("+-*") + " (float){1})", a, b)
+        if k == 13:
+            return both("((double){0} != 0.0 && (double){1} != 0.0)", a, b)
+        return both("((double){0} > 1.0 ? (double){1} : (double){2})", a, b, expr(depth - 1))
+
+    exprs = [expr(rnd.randint(2, 4)) for _ in range(14)]
+    src = (
+        "#include <stdio.h>\n#include <string.h>\n"
+        "static void show(const char *tag, int i, double d, float f) {\n"
+        "    unsigned long long b; unsigned u; memcpy(&b, &d, 8); memcpy(&u, &f, 4);\n"
+        '    if (d != d) printf("%s%d: nan\\n", tag, i); else printf("%s%d: %016llx %08x\\n", tag, i, b, u); }\n'
+    ) + leaves.decls
+    for i, (c, _) in enumerate(exprs):
+        src += f"static const double SD{i} = (double)({c});\nstatic const float SF{i} = (float)(double)({c});\n"
+    src += "int main(void) {\n"
+    for i, (c, r) in enumerate(exprs):
+        src += f'    show("s", {i}, SD{i}, SF{i});\n'
+        src += f'    show("p", {i}, (double)({c}), (float)(double)({c}));\n'
+        src += f'    show("r", {i}, (double)({r}), (float)(double)({r}));\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O0", "-ffp-contract=off"])
+
+
+# --- control flow and frames ----------------------------------------------
+
+SWITCH_TYPES = {
+    "signed char": (-128, 127), "unsigned char": (0, 255), "short": (-32768, 32767),
+    "unsigned short": (0, 65535), "int": (-(2**31), 2**31 - 1), "unsigned": (0, 2**32 - 1),
+    "long long": (-(2**63), 2**63 - 1), "unsigned long long": (0, 2**64 - 1),
+}
+
+
+def switch_literal(v, ty):
+    if ty == "long long":
+        return f"({v}LL)" if v != -(2**63) else "(-9223372036854775807LL - 1)"
+    if ty == "unsigned long long":
+        return f"{v}ULL"
+    if ty == "unsigned":
+        return f"{v}U"
+    if ty == "int" and v == -(2**31):
+        return "(-2147483647 - 1)"
+    return f"({v})"
+
+
+def gen_switch(rnd):
+    def switch(ty, depth, operand):
+        lo, hi = SWITCH_TYPES[ty]
+        style, n = rnd.randrange(4), rnd.choice([1, 2, 3, 5, 8, 12, 20, 40])
+
+        def pick():
+            k = rnd.randrange(8)
+            if k == 0:
+                return rnd.choice([lo, hi, lo + 1, hi - 1])
+            if k == 1 and lo < 0:
+                return rnd.randrange(-20, 20)
+            if style == 0:
+                return max(lo, min(hi, rnd.randrange(0, 2 * n + 2)))
+            if style == 1:
+                return max(lo, min(hi, rnd.randrange(-3 * n, 3 * n) * rnd.choice([1, 7, 1000])))
+            if style == 2 or hi <= 1 << 20:
+                return rnd.randrange(lo, hi + 1)
+            return max(lo, min(hi, 1 << rnd.randrange(0, 62)))
+
+        used, body = [], ""
+        default_at = rnd.randrange(n + 1) if rnd.random() < 0.8 else -1
+        for i in range(n + 1):
+            if i == default_at:
+                body += "    default: r = r * 31 + 7;" + rnd.choice([" break;", " break;", "", " return r + 1;"]) + "\n"
+            if i == n:
+                break
+            a = pick()
+            b = min(hi, a + rnd.choice([1, 2, 5, 100, 70000])) if rnd.random() < 0.2 else a
+            if any(not (b < x or a > y) for x, y in used):
+                continue
+            used.append((a, b))
+            label = f"case {switch_literal(a, ty)}"
+            label += f" ... {switch_literal(b, ty)}:" if b != a else ":"
+            stmt = f" r = r * 31 + {i + 11};"
+            if rnd.randrange(8) == 0 and depth < 2:
+                inner = rnd.choice(list(SWITCH_TYPES))
+                stmt += " {\n" + switch(inner, depth + 1, f"({inner})(r + {operand})")[0] + "    }"
+            tail = rnd.choice([" break;", " break;", " break;", "", " return r;", " goto out;", " continue;"])
+            body += f"    {label}{stmt}{tail}\n"
+        return f"    switch ({operand}) {{\n{body}    }}\n", used
+
+    src, calls = "#include <stdio.h>\n", ""
+    for k in range(6):
+        ty = rnd.choice(list(SWITCH_TYPES))
+        text, used = switch(ty, 0, "x")
+        src += (
+            f"__attribute__((noinline)) unsigned long long f{k}({ty} x) {{\n"
+            f"    unsigned long long r = 1;\n    for (int i = 0; i < 2; i++) {{\n{text}    r += 3;\n    }}\n"
+            "out:\n    return r * 2;\n}\n"
+        )
+        lo, hi = SWITCH_TYPES[ty]
+        probes = {lo, hi, max(lo, 0), 1, 2, 5}
+        for a, b in used:
+            probes.update(v for v in (a - 1, a, a + 1, b - 1, b, b + 1, (a + b) // 2) if lo <= v <= hi)
+        probes.update(rnd.randrange(lo, hi + 1) for _ in range(8))
+        for v in sorted(probes):
+            calls += f'    printf("f{k}({v}) = %llu\\n", f{k}({switch_literal(v, ty)}));\n'
+    return Case({"main.c": src + "int main(void) {\n" + calls + "    return 0;\n}\n"}, ["-O1"])
+
+
+def gen_vla(rnd):
+    elements = ["char", "short", "int", "long", "unsigned char", "double", "struct pt"]
+
+    def function(k):
+        out = [f"__attribute__((noinline)) unsigned long f{k}(int n, int m, unsigned long s) {{\n    unsigned long h = s;\n"]
+        names = []  # (name, element type, dimensions, read)
+
+        def use(ind, since=0):
+            for name, _, dims, read in names[since:]:
+                if dims == 2:
+                    out.append(f"{ind}for (int j = 0; j < n; j++) for (int l = 0; l <= m; l++) {{ {read(f'{name}[j][l]')} }}\n")
+                else:
+                    bound = "n" if dims == 1 else "5"
+                    out.append(f"{ind}for (int j = 0; j < {bound}; j++) {{ {read(f'{name}[j]')} }}\n")
+
+        def declare(ind, depth):
+            c, i, t = rnd.randrange(9), len(names) + depth * 100 + len(out), rnd.choice(elements)
+
+            def put(e, idx):
+                if t == "struct pt":
+                    return f"{e} = (struct pt){{ (int)({idx} + s) }};"
+                return f"{e} = ({t})({idx} * 3 + s);"
+
+            def read(e, mul=31):
+                member = ".x" if t == "struct pt" else ""
+                return f"h = h * {mul} + (unsigned long)(long){e}{member};"
+
+            a = f"a{i}"
+            if c == 0:
+                out.append(f"{ind}{t} {a}[n + {rnd.randrange(1, 4)}];\n")
+                out.append(f"{ind}for (int j = 0; j < n; j++) {{ {put(f'{a}[j]', 'j')} }}\n")
+                out.append(f"{ind}h = h * 31 + sizeof({a});\n")
+                names.append((a, t, 1, read))
+            elif c == 1:
+                out.append(f"{ind}{t} {a}[n][m + 1];\n")
+                out.append(f"{ind}for (int j = 0; j < n; j++) for (int l = 0; l <= m; l++) {{ {put(f'{a}[j][l]', '(j * 7 + l)')} }}\n")
+                out.append(f"{ind}h = h * 31 + sizeof({a}) + sizeof({a}[0]);\n")
+                names.append((a, t, 2, read))
+            elif c == 2:
+                align = rnd.choice([16, 32, 64, 128])
+                out.append(f"{ind}_Alignas({align}) {t} {a}[5];\n")
+                out.append(f"{ind}for (int j = 0; j < 5; j++) {{ {put(f'{a}[j]', 'j')} }}\n")
+                out.append(f"{ind}h = h * 31 + (((unsigned long){a} & {align - 1}) == 0);\n")
+                names.append((a, t, 0, read))
+            elif c == 3:
+                out.append(f"{ind}{t} *{a} = __builtin_alloca(sizeof({t}) * (n + 2));\n")
+                out.append(f"{ind}for (int j = 0; j < n; j++) {{ {put(f'{a}[j]', 'j')} }}\n")
+                names.append((a, t, 1, read))
+            elif c == 4:
+                out.append(f"{ind}h = many(h, n, m, 4, 5, 6, 7, 8, 9, 10, 11.5, h);\n")
+            elif c in (5, 6) and depth < 2:
+                head = "for (int r = 0; r < 3; r++)" if c == 5 else f"if (n > {rnd.randrange(0, 6)})"
+                out.append(f"{ind}{head} {{\n")
+                mark = len(names)
+                for _ in range(rnd.randint(1, 3)):
+                    declare(ind + "    ", depth + 1)
+                use(ind + "    ", mark)
+                if c == 5 and rnd.random() < 0.3:
+                    out.append(f"{ind}    if (h & 1) continue;\n")
+                if c == 5 and rnd.random() < 0.2:
+                    out.append(f"{ind}    if ((h & 7) == 3) break;\n")
+                out.append(f"{ind}}}\n")
+                del names[mark:]
+            elif c == 7 and names:
+                name, of, dims, other = rnd.choice(names)
+                if dims == 2:
+                    out.append(f"{ind}{{ {of} (*p)[m + 1] = {name}; {other('p[n - 1][m]', 37)} h += sizeof(*p); }}\n")
+                elif dims == 1:
+                    out.append(f"{ind}{{ {of} *p = &{name}[n - 1]; {other('(*p)', 37)} }}\n")
+            else:
+                out.append(f"{ind}h = rec(h, n & 3);\n")
+
+        for _ in range(rnd.randint(3, 8)):
+            declare("    ", 0)
+        use("    ")
+        return "".join(out) + "    return h;\n}\n"
+
+    src = (
+        "#include <stdio.h>\nstruct pt { int x; };\n"
+        "__attribute__((noinline)) unsigned long many(unsigned long a, int b, int c, long d, long e, long f,\n"
+        "    long g, long h, long i, long j, double k, unsigned long l)\n"
+        "{ return a * 3 + b + c + d + e + f + g + h + i + j + (long)k + l; }\n"
+        "__attribute__((noinline)) unsigned long rec(unsigned long h, int d) {\n"
+        "    int v[d + 1]; for (int i = 0; i <= d; i++) v[i] = (int)h + i;\n"
+        "    return d ? rec(h * 5 + v[d], d - 1) + v[0] : h + sizeof(v); }\n"
+    )
+    src += "".join(function(i) for i in range(5)) + "int main(void) {\n"
+    for i in range(5):
+        for n, m in ((1, 0), (3, 2), (8, 5), (40, 17)):
+            src += f'    printf("f{i}({n},{m}) = %lx\\n", f{i}({n}, {m}, {i + 3}UL));\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"] + SANITIZE)
+
+
+def gen_permute(rnd):
+    def function(k):
+        n = rnd.choice([6, 9, 12, 14, 15, 16, 18, 22, 28, 40])
+        v = [f"a{i}" for i in range(n)]
+        types = [rnd.choice(["unsigned long", "unsigned long", "unsigned int", "unsigned short", "unsigned char"])
+                 for _ in range(n)]
+        out = f"__attribute__((noinline)) unsigned long f{k}(unsigned long n, unsigned long s) {{\n"
+        for i in range(n):
+            out += f"    {types[i]} {v[i]} = ({types[i]})(s * {rnd.randrange(3, 99)} + {rnd.randrange(1000)});\n"
+
+        def permutation(ind):
+            # Written through temporaries: one parallel copy on the edge.
+            m = rnd.randint(2, n)
+            idx = rnd.sample(range(n), m)
+            kind = rnd.randrange(3)
+            dst = idx[1:] + idx[:1]
+            if kind == 1:
+                dst = idx[:]
+                rnd.shuffle(dst)
+            elif kind == 2:
+                dst = idx[:]
+                for j in range(0, m - 1, 2):
+                    dst[j], dst[j + 1] = dst[j + 1], dst[j]
+            text = ind + "{ " + " ".join(f"unsigned long t{j} = {v[idx[j]]};" for j in range(m)) + "\n"
+            return text + ind + "  " + " ".join(f"{v[dst[j]]} = ({types[dst[j]]})t{j};" for j in range(m)) + " }\n"
+
+        def stmt(ind, depth):
+            c = rnd.randrange(12)
+            i, j, l = rnd.sample(range(n), 3)
+            if c == 4:
+                return f"{ind}{v[i]} = ({types[i]})({v[i]} + ({v[j]} ^ i));\n"
+            if c == 5:
+                return f"{ind}{v[i]} = ({types[i]})ext({v[i]});\n"
+            if c == 6:
+                return f"{ind}{v[i]} = ({types[i]})({v[i]} * 31 + ({v[j]} >> {rnd.randrange(1, 9)}));\n"
+            if c == 7 and depth < 2:
+                arms = ["".join(stmt(ind + "    ", depth + 1) for _ in range(rnd.randint(lo, 2))) for lo in (1, 0)]
+                return f"{ind}if ({v[i]} & {1 << rnd.randrange(4)}) {{\n{arms[0]}{ind}}} else {{\n{arms[1]}{ind}}}\n"
+            if c == 8 and depth < 2:
+                text = f"{ind}switch ({v[i]} & 3) {{\n"
+                for case in range(rnd.randint(2, 4)):
+                    text += f"{ind}case {case}:\n" + stmt(ind + "    ", depth + 1)
+                    text += f"{ind}    break;\n" if rnd.random() < 0.8 else ""
+                return text + f"{ind}}}\n"
+            if c == 9 and depth < 1:
+                inner = "".join(stmt(ind + "    ", depth + 2) for _ in range(rnd.randint(1, 2)))
+                return f"{ind}for (unsigned j = 0; j < ({v[i]} & 3); j++) {{\n{inner}{ind}}}\n"
+            if c == 10 and depth == 0:
+                return f"{ind}if (({v[i]} & 255) == {rnd.randrange(256)}) break;\n"
+            if c == 11:
+                return f"{ind}{v[i]} = ({types[i]})(({v[j]} < {v[l]}) ? {v[j]} - {v[l]} : {v[l]} + 7);\n"
+            return permutation(ind)
+
+        out += "    for (unsigned long i = 0; i < n; i++) {\n"
+        out += "".join(stmt("        ", 0) for _ in range(rnd.randint(2, 6)))
+        out += "    }\n    unsigned long long h = 0;\n"
+        out += "".join(f"    h = h * 1099511628211ULL + {x};\n" for x in v)
+        return out + "    return (unsigned long)h;\n}\n"
+
+    src = "#include <stdio.h>\n__attribute__((noinline)) unsigned long ext(unsigned long x) { return x * 3 + 1; }\n"
+    src += "".join(function(i) for i in range(6)) + "int main(void) {\n"
+    for i in range(6):
+        for n, s in ((0, 1), (1, 2), (7, 3), (100, 5)):
+            src += f'    printf("f{i}({n},{s}) = %lx\\n", f{i}({n}UL, {s}UL));\n'
+    return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
+
+
+GENERATORS = {
+    "initializers": gen_initializers,
+    "dropped": gen_dropped,
+    "layout": gen_layout,
+    "calls": gen_calls,
+    "constexpr": gen_constexpr,
+    "floats": gen_floats,
+    "int128": gen_int128,
+    "switch": gen_switch,
+    "vla": gen_vla,
+    "permute": gen_permute,
+}
+
+
+def generate(name, seed):
+    """Generator `name`'s program for `seed`: the same for every host and run."""
+    return GENERATORS[name](random.Random(f"{name}:{seed}"))
+
+
+# --- building and comparing -----------------------------------------------
+
+
+def run(argv, cwd):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace")
+
+
+def first_error(result):
+    lines = [line for line in result.stderr.splitlines() if "error" in line]
+    return (lines or [result.stderr.strip()[-160:] or "no message"])[0][:200]
+
+
+def output_of(exe, cwd):
+    """What `exe` prints, or the way it failed to end."""
+    try:
+        done = subprocess.run([exe], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, "timed out"
+    if done.returncode != 0:
+        return None, f"exit status {done.returncode}"
+    return done.stdout, None
+
+
+def check_run(case, cc, badc, cwd):
+    """`(verdict, detail)` for a single-unit case: "ok", "skip" or "differ"."""
+    built = run([cc, "-w", *case.ref_flags, "main.c", "-o", "ref"], cwd)
+    if built.returncode != 0:
+        return "skip", "reference: " + first_error(built)
+    want, failure = output_of("./ref", cwd)
+    if want is None:
+        return "skip", "reference: " + failure
+    for opt in ([], ["-O"]):
+        level = "-O" if opt else "-O0"
+        built = run([badc, "-q", *opt, "main.c", "-o", "out"], cwd)
+        if built.returncode != 0:
+            return "differ", f"badc {level}: " + first_error(built)
+        got, failure = output_of("./out", cwd)
+        if got is None:
+            return "differ", f"badc {level}: {failure}"
+        if got != want:
+            return "differ", f"badc {level}: " + first_difference(want, got)
+    return "ok", ""
+
+
+def first_difference(want, got):
+    for a, b in zip(want.splitlines(), got.splitlines()):
+        if a != b:
+            return f"reference `{a[:90]}`, badc `{b[:90]}`"
+    return "the outputs differ in length"
+
+
+def check_calls(case, cc, badc, cwd):
+    """`check_run` for a callee and a caller built by each compiler in turn,
+    every pairing linked by badc."""
+    # badc links a position-independent executable; not every host compiler
+    # emits code for one by default.
+    reference, plain, optimized = [cc, "-w", "-O1", "-fPIE"], [badc, "-q"], [badc, "-q", "-O"]
+
+    def pairing(callee, caller):
+        for compiler, unit in ((callee, "callee"), (caller, "caller")):
+            built = run([*compiler, "-c", unit + ".c", "-o", unit + ".o"], cwd)
+            if built.returncode != 0:
+                return None, f"{os.path.basename(compiler[0])} {unit}: " + first_error(built)
+        linked = run([badc, "-q", "callee.o", "caller.o", "-o", "out"], cwd)
+        if linked.returncode != 0:
+            return None, "link: " + first_error(linked)
+        return output_of("./out", cwd)
+
+    want, failure = pairing(reference, reference)
+    if want is None:
+        return "skip", "reference: " + failure
+    pairings = (
+        ("badc callee", plain, reference),
+        ("badc caller", reference, plain),
+        ("badc -O callee", optimized, reference),
+        ("badc -O caller", reference, optimized),
+        ("badc both", plain, optimized),
+    )
+    for name, callee, caller in pairings:
+        got, failure = pairing(callee, caller)
+        if got is None:
+            return "differ", f"{name}: {failure}"
+        if got != want:
+            return "differ", f"{name}: " + first_difference(want, got)
+    return "ok", ""
+
+
+def reference_compiler(named):
+    for cc in [named] if named else ["clang", "gcc", "cc"]:
+        if shutil.which(cc):
+            return cc
+    return None
+
+
+def fuzz(args):
+    cc = reference_compiler(args.cc)
+    if cc is None:
+        print("shape_fuzz: no reference compiler", file=sys.stderr)
+        return 2
+    badc = os.path.abspath(args.badc)
+    names = args.only or list(GENERATORS)
+    failed = False
+    for name in names:
+        tally = {"ok": 0, "skip": 0, "differ": 0}
+        for seed in range(args.seed, args.seed + args.count):
+            case = generate(name, seed)
+            with tempfile.TemporaryDirectory(prefix="shape-fuzz-") as cwd:
+                for path, text in case.files.items():
+                    with open(os.path.join(cwd, path), "w") as f:
+                        f.write(text)
+                verdict, detail = (check_calls if case.calls else check_run)(case, cc, badc, cwd)
+                tally[verdict] += 1
+                if verdict == "differ":
+                    print(f"shape_fuzz: {name} seed {seed}: {detail}")
+                    if args.keep:
+                        kept = os.path.join(args.keep, f"{name}-{seed}")
+                        os.makedirs(kept, exist_ok=True)
+                        for path in case.files:
+                            shutil.copy(os.path.join(cwd, path), kept)
+                elif verdict == "skip" and args.verbose:
+                    print(f"shape_fuzz: {name} seed {seed}: skipped, {detail}")
+        print(f"shape_fuzz: {name}: {tally['ok']} agree, {tally['differ']} differ, {tally['skip']} skipped")
+        failed |= tally["differ"] > 0
+        # A generator the reference rejects wholesale checks nothing.
+        if tally["ok"] == 0 and tally["differ"] == 0:
+            print(f"shape_fuzz: {name}: the reference built none of its programs", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def self_test():
+    failures = []
+
+    def check(what, got, want=True):
+        if got != want:
+            failures.append(f"{what}: got {got!r}, want {want!r}")
+
+    for name in GENERATORS:
+        first, again, other = generate(name, 3), generate(name, 3), generate(name, 4)
+        check(f"{name} is a function of its seed", first.files, again.files)
+        check(f"{name} is plain ASCII", all(text.isascii() for text in first.files.values()))
+        entry = "caller.c" if first.calls else "main.c"
+        check(f"{name} has a main", "int main(void)" in first.files[entry])
+        check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
+        if name != "dropped":
+            check(f"{name} varies with its seed", first.files != other.files)
+    calls = generate("calls", 1)
+    check("calls writes its three units", sorted(calls.files), ["abi.h", "callee.c", "caller.c"])
+    check("calls declares what it defines", calls.files["abi.h"].count("callee"), 8)
+    check("calls keeps an over-aligned aggregate out of `...`",
+          all("aligned" not in line or "va_arg" not in line for line in calls.files["callee.c"].splitlines()))
+    dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
+    check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
+    check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")
+    for failure in failures:
+        print("shape_fuzz self-test:", failure, file=sys.stderr)
+    print(f"shape_fuzz self-test: {'FAILED' if failures else 'ok'}")
+    return 1 if failures else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--badc", default="target/release/badc")
+    parser.add_argument("--cc", help="the reference compiler (default: clang, gcc or cc)")
+    parser.add_argument("--seed", type=int, default=1, help="the first seed (default 1)")
+    parser.add_argument("--count", type=int, default=10, help="seeds per generator (default 10)")
+    parser.add_argument("--only", action="append", choices=list(GENERATORS), help="run this generator")
+    parser.add_argument("--keep", help="directory that takes the programs that differ")
+    parser.add_argument("--verbose", action="store_true", help="name each skipped program")
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args()
+    return self_test() if args.self_test else fuzz(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

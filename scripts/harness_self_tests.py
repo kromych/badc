@@ -37,6 +37,7 @@ CHECKS = [
     ["scripts/perf_publish.py", "--self-test"],
     ["scripts/perf_backfill.py", "--self-test"],
     ["scripts/csmith_fuzz.py", "--self-test"],
+    ["scripts/shape_fuzz.py", "--self-test"],
     ["scripts/c_reduce.py", "--self-test"],
 ]
 

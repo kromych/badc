@@ -139,6 +139,16 @@ jobs:
               $publish || status=1
           done
           exit $status
+      - name: generated shapes
+        # The constructs csmith does not emit, 200 programs of each from a
+        # seed that moves with the run. A mismatch fails the step and its
+        # program is published with the run's cases.
+        if: ${{ !cancelled() }}
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          python3 scripts/shape_fuzz.py --badc target/release/badc-full \
+            --seed "$((RUN * 1000))" --count 200 --keep fuzz-cases/shapes
       - name: publish the run's cases and reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

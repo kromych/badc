@@ -126,12 +126,6 @@ fn renumber(k: &mut Keyed<'_>, remap: &[ValueId]) {
     rekey(k, remap);
 }
 
-/// Carry the relocation tables across a tape rebuild done elsewhere. An
-/// instruction the rebuild dropped maps to `NO_VALUE` and loses its entries.
-pub(crate) fn rekey_refs(func: &mut FunctionSsa, remap: &[ValueId]) {
-    rekey(&mut keyed(func), remap);
-}
-
 fn rekey(k: &mut Keyed<'_>, remap: &[ValueId]) {
     for table in [
         &mut *k.extern_call_refs,
@@ -143,6 +137,107 @@ fn rekey(k: &mut Keyed<'_>, remap: &[ValueId]) {
             *v = remap.get(*v as usize).copied().unwrap_or(NO_VALUE);
             *v != NO_VALUE
         });
+    }
+}
+
+/// A tape built beside a function's own, an instruction at a time. Each
+/// instruction names the old one it is, if any, so [`Rebuild::install`]
+/// carries every table keyed by value id: a rebuild that fills the tape's
+/// vectors itself leaves the ones it does not know keyed by old ids.
+pub(crate) struct Rebuild {
+    insts: Vec<Inst>,
+    inst_src: Vec<crate::c5::ir::InstSrc>,
+    f32_values: Vec<bool>,
+    /// Per instruction: the old instruction it is, `NO_VALUE` for a new one.
+    origin: Vec<ValueId>,
+}
+
+impl Rebuild {
+    pub(crate) fn with_capacity(n: usize) -> Self {
+        Rebuild {
+            insts: Vec::with_capacity(n),
+            inst_src: Vec::with_capacity(n),
+            f32_values: Vec::with_capacity(n),
+            origin: Vec::with_capacity(n),
+        }
+    }
+
+    /// The id the next instruction takes.
+    pub(crate) fn next(&self) -> ValueId {
+        self.insts.len() as ValueId
+    }
+
+    /// The instructions so far, for a renumbering once every id is known.
+    pub(crate) fn insts_mut(&mut self) -> &mut [Inst] {
+        &mut self.insts
+    }
+
+    /// Append `func`'s instruction `old` as `inst`, its operands already in
+    /// new ids: it keeps its source location and its marks. A copy of an
+    /// instruction is that instruction too.
+    pub(crate) fn keep(&mut self, func: &FunctionSsa, old: ValueId, inst: Inst) -> ValueId {
+        let src = func.inst_src.get(old as usize).copied();
+        let f32 = func.f32_values.get(old as usize).copied();
+        self.push(inst, src.unwrap_or_default(), f32.unwrap_or(false), old)
+    }
+
+    /// Append an instruction the old tape does not have.
+    pub(crate) fn add(&mut self, inst: Inst, src: crate::c5::ir::InstSrc, f32: bool) -> ValueId {
+        self.push(inst, src, f32, NO_VALUE)
+    }
+
+    fn push(
+        &mut self,
+        inst: Inst,
+        src: crate::c5::ir::InstSrc,
+        f32: bool,
+        origin: ValueId,
+    ) -> ValueId {
+        let id = self.next();
+        self.insts.push(inst);
+        self.inst_src.push(src);
+        self.f32_values.push(f32);
+        self.origin.push(origin);
+        id
+    }
+
+    /// Make this `func`'s tape. The marks and the relocation entries of an
+    /// old instruction go to each instruction that is it, and with it when
+    /// none is. The caller sets the blocks' ranges and terminators.
+    pub(crate) fn install(self, func: &mut FunctionSsa) {
+        let k = keyed(func);
+        for marks in [&mut *k.cmp32, &mut *k.div32] {
+            if !marks.is_empty() {
+                let old = core::mem::take(marks);
+                let mark = |&o: &ValueId| old.get(o as usize).copied().unwrap_or(false);
+                *marks = self.origin.iter().map(mark).collect();
+            }
+        }
+        let tables = [
+            &mut *k.extern_call_refs,
+            &mut *k.extern_imm_code_refs,
+            &mut *k.extern_imm_data_refs,
+            &mut *k.extern_tls_refs,
+        ];
+        if tables.iter().any(|t| !t.is_empty()) {
+            // The old id of each instruction that is an old one, by old id.
+            let mut copies: Vec<(ValueId, ValueId)> = (self.origin.iter().enumerate())
+                .filter(|&(_, &o)| o != NO_VALUE)
+                .map(|(new, &o)| (o, new as ValueId))
+                .collect();
+            copies.sort_unstable();
+            for table in tables {
+                let old = core::mem::take(table);
+                for (v, sym) in old {
+                    let from = copies.partition_point(|&(o, _)| o < v);
+                    let same = copies[from..].iter().take_while(|&&(o, _)| o == v);
+                    table.extend(same.map(|&(_, new)| (new, sym)));
+                }
+            }
+        }
+        *k.insts = self.insts;
+        *k.inst_src = self.inst_src;
+        *k.f32_values = self.f32_values;
     }
 }
 
@@ -653,6 +748,43 @@ mod tests {
             Terminator::Return(Some(2))
         ));
         assert_eq!(f.extern_imm_data_refs, alloc::vec![(1, 7)]);
+    }
+
+    /// A rebuild that drops one instruction, adds one, and writes another
+    /// twice: the comparison mark, the division mark, and the relocation
+    /// entry of an old instruction go to each instruction that is it, and
+    /// those of the dropped one go with it.
+    #[test]
+    fn a_rebuild_carries_every_table_keyed_by_value_id() {
+        let mut f = func_with(
+            alloc::vec![Inst::ImmData(0x10), Inst::Imm(1), Inst::ImmData(0x20)],
+            alloc::vec![block(0..3, Terminator::Return(Some(2)))],
+        );
+        f.f32_values = alloc::vec![false, true, false];
+        f.cmp32 = alloc::vec![false, true, true];
+        f.div32 = alloc::vec![true, false, true];
+        f.extern_imm_data_refs = alloc::vec![(0, 7), (2, 9)];
+        let mut tape = Rebuild::with_capacity(4);
+        assert_eq!(tape.add(Inst::Imm(5), Default::default(), true), 0);
+        for old in [2, 1, 2] {
+            let inst = f.insts[old as usize].clone();
+            tape.keep(&f, old, inst);
+        }
+        tape.install(&mut f);
+        assert!(matches!(
+            f.insts[..],
+            [
+                Inst::Imm(5),
+                Inst::ImmData(0x20),
+                Inst::Imm(1),
+                Inst::ImmData(0x20)
+            ]
+        ));
+        assert_eq!(f.inst_src.len(), 4);
+        assert_eq!(f.f32_values, alloc::vec![true, false, true, false]);
+        assert_eq!(f.cmp32, alloc::vec![false, true, true, true]);
+        assert_eq!(f.div32, alloc::vec![false, true, false, true]);
+        assert_eq!(f.extern_imm_data_refs, alloc::vec![(1, 9), (3, 9)]);
     }
 
     /// The undo restores the tape and every table the rewrite replaced.

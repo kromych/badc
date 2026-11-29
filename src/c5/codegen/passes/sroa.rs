@@ -1797,16 +1797,14 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
         }
     };
 
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(total);
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(total);
-    let mut new_f32: Vec<bool> = Vec::with_capacity(total);
+    let mut tape = crate::c5::codegen::ssa::tape::Rebuild::with_capacity(total);
     for (bi, range) in old_ranges.iter().enumerate() {
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for old in range.start..range.end {
             let loc = func.inst_src.get(old as usize).copied().unwrap_or_default();
             match splits.get(&old) {
                 Some(e) if !e.seq.is_empty() => {
-                    let first = new_insts.len() as ValueId;
+                    let first = tape.next();
                     for inst in &e.seq {
                         let mut inst = inst.clone();
                         inst.for_each_operand_mut(|v| {
@@ -1816,9 +1814,7 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 remap(*v)
                             };
                         });
-                        new_insts.push(inst);
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        tape.add(inst, loc, false);
                     }
                 }
                 Some(e) => {
@@ -1833,26 +1829,22 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                         if let Inst::Store { value, .. } = inst {
                             kept_value = value;
                         }
-                        new_insts.push(inst);
-                        new_src.push(loc);
-                        new_f32.push(func.f32_values.get(old as usize).copied().unwrap_or(false));
+                        tape.keep(func, old, inst);
                     }
                     if let Some((slot, kind)) = e.mirror {
-                        new_insts.push(Inst::StoreLocal {
+                        let mirror = Inst::StoreLocal {
                             off: slot,
                             disp: 0,
                             value: kept_value,
                             kind,
                             volatile: false,
                             nsw: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        };
+                        tape.add(mirror, loc, false);
                     }
                     for c in &e.copies {
                         let (addr, disp) = (src, c.off as i32);
-                        let loaded = new_insts.len() as ValueId;
-                        new_insts.push(match (c.imm, c.from) {
+                        let read = match (c.imm, c.from) {
                             (Some(k), _) => Inst::Imm(k),
                             (None, Some(off)) => Inst::LoadLocal {
                                 off,
@@ -1868,32 +1860,28 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                                 align: 0,
                                 pc_rel: false,
                             },
-                        });
-                        new_insts.push(Inst::StoreLocal {
+                        };
+                        let loaded = tape.add(read, loc, c.store == StoreKind::F32);
+                        let write = Inst::StoreLocal {
                             off: c.slot,
                             disp: 0,
                             value: loaded,
                             kind: c.store,
                             volatile: false,
                             nsw: false,
-                        });
-                        new_src.push(loc);
-                        new_src.push(loc);
-                        new_f32.push(c.store == StoreKind::F32);
-                        new_f32.push(false);
+                        };
+                        tape.add(write, loc, false);
                     }
                     for c in &e.outs {
-                        let loaded = new_insts.len() as ValueId;
-                        new_insts.push(Inst::LoadLocal {
+                        let read = Inst::LoadLocal {
                             off: c.slot,
                             disp: 0,
                             kind: c.load,
                             volatile: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(c.load == LoadKind::F32);
+                        };
+                        let loaded = tape.add(read, loc, c.load == LoadKind::F32);
                         let (addr, disp) = (dst, c.off as i32);
-                        new_insts.push(Inst::Store {
+                        let write = Inst::Store {
                             addr,
                             disp,
                             value: loaded,
@@ -1901,45 +1889,26 @@ fn expand_writes(func: &mut FunctionSsa, splits: &BTreeMap<u32, Expansion>) {
                             volatile: false,
                             align: 0,
                             pc_rel: false,
-                        });
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        };
+                        tape.add(write, loc, false);
                     }
                     if !e.keep && e.mirror.is_none() && e.copies.is_empty() && e.outs.is_empty() {
-                        new_insts.push(Inst::Imm(0));
-                        new_src.push(loc);
-                        new_f32.push(false);
+                        tape.add(Inst::Imm(0), loc, false);
                     }
                 }
                 None => {
                     let mut inst = func.insts[old as usize].clone();
                     inst.for_each_operand_mut(|v| *v = remap(*v));
-                    new_insts.push(inst);
-                    new_src.push(loc);
-                    new_f32.push(func.f32_values.get(old as usize).copied().unwrap_or(false));
+                    tape.keep(func, old, inst);
                 }
             }
         }
-        func.blocks[bi].inst_range = start..new_insts.len() as u32;
+        func.blocks[bi].inst_range = start..tape.next();
     }
     for block in func.blocks.iter_mut() {
         block.terminator.for_each_operand_mut(|v| *v = remap(*v));
     }
-    // The per-site cross-TU relocation tables key on the value id of the
-    // instruction naming the symbol, so they move with the operands.
-    for table in [
-        &mut func.extern_call_refs,
-        &mut func.extern_imm_code_refs,
-        &mut func.extern_imm_data_refs,
-        &mut func.extern_tls_refs,
-    ] {
-        for (v, _) in table.iter_mut() {
-            *v = remap(*v);
-        }
-    }
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
+    tape.install(func);
 }
 
 /// Instruction count an old tape position expands to.

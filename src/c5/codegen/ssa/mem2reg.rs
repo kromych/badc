@@ -1320,22 +1320,15 @@ fn rebuild_tape(
         func.blocks[b_idx].inst_range = new_start..order.len() as u32;
     }
     let mut value_remap: Vec<ValueId> = alloc::vec![NO_VALUE; func.insts.len()];
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(order.len());
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(order.len());
-    let mut new_f32: Vec<bool> = Vec::with_capacity(order.len());
+    let mut tape = super::tape::Rebuild::with_capacity(order.len());
     for item in order {
         match item {
-            Item::Old(old_id) => {
-                let o = old_id as usize;
-                value_remap[o] = new_insts.len() as ValueId;
-                new_insts.push(func.insts[o].clone());
-                new_src.push(func.inst_src.get(o).copied().unwrap_or_default());
-                new_f32.push(func.f32_values.get(o).copied().unwrap_or(false));
+            Item::Old(old) => {
+                let inst = func.insts[old as usize].clone();
+                value_remap[old as usize] = tape.keep(func, old, inst);
             }
             Item::Head(inst, f32) => {
-                new_insts.push(inst);
-                new_src.push(crate::c5::ir::InstSrc::default());
-                new_f32.push(f32);
+                tape.add(inst, crate::c5::ir::InstSrc::default(), f32);
             }
         }
     }
@@ -1345,19 +1338,13 @@ fn rebuild_tape(
             *op = value_remap[*op as usize];
         }
     };
-    for inst in new_insts.iter_mut() {
+    for inst in tape.insts_mut() {
         inst.for_each_operand_mut(remap);
     }
     for block in func.blocks.iter_mut() {
         block.terminator.for_each_operand_mut(remap);
     }
-    // The relocation tables key on the value id of the instruction that
-    // names the symbol, so they move with the operands above.
-    super::tape::rekey_refs(func, &value_remap);
-
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
+    tape.install(func);
     head_ids
 }
 

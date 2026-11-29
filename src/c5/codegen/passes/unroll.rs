@@ -73,6 +73,7 @@ use alloc::vec::Vec;
 
 use super::super::ssa::mem2reg::{self, dominators, predecessors};
 use super::super::ssa::reg_alloc::produces_fp_result;
+use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
 use super::layout::{natural_loops, rpo_numbers};
 use crate::c5::ir::{Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
@@ -1042,9 +1043,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
         new_bid[n_blocks + r] = base + r as u32;
     }
 
-    let mut new_insts: Vec<Inst> = Vec::new();
-    let mut new_inst_src: Vec<crate::c5::ir::InstSrc> = Vec::new();
-    let mut new_f32: Vec<bool> = Vec::new();
+    let mut tape;
     let mut new_blocks: Vec<Block> = Vec::new();
     // Running value remap. Loop instructions are overwritten per copy,
     // so between copies the entry holds the previous copy's clone --
@@ -1059,9 +1058,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
     let mut rebuilt: BTreeMap<(BlockId, ValueId), ValueId> = BTreeMap::new();
     let mut guard = n_old + 4;
     loop {
-        new_insts.clear();
-        new_inst_src.clear();
-        new_f32.clear();
+        tape = Rebuild::with_capacity(n_old);
         new_blocks.clear();
         let (was_cur, was_clones, was_rebuilt) = (cur.clone(), clone_ids.clone(), rebuilt.clone());
         for ob in 0..n_blocks as BlockId {
@@ -1074,9 +1071,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
                     plan,
                     &mut clone_ids,
                     &mut cur,
-                    &mut new_insts,
-                    &mut new_inst_src,
-                    &mut new_f32,
+                    &mut tape,
                     &mut new_blocks,
                 );
             } else {
@@ -1087,9 +1082,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
                     &clone_ids,
                     &mut cur,
                     &mut rebuilt,
-                    &mut new_insts,
-                    &mut new_inst_src,
-                    &mut new_f32,
+                    &mut tape,
                     &mut new_blocks,
                 );
             }
@@ -1103,38 +1096,9 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
         }
     }
 
-    // Extern-ref carry: a reference on a loop instruction lands on
-    // every clone (each cloned `Call` / `ImmData` / `ImmCode` /
-    // `TlsAddr` still names the cross-TU symbol); a reference outside
-    // retargets through the final remap.
-    let retarget = |refs: &[(u32, u32)]| -> Vec<(u32, u32)> {
-        let mut out = Vec::new();
-        for &(idx, sym) in refs {
-            let pos = plan.loop_pos.get(idx as usize).copied().unwrap_or(u32::MAX);
-            if pos != u32::MAX {
-                for ids in clone_ids.iter() {
-                    let nv = ids[pos as usize];
-                    if nv != NO_VALUE {
-                        out.push((nv, sym));
-                    }
-                }
-            } else {
-                let nv = map_v(idx, &cur);
-                if nv != NO_VALUE {
-                    out.push((nv, sym));
-                }
-            }
-        }
-        out
-    };
-    func.extern_call_refs = retarget(&func.extern_call_refs);
-    func.extern_imm_code_refs = retarget(&func.extern_imm_code_refs);
-    func.extern_imm_data_refs = retarget(&func.extern_imm_data_refs);
-    func.extern_tls_refs = retarget(&func.extern_tls_refs);
-
-    func.insts = new_insts;
-    func.inst_src = new_inst_src;
-    func.f32_values = new_f32;
+    // A reference on a loop instruction lands on every clone: each still
+    // names the cross-TU symbol.
+    tape.install(func);
     func.blocks = new_blocks;
     super::remap_blocks::remap_block_ids(func, &new_bid);
 }
@@ -1146,13 +1110,11 @@ fn emit_region(
     plan: &Expansion,
     clone_ids: &mut [Vec<ValueId>],
     cur: &mut [ValueId],
-    new_insts: &mut Vec<Inst>,
-    new_inst_src: &mut Vec<crate::c5::ir::InstSrc>,
-    new_f32: &mut Vec<bool>,
+    tape: &mut Rebuild,
     new_blocks: &mut Vec<Block>,
 ) {
     let shape = &plan.shape;
-    let mut start = new_insts.len() as u32;
+    let mut start = tape.next();
     let mut start_pc = func.blocks[shape.header as usize].start_pc;
     for (i, &(k, b)) in plan.sched.iter().enumerate() {
         if b == shape.header {
@@ -1175,12 +1137,9 @@ fn emit_region(
             }
             let mut inst = func.insts[pc as usize].clone();
             remap_inst_operands(&mut inst, cur);
-            let id = new_insts.len() as ValueId;
+            let id = tape.keep(func, pc, inst);
             cur[pc as usize] = id;
             clone_ids[k][plan.loop_pos[pc as usize] as usize] = id;
-            new_insts.push(inst);
-            new_inst_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-            new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
         }
         let last = i + 1 == plan.sched.len();
         if !last && plan.region_of[i + 1] == plan.region_of[i] {
@@ -1221,10 +1180,10 @@ fn emit_region(
         };
         new_blocks.push(Block {
             start_pc,
-            inst_range: start..new_insts.len() as u32,
+            inst_range: start..tape.next(),
             terminator,
         });
-        start = new_insts.len() as u32;
+        start = tape.next();
         if !last {
             start_pc = func.blocks[plan.sched[i + 1].1 as usize].start_pc;
         }
@@ -1241,13 +1200,11 @@ fn emit_outside(
     clone_ids: &[Vec<ValueId>],
     cur: &mut [ValueId],
     rebuilt: &mut BTreeMap<(BlockId, ValueId), ValueId>,
-    new_insts: &mut Vec<Inst>,
-    new_inst_src: &mut Vec<crate::c5::ir::InstSrc>,
-    new_f32: &mut Vec<bool>,
+    tape: &mut Rebuild,
     new_blocks: &mut Vec<Block>,
 ) {
     let old = &func.blocks[ob as usize];
-    let start = new_insts.len() as u32;
+    let start = tape.next();
     let src = old
         .inst_range
         .clone()
@@ -1267,10 +1224,8 @@ fn emit_outside(
                 continue;
             }
             let incoming = plan.edge_values(ob, v, clone_ids, cur, rebuilt);
-            rebuilt.insert((ob, v), new_insts.len() as ValueId);
-            new_insts.push(Inst::Phi { incoming, kind });
-            new_inst_src.push(src);
-            new_f32.push(func.f32_values.get(v as usize).copied().unwrap_or(false));
+            let f32 = func.f32_values.get(v as usize).copied().unwrap_or(false);
+            rebuilt.insert((ob, v), tape.add(Inst::Phi { incoming, kind }, src, f32));
         }
     }
     for pc in old.inst_range.clone() {
@@ -1280,16 +1235,13 @@ fn emit_outside(
         } else {
             inst.for_each_operand_mut(|v| *v = resolve(*v, ob, rebuilt, cur));
         }
-        cur[pc as usize] = new_insts.len() as ValueId;
-        new_insts.push(inst);
-        new_inst_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-        new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
+        cur[pc as usize] = tape.keep(func, pc, inst);
     }
     let mut terminator = old.terminator;
     terminator.for_each_operand_mut(|v| *v = resolve(*v, ob, rebuilt, cur));
     new_blocks.push(Block {
         start_pc: old.start_pc,
-        inst_range: start..new_insts.len() as u32,
+        inst_range: start..tape.next(),
         terminator,
     });
 }

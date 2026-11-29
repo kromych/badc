@@ -683,16 +683,13 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
     let mut back_extend = vec![vec![NO_VALUE; plan.params.len()]; plan.tail.len()];
     let mut acc_back = vec![NO_VALUE; plan.tail.len()];
 
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(n_old + 8);
-    let mut new_src: Vec<crate::c5::ir::InstSrc> = Vec::new();
-    let mut new_f32: Vec<bool> = Vec::new();
+    use crate::c5::codegen::ssa::tape::Rebuild;
+    let mut tape;
     let mut new_blocks: Vec<Block> = Vec::with_capacity(n_blocks + 1);
 
     let mut guard = n_old + 4;
     loop {
-        new_insts.clear();
-        new_src.clear();
-        new_f32.clear();
+        tape = Rebuild::with_capacity(n_old + 8);
         new_blocks.clear();
         let before = remap.clone();
 
@@ -711,26 +708,19 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
                         }
                     }
                 }
-                let id = new_insts.len() as u32;
-                new_insts.push(inst);
-                new_src.push(func.inst_src.get(pc as usize).copied().unwrap_or_default());
-                new_f32.push(func.f32_values.get(pc as usize).copied().unwrap_or(false));
+                let id = tape.keep(func, pc, inst);
                 remap[pc as usize] = id;
                 id
             }};
         }
         macro_rules! emit_new {
-            ($inst:expr) => {{
-                let id = new_insts.len() as u32;
-                new_insts.push($inst);
-                new_src.push(crate::c5::ir::InstSrc::default());
-                new_f32.push(false);
-                id
-            }};
+            ($inst:expr) => {
+                tape.add($inst, crate::c5::ir::InstSrc::default(), false)
+            };
         }
 
         // Entry block: keep the prologue, seed the accumulator, jump to H.
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for &pc in &plan.entry_keep {
             let id = emit_old!(pc);
             if let Inst::ParamRef { idx, .. } = func.insts[pc as usize]
@@ -748,13 +738,13 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
-            inst_range: start..new_insts.len() as u32,
+            inst_range: start..tape.next(),
             terminator: Terminator::Jmp(header),
         });
 
         // Blocks 1..n_old: interior, base, and tail blocks keep their ids.
         for b in 1..n_blocks {
-            let start = new_insts.len() as u32;
+            let start = tape.next();
             let blk = func.blocks[b].clone();
             let terminator;
             if let Some(t) = tail_of[b] {
@@ -830,14 +820,14 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
             }
             new_blocks.push(Block {
                 start_pc: blk.start_pc,
-                inst_range: start..new_insts.len() as u32,
+                inst_range: start..tape.next(),
                 terminator,
             });
         }
 
         // Header: parameter phis, accumulator phi, the entry's former
         // body, and the entry's former terminator.
-        let start = new_insts.len() as u32;
+        let start = tape.next();
         for (pi, &(_, _, kind)) in plan.params.iter().enumerate() {
             let mut incoming = vec![(0 as BlockId, paramref_new[pi])];
             for tb in &plan.tail {
@@ -864,7 +854,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         remap_terminator(&mut term, &remap);
         new_blocks.push(Block {
             start_pc: func.blocks[0].start_pc,
-            inst_range: start..new_insts.len() as u32,
+            inst_range: start..tape.next(),
             terminator: term,
         });
 
@@ -882,24 +872,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
         }
     }
 
-    // Retarget cross-TU reference tables through the value remap; the
-    // dropped self-calls are same-TU and never appear in these lists.
-    let retarget = |refs: &[(u32, u32)], remap: &[ValueId]| -> Vec<(u32, u32)> {
-        refs.iter()
-            .filter_map(|&(idx, sym)| {
-                let nv = map_v(idx, remap);
-                (nv != NO_VALUE).then_some((nv, sym))
-            })
-            .collect()
-    };
-    func.extern_call_refs = retarget(&func.extern_call_refs, &remap);
-    func.extern_imm_code_refs = retarget(&func.extern_imm_code_refs, &remap);
-    func.extern_imm_data_refs = retarget(&func.extern_imm_data_refs, &remap);
-    func.extern_tls_refs = retarget(&func.extern_tls_refs, &remap);
-
-    func.insts = new_insts;
-    func.inst_src = new_src;
-    func.f32_values = new_f32;
+    tape.install(func);
     func.blocks = new_blocks;
     // The entry's test now ends the header, and its prediction with it.
     if let Some(arm) = func.predicted.get_mut(0).and_then(Option::take) {

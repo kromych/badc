@@ -4295,6 +4295,8 @@ fn inline_caller(
         retarget(&caller.extern_imm_data_refs, &mut extern_imm_data_remap);
         retarget(&caller.extern_tls_refs, &mut extern_tls_remap);
 
+        // TODO: build through `tape::Rebuild`, which carries `cmp32` and
+        // `div32`; the splice merges the tables of two functions.
         caller.insts = new_insts;
         caller.inst_src = new_inst_src;
         caller.f32_values = new_f32;

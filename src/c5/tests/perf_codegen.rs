@@ -6043,6 +6043,94 @@ fn a_wide_merge_is_not_walked_for_each_edge() {
     }
 }
 
+/// `n` values a loop rotates in threes and folds; `arrays` does it in memory.
+#[cfg(any(
+    not(debug_assertions),
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+fn values_carried_around_a_loop(n: usize) -> String {
+    let mut s = String::from("static unsigned long carried(const unsigned long *p, int n) {\n");
+    for k in 0..n {
+        s += &format!("    unsigned long a{k} = {};\n", k * 3 + 1);
+    }
+    s += "    for (int i = 0; i < n; i++) {\n";
+    for k in (0..n).step_by(3) {
+        s += &format!(
+            "        {{ unsigned long t = a{k}; a{k} = a{} + p[i & 15]; a{} = a{} ^ t; a{} = t + i; }}\n",
+            k + 1,
+            k + 1,
+            k + 2,
+            k + 2
+        );
+    }
+    s += "    }\n    unsigned long r = 0;\n";
+    for k in 0..n {
+        s += &format!("    r = r * 31 + a{k};\n");
+    }
+    s += "    return r;\n}\n";
+    s += &format!(
+        "static unsigned long arrays(const unsigned long *p, int n) {{\n\
+         \x20   static unsigned long a[{n}];\n\
+         \x20   for (int k = 0; k < {n}; k++) a[k] = k * 3 + 1;\n\
+         \x20   for (int i = 0; i < n; i++)\n\
+         \x20       for (int k = 0; k < {n}; k += 3) {{\n\
+         \x20           unsigned long t = a[k]; a[k] = a[k + 1] + p[i & 15];\n\
+         \x20           a[k + 1] = a[k + 2] ^ t; a[k + 2] = t + i;\n\
+         \x20       }}\n\
+         \x20   unsigned long r = 0;\n\
+         \x20   for (int k = 0; k < {n}; k++) r = r * 31 + a[k];\n\
+         \x20   return r;\n}}\n\
+         int main(void) {{\n    unsigned long p[16];\n\
+         \x20   for (int i = 0; i < 16; i++) p[i] = i * 0x9e3779b9ul + 7;\n\
+         \x20   return carried(p, 5) != arrays(p, 5);\n}}\n"
+    );
+    s
+}
+
+/// Past 1,024 values live at once, a loop's phis and their incomes take
+/// slots ahead of the coloring, and come out as an array version has them.
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ),
+    all(target_os = "macos", target_arch = "aarch64"),
+))]
+#[test]
+fn values_carried_around_a_loop_keep_their_values_out_of_the_graph() {
+    use crate::c5::codegen::ssa::reg_alloc::PHIS_CROWDED;
+    use crate::{Compiler, NativeOptions, jit_run_with_options};
+    let src = values_carried_around_a_loop(1500);
+    let program = Compiler::new(src).compile().expect("compile");
+    PHIS_CROWDED.with(|c| c.set(0));
+    let opts = NativeOptions::new().with_optimize();
+    let exit = jit_run_with_options(&program, &["p".to_string()], opts, &mut |_| {});
+    assert!(PHIS_CROWDED.with(|c| c.get()) > 0, "no phi left the graph");
+    assert_eq!(exit.expect("run"), 0);
+}
+
+/// A loop carrying thousands of values had an edge for each pair (4,000:
+/// 5.46 s, 1.9 GB). Four times the values list at most eight times the pairs.
+#[test]
+#[cfg(not(debug_assertions))]
+fn the_graph_of_a_loop_grows_with_the_values_it_carries() {
+    use crate::c5::codegen::ssa::liveness::INTERFERENCE_PAIRS;
+    let pairs = |n: usize| {
+        INTERFERENCE_PAIRS.with(|c| c.set(0));
+        object_at(&values_carried_around_a_loop(n), Target::LinuxX64, true);
+        INTERFERENCE_PAIRS.with(|c| c.get())
+    };
+    let (short, long) = (pairs(1200), pairs(4800));
+    assert!(
+        long <= 8 * short,
+        "{short} pairs for 1,200 values, {long} for 4,800"
+    );
+}
+
 /// With more live values than x86-64 has registers, sites starve for scratch
 /// and the allocator colors in rounds. A round repeats the coloring alone:
 /// 12 colorings here, which took 12 analyses and take 1.

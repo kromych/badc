@@ -896,6 +896,8 @@ impl Liveness {
                 }
             }
         }
+        #[cfg(test)]
+        INTERFERENCE_PAIRS.with(|c| c.set(c.get() + pairs.len() as u64));
         Interference::from_pairs(n, pairs)
     }
 
@@ -903,11 +905,14 @@ impl Liveness {
     /// wherever more than `bound` values are live, those `eligible` admits
     /// that were defined first, until no point has more. One backward sweep
     /// per block, the live values eligible in an ordered set.
+    /// Where more than `wide` are live and none is left, those `last` gives
+    /// a key go too, by key, so values of one key leave together.
     pub(crate) fn crowded(
         &self,
         func: &FunctionSsa,
         bound: usize,
         eligible: &dyn Fn(ValueId) -> bool,
+        (wide, last): (usize, &dyn Fn(ValueId) -> Option<ValueId>),
     ) -> Vec<bool> {
         let n = func.insts.len();
         let mut sweep = Crowding {
@@ -915,8 +920,10 @@ impl Liveness {
             live: alloc::vec![false; n],
             members: Vec::new(),
             candidates: Default::default(),
+            reserve: Default::default(),
             count: 0,
             eligible,
+            last,
         };
         for (b, blk) in func.blocks.iter().enumerate() {
             sweep.clear();
@@ -929,7 +936,7 @@ impl Liveness {
                 if !matches!(inst, Inst::Phi { .. }) && self.reads(idx) {
                     for_each_read_operand(inst, &self.reads, |op| sweep.enter(op));
                 }
-                sweep.relieve(bound);
+                sweep.relieve(bound, wide);
             }
         }
         sweep.out
@@ -1338,6 +1345,12 @@ impl SparseValueSet {
     }
 }
 
+// The pairs [`Liveness::interference`] listed on this thread, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static INTERFERENCE_PAIRS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
 /// The state of [`Liveness::crowded`]'s sweep through a block: the values
 /// live, those taken out so far, and the live ones that may be.
 struct Crowding<'a> {
@@ -1345,8 +1358,11 @@ struct Crowding<'a> {
     live: Vec<bool>,
     members: Vec<ValueId>,
     candidates: alloc::collections::BTreeSet<ValueId>,
+    /// The live values taken only past the wide bound, by key.
+    reserve: alloc::collections::BTreeSet<(ValueId, ValueId)>,
     count: usize,
     eligible: &'a dyn Fn(ValueId) -> bool,
+    last: &'a dyn Fn(ValueId) -> Option<ValueId>,
 }
 
 impl Crowding<'_> {
@@ -1356,6 +1372,7 @@ impl Crowding<'_> {
         }
         self.members.clear();
         self.candidates.clear();
+        self.reserve.clear();
         self.count = 0;
     }
 
@@ -1367,6 +1384,8 @@ impl Crowding<'_> {
             self.count += 1;
             if (self.eligible)(v) {
                 self.candidates.insert(v);
+            } else if let Some(key) = (self.last)(v) {
+                self.reserve.insert((key, v));
             }
         }
     }
@@ -1375,14 +1394,23 @@ impl Crowding<'_> {
         if self.live[v as usize] {
             self.live[v as usize] = false;
             self.count -= 1;
-            self.candidates.remove(&v);
+            if !self.candidates.remove(&v)
+                && let Some(key) = (self.last)(v)
+            {
+                self.reserve.remove(&(key, v));
+            }
         }
     }
 
-    /// Take out the first-defined candidates while more than `bound` live.
-    fn relieve(&mut self, bound: usize) {
+    /// Take out candidates while more than `bound` live, then the reserve
+    /// while more than `wide` do.
+    fn relieve(&mut self, bound: usize, wide: usize) {
         while self.count > bound {
-            let Some(v) = self.candidates.pop_first() else {
+            let reserve = || {
+                let first = (self.count > wide).then(|| self.reserve.pop_first());
+                first.flatten().map(|(_, v)| v)
+            };
+            let Some(v) = self.candidates.pop_first().or_else(reserve) else {
                 break;
             };
             self.out[v as usize] = true;

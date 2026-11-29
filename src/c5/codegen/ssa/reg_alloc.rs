@@ -5533,47 +5533,89 @@ fn call_plan<'f>(
 /// the point is four times the width of the largest register file.
 const CROWD_BOUND: usize = 128;
 
+// The phis and phi incomes this thread took out of the graph, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PHIS_CROWDED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The values live at once past which a phi or a phi's income leaves the
+/// graph too. In it they share a place, so they stay until the graph is
+/// eight times its usual width; a loop carrying thousands has no other.
+const PHI_CROWD_BOUND: usize = 8 * CROWD_BOUND;
+
+/// [`CROWD_BOUND`] and [`PHI_CROWD_BOUND`], or under `codegen_test` the
+/// `<n>,<m>` of `BADC_CROWD_BOUNDS`, for a suite run with all crowded out.
+fn crowd_bounds() -> (usize, usize) {
+    #[cfg(feature = "codegen_test")]
+    if let Ok(v) = std::env::var("BADC_CROWD_BOUNDS")
+        && let Some((n, m)) = v.split_once(',')
+        && let (Ok(n), Ok(m)) = (n.parse(), m.parse())
+    {
+        return (n, m);
+    }
+    (CROWD_BOUND, PHI_CROWD_BOUND)
+}
+
 /// The values spilled ahead of the coloring: where more than
 /// [`CROWD_BOUND`] values are live, the first-defined of them
 /// ([`super::liveness::Liveness::crowded`]). Taken out of the graph, they
-/// bound its width; phis and their incomes, which share a place with one
-/// another, scalable vectors and predicates stay in it.
+/// bound its width; phis and their incomes stay in it up to
+/// [`PHI_CROWD_BOUND`], scalable vectors and predicates always.
 fn crowded_values(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
     emitted: &[bool],
 ) -> Vec<bool> {
     let n = func.insts.len();
+    // Per phi-side value, the first-defined of its web, which leaves whole.
+    let mut web: Vec<ValueId> = (0..n as ValueId).collect();
     let mut phi_side = alloc::vec![false; n];
+    fn first(web: &mut [ValueId], mut v: ValueId) -> ValueId {
+        while web[v as usize] != v {
+            web[v as usize] = web[web[v as usize] as usize];
+            v = web[v as usize];
+        }
+        v
+    }
     for (v, inst) in func.insts.iter().enumerate() {
         if let Inst::Phi { incoming, .. } = inst {
             phi_side[v] = true;
-            for &(_, u) in incoming {
-                if let Some(p) = phi_side.get_mut(u as usize) {
-                    *p = true;
-                }
+            for &(_, u) in incoming.iter().filter(|&&(_, u)| (u as usize) < n) {
+                phi_side[u as usize] = true;
+                let (a, b) = (first(&mut web, v as ValueId), first(&mut web, u));
+                web[a.max(b) as usize] = a.min(b);
             }
         }
     }
-    let eligible = |v: ValueId| {
+    let web: Vec<ValueId> = (0..n as ValueId).map(|v| first(&mut web, v)).collect();
+    let placed_alone = |v: ValueId| {
         let (i, inst) = (v as usize, &func.insts[v as usize]);
         emitted[i]
-            && !phi_side[i]
             && produces_value(inst)
             && !produces_pred_result(inst)
             && func.value_sve_kind(v).is_none()
             && !matches!(inst, Inst::AsmOut { .. } | Inst::InlineAsm { .. })
     };
-    liveness.crowded(func, CROWD_BOUND, &eligible)
+    let eligible = |v: ValueId| !phi_side[v as usize] && placed_alone(v);
+    let last = |v: ValueId| (phi_side[v as usize] && placed_alone(v)).then(|| web[v as usize]);
+    let (bound, wide) = crowd_bounds();
+    let out = liveness.crowded(func, bound, &eligible, (wide, &last));
+    #[cfg(test)]
+    PHIS_CROWDED.with(|c| {
+        let phis = out.iter().zip(&phi_side).filter(|&(o, p)| *o && *p).count();
+        c.set(c.get() + phis as u64);
+    });
+    out
 }
 
 /// Slots past `spill_count` for the [`crowded_values`]. A value's span is
 /// the stretch of the tape from its first to its last point: its
 /// definition, its reads, and the ends of the blocks it is live across. A
-/// value takes the slot of one whose span ended before its own begins, so
-/// the frame grows with the crowded values live at once rather than with
-/// their count; a caller of a returns-twice function shares no slot, as
-/// in [`color_graph`].
+/// phi and an income whose spans keep clear are one unit with one slot. A
+/// unit takes the slot of one whose span ended before its own begins, so
+/// the frame grows with the crowded values live at once; a caller of a
+/// returns-twice function shares no slot, as in [`color_graph`].
 fn place_crowded(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
@@ -5601,25 +5643,65 @@ fn place_crowded(
         };
         for idx in blk.inst_range.clone() {
             cover(idx, idx);
-            for_each_operand(&func.insts[idx as usize], |op| cover(op, idx));
+            let inst = &func.insts[idx as usize];
+            if !matches!(inst, Inst::Phi { .. }) {
+                for_each_operand(inst, |op| cover(op, idx));
+            }
         }
         blk.terminator.for_each_operand(|op| cover(op, end));
         liveness
             .block_liveness()
             .for_each_live_out(b as crate::c5::ir::BlockId, |v| cover(v, end));
     }
-    let mut order: Vec<usize> = (0..n).filter(|&v| crowded[v]).collect();
-    order.sort_by_key(|&v| (span[v].0, v));
+    // Each crowded value's unit and its members, at most `UNIT_MAX`.
+    const UNIT_MAX: usize = 8;
+    let mut unit: Vec<u32> = (0..n as u32).collect();
+    let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    let clear = |a: u32, b: u32| {
+        let (a, b) = (span[a as usize], span[b as usize]);
+        a.1 <= b.0 || b.1 <= a.0
+    };
+    for (v, inst) in func.insts.iter().enumerate() {
+        let Inst::Phi { incoming, .. } = inst else {
+            continue;
+        };
+        for &(_, src) in incoming.iter().filter(|_| crowded[v]) {
+            let s = src as usize;
+            let (a, b) = match crowded.get(s) {
+                Some(true) if wide[s] == wide[v] => (unit[v], unit[s]),
+                _ => continue,
+            };
+            let of = |u: u32| members.get(&u).map_or(alloc::vec![u], Vec::clone);
+            let (ma, mb) = (of(a), of(b));
+            let apart = ma.iter().all(|&x| mb.iter().all(|&y| clear(x, y)));
+            if a != b && ma.len() + mb.len() <= UNIT_MAX && apart && !func.has_returns_twice_call {
+                mb.iter().for_each(|&y| unit[y as usize] = a);
+                members.remove(&b);
+                members.insert(a, [ma, mb].concat());
+            }
+        }
+    }
+    let hull = |u: u32| {
+        let of = members.get(&u).map_or(&[u][..], Vec::as_slice).to_vec();
+        let spans = of.iter().map(|&m| span[m as usize]);
+        spans.fold((u32::MAX, 0), |h, s| (h.0.min(s.0), h.1.max(s.1)))
+    };
+    let mut order: Vec<(u32, u32, u32)> = (0..n as u32)
+        .filter(|&v| crowded[v as usize] && unit[v as usize] == v)
+        .map(|u| (hull(u).0, u, hull(u).1))
+        .collect();
+    order.sort_unstable();
     let mut active: BinaryHeap<Reverse<(u32, u32, u32)>> = BinaryHeap::new();
     let mut free: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for v in order {
-        while let Some(&Reverse((last, slot, units))) = active.peek()
-            && last < span[v].0
+    let mut slot_of: BTreeMap<u32, u32> = BTreeMap::new();
+    for (first, u, last) in order {
+        while let Some(&Reverse((ended, slot, units))) = active.peek()
+            && ended < first
         {
             active.pop();
             free.entry(units).or_default().push(slot);
         }
-        let units = wide[v].units();
+        let units = wide[u as usize].units();
         let reused = (!func.has_returns_twice_call)
             .then(|| free.get_mut(&units).and_then(Vec::pop))
             .flatten();
@@ -5627,8 +5709,11 @@ fn place_crowded(
             *spill_count += units;
             *spill_count - units
         });
-        places[v] = Place::Spill(slot);
-        active.push(Reverse((span[v].1, slot, units)));
+        slot_of.insert(u, slot);
+        active.push(Reverse((last, slot, units)));
+    }
+    for v in (0..n).filter(|&v| crowded[v]) {
+        places[v] = Place::Spill(slot_of[&unit[v]]);
     }
 }
 

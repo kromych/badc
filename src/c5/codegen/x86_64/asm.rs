@@ -1765,6 +1765,10 @@ fn vex_op(name: &str) -> Option<Mnemonic> {
         "vmovapd" => Some((1, Some(0x28), 0x29)),
         "vmovdqu" => Some((2, Some(0x6F), 0x7F)),
         "vmovdqa" => Some((1, Some(0x6F), 0x7F)),
+        // The scalar moves to and from memory; between registers they
+        // merge and take three operands.
+        "vmovss" => Some((2, Some(0x10), 0x11)),
+        "vmovsd" => Some((3, Some(0x10), 0x11)),
         "vmovntdq" => Some((1, None, 0xE7)),
         "vmovntps" => Some((0, None, 0x2B)),
         "vmovntpd" => Some((1, None, 0x2B)),
@@ -5284,6 +5288,11 @@ fn encode_bespoke(
                 };
                 // reg-reg or load: the destination register rides ModRM.reg.
                 match &src {
+                    _ if vec_reg(&src).is_some() && load_op == 0x10 && pp >= 2 => {
+                        return Err(String::from(
+                            "inline asm: a scalar VEX move between registers takes three operands",
+                        ));
+                    }
                     _ if vec_reg(&src).is_some() => {
                         let (s, sy) = vec_reg(&src).unwrap();
                         let l = vex_l(

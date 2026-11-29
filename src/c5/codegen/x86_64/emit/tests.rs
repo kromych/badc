@@ -1845,6 +1845,34 @@ mod code_mode_tests {
         );
     }
 
+    /// `vmovss` and `vmovsd` load and store a scalar; a compiler built for
+    /// AVX writes them for every floating-point constant and spill. The
+    /// form between two registers merges and takes three operands, so two
+    /// are refused. Bytes from clang's assembler.
+    #[test]
+    fn file_scope_x86_scalar_vex_moves() {
+        let bytes = assemble(
+            ".pushsection .t,\"ax\"\n\
+             vmovss 8(%rsp), %xmm1\n\
+             vmovsd %xmm2, (%rdi)\n\
+             vmovss %xmm9, 4(%rax,%rcx,2)\n\
+             vmovsd (%r8), %xmm0\n\
+             vmovss %xmm15, (%r9,%r10)\n\
+             .popsection\n",
+        );
+        #[rustfmt::skip]
+        let want = [
+            0xc5, 0xfa, 0x10, 0x4c, 0x24, 0x08,
+            0xc5, 0xfb, 0x11, 0x17,
+            0xc5, 0x7a, 0x11, 0x4c, 0x48, 0x04,
+            0xc4, 0xc1, 0x7b, 0x10, 0x00,
+            0xc4, 0x01, 0x7a, 0x11, 0x3c, 0x11,
+        ];
+        assert_eq!(bytes, want);
+        let refused = assemble_err(".pushsection .t,\"ax\"\nvmovsd %xmm1, %xmm0\n.popsection\n");
+        assert!(refused.contains("takes three operands"), "{refused}");
+    }
+
     /// A symbol or an integer written bare is a memory reference to `lea`
     /// as to any instruction but a branch: it computes the absolute address
     /// through the disp32 form. A compiler writes it for the address of a

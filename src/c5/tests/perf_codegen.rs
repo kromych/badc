@@ -6004,6 +6004,31 @@ fn a_wide_merge_is_not_walked_for_each_edge() {
     }
 }
 
+/// With more live values than x86-64 has registers, sites starve for scratch
+/// and the allocator colors in rounds. A round repeats the coloring alone:
+/// 12 colorings here, which took 12 analyses and take 1.
+#[test]
+fn scratch_rounds_color_over_one_analysis() {
+    use crate::c5::codegen::ssa::reg_alloc::ROUND_WORK;
+    let vars: Vec<String> = (0..64).map(|j| format!("v{j}")).collect();
+    let mut src = format!("int f(int x) {{\n    int {} = 0;\n", vars.join(" = 0, "));
+    src += "    switch (x) {\n";
+    for i in 0..250 {
+        let sets: Vec<String> = (vars.iter().enumerate())
+            .map(|(j, v)| format!("{v} = {};", i * (j + 3) % 1000))
+            .collect();
+        src += &format!("    case {}: {} break;\n", i * 1000 + i % 7, sets.join(" "));
+    }
+    src += &format!("    }}\n    return {};\n}}\n", vars.join(" ^ "));
+    ROUND_WORK.with(|c| c.set((0, 0)));
+    object_at(&src, Target::LinuxX64, true);
+    let (analyses, colorings) = ROUND_WORK.with(|c| c.get());
+    assert!(
+        analyses <= 4 && colorings >= 2 * analyses,
+        "{analyses} analyses, {colorings} colorings"
+    );
+}
+
 /// A `||` of thousands of operands. The parser's integer fold and the
 /// walker's branch prediction keep what they found for an operand, where
 /// each asked again about the whole left operand at every operator after

@@ -2029,11 +2029,22 @@ fn check_scratch_sites(func: &FunctionSsa, target: Target, alloc: &Allocation) {
     }
 }
 
-/// The rounds of [`allocate`].
-fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
+// The analyses and the colorings of this thread's allocations, for a test.
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static ROUND_WORK: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+}
+
+/// The rounds of [`allocate`]: `keeping` colors `func` with the values it
+/// is handed kept off [`X86_SCRATCH_PAIR`].
+fn scratch_rounds(
+    func: &FunctionSsa,
+    target: Target,
+    keeping: impl Fn(&[bool]) -> Allocation,
+) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
     for round in 1..=SCRATCH_ROUNDS {
-        let alloc = allocate_keeping(func, target, fixed, &pair_off);
+        let alloc = keeping(&pair_off);
         let Some(sites) = alloc.scratch_sites.as_ref() else {
             return alloc;
         };
@@ -2060,7 +2071,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     // A site the rounds left starved has no register to borrow, as its own
     // values hold the rest: with every value off the pair, each site takes
     // it free.
-    allocate_keeping(func, target, fixed, &vec![true; func.insts.len()])
+    keeping(&vec![true; func.insts.len()])
 }
 
 /// x86-64 allocations that keep off [`X86_SCRATCH_PAIR`] only the values
@@ -2078,18 +2089,12 @@ const PRECISE_SCRATCH_ROUNDS: usize = 8;
 /// site is still starved: one more then keeps every value off the pair.
 const SCRATCH_ROUNDS: usize = PRECISE_SCRATCH_ROUNDS + 3;
 
-/// [`allocate`], keeping the values `pair_off` marks off
-/// [`X86_SCRATCH_PAIR`].
-fn allocate_keeping(
-    func: &FunctionSsa,
-    target: Target,
-    fixed: FixedRegs,
-    pair_off: &[bool],
-) -> Allocation {
+/// [`allocate`]: what no round changes, from liveness to each node's costs,
+/// is found once, and each round of [`scratch_rounds`] colors over it.
+fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
     let region_base = super::emit_common::region_base(func, target, fixed);
     let fixed = super::emit_common::fixed_for_function(func, target, fixed);
     let n_insts = func.insts.len();
-    let mut places: Vec<Place> = vec![Place::None; n_insts];
     let mut hints: Vec<Option<u8>> = vec![None; n_insts];
     // The definition's own convention decides where its arguments arrive
     // and what it must give back to its caller
@@ -2164,7 +2169,7 @@ fn allocate_keeping(
     };
     if n_insts == 0 {
         return Allocation {
-            places,
+            places: Vec::new(),
             fenv_access: func.fenv_access,
             spill_count: 0,
             gpr_used: Vec::new(),
@@ -2212,6 +2217,8 @@ fn allocate_keeping(
     // last-use is the max over all members so a value stays live
     // until every member of its class is dead.
     let emitted = reads.clone();
+    #[cfg(test)]
+    ROUND_WORK.with(|c| c.set((c.get().0 + 1, c.get().1)));
     let liveness = super::emit_common::time_pass("ssa::liveness::Liveness::compute", || {
         super::liveness::Liveness::compute_reading(func, reads)
     });
@@ -2319,7 +2326,7 @@ fn allocate_keeping(
     // Values live across an inline-asm block, and the registers each
     // block's lowering writes. A value kept out of that set survives the
     // block untouched, so the emit needs no save / restore pair for it.
-    let mut asm_live = asm_live_values(func, &liveness, target, fixed);
+    let asm_live = asm_live_values(func, &liveness, target, fixed);
     let asm_forbid = asm_forbid_masks(func, &asm_live, &node_of);
     let call_forbid = call_forbid_masks(func, &liveness, target, fixed, &node_of);
     let pair_forbid = x86_scratch_pair_forbid(func, &liveness, target);
@@ -2328,6 +2335,9 @@ fn allocate_keeping(
     let mut wide = wide_values(func);
     widen_vector_zeros(func, &mut wide);
     let mut node_cons: Vec<Option<NodeConstraints>> = vec![None; func.insts.len()];
+    let pair_mask = X86_SCRATCH_PAIR.iter().fold(0, |m, &r| m | 1 << r);
+    // The values that take a place.
+    let mut colored = vec![false; func.insts.len()];
     for (v, inst) in func.insts.iter().enumerate() {
         // An instruction the emitters skip writes no register and no slot.
         if !produces_value(inst) || produces_pred_result(inst) || !emitted[v] || crowded[v] {
@@ -2355,9 +2365,10 @@ fn allocate_keeping(
             entry.hint = hints[v];
         }
         entry.forbid |= param_incoming_forbid[v] | call_target_forbid[v];
-        if pair_forbid.get(v) == Some(&true) || pair_off.get(v) == Some(&true) {
-            entry.forbid |= X86_SCRATCH_PAIR.iter().fold(0, |m, &r| m | 1 << r);
+        if pair_forbid.get(v) == Some(&true) {
+            entry.forbid |= pair_mask;
         }
+        colored[v] = true;
         entry.avoid |= avoid.get(v).copied().unwrap_or(0);
         entry.loop_avoid |= loop_avoid.get(v).copied().unwrap_or(0);
         if let Some(&(gpr, fpr)) = asm_forbid.get(root) {
@@ -2409,472 +2420,588 @@ fn allocate_keeping(
     let (max_gpr, max_fpr) = pool_size_limits();
     let loops = (!func.has_returns_twice_call)
         .then(|| super::loop_saves::analyze(func, &liveness, &node_of, &freqs));
-    let color = |node_cons: &[Option<NodeConstraints>]| {
-        color_graph(
-            &value_interference,
-            &node_of,
-            node_cons,
-            &banks,
-            max_gpr,
-            max_fpr,
-            func.has_returns_twice_call,
-            &spill_weights,
-            &apart,
-            loops.as_ref(),
-        )
-    };
-    let mut coloring = color(&node_cons);
-    // A callee-saved register costs its save and its restore at every
-    // exit past the prologue, unless a call or an asm block saves it
-    // anyway; one whose holders would cost less in spill slots -- a store
-    // at each definition, a load at each use, by loop weight -- is
-    // withheld and the graph colored again. x86-64 only: AArch64 saves
-    // registers in pairs folded into the frame's own setup and teardown.
-    if banks.withholds {
-        let exits = (func.blocks.iter())
-            .filter(|b| matches!(b.terminator, Terminator::Return(_) | Terminator::TailExt(_)))
-            .count() as u64;
-        let early = super::early_exit::early_exit(func, &param_incoming_plan(func, target));
-        let exits = exits - u64::from(early.is_some());
-        let conv_banks = RegBanks::new(conv_target, fixed);
-        let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
-        let (asm_gpr, asm_fpr) =
-            asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
-        let base = region_base.map_or(0, |r| 1u32 << r);
-        let saved = [call_gpr | asm_gpr | base, call_fpr | asm_fpr].map(u64::from);
-        // A call runs the save and one restore, whichever exit it leaves
-        // by; each exit's restore lengthens the function.
-        let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
-        let mut withheld = [0u64; 2];
-        loop {
-            let mut held = [[0u64; 64]; 2];
-            for (node, c) in node_cons.iter().enumerate() {
-                let Some(c) = c else { continue };
-                let r = match coloring.places[node] {
-                    Place::IntReg(r) if !c.is_fp && banks.callee_gprs.contains(&r) => r,
-                    Place::FpReg(r) if c.is_fp && banks.callee_fprs.contains(&r) => r,
-                    _ => continue,
-                };
-                let cost = c.spill_cost;
-                let h = &mut held[usize::from(c.is_fp)][r as usize];
-                *h = h.saturating_add(cost);
+    let keeping = |pair_off: &[bool]| -> Allocation {
+        #[cfg(test)]
+        ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
+        let mut asm_live = asm_live.clone();
+        let call_set = call_set.clone();
+        let mut classes = classes.clone();
+        let fp_const = fp_const.clone();
+        let fp_literals = fp_literals.clone();
+        let imm_store = imm_store.clone();
+        let last_use = last_use.clone();
+        let select_set = select_set.clone();
+        let stack_load = stack_load.clone();
+        let mut use_counts = use_counts.clone();
+        let wide = wide.clone();
+        let mut node_cons = node_cons.clone();
+        for (v, _) in pair_off
+            .iter()
+            .enumerate()
+            .filter(|&(v, &off)| off && colored[v])
+        {
+            if let Some(entry) = node_cons[node_of[v] as usize].as_mut() {
+                entry.forbid |= pair_mask;
             }
-            let mut more = false;
-            for (bank, regs) in held.iter().enumerate() {
-                for (r, &cost) in regs.iter().enumerate() {
-                    let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
-                    if cost > 0 && cost < open && !free {
-                        withheld[bank] |= 1 << r;
-                        more = true;
+        }
+        let color = |node_cons: &[Option<NodeConstraints>]| {
+            color_graph(
+                &value_interference,
+                &node_of,
+                node_cons,
+                &banks,
+                max_gpr,
+                max_fpr,
+                func.has_returns_twice_call,
+                &spill_weights,
+                &apart,
+                loops.as_ref(),
+            )
+        };
+        let mut coloring = color(&node_cons);
+        // A callee-saved register costs its save and its restore at every
+        // exit past the prologue, unless a call or an asm block saves it
+        // anyway; one whose holders would cost less in spill slots -- a store
+        // at each definition, a load at each use, by loop weight -- is
+        // withheld and the graph colored again. x86-64 only: AArch64 saves
+        // registers in pairs folded into the frame's own setup and teardown.
+        if banks.withholds {
+            let exits = (func.blocks.iter())
+                .filter(|b| matches!(b.terminator, Terminator::Return(_) | Terminator::TailExt(_)))
+                .count() as u64;
+            let early = super::early_exit::early_exit(func, &param_incoming_plan(func, target));
+            let exits = exits - u64::from(early.is_some());
+            let conv_banks = RegBanks::new(conv_target, fixed);
+            let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
+            let (asm_gpr, asm_fpr) =
+                asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
+            let base = region_base.map_or(0, |r| 1u32 << r);
+            let saved = [call_gpr | asm_gpr | base, call_fpr | asm_fpr].map(u64::from);
+            // A call runs the save and one restore, whichever exit it leaves
+            // by; each exit's restore lengthens the function.
+            let open = 2 * FREQ_ONE + (exits + 1) * STATIC_COST;
+            let mut withheld = [0u64; 2];
+            loop {
+                let mut held = [[0u64; 64]; 2];
+                for (node, c) in node_cons.iter().enumerate() {
+                    let Some(c) = c else { continue };
+                    let r = match coloring.places[node] {
+                        Place::IntReg(r) if !c.is_fp && banks.callee_gprs.contains(&r) => r,
+                        Place::FpReg(r) if c.is_fp && banks.callee_fprs.contains(&r) => r,
+                        _ => continue,
+                    };
+                    let cost = c.spill_cost;
+                    let h = &mut held[usize::from(c.is_fp)][r as usize];
+                    *h = h.saturating_add(cost);
+                }
+                let mut more = false;
+                for (bank, regs) in held.iter().enumerate() {
+                    for (r, &cost) in regs.iter().enumerate() {
+                        let free = (saved[bank] >> r) & 1 != 0 || (withheld[bank] >> r) & 1 != 0;
+                        if cost > 0 && cost < open && !free {
+                            withheld[bank] |= 1 << r;
+                            more = true;
+                        }
                     }
                 }
+                if !more {
+                    break;
+                }
+                for c in node_cons.iter_mut().flatten() {
+                    c.forbid |= withheld[usize::from(c.is_fp)];
+                }
+                coloring = color(&node_cons);
             }
-            if !more {
+        }
+        // A bound x86-64 statement short of scratch under this coloring reserves
+        // its whole need, which any coloring leaves free, and colors again.
+        while target.is_x86_64() {
+            let mut widened = false;
+            for s in asm_live.iter_mut() {
+                if !s.full
+                    && !asm_scratch_suffices(func, s, &coloring.places, &use_counts, fixed, target)
+                {
+                    *s = asm_site(
+                        func,
+                        s.site,
+                        core::mem::take(&mut s.live),
+                        target,
+                        fixed,
+                        true,
+                    );
+                    widened = true;
+                }
+            }
+            if !widened {
                 break;
             }
-            for c in node_cons.iter_mut().flatten() {
-                c.forbid |= withheld[usize::from(c.is_fp)];
+            for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, &node_of)
+                .iter()
+                .enumerate()
+            {
+                if let Some(entry) = node_cons[root].as_mut() {
+                    entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+                }
             }
             coloring = color(&node_cons);
         }
-    }
-    // A bound x86-64 statement short of scratch under this coloring reserves
-    // its whole need, which any coloring leaves free, and colors again.
-    while target.is_x86_64() {
-        let mut widened = false;
-        for s in asm_live.iter_mut() {
-            if !s.full
-                && !asm_scratch_suffices(func, s, &coloring.places, &use_counts, fixed, target)
+        let mut places = coloring.places;
+        for &v in call_set.keys().chain(stack_load.keys()).chain(&select_set) {
+            places[v as usize] = Place::None;
+        }
+        let mut spill_count = coloring.spill_count;
+        place_crowded(
+            func,
+            &liveness,
+            &crowded,
+            &wide,
+            &mut places,
+            &mut spill_count,
+        );
+        let store_in = save_store_blocks(func, (&crossings, &node_of), &coloring.saved, &freqs);
+        let (saves_at, def_stores) = call_save_lists(
+            (&crossings, &node_of),
+            (&coloring.saved, &node_cons, &places),
+            (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
+            &mut spill_count,
+        );
+        let mut loop_code = loop_save_code(
+            loops.as_ref(),
+            &coloring.loop_saved,
+            (&node_cons, &places),
+            &mut spill_count,
+        );
+        for (b, save) in def_stores {
+            match loop_code.stores.iter_mut().find(|(x, _)| *x == b) {
+                Some((_, saves)) => saves.push(save),
+                None => loop_code.stores.push((b, alloc::vec![save])),
+            }
+        }
+        // A copy or an atomic read-modify-write may take any register as a
+        // temporary, so its record covers them all; the x86-64 shift and
+        // division records cover the registers they write.
+        let site_regs = |inst: &Inst| -> u32 {
+            if matches!(
+                inst,
+                Inst::Mcpy { .. }
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+            ) {
+                u32::MAX
+            } else if target.is_x86_64() {
+                u32::from(x86_implicit_writes(inst))
+            } else {
+                0
+            }
+        };
+        let mut implicit_live: Vec<u32> = vec![0; func.insts.len()];
+        let is_site = |inst: &Inst| site_regs(inst) != 0;
+        for (site, live) in liveness.values_live_after(func, &is_site) {
+            let inst = &func.insts[site as usize];
+            // A rotate reads its count in cl and leaves it there.
+            let kept = match *inst {
+                Inst::Binop { op, rhs, .. } if is_cl_shift_op(op) && target.is_x86_64() => rhs,
+                _ => NO_VALUE,
+            };
+            let regs = site_regs(inst);
+            for u in live.into_iter().filter(|&u| u != kept) {
+                if let Place::IntReg(r) = places[u as usize]
+                    && (regs >> r) & 1 != 0
+                {
+                    implicit_live[site as usize] |= 1u32 << r;
+                }
+            }
+        }
+        // A bound x86-64 statement's scratch: the candidates no live value holds.
+        for s in asm_live.iter().filter(|_| target.is_x86_64()) {
+            if let Inst::InlineAsm { asm, args } = &func.insts[s.site as usize]
+                && super::super::x86_64::emit::asm_binds_directly(func, asm, args, fixed, target)
             {
-                *s = asm_site(
-                    func,
-                    s.site,
-                    core::mem::take(&mut s.live),
-                    target,
-                    fixed,
-                    true,
-                );
-                widened = true;
+                implicit_live[s.site as usize] = asm_live_gprs(s, &places)
+                    & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        if !widened {
-            break;
-        }
-        for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, &node_of)
-            .iter()
-            .enumerate()
-        {
-            if let Some(entry) = node_cons[root].as_mut() {
-                entry.forbid |= u64::from(if entry.is_fp { fpr } else { gpr });
+        // Recognize the c5 sign-narrow shape:
+        //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
+        // The shift's rhs may arrive either as a `BinopI` (with the
+        // immediate folded into the inst) or as a `Binop` whose `rhs`
+        // names an `Imm(K)` value -- the walker produces the latter
+        // because the parser emits the narrow as wrapping `Expr::Binary`
+        // nodes carrying an `IntLit(K)` rhs. Decrement the producer
+        // counts so DCE removes the Shl, the Shr, and the Imm(s);
+        // the emit pass picks sxtw / sxth / sxtb via `sxtw_source`.
+        let mut sxtw_source: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
+        let mut sxtw_k: Vec<i64> = vec![0; func.insts.len()];
+        let shift_shape = |inst: &Inst| -> Option<(BinOp, ValueId, i64, Option<ValueId>)> {
+            match inst {
+                Inst::BinopI { op, lhs, rhs_imm } => Some((*op, *lhs, *rhs_imm, None)),
+                Inst::Binop { op, lhs, rhs } => {
+                    if let Some(Inst::Imm(k)) = func.insts.get(*rhs as usize) {
+                        Some((*op, *lhs, *k, Some(*rhs)))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        };
+        // The fold reads `places[shl_src]` when the Shr is emitted, past the
+        // source's coloring-visible live range (its last use is the Shl). It
+        // is sound only when nothing between the pair can change that place:
+        // both insts in one block, every intervening inst free of fixed
+        // emit-level clobbers (calls, div/mod, register-count shifts,
+        // atomics, mcpy), and no intervening definition colored onto the
+        // same place.
+        let mut block_of: Vec<u32> = vec![0; func.insts.len()];
+        for (b, blk) in func.blocks.iter().enumerate() {
+            for v in blk.inst_range.clone() {
+                block_of[v as usize] = b as u32;
             }
         }
-        coloring = color(&node_cons);
-    }
-    places = coloring.places;
-    for &v in call_set.keys().chain(stack_load.keys()).chain(&select_set) {
-        places[v as usize] = Place::None;
-    }
-    let mut spill_count = coloring.spill_count;
-    place_crowded(
-        func,
-        &liveness,
-        &crowded,
-        &wide,
-        &mut places,
-        &mut spill_count,
-    );
-    let store_in = save_store_blocks(func, (&crossings, &node_of), &coloring.saved, &freqs);
-    let (saves_at, def_stores) = call_save_lists(
-        (&crossings, &node_of),
-        (&coloring.saved, &node_cons, &places),
-        (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
-        &mut spill_count,
-    );
-    let mut loop_code = loop_save_code(
-        loops.as_ref(),
-        &coloring.loop_saved,
-        (&node_cons, &places),
-        &mut spill_count,
-    );
-    for (b, save) in def_stores {
-        match loop_code.stores.iter_mut().find(|(x, _)| *x == b) {
-            Some((_, saves)) => saves.push(save),
-            None => loop_code.stores.push((b, alloc::vec![save])),
-        }
-    }
-    // A copy or an atomic read-modify-write may take any register as a
-    // temporary, so its record covers them all; the x86-64 shift and
-    // division records cover the registers they write.
-    let site_regs = |inst: &Inst| -> u32 {
-        if matches!(
-            inst,
-            Inst::Mcpy { .. }
+        let clobber_free = |inst: &Inst| -> bool {
+            match inst {
+                Inst::Imm(_)
+                | Inst::Undef
+                | Inst::ExceptionCode
+                | Inst::ParentLocalAddr { .. }
+                | Inst::ImmData(_)
+                | Inst::ImmCode(_)
+                | Inst::ImmExtCode(_)
+                | Inst::BlockAddr(_)
+                | Inst::LocalAddr(_)
+                | Inst::Extend { .. }
+                | Inst::Bswap { .. }
+                | Inst::BitCount { .. }
+                | Inst::Copy { .. }
+                | Inst::FpCast { .. }
+                | Inst::Neg(_)
+                | Inst::Fneg(_)
+                | Inst::Fma { .. }
+                | Inst::ShiftOp { .. }
+                | Inst::BitField { .. }
+                | Inst::Load { .. }
+                | Inst::LoadLocal { .. }
+                | Inst::LoadIndexed { .. }
+                | Inst::Store { .. }
+                | Inst::StoreLocal { .. }
+                | Inst::StoreIndexed { .. }
+                | Inst::SegLoad { .. }
+                | Inst::SegStore { .. }
+                | Inst::SimdVal { .. }
+                | Inst::VecBinop { .. }
+                | Inst::VecInsert { .. }
+                | Inst::VecSplat { .. }
+                | Inst::VecConst { .. }
+                | Inst::VecExtract { .. }
+                | Inst::Select { .. } => true,
+                // AArch64 `madd` / `msub` write only the result; the x86-64
+                // lowering may form the product in a multiplicand's register.
+                Inst::MulAdd { .. } => !target.is_x86_64(),
+                Inst::BinopI { op, .. } => {
+                    !matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu)
+                }
+                // Mulh / Mulhu join the divides: on x86_64 all six hijack
+                // rdx:rax and push / pop around the sequence.
+                Inst::Binop { op, .. } => !matches!(
+                    op,
+                    BinOp::Div
+                        | BinOp::Divu
+                        | BinOp::Mod
+                        | BinOp::Modu
+                        | BinOp::Mulh
+                        | BinOp::Mulhu
+                        | BinOp::Shl
+                        | BinOp::Shr
+                        | BinOp::Shru
+                ),
+                Inst::TlsAddr(_)
+                | Inst::Udiv128 { .. }
+                | Inst::Call { .. }
+                | Inst::CallIndirect { .. }
+                | Inst::CallExt { .. }
+                | Inst::Mzero { .. }
+                | Inst::Mcpy { .. }
                 | Inst::AtomicRmw { .. }
                 | Inst::AtomicCas { .. }
                 | Inst::AtomicCas16 { .. }
-        ) {
-            u32::MAX
-        } else if target.is_x86_64() {
-            u32::from(x86_implicit_writes(inst))
-        } else {
-            0
-        }
-    };
-    let mut implicit_live: Vec<u32> = vec![0; func.insts.len()];
-    let is_site = |inst: &Inst| site_regs(inst) != 0;
-    for (site, live) in liveness.values_live_after(func, &is_site) {
-        let inst = &func.insts[site as usize];
-        // A rotate reads its count in cl and leaves it there.
-        let kept = match *inst {
-            Inst::Binop { op, rhs, .. } if is_cl_shift_op(op) && target.is_x86_64() => rhs,
-            _ => NO_VALUE,
-        };
-        let regs = site_regs(inst);
-        for u in live.into_iter().filter(|&u| u != kept) {
-            if let Place::IntReg(r) = places[u as usize]
-                && (regs >> r) & 1 != 0
-            {
-                implicit_live[site as usize] |= 1u32 << r;
+                | Inst::AtomicLoad { .. }
+                | Inst::AtomicStore { .. }
+                | Inst::Intrinsic { .. }
+                | Inst::Simd { .. }
+                | Inst::InlineAsm { .. }
+                | Inst::AllocaInit(_)
+                | Inst::LifetimeEnd(_)
+                | Inst::ParamRef { .. }
+                | Inst::ParamPart { .. }
+                | Inst::RetPart { .. }
+                | Inst::AsmOut { .. }
+                | Inst::AggParts { .. }
+                | Inst::Phi { .. } => false,
             }
-        }
-    }
-    // A bound x86-64 statement's scratch: the candidates no live value holds.
-    for s in asm_live.iter().filter(|_| target.is_x86_64()) {
-        if let Inst::InlineAsm { asm, args } = &func.insts[s.site as usize]
-            && super::super::x86_64::emit::asm_binds_directly(func, asm, args, fixed, target)
-        {
-            implicit_live[s.site as usize] = asm_live_gprs(s, &places)
-                & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
-        }
-    }
-    // Recognize the c5 sign-narrow shape:
-    //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
-    // The shift's rhs may arrive either as a `BinopI` (with the
-    // immediate folded into the inst) or as a `Binop` whose `rhs`
-    // names an `Imm(K)` value -- the walker produces the latter
-    // because the parser emits the narrow as wrapping `Expr::Binary`
-    // nodes carrying an `IntLit(K)` rhs. Decrement the producer
-    // counts so DCE removes the Shl, the Shr, and the Imm(s);
-    // the emit pass picks sxtw / sxth / sxtb via `sxtw_source`.
-    let mut sxtw_source: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
-    let mut sxtw_k: Vec<i64> = vec![0; func.insts.len()];
-    let shift_shape = |inst: &Inst| -> Option<(BinOp, ValueId, i64, Option<ValueId>)> {
-        match inst {
-            Inst::BinopI { op, lhs, rhs_imm } => Some((*op, *lhs, *rhs_imm, None)),
-            Inst::Binop { op, lhs, rhs } => {
-                if let Some(Inst::Imm(k)) = func.insts.get(*rhs as usize) {
-                    Some((*op, *lhs, *k, Some(*rhs)))
-                } else {
-                    None
+        };
+        let fold_preserves_source = |shl_pc: ValueId, shr_pc: ValueId| -> bool {
+            if block_of[shl_pc as usize] != block_of[shr_pc as usize] {
+                return false;
+            }
+            let src_place = match func.insts.get(shl_pc as usize) {
+                Some(inst) => match shift_shape(inst) {
+                    Some((_, src, _, _)) => {
+                        places.get(src as usize).copied().unwrap_or(Place::None)
+                    }
+                    None => return false,
+                },
+                None => return false,
+            };
+            for p in (shl_pc + 1)..shr_pc {
+                let inst_p = &func.insts[p as usize];
+                if !clobber_free(inst_p) {
+                    return false;
+                }
+                if produces_value(inst_p)
+                    && places.get(p as usize).copied().unwrap_or(Place::None) == src_place
+                {
+                    return false;
                 }
             }
-            _ => None,
-        }
-    };
-    // The fold reads `places[shl_src]` when the Shr is emitted, past the
-    // source's coloring-visible live range (its last use is the Shl). It
-    // is sound only when nothing between the pair can change that place:
-    // both insts in one block, every intervening inst free of fixed
-    // emit-level clobbers (calls, div/mod, register-count shifts,
-    // atomics, mcpy), and no intervening definition colored onto the
-    // same place.
-    let mut block_of: Vec<u32> = vec![0; func.insts.len()];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        for v in blk.inst_range.clone() {
-            block_of[v as usize] = b as u32;
-        }
-    }
-    let clobber_free = |inst: &Inst| -> bool {
-        match inst {
-            Inst::Imm(_)
-            | Inst::Undef
-            | Inst::ExceptionCode
-            | Inst::ParentLocalAddr { .. }
-            | Inst::ImmData(_)
-            | Inst::ImmCode(_)
-            | Inst::ImmExtCode(_)
-            | Inst::BlockAddr(_)
-            | Inst::LocalAddr(_)
-            | Inst::Extend { .. }
-            | Inst::Bswap { .. }
-            | Inst::BitCount { .. }
-            | Inst::Copy { .. }
-            | Inst::FpCast { .. }
-            | Inst::Neg(_)
-            | Inst::Fneg(_)
-            | Inst::Fma { .. }
-            | Inst::ShiftOp { .. }
-            | Inst::BitField { .. }
-            | Inst::Load { .. }
-            | Inst::LoadLocal { .. }
-            | Inst::LoadIndexed { .. }
-            | Inst::Store { .. }
-            | Inst::StoreLocal { .. }
-            | Inst::StoreIndexed { .. }
-            | Inst::SegLoad { .. }
-            | Inst::SegStore { .. }
-            | Inst::SimdVal { .. }
-            | Inst::VecBinop { .. }
-            | Inst::VecInsert { .. }
-            | Inst::VecSplat { .. }
-            | Inst::VecConst { .. }
-            | Inst::VecExtract { .. }
-            | Inst::Select { .. } => true,
-            // AArch64 `madd` / `msub` write only the result; the x86-64
-            // lowering may form the product in a multiplicand's register.
-            Inst::MulAdd { .. } => !target.is_x86_64(),
-            Inst::BinopI { op, .. } => {
-                !matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu)
-            }
-            // Mulh / Mulhu join the divides: on x86_64 all six hijack
-            // rdx:rax and push / pop around the sequence.
-            Inst::Binop { op, .. } => !matches!(
-                op,
-                BinOp::Div
-                    | BinOp::Divu
-                    | BinOp::Mod
-                    | BinOp::Modu
-                    | BinOp::Mulh
-                    | BinOp::Mulhu
-                    | BinOp::Shl
-                    | BinOp::Shr
-                    | BinOp::Shru
-            ),
-            Inst::TlsAddr(_)
-            | Inst::Udiv128 { .. }
-            | Inst::Call { .. }
-            | Inst::CallIndirect { .. }
-            | Inst::CallExt { .. }
-            | Inst::Mzero { .. }
-            | Inst::Mcpy { .. }
-            | Inst::AtomicRmw { .. }
-            | Inst::AtomicCas { .. }
-            | Inst::AtomicCas16 { .. }
-            | Inst::AtomicLoad { .. }
-            | Inst::AtomicStore { .. }
-            | Inst::Intrinsic { .. }
-            | Inst::Simd { .. }
-            | Inst::InlineAsm { .. }
-            | Inst::AllocaInit(_)
-            | Inst::LifetimeEnd(_)
-            | Inst::ParamRef { .. }
-            | Inst::ParamPart { .. }
-            | Inst::RetPart { .. }
-            | Inst::AsmOut { .. }
-            | Inst::AggParts { .. }
-            | Inst::Phi { .. } => false,
-        }
-    };
-    let fold_preserves_source = |shl_pc: ValueId, shr_pc: ValueId| -> bool {
-        if block_of[shl_pc as usize] != block_of[shr_pc as usize] {
-            return false;
-        }
-        let src_place = match func.insts.get(shl_pc as usize) {
-            Some(inst) => match shift_shape(inst) {
-                Some((_, src, _, _)) => places.get(src as usize).copied().unwrap_or(Place::None),
-                None => return false,
-            },
-            None => return false,
+            true
         };
-        for p in (shl_pc + 1)..shr_pc {
-            let inst_p = &func.insts[p as usize];
-            if !clobber_free(inst_p) {
-                return false;
-            }
-            if produces_value(inst_p)
-                && places.get(p as usize).copied().unwrap_or(Place::None) == src_place
-            {
-                return false;
-            }
-        }
-        true
-    };
-    for (i, inst) in func.insts.iter().enumerate() {
-        let Some((shr_op, shr_lhs, shr_k, shr_imm_v)) = shift_shape(inst) else {
-            continue;
-        };
-        // An unread `Shr` is not emitted; the one reader the `Shl`'s count
-        // then holds is another instruction.
-        if shr_op != BinOp::Shr || !matches!(shr_k, 32 | 48 | 56) || use_counts[i] == 0 {
-            continue;
-        }
-        let Some(shl_inst) = func.insts.get(shr_lhs as usize) else {
-            continue;
-        };
-        let Some((shl_op, shl_src, shl_k, shl_imm_v)) = shift_shape(shl_inst) else {
-            continue;
-        };
-        if shl_op != BinOp::Shl || shl_k != shr_k {
-            continue;
-        }
-        if use_counts.get(shr_lhs as usize).copied().unwrap_or(0) != 1 {
-            continue;
-        }
-        if !fold_preserves_source(shr_lhs, i as ValueId) {
-            continue;
-        }
-        sxtw_source[i] = shl_src;
-        sxtw_k[i] = shr_k;
-        use_counts[shr_lhs as usize] = 0;
-        if let Some(v) = shl_imm_v {
-            let slot = &mut use_counts[v as usize];
-            *slot = slot.saturating_sub(1);
-        }
-        if let Some(v) = shr_imm_v {
-            let slot = &mut use_counts[v as usize];
-            *slot = slot.saturating_sub(1);
-        }
-    }
-    // Likewise the increment an aarch64 select alone reads, of its other arm.
-    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
-    for (s, inst) in func.insts.iter().enumerate() {
-        let Inst::Select {
-            a,
-            b,
-            kind: LoadKind::I64,
-            ..
-        } = *inst
-        else {
-            continue;
-        };
-        if !target.is_aarch64() || use_counts[s] == 0 {
-            continue;
-        }
-        for (inc, x) in [(a, b), (b, a)] {
-            if use_counts[inc as usize] == 1
-                && matches!(func.insts[inc as usize],
-                    Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
-            {
-                use_counts[inc as usize] = 0;
-                use_counts[x as usize] -= 1;
-                select_inc[s] = true;
-                break;
-            }
-        }
-    }
-    // Recognize comparison-feeding-branch sites. The terminator's cond
-    // must be a Binop / BinopI comparison defined in the same block
-    // with the terminator as its single consumer, and every following
-    // instruction the emit produces code for must leave the host flags
-    // untouched, so the branch reads the flags the comparison set. The
-    // emit drops the `cset` / `setcc` materialization and the
-    // terminator branches on the condition directly (`b.cond` / `jcc`,
-    // with the per-arch FP forms covering the unordered cases). The
-    // phi predecessor moves emitted between the body and the
-    // terminator use only flag-transparent instructions (mov / xchg /
-    // spill load / store / movz / fmov) except the case guarded below.
-    let is_compare_op = crate::c5::ir::is_comparison_op;
-    let is_x86 = target.is_x86_64();
-    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
-    // Whether the edge `pred -> succ` carries an FP-classed phi income
-    // that is the integer constant zero: its predecessor-exit move
-    // re-materializes the bits through the integer scratch, which on
-    // x86_64 is a flag-writing `xor`.
-    let fp_zero_phi_income =
-        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
-            let Some(block) = func.blocks.get(succ as usize) else {
-                return false;
+        for (i, inst) in func.insts.iter().enumerate() {
+            let Some((shr_op, shr_lhs, shr_k, shr_imm_v)) = shift_shape(inst) else {
+                continue;
             };
-            for i in block.inst_range.clone() {
-                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
+            // An unread `Shr` is not emitted; the one reader the `Shl`'s count
+            // then holds is another instruction.
+            if shr_op != BinOp::Shr || !matches!(shr_k, 32 | 48 | 56) || use_counts[i] == 0 {
+                continue;
+            }
+            let Some(shl_inst) = func.insts.get(shr_lhs as usize) else {
+                continue;
+            };
+            let Some((shl_op, shl_src, shl_k, shl_imm_v)) = shift_shape(shl_inst) else {
+                continue;
+            };
+            if shl_op != BinOp::Shl || shl_k != shr_k {
+                continue;
+            }
+            if use_counts.get(shr_lhs as usize).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            if !fold_preserves_source(shr_lhs, i as ValueId) {
+                continue;
+            }
+            sxtw_source[i] = shl_src;
+            sxtw_k[i] = shr_k;
+            use_counts[shr_lhs as usize] = 0;
+            if let Some(v) = shl_imm_v {
+                let slot = &mut use_counts[v as usize];
+                *slot = slot.saturating_sub(1);
+            }
+            if let Some(v) = shr_imm_v {
+                let slot = &mut use_counts[v as usize];
+                *slot = slot.saturating_sub(1);
+            }
+        }
+        // Likewise the increment an aarch64 select alone reads, of its other arm.
+        let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
+        for (s, inst) in func.insts.iter().enumerate() {
+            let Inst::Select {
+                a,
+                b,
+                kind: LoadKind::I64,
+                ..
+            } = *inst
+            else {
+                continue;
+            };
+            if !target.is_aarch64() || use_counts[s] == 0 {
+                continue;
+            }
+            for (inc, x) in [(a, b), (b, a)] {
+                if use_counts[inc as usize] == 1
+                    && matches!(func.insts[inc as usize],
+                    Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
+                {
+                    use_counts[inc as usize] = 0;
+                    use_counts[x as usize] -= 1;
+                    select_inc[s] = true;
                     break;
+                }
+            }
+        }
+        // Recognize comparison-feeding-branch sites. The terminator's cond
+        // must be a Binop / BinopI comparison defined in the same block
+        // with the terminator as its single consumer, and every following
+        // instruction the emit produces code for must leave the host flags
+        // untouched, so the branch reads the flags the comparison set. The
+        // emit drops the `cset` / `setcc` materialization and the
+        // terminator branches on the condition directly (`b.cond` / `jcc`,
+        // with the per-arch FP forms covering the unordered cases). The
+        // phi predecessor moves emitted between the body and the
+        // terminator use only flag-transparent instructions (mov / xchg /
+        // spill load / store / movz / fmov) except the case guarded below.
+        let is_compare_op = crate::c5::ir::is_comparison_op;
+        let is_x86 = target.is_x86_64();
+        let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
+        // Whether the edge `pred -> succ` carries an FP-classed phi income
+        // that is the integer constant zero: its predecessor-exit move
+        // re-materializes the bits through the integer scratch, which on
+        // x86_64 is a flag-writing `xor`.
+        let fp_zero_phi_income =
+            |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
+                let Some(block) = func.blocks.get(succ as usize) else {
+                    return false;
                 };
-                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+                for i in block.inst_range.clone() {
+                    let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
+                        break;
+                    };
+                    if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+                        continue;
+                    }
+                    if incoming.iter().any(|&(p, s)| {
+                        p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
+                    }) {
+                        return true;
+                    }
+                }
+                false
+            };
+        let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
+        for (bidx, block) in func.blocks.iter().enumerate() {
+            let (cond, target_blk, fall_through) = match block.terminator {
+                super::super::ir::Terminator::Bz {
+                    cond,
+                    target,
+                    fall_through,
+                }
+                | super::super::ir::Terminator::Bnz {
+                    cond,
+                    target,
+                    fall_through,
+                } => (cond, target, fall_through),
+                _ => continue,
+            };
+            if cond == NO_VALUE || !block.inst_range.contains(&cond) {
+                continue;
+            }
+            if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
+                continue;
+            }
+            // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
+            // place of a load that only the branch reads -- at the load's
+            // width, so not for a quadword the branch tests the low word of --
+            // and its `test $imm` in place of a mask. aarch64 branches on a
+            // one-bit mask with `tbz` / `tbnz`, which read the masked register
+            // at the branch, so nothing may be emitted in between.
+            let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
+            let (sets_flags, masked) = match func.insts.get(cond as usize) {
+                Some(Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                }) => {
+                    let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
+                    (fuses && is_x86, fuses && !is_x86)
+                }
+                Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
+                    is_compare_op(*op)
+                        && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
+                    false,
+                ),
+                Some(inst) => {
+                    let quad = matches!(
+                        inst,
+                        Inst::Load {
+                            kind: LoadKind::I64,
+                            ..
+                        } | Inst::LoadLocal {
+                            kind: LoadKind::I64,
+                            ..
+                        } | Inst::LoadIndexed {
+                            kind: LoadKind::I64,
+                            ..
+                        }
+                    );
+                    (
+                        is_x86 && zero_testable_load(inst) && !(low_word && quad),
+                        false,
+                    )
+                }
+                None => (false, false),
+            };
+            if !sets_flags && !masked {
+                continue;
+            }
+            let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
+                let inst = &func.insts[p as usize];
+                // A dead pure inst and a lifetime marker emit no code.
+                inst.is_lifetime_marker()
+                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                    || (sets_flags && flags_survive(inst))
+            });
+            if !window_ok {
+                continue;
+            }
+            if is_x86
+                && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
+                    || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
+            {
+                continue;
+            }
+            branch_fused[cond as usize] = true;
+        }
+        // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
+        // holds, or an x86-64 load compared with zero in memory, that only later
+        // selects in its block read.
+        let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
+        // Per value, the selects later in its block reading it as the condition.
+        let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> =
+            Default::default();
+        for block in &func.blocks {
+            for p in block.inst_range.clone() {
+                if let Inst::Select { cond, .. } = func.insts[p as usize]
+                    && block.inst_range.contains(&cond)
+                    && cond < p
+                {
+                    selects_of.entry(cond).or_default().push(p);
+                }
+            }
+        }
+        for block in &func.blocks {
+            for c in block.inst_range.clone() {
+                let (fuses, tests) = match func.insts[c as usize] {
+                    Inst::BinopI {
+                        op: BinOp::And,
+                        rhs_imm,
+                        ..
+                    } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+                    Inst::BinopI {
+                        op: BinOp::And,
+                        rhs_imm,
+                        ..
+                    } => {
+                        let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
+                            rhs_imm as u64,
+                            true,
+                        );
+                        (tst.is_some(), true)
+                    }
+                    Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
+                        is_compare_op(op)
+                            && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
+                        false,
+                    ),
+                    ref load if is_x86 && zero_testable_load(load) => (true, false),
+                    _ => (false, false),
+                };
+                if !fuses || branch_fused[c as usize] {
                     continue;
                 }
-                if incoming.iter().any(|&(p, s)| {
-                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
-                }) {
-                    return true;
-                }
-            }
-            false
-        };
-    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
-    for (bidx, block) in func.blocks.iter().enumerate() {
-        let (cond, target_blk, fall_through) = match block.terminator {
-            super::super::ir::Terminator::Bz {
-                cond,
-                target,
-                fall_through,
-            }
-            | super::super::ir::Terminator::Bnz {
-                cond,
-                target,
-                fall_through,
-            } => (cond, target, fall_through),
-            _ => continue,
-        };
-        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
-            continue;
-        }
-        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
-            continue;
-        }
-        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
-        // place of a load that only the branch reads -- at the load's
-        // width, so not for a quadword the branch tests the low word of --
-        // and its `test $imm` in place of a mask. aarch64 branches on a
-        // one-bit mask with `tbz` / `tbnz`, which read the masked register
-        // at the branch, so nothing may be emitted in between.
-        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
-        let (sets_flags, masked) = match func.insts.get(cond as usize) {
-            Some(Inst::BinopI {
-                op: BinOp::And,
-                rhs_imm,
-                ..
-            }) => {
-                let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
-                (fuses && is_x86, fuses && !is_x86)
-            }
-            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
-                is_compare_op(*op)
-                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
-                false,
-            ),
-            Some(inst) => {
+                // `cmp $0, mem` tests a load at its width, not a quadword's low
+                // word a select tests.
                 let quad = matches!(
-                    inst,
+                    func.insts[c as usize],
                     Inst::Load {
                         kind: LoadKind::I64,
                         ..
@@ -2886,367 +3013,283 @@ fn allocate_keeping(
                         ..
                     }
                 );
-                (
-                    is_x86 && zero_testable_load(inst) && !(low_word && quad),
-                    false,
-                )
+                let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
+                let low_word_reader = (selects.iter())
+                    .any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
+                if quad && low_word_reader {
+                    continue;
+                }
+                let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
+                let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
+                if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
+                    continue;
+                }
+                let window_ok = ((c + 1)..last).all(|p| {
+                    let inst = &func.insts[p as usize];
+                    reads(p)
+                        || inst.is_lifetime_marker()
+                        || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                        || flags_survive(inst)
+                });
+                if window_ok {
+                    branch_fused[c as usize] = true;
+                    mask_tests[c as usize] = tests;
+                }
             }
-            None => (false, false),
-        };
-        if !sets_flags && !masked {
-            continue;
         }
-        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
-            let inst = &func.insts[p as usize];
-            // A dead pure inst and a lifetime marker emit no code.
-            inst.is_lifetime_marker()
-                || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                || (sets_flags && flags_survive(inst))
-        });
-        if !window_ok {
-            continue;
-        }
-        if is_x86
-            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
-                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
-        {
-            continue;
-        }
-        branch_fused[cond as usize] = true;
-    }
-    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
-    // holds, or an x86-64 load compared with zero in memory, that only later
-    // selects in its block read.
-    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
-    // Per value, the selects later in its block reading it as the condition.
-    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
-    for block in &func.blocks {
-        for p in block.inst_range.clone() {
-            if let Inst::Select { cond, .. } = func.insts[p as usize]
-                && block.inst_range.contains(&cond)
-                && cond < p
+        // Drop the "value-also-in-acc" propagate slot for stores and copies
+        // whose defined value is unread. c5 store ops leave the stored value
+        // in the accumulator and a copy yields its destination; if nothing
+        // downstream reads it, the emit path's mov-to-dst is dead work.
+        // Setting the Place to None makes the propagate skip. An atomic's
+        // unread prior contents take no register either, which lets a bitwise
+        // read-modify-write keep none. A phi nothing reads has no reader to
+        // place either: None drops its predecessor-exit moves in
+        // `edge_moves`.
+        for (v, inst) in func.insts.iter().enumerate() {
+            if use_counts[v] == 0
+                && matches!(
+                    inst,
+                    Inst::Store { .. }
+                        | Inst::StoreLocal { .. }
+                        | Inst::StoreIndexed { .. }
+                        | Inst::SegStore { .. }
+                        | Inst::Mcpy { .. }
+                        | Inst::AtomicRmw { .. }
+                        | Inst::AtomicCas { .. }
+                        | Inst::AtomicCas16 { .. }
+                        | Inst::Phi { .. }
+                )
             {
-                selects_of.entry(cond).or_default().push(p);
+                places[v] = Place::None;
             }
         }
-    }
-    for block in &func.blocks {
-        for c in block.inst_range.clone() {
-            let (fuses, tests) = match func.insts[c as usize] {
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-                Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                } => {
-                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
-                        rhs_imm as u64,
-                        true,
-                    );
-                    (tst.is_some(), true)
+        // The used-register sets are collected per value from the final
+        // places and use counts, skipping the values the emit skips
+        // (`is_dead_pure`): a skipped value writes no register, so its
+        // color alone must not force a prologue save. A node shared by a
+        // live and a dead value still contributes through the live one.
+        // Runs after the folds above, which zero the counts of values they
+        // make dead. Registers written outside a value's place -- the
+        // writer's fixed scratch -- are covered by the aarch64 frame's x19
+        // decision and the Win64 xmm listing below, and phi-predecessor
+        // moves write the phi's own place, which is reached through the
+        // phi's row (a live phi is never dead-pure; a dead one holds no
+        // place). The spill region likewise ends after the last slot a live
+        // value holds.
+        let mut slots_end = 0u32;
+        let mut gpr_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
+        let mut fp_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
+        for (v, inst) in func.insts.iter().enumerate() {
+            if super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, &use_counts) {
+                continue;
+            }
+            match places[v] {
+                Place::IntReg(r) => {
+                    gpr_used.insert(r);
                 }
-                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                    is_compare_op(op)
-                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                    false,
-                ),
-                ref load if is_x86 && zero_testable_load(load) => (true, false),
-                _ => (false, false),
-            };
-            if !fuses || branch_fused[c as usize] {
-                continue;
-            }
-            // `cmp $0, mem` tests a load at its width, not a quadword's low
-            // word a select tests.
-            let quad = matches!(
-                func.insts[c as usize],
-                Inst::Load {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadLocal {
-                    kind: LoadKind::I64,
-                    ..
-                } | Inst::LoadIndexed {
-                    kind: LoadKind::I64,
-                    ..
+                Place::FpReg(r) => {
+                    fp_used.insert(r);
                 }
-            );
-            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-            let low_word_reader =
-                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
-            if quad && low_word_reader {
-                continue;
-            }
-            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
-            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
-            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
-                continue;
-            }
-            let window_ok = ((c + 1)..last).all(|p| {
-                let inst = &func.insts[p as usize];
-                reads(p)
-                    || inst.is_lifetime_marker()
-                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                    || flags_survive(inst)
-            });
-            if window_ok {
-                branch_fused[c as usize] = true;
-                mask_tests[c as usize] = tests;
+                Place::Spill(s) => {
+                    // A crowded value makes no node: its own width sizes its slot.
+                    let width = match crowded[v] {
+                        true => wide[v],
+                        false => {
+                            node_cons[node_of[v] as usize].map_or(VecWidth::Scalar, |c| c.wide)
+                        }
+                    };
+                    slots_end = slots_end.max(s + width.units());
+                }
+                Place::None => {}
             }
         }
-    }
-    // Drop the "value-also-in-acc" propagate slot for stores and copies
-    // whose defined value is unread. c5 store ops leave the stored value
-    // in the accumulator and a copy yields its destination; if nothing
-    // downstream reads it, the emit path's mov-to-dst is dead work.
-    // Setting the Place to None makes the propagate skip. An atomic's
-    // unread prior contents take no register either, which lets a bitwise
-    // read-modify-write keep none. A phi nothing reads has no reader to
-    // place either: None drops its predecessor-exit moves in
-    // `edge_moves`.
-    for (v, inst) in func.insts.iter().enumerate() {
-        if use_counts[v] == 0
-            && matches!(
-                inst,
-                Inst::Store { .. }
-                    | Inst::StoreLocal { .. }
-                    | Inst::StoreIndexed { .. }
-                    | Inst::SegStore { .. }
-                    | Inst::Mcpy { .. }
-                    | Inst::AtomicRmw { .. }
-                    | Inst::AtomicCas { .. }
-                    | Inst::AtomicCas16 { .. }
-                    | Inst::Phi { .. }
-            )
-        {
-            places[v] = Place::None;
+        for save in (saves_at.iter().flat_map(|(_, saves)| saves)).chain(loop_code.all()) {
+            slots_end = slots_end.max(save.slot + save.wide.units());
         }
-    }
-    // The used-register sets are collected per value from the final
-    // places and use counts, skipping the values the emit skips
-    // (`is_dead_pure`): a skipped value writes no register, so its
-    // color alone must not force a prologue save. A node shared by a
-    // live and a dead value still contributes through the live one.
-    // Runs after the folds above, which zero the counts of values they
-    // make dead. Registers written outside a value's place -- the
-    // writer's fixed scratch -- are covered by the aarch64 frame's x19
-    // decision and the Win64 xmm listing below, and phi-predecessor
-    // moves write the phi's own place, which is reached through the
-    // phi's row (a live phi is never dead-pure; a dead one holds no
-    // place). The spill region likewise ends after the last slot a live
-    // value holds.
-    let mut slots_end = 0u32;
-    let mut gpr_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
-    let mut fp_used: alloc::collections::BTreeSet<u8> = alloc::collections::BTreeSet::new();
-    for (v, inst) in func.insts.iter().enumerate() {
-        if super::emit_common::is_dead_pure_counts(func, inst, v as ValueId, &use_counts) {
-            continue;
+        let spill_count = spill_count.min(slots_end);
+        // Only callee-saved registers need prologue / epilogue
+        // save and restore. Caller-saved registers are preserved
+        // by the caller across the function's call sites (via the
+        // `must_be_callee` filter above the allocator only places
+        // live-across-call values into callee-saved registers, so a
+        // caller-saved register's value never needs to survive past
+        // the function's own emit). Filtering here keeps the
+        // prologue's `str xN, [sp, ...]` sequence to exactly the
+        // registers AAPCS64 / SysV / Win64 require the callee to
+        // preserve.
+        // The set is the definition's own convention's (`conv_target`).
+        let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
+        let mut gpr_used_callee: Vec<u8> = gpr_used
+            .into_iter()
+            .filter(|r| conv_banks.callee_gprs.contains(r))
+            .collect();
+        // The x86_64 writer's scratch is caller-saved or a register the
+        // prologue saves anyway. The aarch64 writer's callee-saved x19 is saved
+        // through `Frame::uses_x19`, not this list.
+        let mut fp_used_callee: Vec<u8> = fp_used
+            .into_iter()
+            .filter(|r| fp_callee_saved(conv_target, *r))
+            .collect();
+        let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
+        for r in 0..u32::BITS as u8 {
+            if call_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
+                gpr_used_callee.push(r);
+            }
+            if call_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
+                fp_used_callee.push(r);
+            }
         }
-        match places[v] {
-            Place::IntReg(r) => {
-                gpr_used.insert(r);
+        // The FP scratch sits outside `callee_fprs` (never an allocator
+        // value), so the filter above drops it; a callee-saved scratch the
+        // body touches joins the list here so the prologue / epilogue's
+        // FP-save loop preserves it, mirroring the r13 GPR handling above.
+        let demand = fp_scratch_demand(func, target);
+        for (i, &r) in banks.fp_scratch.iter().enumerate() {
+            if demand[i]
+                && r != NO_FP_SCRATCH
+                && fp_callee_saved(conv_target, r)
+                && !fp_used_callee.contains(&r)
+            {
+                fp_used_callee.push(r);
             }
-            Place::FpReg(r) => {
-                fp_used.insert(r);
-            }
-            Place::Spill(s) => {
-                // A crowded value makes no node: its own width sizes its slot.
-                let width = match crowded[v] {
-                    true => wide[v],
-                    false => node_cons[node_of[v] as usize].map_or(VecWidth::Scalar, |c| c.wide),
-                };
-                slots_end = slots_end.max(s + width.units());
-            }
-            Place::None => {}
         }
-    }
-    for save in (saves_at.iter().flat_map(|(_, saves)| saves)).chain(loop_code.all()) {
-        slots_end = slots_end.max(save.slot + save.wide.units());
-    }
-    let spill_count = spill_count.min(slots_end);
-    // Only callee-saved registers need prologue / epilogue
-    // save and restore. Caller-saved registers are preserved
-    // by the caller across the function's call sites (via the
-    // `must_be_callee` filter above the allocator only places
-    // live-across-call values into callee-saved registers, so a
-    // caller-saved register's value never needs to survive past
-    // the function's own emit). Filtering here keeps the
-    // prologue's `str xN, [sp, ...]` sequence to exactly the
-    // registers AAPCS64 / SysV / Win64 require the callee to
-    // preserve.
-    // The set is the definition's own convention's (`conv_target`).
-    let conv_banks = RegBanks::new(conv_target, fixed).with_free_rbp(func, fixed);
-    let mut gpr_used_callee: Vec<u8> = gpr_used
-        .into_iter()
-        .filter(|r| conv_banks.callee_gprs.contains(r))
-        .collect();
-    // The x86_64 writer's scratch is caller-saved or a register the
-    // prologue saves anyway. The aarch64 writer's callee-saved x19 is saved
-    // through `Frame::uses_x19`, not this list.
-    let mut fp_used_callee: Vec<u8> = fp_used
-        .into_iter()
-        .filter(|r| fp_callee_saved(conv_target, *r))
-        .collect();
-    let (call_gpr, call_fpr) = call_saves(func, target, conv_target, fixed);
-    for r in 0..u32::BITS as u8 {
-        if call_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
+        // A callee-saved register an inline-asm block writes joins the save
+        // list, so the prologue preserves it and the epilogue restores it.
+        let (asm_gpr, asm_fpr) =
+            asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
+        for r in 0..u32::BITS as u8 {
+            if asm_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
+                gpr_used_callee.push(r);
+            }
+            if asm_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
+                fp_used_callee.push(r);
+            }
+        }
+        if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
             gpr_used_callee.push(r);
         }
-        if call_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
-            fp_used_callee.push(r);
-        }
-    }
-    // The FP scratch sits outside `callee_fprs` (never an allocator
-    // value), so the filter above drops it; a callee-saved scratch the
-    // body touches joins the list here so the prologue / epilogue's
-    // FP-save loop preserves it, mirroring the r13 GPR handling above.
-    let demand = fp_scratch_demand(func, target);
-    for (i, &r) in banks.fp_scratch.iter().enumerate() {
-        if demand[i]
-            && r != NO_FP_SCRATCH
-            && fp_callee_saved(conv_target, r)
-            && !fp_used_callee.contains(&r)
-        {
-            fp_used_callee.push(r);
-        }
-    }
-    // A callee-saved register an inline-asm block writes joins the save
-    // list, so the prologue preserves it and the epilogue restores it.
-    let (asm_gpr, asm_fpr) = asm_callee_saved(func, &asm_live, &conv_banks, target, conv_target);
-    for r in 0..u32::BITS as u8 {
-        if asm_gpr & (1 << r) != 0 && !gpr_used_callee.contains(&r) {
-            gpr_used_callee.push(r);
-        }
-        if asm_fpr & (1 << r) != 0 && !fp_used_callee.contains(&r) {
-            fp_used_callee.push(r);
-        }
-    }
-    if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
-        gpr_used_callee.push(r);
-    }
-    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
-    verify_allocation(
-        func,
-        &places,
-        (target, &banks),
-        &liveness,
-        &fp_const,
-        &use_counts,
-        (
-            &|a: ValueId, b: ValueId| {
-                let Some(info) = loops.as_ref() else {
-                    return false;
-                };
-                let (na, nb) = (node_of[a as usize], node_of[b as usize]);
-                let lies = |x: ValueId, saved: ValueId| {
-                    info.inside(x).is_some_and(|inner| {
-                        (coloring.loop_saved.iter())
-                            .any(|&(l, n)| n == saved && info.encloses(l, inner))
-                    })
-                };
-                lies(na, nb) || lies(nb, na)
-            },
-            &saves_at,
-        ),
-    );
-
-    let (mut saves_at, mut loop_code, mut spill_count) = (saves_at, loop_code, spill_count);
-    let sve = super::sve_alloc::place(
-        func,
-        super::sve_alloc::Colored {
-            places: &mut places,
-            call_saves: &mut saves_at,
-            loop_saves: &mut loop_code,
-            spill_count: &mut spill_count,
-        },
-        super::sve_alloc::Facts {
-            interference: &value_interference,
-            classes: &mut classes,
-            crosses_call: &calls_after_def,
-            width: &|v| {
-                node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
-            },
-            emitted: &|v| {
-                !super::emit_common::is_dead_pure_counts(
-                    func,
-                    &func.insts[v as usize],
-                    v,
-                    &use_counts,
-                )
-            },
-        },
-    );
-    let asm_preserve = asm_preserve_masks(func, target, region_base);
-    let pair_held = target.is_x86_64()
-        && places
-            .iter()
-            .any(|p| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r)));
-    let scratch_sites = pair_held.then(|| {
-        let reg = |v: ValueId| match places[v as usize] {
-            Place::IntReg(r) => Some(r),
-            _ => None,
-        };
-        let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
-        ScratchSites {
-            masks: liveness.register_masks(func, &reg),
-            borrow_slot: spill_count,
-            writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
-        }
-    });
-    let imm_held = imm_already_held(func, &places, &use_counts, target);
-    let fp_mem_operand = if target.is_x86_64() {
-        fp_memory_operands(func, &use_counts, fp_literals)
-    } else {
-        alloc::collections::BTreeSet::new()
-    };
-    Allocation {
-        places,
-        fenv_access: func.fenv_access,
-        spill_count,
-        fp_scratch: banks.fp_scratch,
-        gpr_used: gpr_used_callee,
-        fp_used: fp_used_callee,
-        use_counts,
-        last_use,
-        sxtw_source,
-        sxtw_k,
-        branch_fused,
-        mask_tests,
-        select_inc,
-        imm_held,
-        imm_store,
-        call_set,
-        select_set,
-        stack_load,
-        fp_mem_operand,
-        fp_const,
-        implicit_live,
-        #[cfg(test)]
-        hints,
-        f32_values: func.f32_values.clone(),
-        high_observed: crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(
+        #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
+        verify_allocation(
             func,
-        ),
-        high_clear: core::cell::OnceCell::new(),
-        merge_at: core::cell::OnceCell::new(),
-        cmp32: func.cmp32.clone(),
-        div32: func.div32.clone(),
-        count_nonzero: if target.is_x86_64() {
-            crate::c5::codegen::passes::value_range::counts_over_nonzero(func)
+            &places,
+            (target, &banks),
+            &liveness,
+            &fp_const,
+            &use_counts,
+            (
+                &|a: ValueId, b: ValueId| {
+                    let Some(info) = loops.as_ref() else {
+                        return false;
+                    };
+                    let (na, nb) = (node_of[a as usize], node_of[b as usize]);
+                    let lies = |x: ValueId, saved: ValueId| {
+                        info.inside(x).is_some_and(|inner| {
+                            (coloring.loop_saved.iter())
+                                .any(|&(l, n)| n == saved && info.encloses(l, inner))
+                        })
+                    };
+                    lies(na, nb) || lies(nb, na)
+                },
+                &saves_at,
+            ),
+        );
+
+        let (mut saves_at, mut loop_code, mut spill_count) = (saves_at, loop_code, spill_count);
+        let sve = super::sve_alloc::place(
+            func,
+            super::sve_alloc::Colored {
+                places: &mut places,
+                call_saves: &mut saves_at,
+                loop_saves: &mut loop_code,
+                spill_count: &mut spill_count,
+            },
+            super::sve_alloc::Facts {
+                interference: &value_interference,
+                classes: &mut classes,
+                crosses_call: &calls_after_def,
+                width: &|v| {
+                    node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
+                },
+                emitted: &|v| {
+                    !super::emit_common::is_dead_pure_counts(
+                        func,
+                        &func.insts[v as usize],
+                        v,
+                        &use_counts,
+                    )
+                },
+            },
+        );
+        let asm_preserve = asm_preserve_masks(func, target, region_base);
+        let pair_held = target.is_x86_64()
+            && places
+                .iter()
+                .any(|p| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r)));
+        let scratch_sites = pair_held.then(|| {
+            let reg = |v: ValueId| match places[v as usize] {
+                Place::IntReg(r) => Some(r),
+                _ => None,
+            };
+            let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
+            ScratchSites {
+                masks: liveness.register_masks(func, &reg),
+                borrow_slot: spill_count,
+                writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
+            }
+        });
+        let imm_held = imm_already_held(func, &places, &use_counts, target);
+        let fp_mem_operand = if target.is_x86_64() {
+            fp_memory_operands(func, &use_counts, fp_literals)
         } else {
-            Vec::new()
-        },
-        wide,
-        asm_preserve,
-        call_saves: saves_at,
-        loop_saves: loop_code,
-        sve,
-        scratch_sites,
-    }
+            alloc::collections::BTreeSet::new()
+        };
+        Allocation {
+            places,
+            fenv_access: func.fenv_access,
+            spill_count,
+            fp_scratch: banks.fp_scratch,
+            gpr_used: gpr_used_callee,
+            fp_used: fp_used_callee,
+            use_counts,
+            last_use,
+            sxtw_source,
+            sxtw_k,
+            branch_fused,
+            mask_tests,
+            select_inc,
+            imm_held,
+            imm_store,
+            call_set,
+            select_set,
+            stack_load,
+            fp_mem_operand,
+            fp_const,
+            implicit_live,
+            #[cfg(test)]
+            hints: hints.clone(),
+            f32_values: func.f32_values.clone(),
+            high_observed: crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(
+                func,
+            ),
+            high_clear: core::cell::OnceCell::new(),
+            merge_at: core::cell::OnceCell::new(),
+            cmp32: func.cmp32.clone(),
+            div32: func.div32.clone(),
+            count_nonzero: if target.is_x86_64() {
+                crate::c5::codegen::passes::value_range::counts_over_nonzero(func)
+            } else {
+                Vec::new()
+            },
+            wide,
+            asm_preserve,
+            call_saves: saves_at,
+            loop_saves: loop_code,
+            sve,
+            scratch_sites,
+        }
+    };
+    scratch_rounds(func, target, keeping)
 }
 
 /// The block whose end stores each node the coloring saved around calls,
@@ -3598,6 +3641,7 @@ fn late_read_args(asm: &crate::c5::ir::AsmBlock, args: &[u32], values: &mut Vec<
 /// One inline-asm site: the values live across it, the registers its
 /// lowering writes, and each value kept out of some of them with its masks:
 /// all for those live across it, the target's choice for bound operands.
+#[derive(Clone)]
 struct AsmSite {
     site: ValueId,
     live: Vec<ValueId>,

@@ -47,6 +47,46 @@ fn extend(option: u8, amount: u8) -> Opnd {
     Opnd::Extend { option, amount }
 }
 
+/// The scalar floating-point forms a compiler writes for a contracted
+/// multiply-add, a select, a chained comparison, a conversion by a power
+/// of two and a zeroed register. The words are clang's assembler's.
+#[test]
+fn scalar_fp_forms_a_compiler_writes_are_encoded() {
+    let d = |num: u8| Opnd::VReg { num, is_d: true };
+    let s = |num: u8| Opnd::VReg { num, is_d: false };
+    let (eq, mi, vs, lt) = (Opnd::Cond(0), Opnd::Cond(4), Opnd::Cond(6), Opnd::Cond(11));
+    for (mnem, ops, word) in [
+        ("fmadd", &[d(0), d(1), d(16), d(0)][..], 0x1F50_0020u32),
+        ("fmadd", &[s(3), s(4), s(5), s(6)], 0x1F05_1883),
+        ("fmsub", &[d(7), d(8), d(9), d(10)], 0x1F49_A907),
+        ("fnmadd", &[s(1), s(2), s(3), s(4)], 0x1F23_1041),
+        ("fnmsub", &[d(0), d(0), d(0), d(1)], 0x1F60_8400),
+        ("fcsel", &[d(1), d(1), d(0), eq], 0x1E60_0C21),
+        ("fcsel", &[s(9), s(10), s(11), lt], 0x1E2B_BD49),
+        ("fccmp", &[s(1), s(1), Opnd::Imm(0), eq], 0x1E21_0420),
+        ("fccmp", &[d(2), d(3), Opnd::Imm(4), mi], 0x1E63_4444),
+        ("fccmpe", &[d(2), d(3), Opnd::Imm(15), vs], 0x1E63_645F),
+        ("scvtf", &[s(0), w(0), Opnd::Imm(1)], 0x1E02_FC00),
+        ("scvtf", &[d(1), x(2), Opnd::Imm(33)], 0x9E42_7C41),
+        ("ucvtf", &[d(3), w(4), Opnd::Imm(32)], 0x1E43_8083),
+        ("ucvtf", &[s(5), x(6), Opnd::Imm(64)], 0x9E03_00C5),
+        ("movi", &[d(0), Opnd::Imm(0)], 0x2F00_E400),
+        (
+            "movi",
+            &[d(7), Opnd::Imm(0xff00_ff00_00ff_ff00u64 as i64)],
+            0x2F05_E4C7,
+        ),
+        ("movi", &[d(31), Opnd::Imm(-1)], 0x2F07_E7FF),
+    ] {
+        assert_eq!(enc(mnem, ops), word, "{mnem} {ops:?}");
+    }
+    // Operands of two widths, fraction bits past the integer's width and a
+    // byte that is neither all ones nor all zeros name no encoding.
+    assert!(encode("fmadd", &[d(0), s(1), d(2), d(3)]).is_err());
+    assert!(encode("scvtf", &[s(0), w(0), Opnd::Imm(33)]).is_err());
+    assert!(encode("movi", &[d(0), Opnd::Imm(0x12)]).is_err());
+}
+
 /// Register 31 written as `sp` selects the encoding that reads it as the
 /// stack pointer. Words match GNU as / clang for `aarch64-linux-gnu`.
 #[test]

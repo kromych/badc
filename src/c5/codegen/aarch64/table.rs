@@ -922,6 +922,82 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let base = 0x1E20_0800u32 | if d0 { 0x40_0000 } else { 0 };
         return Ok(base | (opc << 12) | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
+    // Scalar FP fused multiply-add: `<fmadd|fmsub|fnmadd|fnmsub> Dd, Dn, Dm,
+    // Da`, one width. o1 (bit 21) negates the product, o0 (bit 15) subtracts
+    // it.
+    if let Some(op) = match mnemonic {
+        "fmadd" => Some(0u32),
+        "fmsub" => Some(0x8000),
+        "fnmadd" => Some(0x20_0000),
+        "fnmsub" => Some(0x20_8000),
+        _ => None,
+    } && let [
+        Opnd::VReg { num: rd, is_d: d0 },
+        Opnd::VReg { num: rn, is_d: d1 },
+        Opnd::VReg { num: rm, is_d: d2 },
+        Opnd::VReg { num: ra, is_d: d3 },
+    ] = *ops
+    {
+        if d0 != d1 || d1 != d2 || d2 != d3 {
+            return Err(String::from(
+                "inline asm: FP arithmetic operand widths differ",
+            ));
+        }
+        let base = 0x1F00_0000u32 | if d0 { 0x40_0000 } else { 0 } | op;
+        let sources = ((rm as u32) << 16) | ((ra as u32) << 10) | ((rn as u32) << 5);
+        return Ok(base | sources | (rd as u32));
+    }
+    // Scalar FP conditional select `fcsel Dd, Dn, Dm, cond` and conditional
+    // compare `fccmp|fccmpe Dn, Dm, #nzcv, cond`, one width.
+    if mnemonic == "fcsel"
+        && let [
+            Opnd::VReg { num: rd, is_d: d0 },
+            Opnd::VReg { num: rn, is_d: d1 },
+            Opnd::VReg { num: rm, is_d: d2 },
+            Opnd::Cond(cond),
+        ] = *ops
+        && d0 == d1
+        && d1 == d2
+    {
+        let base = 0x1E20_0C00u32 | if d0 { 0x40_0000 } else { 0 };
+        let sources = ((rm as u32) << 16) | ((cond as u32) << 12) | ((rn as u32) << 5);
+        return Ok(base | sources | (rd as u32));
+    }
+    if let "fccmp" | "fccmpe" = mnemonic
+        && let [
+            Opnd::VReg { num: rn, is_d: d0 },
+            Opnd::VReg { num: rm, is_d: d1 },
+            Opnd::Imm(nzcv @ 0..=15),
+            Opnd::Cond(cond),
+        ] = *ops
+        && d0 == d1
+    {
+        let base = 0x1E20_0400u32 | if d0 { 0x40_0000 } else { 0 };
+        let signaling = if mnemonic == "fccmpe" { 0x10 } else { 0 };
+        let sources = ((rm as u32) << 16) | ((cond as u32) << 12) | ((rn as u32) << 5);
+        return Ok(base | sources | signaling | (nzcv as u32));
+    }
+    // `movi Dd, #imm`: each byte of the 64-bit immediate is all ones or all
+    // zeros, a bit a byte in a:b:c (bits 18..16) and d:e:f:g:h (bits 9..5).
+    if mnemonic == "movi"
+        && let [
+            Opnd::VReg {
+                num: rd,
+                is_d: true,
+            },
+            Opnd::Imm(imm),
+        ] = *ops
+    {
+        let mut bits = 0u32;
+        for (k, byte) in imm.to_le_bytes().into_iter().enumerate() {
+            match byte {
+                0 => {}
+                0xff => bits |= 1 << k,
+                _ => return Err(String::from("inline asm: bad movi immediate")),
+            }
+        }
+        return Ok(0x2F00_E400 | ((bits >> 5) << 16) | ((bits & 0x1f) << 5) | (rd as u32));
+    }
     // Scalar FP one-source: `<fneg|fabs|fsqrt> Dd|Sd, ...`, one width (single =
     // double base less the type bit). The same mnemonics on vector (VecReg)
     // operands fall through to the SIMD two-register-misc arm.
@@ -1065,6 +1141,24 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "ucvtf" => Some(0x1_0000),
         _ => None,
     } {
+        // The fixed-point form `Vd, Rn, #fbits` holds 64 - fbits in `scale`
+        // (bits 15..10); fbits is at most the integer's width.
+        if let [
+            Opnd::VReg { num: rd, is_d },
+            Opnd::Reg { num: rn, is64, .. },
+            Opnd::Imm(fbits),
+        ] = *ops
+        {
+            if !(1..=if is64 { 64 } else { 32 }).contains(&fbits) {
+                return Err(String::from("inline asm: bad scvtf/ucvtf fraction bits"));
+            }
+            let base = if is64 { 0x8000_0000u32 } else { 0 }
+                | 0x1E02_0000
+                | if is_d { 0x40_0000 } else { 0 }
+                | uns;
+            let scale = (64 - fbits) as u32;
+            return Ok(base | (scale << 10) | ((rn as u32) << 5) | (rd as u32));
+        }
         let [
             Opnd::VReg { num: rd, is_d },
             Opnd::Reg { num: rn, is64, .. },

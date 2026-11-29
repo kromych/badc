@@ -110,6 +110,10 @@ fn scalar_fp_forms_a_compiler_writes_are_encoded() {
         ("scvtf", &[d(1), x(2), Opnd::Imm(33)], 0x9E42_7C41),
         ("ucvtf", &[d(3), w(4), Opnd::Imm(32)], 0x1E43_8083),
         ("ucvtf", &[s(5), x(6), Opnd::Imm(64)], 0x9E03_00C5),
+        ("fcvtzs", &[x(8), d(8), Opnd::Imm(2)], 0x9E58_F908),
+        ("fcvtzs", &[w(0), s(1), Opnd::Imm(32)], 0x1E18_8020),
+        ("fcvtzu", &[x(3), s(4), Opnd::Imm(64)], 0x9E19_0083),
+        ("fcvtzu", &[w(5), d(6), Opnd::Imm(1)], 0x1E59_FCC5),
         ("movi", &[d(0), Opnd::Imm(0)], 0x2F00_E400),
         (
             "movi",
@@ -124,6 +128,7 @@ fn scalar_fp_forms_a_compiler_writes_are_encoded() {
     // byte that is neither all ones nor all zeros name no encoding.
     assert!(encode("fmadd", &[d(0), s(1), d(2), d(3)]).is_err());
     assert!(encode("scvtf", &[s(0), w(0), Opnd::Imm(33)]).is_err());
+    assert!(encode("fcvtzs", &[w(0), s(0), Opnd::Imm(33)]).is_err());
     assert!(encode("movi", &[d(0), Opnd::Imm(0x12)]).is_err());
 }
 

@@ -1180,6 +1180,23 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "fcvtzu" => Some(0x1_0000),
         _ => None,
     } {
+        // The fixed-point form `Rd, Vn, #fbits`, as for `scvtf`.
+        if let [
+            Opnd::Reg { num: rd, is64, .. },
+            Opnd::VReg { num: rn, is_d },
+            Opnd::Imm(fbits),
+        ] = *ops
+        {
+            if !(1..=if is64 { 64 } else { 32 }).contains(&fbits) {
+                return Err(String::from("inline asm: bad fcvtzs/fcvtzu fraction bits"));
+            }
+            let base = if is64 { 0x8000_0000u32 } else { 0 }
+                | 0x1E18_0000
+                | if is_d { 0x40_0000 } else { 0 }
+                | uns;
+            let scale = (64 - fbits) as u32;
+            return Ok(base | (scale << 10) | ((rn as u32) << 5) | (rd as u32));
+        }
         let [
             Opnd::Reg { num: rd, is64, .. },
             Opnd::VReg { num: rn, is_d },

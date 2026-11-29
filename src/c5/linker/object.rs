@@ -1047,6 +1047,10 @@ pub enum InitTable {
 pub struct NativeInitFunc {
     pub table: InitTable,
     pub target: InitTarget,
+    /// The COMDAT group the entry's table section is a member of, as an
+    /// index into [`NativeObject::comdats`]: a displaced group's entries
+    /// go with it.
+    pub comdat: Option<u32>,
 }
 
 /// The function a constructor-table entry runs.
@@ -1556,7 +1560,6 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         &shndx_map,
         symbols.len(),
     )?;
-    let init_funcs = decode_init_arrays(bytes, &shdrs, &roles.init_array_sections, &symbols)?;
     let mut note = match roles.badc_note {
         Some(i) => BadcNote::parse(section_slice(bytes, &shdrs[i])?)?,
         None => BadcNote::default(),
@@ -1582,13 +1585,20 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
         default_libs.extend(nul_separated(section_slice(bytes, &shdrs[i])?));
     }
     let debug = debug_sections(bytes, &shdrs, shstrtab_bytes, &roles, symbols.len())?;
-    let comdats = elf_comdats(
+    let (comdats, comdat_of) = elf_comdats(
         bytes,
         &shdrs,
         &roles.groups,
         &symbols,
         &sections,
         &record_of,
+    )?;
+    let init_funcs = decode_init_arrays(
+        bytes,
+        &shdrs,
+        &roles.init_array_sections,
+        &symbols,
+        &comdat_of,
     )?;
     let mut directives = super::coff_object::Directives::default();
     for text in &note.linker_directives {
@@ -2145,7 +2155,7 @@ fn concat_families(
 /// keyed on the signature symbol's name, or on its section's name for a
 /// section symbol. The first group of each signature is kept, which is
 /// COFF's `IMAGE_COMDAT_SELECT_ANY`; a group without the flag is not
-/// deduplicated.
+/// deduplicated. With them, each section index's group.
 fn elf_comdats(
     bytes: &[u8],
     shdrs: &[Elf64Shdr],
@@ -2153,10 +2163,11 @@ fn elf_comdats(
     symbols: &[NativeSymbol],
     sections: &[InputSection],
     record_of: &[Option<u32>],
-) -> Result<Vec<Comdat>, C5Error> {
+) -> Result<(Vec<Comdat>, Vec<Option<u32>>), C5Error> {
     const GRP_COMDAT: u32 = 1;
     const STT_SECTION: u8 = 3;
     let mut out = Vec::new();
+    let mut group_of = alloc::vec![None; shdrs.len()];
     for &g in groups {
         let words: Vec<u32> = (section_slice(bytes, &shdrs[g])?.as_chunks::<4>().0.iter())
             .map(|w| u32::from_le_bytes(*w))
@@ -2178,6 +2189,11 @@ fn elf_comdats(
         let members: Vec<u32> = (words[1..].iter())
             .filter_map(|&m| record_of.get(m as usize).copied().flatten())
             .collect();
+        for &m in &words[1..] {
+            if let Some(slot) = group_of.get_mut(m as usize) {
+                *slot = Some(out.len() as u32);
+            }
+        }
         out.push(Comdat {
             key,
             selection: super::comdat::IMAGE_COMDAT_SELECT_ANY,
@@ -2186,7 +2202,7 @@ fn elf_comdats(
             sections: members,
         });
     }
-    Ok(out)
+    Ok((out, group_of))
 }
 
 /// Input-section records in placement order, and each section index's.
@@ -2438,6 +2454,7 @@ fn decode_init_arrays(
     shdrs: &[Elf64Shdr],
     init_array_sections: &[(usize, InitTable)],
     symbols: &[NativeSymbol],
+    comdat_of: &[Option<u32>],
 ) -> Result<Vec<NativeInitFunc>, C5Error> {
     let mut init_funcs: Vec<NativeInitFunc> = Vec::new();
     for (shndx, table) in init_array_sections {
@@ -2494,6 +2511,7 @@ fn decode_init_arrays(
             init_funcs.push(NativeInitFunc {
                 table: table.clone(),
                 target,
+                comdat: comdat_of.get(shndx).copied().flatten(),
             });
         }
     }

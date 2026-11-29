@@ -2743,6 +2743,10 @@ impl<'a> Link<'a> {
         let (mut init, mut fini, mut crt) = (Vec::new(), Vec::new(), Vec::new());
         for (i, obj) in objs.iter().enumerate() {
             for f in &obj.init_funcs {
+                // A displaced group's table section went with its group.
+                if f.comdat.is_some_and(|g| self.comdats.lost(i, g)) {
+                    continue;
+                }
                 let off = match &f.target {
                     InitTarget::Text(at) => Ok(self.text_map[i].at(*at)),
                     InitTarget::Named(name) => Err(name.as_str()),
@@ -3464,7 +3468,8 @@ impl<'a> Link<'a> {
                 break;
             }
             let resolver = self.resolver_calls(obj);
-            for reloc in &obj.text_relocs {
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            for reloc in super::comdat::live(&obj.text_relocs, &gone) {
                 if !is_x86_64_got_slot_ref(reloc.rtype) || resolver.calls.contains(&reloc.offset) {
                     continue;
                 }
@@ -3902,7 +3907,8 @@ impl<'a> Link<'a> {
                 .flat_map(|&(off, _)| core::iter::once(off).chain(pair.then_some(off + 4)))
                 .collect();
             let resolver = self.resolver_calls(obj);
-            for reloc in &obj.text_relocs {
+            let gone = self.comdats.displaced(i, SectionFamily::Text);
+            for reloc in super::comdat::live(&obj.text_relocs, &gone) {
                 if resolver.calls.contains(&reloc.offset) {
                     continue;
                 }
@@ -4494,18 +4500,21 @@ impl<'a> Link<'a> {
         for (i, obj) in objs.iter().enumerate() {
             // A relocation site is a blob offset, so it moves with the
             // section that carries it.
-            let sited: Vec<(&NativeReloc, u64, bool)> = obj
-                .data_relocs
-                .iter()
+            let gone = |family| self.comdats.displaced(i, family);
+            let (data, relro, tls) = (
+                gone(SectionFamily::Data),
+                gone(SectionFamily::RelRo),
+                gone(SectionFamily::Tdata),
+            );
+            let live = super::comdat::live;
+            let sited: Vec<(&NativeReloc, u64, bool)> = live(&obj.data_relocs, &data)
                 .map(|r| (r, self.rw_map[i].at(r.offset), false))
                 .chain(
-                    obj.relro_relocs
-                        .iter()
+                    live(&obj.relro_relocs, &relro)
                         .map(|r| (r, self.relro_map[i].at(r.offset), false)),
                 )
                 .chain(
-                    obj.tls_relocs
-                        .iter()
+                    live(&obj.tls_relocs, &tls)
                         .map(|r| (r, self.unit_tls_offset(i, r.offset), true)),
                 )
                 .collect();
@@ -8373,6 +8382,7 @@ mod tests {
                 .map(|&(t, at)| NativeInitFunc {
                     table: InitTable::Crt(t.into()),
                     target: InitTarget::Text(at),
+                    comdat: None,
                 })
                 .collect();
             o
@@ -8399,6 +8409,51 @@ mod tests {
         assert_eq!(arrays.tls_callbacks, None);
         let err = link_native_objects(&[unit(&[("LB", 0)])]).expect_err("refused");
         assert!(format!("{err}").contains("PE image only"), "{err}");
+    }
+
+    /// A constructor-table section in a COMDAT group goes with its group
+    /// (PE/COFF specification 5.5.6, an associative section; System V gABI,
+    /// "Section Groups"): of two units carrying the group, the kept one's
+    /// entry runs and the displaced one's does not, while an entry outside
+    /// any group stays. A template's static member ran its initializer once
+    /// a unit before.
+    #[test]
+    fn a_displaced_groups_constructor_entry_goes_with_it() {
+        use super::super::object::{Comdat, InitTable, NativeInitFunc};
+        let unit = |own: u64| {
+            let mut o = NativeObject::empty(NativeMachine::X86_64);
+            o.text = alloc::vec![0xc3; 16];
+            o.comdats = alloc::vec![Comdat {
+                key: "shared".into(),
+                selection: super::super::comdat::IMAGE_COMDAT_SELECT_ANY,
+                size: 0,
+                checksum: 0,
+                sections: Vec::new(),
+            }];
+            let entry = |at, comdat| NativeInitFunc {
+                table: InitTable::Crt("CU".into()),
+                target: InitTarget::Text(at),
+                comdat,
+            };
+            o.init_funcs = alloc::vec![entry(0, Some(0)), entry(own, None)];
+            o
+        };
+        let merged = link_native_objects(&[unit(1), unit(2)]).expect("link");
+        let (start, len) = merged.init_fini_arrays.init.expect("a constructor table");
+        let targets: Vec<i64> = (0..len / 8)
+            .map(|k| {
+                let r = (merged.data_abs_relocs.iter())
+                    .find(|r| r.slot_offset == start + k * 8)
+                    .expect("slot relocation");
+                match r.target {
+                    MergedTarget::Text(off) => off,
+                    MergedTarget::Data(_) => panic!("a data target"),
+                }
+            })
+            .collect();
+        // The first unit's group entry and own entry, then the second
+        // unit's own entry at its text base 16.
+        assert_eq!(targets, [0, 1, 18]);
     }
 
     // STB_WEAK defined symbols from a foreign object must resolve a

@@ -195,6 +195,53 @@ fn a_comdat_group_in_two_objects_links_once() {
     assert_eq!(status.code(), Some(0));
 }
 
+/// A displaced `GRP_COMDAT` group goes with what its sections hold (System V
+/// gABI, "Section Groups"): its relocations, so a symbol only the displaced
+/// copy names is no undefined reference, and its `.init_array` entry, so the
+/// kept constructor runs once. The link applied both.
+#[test]
+fn a_displaced_comdat_group_takes_its_relocations_and_constructor_with_it() {
+    let dir = tempdir("displaced-group");
+    let group = |value: u32, extra: &str| {
+        format!(
+            "\t.section .text.f,\"axG\",@progbits,f,comdat\n\
+             \t.globl f\nf:\tmovl ${value:#x}, %eax\n{extra}\tret\n\
+             \t.section .init_array.f,\"awG\",@init_array,f,comdat\n\
+             \t.p2align 3\n\t.quad f\n"
+        )
+    };
+    let kept = group(0x1111_1111, "")
+        + "\t.text\n\t.globl main\nmain:\tcall f\n\txorl %eax, %eax\n\tret\n";
+    let lost = group(0x2222_2222, "\tcall only_in_the_displaced_copy\n");
+    let mut objects = Vec::new();
+    for (name, text) in [("kept.s", kept), ("lost.s", lost)] {
+        let src = write_source(&dir, name, &text);
+        let obj = src.with_extension("o");
+        run(
+            Command::new(badc())
+                .args(["-q", "--target=linux-x64", "-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&obj),
+            "assemble a group",
+        );
+        objects.push(obj);
+    }
+    let image = dir.join("prog");
+    run(
+        Command::new(badc())
+            .args(["-q", "--target=linux-x64"])
+            .args(&objects)
+            .arg("-o")
+            .arg(&image),
+        "link the kept and the displaced group",
+    );
+    let (tags, _) = elf_dynamic_tags(&std::fs::read(&image).expect("read the image"));
+    const DT_INIT_ARRAYSZ: u64 = 27;
+    let size = tags.iter().find(|t| t.0 == DT_INIT_ARRAYSZ).map(|t| t.1);
+    assert_eq!(size, Some(8), "one constructor entry");
+}
+
 /// A header's `selectany` object and, on Windows, its inline function with a
 /// non-`inline` prototype (C99 6.7.4p7) link to one definition from two units;
 /// elsewhere the link reports the function twice defined.

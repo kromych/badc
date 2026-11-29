@@ -218,6 +218,11 @@ links every pairing with badc. Where a generator cannot rule out undefined
 behavior by construction, the reference build traps on it and the program is
 skipped.
 
+The `mutated` generator takes another generator's program and cuts it short
+or drops, repeats, swaps and replaces tokens. Nothing is compared: `badc -c`
+at `-O0` and `-O` has to end each with a diagnostic or an object, and a
+panic, an internal compiler error, a signal or a timeout fails the seed.
+
 | option | effect |
 |---|---|
 | `--only <generator>` | run one generator; repeatable |

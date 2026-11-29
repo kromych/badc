@@ -30,6 +30,10 @@ The generators:
                 types
   vla           variable-length arrays, over-aligned locals, `alloca`
   permute       loops that permute many live variables, with calls between
+  mutated       another generator's program cut short or with tokens dropped,
+                repeated, swapped and replaced: `badc` ends each with a diagnostic or
+                an object, never a panic, an internal error, a signal or a
+                timeout. No reference takes part.
 
 A mismatch saves the program under `--keep` and fails the run. The reference
 is `--cc`, else the first of `clang`, `gcc`, `cc` on PATH. `calls` links every
@@ -41,6 +45,7 @@ import argparse
 import itertools
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -52,10 +57,11 @@ RUN_TIMEOUT = 20
 class Case:
     """One generated program: its files and how the reference builds it."""
 
-    def __init__(self, files, ref_flags=(), calls=False):
+    def __init__(self, files, ref_flags=(), calls=False, mutated=False):
         self.files = files
         self.ref_flags = list(ref_flags)
         self.calls = calls
+        self.mutated = mutated
 
 
 # Undefined behavior traps, which needs no sanitizer runtime on the host.
@@ -917,6 +923,51 @@ def gen_permute(rnd):
     return Case({"main.c": src + "    return 0;\n}\n"}, ["-O1"])
 
 
+# --- mutated -----------------------------------------------------------------
+
+TOKEN = re.compile(
+    r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[A-Za-z_]\w*|\d[\w.]*|->|<<=|>>=|\.\.\.|[-+*/%&|^=!<>]='''
+    r"""|&&|\|\||<<|>>|\+\+|--|##|\s+|."""
+)
+SPLICED = (
+    "{ } ( ) [ ] ; , * & = + - -> . : ? ... # ## < > << ! ~ / % "
+    "int char long unsigned struct union enum typedef static extern const volatile void float double "
+    "if else while for do switch case default break continue return goto sizeof _Generic _Alignof _Alignas "
+    "_Static_assert __attribute__ __typeof__ _Atomic _Thread_local inline __asm__ _Bool _Complex __int128 "
+    "0 1 -1 0x7fffffffffffffff 1e400 1.0f 'a' \"s\" L\"w\" x main __func__ __VA_ARGS__"
+).split() + ["\n#if 0\n", "\n#endif\n", "\n#define M(x) x\n", "M("]
+
+
+def gen_mutated(rnd):
+    name = rnd.choice([n for n in GENERATORS if n != "mutated"])
+    files = generate(name, rnd.randrange(1 << 16)).files
+    tokens = TOKEN.findall(files[rnd.choice(sorted(f for f in files if f.endswith(".c")))])
+    for _ in range(rnd.randint(1, 3)):
+        solid = [i for i, t in enumerate(tokens) if not t.isspace()]
+        if not solid:
+            break
+        i, j = rnd.choice(solid), rnd.choice(solid)
+        how = rnd.randrange(7)
+        if how == 6:
+            del tokens[i:]
+        elif how == 0:
+            tokens[i] = ""
+        elif how == 1:
+            tokens[i] += " " + tokens[i]
+        elif how == 2:
+            tokens[i], tokens[j] = tokens[j], tokens[i]
+        elif how == 3:
+            tokens[i] = rnd.choice(SPLICED)
+        elif how == 4:
+            tokens[i] += " " + rnd.choice(SPLICED)
+        elif abs(i - j) < 400:
+            a, b = min(i, j), max(i, j)
+            tokens[a:b] = tokens[a:b] * 2
+    files = dict(files)
+    files["main.c"] = "".join(tokens)
+    return Case({k: v for k, v in files.items() if k == "main.c" or k.endswith(".h")}, mutated=True)
+
+
 GENERATORS = {
     "initializers": gen_initializers,
     "dropped": gen_dropped,
@@ -928,6 +979,7 @@ GENERATORS = {
     "switch": gen_switch,
     "vla": gen_vla,
     "permute": gen_permute,
+    "mutated": gen_mutated,
 }
 
 
@@ -1023,6 +1075,22 @@ def check_calls(case, cc, badc, cwd):
     return "ok", ""
 
 
+def check_ends(case, _cc, badc, cwd):
+    """`check_run` for a program that need not be valid: `badc` ends with a
+    diagnostic or an object."""
+    for opt in ([], ["-O"]):
+        level = "-O" if opt else "-O0"
+        try:
+            argv = [badc, "-q", "-w", *opt, "-c", "main.c", "-o", "main.o"]
+            done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=RUN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return "differ", f"badc {level}: timed out"
+        broke = [line for line in done.stderr.splitlines() if "panicked at" in line or "internal compiler error" in line]
+        if broke or done.returncode < 0:
+            return "differ", f"badc {level}: " + (broke[0][:200] if broke else f"signal {-done.returncode}")
+    return "ok", ""
+
+
 def reference_compiler(named):
     for cc in [named] if named else ["clang", "gcc", "cc"]:
         if shutil.which(cc):
@@ -1046,7 +1114,8 @@ def fuzz(args):
                 for path, text in case.files.items():
                     with open(os.path.join(cwd, path), "w") as f:
                         f.write(text)
-                verdict, detail = (check_calls if case.calls else check_run)(case, cc, badc, cwd)
+                check = check_ends if case.mutated else check_calls if case.calls else check_run
+                verdict, detail = check(case, cc, badc, cwd)
                 tally[verdict] += 1
                 if verdict == "differ":
                     print(f"shape_fuzz: {name} seed {seed}: {detail}")
@@ -1078,8 +1147,9 @@ def self_test():
         check(f"{name} is a function of its seed", first.files, again.files)
         check(f"{name} is plain ASCII", all(text.isascii() for text in first.files.values()))
         entry = "caller.c" if first.calls else "main.c"
-        check(f"{name} has a main", "int main(void)" in first.files[entry])
-        check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
+        if not first.mutated:
+            check(f"{name} has a main", "int main(void)" in first.files[entry])
+            check(f"{name} balances its braces", all(t.count("{") == t.count("}") for t in first.files.values()))
         if name != "dropped":
             check(f"{name} varies with its seed", first.files != other.files)
     calls = generate("calls", 1)
@@ -1090,6 +1160,9 @@ def self_test():
     dropped = {generate("dropped", seed).files["main.c"] for seed in range(400)}
     check("dropped reaches every static in every operand", len(dropped), len(DROPPED_STATICS) * len(DROPPED_OPERANDS))
     check("the first difference names both sides", first_difference("a\nb\n", "a\nc\n"), "reference `b`, badc `c`")
+    mutants = [generate("mutated", seed).files["main.c"] for seed in range(40)]
+    check("mutated cuts some programs short", any(m.count("{") > m.count("}") for m in mutants))
+    check("mutated keeps most of a program", sum(len(m) > 200 for m in mutants) > 30)
     for failure in failures:
         print("shape_fuzz self-test:", failure, file=sys.stderr)
     print(f"shape_fuzz self-test: {'FAILED' if failures else 'ok'}")

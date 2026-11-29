@@ -1404,7 +1404,7 @@ impl Parser {
                 })?;
             }
             // Build parallelism. `--jobs N` / `--jobs=N` / `-j N` / `-jN`
-            // set N; the driver runs up to 2*N compile workers. The
+            // set N; the driver runs up to N compile workers. The
             // attached `-jN` form only matches an all-digit suffix so an
             // unknown `-jXXX` flag still reports as unknown.
             "--jobs" | "-j" => {

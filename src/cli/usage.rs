@@ -229,7 +229,7 @@ Multi-TU knobs:
                            one, as link.exe infers.
   -mwindows, -mconsole     --subsystem=windows / console.
   --jobs N, -jN            Compile independent `.c` sources
-                           concurrently in up to 2*N worker threads
+                           concurrently in up to N worker threads
                            (capped at the source count). Output is
                            byte-identical to a sequential build and
                            diagnostics stay grouped per source in

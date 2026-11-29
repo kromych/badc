@@ -44,17 +44,17 @@ pub(crate) fn tu_defines(kind: SourceKind, defines: &[(String, String)]) -> Vec<
     out
 }
 
-/// Worker-thread count for `count` independent units: `2*N` capped at
-/// the unit count, where N is `--jobs` or, absent it, the host's
-/// available parallelism. C99 leaves build parallelism to the
-/// implementation.
+/// Worker-thread count for `count` independent units: N capped at the
+/// unit count, where N is `--jobs` or, absent it, the host's available
+/// parallelism. `-jN` bounds the units compiled at once as it does for
+/// make and for a compiler's own `-flto=N`, so `-j1` is sequential.
 pub(crate) fn worker_count(jobs: Option<usize>, count: usize) -> usize {
     let n = jobs.unwrap_or_else(|| {
         std::thread::available_parallelism()
             .map(|p| p.get())
             .unwrap_or(1)
     });
-    n.saturating_mul(2).min(count).max(1)
+    n.min(count).max(1)
 }
 
 /// Per-invocation compile inputs shared across `--jobs` workers by
@@ -482,4 +482,21 @@ pub(crate) fn warn_dropped_link_pragmas(
         return Err(());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `-jN` compiles at most N units at once and `-j1` one: the count was
+    /// `2 * N`, which left no option that asked for a sequential build of
+    /// two sources.
+    #[test]
+    fn jobs_bounds_the_units_compiled_at_once() {
+        use super::worker_count;
+        assert_eq!(worker_count(Some(1), 8), 1);
+        assert_eq!(worker_count(Some(3), 8), 3);
+        assert_eq!(worker_count(Some(16), 2), 2);
+        assert_eq!(worker_count(Some(4), 0), 1);
+        let host = std::thread::available_parallelism().map_or(1, |p| p.get());
+        assert_eq!(worker_count(None, usize::MAX), host);
+    }
 }

@@ -1436,6 +1436,8 @@ fn sse2_op(name: &str) -> Option<Mnemonic> {
         ("minsd", 0xF2, 0x5D), ("maxsd", 0xF2, 0x5F), ("sqrtsd", 0xF2, 0x51),
         ("addss", 0xF3, 0x58), ("subss", 0xF3, 0x5C), ("mulss", 0xF3, 0x59), ("divss", 0xF3, 0x5E),
         ("minss", 0xF3, 0x5D), ("maxss", 0xF3, 0x5F), ("sqrtss", 0xF3, 0x51),
+        // The scalar compares that set EFLAGS, quiet and signaling.
+        ("ucomisd", 0x66, 0x2E), ("ucomiss", 0, 0x2E), ("comisd", 0x66, 0x2F), ("comiss", 0, 0x2F),
         // Packed single (no prefix) / double (0x66).
         ("addps", 0, 0x58), ("subps", 0, 0x5C), ("mulps", 0, 0x59), ("divps", 0, 0x5E),
         ("minps", 0, 0x5D), ("maxps", 0, 0x5F), ("sqrtps", 0, 0x51),
@@ -6992,6 +6994,17 @@ mod tests {
                 enc(sse(0x66, op), None, &[xmm(1), xmm(0)]),
                 [0x66, 0x0F, op, 0xC1]
             );
+        }
+        // The scalar compares that set EFLAGS: `0F 2E` quiet, `0F 2F`
+        // signaling, `66` for the double. The bytes are clang's.
+        for (name, prefix, op, bytes) in [
+            ("ucomisd", 0x66u8, 0x2Eu8, &[0x66u8, 0x0F, 0x2E, 0xC1][..]),
+            ("comisd", 0x66, 0x2F, &[0x66, 0x0F, 0x2F, 0xC1]),
+            ("ucomiss", 0, 0x2E, &[0x0F, 0x2E, 0xC1]),
+            ("comiss", 0, 0x2F, &[0x0F, 0x2F, 0xC1]),
+        ] {
+            assert_eq!(enc(sse2_op(name).unwrap(), None, &[xmm(1), xmm(0)]), bytes);
+            assert_eq!(enc(sse(prefix, op), None, &[xmm(1), xmm(0)]), bytes);
         }
         // Packed-single float ops: unpck/sqrt (no prefix) and the int<->float
         // convert trio (cvtdq2ps none, cvtps2dq 0x66, cvttps2dq 0xF3). Prefix 0

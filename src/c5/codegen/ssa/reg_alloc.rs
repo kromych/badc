@@ -3079,7 +3079,7 @@ fn allocate_keeping(
     if let Some(r) = region_base.filter(|r| !gpr_used_callee.contains(r)) {
         gpr_used_callee.push(r);
     }
-    #[cfg(feature = "codegen_test")]
+    #[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
     verify_allocation(
         func,
         &places,
@@ -3679,16 +3679,16 @@ fn asm_preserve_masks(func: &FunctionSsa, target: Target, region_base: Option<u8
 
 /// What [`check_allocation`] reads of the saves: whether two values share
 /// a register, and the saves around each call.
-#[cfg(feature = "codegen_test")]
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 type SavesRead<'a> = (
     &'a dyn Fn(ValueId, ValueId) -> bool,
     &'a [(ValueId, Vec<CallSave>)],
 );
 
-/// [`check_allocation`], under the `codegen_test` feature and only when
-/// `BADC_VERIFY_ALLOC` is set, so it never runs in a production or
-/// normal test build.
-#[cfg(feature = "codegen_test")]
+/// [`check_allocation`] of every allocation in a debug build, and in a
+/// `codegen_test` build of those `BADC_VERIFY_ALLOC` or the thread asks
+/// for.
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 fn verify_allocation(
     func: &FunctionSsa,
     places: &[Place],
@@ -3698,7 +3698,10 @@ fn verify_allocation(
     use_counts: &[u32],
     saves: SavesRead<'_>,
 ) {
-    if std::env::var("BADC_VERIFY_ALLOC").is_ok() || ALLOCATION_CHECK.with(|c| c.get()) {
+    if cfg!(debug_assertions)
+        || ALLOCATION_CHECK.with(|c| c.get())
+        || std::env::var_os("BADC_VERIFY_ALLOC").is_some()
+    {
         check_allocation(
             func,
             places,
@@ -3741,7 +3744,7 @@ fn verify_allocation(
 /// Two values `shares` names may hold one register while both are live: one
 /// lies in a loop the other's register is saved around. A register a call
 /// saves around itself (`call_saves`) holds a value across it.
-#[cfg(feature = "codegen_test")]
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 fn check_allocation(
     func: &FunctionSsa,
     places: &[Place],
@@ -4124,7 +4127,7 @@ pub(crate) struct Coloring {
     pub loop_saved: Vec<(u32, ValueId)>,
 }
 
-#[cfg(feature = "codegen_test")]
+#[cfg(any(feature = "codegen_test", all(debug_assertions, feature = "std")))]
 thread_local! {
     /// Per-thread request for the allocation check `BADC_VERIFY_ALLOC`
     /// enables, set by [`with_allocation_check`].
@@ -7166,7 +7169,7 @@ mod tests {
     /// The allocation check passes what the allocator places and stops
     /// the compile on a placement that breaks an invariant: here an
     /// integer value moved to an FP register.
-    #[cfg(feature = "codegen_test")]
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
     #[test]
     fn the_allocation_check_stops_a_broken_placement() {
         let target = Target::LinuxX64;
@@ -7218,9 +7221,51 @@ mod tests {
         assert!(text.starts_with("ICE: allocation check: `f`:"), "{text}");
     }
 
+    /// A debug build checks every allocation without being asked: the
+    /// gate the allocator calls stops a broken placement.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_checks_every_allocation() {
+        let target = Target::LinuxX64;
+        let src = "long f(long a, long b) { return a * b + a; }\n\
+                   int main(void) { return (int)f(2, 3); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let mut broken = alloc.places.clone();
+        let v = (broken.iter())
+            .position(|p| matches!(p, Place::IntReg(_)))
+            .expect("an integer register value");
+        broken[v] = Place::FpReg(0);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_allocation(
+                func,
+                &broken,
+                (target, &banks),
+                &liveness,
+                &fp_const,
+                &alloc.use_counts,
+                (&|_, _| false, &alloc.call_saves),
+            )
+        }));
+        assert!(stopped.is_err(), "the broken placement went unchecked");
+    }
+
     /// The check's sweep reports two values live at once in one register,
     /// and a value in a caller-saved register across a call.
-    #[cfg(feature = "codegen_test")]
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
     #[test]
     fn the_allocation_check_reports_a_shared_register_and_a_value_across_a_call() {
         let target = Target::LinuxX64;
@@ -7288,7 +7333,7 @@ mod tests {
     /// incoming register of a parameter read placed after it, it clobbers
     /// nothing, where the same definition with a reader does. A dead
     /// member of a class holds the class's register this way.
-    #[cfg(feature = "codegen_test")]
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
     #[test]
     fn the_allocation_check_counts_no_write_for_a_skipped_definition() {
         let target = Target::LinuxX64;

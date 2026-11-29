@@ -1144,7 +1144,7 @@ impl Liveness {
     /// copy per incoming edge writes every phi, a dead one included. This
     /// is the relation [`Liveness::interference`] builds its graph from and
     /// [`Liveness::interfere`] answers a pair at a time.
-    #[cfg(any(test, feature = "codegen_test"))]
+    #[cfg(any(test, feature = "codegen_test", all(debug_assertions, feature = "std")))]
     pub(crate) fn for_each_point(
         &self,
         func: &FunctionSsa,

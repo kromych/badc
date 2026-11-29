@@ -831,7 +831,7 @@ impl FnEmit<'_, '_> {
     /// parallel copy when their integer / spill homes are distinct;
     /// otherwise, and for every other read, each is placed at its position,
     /// where the allocator's incoming-register forbid keeps its source
-    /// intact (`verify_allocation` checks it under `codegen_test`).
+    /// intact (`param-shuffle-clobber` in `verify_allocation`).
     fn place_entry_params(&mut self) -> Emit {
         let FnCtx {
             func,

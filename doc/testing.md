@@ -40,8 +40,10 @@ CI and the local gate run the tests this way.
 A release build, `cargo test --release --features full`, adds a few tests that
 are too slow in a debug build: calls with large stack-argument areas, and the
 checks that the front end's cost grows linearly with input size. A debug build
-checks the `debug_assert!` invariants, which a release build skips, so run
-both.
+checks the `debug_assert!` invariants and the register allocation of every
+function it compiles (`check_allocation`), which a release build skips, so run
+both. A release build with the `codegen_test` feature runs the allocation check
+under `BADC_VERIFY_ALLOC=1`.
 
 The fixture suites build and run their fixtures on one pool of worker threads
 shared by every suite running at the same time. The pool has half as many

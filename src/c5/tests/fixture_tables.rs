@@ -127,8 +127,27 @@ pub(super) const NATIVE_PE_X64_FIXTURES: &[(&str, i32)] = &on::<{ count(PE_X64) 
 /// are arch-independent.
 pub(super) const NATIVE_PE_ARM64_FIXTURES: &[(&str, i32)] = &on::<{ count(PE_ARM64) }>(PE_ARM64);
 
-/// The fixtures the `jit` runner takes.
-pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT) }>(JIT);
+/// The runner whose images hold the code this host's JIT runs. The JIT
+/// takes that runner's rows, so an architecture's or a C library's
+/// exclusion is stated once; [`JIT`] keeps off the rows the JIT itself
+/// does not run.
+#[cfg(target_os = "macos")]
+pub(super) const JIT_HOST: u8 = NATIVE;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(super) const JIT_HOST: u8 = ELF;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) const JIT_HOST: u8 = PE_X64;
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub(super) const JIT_HOST: u8 = PE_ARM64;
+#[cfg(not(any(
+    target_os = "macos",
+    windows,
+    all(target_os = "linux", target_arch = "aarch64")
+)))]
+pub(super) const JIT_HOST: u8 = ELF_X64;
+
+/// The fixtures the `jit` runner takes on this host.
+pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT_HOST | JIT) }>(JIT_HOST | JIT);
 
 /// Fixtures not yet run on each runner, in the order of the masks. A row
 /// that adds one says so here; a row that is shown to run takes one away.
@@ -141,10 +160,12 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (JIT, 223),
 ];
 
-/// The rows with a status that `runner` has not been shown to return.
+/// The rows with a status that `runner` has not been shown to return. The
+/// JIT's are the ones the host runner runs.
 fn unverified_on(runner: u8) -> Vec<(&'static str, i32)> {
+    let host = if runner == JIT { JIT_HOST } else { 0 };
     (FIXTURES.iter())
-        .filter(|f| f.unverified & runner != 0 && f.exit != NO_STATUS)
+        .filter(|f| f.unverified & runner != 0 && f.exit != NO_STATUS && f.runs_on(host))
         .map(|f| (f.name, f.exit))
         .collect()
 }

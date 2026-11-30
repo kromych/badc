@@ -30,14 +30,9 @@ use super::fixture_tables::{BADC_FIXTURES, JIT_UNSUPPORTED_FIXTURES};
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
-/// The fixtures with their exit codes the host runs: the POSIX table, or
-/// on Windows the PE table less [`WINDOWS_GAPS`].
-#[cfg(not(windows))]
+/// The fixtures with their exit codes the host runs, less
+/// [`WINDOWS_GAPS`] on Windows.
 const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
-#[cfg(all(windows, target_arch = "x86_64"))]
-const PARITY: &[(&str, i32)] = super::fixture_tables::NATIVE_PE_X64_FIXTURES;
-#[cfg(all(windows, target_arch = "aarch64"))]
-const PARITY: &[(&str, i32)] = super::fixture_tables::NATIVE_PE_ARM64_FIXTURES;
 
 /// The PE fixtures the JIT does not run, with the reason.
 #[cfg(windows)]
@@ -242,6 +237,7 @@ const CHILD_BARE: &str = "BADC_JIT_CHILD_BARE";
 /// The child blocks every signal before it runs the program; Windows has no
 /// signal mask and ignores it.
 const CHILD_BLOCKED: &str = "BADC_JIT_CHILD_BLOCKED";
+const CHILD_STARTED: &str = "jit child started";
 const CHILD_RAN: &str = "jit child ran";
 
 /// The exit status of `src` run by the JIT in a child test process.
@@ -261,6 +257,14 @@ fn child_exit(src: &str, args: &[&str], optimize: bool, bare: bool) -> i32 {
     let out = cmd.output().expect("spawn the child");
     let _ = std::fs::remove_dir_all(&dir);
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // A program the JIT started and a signal ended has the signal's negative
+    // as its status, as the native runners take it.
+    #[cfg(unix)]
+    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&out.status)
+        && stdout.contains(CHILD_STARTED)
+    {
+        return -sig;
+    }
     assert!(
         stdout.contains(CHILD_RAN),
         "the child ran no program: {stdout}{}",
@@ -324,6 +328,7 @@ fn jit_exit_child() {
     let program = Compiler::new(src.clone())
         .compile()
         .expect("compile failed");
+    println!("{CHILD_STARTED}");
     let code = beside_others(&src, || {
         if std::env::var_os(CHILD_OPTIMIZE).is_some() {
             let opts = NativeOptions::new().with_optimize();
@@ -335,6 +340,15 @@ fn jit_exit_child() {
     .expect("jit_run failed");
     println!("{CHILD_RAN}");
     std::process::exit(code);
+}
+
+/// A program the JIT runs in a child and a signal ends returns the
+/// signal's negative, as the native runners report it.
+#[cfg(unix)]
+#[test]
+fn a_program_a_signal_ends_returns_the_signals_negative() {
+    let src = "#include <stdlib.h>\nint main(void) { abort(); }\n";
+    assert_eq!(jit_exit_in_child(src, &[], false), -6);
 }
 
 /// A program that runs alone starts with no signal blocked, whatever mask
@@ -2524,7 +2538,12 @@ fn crt_tables_run_in_section_name_order() {
 fn fixture_parity() {
     let table = parity();
     let failures = super::parity_failures(&table, |name, expected| {
-        let got = jit_fixture(name);
+        let got = if *expected < 0 {
+            let src = super::load_fixture(name);
+            beside_others(&src, || jit_exit_in_child(&src, &[name], false))
+        } else {
+            jit_fixture(name)
+        };
         (got != *expected).then(|| format!("{name}: expected {expected}, got {got}"))
     });
     assert!(
@@ -2554,7 +2573,12 @@ fn fixture_parity_native_optimized() {
         p.push(name);
         let src =
             std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
-        let got = jit_exit_native_optimized(&src, &[name]);
+        // A program a signal ends ends its process: it runs in a child.
+        let got = if *expected < 0 {
+            beside_others(&src, || jit_exit_in_child(&src, &[name], true))
+        } else {
+            jit_exit_native_optimized(&src, &[name])
+        };
         (got != *expected)
             .then(|| format!("{name} (native optimizer on): expected {expected}, got {got}"))
     });
@@ -2638,6 +2662,9 @@ fn unverified_fixtures_report() {
             return Vec::new();
         }
         super::parity_failures(corpus, |name, expected| {
+            if let Some((_, why)) = WINDOWS_GAPS.iter().find(|(gap, _)| *gap == name) {
+                return Some(format!("{name} ({label}): kept off the Windows JIT: {why}"));
+            }
             let src = super::load_fixture(name);
             match std::panic::catch_unwind(|| child_exit(&src, &[name], optimize, false)) {
                 Ok(got) if got == *expected => None,

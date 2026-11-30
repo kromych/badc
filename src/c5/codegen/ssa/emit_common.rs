@@ -1074,6 +1074,46 @@ pub(crate) fn schedule_fp_place_moves<B: EmitBackend>(
     }
 }
 
+/// A return of `parts` in registers: each part moves into its class's
+/// register of `regs` (the integer and floating-point return registers),
+/// the integer parts as one parallel copy through `scratch.0`, the
+/// floating-point ones through `scratch.1`, and an integer register's bits
+/// into the floating-point register of a part held there, a constant.
+pub(crate) fn emit_parts_return<B: EmitBackend>(
+    b: &B,
+    code: &mut CodeBuf,
+    (parts, fp_mask, alloc): (&[ValueId], &super::super::ir::FpMask, &Allocation),
+    frame: B::Frame,
+    regs: (&[u8], &[u8]),
+    ((hold, stage), (fp_hold, fp_stage)): ((u8, u8), (u8, u8)),
+) -> Emit {
+    let regs = super::reg_alloc::agg_part_regs(fp_mask, parts.len(), regs);
+    let mut int_moves: alloc::vec::Vec<PlaceMove> = alloc::vec::Vec::new();
+    let mut fp_moves: alloc::vec::Vec<(Place, Place, super::reg_alloc::VecWidth)> =
+        alloc::vec::Vec::new();
+    let mut cross: alloc::vec::Vec<(u8, u8)> = alloc::vec::Vec::new();
+    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
+        let src = alloc.places.get(p as usize).copied().unwrap_or(Place::None);
+        match (is_fp, src) {
+            (false, Place::IntReg(_) | Place::Spill(_)) => {
+                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
+            }
+            (true, Place::FpReg(_) | Place::Spill(_)) => {
+                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
+            }
+            (true, Place::IntReg(s)) => cross.push((r, s)),
+            _ => {
+                return fail::<B, ()>("AggParts: part not in a register or spill slot of its bank");
+            }
+        }
+    }
+    schedule_fp_place_moves(b, code, &mut fp_moves, frame, fp_hold, fp_stage);
+    for (d, s) in cross {
+        b.fp_reg_from_int_reg(code, d, s, true);
+    }
+    schedule_place_moves(b, code, &mut int_moves, frame, hold, stage)
+}
+
 /// Sequentialize parallel integer location-to-location moves with distinct
 /// targets; an FP or None endpoint is an `Err`. A move is emitted once no
 /// other pending move reads its target, so an extension in place follows the

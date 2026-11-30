@@ -2555,10 +2555,9 @@ pub(super) fn emit_frame_exit(
     start
 }
 
-/// A return in registers: each part moves into its class's register
-/// (AAPCS64 6.9), the integer parts as one parallel copy through x16 /
-/// x17, the floating-point ones through the FP scratch, and a constant's bit
-/// pattern crossing banks between the two.
+/// A return in registers (AAPCS64 6.9): the integer parts in x0 and x1,
+/// the floating-point ones in v0 to v3
+/// ([`super::ssa::emit_common::emit_parts_return`]).
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
@@ -2567,41 +2566,19 @@ fn emit_parts_return(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    let regs = super::ssa::reg_alloc::agg_part_regs(fp_mask, parts.len(), (&[0, 1], &[0, 1, 2, 3]));
-    let mut int_moves: Vec<PlaceMove> = Vec::new();
-    let mut fp_moves: Vec<(Place, Place, crate::c5::codegen::ssa::reg_alloc::VecWidth)> =
-        Vec::new();
-    let mut cross: Vec<(u8, Reg)> = Vec::new();
-    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
-        let src = place_of(alloc, p);
-        match (is_fp, src) {
-            (false, Place::IntReg(_) | Place::Spill(_)) => {
-                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
-            }
-            (true, Place::FpReg(_) | Place::Spill(_)) => {
-                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
-            }
-            (true, Place::IntReg(s)) => cross.push((r, Reg(s))),
-            _ => return fail("AggParts: part not in a register or spill slot of its bank"),
-        }
-    }
-    super::ssa::emit_common::schedule_fp_place_moves(
-        &super::ssa::emit_common::Aarch64Backend::default(),
-        code,
-        &mut fp_moves,
-        frame,
-        frame.fp_scratch[1],
-        frame.fp_scratch[0],
+    let regs: (&[u8], &[u8]) = (&[0, 1], &[0, 1, 2, 3]);
+    let b = super::ssa::emit_common::Aarch64Backend::default();
+    let scratch = (
+        (scratch.primary.0, scratch.secondary.0),
+        (frame.fp_scratch[1], frame.fp_scratch[0]),
     );
-    for (d, s) in cross {
-        emit(code, enc_fmov_x_to_d(d, s));
-    }
-    schedule_place_moves(
+    super::ssa::emit_common::emit_parts_return(
+        &b,
         code,
-        &mut int_moves,
+        (parts, fp_mask, alloc),
         frame,
-        scratch.primary,
-        scratch.secondary,
+        regs,
+        scratch,
     )
 }
 

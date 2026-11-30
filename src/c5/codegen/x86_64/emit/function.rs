@@ -2570,10 +2570,9 @@ fn wide_result(func: &FunctionSsa, abi: super::Abi) -> bool {
     })
 }
 
-/// A return in registers (System V AMD64 3.2.3): each part moves into its
-/// class's register, the integer parts as one parallel copy through
-/// `(hold, stage)`, the SSE parts through the FP scratch, and a constant's
-/// bit pattern crossing banks between the two.
+/// A return in registers (System V AMD64 3.2.3): the integer parts in rax
+/// and rdx, the SSE parts in xmm0 and xmm1
+/// ([`super::ssa::emit_common::emit_parts_return`]).
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
@@ -2582,40 +2581,20 @@ fn emit_parts_return(
     frame: Frame,
     (hold, stage): (Reg, Reg),
 ) -> Emit {
-    let regs = super::ssa::reg_alloc::agg_part_regs(
-        fp_mask,
-        parts.len(),
-        (&[Reg::RAX.0, Reg::RDX.0], &[Reg::XMM0.0, Reg::XMM0.0 + 1]),
+    let regs: (&[u8], &[u8]) = (&[Reg::RAX.0, Reg::RDX.0], &[Reg::XMM0.0, Reg::XMM0.0 + 1]);
+    let b = super::ssa::emit_common::X64Backend;
+    let scratch = (
+        (hold.0, stage.0),
+        (frame.fp_scratch[1], frame.fp_scratch[0]),
     );
-    let mut int_moves: Vec<PlaceMove> = Vec::new();
-    let mut fp_moves: Vec<(Place, Place, crate::c5::codegen::ssa::reg_alloc::VecWidth)> =
-        Vec::new();
-    let mut cross: Vec<(Reg, Reg)> = Vec::new();
-    for (&p, &(is_fp, r)) in parts.iter().zip(&regs) {
-        let src = place_of(alloc, p);
-        match (is_fp, src) {
-            (false, Place::IntReg(_) | Place::Spill(_)) => {
-                int_moves.push(PlaceMove::copy(src, Place::IntReg(r)));
-            }
-            (true, Place::FpReg(_) | Place::Spill(_)) => {
-                fp_moves.push((src, Place::FpReg(r), alloc.width(p)))
-            }
-            (true, Place::IntReg(s)) => cross.push((Reg(r), Reg(s))),
-            _ => return fail("AggParts: part not in a register or spill slot of its bank"),
-        }
-    }
-    super::ssa::emit_common::schedule_fp_place_moves(
-        &super::ssa::emit_common::X64Backend,
+    super::ssa::emit_common::emit_parts_return(
+        &b,
         code,
-        &mut fp_moves,
+        (parts, fp_mask, alloc),
         frame,
-        frame.fp_scratch[1],
-        frame.fp_scratch[0],
-    );
-    for (x, s) in cross {
-        emit_movq_xmm_r(code, x, s);
-    }
-    schedule_place_moves(code, &mut int_moves, frame, hold, stage)
+        regs,
+        scratch,
+    )
 }
 
 /// Frame teardown and `ret` after the canary check and the callee-saved

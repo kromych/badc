@@ -1059,6 +1059,9 @@ def main() -> int:
         # Digit loop over a counted range: division and modulo by a
         # constant, a table load, and an early-exit compare.
         "munchausen.c",
+        # Interprocedural specialization: const-aggregate CTFE, KnownBits
+        # and Range pruning across two call sites, and a live stream loop.
+        "packet_filter.c",
         # Floating point: register-held doubles with square roots and
         # divisions, a small helper to inline, an early-exit loop, and a
         # serial multiply-add chain beside its tree-shaped split.

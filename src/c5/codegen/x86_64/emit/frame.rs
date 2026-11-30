@@ -1349,10 +1349,10 @@ pub(super) fn param_home_store_dead(
     param_home_masks(func, alloc, abi).1
 }
 
-/// [`param_elidable_mask`] and [`param_home_store_dead`] from one scan of
-/// the body. A parameter whose argument register a per-inst `ParamRef`
-/// clobbers reads its home, so neither mask takes it however the cell is
-/// used; see `compute_param_from_home`.
+/// [`super::ssa::emit_common::param_home_masks`] of the x86-64 placements.
+/// A parameter whose argument register a per-inst `ParamRef` clobbers
+/// reads its home, so neither mask takes it however the cell is used; see
+/// `compute_param_from_home`.
 fn param_home_masks(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -1362,26 +1362,14 @@ fn param_home_masks(
     if placements.is_empty() {
         return (alloc::vec::Vec::new(), alloc::vec::Vec::new());
     }
-    let (seeded, addr_taken, needed) = super::ssa::emit_common::scan_param_slot_usage(func, alloc);
     let clobbered = param_home_clobber_set(func, alloc, abi);
-    let written_first =
-        super::ssa::emit_common::param_cell_written_first(func, alloc, placements.len());
-    let mut elidable = alloc::vec![false; placements.len()];
-    let mut store_dead = alloc::vec![false; placements.len()];
-    for (i, p) in placements.iter().enumerate() {
-        let scalar = matches!(
-            p,
-            super::ArgPlacement::IntReg(_) | super::ArgPlacement::FpReg(_)
-        ) && !clobbered.get(i).copied().unwrap_or(false);
-        if !scalar {
-            continue;
-        }
-        let slot = (i as i64) + 2;
-        elidable[i] =
-            seeded.contains(&(i as u32)) && !addr_taken.contains(&slot) && !needed.contains(&slot);
-        store_dead[i] = elidable[i] || written_first[i];
-    }
-    (elidable, store_dead)
+    super::ssa::emit_common::param_home_masks(func, alloc, &placements, |i| {
+        clobbered
+            .get(i)
+            .copied()
+            .unwrap_or(false)
+            .then_some((false, false))
+    })
 }
 
 /// The register parameters the per-inst `Inst::ParamRef` path lowers

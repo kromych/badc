@@ -518,6 +518,39 @@ pub(crate) fn scan_param_slot_usage(
 /// it never writes.
 const PARAM_HOME_BYTES: u32 = 8;
 
+/// Per parameter of `placements`, whether its home cell can be elided and
+/// whether the entry store to it is dead, from one scan of the body. A
+/// register scalar's cell is elidable when the entry seeds it and nothing
+/// takes its address or reads it from memory, and its store is dead as
+/// well when the body writes the cell before reading it. `fixed` gives
+/// the target's own answer for a parameter, which then takes no scan.
+pub(crate) fn param_home_masks(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    placements: &[crate::c5::codegen::ArgPlacement],
+    fixed: impl Fn(usize) -> Option<(bool, bool)>,
+) -> (alloc::vec::Vec<bool>, alloc::vec::Vec<bool>) {
+    use crate::c5::codegen::ArgPlacement;
+    let (seeded, addr_taken, needed) = scan_param_slot_usage(func, alloc);
+    let written_first = param_cell_written_first(func, alloc, placements.len());
+    let mut elidable = alloc::vec![false; placements.len()];
+    let mut store_dead = alloc::vec![false; placements.len()];
+    for (i, p) in placements.iter().enumerate() {
+        if let Some(masks) = fixed(i) {
+            (elidable[i], store_dead[i]) = masks;
+            continue;
+        }
+        if !matches!(p, ArgPlacement::IntReg(_) | ArgPlacement::FpReg(_)) {
+            continue;
+        }
+        let slot = (i as i64) + 2;
+        elidable[i] =
+            seeded.contains(&(i as u32)) && !addr_taken.contains(&slot) && !needed.contains(&slot);
+        store_dead[i] = elidable[i] || written_first[i];
+    }
+    (elidable, store_dead)
+}
+
 /// `mask[i]`: the body's first access to parameter `i`'s frame cell is a
 /// store in the entry block that covers every byte a reader can see. The
 /// entry block dominates the function and runs once, so that store

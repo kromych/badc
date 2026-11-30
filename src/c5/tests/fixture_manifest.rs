@@ -43,9 +43,6 @@ const NO_ONE_STATUS: &str =
 pub(crate) struct Fixture {
     pub name: &'static str,
     pub exit: i32,
-    /// Runners it has not been run on: no one has shown the status holds
-    /// there. [`UNVERIFIED`] pins how many there are.
-    pub unverified: u8,
     /// Runners it is kept off, and why: up to four reasons, each with the
     /// runners it holds for.
     pub skipped: [(u8, &'static str); 4],
@@ -55,7 +52,6 @@ pub(crate) const fn row(name: &'static str, exit: i32) -> Fixture {
     Fixture {
         name,
         exit,
-        unverified: 0,
         skipped: [(0, ""); 4],
     }
 }
@@ -69,11 +65,6 @@ pub(crate) const fn no_status(name: &'static str, why: &'static str) -> Fixture 
 }
 
 impl Fixture {
-    pub(crate) const fn unverified(mut self, runners: u8) -> Fixture {
-        self.unverified = runners;
-        self
-    }
-
     pub(crate) const fn skip(mut self, runners: u8, why: &'static str) -> Fixture {
         let mut at = 0;
         while self.skipped[at].0 != 0 {
@@ -88,13 +79,13 @@ impl Fixture {
     }
 
     const fn runs_on(&self, runner: u8) -> bool {
-        (self.unverified | self.kept_off()) & runner == 0
+        self.kept_off() & runner == 0
     }
 }
 
 /// Every run fixture, once. A row is `row(name, status)`, followed by
-/// `.unverified(RUNNERS)` or `.skip(RUNNERS, why)` for the runners it stays
-/// off, or `no_status(name, why)`.
+/// `.skip(RUNNERS, why)` for the runners it stays off, or
+/// `no_status(name, why)`.
 pub(crate) const FIXTURES: &[Fixture] = &[
     row("assert_writes_to_stderr_and_aborts.c", 0),
     row("two_stored_doubles_read_as_a_vector.c", 0),
@@ -495,7 +486,6 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("posix_option_macros_name_their_interfaces.c", 0)
         .skip(WINDOWS, "the target has no `<aio.h>`"),
     row("pthread_rwlock_spin_barrier_and_attributes.c", 0)
-        .unverified(JIT)
         .skip(WINDOWS, "Windows has no `pthread_rwlock_t`"),
     row("sys_queue_and_timeval_macros.c", 0).skip(WINDOWS, "the target has no `<sys/queue.h>`"),
     row("ipv6_v6only_round_trip.c", 0).skip(WINDOWS, "the target has no `<netinet/in.h>`"),
@@ -605,13 +595,12 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("scanf_family_stores_c99_conversions_alike.c", 0),
     row("strtof_and_wcstof_report_range_errors.c", 0),
     row("strtod_family_reads_c99s_subject_sequences.c", 0),
-    row("printf_family_formats_c99_conversions.c", 0).unverified(JIT),
+    row("printf_family_formats_c99_conversions.c", 0),
     row("printf_sharp_flag_leaves_infinity_and_nan_alone.c", 0),
     row(
         "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
         0,
-    )
-    .unverified(JIT),
+    ),
     row("fscanf_reads_whole_fields_across_threads.c", 0),
     // strtod_family_reads_c99s_subject_sequences.c and
     // printf_family_formats_c99_conversions.c set LC_NUMERIC, which is
@@ -1291,13 +1280,14 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("stdlib_exit_without_handlers.c", 7),
     row("quick_exit_runs_its_handlers.c", 5),
     row("popen_reads_command_output.c", 0),
-    row("pthread_lifecycle.c", 0).unverified(JIT),
+    row("pthread_lifecycle.c", 0),
     // pthread_lifecycle.c and pthread_once_keys.c run only as executables:
     // the JIT unmaps a program once its main returns, while a detached
     // thread may still run the program's code, and runs main on a thread
     // whose exit runs the destructors main's keys leave set.
     row("pthread_mutex_cond.c", 0),
-    row("pthread_once_keys.c", 0).unverified(JIT),
+    row("pthread_once_keys.c", 0)
+        .skip(JIT, "TODO(#2334): the JIT runs main on a thread whose exit runs the key destructors main left"),
     row("setenv_then_get.c", 'Z' as i32),
     // POSIX setenv overwrite semantics, from the program's own setenv over
     // msvcrt's 2-parameter _putenv_s: the headers declare none.
@@ -2033,7 +2023,6 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // on stale xmm0 garbage instead of the parsed value.
     row("strtold_aapcs_return.c", 0),
     row("vfork_shared_stack_slot_reuse.c", 0)
-        .unverified(JIT)
         .skip(WINDOWS, "the target has no `<sys/wait.h>`"),
     // Registered from the compile-only sweep; see the module comment.
     row("aarch64_hwcap_auxv.c", 0).skip(

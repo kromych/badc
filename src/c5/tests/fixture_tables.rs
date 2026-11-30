@@ -149,27 +149,6 @@ pub(super) const JIT_HOST: u8 = ELF_X64;
 /// The fixtures the `jit` runner takes on this host.
 pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT_HOST | JIT) }>(JIT_HOST | JIT);
 
-/// Fixtures not yet run on each runner, in the order of the masks. A row
-/// that adds one says so here; a row that is shown to run takes one away.
-const UNVERIFIED: [(u8, usize); 6] = [
-    (NATIVE, 0),
-    (ELF, 0),
-    (ELF_X64, 0),
-    (PE_X64, 0),
-    (PE_ARM64, 0),
-    (JIT, 6),
-];
-
-/// The rows with a status that `runner` has not been shown to return. The
-/// JIT's are the ones the host runner runs.
-fn unverified_on(runner: u8) -> Vec<(&'static str, i32)> {
-    let host = if runner == JIT { JIT_HOST } else { 0 };
-    (FIXTURES.iter())
-        .filter(|f| f.unverified & runner != 0 && f.exit != NO_STATUS && f.runs_on(host))
-        .map(|f| (f.name, f.exit))
-        .collect()
-}
-
 /// The rows of `table` a build at the level `optimize` names links: at
 /// -O0, all but the ones that link only once -O deletes a call ([`NEEDS_O`]).
 pub(super) fn at_level<'a>(table: &[(&'a str, i32)], optimize: bool) -> Vec<(&'a str, i32)> {
@@ -180,41 +159,6 @@ pub(super) fn at_level<'a>(table: &[(&'a str, i32)], optimize: bool) -> Vec<(&'a
         .filter(|(name, _)| optimize || !needs_o(name))
         .copied()
         .collect()
-}
-
-/// A runner's `#[ignore]`d report: the rows of [`unverified_on`] built at
-/// -O0 and at -O, each also the way [`super::crowded`] compiles, by
-/// `failures`, whose messages begin with the fixture's name. Prints `RUNS
-/// name` for a row that returns its status every way, which can leave the
-/// runner's unverified list, and `FAILS` with the first message of each
-/// other row, which is the reason its skip states.
-pub(super) fn report_unverified(
-    runner: u8,
-    failures: impl Fn(&[(&str, i32)], &'static str, bool, Option<(usize, usize)>) -> Vec<String>,
-) {
-    let corpus = unverified_on(runner);
-    let crowd = Some((4, 6));
-    let levels = [
-        ("-O0u", false, None),
-        ("-Ou", true, None),
-        ("-O0cu", false, crowd),
-        ("-Ocu", true, crowd),
-    ];
-    let failed: Vec<String> = (levels.into_iter())
-        .flat_map(|(label, optimize, crowd)| {
-            failures(&at_level(&corpus, optimize), label, optimize, crowd)
-        })
-        .collect();
-    for (name, _) in &corpus {
-        let named = |m: &&String| {
-            m.strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with(' '))
-        };
-        match failed.iter().find(named) {
-            None => println!("RUNS {name}"),
-            Some(m) => println!("FAILS {}", m.replace('\n', " | ")),
-        }
-    }
 }
 
 /// The rows the JIT refuses rather than runs: the ones kept off it for
@@ -329,26 +273,18 @@ fn no_fixture_is_listed_twice() {
     assert!(twice.is_empty(), "listed twice: {twice:?}");
 }
 
-/// A row keeps a fixture off a runner either for a stated reason or
-/// because no one has run it there, and the second kind is counted: a new
-/// row that adds to a count, or a fixture shown to run that takes from it,
-/// changes [`UNVERIFIED`] in the same commit.
+/// A row keeps a fixture off a runner only for a stated reason, once per
+/// runner, and a row with no status off every runner.
 #[test]
-fn the_unverified_counts_are_the_pinned_ones() {
-    for (runner, pinned) in UNVERIFIED {
-        let n = (FIXTURES.iter())
-            .filter(|f| f.unverified & runner != 0)
-            .count();
-        assert_eq!(n, pinned, "runner mask {runner:#x}");
-    }
+fn every_runner_a_row_stays_off_has_a_reason() {
     for f in FIXTURES {
         let unrun = f.exit == NO_STATUS;
         assert!(
-            !unrun || (f.unverified | f.kept_off()) & ALL == ALL,
+            !unrun || f.kept_off() & ALL == ALL,
             "{}: runs with no status",
             f.name
         );
-        let mut seen = f.unverified;
+        let mut seen = 0;
         for (runners, why) in f.skipped {
             let stated = runners == 0 || !why.is_empty();
             assert!(stated, "{}: a skip states its reason", f.name);

@@ -808,16 +808,6 @@ fn failures_under(
     })
 }
 
-/// [`super::fixture_tables::report_unverified`] for this runner.
-#[test]
-#[ignore = "a report, run by hand with --ignored --nocapture"]
-fn unverified_fixtures_report() {
-    if !host_can_run_pe() {
-        return;
-    }
-    super::fixture_tables::report_unverified(super::fixture_tables::PE_ARM64, failures_under);
-}
-
 /// `RtlVirtualUnwind` walks frames built under `-mbranch-protection=bti`,
 /// `standard` and `pac-ret+leaf+bti`, at -O0 and -O, from a call and from
 /// each instruction of an epilogue: each function's `.xdata` record

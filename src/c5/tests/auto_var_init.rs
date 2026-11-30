@@ -108,11 +108,7 @@ mod jit_lane {
     /// store in its stride.
     #[test]
     fn zero_leaves_every_fixture_result_unchanged() {
-        let table: alloc::vec::Vec<(&str, i32)> = (crate::c5::tests::fixture_tables::JIT_FIXTURES)
-            .iter()
-            .filter(|(name, _)| crate::c5::tests::jit::runs_without_linker(name))
-            .copied()
-            .collect();
+        let table = crate::c5::tests::jit::parity();
         let failures = crate::c5::tests::parity_failures(&table, |name, expected| {
             let src = crate::c5::tests::load_fixture(name);
             // A program the JIT parity runs in a process of its own, or one

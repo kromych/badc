@@ -752,13 +752,6 @@ fn failures_under(
     })
 }
 
-/// [`super::fixture_tables::report_unverified`] for this runner.
-#[test]
-#[ignore = "a report, run by hand with --ignored --nocapture"]
-fn unverified_fixtures_report() {
-    super::fixture_tables::report_unverified(super::fixture_tables::ELF_X64, failures_under);
-}
-
 /// Under -mno-red-zone, a frame with no pointer keeps the registers its
 /// lowerings borrow in slots of its own: the fixtures whose -O code keeps
 /// one in the red zone, which their committed snapshot shows as an access

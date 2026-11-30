@@ -43,14 +43,11 @@ was run to verify it. This page lists what that takes.
 - Every bug fix and feature adds a regression test that fails without the
   change and passes with it. Check both before opening the pull request.
 - Register a fixture with one row of `FIXTURES` in
-  `src/c5/tests/fixture_manifest.rs`: its status, and the runners it stays
-  off (`.skip(RUNNERS, why)`) or has not been run on (`.unverified(RUNNERS)`,
-  whose count per runner is pinned). The runners are `NATIVE` (macOS),
-  `ELF` and `ELF_X64` (Linux), `PE_X64` and `PE_ARM64` (Windows), `JIT`, and
-  the CLI sweep's `CLI_A64` and `CLI_X64`. Each native runner and the JIT
-  have an ignored `unverified_fixtures_report` test that runs the rows
-  still unverified on the host and prints which return their status. A
-  Windows fix tested only on Linux is not tested.
+  `src/c5/tests/fixture_manifest.rs`: its status, and each runner it stays
+  off with the reason (`.skip(RUNNERS, why)`), which the failure there
+  shows. The runners are `NATIVE` (macOS), `ELF` and `ELF_X64` (Linux),
+  `PE_X64` and `PE_ARM64` (Windows), `JIT`, and the CLI sweep's `CLI_A64`
+  and `CLI_X64`. A Windows fix tested only on Linux is not tested.
 - Expected values come from a reference compiler (gcc, clang, or MSVC on
   Windows), not from badc's own output.
 - Cover the rule, not only the reported case: the other flags, widths, types,

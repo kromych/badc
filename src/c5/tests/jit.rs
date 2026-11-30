@@ -30,13 +30,13 @@ use super::fixture_tables::{BADC_FIXTURES, jit_refused};
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
-/// The fixtures with their exit codes the host runs, less
-/// [`WINDOWS_GAPS`] on Windows.
+/// The fixtures with their exit codes the host runs, less [`HOST_GAPS`].
 const PARITY: &[(&str, i32)] = super::fixture_tables::JIT_FIXTURES;
 
-/// The PE fixtures the JIT does not run, with the reason.
+/// The fixtures the host's runner runs and its JIT does not, with the
+/// reason: what holds on every host is the manifest's `.skip(JIT, why)`.
 #[cfg(windows)]
-const WINDOWS_GAPS: &[(&str, &str)] = &[
+const HOST_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
     ("constructor_table_entry_names_its_slot.c", TLS),
@@ -74,7 +74,6 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
     ("windows_unwind_api_walks_to_the_caller.c", UNWIND),
     ("inline_asm_section_label.c", ASM_SECTION),
     ("pthread_lifecycle.c", THREADS),
-    ("pthread_once_keys.c", THREADS),
     ("seh_context_record.c", PROCESS_WIDE),
 ];
 #[cfg(windows)]
@@ -99,12 +98,32 @@ const PROCESS_WIDE: &str = "a vectored handler is the process's, so it sees the 
 const THREADS: &str = "the JIT unmaps a program once its main returns, while a detached \
     thread may still run its code, and runs main on a thread whose exit runs the \
     destructors main's keys leave set";
+/// TODO(#2334): the JIT runs `main` on a thread of its own.
 #[cfg(not(windows))]
-const WINDOWS_GAPS: &[(&str, &str)] = &[];
+const MAIN_THREAD: &str = "the JIT runs main on a thread of its own in a process with others";
+#[cfg(target_os = "macos")]
+const HOST_GAPS: &[(&str, &str)] = &[
+    (
+        "printf_family_formats_c99_conversions.c",
+        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
+    ),
+    (
+        "printf_sharp_flag_on_infinity_and_nan_keeps_width_sign_and_counts.c",
+        "TODO(#2333): its `%n` format sits in the writable MAP_JIT region, which printf refuses",
+    ),
+    ("pthread_lifecycle.c", MAIN_THREAD),
+];
+#[cfg(target_os = "linux")]
+const HOST_GAPS: &[(&str, &str)] = &[
+    ("pthread_rwlock_spin_barrier_and_attributes.c", MAIN_THREAD),
+    ("vfork_shared_stack_slot_reuse.c", MAIN_THREAD),
+];
 
-fn parity() -> Vec<(&'static str, i32)> {
+/// The rows the JIT runs on this host: [`PARITY`] less [`HOST_GAPS`] and
+/// the rows this build's JIT cannot join to their library.
+pub(super) fn parity() -> Vec<(&'static str, i32)> {
     (PARITY.iter())
-        .filter(|(name, _)| !WINDOWS_GAPS.iter().any(|(gap, _)| gap == name))
+        .filter(|(name, _)| !HOST_GAPS.iter().any(|(gap, _)| gap == name))
         .filter(|(name, _)| runs_without_linker(name))
         .copied()
         .collect()
@@ -2667,37 +2686,6 @@ fn a_block_scope_declaration_reaches_a_binding_made_later() {
         let got = jit_run_with_options(&program, &[], opts, &mut |_| {});
         assert_eq!(got.expect("run"), 0);
     }
-}
-
-/// [`super::fixture_tables::report_unverified`] for the JIT, each row in a
-/// child process so that a fault ends the child and not the report. The
-/// JIT's parity runs no crowded build.
-#[test]
-#[ignore = "a report, run by hand with --ignored --nocapture"]
-fn unverified_fixtures_report() {
-    use super::fixture_tables::{JIT, report_unverified};
-    report_unverified(JIT, |corpus, label, optimize, crowd| {
-        if crowd.is_some() {
-            return Vec::new();
-        }
-        super::parity_failures(corpus, |name, expected| {
-            if let Some((_, why)) = WINDOWS_GAPS.iter().find(|(gap, _)| *gap == name) {
-                return Some(format!("{name} ({label}): kept off the Windows JIT: {why}"));
-            }
-            let src = super::load_fixture(name);
-            match std::panic::catch_unwind(|| child_exit(&src, &[name], optimize, false)) {
-                Ok(got) if got == *expected => None,
-                Ok(got) => Some(format!("{name} ({label}): expected {expected}, got {got}")),
-                Err(e) => {
-                    let text = (e.downcast_ref::<String>().map(String::as_str))
-                        .or_else(|| e.downcast_ref::<&str>().copied())
-                        .unwrap_or("");
-                    let why = text.lines().find(|l| l.contains("error")).unwrap_or(text);
-                    Some(format!("{name} ({label}): expected {expected}, got {why}"))
-                }
-            }
-        })
-    });
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.

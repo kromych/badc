@@ -1323,13 +1323,6 @@ fn failures_under(
     })
 }
 
-/// [`super::fixture_tables::report_unverified`] for this runner.
-#[test]
-#[ignore = "a report, run by hand with --ignored --nocapture"]
-fn unverified_fixtures_report() {
-    super::fixture_tables::report_unverified(super::fixture_tables::NATIVE, failures_under);
-}
-
 /// [`BADC_FIXTURES`], at -O0 and -O.
 #[test]
 fn badc_fixtures() {

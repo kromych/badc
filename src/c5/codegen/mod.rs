@@ -2759,12 +2759,6 @@ pub(crate) struct Build {
     /// entry; the executable writers do not map them (TODO: alloc
     /// sections in direct executables).
     pub asm_sections: Vec<crate::c5::asm::AsmSection>,
-    /// Per-function map from a declared local's original frame slot to the
-    /// new slot it was coalesced onto, keyed by `ent_pc`. The slot-coalescing
-    /// pass compacts the frame regardless of debug info; the debug-info
-    /// emitter consults this so a surviving local's `DW_OP_fbreg` location
-    /// uses its post-coalesce offset. Slots coalesced onto shared storage are
-    /// recorded in `promoted_local_slots` (empty location) instead.
     /// Bytes the frame reserves between the frame base and the locals, by
     /// `ent_pc`: the stack-protector region and the Win64 x86_64 save block.
     /// Every local slot sits that much lower, so the debug-info emitter
@@ -2781,8 +2775,12 @@ pub(crate) struct Build {
     /// or `None` past a realignment, which leaves it no frame-base offset.
     pub region_frame_offsets:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, Option<i64>>>,
-    pub coalesced_slot_remap:
-        alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, i64>>,
+    /// Where slot coalescing moved each function's original frame slots,
+    /// by `ent_pc`. The pass compacts the frame regardless of debug info;
+    /// the debug-info emitter consults this so a surviving local's
+    /// `DW_OP_fbreg` location uses its post-coalesce offset, and a local on
+    /// shared storage takes an empty location.
+    pub coalesced_slot_remap: ssa::slot_coalesce::CoalesceDwarf,
     /// Per-function x86_64 unwind descriptors, in emission order. The
     /// PE writer turns each into a `RUNTIME_FUNCTION` + `UNWIND_INFO`
     /// pair so `RtlVirtualUnwind` can recover the caller's RIP/RSP/RBP

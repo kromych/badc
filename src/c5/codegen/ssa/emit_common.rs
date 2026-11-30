@@ -2803,16 +2803,12 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         unwind_free_jumps(&mut ssa_funcs, imports, target);
     }
     check_frame_limits(&ssa_funcs)?;
-    // Frame slots mem2reg promoted to registers (-O) or that slot
-    // coalescing moved onto shared storage: the debug-info emitter drops
-    // their stale frame location. Slots coalescing moved to a new exclusive
-    // offset are recorded separately so the emitter rewrites the location.
+    // Frame slots mem2reg promoted to registers (-O): the debug-info
+    // emitter drops their stale frame location. Where slot coalescing moved
+    // a slot is recorded separately.
     let mut promoted_local_slots: alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>> =
         prebuilt_promoted;
-    let mut coalesced_slot_remap: alloc::collections::BTreeMap<
-        usize,
-        alloc::collections::BTreeMap<i64, i64>,
-    > = alloc::collections::BTreeMap::new();
+    let mut coalesced_slot_remap = super::slot_coalesce::CoalesceDwarf::new();
     // Reuse non-overlapping synthetic stack slots. At -O, mem2reg promotes
     // these address-free slots to SSA values; this is the default-level
     // analog, shrinking frames built from many control-flow merges whose
@@ -2845,11 +2841,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         let coalesce_dwarf = pipeline.run("ssa::slot_coalesce::run", &mut ssa_funcs, |funcs| {
             super::slot_coalesce::run(funcs, false, native.stack_protect)
         });
-        record_coalesced_slots(
-            coalesce_dwarf,
-            &mut coalesced_slot_remap,
-            &mut promoted_local_slots,
-        );
+        coalesced_slot_remap.extend(coalesce_dwarf);
         // The compares a 32-bit form decides, by their operands' shapes.
         pipeline.run("passes::narrow::mark_compares", &mut ssa_funcs, |funcs| {
             for func in funcs.iter_mut() {
@@ -3302,11 +3294,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         let coalesce_dwarf = pipeline.run("ssa::slot_coalesce::run -O", &mut ssa_funcs, |funcs| {
             super::slot_coalesce::run(funcs, true, native.stack_protect)
         });
-        record_coalesced_slots(
-            coalesce_dwarf,
-            &mut coalesced_slot_remap,
-            &mut promoted_local_slots,
-        );
+        coalesced_slot_remap.extend(coalesce_dwarf);
         pipeline.run("passes::split_crit_edges::run", &mut ssa_funcs, |funcs| {
             super::super::passes::split_crit_edges::run(funcs);
         });
@@ -4070,26 +4058,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     };
     b.install(&mut build);
     Ok(build)
-}
-
-/// Fold one `slot_coalesce` report into the debug-info location maps: a
-/// slot moved to a new exclusive offset is remapped, one folded onto
-/// shared storage loses its location.
-fn record_coalesced_slots(
-    report: super::slot_coalesce::CoalesceDwarf,
-    remap: &mut alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<i64, i64>>,
-    promoted: &mut alloc::collections::BTreeMap<usize, alloc::vec::Vec<i64>>,
-) {
-    for (ent_pc, map) in report {
-        for (orig, new) in map {
-            match new {
-                Some(new) => {
-                    remap.entry(ent_pc).or_default().insert(orig, new);
-                }
-                None => promoted.entry(ent_pc).or_default().push(orig),
-            }
-        }
-    }
 }
 
 #[cfg(test)]

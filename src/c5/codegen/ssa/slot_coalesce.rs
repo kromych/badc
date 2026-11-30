@@ -44,23 +44,23 @@
 //!
 //! The pass always coalesces the whole movable frame (declared locals
 //! included) so the emitted machine code is independent of whether debug
-//! info is requested. `run` returns, per function, a map from each original
-//! movable slot offset to its post-coalesce classification, which the DWARF
-//! emitter consumes: an EXCLUSIVE slot (the new offset backs exactly one
-//! original slot) carries `Some(new_off)` and its location is rewritten to
-//! the new offset; a SHARED slot (the new offset backs disjoint-lifetime
-//! storage) carries `None` and its location is dropped, since no single
-//! frame address holds it for the whole scope.
+//! info is requested. `run` returns, per function, where each original
+//! movable slot went ([`Moves`]), which the DWARF emitter consumes: an
+//! EXCLUSIVE slot (the new offset backs exactly one original slot) carries
+//! `Some(new_off)` and its location is rewritten to the new offset; a
+//! SHARED slot (the new offset backs disjoint-lifetime storage) carries
+//! `None` and its location is dropped, since no single frame address holds
+//! it for the whole scope.
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, ValueId};
 use super::mem2reg::SuccGraph;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
-/// Per-function map from an original movable slot offset to its
-/// post-coalesce DWARF classification (`Some(new_off)` = exclusive,
-/// `None` = shared), keyed by the function's `ent_pc`.
-pub(crate) type CoalesceDwarf = BTreeMap<usize, BTreeMap<i64, Option<i64>>>;
+/// Where each function's original movable slots went, by its `ent_pc`:
+/// the post-coalesce DWARF classification of a slot is `Some(new_off)`
+/// (exclusive) or `None` (shared).
+pub(crate) type CoalesceDwarf = BTreeMap<usize, Moves<Option<i64>>>;
 
 /// `compact` (the -O post-inline mode) repacks the frame even when fewer
 /// than two slots can share: slots whose every access mem2reg promoted or
@@ -122,10 +122,6 @@ impl Escapes {
     fn insert(&mut self, pc: u32, base: i64) {
         self.bases.insert(base);
         self.at.push((pc, base));
-    }
-
-    fn contains(&self, base: &i64) -> bool {
-        self.bases.contains(base)
     }
 }
 
@@ -246,7 +242,7 @@ const END: u8 = 8;
 /// The address flows where this pass does not follow, until the end marker.
 const ESCAPE: u8 = 16;
 
-fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64, Option<i64>> {
+fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option<i64>> {
     // A returns-twice call (setjmp family / vfork) re-enters the frame after
     // the first-return path ran, and stack-pointer asm (longjmp / stack-switch
     // idioms) parks an activation the CFG does not model. Live ranges from
@@ -263,12 +259,12 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let synth_base = f.synthetic_base;
     let total = f.locals;
     if synth_base < 0 || total <= 0 {
-        return BTreeMap::new();
+        return Moves::default();
     }
     // The whole movable frame is coalesced; a slot at offset 0 is not movable.
     let floor = 0;
     if total <= floor {
-        return BTreeMap::new();
+        return Moves::default();
     }
     let movable = |off: i64| off < 0 && -off > floor && -off <= total;
 
@@ -639,7 +635,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     for (&base, &cells) in &recorded {
         ranges.push((base, base + cells - 1));
     }
-    for (&base, &bytes) in &extent {
+    // A zero-byte access, as of an empty record, reaches no cell.
+    for (&base, &bytes) in extent.iter().filter(|e| *e.1 > 0) {
         ranges.push((base, base + (bytes + 7) / 8 - 1));
     }
     for r in refs.iter() {
@@ -665,12 +662,6 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             Err(i) => (i > 0 && groups[i - 1].1 >= off).then(|| i - 1),
         }
     };
-    let mut agg_cells: BTreeSet<i64> = BTreeSet::new();
-    for &(lo, hi) in &groups {
-        for off in lo..=hi {
-            agg_cells.insert(off);
-        }
-    }
 
     // Slots the emit reaches only through a `FunctionSsa` field, never an
     // instruction: the prologue stores of the indirect-result pointer, of a
@@ -708,7 +699,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // recorded cell count and the extent its own accesses reach, both of
     // which stay inside the object -- an access below the base escapes it
     // and one past the recorded size widened the group the same way.
-    let mut bounded_cells: BTreeSet<i64> = BTreeSet::new();
+    let mut ends: Vec<(i64, i64)> = Vec::new();
     for &(_, base) in &end_events {
         let cells = recorded
             .get(&base)
@@ -716,12 +707,20 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             .unwrap_or(0)
             .max(extent.get(&base).map_or(0, |&b| (b + 7) / 8))
             .max(1);
-        for off in base..base + cells {
-            if movable(off) {
-                bounded_cells.insert(off);
-            }
+        ends.push((base.max(-total), (base + cells - 1).min(-1 - floor)));
+    }
+    ends.sort_unstable();
+    let mut joined: Vec<(i64, i64)> = Vec::new();
+    for (lo, hi) in ends.into_iter().filter(|r| r.0 <= r.1) {
+        match joined.last_mut() {
+            Some(r) if lo <= r.1 + 1 => r.1 = r.1.max(hi),
+            _ => joined.push((lo, hi)),
         }
     }
+    let all_bounded = |lo: i64, hi: i64| {
+        let at = joined.partition_point(|r| r.0 <= lo);
+        at > 0 && joined[at - 1].1 >= hi
+    };
 
     // Split the groups: a group is shareable only when nothing pins it and
     // its every access is on the event tape. An event-free group (all
@@ -752,9 +751,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         // whole scope and badc's DWARF has no lexical-block DIE to place
         // them in. At -O0 the declared objects keep their locations and
         // the frame keeps their slots; the repack mode takes the frame.
-        bounded[g] = compact && (lo..=hi).all(|off| bounded_cells.contains(&off));
-        needs_bound[g] =
-            has_addr[g] && (!has_events[g] || (lo..=hi).any(|off| escaped.contains(&off)));
+        bounded[g] = compact && all_bounded(lo, hi);
+        needs_bound[g] = has_addr[g] && (!has_events[g] || any_in(&escaped.bases, lo, hi));
     }
     let region_group: Vec<bool> = groups
         .iter()
@@ -767,11 +765,9 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         let pinned = dedicated
             || !has_events[g]
             || (needs_bound[g] && !bounded[g])
-            || (lo..=hi).any(|off| {
-                sole.contains(&off)
-                    || field_slots.contains(&off)
-                    || (region_slots.contains(&off) && !region_group[g])
-            });
+            || any_in(&sole, lo, hi)
+            || any_in(&field_slots, lo, hi)
+            || (!region_group[g] && any_in(&region_slots, lo, hi));
         shareable[g] = !pinned;
     }
     // An escaped object is accessed through addresses this pass does not
@@ -798,7 +794,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     for (_, inst) in f.insts.iter().enumerate().filter(|(i, _)| in_block[*i]) {
         if let Inst::LoadLocal { off, volatile, .. } | Inst::StoreLocal { off, volatile, .. } = inst
             && movable(*off)
-            && !agg_cells.contains(off)
+            && group_of(*off).is_none()
         {
             if *volatile || region_slots.contains(off) || field_slots.contains(off) {
                 reserved_single.insert(*off);
@@ -808,7 +804,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         }
     }
     for &off in &field_slots {
-        if !agg_cells.contains(&off) {
+        if group_of(off).is_none() {
             reserved_single.insert(off);
         }
     }
@@ -824,7 +820,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // the ordering below is applied, and a region member so its cells go.
     if !compact && !protected && region_cells.is_empty() && candidates.len() < 2 && n_shareable < 2
     {
-        return BTreeMap::new();
+        return Moves::default();
     }
 
     let slots: Vec<i64> = candidates.iter().copied().collect();
@@ -1283,7 +1279,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let mut units: Vec<Unit> = Vec::new();
     let group_live = |g: usize| {
         let (lo, hi) = groups[g];
-        !compact || (lo..=hi).any(|off| referenced.contains(&off))
+        !compact || any_in(&referenced, lo, hi)
     };
     for g in 0..ng {
         if !shareable[g] && !region_group[g] && group_live(g) {
@@ -1351,7 +1347,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             .any(|w| !holds_array(&w[0]) && holds_array(&w[1]));
         units.sort_by_key(|u| !holds_array(u));
     }
-    let mut new_off: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut new_off = Moves::<i64>::default();
     let mut next_mag = floor;
     let mut g_color_mag: Vec<i64> = alloc::vec![0; g_ncolors];
     let mut color_off: Vec<i64> = alloc::vec![0; ncolors];
@@ -1359,9 +1355,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         match *u {
             Unit::Group(g) => {
                 let (lo, hi) = groups[g];
-                for off in lo..=hi {
-                    new_off.insert(off, -(next_mag + 1 + (hi - off)));
-                }
+                new_off.insert_run((lo, hi), -(next_mag + 1 + (hi - lo)));
                 next_mag += hi - lo + 1;
             }
             Unit::Single(off) => {
@@ -1380,7 +1374,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     }
     // Cells of a color's shared block map to the members' original
     // offsets; whether any is exclusive is decided per color below.
-    let mut shared_group_cells: BTreeSet<i64> = BTreeSet::new();
+    let mut shared_cells: BTreeSet<i64> = BTreeSet::new();
+    let mut shared_runs: BTreeSet<i64> = BTreeSet::new();
     let mut g_members = alloc::vec![0usize; g_ncolors];
     for sg in 0..nsg {
         g_members[g_color[sg]] += 1;
@@ -1392,11 +1387,9 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
         let (lo, hi) = groups[sidx[sg]];
         let w = hi - lo + 1;
         let mag = g_color_mag[g_color[sg]];
-        for off in lo..=hi {
-            new_off.insert(off, -(mag + 1 + (hi - off)));
-            if g_members[g_color[sg]] > 1 {
-                shared_group_cells.insert(off);
-            }
+        new_off.insert_run((lo, hi), -(mag + 1 + (hi - lo)));
+        if g_members[g_color[sg]] > 1 {
+            shared_runs.insert(lo);
         }
         debug_assert!(w <= g_color_width[g_color[sg]]);
     }
@@ -1436,7 +1429,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // A protected frame still applies one that reordered its storage,
     // which is the point of the repack there and is size-neutral.
     if new_locals > total || (new_locals == total && !reordered) {
-        return BTreeMap::new();
+        return Moves::default();
     }
     for inst in &mut f.insts {
         match inst {
@@ -1444,7 +1437,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             | Inst::AllocaInit(off)
             | Inst::LoadLocal { off, .. }
             | Inst::StoreLocal { off, .. } => {
-                if let Some(&nn) = new_off.get(off) {
+                if let Some(nn) = new_off.get(*off) {
                     *off = nn;
                 }
             }
@@ -1453,24 +1446,24 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
             // so speaks for no object.
             Inst::LifetimeEnd(off) => {
                 if movable(*off) {
-                    *off = new_off.get(off).copied().unwrap_or(0);
+                    *off = new_off.get(*off).unwrap_or(0);
                 }
             }
             Inst::Call { ret_slot_local, .. }
             | Inst::CallIndirect { ret_slot_local, .. }
             | Inst::CallExt { ret_slot_local, .. } => {
-                if let Some(&nn) = new_off.get(ret_slot_local) {
+                if let Some(nn) = new_off.get(*ret_slot_local) {
                     *ret_slot_local = nn;
                 }
             }
             _ => {}
         }
     }
-    if let Some(&nn) = new_off.get(&f.indirect_result_slot) {
+    if let Some(nn) = new_off.get(f.indirect_result_slot) {
         f.indirect_result_slot = nn;
     }
     for s in f.param_local_slots.iter_mut().chain(&mut f.funclet_slots) {
-        if let Some(&nn) = new_off.get(s) {
+        if let Some(nn) = new_off.get(*s) {
             *s = nn;
         }
     }
@@ -1481,8 +1474,8 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     let mut color_block: BTreeMap<usize, usize> = BTreeMap::new();
     let mut block_slots: Vec<Vec<i64>> = Vec::new();
     for m in &f.over_aligned {
-        let slot = match new_off.get(&m.slot) {
-            Some(&nn) => nn,
+        let slot = match new_off.get(m.slot) {
+            Some(nn) => nn,
             None if movable(m.slot) => continue,
             None => m.slot,
         };
@@ -1503,7 +1496,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     }
     // A shared block has no single object behind it for the debug location.
     for slots in block_slots.iter().filter(|s| s.len() > 1) {
-        shared_group_cells.extend(slots.iter().copied());
+        shared_cells.extend(slots.iter().copied());
     }
     (f.over_aligned, f.frame_align, f.realign_region_bytes) = if blocks.is_empty() {
         (Vec::new(), 0, 0)
@@ -1514,45 +1507,40 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
     // repack dropped goes with it; a base that shares a color's block
     // keeps naming the cell it was given, which is inside that block.
     f.array_slots
-        .retain(|&s| !movable(s) || new_off.contains_key(&s));
+        .retain(|&s| !movable(s) || new_off.get(s).is_some());
     for s in &mut f.array_slots {
-        if let Some(&nn) = new_off.get(s) {
+        if let Some(nn) = new_off.get(*s) {
             *s = nn;
         }
     }
     // So do the objects of a vector type.
     f.vector_objects
-        .retain(|&s| !movable(s) || new_off.contains_key(&s));
+        .retain(|&s| !movable(s) || new_off.get(s).is_some());
     for s in &mut f.vector_objects {
-        if let Some(&nn) = new_off.get(s) {
+        if let Some(nn) = new_off.get(*s) {
             *s = nn;
         }
     }
     f.multi_cell_slots.clear();
     f.locals = new_locals;
 
-    // Classify each original movable slot for the DWARF emitter. A new
-    // offset that backs exactly one original slot holds that slot's value
-    // for its whole scope, so the location is rewritten to the new offset
-    // (exclusive). Storage shared by disjoint lifetimes -- a multi-member
-    // scalar color, or any cell of a multi-member group color -- has no
-    // single stable location, so the slot's location is dropped (shared).
+    // Classify each original movable slot for the DWARF emitter: exclusive
+    // where its new offset backs it alone, shared in a multi-member scalar
+    // color or in a run of a multi-member group color.
     let mut reverse_count: BTreeMap<i64, usize> = BTreeMap::new();
-    for &new in new_off.values() {
+    for &new in new_off.cells.values() {
         *reverse_count.entry(new).or_insert(0) += 1;
     }
-    new_off
-        .into_iter()
-        .map(|(orig, new)| {
-            if reverse_count.get(&new).copied().unwrap_or(0) == 1
-                && !shared_group_cells.contains(&orig)
-            {
-                (orig, Some(new))
-            } else {
-                (orig, None)
-            }
-        })
-        .collect()
+    let cells = new_off.cells.iter().map(|(&orig, &new)| {
+        let alone = reverse_count[&new] == 1 && !shared_cells.contains(&orig);
+        (orig, alone.then_some(new))
+    });
+    let runs = (new_off.runs.iter())
+        .map(|(&lo, &(hi, new))| (lo, (hi, (!shared_runs.contains(&lo)).then_some(new))));
+    Moves {
+        cells: cells.collect(),
+        runs: runs.collect(),
+    }
 }
 
 // An extended-precision access covers 10 bytes of the 16 its ABI object
@@ -1592,6 +1580,57 @@ fn slot_accesses(
         }
     }
     (exposed, stores)
+}
+
+/// Where the cells of a frame went: a cell that moved alone, or a run of
+/// cells `lo..=hi` that moved in order to `to` and above, as an aggregate
+/// does. In the pass's report `T` is `None` where storage is shared.
+#[derive(Debug, Default)]
+pub(crate) struct Moves<T> {
+    cells: BTreeMap<i64, T>,
+    runs: BTreeMap<i64, (i64, T)>,
+}
+
+impl<T: Copy> Moves<T> {
+    fn insert(&mut self, off: i64, to: T) {
+        self.cells.insert(off, to);
+    }
+
+    fn insert_run(&mut self, (lo, hi): (i64, i64), to: T) {
+        self.runs.insert(lo, (hi, to));
+    }
+
+    /// Where the entry holding `off` went and how far into it `off` is. A
+    /// cell moved alone is where it was put, whatever run holds it.
+    fn find(&self, off: i64) -> Option<(T, i64)> {
+        if let Some(&to) = self.cells.get(&off) {
+            return Some((to, 0));
+        }
+        let (&lo, &(hi, to)) = self.runs.range(..=off).next_back()?;
+        (off <= hi).then_some((to, off - lo))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.runs.is_empty()
+    }
+}
+
+impl Moves<i64> {
+    fn get(&self, off: i64) -> Option<i64> {
+        self.find(off).map(|(to, k)| to + k)
+    }
+}
+
+impl Moves<Option<i64>> {
+    /// `None` for a slot the pass left where it was.
+    pub(crate) fn get(&self, off: i64) -> Option<Option<i64>> {
+        self.find(off).map(|(to, k)| to.map(|to| to + k))
+    }
+}
+
+/// Whether `set` holds a cell of `lo..=hi`.
+fn any_in(set: &BTreeSet<i64>, lo: i64, hi: i64) -> bool {
+    set.range(lo..=hi).next().is_some()
 }
 
 /// The slots live out of each block: a bit row a block, or the slots' ranks.
@@ -1950,7 +1989,8 @@ mod tests {
         let map = coalesce(&mut f, true, false);
         assert_eq!(f.locals, 1);
         assert!(matches!(f.insts[0], Inst::LocalAddr(-1)));
-        assert_eq!(map, BTreeMap::from([(-7, Some(-1))]));
+        assert_eq!(map.get(-7), Some(Some(-1)));
+        assert_eq!(map.cells.len() + map.runs.len(), 1);
 
         let mut f = build();
         assert!(coalesce(&mut f, false, false).is_empty());
@@ -2236,8 +2276,86 @@ mod tests {
             }
         ));
         assert_eq!(
-            map,
-            BTreeMap::from([(-9, None), (-8, None), (-3, Some(-2)), (-2, Some(-1))])
+            [-9, -8, -3, -2].map(|slot| map.get(slot)),
+            [Some(None), Some(None), Some(Some(-2)), Some(Some(-1))]
+        );
+        assert_eq!((map.cells.len(), map.runs.len()), (2, 1));
+    }
+
+    /// An aggregate is one entry of the report whatever its size, and each
+    /// of its cells is found through it: an array with storage of its own at
+    /// -O0, and two arrays that share a block.
+    #[test]
+    fn an_aggregate_moves_as_one_run() {
+        const CELLS: i64 = 1 << 22;
+        let load = |addr| Inst::Load {
+            addr,
+            disp: 0,
+            kind: LoadKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let store = |addr| Inst::Store {
+            addr,
+            disp: 0,
+            value: 0,
+            kind: StoreKind::I64,
+            volatile: false,
+            align: 0,
+            pc_rel: false,
+        };
+        let local = |off| Inst::LoadLocal {
+            disp: 0,
+            off,
+            kind: LoadKind::I64,
+            volatile: false,
+        };
+        // The two scalars share a cell, so the array moves up one.
+        let insts = alloc::vec![
+            local(-2),
+            Inst::LocalAddr(-CELLS - 2),
+            store(1),
+            Inst::StoreLocal {
+                disp: 0,
+                off: -1,
+                value: 0,
+                kind: StoreKind::I64,
+                volatile: false,
+                nsw: false,
+            },
+        ];
+        let mut f = one_block(insts, 0, CELLS + 2);
+        f.multi_cell_slots = alloc::vec![(-CELLS - 2, CELLS)];
+        let map = coalesce(&mut f, false, false);
+        assert_eq!(f.locals, CELLS + 1);
+        assert!(matches!(f.insts[1], Inst::LocalAddr(off) if off == -CELLS));
+        assert_eq!((map.cells.len(), map.runs.len()), (2, 1));
+        for k in [0, 12_345, CELLS - 1] {
+            assert_eq!(map.get(-CELLS - 2 + k), Some(Some(-CELLS + k)));
+        }
+        assert_eq!([-2, -1].map(|slot| map.get(slot)), [Some(None); 2]);
+        assert_eq!(map.get(-CELLS - 3), None);
+
+        let arr = |slot: i64, at: ValueId| {
+            let index = Inst::Binop {
+                op: BinOp::Add,
+                lhs: at,
+                rhs: 0,
+            };
+            [Inst::LocalAddr(slot), index, store(at + 1), load(at + 1)]
+        };
+        let mut insts = alloc::vec![local(2)];
+        insts.extend(arr(-2 * CELLS, 1));
+        insts.extend(arr(-CELLS, 5));
+        let mut f = one_block(insts, 8, 2 * CELLS);
+        f.multi_cell_slots = alloc::vec![(-2 * CELLS, CELLS), (-CELLS, CELLS)];
+        let map = coalesce(&mut f, true, false);
+        assert_eq!(f.locals, CELLS);
+        assert_eq!((map.cells.len(), map.runs.len()), (0, 2));
+        assert_eq!(
+            [-2 * CELLS, -CELLS - 1, -CELLS, -1].map(|slot| map.get(slot)),
+            [Some(None); 4]
         );
     }
 
@@ -2287,11 +2405,7 @@ mod tests {
         assert_eq!(f.locals, 4, "disjoint 4-cell arrays share one block");
         assert!(matches!(f.insts[1], Inst::LocalAddr(-4)));
         assert!(matches!(f.insts[5], Inst::LocalAddr(-4)));
-        assert_eq!(
-            map.get(&-8),
-            Some(&None),
-            "shared storage drops the location"
-        );
+        assert_eq!(map.get(-8), Some(None), "shared storage drops the location");
 
         // Interleaved: A write, B write, A read, B read.
         let mut insts = alloc::vec![Inst::LoadLocal {

@@ -511,14 +511,12 @@ fn paciasp_offset(build: &Build, low_pc: usize, frame: Option<u32>) -> Option<u3
 /// holds its value: mem2reg promoted it, slot coalescing gave it shared
 /// storage, or it is an over-aligned automatic past a realignment.
 pub(super) fn frame_offset(build: &Build, ent_pc: usize, fp_slot: i64) -> Option<i64> {
-    let eff = (build.coalesced_slot_remap.get(&ent_pc))
-        .and_then(|m| m.get(&fp_slot))
-        .copied()
-        .unwrap_or(fp_slot);
+    let moved = (build.coalesced_slot_remap.get(&ent_pc)).and_then(|m| m.get(fp_slot));
     let promoted = build.promoted_local_slots.get(&ent_pc);
-    if promoted.is_some_and(|slots| slots.contains(&fp_slot)) {
+    if moved == Some(None) || promoted.is_some_and(|slots| slots.contains(&fp_slot)) {
         return None;
     }
+    let eff = moved.flatten().unwrap_or(fp_slot);
     // TODO: one past a realignment has no frame-base offset; its location
     // needs a stack-pointer-relative description.
     if let Some(&region) = (build.region_frame_offsets.get(&ent_pc)).and_then(|m| m.get(&eff)) {

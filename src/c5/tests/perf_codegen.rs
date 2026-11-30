@@ -5761,6 +5761,38 @@ fn compile_growth(
     super::cpu_growth((8, times), || cost(&a, times), || cost(&b, 1))
 }
 
+/// A local array costs the compile the same whatever its size: the frame
+/// is packed over ranges of cells. One array is live through the function
+/// and two in disjoint scopes share storage at `-O`. 4,096 times the
+/// arrays take under 4 times the compile's thread CPU time.
+#[test]
+#[cfg(not(debug_assertions))]
+fn a_local_array_costs_the_same_whatever_its_size() {
+    use super::thread_cpu_time;
+    let source = |bytes: usize| {
+        alloc::format!(
+            "int g(char *);\nint f(int i) {{\n    char big[{bytes}];\n    big[i] = 1;\n    \
+             int r = big[i / 2];\n    {{ char a[{bytes}]; a[i] = 2; r += g(a); }}\n    \
+             {{ char b[{bytes}]; b[i] = 3; r += g(b); }}\n    return r;\n}}\n"
+        )
+    };
+    let (small, large) = (source(1 << 12), source(1 << 24));
+    for optimize in [false, true] {
+        let cost = |src: &str| {
+            let start = thread_cpu_time();
+            for _ in 0..8 {
+                object_at(src, Target::LinuxX64, optimize);
+            }
+            thread_cpu_time() - start
+        };
+        let growth = super::cpu_growth((8, 1), || cost(&small), || cost(&large));
+        assert!(
+            growth < 4.0,
+            "4,096x the arrays took {growth:.1}x the CPU time (optimize: {optimize})"
+        );
+    }
+}
+
 /// Branches on a merged constant whose value is also read past the
 /// branch: threading each predecessor past its merge places a phi where
 /// the value's two definitions meet. The placed phis take one tape rewrite

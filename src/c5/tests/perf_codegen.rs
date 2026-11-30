@@ -485,8 +485,23 @@ fn floating_invariants_move_unless_fenv_access_is_on() {
         double third_on(void) { double a = 1.0, b = 3.0; return a / b; }\n\
         void unread_on(double x) { double q = x / 0.0; (void)q; }\n";
     let mut m = Misses::default();
-    // `mulsd` / `vmulsd` of two registers, `cvtsi2sd`, `divsd` / `vdivsd`.
-    let x_mul = |i: &X64Insn| i.op == 0x0F59 && i.reg_form();
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+    // Scalar `mulsd` / `vmulsd` (`0xF2` / `VEX.pp == 3`, distinct from packed
+    // `vmulpd` `VEX.pp == 1` in vectorized loops), `cvtsi2sd`, `divsd` / `vdivsd`.
+    let x_scalar_mul = |bytes: &[u8], i: &X64Insn| {
+        i.op == 0x0F59
+            && i.reg_form()
+            && if i.vex {
+                let pp = if bytes[i.at] == 0xC5 {
+                    bytes[i.at + 1] & 3
+                } else {
+                    bytes[i.at + 2] & 3
+                };
+                pp == 3
+            } else {
+                bytes[i.at] == 0xF2
+            }
+    };
     let x_cvt = |i: &X64Insn| i.op == 0x0F2A;
     let x_div = |i: &X64Insn| i.op == 0x0F5E;
     // FMUL of the two parameters `d0 * d1`, SCVTF from a 64-bit register and
@@ -497,10 +512,12 @@ fn floating_invariants_move_unless_fenv_access_is_on() {
     let a_div = |w: u32| w & 0xFFE0_FC00 == 0x1E60_1800;
     for (suffix, on) in [("", false), ("_on", true)] {
         let f = format!("f{suffix}");
-        let insns = x64(SRC, &f);
-        m.expect(x64_in_loop(&insns, x_mul) == on, || {
-            format!("x86-64 {f}: {insns:x?}")
-        });
+        let f_bytes = function_bytes(&x_obj, &f);
+        let insns = x64_insns(&f_bytes);
+        m.expect(
+            x64_in_loop(&insns, |i| x_scalar_mul(&f_bytes, i)) == on,
+            || format!("x86-64 {f}: {insns:x?}"),
+        );
         let ws = a64(SRC, &f);
         m.expect(a64_in_loop(&ws, a_mul) == on, || {
             format!("aarch64 {f}: {ws:08x?}")
@@ -10569,14 +10586,33 @@ fn a_shared_scaled_index_folds_into_every_access() {
 void fscale(double *a, const double *b, double x, int n) {\n\
     for (int i = 0; i < n; i++) a[i] = b[i] * x;\n\
 }\n";
+    let scalar_obj = |target: Target| {
+        let program = crate::Compiler::with_options(
+            SRC.to_string(),
+            target,
+            crate::CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true),
+        )
+        .compile()
+        .expect("compile");
+        let opts = crate::NativeOptions {
+            output_kind: crate::OutputKind::Relocatable,
+            vectorize_loops: false,
+            ..crate::NativeOptions::new().with_optimize()
+        };
+        crate::emit_native_with_options(&program, target, opts).expect("emit")
+    };
+    let x_obj = scalar_obj(Target::LinuxX64);
+    let a_obj = scalar_obj(Target::LinuxAarch64);
     for name in ["icopy", "fscale"] {
-        let insns = x64(SRC, name);
+        let insns = x64_insns(&function_bytes(&x_obj, name));
         // `shl` by an immediate, or an `add` / `lea` forming an address.
         let shl =
             |i: &X64Insn| matches!(i.op, 0xC1 | 0xD1) && i.modrm.is_some_and(|m| (m >> 3) & 7 == 4);
         assert!(!insns.iter().any(shl), "{name}: {insns:x?}");
         assert!(!insns.iter().any(|i| i.op == 0x8D), "{name}: {insns:x?}");
-        let ws = a64(SRC, name);
+        let ws = function_words(&a_obj, name);
         // `lsl Xd, Xn, #k` is `ubfm`; a register-offset access carries the scale.
         let lsl = |w: &u32| w & 0xFFC0_0000 == 0xD340_0000;
         assert!(!ws.iter().any(lsl), "{name}: {ws:08x?}");
@@ -11096,6 +11132,155 @@ int main(void) {\n\
     if (same.x != 2.0 || same.y != 101.0) return 5;\n\
     return 0;\n\
 }\n";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
+#[test]
+fn loop_vec_vectorizes_counted_array_loops_on_both_targets() {
+    const SRC: &str = "\
+void add_restrict(float *restrict a, const float *restrict b, const float *restrict c, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + c[i];
+}
+void add_may_alias(float *a, const float *b, const float *c, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + c[i];
+}
+";
+    // x86-64: `add_restrict` emits 256-bit `vaddps %ymm` (`VEX.L == 1`, `op == 0x0F58`)
+    // with no `setbe` (`0x0F96`) runtime overlap checks; `add_may_alias` emits both.
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+    let r_bytes = function_bytes(&x_obj, "add_restrict");
+    let r_insns = x64_insns(&r_bytes);
+    let is_ymm_addps = |bytes: &[u8], i: &X64Insn| {
+        i.vex
+            && i.op == 0x0F58
+            && match bytes[i.at] {
+                0xC5 => bytes[i.at + 1] & 4 != 0,
+                _ => bytes[i.at + 2] & 4 != 0,
+            }
+    };
+    assert!(
+        r_insns.iter().any(|i| is_ymm_addps(&r_bytes, i)),
+        "expected ymm vaddps in add_restrict: {r_insns:x?}"
+    );
+    assert!(
+        !r_insns.iter().any(|i| i.op == 0x0F96),
+        "restrict parameters must need no runtime overlap check: {r_insns:x?}"
+    );
+    let m_bytes = function_bytes(&x_obj, "add_may_alias");
+    let m_insns = x64_insns(&m_bytes);
+    assert!(
+        m_insns.iter().any(|i| is_ymm_addps(&m_bytes, i)),
+        "expected ymm vaddps in add_may_alias: {m_insns:x?}"
+    );
+    assert!(
+        m_insns.iter().any(|i| i.op == 0x0F96),
+        "expected runtime overlap check in add_may_alias: {m_insns:x?}"
+    );
+
+    // AArch64: `fadd v.4s` (`0x4E20_D400`) + 128-bit `ldr q` / `str q` (`size == 0, opc >= 2`),
+    // and no `cset ls` (`0x9A9F_87E0`) in `add_restrict`.
+    let a_obj = object_at(SRC, Target::LinuxAarch64, true);
+    let r_ws = function_words(&a_obj, "add_restrict");
+    assert!(
+        r_ws.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4E20_D400),
+        "expected fadd.4s in AArch64 add_restrict: {r_ws:08x?}"
+    );
+    assert!(
+        !r_ws.iter().any(|&w| (w & 0xFFFF_FFE0) == 0x9A9F_87E0),
+        "restrict parameters must need no cset ls overlap check on AArch64: {r_ws:08x?}"
+    );
+    let m_ws = function_words(&a_obj, "add_may_alias");
+    assert!(
+        m_ws.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4E20_D400),
+        "expected fadd.4s in AArch64 add_may_alias: {m_ws:08x?}"
+    );
+    assert!(
+        m_ws.iter().any(|&w| (w & 0xFFFF_FFE0) == 0x9A9F_87E0),
+        "expected runtime overlap check in AArch64 add_may_alias: {m_ws:08x?}"
+    );
+}
+
+#[test]
+fn loop_vec_preserves_semantics_across_trip_counts_and_overlap() {
+    const SRC: &str = "\
+__attribute__((noinline)) void saxpy(float *a, const float *b, float s, int n) {
+    for (int i = 0; i < n; i++) a[i] = a[i] + s * b[i];
+}
+__attribute__((noinline)) void copy_add1(int *dst, const int *src, int n) {
+    for (int i = 0; i < n; i++) dst[i] = src[i] + 1;
+}
+__attribute__((noinline)) void subrange_u16(unsigned short *dst, const unsigned short *src, int lo, int hi) {
+    for (int i = lo; i < hi; i++) dst[i] = (unsigned short)(src[i] * 3u + 5u);
+}
+__attribute__((noinline)) void narrow_shr(short *dst, const short *a, const short *b, int n) {
+    for (int i = 0; i < n; i++) dst[i] = (short)((a[i] + b[i]) >> 2);
+}
+__attribute__((noinline)) int loop_ret_iv(int *a, int n) {
+    int i;
+    for (i = 0; i < n; i++) a[i] = 42;
+    return i;
+}
+int main(void) {
+    int trips[] = { -5, 0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 65 };
+    for (int ti = 0; ti < 16; ti++) {
+        int n = trips[ti];
+        float a[70], b[70], ref[70];
+        for (int k = 0; k < 70; k++) {
+            a[k] = (float)(k * 2 - 10);
+            ref[k] = a[k];
+            b[k] = (float)(k + 3) * 0.25f;
+        }
+        saxpy(a, b, 2.0f, n);
+        for (int i = 0; i < n; i++) ref[i] = ref[i] + 2.0f * b[i];
+        for (int k = 0; k < 70; k++) {
+            if (a[k] != ref[k]) return 10 + ti;
+        }
+    }
+    /* Forward overlap `dst = buf + 1, src = buf` MUST execute sequentially (recurrence!). */
+    int buf[40], ref_buf[40];
+    for (int k = 0; k < 40; k++) buf[k] = ref_buf[k] = k + 1;
+    copy_add1(buf + 1, buf, 35);
+    for (int i = 0; i < 35; i++) ref_buf[i + 1] = ref_buf[i] + 1;
+    for (int k = 0; k < 40; k++) {
+        if (buf[k] != ref_buf[k]) return 40;
+    }
+    /* Non-zero start index on narrow unsigned lanes. */
+    unsigned short us_s[40], us_d[40];
+    for (int k = 0; k < 40; k++) { us_s[k] = (unsigned short)(k * 1000u); us_d[k] = 77; }
+    subrange_u16(us_d, us_s, 3, 36);
+    for (int k = 0; k < 40; k++) {
+        unsigned short exp = (k >= 3 && k < 36) ? (unsigned short)(us_s[k] * 3u + 5u) : 77;
+        if (us_d[k] != exp) return 50;
+    }
+    /* Narrow signed promotion overflow before right-shift must NOT wrap in 16 bits. */
+    short sa[20], sb[20], sd[20];
+    for (int k = 0; k < 20; k++) { sa[k] = 20000; sb[k] = 20000; sd[k] = 0; }
+    narrow_shr(sd, sa, sb, 20);
+    for (int k = 0; k < 20; k++) {
+        if (sd[k] != 10000) return 60;
+    }
+    /* Live-out IV value across negative, exact-multiple, and remainder trip counts. */
+    int tmp[20];
+    if (loop_ret_iv(tmp, -3) != 0) return 70;
+    if (loop_ret_iv(tmp, 16) != 16) return 71;
+    if (loop_ret_iv(tmp, 19) != 19) return 72;
+    return 0;
+}
+";
     let program = crate::Compiler::with_options(
         SRC.to_string(),
         Target::host(),

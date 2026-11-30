@@ -1,12 +1,15 @@
 //! Auto-vectorization over the shared SIMD operation vocabulary:
 //!
+//! * [`loop_vec`]: counted-loop vectorization across iterations (#2037),
+//!   with `Alias`-based disambiguation, preheader pointer-range overlap
+//!   checks, and scalar remainder epilogues.
 //! * [`slp`]: bottom-up straight-line (SLP) pairing of isomorphic scalar trees
 //!   rooted at adjacent stores within a basic block (`nbody` struct lanes,
 //!   unrolled pairs/quads).
-//! * `target_ops`: target-neutral lowering queries and costs over
-//!   [`crate::c5::simd::find`] and [`crate::c5::ir::Inst::VecBinop`], shared
-//!   with the upcoming counted-loop vectorizer (#2037).
+//! * [`target_ops`]: target-neutral lowering queries and costs over
+//!   [`crate::c5::simd::find`] and [`crate::c5::ir::Inst::VecBinop`].
 
+pub(crate) mod loop_vec;
 pub(crate) mod slp;
 pub(crate) mod target_ops;
 
@@ -33,6 +36,14 @@ pub(crate) fn run(funcs: &mut [FunctionSsa], opts: Options, objects: &[(i64, i64
     for func in funcs.iter_mut() {
         if !eligible(func) {
             continue;
+        }
+        if opts.loops {
+            let n = loop_vec::run_one(func, &opts, objects);
+            #[cfg(feature = "codegen_test")]
+            if n > 0 && std::env::var("BADC_LOG_VEC").is_ok() {
+                eprintln!("[vec:loop] {}: {} loop(s) vectorized", func.name, n);
+            }
+            let _ = n;
         }
         if opts.slp {
             let n = slp::run_one(func, &opts, objects);

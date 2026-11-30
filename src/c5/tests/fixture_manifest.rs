@@ -2012,7 +2012,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     ),
     row("zero_length_array_sizeof.c", 0),
     row("file_scope_asm_a64_relocs.c", 42).skip(NATIVE, MACHO_NAMES).skip(X64 | CLI_X64, A64_ASM),
-    row("file_scope_asm_a64_label_diff_operand.c", 42).unverified(PE_ARM64).skip(NATIVE, MACHO_NAMES).skip(X64 | CLI_X64, A64_ASM),
+    row("file_scope_asm_a64_label_diff_operand.c", 42).skip(NATIVE, MACHO_NAMES).skip(X64 | CLI_X64, A64_ASM).skip(PE_ARM64, LONG_64),
     row("inline_asm_a64_section_branches.c", 42).skip(NATIVE, MACHO_NAMES).skip(X64 | CLI_X64, A64_ASM),
     row("clearenv_empties_the_environment.c", 0),
     row("fma_numeric_kernels.c", 0),
@@ -2120,8 +2120,11 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     // glibc's old @GLIBC_2.2.5 stub and 0 under the @@GLIBC_2.3.2
     // default.
     row("elf_symbol_version_default.c", 0)
-        .unverified(PE_X64 | PE_ARM64)
-        .skip(NATIVE, "macOS has no `pthread_condattr_setclock`"),
+        .skip(NATIVE, "macOS has no `pthread_condattr_setclock`")
+        .skip(
+            WINDOWS,
+            "its `char *` argument does not convert to the `pthread_cond_t *` the Windows header declares",
+        ),
     row("inline_asm_x64_pd_x87_moves.c", 0),
     row("avx_halves_and_casts.c", 0),
     row("crt_initializer_tables_run.c", 0),
@@ -2212,7 +2215,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("addr_compare_same_function_inline.c", 0).skip(CLI, NEEDS_O),
     row("addr_fold_pruned_arm_dce.c", 0).skip(CLI, NEEDS_O),
     row("addr_null_compare_inline_param.c", 0).skip(CLI, NEEDS_O),
-    row("addr_null_compare_past_a_subobject_size_query.c", 0).unverified(PE_X64 | PE_ARM64).skip(CLI, NEEDS_O),
+    row("addr_null_compare_past_a_subobject_size_query.c", 0).skip(CLI, NEEDS_O).skip(WINDOWS, LONG_64),
     row("aggregate_init_statement_expression_element.c", 0),
     row("aligned_member.c", 0),
     row("alignof_expression.c", 0),
@@ -2371,7 +2374,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_a64_trap_site_labels.c", 0).skip(X64 | CLI_X64, A64_ASM),
     no_status("inline_asm_declared_sp_clobber.c", BADC_DEFINED),
     row("inline_asm_extended_operands.c", 0),
-    row("inline_asm_fixed_reg_output_width.c", 0).unverified(PE_X64).skip(A64 | CLI_A64, X64_ASM),
+    row("inline_asm_fixed_reg_output_width.c", 0).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, LONG_64),
     no_status("inline_asm_leaf_sp_clobber.c", BADC_DEFINED),
     row("inline_asm_memory_operand.c", 0).skip(A64 | CLI_A64, X64_ASM),
     row("inline_asm_section_symbol_minus_label.c", 42).unverified(NATIVE).skip(ELF | ELF_X64, "a single image cannot resolve its asm section's relocation against data"),

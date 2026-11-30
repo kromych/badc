@@ -20,166 +20,44 @@ use std::process::Command;
 mod common;
 use common::TempDir;
 
-/// Fixtures the sweep cannot build for *every* target in
-/// [`SMOKE_TARGETS`]. An exclusion that applies to one target only
-/// belongs in [`TARGET_SPECIFIC_ASM`], which keeps the other target
-/// covered. Each entry names the diagnostic it stands for; when a
-/// fixture is excluded for a different reason on each target, both
-/// are named.
-const COMPILE_SKIPLIST: &[&str] = &[
-    // VLA fixtures that assert a C99 constraint's rejection
-    // (6.7.5.2p2 file scope, 6.7.8p3 initializer); the diagnostics are
-    // locked in `src/c5/tests/vla.rs`.
-    "vla_file_scope_rejected.c",
-    "vla_initializer_rejected.c",
-    // x86-64 asm on both counts: aarch64 rejects `%c1(%%rip)`, and on
-    // x86-64 the `i`-class operand fed through an always_inline helper
-    // resolves only once the fold runs, so `-O0` reports it as not a
-    // constant or address. The -O run lives in native_elf_x64.
-    "inline_asm_x64_riprel_param.c",
-    // x86-64 asm: aarch64 rejects the `sym(,%reg,8)` operand. On
-    // x86-64 the absolute `R_X86_64_32S` displacement has no link-time
-    // value in the position-independent image badc emits. The object-path
-    // relocation shape is locked by a linker test.
-    "file_scope_asm_sym_mem.c",
-    // `-mcmodel=kernel` relocatable-object fixture: its externs have no
-    // definition to link and the model itself requires `-c` on
-    // linux-x64 only. Snapshotted via its `// snapshot-flags:`
-    // directive; the relocation shape is locked by linker tests.
-    "kernel_model_extern_data.c",
-    // <sys/syslimits.h> and <xlocale.h> are the macOS SDK's; glibc ships
-    // neither, so the include fails with B1010 on both swept targets.
-    "syslimits_path_max.c",
-    "xlocale_extended_functions_take_a_locale.c",
-    // <winsock2.h> is the Windows SDK's; the Linux targets serve none, so
-    // the include fails with B1010 on both swept targets.
-    "winsock_servent_and_hostent.c",
-];
+/// The fixture manifest the backend tests read as well: each fixture's
+/// status, and the runners it stays off, these sweeps among them.
+#[allow(dead_code)]
+mod manifest {
+    include!("../src/c5/tests/fixture_manifest.rs");
+}
+use manifest::{BADC_FIXTURES, CLI_A64, CLI_X64, FIXTURES, Fixture, NO_STATUS};
 
-/// Each calls a declared-but-undefined function from a statically dead
-/// branch, so the link succeeds only once the fold deletes the call --
-/// an -O capability. Excluded from the -O0 sweep below and built at -O
-/// by `dead_branch_calls_are_eliminated_under_optimize`, which is the
-/// assertion; one list drives both so neither can drift.
-const DEAD_BRANCH_NEEDS_OPTIMIZE: &[&str] = &[
-    "dead_arm_short_circuit_undefined.c",
-    "always_inline_indirect_call_guard.c",
-    "dead_arm_config_predicate_undefined.c",
-    "select_operand_guard_folds.c",
-    "const_scalar_load_folds.c",
-    "unroll_const_trip_index_literal.c",
-    "unroll_multi_exit_peel_guard.c",
-    "unroll_test_decided_by_the_loop_condition.c",
-    "inline_zero_frame_callee_past_gate.c",
-    "ipa_const_param_guard.c",
-    "ipa_const_param_after_fold.c",
-    "addr_null_compare_inline_param.c",
-    "addr_null_compare_past_a_subobject_size_query.c",
-    "addr_compare_same_function_inline.c",
-    "addr_fold_pruned_arm_dce.c",
-    "const_struct_array_inline_accessor.c",
-    "local_template_byte_probe.c",
-    "range_guard_field_reload.c",
-    "zero_fill_narrow_member_guard.c",
-    "range_implied_dispatch_dead_arm.c",
-    "range_minmax_constant_p_sign.c",
-    "scoped_state_loop_dead_arm.c",
-];
+/// The manifest's row of `name`.
+fn row(name: &str) -> &'static Fixture {
+    (FIXTURES.iter().find(|f| f.name == name)).unwrap_or_else(|| panic!("no manifest row: {name}"))
+}
 
-/// Fixtures whose body carries inline asm specific to one ISA, or
-/// includes a header only that ISA's compiler installs. The paired
-/// target lacks the instruction or the header and rejects the compile
-/// by design; the native target still compiles and is checked. (TODO:
-/// lower these recognized asm intrinsics on the foreign target so the
-/// fixtures compile everywhere.)
-const TARGET_SPECIFIC_ASM: &[(&str, &str)] = &[
-    ("x86_simd_intrinsics.c", "linux-aarch64"), // x86 SIMD intrinsic surface
-    ("file_scope_asm_a64_relocs.c", "linux-x64"), // aarch64 stp/adrp file-scope section
-    ("file_scope_asm_a64_label_diff_operand.c", "linux-x64"), // aarch64 prfm/adr file-scope section
-    ("cacheflush_asm.c", "linux-x64"),          // aarch64 cache-ops / barriers
-    ("atomic128_ldaxp_stlxp.c", "linux-x64"),   // aarch64 128-bit ldaxp/stlxp
-    ("atomic128_ldst.c", "linux-x64"),          // aarch64 128-bit ldp/stp, ldxp/stxp
-    ("atomic128_cmpxchg_llsc.c", "linux-x64"),  // aarch64 128-bit ldxp/stxp CAS (generic encoder)
-    ("inline_asm_a64_dp.c", "linux-x64"),       // aarch64 mul/csel (x86 mul is 1-operand)
-    ("inline_asm_a64_sym_reloc.c", "linux-x64"), // aarch64 adrp/:lo12: symbol operands
-    ("inline_asm_a64_sp_operand.c", "linux-x64"), // aarch64 sp-operand add/sub
-    ("inline_asm_a64_labels.c", "linux-x64"),   // aarch64 local-label branches
-    ("inline_asm_a64_section_branches.c", "linux-x64"), // aarch64 branches into a pushed section
-    ("inline_asm_a64_label_directive.c", "linux-x64"), // aarch64 label sharing a directive statement
-    ("inline_asm_a64_if_over_operands.c", "linux-x64"), // aarch64 register-number symbols
-    ("asm_goto_immediate_operand_no_frame.c", "linux-x64"), // aarch64 asm goto + .align 3
-    ("inline_asm_a64_barriers.c", "linux-x64"),        // aarch64 dmb/dsb/isb/clrex
-    ("inline_asm_a64_acqrel.c", "linux-x64"),          // aarch64 ldar/stlr via `Q`
-    ("inline_asm_a64_llsc.c", "linux-x64"),            // aarch64 ldxr/stxr loop via `+Q`
-    ("inline_asm_a64_llsc_prfm.c", "linux-x64"),       // aarch64 prfm + ldxr/stxr via `+Q`
-    ("inline_asm_a64_lsui.c", "linux-x64"),            // aarch64 LSUI unprivileged atomics
-    ("divq_udiv_qrnnd.c", "linux-aarch64"),            // x86-64 128/64 divq
-    ("rdtsc_host_ticks.c", "linux-aarch64"),           // x86-64 rdtsc
-    ("inline_asm_fixed_reg_output_width.c", "linux-aarch64"), // x86-64 rdtsc / fixed-reg outputs
-    ("inline_asm_memory_operand.c", "linux-aarch64"),  // x86-64 lock cmpxchg/xadd
-    ("inline_asm_x64_catalog.c", "linux-aarch64"),     // x86-64 neg/not/xchg/rol/adc
-    ("inline_asm_x64_stream_branches.c", "linux-aarch64"), // x86-64 stream-branch relaxation
-    ("inline_asm_x64_paren_disp.c", "linux-aarch64"),  // x86-64 rip-relative label address
-    ("inline_asm_x64_seg_prefix_wrpkru.c", "linux-aarch64"), // x86-64 segment prefix / wrpkru
-    ("inline_asm_x64_crc32.c", "linux-aarch64"),       // x86-64 SSE4.2 crc32
-    ("inline_asm_x64_label_directive.c", "linux-aarch64"), // x86-64 label sharing a directive statement
-    ("inline_asm_x64_setcc.c", "linux-aarch64"),           // x86-64 setcc
-    ("inline_asm_x64_cmov.c", "linux-aarch64"),            // x86-64 cmovcc
-    ("inline_asm_x64_bound_operands.c", "linux-aarch64"),  // x86-64 bound register operands
-    ("inline_asm_x64_bound_scratch_pressure.c", "linux-aarch64"), // x86-64 bound operands
-    ("inline_asm_x64_staged_operand_pool.c", "linux-aarch64"), // x86-64 staged `r` operand pool
-    ("inline_asm_x64_cdqe.c", "linux-aarch64"),            // x86-64 cdqe
-    ("inline_asm_x64_movnti.c", "linux-aarch64"),          // x86-64 movnti/sfence
-    ("inline_asm_x64_raid6_syndrome.c", "linux-aarch64"),  // x86-64 AVX2 / AVX-512 RAID-6 syndrome
-    ("inline_asm_x64_clflush.c", "linux-aarch64"),         // x86-64 clflush/prefetch
-    ("inline_asm_x64_prefetch.c", "linux-aarch64"),        // x86-64 prefetch hint family
-    ("inline_asm_x64_setjmp_label.c", "linux-aarch64"),    // x86-64 asm context switch
-    ("inline_asm_x64_setjmp_region_slices.c", "linux-aarch64"), // x86-64 asm context switch
-    ("inline_asm_x64_sp_callee_regions.c", "linux-aarch64"), // x86-64 rsp capture
-    ("inline_asm_x64_mem_disp.c", "linux-aarch64"),        // x86-64 disp(%reg) memory operands
-    ("inline_asm_x64_imm_mem.c", "linux-aarch64"),         // x86-64 byte/word imm-to-memory ALU
-    ("inline_asm_x64_flags_push.c", "linux-aarch64"),      // x86-64 pushf/popf and word push/pop
-    ("inline_asm_m_operand_array_cast.c", "linux-aarch64"), // x86-64 addq/adcq region operand
-    ("inline_asm_x64_const_expr.c", "linux-aarch64"), // x86-64 addq/adcq const-expr displacements
-    ("inline_asm_x64_callee_saved_operands.c", "linux-aarch64"), // x86-64 callee-saved operand pool
-    ("inline_asm_x64_callee_saved_preserved.c", "linux-aarch64"), // x86-64 callee-saved survival across call
-    ("inline_asm_x64_constraint_a.c", "linux-aarch64"), // x86-64 `A` accumulator constraint
-    ("register_var_asm_operand_sp.c", "linux-aarch64"), // x86-64 rsp / rbp operand binding
-    ("register_var_asm_operand_split.c", "linux-aarch64"), // x86-64 split-literal register name
-    ("register_var_asm_operand_r11.c", "linux-aarch64"), // x86-64 r11 operand binding + %c call
-    ("register_var_asm_operand_r10.c", "linux-aarch64"), // x86-64 r10 operand binding + staging fallback
-    ("inline_asm_x64_sib.c", "linux-aarch64"),           // x86-64 scaled-index memory operands
-    ("inline_asm_x64_sib_nobase.c", "linux-aarch64"), // x86-64 no-base scaled-index memory operands
-    ("inline_asm_x64_port_dx.c", "linux-aarch64"),    // x86-64 `(%dx)` port in/out
-    ("inline_asm_x64_c_mem.c", "linux-aarch64"),      // x86-64 `%c` RIP-relative memory forms
-    ("inline_asm_x64_riprel_addr_const.c", "linux-aarch64"), // x86-64 `%c` RIP-relative address constants
-    ("inline_asm_x64_seg_c_percpu.c", "linux-aarch64"), // x86-64 `%%gs:` percpu accessor shapes
-    ("inline_asm_x64_sym_riprel.c", "linux-aarch64"),   // x86-64 sym(%rip) displacement forms
-    ("inline_asm_x64_align.c", "linux-aarch64"),        // x86-64 `.align` in the code stream
-    ("cpuid_partial_outputs.c", "linux-aarch64"),       // x86-64 cpuid
-    ("cpuid_xgetbv_output_width.c", "linux-aarch64"),   // x86-64 cpuid / xgetbv output widths
-    ("inline_asm_x64_flag_outputs.c", "linux-aarch64"), // x86-64 `=@cc` flag outputs
-    ("inline_asm_x64_string_ops.c", "linux-aarch64"),   // x86-64 string primitives / prefixes
-    ("inline_asm_x64_system_ext.c", "linux-aarch64"), // x86-64 invpcid/invvpid/invlpga/cmpxchg16b/fldl/fstpl/mxcsr/ljmp/fs-gs push
-    ("inline_asm_x64_port_io.c", "linux-aarch64"),    // x86-64 string port-I/O (ins / outs)
-    ("inline_asm_a64_comments.c", "linux-x64"),       // aarch64 comment syntax
-    ("inline_asm_a64_sysreg_families.c", "linux-x64"), // aarch64 named/indexed sysregs + S-form
-    ("inline_asm_a64_at_sys.c", "linux-x64"),         // aarch64 `at` / generic `sys`
-    ("file_scope_asm_local_labels.c", "linux-aarch64"), // x86-64 div/ret fastop fragments
-    ("file_scope_asm_local_label_branch.c", "linux-aarch64"), // x86-64 lock cmpxchg + jcc to a section label
-    ("file_scope_asm_sym_riprel.c", "linux-aarch64"), // x86-64 `sym(%rip)` displacement expressions
-    ("inline_asm_x64_align_above_section.c", "linux-aarch64"), // x86-64 alignment above the section default
-    ("inline_asm_x64_mmx_fpu.c", "linux-aarch64"),             // x86-64 MMX movq + fwait
-    ("inline_asm_x64_trap_site_org.c", "linux-aarch64"),       // x86-64 ud2 trap-table entry
-    ("inline_asm_x64_patch_site.c", "linux-aarch64"),          // x86-64 jmp %l jump-table entry
-    ("inline_asm_x64_m_global_call.c", "linux-aarch64"), // x86-64 indirect call through an "m" operand
-    ("inline_asm_a64_trap_site_labels.c", "linux-x64"),  // aarch64 brk trap-table entry
-    ("get_cpuid_leaf_checks.c", "linux-aarch64"),        // gcc's x86 <cpuid.h>, absent on aarch64
-];
+/// Whether the sweep builds `name` for `target`.
+fn swept(name: &str, target: &str) -> bool {
+    let bit = SMOKE_TARGETS
+        .iter()
+        .find(|t| t.0 == target)
+        .expect("a swept target")
+        .1;
+    row(name).kept_off() & bit == 0
+}
 
-/// Targets the sweep below builds every fixture for. Also the set the
-/// second column of `TARGET_SPECIFIC_ASM` must name.
-const SMOKE_TARGETS: &[&str] = &["linux-aarch64", "linux-x64"];
+/// The status `name` returns: its manifest status, or badc's own for a
+/// [`BADC_FIXTURES`] row.
+fn status(name: &str) -> i32 {
+    (BADC_FIXTURES.iter().find(|f| f.0 == name)).map_or(row(name).exit, |f| f.1)
+}
+
+/// The fixtures that link only at -O.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn needs_optimize() -> Vec<&'static str> {
+    let at_o = |f: &&Fixture| f.skipped.iter().any(|s| s.1 == manifest::NEEDS_O);
+    FIXTURES.iter().filter(at_o).map(|f| f.name).collect()
+}
+
+/// Targets the sweep below builds every fixture for, with their manifest bits.
+const SMOKE_TARGETS: &[(&str, u8)] = &[("linux-aarch64", CLI_A64), ("linux-x64", CLI_X64)];
 
 /// Absolute path of `tests/fixtures/c`.
 /// The flags a fixture pins for itself in a leading
@@ -202,83 +80,29 @@ fn fixtures_dir() -> PathBuf {
         .join("c")
 }
 
-/// An entry that excludes nothing fails nothing, so it survives the
-/// condition it was written for. This rejects the three shapes that
-/// go stale silently: an entry naming a fixture that is gone, a
-/// duplicate, and a `TARGET_SPECIFIC_ASM` entry the all-target
-/// `COMPILE_SKIPLIST` already short-circuits. The converse is normal:
-/// the sweep below discovers unregistered fixtures from the directory.
-/// The backend tables carry the existence check in
-/// `src/c5/tests/fixture_tables.rs`.
+/// A run-table entry naming a fixture that is gone, a duplicate, one with
+/// no status, and one the sweep does not build for this host's target all
+/// go stale silently, so each fails here. The manifest's own rows are
+/// checked by `src/c5/tests/fixture_tables.rs`.
 #[test]
 fn every_table_entry_names_a_fixture() {
     let dir = fixtures_dir();
     let mut bad: Vec<String> = Vec::new();
     let mut checked = 0usize;
-    for (i, name) in COMPILE_SKIPLIST.iter().enumerate() {
-        checked += 1;
-        if !dir.join(name).exists() {
-            bad.push(format!("COMPILE_SKIPLIST: {name}"));
-        }
-        if COMPILE_SKIPLIST[..i].contains(name) {
-            bad.push(format!("COMPILE_SKIPLIST: {name} listed twice"));
-        }
-    }
-    for (i, name) in DEAD_BRANCH_NEEDS_OPTIMIZE.iter().enumerate() {
-        checked += 1;
-        if !dir.join(name).exists() {
-            bad.push(format!("DEAD_BRANCH_NEEDS_OPTIMIZE: {name}"));
-        }
-        if DEAD_BRANCH_NEEDS_OPTIMIZE[..i].contains(name) {
-            bad.push(format!("DEAD_BRANCH_NEEDS_OPTIMIZE: {name} listed twice"));
-        }
-        if COMPILE_SKIPLIST.contains(name) {
-            bad.push(format!(
-                "DEAD_BRANCH_NEEDS_OPTIMIZE: {name} is also in COMPILE_SKIPLIST"
-            ));
-        }
-    }
-    for (i, (name, target)) in TARGET_SPECIFIC_ASM.iter().enumerate() {
-        checked += 1;
-        if !dir.join(name).exists() {
-            bad.push(format!("TARGET_SPECIFIC_ASM: {name}"));
-        }
-        if !SMOKE_TARGETS.contains(target) {
-            bad.push(format!(
-                "TARGET_SPECIFIC_ASM: {name} names unswept target {target}"
-            ));
-        }
-        if TARGET_SPECIFIC_ASM[..i].contains(&(name, target)) {
-            bad.push(format!(
-                "TARGET_SPECIFIC_ASM: {name} listed twice for {target}"
-            ));
-        }
-        if COMPILE_SKIPLIST.contains(name) {
-            bad.push(format!(
-                "TARGET_SPECIFIC_ASM: {name} is inert -- COMPILE_SKIPLIST already \
-                 excludes it from every target"
-            ));
-        }
-    }
-    for (i, (name, _)) in LINKED_IMAGE_RUN_FIXTURES.iter().enumerate() {
+    for (i, name) in LINKED_IMAGE_RUN_FIXTURES.iter().enumerate() {
         checked += 1;
         if !dir.join(name).exists() {
             bad.push(format!("LINKED_IMAGE_RUN_FIXTURES: {name}"));
         }
-        if LINKED_IMAGE_RUN_FIXTURES[..i]
-            .iter()
-            .any(|(n, _)| n == name)
-        {
+        if LINKED_IMAGE_RUN_FIXTURES[..i].contains(name) {
             bad.push(format!("LINKED_IMAGE_RUN_FIXTURES: {name} listed twice"));
         }
-        // A fixture the sweep never builds cannot be run either.
-        if COMPILE_SKIPLIST.contains(name) || DEAD_BRANCH_NEEDS_OPTIMIZE.contains(name) {
-            bad.push(format!(
-                "LINKED_IMAGE_RUN_FIXTURES: {name} is excluded from the sweep"
-            ));
+        if status(name) == NO_STATUS {
+            bad.push(format!("LINKED_IMAGE_RUN_FIXTURES: {name} has no status"));
         }
+        // A fixture the sweep never builds cannot be run either.
         if let Some(target) = host_smoke_target()
-            && TARGET_SPECIFIC_ASM.contains(&(name, target))
+            && !swept(name, target)
         {
             bad.push(format!(
                 "LINKED_IMAGE_RUN_FIXTURES: {name} does not build for {target}"
@@ -354,9 +178,6 @@ fn every_fixture_compiles_standalone_for_linux() {
     let mut attempts = 0usize;
     for fixture in &entries {
         let name = fixture.file_name().unwrap().to_str().unwrap();
-        if COMPILE_SKIPLIST.contains(&name) || DEAD_BRANCH_NEEDS_OPTIMIZE.contains(&name) {
-            continue;
-        }
         // A fixture states the flags it is compiled under in the same
         // `snapshot-flags:` directive the snapshot generator reads, so
         // one declaration drives both and neither can drift. `-c` names
@@ -366,8 +187,8 @@ fn every_fixture_compiles_standalone_for_linux() {
         if flags.iter().any(|f| f == "-c") {
             continue;
         }
-        for target in SMOKE_TARGETS.iter().copied() {
-            if TARGET_SPECIFIC_ASM.contains(&(name, target)) {
+        for (target, _) in SMOKE_TARGETS.iter().copied() {
+            if !swept(name, target) {
                 continue;
             }
             attempts += 1;
@@ -405,8 +226,8 @@ fn every_fixture_compiles_standalone_for_linux() {
     }
 }
 
-/// Fixtures the sweep above additionally *runs*, with the exit code each
-/// must produce.
+/// Fixtures the sweep above additionally *runs*; each must return its
+/// manifest status.
 ///
 /// The backend parity tables in `src/c5/tests/fixture_tables.rs` drive
 /// `emit_native_with_options`, which lays out and writes one image in a
@@ -431,121 +252,121 @@ fn every_fixture_compiles_standalone_for_linux() {
 ///
 /// Values are these programs' own exit codes, checked here rather than
 /// copied from another table, so a wrong one fails instead of drifting.
-const LINKED_IMAGE_RUN_FIXTURES: &[(&str, i32)] = &[
-    ("neon_raid6_checksum.c", 0),
-    ("goto_cleanup_scopes.c", 0),
-    ("scope_exit_storage.c", 0),
-    ("early_return_before_frame.c", 0),
-    ("inline_asm_stack_switch_spill.c", 0),
-    ("far_frame_slots.c", 0),
-    ("overaligned_region_storage.c", 0),
-    ("aggregate_copy_site_temps.c", 0),
-    ("aggregate_register_parts.c", 0),
-    ("call_result_in_place.c", 0),
-    ("atomic_orders.c", 0),
-    ("atomic_contention.c", 0),
-    ("atomic_operators_two_threads.c", 0),
-    ("data_reloc_one_past_end.c", 10),
-    ("constant_set_again_after_call.c", 0),
-    ("asm_register_outputs.c", 0),
+const LINKED_IMAGE_RUN_FIXTURES: &[&str] = &[
+    "neon_raid6_checksum.c",
+    "goto_cleanup_scopes.c",
+    "scope_exit_storage.c",
+    "early_return_before_frame.c",
+    "inline_asm_stack_switch_spill.c",
+    "far_frame_slots.c",
+    "overaligned_region_storage.c",
+    "aggregate_copy_site_temps.c",
+    "aggregate_register_parts.c",
+    "call_result_in_place.c",
+    "atomic_orders.c",
+    "atomic_contention.c",
+    "atomic_operators_two_threads.c",
+    "data_reloc_one_past_end.c",
+    "constant_set_again_after_call.c",
+    "asm_register_outputs.c",
     // An inline-asm section holding PC-relative fields against a text label
     // and a string operand, which only the object-then-link path relocates.
-    ("inline_asm_section_symbol_minus_label.c", 42),
-    ("static_init_cast_funcptr.c", 0),
-    ("static_init_paren_relocation.c", 0),
-    ("sys_addr_in_static_init.c", 42),
-    ("variadic_libc_fnptr_static_init.c", 0),
-    ("forward_fn_ptr_in_static_init.c", 0),
-    ("attributed_aggregate_align_floor.c", 0),
-    ("string_concat_encoding_prefix.c", 0),
-    ("utf8_string_prefix_ucn.c", 0),
-    ("extended_identifiers.c", 0),
-    ("overaligned_data_placement.c", 0),
-    ("overaligned_bss_placement.c", 0),
-    ("overaligned_type_placement.c", 0),
-    ("page_multiple_alignment.c", 0),
-    ("file_scope_asm_decls.c", 0),
-    ("file_scope_asm_label_binding.c", 42),
-    ("file_scope_asm_section_placement.c", 42),
-    ("file_scope_asm_rept_type_size.c", 42),
-    ("file_scope_asm_incbin.c", 0),
-    ("file_scope_asm_incbin_skip_count.c", 0),
-    ("file_scope_asm_weak_set.c", 0),
-    ("inline_asm_section_label.c", 42),
-    ("attribute_weak_alias.c", 0),
-    ("attribute_alias_keeps_declared_type.c", 0),
-    ("c99_float_math_and_vsscanf.c", 0),
-    ("weak_definition_not_inlined.c", 42),
-    ("weak_alias_call_not_inlined.c", 42),
-    ("weak_extern_data_address.c", 0),
-    ("tentative_array_definition.c", 0),
-    ("inline_result_as_a_later_site_argument.c", 0),
-    ("loop_edge_copy_over_every_register.c", 0),
-    ("tentative_array_sized_later.c", 0),
-    ("tentative_deferred_array_grows.c", 0),
-    ("tentative_definition_completed_later.c", 0),
-    ("thread_local_basic.c", 0),
-    ("thread_local_gnu.c", 0),
-    ("thread_local_initializer.c", 0),
-    ("thread_local_address_init.c", 0),
-    ("thread_local_per_thread.c", 0),
-    ("thread_local_address_per_thread.c", 0),
-    ("thread_local_image_alignment.c", 0),
-    ("thread_local_tentative_array.c", 0),
-    ("thread_local_tentative_completed_later.c", 0),
-    ("thread_local_aggregate_initializers.c", 0),
-    ("switch_jump_table_dense.c", 0),
-    ("switch_jump_table_sparse_kept.c", 0),
-    ("computed_goto_static_table.c", 0),
-    ("indirect_struct_return.c", 0),
-    ("hfa_struct_return.c", 0),
-    ("large_struct_copy.c", 0),
-    ("array_compound_literal_static_init.c", 0),
-    ("flex_array_member_static_init.c", 0),
-    ("packed_bitfield_repack.c", 0),
-    ("wide_string_literal_alignment.c", 0),
-    ("computed_include_pp_number.c", 0),
-    ("pragma_pack_bitfield_layout.c", 0),
-    ("pragma_pack_push_pop_forms.c", 0),
-    ("bitnot_promoted_compare.c", 0),
-    ("packed_bitfield_struct_by_value.c", 0),
-    ("addr_compare_disjoint_blocks.c", 0),
-    ("unsigned_bitwise_mixed_sign.c", 0),
-    ("dead_arm_static_callee.c", 0),
-    ("param_incoming_reg_constant_clobber.c", 0),
-    ("forward_enum_tag_redeclaration.c", 0),
-    ("seh_context_record.c", 0),
-    ("unwind_restores_callee_saved.c", 0),
-    ("unwind_from_epilogue.c", 0),
-    ("unwind_from_a_fault_in_each_frame_shape.c", 0),
-    ("seh_except_constant_filter.c", 0),
-    ("seh_except_filter.c", 0),
-    ("seh_finally.c", 0),
-    ("seh_nested_funclets.c", 0),
-    ("seh_in_named_code_section.c", 0),
-    ("named_code_section_bounds.c", 0),
-    ("named_data_section_bounds.c", 0),
-    ("unsigned_constant_to_floating.c", 0),
-    ("string_literal_address_constant.c", 0),
-    ("address_constant_through_cast.c", 0),
-    ("local_byte_array_init_converts.c", 0),
-    ("address_to_bool_initializer.c", 0),
-    ("address_constant_array_strides.c", 0),
-    ("const_object_address_read.c", 0),
-    ("const_bit_field_read.c", 0),
-    ("induction_variable_steps.c", 0),
-    ("wrap_signed.c", 0),
-    ("long_double_parameter_shapes.c", 0),
-    ("long_double_usual_conversions.c", 0),
-    ("long_double_call_shapes.c", 0),
-    ("long_double_math.c", 0),
-    ("declared_object_copied_whole.c", 0),
-    ("merged_chain_empty_edge_block.c", 0),
-    ("address_retested_after_calls.c", 0),
-    ("inlined_struct_return_lifetime.c", 0),
+    "inline_asm_section_symbol_minus_label.c",
+    "static_init_cast_funcptr.c",
+    "static_init_paren_relocation.c",
+    "sys_addr_in_static_init.c",
+    "variadic_libc_fnptr_static_init.c",
+    "forward_fn_ptr_in_static_init.c",
+    "attributed_aggregate_align_floor.c",
+    "string_concat_encoding_prefix.c",
+    "utf8_string_prefix_ucn.c",
+    "extended_identifiers.c",
+    "overaligned_data_placement.c",
+    "overaligned_bss_placement.c",
+    "overaligned_type_placement.c",
+    "page_multiple_alignment.c",
+    "file_scope_asm_decls.c",
+    "file_scope_asm_label_binding.c",
+    "file_scope_asm_section_placement.c",
+    "file_scope_asm_rept_type_size.c",
+    "file_scope_asm_incbin.c",
+    "file_scope_asm_incbin_skip_count.c",
+    "file_scope_asm_weak_set.c",
+    "inline_asm_section_label.c",
+    "attribute_weak_alias.c",
+    "attribute_alias_keeps_declared_type.c",
+    "c99_float_math_and_vsscanf.c",
+    "weak_definition_not_inlined.c",
+    "weak_alias_call_not_inlined.c",
+    "weak_extern_data_address.c",
+    "tentative_array_definition.c",
+    "inline_result_as_a_later_site_argument.c",
+    "loop_edge_copy_over_every_register.c",
+    "tentative_array_sized_later.c",
+    "tentative_deferred_array_grows.c",
+    "tentative_definition_completed_later.c",
+    "thread_local_basic.c",
+    "thread_local_gnu.c",
+    "thread_local_initializer.c",
+    "thread_local_address_init.c",
+    "thread_local_per_thread.c",
+    "thread_local_address_per_thread.c",
+    "thread_local_image_alignment.c",
+    "thread_local_tentative_array.c",
+    "thread_local_tentative_completed_later.c",
+    "thread_local_aggregate_initializers.c",
+    "switch_jump_table_dense.c",
+    "switch_jump_table_sparse_kept.c",
+    "computed_goto_static_table.c",
+    "indirect_struct_return.c",
+    "hfa_struct_return.c",
+    "large_struct_copy.c",
+    "array_compound_literal_static_init.c",
+    "flex_array_member_static_init.c",
+    "packed_bitfield_repack.c",
+    "wide_string_literal_alignment.c",
+    "computed_include_pp_number.c",
+    "pragma_pack_bitfield_layout.c",
+    "pragma_pack_push_pop_forms.c",
+    "bitnot_promoted_compare.c",
+    "packed_bitfield_struct_by_value.c",
+    "addr_compare_disjoint_blocks.c",
+    "unsigned_bitwise_mixed_sign.c",
+    "dead_arm_static_callee.c",
+    "param_incoming_reg_constant_clobber.c",
+    "forward_enum_tag_redeclaration.c",
+    "seh_context_record.c",
+    "unwind_restores_callee_saved.c",
+    "unwind_from_epilogue.c",
+    "unwind_from_a_fault_in_each_frame_shape.c",
+    "seh_except_constant_filter.c",
+    "seh_except_filter.c",
+    "seh_finally.c",
+    "seh_nested_funclets.c",
+    "seh_in_named_code_section.c",
+    "named_code_section_bounds.c",
+    "named_data_section_bounds.c",
+    "unsigned_constant_to_floating.c",
+    "string_literal_address_constant.c",
+    "address_constant_through_cast.c",
+    "local_byte_array_init_converts.c",
+    "address_to_bool_initializer.c",
+    "address_constant_array_strides.c",
+    "const_object_address_read.c",
+    "const_bit_field_read.c",
+    "induction_variable_steps.c",
+    "wrap_signed.c",
+    "long_double_parameter_shapes.c",
+    "long_double_usual_conversions.c",
+    "long_double_call_shapes.c",
+    "long_double_math.c",
+    "declared_object_copied_whole.c",
+    "merged_chain_empty_edge_block.c",
+    "address_retested_after_calls.c",
+    "inlined_struct_return_lifetime.c",
     // Stores to the C library's getopt state, a data import, which only the
     // object-then-link path writes correctly on ELF.
-    ("getopt_long_permutes_operands.c", 0),
+    "getopt_long_permutes_operands.c",
 ];
 
 /// The sweep's target for this host, or `None` when the host cannot
@@ -576,7 +397,8 @@ fn linked_image_fixtures_run_on_the_native_target() {
     let tmp_root = TempDir::new("badc-cli-run");
 
     let mut failures: Vec<String> = Vec::new();
-    for (name, expected) in LINKED_IMAGE_RUN_FIXTURES {
+    for name in LINKED_IMAGE_RUN_FIXTURES {
+        let expected = status(name);
         let pinned = snapshot_flags(&dir.join(name));
         for (tag, flags) in [("-O0", &[][..]), ("-O", &["-O"][..])] {
             let stem = name.trim_end_matches(".c");
@@ -600,7 +422,7 @@ fn linked_image_fixtures_run_on_the_native_target() {
             }
             match Command::new(&out).output() {
                 Ok(o) => match o.status.code() {
-                    Some(code) if code == *expected => {}
+                    Some(code) if code == expected => {}
                     Some(code) => failures.push(format!(
                         "{name} {tag}: expected exit {expected}, got {code}"
                     )),
@@ -1014,7 +836,7 @@ fn msvc_quoted_include_searches_the_including_files_directories() {
     );
 }
 
-// Each [`DEAD_BRANCH_NEEDS_OPTIMIZE`] fixture calls a declared-but-
+// Each fixture the manifest builds only at -O ([`NEEDS_O`]) calls a declared-but-
 // undefined function from a branch that is statically dead once the
 // enclosing helper inlines and its guard folds. Linking is the
 // assertion: a surviving call is an undefined reference. Both cross
@@ -1033,7 +855,7 @@ fn dead_branch_calls_are_eliminated_under_optimize() {
     let dir = TempDir::new("badc-deadbr");
     let root = fixtures_dir();
 
-    for name in DEAD_BRANCH_NEEDS_OPTIMIZE.iter().copied() {
+    for name in needs_optimize() {
         let src = root.join(name);
         let stem = name.trim_end_matches(".c");
         for target in ["linux-aarch64", "linux-x64"] {

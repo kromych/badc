@@ -729,7 +729,7 @@ fn build_and_run_fixture_with_options(name: &str, opts: NativeOptions, suffix: &
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let stem = name.trim_end_matches(".c");
-    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[name], opts)
+    build_and_run_with_options(&src, &format!("fixture-{stem}{suffix}"), &[], opts)
 }
 
 #[test]

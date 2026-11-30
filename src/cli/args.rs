@@ -193,6 +193,8 @@ pub(crate) struct Codegen {
     pub(crate) red_zone: bool,
     pub(crate) no_plt: bool,
     pub(crate) unroll_loops: bool,
+    pub(crate) vectorize_loops: bool,
+    pub(crate) vectorize_slp: bool,
     pub(crate) keep_local_labels: bool,
     pub(crate) min_function_alignment: u32,
     pub(crate) align_functions: u32,
@@ -241,6 +243,8 @@ impl Default for Codegen {
             red_zone: true,
             no_plt: false,
             unroll_loops: true,
+            vectorize_loops: true,
+            vectorize_slp: true,
             keep_local_labels: false,
             min_function_alignment: 1,
             align_functions: 1,
@@ -1956,6 +1960,18 @@ impl Parser {
             "-fno-unwind-tables" => code.unwind_tables = false,
             "-funroll-loops" => code.unroll_loops = true,
             "-fno-unroll-loops" => code.unroll_loops = false,
+            "-ftree-vectorize" => {
+                code.vectorize_loops = true;
+                code.vectorize_slp = true;
+            }
+            "-fno-tree-vectorize" => {
+                code.vectorize_loops = false;
+                code.vectorize_slp = false;
+            }
+            "-ftree-loop-vectorize" => code.vectorize_loops = true,
+            "-fno-tree-loop-vectorize" => code.vectorize_loops = false,
+            "-ftree-slp-vectorize" => code.vectorize_slp = true,
+            "-fno-tree-slp-vectorize" => code.vectorize_slp = false,
             // badc emits every atomic operation inline and never calls the
             // `__aarch64_*` helpers `-moutline-atomics` selects.
             "-mno-outline-atomics" => self.aarch64_args.push(arg.to_string()),
@@ -3451,6 +3467,8 @@ impl Codegen {
         opts.red_zone = self.red_zone;
         opts.no_plt = self.no_plt;
         opts.unroll_loops = self.unroll_loops;
+        opts.vectorize_loops = self.vectorize_loops;
+        opts.vectorize_slp = self.vectorize_slp;
         opts.min_function_alignment = self.min_function_alignment.max(self.align_functions);
         opts.branches_within_32b = self.branches_within_32b;
         opts.patchable_function_entry = self.patchable_function_entry;
@@ -5018,6 +5036,18 @@ mod tests {
             "a.c",
         ]);
         assert!(!cli.codegen.no_plt && cli.codegen.unroll_loops);
+        let cli = parse(&[X64, "-fno-tree-vectorize", "a.c"]);
+        assert!(!cli.codegen.vectorize_loops && !cli.codegen.vectorize_slp);
+        let cli = parse(&[X64, "-fno-tree-vectorize", "-ftree-slp-vectorize", "a.c"]);
+        assert!(!cli.codegen.vectorize_loops && cli.codegen.vectorize_slp);
+        let cli = parse(&[
+            X64,
+            "-fno-tree-slp-vectorize",
+            "-fno-tree-loop-vectorize",
+            "-ftree-vectorize",
+            "a.c",
+        ]);
+        assert!(cli.codegen.vectorize_loops && cli.codegen.vectorize_slp);
         parse(&[a64, "-mno-outline-atomics", "a.c"]);
         assert!(
             reject(&[X64, "-mno-outline-atomics", "a.c"])

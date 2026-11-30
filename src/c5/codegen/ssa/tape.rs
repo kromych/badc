@@ -141,6 +141,20 @@ fn rekey(k: &mut Keyed<'_>, remap: &[ValueId]) {
     }
 }
 
+/// Drop the relocation entries of the instructions `erased` marks, which a
+/// pass turned into `Undef` in place.
+pub(crate) fn drop_refs(func: &mut FunctionSsa, erased: &[bool]) {
+    let k = keyed(func);
+    for table in [
+        &mut *k.extern_call_refs,
+        &mut *k.extern_imm_code_refs,
+        &mut *k.extern_imm_data_refs,
+        &mut *k.extern_tls_refs,
+    ] {
+        table.retain(|&(v, _)| !erased.get(v as usize).copied().unwrap_or(false));
+    }
+}
+
 /// A tape built beside a function's own, an instruction at a time. Each
 /// instruction names the old one it is, if any, so [`Rebuild::install`]
 /// carries every table keyed by value id: a rebuild that fills the tape's

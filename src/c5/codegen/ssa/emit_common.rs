@@ -3802,6 +3802,24 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         pipeline.run("passes::if_convert::run", &mut ssa_funcs, |funcs| {
             super::super::passes::if_convert::run(funcs, target);
         });
+        if native.vectorize_loops || native.vectorize_slp {
+            let x86_features = if native.x86_features != crate::c5::X86Features::NONE {
+                native.x86_features
+            } else {
+                program.x86_features
+            };
+            let vec_opts = super::super::passes::vectorize::Options {
+                target,
+                x86_features,
+                strict_align: native.strict_align,
+                no_fp_regs: native.no_fp_regs || program.no_fp_regs,
+                loops: native.vectorize_loops,
+                slp: native.vectorize_slp,
+            };
+            pipeline.run("passes::vectorize::run", &mut ssa_funcs, |funcs| {
+                super::super::passes::vectorize::run(funcs, vec_opts, &objects);
+            });
+        }
         b.late_opt_passes(&mut ssa_funcs, pipeline);
         // Rewrite `CallIndirect`-of-`ImmCode` pairs the passes since the
         // inline run exposed -- the post-inline promotions and the

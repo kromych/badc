@@ -9544,9 +9544,11 @@ void pull(void) {\n\
                 .filter(|l| l.contains("Load {") && l.contains(disp) && !l.ends_with("-> -"))
                 .count()
         };
-        for disp in ["disp=0,", "disp=8,", "disp=16,"] {
-            assert_eq!(live(disp), 1, "{target:?} {disp}\n{dump}");
-        }
+        // `x` and `y` pair into one `V128` load at `disp=0,`; `bi`'s copy
+        // moves before the loop, leaving `bj`'s alone in the body.
+        assert_eq!(live("disp=0,"), 1, "{target:?} disp=0,\n{dump}");
+        assert_eq!(live("disp=8,"), 0, "{target:?} disp=8,\n{dump}");
+        assert_eq!(live("disp=16,"), 1, "{target:?} disp=16,\n{dump}");
         assert_eq!(live("disp=48,"), 1, "{target:?}\n{dump}");
     }
 }
@@ -10963,4 +10965,150 @@ double one(const double *x) { double t = x[0]; return reals(1, 2, 3, 4, 5, 6, 7,
     let insns = x64(SRC, "one");
     let moves = |i: &&X64Insn| i.op == 0x0F28 && i.reg_form();
     assert_eq!(insns.iter().filter(moves).count(), 0, "{insns:x?}");
+}
+
+/// Straight-line (SLP) vectorization pairs `nbody`'s adjacent `x`/`y` and
+/// `vx`/`vy` double lanes into `V128` loads, FMAs and stores on both targets,
+/// sharing `[dx, dy]` between `bi` and `bj` and coalescing the accumulator
+/// on AArch64 without extra `mov.16b` copies.
+#[test]
+fn slp_pairs_nbody_velocity_and_position_updates_on_both_targets() {
+    const SRC: &str = "struct body { double x, y, z, vx, vy, vz, mass; };\n\
+double sqrt(double);\n\
+void advance(struct body *b, int n, double dt) {\n\
+    for (int i = 0; i < n; i++) {\n\
+        struct body *bi = &b[i];\n\
+        for (int j = i + 1; j < n; j++) {\n\
+            struct body *bj = &b[j];\n\
+            double dx = bi->x - bj->x, dy = bi->y - bj->y, dz = bi->z - bj->z;\n\
+            double d2 = dx * dx + dy * dy + dz * dz;\n\
+            double mag = dt / (d2 * sqrt(d2));\n\
+            double mi = bi->mass * mag, mj = bj->mass * mag;\n\
+            bi->vx -= dx * mj; bi->vy -= dy * mj; bi->vz -= dz * mj;\n\
+            bj->vx += dx * mi; bj->vy += dy * mi; bj->vz += dz * mi;\n\
+        }\n\
+    }\n\
+    for (int i = 0; i < n; i++) {\n\
+        b[i].x += dt * b[i].vx;\n\
+        b[i].y += dt * b[i].vy;\n\
+        b[i].z += dt * b[i].vz;\n\
+    }\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let dump = crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(
+            usize::MAX,
+            usize::MAX,
+            || ssa_dump_for(SRC, "advance", target, true),
+        );
+        let v128_stores = dump
+            .lines()
+            .filter(|l| l.contains("Store {") && l.contains("kind=V128"))
+            .count();
+        // `bi->vxy`, `bj->vxy`, and `b[i].xy` each become one `V128` store.
+        assert_eq!(v128_stores, 3, "{target:?}\n{dump}");
+        // Shared `[dx, dy]` is computed once as a 16-byte `Fsub` `VecBinop`.
+        let fsub_vec = dump
+            .lines()
+            .filter(|l| l.contains("VecBinop { op=Fsub, lane=F64, bytes=16"))
+            .count();
+        assert_eq!(fsub_vec, 1, "{target:?}\n{dump}");
+    }
+    // On AArch64, the accumulating `fmla` / `fmls` rows coalesce their
+    // destination with the loaded `V128` accumulator, emitting zero `orr`
+    // (`mov.16b`) register copies.
+    let words = a64(SRC, "advance");
+    let mov_v16b = words
+        .iter()
+        .filter(|&&w| (w & 0xFFE0_FC00) == 0x4EA0_1C00)
+        .count();
+    assert_eq!(mov_v16b, 0, "unexpected mov.16b in advance: {words:08x?}");
+
+    // On x86-64 (AVX2 baseline), four adjacent `double` lanes pair into one
+    // 32-byte `V256` load, add and store.
+    const QUAD_F64: &str = "struct d4 { double a, b, c, d; };\n\
+void add4(struct d4 *restrict r, const struct d4 *restrict x, const struct d4 *restrict y) {\n\
+    r->a = x->a + y->a; r->b = x->b + y->b;\n\
+    r->c = x->c + y->c; r->d = x->d + y->d;\n\
+}\n";
+    let x64_dump = ssa_dump_for(QUAD_F64, "add4", Target::LinuxX64, true);
+    assert!(
+        x64_dump.contains("Store {") && x64_dump.contains("kind=V256"),
+        "expected V256 store on x86-64:\n{x64_dump}"
+    );
+}
+
+/// End-to-end execution check for SLP across `double`, `float`, `int`,
+/// narrow `short` C integer promotion (`(a + b) >> 3`), and intervening
+/// aliasing stores.
+#[test]
+fn slp_preserves_semantics_across_lanes_promotions_and_aliasing() {
+    const SRC: &str = "struct pair { double x, y; };\n\
+struct quadf { float a, b, c, d; };\n\
+struct quadi { int a, b, c, d; };\n\
+__attribute__((noinline)) void step_pair(struct pair *restrict p, const struct pair *restrict q, double k) {\n\
+    p->x -= (p->x - q->x) * k;\n\
+    p->y -= (p->y - q->y) * k;\n\
+}\n\
+__attribute__((noinline)) void quad_f32(struct quadf *restrict out, const struct quadf *restrict x, const struct quadf *restrict y) {\n\
+    out->a = -(x->a * y->a);\n\
+    out->b = -(x->b * y->b);\n\
+    out->c = -(x->c * y->c);\n\
+    out->d = -(x->d * y->d);\n\
+}\n\
+__attribute__((noinline)) void quad_i32(struct quadi *restrict out, const struct quadi *restrict x, const struct quadi *restrict y) {\n\
+    out->a = (x->a + y->a) << 2;\n\
+    out->b = (x->b + y->b) << 2;\n\
+    out->c = (x->c + y->c) << 2;\n\
+    out->d = (x->d + y->d) << 2;\n\
+}\n\
+__attribute__((noinline)) void narrow_promo(short *restrict out, const short *restrict x, const short *restrict y) {\n\
+    out[0] = (short)((x[0] + y[0]) >> 3);\n\
+    out[1] = (short)((x[1] + y[1]) >> 3);\n\
+    out[2] = (short)((x[2] + y[2]) >> 3);\n\
+    out[3] = (short)((x[3] + y[3]) >> 3);\n\
+    out[4] = (short)((x[4] + y[4]) >> 3);\n\
+    out[5] = (short)((x[5] + y[5]) >> 3);\n\
+    out[6] = (short)((x[6] + y[6]) >> 3);\n\
+    out[7] = (short)((x[7] + y[7]) >> 3);\n\
+}\n\
+__attribute__((noinline)) void may_alias(struct pair *p, struct pair *q) {\n\
+    p->x = p->x + 1.0;\n\
+    q->y = 99.0;\n\
+    p->y = p->y + 2.0;\n\
+}\n\
+int main(void) {\n\
+    struct pair p = { 10.0, 20.0 }, q = { 2.0, 4.0 };\n\
+    step_pair(&p, &q, 0.5);\n\
+    if (p.x != 6.0 || p.y != 12.0) return 1;\n\
+    struct quadf xf = { 1.5f, -2.0f, 3.0f, 4.5f }, yf = { 2.0f, 3.0f, -4.0f, 2.0f }, of;\n\
+    quad_f32(&of, &xf, &yf);\n\
+    if (of.a != -3.0f || of.b != 6.0f || of.c != 12.0f || of.d != -9.0f) return 2;\n\
+    struct quadi xi = { 1, -5, 10, 100 }, yi = { 2, 3, -4, 25 }, oi;\n\
+    quad_i32(&oi, &xi, &yi);\n\
+    if (oi.a != 12 || oi.b != -8 || oi.c != 24 || oi.d != 500) return 3;\n\
+    short xs[8] = { 20000, -20000, 100, 7, 30000, -30000, 0, 15 };\n\
+    short ys[8] = { 20000, -20000, 28, 9, 30000, -30000, 8, 1 };\n\
+    short os[8];\n\
+    narrow_promo(os, xs, ys);\n\
+    if (os[0] != 5000 || os[1] != -5000 || os[4] != 7500 || os[5] != -7500) return 4;\n\
+    struct pair same = { 1.0, 2.0 };\n\
+    may_alias(&same, &same);\n\
+    if (same.x != 2.0 || same.y != 101.0) return 5;\n\
+    return 0;\n\
+}\n";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
 }

@@ -5040,6 +5040,14 @@ pub struct NativeOptions {
     /// `-funroll-loops` / `-fno-unroll-loops`: whether `-O` fully unrolls
     /// a constant-trip loop.
     pub unroll_loops: bool,
+    /// `-ftree-loop-vectorize` / `-fno-tree-loop-vectorize` (and
+    /// `-ftree-vectorize` / `-fno-tree-vectorize`): whether `-O` vectorizes
+    /// counted loops.
+    pub vectorize_loops: bool,
+    /// `-ftree-slp-vectorize` / `-fno-tree-slp-vectorize` (and
+    /// `-ftree-vectorize` / `-fno-tree-vectorize`): whether `-O` pairs
+    /// isomorphic straight-line scalar lanes into SIMD operations.
+    pub vectorize_slp: bool,
     /// Position-independent relocatable output (`-fPIC` / `-fpic`).
     /// A switch table then emits in the label-difference form the
     /// final images use -- no absolute relocation reaches the object,
@@ -5598,6 +5606,8 @@ impl NativeOptions {
             red_zone: true,
             no_plt: false,
             unroll_loops: true,
+            vectorize_loops: true,
+            vectorize_slp: true,
             pic: false,
             pie: false,
             pic_link: false,

@@ -223,7 +223,12 @@ fn fold_chained_adds(func: &mut FunctionSsa) {
             continue;
         };
         let inner = match func.insts[lhs as usize] {
-            Inst::Extend { value, .. } | Inst::Copy { value, .. } => value,
+            Inst::Copy { value, .. }
+            | Inst::Extend {
+                value,
+                kind: LoadKind::I32,
+                nsw: true,
+            } => value,
             _ => lhs,
         };
         if let Inst::BinopI {
@@ -247,7 +252,12 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         return None;
     }
     let strip_ext = |v: ValueId| match func.insts[v as usize] {
-        Inst::Extend { value, .. } | Inst::Copy { value, .. } => value,
+        Inst::Copy { value, .. }
+        | Inst::Extend {
+            value,
+            kind: LoadKind::I32 | LoadKind::U32,
+            ..
+        } => value,
         _ => v,
     };
     let binop_imm = |v: ValueId| -> Option<(crate::c5::ir::BinOp, ValueId, i64)> {

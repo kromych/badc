@@ -1121,25 +1121,35 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             }
         }
         Inst::StoreLocal {
-            off, disp, value, ..
+            off,
+            disp,
+            value,
+            kind,
+            ..
         } => {
             if let Some(base) = frame.slot_addr(*off) {
                 let a = (base as i64).wrapping_add(i64::from(*disp)) as usize;
+                let w = kind.object_bytes() as usize;
                 if frame.is_addr[*value as usize] {
                     mem.ctfe_addr_slots.insert(a);
                 } else {
-                    mem.ctfe_addr_slots.remove(&a);
+                    mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
                 }
             }
         }
         Inst::Store {
-            addr, disp, value, ..
+            addr,
+            disp,
+            value,
+            kind,
+            ..
         } => {
             let a = frame.regs[*addr as usize].wrapping_add(i64::from(*disp)) as usize;
+            let w = kind.object_bytes() as usize;
             if frame.is_addr[*value as usize] {
                 mem.ctfe_addr_slots.insert(a);
             } else {
-                mem.ctfe_addr_slots.remove(&a);
+                mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
             }
         }
         Inst::StoreIndexed {
@@ -1149,6 +1159,7 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             disp,
             index_ext,
             value,
+            kind,
             ..
         } => {
             let idx_val = match index_ext {
@@ -1159,11 +1170,25 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             let a = frame.regs[*base as usize]
                 .wrapping_add(idx_val.wrapping_mul(i64::from(*scale)))
                 .wrapping_add(i64::from(*disp)) as usize;
+            let w = kind.object_bytes() as usize;
             if frame.is_addr[*value as usize] {
                 mem.ctfe_addr_slots.insert(a);
             } else {
-                mem.ctfe_addr_slots.remove(&a);
+                mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
             }
+        }
+        Inst::Mcpy { dst, src, size, .. } => {
+            let d = frame.regs[*dst as usize] as usize;
+            let s = frame.regs[*src as usize] as usize;
+            let sz = frame.regs[*size as usize].max(0) as usize;
+            let copied: Vec<usize> = mem
+                .ctfe_addr_slots
+                .range(s..s.saturating_add(sz))
+                .map(|&p| d + (p - s))
+                .collect();
+            mem.ctfe_addr_slots
+                .retain(|&p| p < d || p >= d.saturating_add(sz));
+            mem.ctfe_addr_slots.extend(copied);
         }
         Inst::Call { .. } | Inst::CallIndirect { .. } => {
             frame.is_addr[idx] = mem.ctfe_ret_is_addr;

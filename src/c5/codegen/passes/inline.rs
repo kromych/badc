@@ -4899,8 +4899,14 @@ fn call_site_counts(funcs: &[FunctionSsa]) -> BTreeMap<usize, usize> {
 /// (`Imm` or local `ImmData`) at some parameter position, with at least two
 /// distinct constant values across sites.
 fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
-    // Per callee -> per param -> Option<(first_const, has_second_distinct)>
-    let mut info: BTreeMap<usize, Vec<Option<(i64, bool)>>> = BTreeMap::new();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ParamConst {
+        Unseen,
+        One(i64),
+        Distinct,
+        NonConst,
+    }
+    let mut info: BTreeMap<usize, Vec<ParamConst>> = BTreeMap::new();
     for f in funcs {
         let foreign_data: BTreeSet<ValueId> =
             f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
@@ -4913,7 +4919,9 @@ fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
                 args,
                 ..
             } = &**call;
-            let entry = info.entry(*target_pc).or_insert_with(|| vec![None; args.len()]);
+            let entry = info
+                .entry(*target_pc)
+                .or_insert_with(|| vec![ParamConst::Unseen; args.len()]);
             if entry.len() > args.len() {
                 entry.truncate(args.len());
             }
@@ -4928,59 +4936,21 @@ fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
                         _ => None,
                     }
                 };
-                match (*slot, cval) {
-                    (Some((first, _)), Some(k)) if first != k => *slot = Some((first, true)),
-                    (Some(_), Some(_)) => {}
-                    (None, Some(k)) => *slot = Some((k, false)),
-                    (_, None) => *slot = Some((0, false)), // poisoned by non-const below
-                }
-            }
-        }
-    }
-    // Re-check cleanly: a parameter qualifies only if EVERY site passed a constant
-    // and at least two distinct values appeared.
-    let mut non_const: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
-    for f in funcs {
-        let foreign_data: BTreeSet<ValueId> =
-            f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
-        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-            let Inst::Call { target_pc, call } = &f.insts[v as usize]
-            else {
-                continue;
-            };
-            let CallOperands {
-                args,
-                ..
-            } = &**call;
-            let nc = non_const
-                .entry(*target_pc)
-                .or_insert_with(|| vec![false; args.len()]);
-            for (pi, flag) in nc.iter_mut().enumerate() {
-                if pi >= args.len() {
-                    *flag = true;
-                    continue;
-                }
-                let a = args[pi];
-                let is_const = a != NO_VALUE
-                    && match f.insts[a as usize] {
-                        Inst::Imm(_) => true,
-                        Inst::ImmData(_) => !foreign_data.contains(&a),
-                        _ => false,
-                    };
-                if !is_const {
-                    *flag = true;
-                }
+                *slot = match (*slot, cval) {
+                    (ParamConst::NonConst, _) | (_, None) => ParamConst::NonConst,
+                    (ParamConst::Unseen, Some(k)) => ParamConst::One(k),
+                    (ParamConst::One(first), Some(k)) if first != k => ParamConst::Distinct,
+                    (s, Some(_)) => s,
+                };
             }
         }
     }
     info.into_iter()
         .filter_map(|(pc, slots)| {
-            let nc = non_const.get(&pc)?;
-            let qualifies = slots
-                .iter()
-                .enumerate()
-                .any(|(pi, s)| matches!(s, Some((_, true))) && !nc.get(pi).copied().unwrap_or(true));
-            qualifies.then_some(pc)
+            slots
+                .into_iter()
+                .any(|s| s == ParamConst::Distinct)
+                .then_some(pc)
         })
         .collect()
 }

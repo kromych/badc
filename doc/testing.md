@@ -80,8 +80,12 @@ macOS, `native_elf` on Linux ARM64, `native_elf_x64` on Linux x86-64,
 on Linux, macOS ARM64, and Windows x64 and ARM64, where it runs the PE tables
 less the fixtures `src/c5/tests/jit.rs` lists. The two PE modules also run under Wine with
 `BADC_RUN_WINE=1`. The expected exit codes are in
-`src/c5/tests/fixture_tables.rs`; each was measured from gcc and clang builds
-of the fixture.
+`src/c5/tests/fixture_manifest.rs`, one row a fixture, which
+`tests/cli_fixture_smoke.rs` includes as well; each was measured from gcc and
+clang builds of the fixture, and a negative one is the signal that ends the
+program. A row names the runners it stays off with a reason, and the runners
+it has not been run on; `src/c5/tests/fixture_tables.rs` derives each
+runner's table and pins how many rows each has not run.
 
 The `tests/cli_*.rs` suites run the `badc` binary: fixtures built through the
 driver, the assembler, the linker, `-M` dependency output, `-g` options and

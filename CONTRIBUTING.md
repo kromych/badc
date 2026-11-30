@@ -42,12 +42,15 @@ was run to verify it. This page lists what that takes.
 
 - Every bug fix and feature adds a regression test that fails without the
   change and passes with it. Check both before opening the pull request.
-- Register the test where it runs on the targets the change affects. The
-  fixture tables are in `src/c5/tests/fixture_tables.rs`: `NATIVE_FIXTURES`
-  (macOS), `NATIVE_ELF_FIXTURES` and `NATIVE_ELF_X64_FIXTURES` (Linux),
-  `NATIVE_PE_X64_FIXTURES` and `NATIVE_PE_ARM64_FIXTURES` (Windows), and
-  `JIT_FIXTURES` (the JIT on Linux and macOS; on Windows it runs the PE
-  tables). A Windows fix tested only on Linux is not tested.
+- Register a fixture with one row of `FIXTURES` in
+  `src/c5/tests/fixture_manifest.rs`: its status, and the runners it stays
+  off (`.skip(RUNNERS, why)`) or has not been run on (`.unverified(RUNNERS)`,
+  whose count per runner is pinned). The runners are `NATIVE` (macOS),
+  `ELF` and `ELF_X64` (Linux), `PE_X64` and `PE_ARM64` (Windows), `JIT`, and
+  the CLI sweep's `CLI_A64` and `CLI_X64`. Each native runner and the JIT
+  have an ignored `unverified_fixtures_report` test that runs the rows
+  still unverified on the host and prints which return their status. A
+  Windows fix tested only on Linux is not tested.
 - Expected values come from a reference compiler (gcc, clang, or MSVC on
   Windows), not from badc's own output.
 - Cover the rule, not only the reported case: the other flags, widths, types,

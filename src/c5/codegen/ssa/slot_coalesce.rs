@@ -1540,6 +1540,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
     Moves {
         cells: cells.collect(),
         runs: runs.collect(),
+        movable: Some((-total, -1 - floor)),
     }
 }
 
@@ -1589,6 +1590,9 @@ fn slot_accesses(
 pub(crate) struct Moves<T> {
     cells: BTreeMap<i64, T>,
     runs: BTreeMap<i64, (i64, T)>,
+    /// In the report, the movable slots `lo..=hi`: one with no entry was
+    /// dropped and has no storage.
+    movable: Option<(i64, i64)>,
 }
 
 impl<T: Copy> Moves<T> {
@@ -1610,8 +1614,10 @@ impl<T: Copy> Moves<T> {
         (off <= hi).then_some((to, off - lo))
     }
 
+    /// Whether the pass left the frame as it was. A repack that kept no
+    /// slot still reports the ones it dropped.
     pub(crate) fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.runs.is_empty()
+        self.cells.is_empty() && self.runs.is_empty() && self.movable.is_none()
     }
 }
 
@@ -1622,9 +1628,17 @@ impl Moves<i64> {
 }
 
 impl Moves<Option<i64>> {
-    /// `None` for a slot the pass left where it was.
+    /// `None` for a slot the pass left where it was, `Some(None)` for one
+    /// with no frame address of its own: on shared storage, or dropped.
     pub(crate) fn get(&self, off: i64) -> Option<Option<i64>> {
-        self.find(off).map(|(to, k)| to.map(|to| to + k))
+        let dropped = || {
+            self.movable
+                .filter(|&(lo, hi)| (lo..=hi).contains(&off))
+                .map(|_| None)
+        };
+        self.find(off)
+            .map(|(to, k)| to.map(|to| to + k))
+            .or_else(dropped)
     }
 }
 
@@ -1990,6 +2004,11 @@ mod tests {
         assert_eq!(f.locals, 1);
         assert!(matches!(f.insts[0], Inst::LocalAddr(-1)));
         assert_eq!(map.get(-7), Some(Some(-1)));
+        assert_eq!(
+            [-5, -4, -1].map(|slot| map.get(slot)),
+            [Some(None); 3],
+            "dropped"
+        );
         assert_eq!(map.cells.len() + map.runs.len(), 1);
 
         let mut f = build();
@@ -2280,6 +2299,19 @@ mod tests {
             [Some(None), Some(None), Some(Some(-2)), Some(Some(-1))]
         );
         assert_eq!((map.cells.len(), map.runs.len()), (2, 1));
+    }
+
+    /// A compact repack that keeps no slot still reports the slots it
+    /// dropped, so their debug locations go rather than name the frame
+    /// that no longer holds them.
+    #[test]
+    fn a_repack_that_keeps_no_slot_reports_the_dropped_ones() {
+        let mut f = one_block(alloc::vec![Inst::Imm(0)], 0, 3);
+        let map = coalesce(&mut f, true, false);
+        assert_eq!(f.locals, 0);
+        assert!(!map.is_empty());
+        assert_eq!([-3, -2, -1].map(|slot| map.get(slot)), [Some(None); 3]);
+        assert_eq!([0, -4].map(|slot| map.get(slot)), [None; 2], "not movable");
     }
 
     /// An aggregate is one entry of the report whatever its size, and each

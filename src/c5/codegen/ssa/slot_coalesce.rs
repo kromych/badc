@@ -912,7 +912,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> BTreeMap<i64
 
     // Interfering slots take distinct colors: greedily in slot order over
     // the interference matrix, or by spans where the matrix would not fit.
-    let (color, ncolors) = if n.saturating_mul(words) > MATRIX_MAX {
+    let (color, ncolors) = if n.saturating_mul(words) > MATRIX_MAX || spans_forced() {
         #[cfg(test)]
         SPANNED.with(|n| n.set(n.get() + 1));
         color_by_spans(f, &slot_bit, (&exposed, &stores), &live_out)
@@ -1621,6 +1621,34 @@ impl LiveOut {
 /// The words of scalar interference matrix [`coalesce`] builds, 32 MiB:
 /// 16,384 slots. A function of more colors its slots by their spans.
 const MATRIX_MAX: usize = 1 << 22;
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    static SPANS_FORCED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Run `f` with this thread coloring every function's scalar slots by
+/// spans, as a function past [`MATRIX_MAX`] is.
+#[cfg(feature = "std")]
+#[allow(dead_code)]
+pub(crate) fn with_spans<R>(f: impl FnOnce() -> R) -> R {
+    let prior = SPANS_FORCED.with(|c| c.replace(true));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPANS_FORCED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(prior);
+    f()
+}
+
+fn spans_forced() -> bool {
+    #[cfg(feature = "std")]
+    return SPANS_FORCED.with(|c| c.get());
+    #[cfg(not(feature = "std"))]
+    false
+}
 
 /// The scalar slots' interference, a symmetric bit row a slot. Each block
 /// is walked backward from its live-out set: a `StoreLocal`'s slot interferes

@@ -67,7 +67,7 @@ blocks, and in `src/c5/tests/`, one module per subject. The main modules:
 | `programs` | fixtures from `tests/fixtures/c/` run in the interpreter with pointer tracking on, checked by exit code |
 | `intrinsics` | `argv`, environment variables and writes to the standard streams, in the interpreter |
 | `pointer_tracking` | the interpreter's allocation checks |
-| `native`, `native_elf`, `native_elf_x64`, `native_pe_x64`, `native_pe_arm64` | fixtures compiled for one target, run at `-O0` and at `-O`, checked by exit code |
+| `native`, `native_elf`, `native_elf_x64`, `native_pe_x64`, `native_pe_arm64` | fixtures compiled for one target, run at `-O0` and at `-O`, and at both again the way an outsized function compiles -- values and phis spilled ahead of the register coloring, stack slots colored by spans (`fixture_parity_with_values_crowded_out`) -- checked by exit code |
 | `jit` | the same fixtures through the in-process JIT |
 | `linker`, `relocatable` | linking objects, and merging them with `-r` |
 | `reloc_golden` | the bytes and relocations of each fixture's object, pinned by digest |

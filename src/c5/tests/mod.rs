@@ -699,6 +699,15 @@ where
     parity_failures_in(fixture_permits(), corpus, check)
 }
 
+/// Run `f` compiling the way only an outsized function is compiled: every
+/// value and phi spilled ahead of the register coloring where more than
+/// `bounds` are live, so each lowering reads its operands from stack slots,
+/// and the scalar stack slots colored by spans.
+pub(crate) fn crowded<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
+    use crate::c5::codegen::ssa::{reg_alloc::with_crowd_bounds, slot_coalesce::with_spans};
+    with_crowd_bounds(bounds, || with_spans(f))
+}
+
 /// [`parity_failures`] under the permits of `pool`.
 fn parity_failures_in<T, F>(pool: &FixturePermits, corpus: &[(&str, T)], check: F) -> Vec<String>
 where

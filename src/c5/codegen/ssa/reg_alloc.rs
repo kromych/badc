@@ -5544,9 +5544,35 @@ std::thread_local! {
 /// eight times its usual width; a loop carrying thousands has no other.
 const PHI_CROWD_BOUND: usize = 8 * CROWD_BOUND;
 
-/// [`CROWD_BOUND`] and [`PHI_CROWD_BOUND`], or under `codegen_test` the
-/// `<n>,<m>` of `BADC_CROWD_BOUNDS`, for a suite run with all crowded out.
+#[cfg(feature = "std")]
+std::thread_local! {
+    static CROWD_OVERRIDE: core::cell::Cell<Option<(usize, usize)>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// Run `f` with this thread's crowd bounds set, as
+/// [`with_pool_size_override`] sets the register caps.
+#[cfg(feature = "std")]
+#[allow(dead_code)]
+pub(crate) fn with_crowd_bounds<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
+    let prior = CROWD_OVERRIDE.with(|cell| cell.replace(Some(bounds)));
+    struct Restore(Option<(usize, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CROWD_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(prior);
+    f()
+}
+
+/// [`CROWD_BOUND`] and [`PHI_CROWD_BOUND`], or a thread's override, or
+/// under `codegen_test` the `<n>,<m>` of `BADC_CROWD_BOUNDS`.
 fn crowd_bounds() -> (usize, usize) {
+    #[cfg(feature = "std")]
+    if let Some(bounds) = CROWD_OVERRIDE.with(|cell| cell.get()) {
+        return bounds;
+    }
     #[cfg(feature = "codegen_test")]
     if let Ok(v) = std::env::var("BADC_CROWD_BOUNDS")
         && let Some((n, m)) = v.split_once(',')

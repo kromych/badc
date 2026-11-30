@@ -754,19 +754,39 @@ fn fixture_parity() {
 
 #[test]
 fn fixture_parity_native_optimized() {
+    parity_under("-O", true, None);
+}
+
+/// The fixtures at both levels the way [`super::crowded`] compiles.
+#[test]
+fn fixture_parity_with_values_crowded_out() {
+    parity_under("-O0c", false, Some((4, 6)));
+    parity_under("-Oc", true, Some((4, 6)));
+}
+
+/// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
+/// of `crowd` when it gives them.
+fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
     if !host_can_run_pe() {
-        eprintln!("skip fixture_parity_native_optimized: no PE runner on this host");
+        eprintln!("skip fixture parity ({label}): no PE runner on this host");
         return;
     }
-    let opts = NativeOptions::new().with_optimize();
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
     let failures = super::parity_failures(NATIVE_PE_ARM64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture_with_options(name, opts.clone(), "-O");
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
         (!outcome.matches(*expected))
-            .then(|| format!("{name} (-O): expected {expected}, got {outcome:?}"))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
     });
     assert!(
         failures.is_empty(),
-        "{} of {} PE/aarch64 fixtures regressed under -O:\n  {}",
+        "{} of {} PE/aarch64 fixtures regressed under {label}:\n  {}",
         failures.len(),
         NATIVE_PE_ARM64_FIXTURES.len(),
         failures.join("\n  ")

@@ -3541,45 +3541,31 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                 &param_ranges,
             );
         });
-        // The interprocedural constants again, over the folded bodies: an
-        // argument that only an inlined helper or a collapsed loop made
-        // constant reaches its out-of-line callee now, and that callee's
-        // branches fold on it, to a fixed point. Each round seeds a
-        // parameter no earlier round did, so the rounds are finite.
-        pipeline.run(
-            "passes::ipa_const_param::run post-fold",
-            &mut ssa_funcs,
-            |funcs| {
-                use super::super::passes::{ipa_const_param, simplify_branches};
-                loop {
-                    let escaping = ipa_const_param::escaping_functions(funcs, program, target);
-                    let before: alloc::vec::Vec<u64> =
-                        funcs.iter().map(|f| f.const_params).collect();
-                    ipa_const_param::run(funcs, &escaping);
-                    let seeded: alloc::collections::BTreeSet<usize> = funcs
-                        .iter()
-                        .zip(&before)
-                        .filter(|(f, b)| f.const_params != **b)
-                        .map(|(f, _)| f.ent_pc)
-                        .collect();
-                    if seeded.is_empty() {
-                        break;
-                    }
-                    simplify_branches::run_with_const_data_on(funcs, program, &param_ranges, |f| {
-                        seeded.contains(&f.ent_pc)
-                    });
-                }
-            },
-        );
         // Unified IPSCCP + purity lattice + memoized opportunistic CTFE to a
-        // fixed point: folds pure constant-argument calls and propagates
-        // return/parameter constants and ranges across the call graph.
+        // fixed point: subsumes post-fold `ipa_const_param` by propagating
+        // parameter/return constants, ranges, `AddrConst`/`ConstData` loads,
+        // and pure constant-argument calls across the call graph in one pass.
         pipeline.run("passes::ipsccp::run", &mut ssa_funcs, |funcs| {
             let res = super::super::passes::ipsccp::run(funcs, program, target);
-            if res.rewrites > 0 {
-                for (pc, ranges) in res.param_ranges {
-                    param_ranges.entry(pc).or_insert(ranges);
+            let mut ranges_tightened = false;
+            for (pc, ranges) in res.param_ranges {
+                match param_ranges.get_mut(&pc) {
+                    Some(existing) if existing.len() == ranges.len() => {
+                        for (e, r) in existing.iter_mut().zip(ranges) {
+                            let m = e.meet(r);
+                            if m != *e {
+                                *e = m;
+                                ranges_tightened = true;
+                            }
+                        }
+                    }
+                    _ => {
+                        param_ranges.insert(pc, ranges);
+                        ranges_tightened = true;
+                    }
                 }
+            }
+            if res.rewrites > 0 || ranges_tightened {
                 super::super::passes::simplify_branches::run_with_const_data(
                     funcs,
                     program,

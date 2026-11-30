@@ -4251,8 +4251,19 @@ fn inline_caller(
             .extend(spliced_tls_refs.iter().copied());
     }
 
-    // Single-block flat splice complete. Now splice the remaining
-    // multi-block inlinable Call sites, bounded by a generous step cap to
+    let spliced = splice_multi_block(caller, callees, facts, placement);
+    any_change || spliced
+}
+
+/// Splice `caller`'s multi-block call sites, round by round, and report
+/// whether any was spliced.
+fn splice_multi_block(
+    caller: &mut FunctionSsa,
+    callees: &CandidateSet<'_, '_>,
+    facts: &FactsMap,
+    placement: &mut SlotPlacement<'_>,
+) -> bool {
+    // The multi-block inlinable Call sites, bounded by a generous step cap to
     // keep runaway expansion in check. `splice_sites` shifts caller block
     // ids past each split block; every block-id reference the caller can
     // hold moves with it: phi incoming predecessors and `Inst::BlockAddr`,
@@ -4393,7 +4404,7 @@ fn inline_caller(
         );
         spliced = true;
     }
-    any_change || spliced
+    spliced
 }
 
 /// Inline eligible callees across every function in `funcs`. A

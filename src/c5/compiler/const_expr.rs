@@ -2819,120 +2819,30 @@ impl Compiler {
     /// for any other shape: no chain to a non-pointer, a chain ending at an
     /// array, aggregate or `long double`, an index outside the object, or
     /// bytes a relocation patches other than a whole address.
-    /// Fold a `.field` / `[i]` member chain starting from a staged constant
-    /// struct in `self.data` (e.g. a struct-returning `constexpr` call).
-    fn fold_staged_struct_member(&mut self, mut off: i64, mut ty: i64) -> Result<ConstVal, C5Error> {
-        let mut dims: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
-        let mut bits: Option<(u32, u32, usize)> = None;
-        let mut function = false;
-        loop {
-            if self.lex.tk == Token::Dot && dims.is_empty() && is_struct_value_ty(ty) {
-                self.next()?;
-                if self.lex.tk != Token::Id {
-                    return Err(self.compile_err(Code::SYNTAX, "field name expected after `.`"));
-                }
-                let name = &self.symbols[self.lex.curr_id_idx].name;
-                let field = self.structs[struct_id_of(ty)]
-                    .fields
-                    .iter()
-                    .find(|f| &f.name == name)
-                    .map(|f| {
-                        let b = (f.bit_width > 0).then_some((
-                            f.bit_offset,
-                            f.bit_width,
-                            f.bit_unit_size as usize,
-                        ));
-                        let f_dims = if !f.array_dims.is_empty() {
-                            f.array_dims.clone()
-                        } else if f.array_size > 0 {
-                            alloc::vec![f.array_size]
-                        } else {
-                            alloc::vec::Vec::new()
-                        };
-                        (f.offset as i64, f.ty, f_dims, b, f.fn_ptr_indirection == 1)
-                    });
-                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field else {
-                    return Err(self.compile_err(
-                        Code::CONSTANT_EXPRESSION,
-                        "unknown struct member in constant expression",
-                    ));
-                };
-                (off, ty, dims, bits, function) = (off + f_off, f_ty, f_dims, f_bits, f_fn);
-                self.next()?;
-            } else if self.lex.tk == Token::Brak && !dims.is_empty() {
-                self.next()?;
-                let n = self.parse_const_expr_cond_val()?.as_int();
-                if self.lex.tk != ']' || n < 0 || n >= dims[0] {
-                    return Err(self.compile_err(
-                        Code::CONSTANT_EXPRESSION,
-                        "constant subscript out of range",
-                    ));
-                }
-                self.next()?;
-                let row: i64 = dims[1..].iter().product();
-                off += n * row * self.size_of_type(ty) as i64;
-                dims.remove(0);
-            } else {
-                break;
-            }
-        }
-        let size = self.size_of_type(ty);
-        if let Some((bit, width, unit)) = bits {
-            self.read_const_bits(false, off as usize, unit, bit, width, ty)
-        } else {
-            self.read_const_slot(false, off as usize, size, (ty, function))
-        }
-        .ok_or_else(|| {
-            self.compile_err(
-                Code::CONSTANT_EXPRESSION,
-                "struct member cannot be folded as a constant scalar",
-            )
-        })
-    }
-
-    fn try_fold_const_object_read(&mut self) -> Result<Option<ConstVal>, C5Error> {
-        let idx = self.lex.curr_id_idx;
-        let s = &self.symbols[idx];
-        // A block-scope static is complete at its declaration; a file-scope
-        // object without an initializer yet may still receive one. A
-        // block-scope automatic `constexpr` aggregate/array reads from its
-        // staged constant image in `self.data`.
-        let (mut off, mut ty, tls) = if s.class == Token::Loc as i64
-            && s.is_constexpr
-            && let Some(img_off) = s.constexpr_image_offset
-        {
-            (img_off as i64, s.type_, false)
-        } else {
-            let initialized = s.has_initializer || s.entity_record.is_some();
-            if s.class != Token::Glo as i64
-                || !s.storage_is_const
-                || !initialized
-                || s.runtime_initialized
-                || s.is_extern_decl
-            {
-                return Ok(None);
-            }
-            (s.val, s.type_, s.is_thread_local)
-        };
+    /// Walk a `[i]` / `.field` member chain rooted at `(off, ty, dims)` in
+    /// `self.object_image(tls)` and read the resulting scalar value. Returns
+    /// `Ok(None)` when the chain fails to resolve to a foldable scalar.
+    fn walk_const_member_chain(
+        &mut self,
+        mut off: i64,
+        mut ty: i64,
+        mut dims: alloc::vec::Vec<i64>,
+        mut function: bool,
+        tls: bool,
+        require_step_for_non_ptr: bool,
+    ) -> Result<Option<ConstVal>, C5Error> {
         let dims_of = |dims: &[i64], size: i64| match (dims.is_empty(), size) {
             (false, _) => dims.to_vec(),
             (true, 0) => alloc::vec::Vec::new(),
             (true, n) => alloc::vec![n],
         };
-        let mut function = s.fn_ptr_indirection == 1;
-        let mut dims = dims_of(&s.array_dims, s.array_size);
-        let cp = self.init_checkpoint();
-        self.next()?;
-        let mut steps = 0;
-        // The last member read, when it is a bit-field: its bit offset,
-        // width and storage-unit size in bytes at `off`.
+        let mut steps = 0usize;
         let mut bits: Option<(u32, u32, usize)> = None;
         loop {
             if self.lex.tk == Token::Brak && !dims.is_empty() {
                 self.next()?;
                 let n = self.parse_const_expr_cond_val()?.as_int();
                 if self.lex.tk != ']' || n < 0 || n >= dims[0] {
-                    self.restore_init_checkpoint(cp);
                     return Ok(None);
                 }
                 self.next()?;
@@ -2950,7 +2860,7 @@ impl Compiler {
                 } else {
                     None
                 };
-                let field = field.map(|f| {
+                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field.map(|f| {
                     let b = (f.bit_width > 0).then_some((
                         f.bit_offset,
                         f.bit_width,
@@ -2963,9 +2873,7 @@ impl Compiler {
                         b,
                         f.fn_ptr_indirection == 1,
                     )
-                });
-                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field else {
-                    self.restore_init_checkpoint(cp);
+                }) else {
                     return Ok(None);
                 };
                 (off, ty, dims, bits, function) = (off + f_off, f_ty, f_dims, f_bits, f_fn);
@@ -2977,8 +2885,7 @@ impl Compiler {
         }
         let size = self.size_of_type(ty);
         let scalar = is_pointer_ty(ty) || (!is_struct_ty(ty) && !is_long_double_ty(ty));
-        // A bare name reads through the scalar path above, except a pointer.
-        let read = if (steps == 0 && !is_pointer_ty(ty))
+        let read = if (require_step_for_non_ptr && steps == 0 && !is_pointer_ty(ty))
             || !dims.is_empty()
             || !scalar
             || !(1..=8).contains(&size)
@@ -2991,7 +2898,50 @@ impl Compiler {
         } else {
             self.read_const_slot(tls, off as usize, size, (ty, function))
         };
-        let Some(v) = read else {
+        Ok(read)
+    }
+
+    /// Fold a `.field` / `[i]` member chain starting from a staged constant
+    /// struct in `self.data` (e.g. a struct-returning `constexpr` call).
+    fn fold_staged_struct_member(&mut self, off: i64, ty: i64) -> Result<ConstVal, C5Error> {
+        self.walk_const_member_chain(off, ty, alloc::vec::Vec::new(), false, false, false)?
+            .ok_or_else(|| {
+                self.compile_err(
+                    Code::CONSTANT_EXPRESSION,
+                    "struct member cannot be folded as a constant scalar",
+                )
+            })
+    }
+
+    fn try_fold_const_object_read(&mut self) -> Result<Option<ConstVal>, C5Error> {
+        let idx = self.lex.curr_id_idx;
+        let s = &self.symbols[idx];
+        let (off, ty, tls) = if s.class == Token::Loc as i64
+            && s.is_constexpr
+            && let Some(img_off) = s.constexpr_image_offset
+        {
+            (img_off as i64, s.type_, false)
+        } else {
+            let initialized = s.has_initializer || s.entity_record.is_some();
+            if s.class != Token::Glo as i64
+                || !s.storage_is_const
+                || !initialized
+                || s.runtime_initialized
+                || s.is_extern_decl
+            {
+                return Ok(None);
+            }
+            (s.val, s.type_, s.is_thread_local)
+        };
+        let function = s.fn_ptr_indirection == 1;
+        let dims = match (s.array_dims.is_empty(), s.array_size) {
+            (false, _) => s.array_dims.clone(),
+            (true, 0) => alloc::vec::Vec::new(),
+            (true, n) => alloc::vec![n],
+        };
+        let cp = self.init_checkpoint();
+        self.next()?;
+        let Some(v) = self.walk_const_member_chain(off, ty, dims, function, tls, true)? else {
             self.restore_init_checkpoint(cp);
             return Ok(None);
         };

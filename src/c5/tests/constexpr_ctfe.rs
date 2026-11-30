@@ -124,6 +124,9 @@ fn c23_constexpr_constraints_and_representability() {
     assert_c23_err("constexpr unsigned int u = -1;\n", "not representable");
     assert_c23_err("constexpr signed char c = 200;\n", "not representable");
     assert_c23_err("constexpr int x = 1.5;\n", "not representable");
+    assert_c23_err("constexpr long x = 9223372036854775808.0;\n", "out of range");
+    assert_c23_err("constexpr unsigned int a[1] = { -1 };\n", "not representable");
+    assert_c23_err("constexpr signed char b[] = { 200 };\n", "not representable");
     assert_c23_err("int g = 1; constexpr int *p = &g;\n", "null pointer");
 
     // Block-scope non-constant initializer.

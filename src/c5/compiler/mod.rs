@@ -2387,6 +2387,10 @@ pub struct Compiler {
     /// produce one `FunctionSsa` per source function. Order
     /// matches function-definition order.
     pub(super) finished_functions: Vec<super::ast::FinishedFunction>,
+    /// Memoized lowered SSA bodies for frontend `constexpr` CTFE calls, keyed
+    /// by `FinishedFunction::ent_pc` so repeated CTFE calls do not re-walk
+    /// every function in the unit.
+    pub(super) ctfe_ssa_cache: alloc::collections::BTreeMap<usize, Vec<super::ir::FunctionSsa>>,
 
     /// Synthesized `FunctionSsa` entries for parser-emitted
     /// helpers that aren't built from source (sys-trampolines).
@@ -3580,6 +3584,7 @@ impl Compiler {
             expr_enums: alloc::collections::BTreeMap::new(),
             ast_vstack: Vec::new(),
             finished_functions: Vec::new(),
+            ctfe_ssa_cache: alloc::collections::BTreeMap::new(),
             synthetic_ssa_funcs: Vec::new(),
             pending_local_init_ast: None,
             pending_local_aggregate_ast: None,

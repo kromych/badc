@@ -5133,16 +5133,30 @@ impl Compiler {
         reloc: InitElemReloc,
         elem_ty: i64,
     ) -> Result<(), C5Error> {
-        if self.constexpr_init > 0
-            && matches!(
-                reloc,
-                InitElemReloc::Data(_) | InitElemReloc::Code(_) | InitElemReloc::Label(_)
-            )
-        {
-            return Err(self.compile_err(
-                Code::CONSTANT_EXPRESSION,
-                "`constexpr` pointer initializer must be a null pointer constant",
-            ));
+        if self.constexpr_init > 0 {
+            match reloc {
+                InitElemReloc::Data(_) | InitElemReloc::Code(_) | InitElemReloc::Label(_) => {
+                    return Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "`constexpr` pointer initializer must be a null pointer constant",
+                    ));
+                }
+                InitElemReloc::Float64Bits => {
+                    let cv = super::const_expr::ConstVal::float(
+                        f64::from_bits(value as u64),
+                        elem_ty,
+                    );
+                    self.check_constexpr_representable(&cv, elem_ty)?;
+                }
+                InitElemReloc::None => {
+                    let cv = super::const_expr::ConstVal::Int {
+                        val: value,
+                        ty: elem_ty,
+                        enumeration: None,
+                    };
+                    self.check_constexpr_representable(&cv, elem_ty)?;
+                }
+            }
         }
         let kept = self.init_reloc_for(reloc, elem_ty)?;
         let bits = self.to_storage_bits(value, reloc, elem_ty);

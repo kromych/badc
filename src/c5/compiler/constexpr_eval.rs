@@ -174,7 +174,18 @@ impl Compiler {
                         "`constexpr` floating-point value is not representable in integer type",
                     ));
                 }
-                if *f < min as f64 || *f > max as f64 {
+                // `i64::MAX as f64` rounds up to 2^63 and `u64::MAX as f64`
+                // rounds up to 2^64, so 64-bit targets must use strict `<`.
+                let out_of_range = if bytes == 8 {
+                    if unsigned {
+                        *f < 0.0 || *f >= 18446744073709551616.0
+                    } else {
+                        *f < -9223372036854775808.0 || *f >= 9223372036854775808.0
+                    }
+                } else {
+                    *f < min as f64 || *f > max as f64
+                };
+                if out_of_range {
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
                         "`constexpr` floating-point value is out of range for target integer type",
@@ -329,16 +340,18 @@ impl Compiler {
             mutable_ranges.push((off, off + 8));
         }
 
-        // Lower defined functions in the unit so the callee and any pure helper
-        // functions it calls can execute in the SSA VM.
+        // Lower any newly finished functions into `ctfe_ssa_cache` so repeated
+        // `constexpr` calls do not re-walk every function in the unit.
         let named = super::super::irgen::NamedRefs {
             weak: false,
             interposable: false,
             got_calls: false,
         };
-        let mut ssa_funcs = Vec::with_capacity(self.finished_functions.len());
         let mut callee_err: Option<C5Error> = None;
         for f in &self.finished_functions {
+            if self.ctfe_ssa_cache.contains_key(&f.ent_pc) {
+                continue;
+            }
             match super::super::irgen::walk_function(
                 f,
                 &self.symbols,
@@ -351,8 +364,10 @@ impl Compiler {
                 (self.x86_features, self.no_fp_regs),
             ) {
                 Ok((ssa, funclets)) => {
-                    ssa_funcs.push(ssa);
-                    ssa_funcs.extend(funclets);
+                    let mut group = Vec::with_capacity(1 + funclets.len());
+                    group.push(ssa);
+                    group.extend(funclets);
+                    self.ctfe_ssa_cache.insert(f.ent_pc, group);
                 }
                 Err(e) if f.ent_pc == entry_pc => {
                     callee_err = Some(self.compile_err(
@@ -366,6 +381,11 @@ impl Compiler {
         if let Some(e) = callee_err {
             return Err(e);
         }
+        let ssa_funcs: Vec<super::super::ir::FunctionSsa> = self
+            .ctfe_ssa_cache
+            .values()
+            .flat_map(|g| g.iter().cloned())
+            .collect();
 
         let cfg = super::super::vm::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,

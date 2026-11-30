@@ -771,28 +771,6 @@ pub(crate) fn borrow_regs<const N: usize>(
     Ok(out)
 }
 
-/// Byte width of an integer load kind, and whether it sign-extends.
-fn int_load_shape(kind: LoadKind) -> (u32, bool) {
-    match kind {
-        LoadKind::I64 => (8, false),
-        LoadKind::I32 => (4, true),
-        LoadKind::U32 => (4, false),
-        LoadKind::I16 => (2, true),
-        LoadKind::U16 => (2, false),
-        LoadKind::I8 => (1, true),
-        LoadKind::U8 => (1, false),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => (0, false),
-    }
-}
-
 /// Lower an integer load at `[rn + disp]` whose address is proven only
 /// `align`-aligned into accesses no wider than that, into `rd`. The
 /// pieces compose zero-extended; a signed kind is sign-extended after.
@@ -805,7 +783,7 @@ fn emit_narrow_load(
     align: u32,
     fixed: super::FixedRegs,
 ) -> Emit {
-    let (width, signed) = int_load_shape(kind);
+    let (width, signed) = kind.int_shape();
     let [acc, tmp] = borrow_regs::<2>(&[rn.0, rd.0], fixed, "a load split to its alignment")?;
     emit(code, enc_str_pre(acc, Reg(31), -16));
     emit(code, enc_str_pre(tmp, Reg(31), -16));

@@ -5,7 +5,9 @@
 //! (`x86_64/emit.rs`, `aarch64/emit.rs`) don't carry parallel
 //! copies. The assembler this file used to hold is `c5::asm`.
 
+use super::super::ir::{FunctionSsa, Inst, ValueId};
 use super::code_buf::CodeBuf;
+use super::reg_alloc::{Allocation, Place};
 use super::sve_alloc::PredPlace;
 use crate::c5::diag::{Code, Diagnostic, Sink};
 
@@ -2266,6 +2268,116 @@ pub(crate) fn frame_outlives_no_address(func: &super::super::ir::FunctionSsa) ->
         .iter()
         .any(|i| matches!(i, super::super::ir::Inst::LocalAddr(_)))
         && !uses_dynamic_alloca(func)
+}
+
+/// A step `y = x + k` whose flags answer the branch ending its block
+/// ([`flag_steps`]), and the comparison those flags answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlagStep<C> {
+    /// The flag-setting add or subtract, of the low words when `w32`.
+    Sets { w32: bool },
+    /// A comparison the step's flags answer with the condition: no code.
+    Answered(C),
+}
+
+/// The target side of [`flag_steps`].
+pub(crate) trait FlagStepTarget {
+    type Cond: Copy;
+    /// The condition of `y == 0`, of `y != 0`, and of the borrow of a
+    /// decrement `y = x - 1` and its absence: a borrow exactly when `x == 0`,
+    /// that is when `y == -1`.
+    const EQ: Self::Cond;
+    const NE: Self::Cond;
+    const BORROW: Self::Cond;
+    const NO_BORROW: Self::Cond;
+    /// Whether the flags [`super::reg_alloc::flags_survive`] asks after are
+    /// x86-64's.
+    const X86: bool;
+    /// Whether a step's operand in `place` is a register the step takes.
+    fn takes_reg(place: Place) -> bool;
+    /// Whether the step's add or subtract encodes `k`.
+    fn encodes(k: i64) -> bool;
+    /// Whether the comparison at `v` tests the low words.
+    fn narrow_cmp(alloc: &Allocation, v: ValueId) -> bool;
+}
+
+/// Steps `y = x + k` whose flags answer the branch ending their block: a
+/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
+/// with 0 -- reads the zero flag, and `y != -1` of `y = x - 1` reads the
+/// borrow, which `x != 0` rules out. Nothing is emitted between the step
+/// and its comparison, and nothing after the step sets the flags. A
+/// low-word test takes the 32-bit form, which only a step whose upper half
+/// nothing reads may.
+pub(crate) fn flag_steps<T: FlagStepTarget>(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+) -> alloc::vec::Vec<Option<FlagStep<T::Cond>>> {
+    use super::super::ir::{BinOp, Terminator};
+    let mut out = alloc::vec![None; func.insts.len()];
+    let step = |y: ValueId| match func.insts[y as usize] {
+        Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        } => Some((lhs, rhs_imm)),
+        Inst::BinopI {
+            op: BinOp::Sub,
+            lhs,
+            rhs_imm,
+        } => rhs_imm.checked_neg().map(|k| (lhs, k)),
+        _ => None,
+    };
+    let silent = |u: ValueId| inst_emits_nothing(&func.insts[u as usize], u, alloc);
+    let in_reg =
+        |v: ValueId| T::takes_reg(alloc.places.get(v as usize).copied().unwrap_or(Place::None));
+    for (b, block) in func.blocks.iter().enumerate().skip(1) {
+        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
+            continue;
+        };
+        if !block.inst_range.contains(&cond) {
+            continue;
+        }
+        let (y, answer, w32) = if alloc.branch_fused.get(cond as usize) == Some(&true) {
+            let Inst::BinopI {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                lhs: y,
+                rhs_imm,
+            } = func.insts[cond as usize]
+            else {
+                continue;
+            };
+            if !block.inst_range.contains(&y) || y >= cond || !(y + 1..cond).all(silent) {
+                continue;
+            }
+            let decrement = step(y).is_some_and(|(_, k)| k == -1);
+            let cc = match (rhs_imm, op) {
+                (0, BinOp::Eq) => T::EQ,
+                (0, _) => T::NE,
+                (-1, BinOp::Eq) if decrement => T::BORROW,
+                (-1, _) if decrement => T::NO_BORROW,
+                _ => continue,
+            };
+            (y, Some(cc), T::narrow_cmp(alloc, cond))
+        } else {
+            let keeps = |u: ValueId| {
+                silent(u) || super::reg_alloc::flags_survive(&func.insts[u as usize], T::X86)
+            };
+            if !(cond + 1..block.inst_range.end).all(keeps) {
+                continue;
+            }
+            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
+            (cond, None, low_word)
+        };
+        let Some((x, k)) = step(y) else { continue };
+        if !T::encodes(k) || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
+            continue;
+        }
+        out[y as usize] = Some(FlagStep::Sets { w32 });
+        if let Some(cc) = answer {
+            out[cond as usize] = Some(FlagStep::Answered(cc));
+        }
+    }
+    out
 }
 
 /// Whether `inst` lowers to no machine code and records nothing: a phi,

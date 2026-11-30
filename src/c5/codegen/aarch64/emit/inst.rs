@@ -1113,89 +1113,32 @@ pub(super) fn emit_post_indexed(
     Some(Ok(()))
 }
 
-/// An add or subtract of an immediate whose flags the branch ending its
-/// block reads ([`flag_steps`]), and the comparison those flags answer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FlagStep {
-    /// `adds` / `subs`, of the low words when `w32`.
-    Sets { w32: bool },
-    /// A comparison the step's flags answer with the condition: no code.
-    Answered(Cond),
+/// The AArch64 side of [`super::ssa::emit_common::flag_steps`]: `adds`
+/// and `subs` set Z, and clear C on a borrow.
+pub(super) struct A64Steps;
+
+impl super::ssa::emit_common::FlagStepTarget for A64Steps {
+    type Cond = Cond;
+    const EQ: Cond = Cond::Eq;
+    const NE: Cond = Cond::Ne;
+    const BORROW: Cond = Cond::Lo;
+    const NO_BORROW: Cond = Cond::Hs;
+    const X86: bool = false;
+    fn takes_reg(place: Place) -> bool {
+        matches!(place, Place::IntReg(r) if r != 31)
+    }
+    fn encodes(k: i64) -> bool {
+        k.unsigned_abs() < 4096
+    }
+    fn narrow_cmp(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
+        super::arith::narrow_cmp(alloc, v)
+    }
 }
 
-/// Steps `y = x + k` whose flags answer the branch ending their block: a
-/// zero test of `y` -- the branch condition itself or a fused `==` / `!=`
-/// with 0 -- reads Z, and `y != -1` of `y = x - 1` reads C, set exactly
-/// when `x != 0`. Nothing is emitted between the step and its comparison,
-/// and nothing after the step sets the flags. A low-word test takes the
-/// 32-bit form, which only a step whose upper half nothing reads may.
+pub(super) type FlagStep = super::ssa::emit_common::FlagStep<Cond>;
+
 pub(super) fn flag_steps(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option<FlagStep>> {
-    use super::super::ir::ValueId;
-    let mut out = alloc::vec![None; func.insts.len()];
-    let step = |y: ValueId| match func.insts[y as usize] {
-        Inst::BinopI {
-            op: BinOp::Add,
-            lhs,
-            rhs_imm,
-        } => Some((lhs, rhs_imm)),
-        Inst::BinopI {
-            op: BinOp::Sub,
-            lhs,
-            rhs_imm,
-        } => rhs_imm.checked_neg().map(|k| (lhs, k)),
-        _ => None,
-    };
-    let silent =
-        |u: ValueId| super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc);
-    let in_reg = |v: ValueId| matches!(place_of(alloc, v), Place::IntReg(r) if r != 31);
-    for (b, block) in func.blocks.iter().enumerate().skip(1) {
-        let (Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. }) = block.terminator else {
-            continue;
-        };
-        if !block.inst_range.contains(&cond) {
-            continue;
-        }
-        let (y, answer, w32) = if alloc.branch_fused.get(cond as usize) == Some(&true) {
-            let Inst::BinopI {
-                op: op @ (BinOp::Eq | BinOp::Ne),
-                lhs: y,
-                rhs_imm,
-            } = func.insts[cond as usize]
-            else {
-                continue;
-            };
-            if !block.inst_range.contains(&y) || y >= cond || !(y + 1..cond).all(silent) {
-                continue;
-            }
-            let decrement = step(y).is_some_and(|(_, k)| k == -1);
-            let cc = match (rhs_imm, op) {
-                (0, BinOp::Eq) => Cond::Eq,
-                (0, _) => Cond::Ne,
-                (-1, BinOp::Eq) if decrement => Cond::Lo,
-                (-1, _) if decrement => Cond::Hs,
-                _ => continue,
-            };
-            (y, Some(cc), narrow_cmp(alloc, cond))
-        } else {
-            let keeps = |u: ValueId| {
-                silent(u) || super::ssa::reg_alloc::flags_survive(&func.insts[u as usize], false)
-            };
-            if !(cond + 1..block.inst_range.end).all(keeps) {
-                continue;
-            }
-            let low_word = func.low_word_tests.get(b).copied().unwrap_or(false);
-            (cond, None, low_word)
-        };
-        let Some((x, k)) = step(y) else { continue };
-        if k.unsigned_abs() >= 4096 || !in_reg(y) || !in_reg(x) || (w32 && !alloc.high_dead(y)) {
-            continue;
-        }
-        out[y as usize] = Some(FlagStep::Sets { w32 });
-        if let Some(cc) = answer {
-            out[cond as usize] = Some(FlagStep::Answered(cc));
-        }
-    }
-    out
+    super::ssa::emit_common::flag_steps::<A64Steps>(func, alloc)
 }
 
 /// The step or comparison [`flag_steps`] marked; `None` for any other

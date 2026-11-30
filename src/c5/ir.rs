@@ -1396,6 +1396,13 @@ impl LoadKind {
             | LoadKind::SvePredicate => None,
         }
     }
+
+    /// An integer kind's byte width and whether it sign-extends; `(0,
+    /// false)` for the floating and vector kinds.
+    pub(crate) fn int_shape(self) -> (u32, bool) {
+        let signed = matches!(self, LoadKind::I32 | LoadKind::I16 | LoadKind::I8);
+        (u32::from(self.int_bytes().unwrap_or(0)), signed)
+    }
 }
 
 /// How much of an indexed access's `index` forms the address: all 64

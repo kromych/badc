@@ -1033,14 +1033,7 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             let Some(base) = materialize_int(code, place_of(alloc, *addr), S0, frame) else {
                 return fail("Load: addr Place not int reg / spill");
             };
-            super::encode::emit_mi(
-                code,
-                Mnem::Cmp,
-                int_load_shape(*kind).0 as u8,
-                base,
-                *disp,
-                0,
-            );
+            super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, *disp, 0);
         }
         Inst::LoadLocal {
             off, disp, kind, ..
@@ -1049,14 +1042,7 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             let Ok(disp) = i32::try_from(bytes + i64::from(*disp)) else {
                 return fail("LoadLocal: offset doesn't fit in disp32");
             };
-            super::encode::emit_mi(
-                code,
-                Mnem::Cmp,
-                int_load_shape(*kind).0 as u8,
-                base,
-                disp,
-                0,
-            );
+            super::encode::emit_mi(code, Mnem::Cmp, kind.int_shape().0 as u8, base, disp, 0);
         }
         Inst::LoadIndexed {
             base,
@@ -1072,7 +1058,7 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
                 return fail("LoadIndexed: base / index not int reg / spill");
             };
             let operand = (rbase, rindex, *scale, disp);
-            super::encode::emit_mi_sib(code, Mnem::Cmp, int_load_shape(*kind).0 as u8, operand, 0);
+            super::encode::emit_mi_sib(code, Mnem::Cmp, kind.int_shape().0 as u8, operand, 0);
         }
         _ => return fail("zero test: not a load"),
     }
@@ -1212,7 +1198,7 @@ pub(super) fn emit_abs_indexed(
             scale,
             kind,
             ..
-        } => (*base, *index, *scale, int_load_shape(*kind).0),
+        } => (*base, *index, *scale, kind.int_shape().0),
         Inst::StoreIndexed {
             base,
             index,
@@ -1320,7 +1306,7 @@ pub(super) fn emit_pc_rel(
         let Inst::Load { kind, .. } = inst else {
             return fail("zero test: not a load");
         };
-        let width = int_load_shape(*kind).0 as u8;
+        let width = kind.int_shape().0 as u8;
         let field = super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Rip, 0);
         record(code, field);
         return Ok(());
@@ -1857,28 +1843,6 @@ fn narrow_borrow(avoid: &[u8]) -> Reg {
     unreachable!("narrow access: no free borrow register")
 }
 
-/// Byte width of an integer load kind, and whether it sign-extends.
-fn int_load_shape(kind: LoadKind) -> (u32, bool) {
-    match kind {
-        LoadKind::I64 => (8, false),
-        LoadKind::I32 => (4, true),
-        LoadKind::U32 => (4, false),
-        LoadKind::I16 => (2, true),
-        LoadKind::U16 => (2, false),
-        LoadKind::I8 => (1, true),
-        LoadKind::U8 => (1, false),
-        LoadKind::F32
-        | LoadKind::F64
-        | LoadKind::F80
-        | LoadKind::F128
-        | LoadKind::V128
-        | LoadKind::V256
-        | LoadKind::V512
-        | LoadKind::SveVector
-        | LoadKind::SvePredicate => (0, false),
-    }
-}
-
 /// Compose `width` bytes at `[base + disp]`, whose address is proven
 /// only `align`-aligned, into `acc`, which is not `base`.
 #[allow(clippy::too_many_arguments)]
@@ -1911,7 +1875,7 @@ fn emit_narrow_load(
     kind: LoadKind,
     align: u32,
 ) {
-    let (width, signed) = int_load_shape(kind);
+    let (width, signed) = kind.int_shape();
     emit_narrow_compose(code, frame, acc, base, disp, width, align, &[rd.0]);
     match (signed, width) {
         (true, 4) => super::encode::emit_movsxd_r_r(code, rd, acc),

@@ -210,6 +210,12 @@ impl Compiler {
         target_offset: i64,
         is_thread_local: bool,
     ) -> Result<(), C5Error> {
+        if self.constexpr_init > 0 {
+            return Err(self.compile_err(
+                Code::CONSTANT_EXPRESSION,
+                "`constexpr` pointer initializer must be a null pointer constant",
+            ));
+        }
         // `is_thread_local` is the slot's storage, not the target's.
         self.reject_load_time_addr_const(target_idx)?;
         // A block-scope static's address anchors to its emission record;
@@ -696,6 +702,9 @@ impl Compiler {
         // C99 6.6 constant expression, which converts to the object's type
         // as if by assignment (6.7.8p11).
         let cv = self.parse_const_expr_cond_val()?;
+        if self.constexpr_init > 0 {
+            self.check_constexpr_representable(&cv, var_ty)?;
+        }
         let zero = matches!(cv, ConstVal::Int { val: 0, .. });
         self.check_constant_init_conversion(var_ty, target_fn, cv.expr_ty(), (zero, false), at)?;
         if let ConstVal::Int { val, ty, .. } = cv {

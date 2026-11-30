@@ -249,6 +249,10 @@ impl RuntimeInitStores {
         }
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
     /// Whether a staged store writes a byte of `[lo, hi)`.
     fn writes_into(&self, lo: i64, hi: i64) -> bool {
         let below = self.written.range(..hi).next_back();
@@ -5129,6 +5133,17 @@ impl Compiler {
         reloc: InitElemReloc,
         elem_ty: i64,
     ) -> Result<(), C5Error> {
+        if self.constexpr_init > 0
+            && matches!(
+                reloc,
+                InitElemReloc::Data(_) | InitElemReloc::Code(_) | InitElemReloc::Label(_)
+            )
+        {
+            return Err(self.compile_err(
+                Code::CONSTANT_EXPRESSION,
+                "`constexpr` pointer initializer must be a null pointer constant",
+            ));
+        }
         let kept = self.init_reloc_for(reloc, elem_ty)?;
         let bits = self.to_storage_bits(value, reloc, elem_ty);
         self.write_init_bytes(here, bits, field_size);

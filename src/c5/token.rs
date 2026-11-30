@@ -398,6 +398,8 @@ pub(crate) enum Token {
     SehExcept,
     SehFinally,
     SehLeave,
+    /// C23 6.7.1 `constexpr` storage-class specifier.
+    Constexpr,
 }
 
 /// True when a token can end an operand, so a following `&&` is the binary
@@ -517,6 +519,7 @@ pub(crate) fn describe(tk: Tok) -> alloc::string::String {
         x if x == Token::SehExcept as i64 => "`__except`",
         x if x == Token::SehFinally as i64 => "`__finally`",
         x if x == Token::SehLeave as i64 => "`__leave`",
+        x if x == Token::Constexpr as i64 => "`constexpr`",
         x if x == Token::Void as i64 => "`void`",
         x if x == Token::Inline as i64 => "`inline`",
         x if x == Token::ForceInline as i64 => "`__forceinline`",

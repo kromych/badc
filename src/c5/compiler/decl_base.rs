@@ -169,6 +169,7 @@ pub(super) struct DeclStorage {
     pub is_static: bool,
     pub is_extern: bool,
     pub is_thread_local: bool,
+    pub is_constexpr: bool,
 }
 
 /// What takes the implicit `int`, as the diagnostic words it.
@@ -2166,6 +2167,8 @@ impl Compiler {
             s.is_thread_local = true;
         } else if self.lex.tk == Token::Typedef {
             s.is_typedef = true;
+        } else if self.lex.tk == Token::Constexpr {
+            s.is_constexpr = true;
         } else {
             return Ok(false);
         }

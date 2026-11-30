@@ -15,6 +15,7 @@ use super::token::Token;
 mod aggregate;
 mod call_fixups;
 mod const_expr;
+mod constexpr_eval;
 mod control_flow;
 mod convert;
 mod decl_base;
@@ -2343,6 +2344,9 @@ pub struct Compiler {
     /// those to be constant expressions; an automatic object's
     /// initializer at the same nesting has no such requirement.
     static_duration_init: u32,
+    /// Non-zero while parsing the initializer of a C23 `constexpr` object,
+    /// enabling C23 6.7.10 representability checks on scalar elements.
+    pub(super) constexpr_init: u32,
 
     /// Per-function AST. The arena is reset at every function
     /// entry; the SSA walker reads from these snapshots at codegen
@@ -3569,6 +3573,7 @@ impl Compiler {
             const_object_fold: 0,
             address_probe_miss: None,
             static_duration_init: 0,
+            constexpr_init: 0,
             ast: super::ast::Ast::new(),
             ast_acc: None,
             expr_fns: alloc::collections::BTreeMap::new(),

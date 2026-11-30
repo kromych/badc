@@ -243,9 +243,10 @@ atomic ([`_Atomic` objects](#_atomic-objects)). Under `--msvc` it and
   `<complex.h>`. `__STDC_NO_COMPLEX__` is `1`.
 - The optional `<threads.h>` (7.26): `__STDC_NO_THREADS__` is `1`.
   `_Thread_local` is implemented.
-- Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`, and
-  `false` keywords, and the C23 features under [C11 and C23](#c11-and-c23) are
-  available in every dialect. Not implemented: `nullptr`, `constexpr`, `auto`
+- Most of C23. `-std=c23` sets the version macro and makes `bool`, `true`,
+  `false`, and `constexpr` keywords, and the C23 features under
+  [C11 and C23](#c11-and-c23) are available in every dialect. Not implemented:
+  `nullptr`, `auto`
   type inference, `_BitInt`, `#elifdef` and `#elifndef`,
   `__has_c_attribute`, digit separators, `u8` character constants, the
   `alignas`, `alignof`, and `thread_local` keywords, a label before a
@@ -443,8 +444,15 @@ bundled header that declares it; `-Wall` reports both.
   `__typeof`, `__typeof_unqual__`, and `__typeof_unqual`. `typeof_unqual`
   removes the qualifiers of the type itself: a pointee keeps its qualifiers,
   and array elements lose theirs.
-- `bool`, `true`, and `false` as keywords under `-std=c23` and later (C23
-  6.4.1).
+- `bool`, `true`, `false`, and `constexpr` as keywords under `-std=c23` and
+  later (C23 6.4.1). `constexpr` objects (C23 6.7.1, 6.7.10) are implicitly
+  `const`, enforce initializer representability, and fold in constant
+  expressions at file and block scope (scalars, structures, and arrays). As an
+  extension, `constexpr` on a file-scope function enables deterministic
+  compile-time function execution (CTFE) through the SSA interpreter, enforcing
+  purity (no writes to static storage, no reads of non-`const` globals, no
+  external calls, atomics, TLS, or inline asm) and bounded execution steps and
+  recursion depth.
 - The `u8` string prefix (C11 6.4.5p2), alongside `L`, `u`, and `U`. A
   universal character name encodes as UTF-8 in a narrow literal and as its
   code point in a wide one.

@@ -2823,22 +2823,31 @@ impl Compiler {
         let idx = self.lex.curr_id_idx;
         let s = &self.symbols[idx];
         // A block-scope static is complete at its declaration; a file-scope
-        // object without an initializer yet may still receive one.
-        let initialized = s.has_initializer || s.entity_record.is_some();
-        if s.class != Token::Glo as i64
-            || !s.storage_is_const
-            || !initialized
-            || s.runtime_initialized
-            || s.is_extern_decl
+        // object without an initializer yet may still receive one. A
+        // block-scope automatic `constexpr` aggregate/array reads from its
+        // staged constant image in `self.data`.
+        let (mut off, mut ty, tls) = if s.class == Token::Loc as i64
+            && s.is_constexpr
+            && let Some(img_off) = s.constexpr_image_offset
         {
-            return Ok(None);
-        }
+            (img_off as i64, s.type_, false)
+        } else {
+            let initialized = s.has_initializer || s.entity_record.is_some();
+            if s.class != Token::Glo as i64
+                || !s.storage_is_const
+                || !initialized
+                || s.runtime_initialized
+                || s.is_extern_decl
+            {
+                return Ok(None);
+            }
+            (s.val, s.type_, s.is_thread_local)
+        };
         let dims_of = |dims: &[i64], size: i64| match (dims.is_empty(), size) {
             (false, _) => dims.to_vec(),
             (true, 0) => alloc::vec::Vec::new(),
             (true, n) => alloc::vec![n],
         };
-        let (mut off, mut ty, tls) = (s.val, s.type_, s.is_thread_local);
         let mut function = s.fn_ptr_indirection == 1;
         let mut dims = dims_of(&s.array_dims, s.array_size);
         let cp = self.init_checkpoint();
@@ -3276,22 +3285,27 @@ impl Compiler {
                 .const_int_of(v as i128, ty)
                 .with_enumeration(enumeration));
         }
-        // A block-scope `const` scalar arithmetic object with a recorded
-        // constant initializer folds to that value in the folding
-        // contexts (case labels, `static_assert`; see `const_object_fold`).
-        if self.const_object_fold > 0 && self.lex.tk == Token::Id {
+        // A block-scope `constexpr` scalar folds unconditionally in every
+        // constant-expression context (C23 6.6p8); a plain `const` scalar
+        // arithmetic local folds only in the folding contexts (`const_object_fold`).
+        if self.lex.tk == Token::Id {
             let idx = self.lex.curr_id_idx;
             let sym = &self.symbols[idx];
             if sym.class == Token::Loc as i64
+                && (sym.is_constexpr || self.const_object_fold > 0)
                 && let Some(v) = sym.const_object_value
             {
                 let ty = sym.type_;
+                let function = sym.fn_ptr_indirection == 1;
                 // A folded reference reads the object's value: keep the
                 // unused-binding report quiet even though no load emits.
                 self.symbols[idx].binding.was_referenced = true;
                 self.symbols[idx].binding.was_read = true;
                 self.next()?;
                 return Ok(match v {
+                    crate::c5::symbol::ConstObjectValue::Int(i) if is_pointer_ty(ty) => {
+                        self.const_pointer_of(i as i128, ty, function)
+                    }
                     crate::c5::symbol::ConstObjectValue::Int(i) => self.const_int_of(i as i128, ty),
                     crate::c5::symbol::ConstObjectValue::FloatBits(b) => {
                         ConstVal::float(f64::from_bits(b), ty)
@@ -3328,6 +3342,37 @@ impl Compiler {
             && let Some(v) = self.try_fold_const_object_read()?
         {
             return Ok(v);
+        }
+        // CTFE: a call to a `constexpr` function in a constant expression.
+        if self.lex.tk == Token::Id && self.const_unevaluated == 0 {
+            let idx = self.lex.curr_id_idx;
+            if self.symbols[idx].class == Token::Fun as i64 && self.symbols[idx].is_constexpr {
+                let snap = self.lex.snapshot();
+                self.next()?;
+                if self.lex.tk == '(' {
+                    self.next()?;
+                    let mut args = alloc::vec::Vec::new();
+                    if self.lex.tk != ')' {
+                        loop {
+                            args.push(self.parse_const_expr_cond_val()?);
+                            if self.lex.tk == ',' {
+                                self.next()?;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if self.lex.tk != ')' {
+                        return Err(self.compile_err(
+                            Code::SYNTAX,
+                            "close parenthesis expected in `constexpr` call",
+                        ));
+                    }
+                    self.next()?;
+                    return self.eval_ctfe_call(idx, &args);
+                }
+                self.restore_lex(snap);
+            }
         }
         // A function designator or an array object decays to its address
         // (C99 6.3.2.1p3/p4): a non-null symbol-relative address constant.

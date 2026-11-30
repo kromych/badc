@@ -1,0 +1,238 @@
+//! Tests for C23 `constexpr` objects (6.7.1, 6.6, 6.7.10) and deterministic
+//! compile-time function execution (CTFE) through the SSA VM.
+
+use crate::{CStd, CompileOptions, Compiler, Target, Vm};
+
+fn compile_std(std: u32, src: &str) -> Result<crate::Program, crate::C5Error> {
+    let opts = CompileOptions::default()
+        .with_std(CStd(Some(std)))
+        .with_no_entry_point(true);
+    Compiler::with_options(src.to_string(), Target::host(), opts).compile()
+}
+
+fn run_c23(src: &str) -> i64 {
+    let opts = CompileOptions::default().with_std(CStd(Some(202311)));
+    let prog = Compiler::with_options(src.to_string(), Target::host(), opts)
+        .compile()
+        .unwrap_or_else(|e| panic!("compile failed: {e}\nsource:\n{src}"));
+    Vm::new(prog)
+        .run()
+        .unwrap_or_else(|e| panic!("vm run failed: {e}\nsource:\n{src}"))
+}
+
+fn assert_c23_err(src: &str, needle: &str) {
+    let err = compile_std(202311, src)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| panic!("expected error containing `{needle}`, but compiled:\n{src}"));
+    assert!(
+        err.contains(needle),
+        "expected error containing `{needle}`, got:\n{err}\nsource:\n{src}"
+    );
+}
+
+#[test]
+fn c23_constexpr_keyword_gating() {
+    // Under C17, `constexpr` is an ordinary identifier.
+    assert!(compile_std(201710, "int constexpr = 4; int f(void) { return constexpr; }\n").is_ok());
+
+    // Under C23, `constexpr` is a storage-class specifier.
+    let rc = run_c23(
+        "constexpr int n = 4;\n\
+         int a[n];\n\
+         int main(void) { return sizeof a == 16 ? 0 : 1; }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn c23_constexpr_scalars_file_and_block_scope() {
+    let rc = run_c23(
+        "constexpr int A = 3;\n\
+         constexpr int B = A * 2 + 1;\n\
+         static constexpr double PI = 3.5;\n\
+         constexpr int *NP = 0;\n\
+         static_assert(B == 7);\n\
+         static_assert((int)(PI * 2.0) == 7);\n\
+         static_assert(NP == 0);\n\
+         enum { E = B + 3 };\n\
+         static_assert(E == 10);\n\
+         struct Bits { int x : A; };\n\
+         int main(void) {\n\
+             constexpr int loc = 5;\n\
+             constexpr int loc2 = loc + A;\n\
+             int arr[loc2];\n\
+             static_assert(sizeof(arr) == 8 * sizeof(int));\n\
+             const int *p = &loc;\n\
+             int res = 0;\n\
+             switch (loc) {\n\
+                 case loc: res = *p + B; break;\n\
+                 default: res = -1; break;\n\
+             }\n\
+             return res == 12 ? 0 : 1;\n\
+         }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn c23_constexpr_aggregates_and_arrays() {
+    let rc = run_c23(
+        "struct Pair { int x; int y; };\n\
+         constexpr struct Pair GP = { 4, 6 };\n\
+         constexpr int GT[] = { 2, 5, 9 };\n\
+         int ga[GP.y];\n\
+         int gb[GT[1]];\n\
+         static_assert(sizeof(ga) == 6 * sizeof(int));\n\
+         static_assert(sizeof(gb) == 5 * sizeof(int));\n\
+         int main(void) {\n\
+             constexpr struct Pair lp = { 3, 7 };\n\
+             constexpr int lt[] = { 1, 4, 8 };\n\
+             int la[lp.y];\n\
+             int lb[lt[2]];\n\
+             static_assert(sizeof(la) == 7 * sizeof(int));\n\
+             static_assert(sizeof(lb) == 8 * sizeof(int));\n\
+             static constexpr struct Pair sp = { 2, 3 };\n\
+             int lc[sp.x + sp.y];\n\
+             static_assert(sizeof(lc) == 5 * sizeof(int));\n\
+             return (lp.x + lt[1] + GP.x + GT[2] == 20) ? 0 : 1;\n\
+         }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn c23_constexpr_constraints_and_representability() {
+    // Storage-class combinations (C23 6.7.1p2).
+    assert_c23_err("extern constexpr int x = 1;\n", "extern");
+    assert_c23_err("_Thread_local constexpr int x = 1;\n", "_Thread_local");
+    assert_c23_err("typedef constexpr int t;\n", "typedef");
+
+    // Missing initializer (C23 6.7.1p3).
+    assert_c23_err("constexpr int x;\n", "initializer");
+    assert_c23_err("void f(void) { constexpr int x; }\n", "initializer");
+
+    // Forbidden qualifiers / types (C23 6.7.1p5).
+    assert_c23_err("constexpr volatile int x = 1;\n", "volatile");
+    assert_c23_err("constexpr _Atomic int x = 1;\n", "_Atomic");
+    assert_c23_err(
+        "struct V { volatile int a; }; constexpr struct V v = { 1 };\n",
+        "volatile",
+    );
+
+    // Representability (C23 6.7.10p4-p7).
+    assert_c23_err("constexpr unsigned int u = -1;\n", "not representable");
+    assert_c23_err("constexpr signed char c = 200;\n", "not representable");
+    assert_c23_err("constexpr int x = 1.5;\n", "not representable");
+    assert_c23_err("int g = 1; constexpr int *p = &g;\n", "null pointer");
+
+    // Block-scope non-constant initializer.
+    assert_c23_err(
+        "void f(int n) { constexpr int x = n; }\n",
+        "constant",
+    );
+
+    // Implicit `const` prevents assignment.
+    assert_c23_err(
+        "void f(void) { constexpr int x = 1; x = 2; }\n",
+        "const",
+    );
+}
+
+#[test]
+fn ctfe_recursive_and_iterative_functions() {
+    let rc = run_c23(
+        "constexpr int fact(int n) {\n\
+             return n <= 1 ? 1 : n * fact(n - 1);\n\
+         }\n\
+         constexpr int sq(int x) { return x * x; }\n\
+         constexpr int sum_sq(int n) {\n\
+             int acc = 0;\n\
+             for (int i = 1; i <= n; i++) acc += sq(i);\n\
+             return acc;\n\
+         }\n\
+         constexpr int F5 = fact(5);\n\
+         constexpr int S4 = sum_sq(4);\n\
+         static_assert(F5 == 120);\n\
+         static_assert(S4 == 30);\n\
+         int arr[fact(4)];\n\
+         static_assert(sizeof(arr) == 24 * sizeof(int));\n\
+         enum { E_FACT = fact(6) };\n\
+         static_assert(E_FACT == 720);\n\
+         int main(void) {\n\
+             // Also callable at runtime.\n\
+             int r = fact(5) + sum_sq(4);\n\
+             int res = 0;\n\
+             switch (r) {\n\
+                 case fact(5) + sum_sq(4): res = 0; break;\n\
+                 default: res = 1; break;\n\
+             }\n\
+             return res;\n\
+         }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn ctfe_float_and_const_data_reads() {
+    let rc = run_c23(
+        "constexpr int TABLE[4] = { 10, 20, 30, 40 };\n\
+         constexpr int sum_table(void) {\n\
+             int s = 0;\n\
+             for (int i = 0; i < 4; i++) s += TABLE[i];\n\
+             return s;\n\
+         }\n\
+         constexpr double hypot2(double a, double b) {\n\
+             return a * a + b * b;\n\
+         }\n\
+         static_assert(sum_table() == 100);\n\
+         static_assert((int)hypot2(3.0, 4.0) == 25);\n\
+         int main(void) {\n\
+             constexpr int t = sum_table();\n\
+             constexpr double h = hypot2(3.0, 4.0);\n\
+             return (t == 100 && h == 25.0) ? 0 : 1;\n\
+         }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn ctfe_rejects_impure_and_nonterminating_calls() {
+    // Mutating a global is rejected.
+    assert_c23_err(
+        "int g = 0;\n\
+         constexpr int impure_write(void) { g = 1; return 1; }\n\
+         constexpr int x = impure_write();\n",
+        "CTFE",
+    );
+
+    // Reading a non-const global is rejected.
+    assert_c23_err(
+        "int g = 5;\n\
+         constexpr int impure_read(void) { return g; }\n\
+         constexpr int x = impure_read();\n",
+        "CTFE",
+    );
+
+    // Infinite loop hits the step limit cleanly instead of hanging.
+    assert_c23_err(
+        "constexpr int spin(void) { while (1) {} return 0; }\n\
+         constexpr int x = spin();\n",
+        "step limit",
+    );
+
+    // Unbounded recursion hits the depth limit cleanly.
+    assert_c23_err(
+        "constexpr int inf(int n) { return inf(n + 1); }\n\
+         constexpr int x = inf(0);\n",
+        "recursion depth",
+    );
+
+    // Forward-declared constexpr function without a body yet.
+    assert_c23_err(
+        "constexpr int later(int x);\n\
+         constexpr int v = later(1);\n\
+         constexpr int later(int x) { return x; }\n",
+        "not defined yet",
+    );
+}

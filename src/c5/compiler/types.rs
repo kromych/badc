@@ -546,6 +546,13 @@ pub(crate) fn is_const_object_ty(ty: i64) -> bool {
     ty & const_level_bit(ptr_depth_of(ty)) != 0
 }
 
+/// Add `const` qualification to the object itself (C23 6.7.1p6: a
+/// `constexpr` object is implicitly `const`-qualified; for a pointer
+/// type, the pointer itself is `const`-qualified, not the pointee).
+pub(crate) fn add_object_const(ty: i64) -> i64 {
+    ty | const_level_bit(ptr_depth_of(ty))
+}
+
 /// Drop the `const` and the `_Atomic` on the type itself, keeping a
 /// pointee's: the conversion C11 6.3.2.1p2 applies to an lvalue's value,
 /// 6.5.4p5 to a cast's and 6.7.6.3p15 to a parameter's type, as far as
@@ -1660,6 +1667,7 @@ pub(super) fn is_type_start_token(tk: Tok) -> bool {
         || tk == Token::Enum
         || tk == Token::Extern
         || tk == Token::Static
+        || tk == Token::Constexpr
         || tk == Token::Typeof
         || tk == Token::AutoType
         || is_decl_modifier(tk)

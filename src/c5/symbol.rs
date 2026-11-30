@@ -295,6 +295,16 @@ pub(crate) struct Symbol {
     /// aggregate, pointer, missing or non-constant initializer).
     pub const_object_value: Option<ConstObjectValue>,
 
+    /// True for a C23 6.7.1 `constexpr` object (or a CTFE `constexpr`
+    /// function). Unlike ordinary `const`, a `constexpr` object folds
+    /// unconditionally in every constant-expression context.
+    pub is_constexpr: bool,
+
+    /// Offset in `Compiler::data` of the staged constant initializer bytes
+    /// for a block-scope automatic `constexpr` aggregate or array, so
+    /// compile-time member/element reads fold without static storage.
+    pub constexpr_image_offset: Option<usize>,
+
     /// True for a file-scope array whose element type is `const`-qualified
     /// (`static const T x[]`). Its elements -- and their members -- cannot
     /// be written (C99 6.7.3), so a relocation the initializer planted in
@@ -630,6 +640,8 @@ scoped_binding! {
     is_global_register: bool,
     asm_name: Option<String>,
     const_object_value: Option<ConstObjectValue>,
+    is_constexpr: bool,
+    constexpr_image_offset: Option<usize>,
     entity_record: Option<u32>,
     is_function_type: bool,
     is_void_typedef: bool,
@@ -1039,6 +1051,8 @@ impl crate::c5::layout::DataOffsets for Symbol {
             is_zero_len_array: _,
             is_const_qualified: _,
             const_object_value: _,
+            is_constexpr: _,
+            constexpr_image_offset: _,
             storage_is_const: _,
             has_initializer: _,
             implicit_zero: _,

@@ -900,6 +900,8 @@ impl Compiler {
         s.is_global_register = false;
         s.asm_name = None;
         s.const_object_value = None;
+        s.is_constexpr = false;
+        s.constexpr_image_offset = None;
         s.entity_record = None;
         outer
     }

@@ -10,6 +10,7 @@ pub(crate) mod eval;
 mod fenv;
 mod link;
 mod ssa;
+pub(crate) use ssa::{CtfeConfig, run_ctfe_call};
 
 /// Whether the VM prints each SSA instruction it executes to stderr --
 /// the function, the block and the instruction -- during `run`. Only

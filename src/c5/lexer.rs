@@ -2857,6 +2857,7 @@ pub(crate) fn init_ms_keywords(symbols: &mut Vec<Symbol>, index: &mut SymbolInde
 /// constants the way an enumeration constant is.
 pub(crate) fn init_c23_keywords(symbols: &mut Vec<Symbol>, index: &mut SymbolIndex) {
     add_keyword(symbols, index, "bool", Token::IntMod as i64);
+    add_keyword(symbols, index, "constexpr", Token::Constexpr as i64);
     for (name, val) in [("true", 1), ("false", 0)] {
         symbols.push(Symbol {
             name: name.to_string(),

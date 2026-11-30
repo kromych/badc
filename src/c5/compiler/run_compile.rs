@@ -31,6 +31,7 @@ struct FileScopeDecl {
     static_seen: bool,
     extern_seen: bool,
     thread_local: bool,
+    is_constexpr: bool,
     implicit_int: bool,
     base_spelling: crate::c5::symbol::DeclSpelling,
     /// The base type named an enum tag that had no definition yet.
@@ -575,12 +576,20 @@ impl Compiler {
         let mut storage = decl_base::DeclStorage::default();
         self.reset_file_scope_decl_state();
         let bt = self.parse_decl_specifiers(Some(&mut storage))?;
+        if storage.is_constexpr {
+            self.validate_constexpr_storage_classes(
+                storage.is_extern,
+                storage.is_thread_local,
+                storage.is_typedef,
+            )?;
+        }
         let decl = FileScopeDecl {
             bt,
             is_typedef: storage.is_typedef,
             static_seen: storage.is_static,
             extern_seen: storage.is_extern,
             thread_local: storage.is_thread_local,
+            is_constexpr: storage.is_constexpr,
             implicit_int: core::mem::take(&mut self.pending.base_implicit_int),
             base_spelling: self.take_base_spelling(),
             base_enum_tag: self.pending.base_enum_tag.take(),
@@ -736,6 +745,9 @@ impl Compiler {
             zero_len_array = self.pending.typedef_base_zero_len;
             self.apply_typedef_array_dims(id_idx);
         }
+        if decl.is_constexpr && !own_signature && !is_typedef {
+            ty = super::types::add_object_const(ty);
+        }
         self.ty = ty;
         let prior_array_size = self.symbols[id_idx].array_size;
         self.symbols[id_idx].array_size = array_size;
@@ -748,9 +760,14 @@ impl Compiler {
         }
         // A `const`-qualified plain integer scalar folds its value
         // in later constant expressions (read back from `.data`).
-        let object_const = self.declared_object_is_const(ty);
-        self.symbols[id_idx].is_const_qualified =
-            object_const && array_size == 0 && super::types::is_integer_scalar_ty(ty);
+        let object_const = decl.is_constexpr || self.declared_object_is_const(ty);
+        self.symbols[id_idx].is_constexpr = decl.is_constexpr;
+        self.symbols[id_idx].is_const_qualified = object_const
+            && array_size == 0
+            && (super::types::is_integer_scalar_ty(ty)
+                || (decl.is_constexpr
+                    && (super::types::is_floating_scalar(ty)
+                        || super::types::is_pointer_ty(ty))));
         // The declared object's own storage is const-qualified (C99
         // 6.7.3p5 then makes modifying it undefined, so its
         // initializer is its value for the whole execution). A
@@ -1056,9 +1073,13 @@ impl Compiler {
         let &FileScopeDecl {
             static_seen,
             extern_seen,
+            is_constexpr,
             implicit_int,
             ..
         } = decl;
+        if is_constexpr {
+            self.symbols[b.id_idx].is_constexpr = true;
+        }
         let &DeclaratorBinding {
             id_idx,
             ty,
@@ -2416,9 +2437,21 @@ impl Compiler {
             static_seen,
             extern_seen,
             thread_local,
+            is_constexpr,
             base_type_align,
             ..
         } = decl;
+        if is_constexpr {
+            let restrict_qual =
+                decl.base_spelling.base_restrict || decl.base_spelling.outer_restrict;
+            self.validate_constexpr_object_type(b.ty, b.array_size, restrict_qual)?;
+            if self.lex.tk != Token::Assign {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "`constexpr` object declaration requires an initializer",
+                ));
+            }
+        }
         // A dllimport object is declared, never defined, here.
         let extern_seen = extern_seen
             || self.pending.attrs.dllimport
@@ -2524,9 +2557,12 @@ impl Compiler {
         // reserved after parsing it. Disallow on TLS
         // globals -- the per-target rebase ordering
         // needs design work.
-        if array_size == -1 {
+        if is_constexpr {
+            self.constexpr_init += 1;
+        }
+        let init_result = if array_size == -1 {
             let initialized = self.lex.tk == Token::Assign;
-            self.define_deferred_size_array(
+            let r = self.define_deferred_size_array(
                 id_idx,
                 ty,
                 decl_align,
@@ -2534,11 +2570,11 @@ impl Compiler {
                 extern_seen,
                 was_tentative_glo,
                 prior_array_size,
-            )?;
-            if initialized {
+            );
+            if r.is_ok() && initialized {
                 self.complete_linked_bound(id_idx);
             }
-            Ok(())
+            r
         } else {
             self.define_sized_object(
                 id_idx,
@@ -2549,7 +2585,11 @@ impl Compiler {
                 was_tentative_glo,
                 was_extern_only_decl,
             )
+        };
+        if is_constexpr {
+            self.constexpr_init -= 1;
         }
+        init_result
     }
 
     /// The section MSVC's segment pragmas give a definition that names none of

@@ -35,6 +35,7 @@ mod codegen;
 mod compound_assign;
 #[cfg(feature = "linker")]
 mod computed_goto;
+mod constexpr_ctfe;
 mod deferred;
 mod diag_cases;
 mod divmod;

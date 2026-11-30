@@ -155,6 +155,16 @@ struct Memory {
     rand: system::Rand,
     /// The `strerror` messages installed so far, by error number.
     messages: alloc::collections::BTreeMap<i32, usize>,
+    /// CTFE mode: forbid writes into the data segment `[0..data_end)`.
+    ctfe_readonly_data: bool,
+    /// CTFE mode: `[lo, hi)` byte ranges of mutable globals/statics whose
+    /// values must not be read during pure compile-time evaluation.
+    ctfe_mutable_ranges: Vec<(usize, usize)>,
+    /// CTFE mode: remaining SSA instruction budget (guards against infinite loops).
+    ctfe_steps_left: Option<u64>,
+    /// CTFE mode: current call depth and maximum permitted call depth.
+    ctfe_depth: usize,
+    ctfe_depth_limit: Option<usize>,
 }
 
 /// Metadata for one heap allocation. The SSA-VM never reuses
@@ -222,6 +232,11 @@ impl Memory {
             locale: 0,
             rand: system::Rand::new(Libc::of(target)),
             messages: alloc::collections::BTreeMap::new(),
+            ctfe_readonly_data: false,
+            ctfe_mutable_ranges: Vec::new(),
+            ctfe_steps_left: None,
+            ctfe_depth: 0,
+            ctfe_depth_limit: None,
         };
         let base = stdio;
         for i in 0..3 {
@@ -484,10 +499,27 @@ impl Memory {
                 self.bytes.len(),
             )));
         }
+        if !self.ctfe_mutable_ranges.is_empty() && addr < self.data_end {
+            let end = addr + n;
+            if self
+                .ctfe_mutable_ranges
+                .iter()
+                .any(|&(lo, hi)| addr < hi && end > lo)
+            {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot read non-const global or static object".to_string(),
+                ));
+            }
+        }
         Ok(&self.bytes[addr..addr + n])
     }
 
     fn write_bytes(&mut self, addr: usize, src: &[u8]) -> Result<(), C5Error> {
+        if self.ctfe_readonly_data && addr < self.data_end {
+            return Err(C5Error::Runtime(
+                "CTFE: cannot modify global or static storage".to_string(),
+            ));
+        }
         // C99 doesn't mandate that the data segment be read-only;
         // global / static / BSS objects are writable. String
         // literals are UB-protected at the language level, not by
@@ -505,6 +537,23 @@ impl Memory {
     }
 
     fn copy_within(&mut self, dst: usize, src: usize, n: usize) -> Result<(), C5Error> {
+        if self.ctfe_readonly_data && dst < self.data_end {
+            return Err(C5Error::Runtime(
+                "CTFE: cannot modify global or static storage".to_string(),
+            ));
+        }
+        if !self.ctfe_mutable_ranges.is_empty() && src < self.data_end {
+            let end = src + n;
+            if self
+                .ctfe_mutable_ranges
+                .iter()
+                .any(|&(lo, hi)| src < hi && end > lo)
+            {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot read non-const global or static object".to_string(),
+                ));
+            }
+        }
         if dst + n > self.bytes.len() || src + n > self.bytes.len() {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: Mcpy: src=0x{src:x}..0x{:x} / dst=0x{dst:x}..0x{:x} \
@@ -549,6 +598,8 @@ struct Program<'a> {
     aarch64: bool,
     /// `--trace`: each executed instruction is printed to stderr.
     trace: bool,
+    /// CTFE mode: reject impure / non-deterministic operations.
+    ctfe: bool,
 }
 
 impl<'a> Program<'a> {
@@ -565,6 +616,7 @@ impl<'a> Program<'a> {
             tls_base: 0,
             aarch64: target.is_aarch64(),
             trace: false,
+            ctfe: false,
         }
     }
 
@@ -861,6 +913,77 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     Ok(status)
 }
 
+/// Configuration for deterministic compile-time function execution (CTFE).
+pub(crate) struct CtfeConfig<'a> {
+    pub step_limit: u64,
+    pub call_depth_limit: usize,
+    pub mutable_data_ranges: &'a [(usize, usize)],
+}
+
+/// Pure, no-I/O host used during CTFE.
+struct CtfeHost;
+
+impl Host for CtfeHost {
+    fn open(&mut self, _name: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _fd: i64) -> i64 {
+        -1
+    }
+    fn read(&mut self, _fd: i64, _buf: &mut [u8]) -> i64 {
+        -1
+    }
+    fn write(&mut self, _fd: i64, _buf: &[u8]) -> i64 {
+        -1
+    }
+    fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::c5::host::Overwrite) {}
+    fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _handle: i64, _name: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _handle: i64) -> i64 {
+        -1
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// Execute a single `constexpr` function call in a deterministic, side-effect-free
+/// sandbox. Returns the raw scalar result (`i64`, or `f64::to_bits() as i64` for
+/// floating-point returns) or an error if the call performs an impure operation
+/// or exceeds the step / recursion budget.
+pub(crate) fn run_ctfe_call(
+    funcs: &[FunctionSsa],
+    data: &[u8],
+    entry_pc: usize,
+    args: &[i64],
+    target: crate::c5::codegen::Target,
+    cfg: &CtfeConfig<'_>,
+) -> Result<i64, C5Error> {
+    let mut prog = Program::new(funcs, target);
+    prog.ctfe = true;
+    let entry = prog.lookup(entry_pc).ok_or_else(|| {
+        C5Error::Runtime(format!(
+            "CTFE: callee at ent_pc {entry_pc} has no lowered body"
+        ))
+    })?;
+    let mut img = data.to_vec();
+    let stdio = reserve_stdio(&mut img);
+    let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
+    mem.ctfe_readonly_data = true;
+    mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_steps_left = Some(cfg.step_limit);
+    mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
+    let mut host = CtfeHost;
+    run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])
+}
+
 /// `exit(status)` unwinds the interpreter through the `Result`
 /// channel. The sentinel stays private to this module: it is
 /// produced only by the `exit` shim and consumed at the program
@@ -986,6 +1109,15 @@ fn run_func<H: Host>(
     arg_aggs: &[Option<u32>],
 ) -> Result<i64, C5Error> {
     let func = &prog.funcs[link.func_idx];
+    if let Some(limit) = mem.ctfe_depth_limit {
+        mem.ctfe_depth += 1;
+        if mem.ctfe_depth > limit {
+            mem.ctfe_depth -= 1;
+            return Err(C5Error::Runtime(
+                "CTFE: recursion depth limit exceeded".to_string(),
+            ));
+        }
+    }
     let locals = func.locals.max(0) as usize;
     let n_params = func.n_params.max(args.len());
     let frame_bytes = (locals + n_params) * 8;
@@ -1053,6 +1185,15 @@ fn run_func<H: Host>(
         let block = &frame.func.blocks[frame.block_idx];
         let mut step_err: Option<C5Error> = None;
         for v in block.inst_range.clone() {
+            if let Some(rem) = &mut mem.ctfe_steps_left {
+                if *rem == 0 {
+                    step_err = Some(C5Error::Runtime(
+                        "CTFE: step limit exceeded (possible infinite loop)".to_string(),
+                    ));
+                    break;
+                }
+                *rem -= 1;
+            }
             #[cfg(feature = "std")]
             if prog.trace {
                 let inst = &frame.func.insts[v as usize];
@@ -1157,6 +1298,9 @@ fn run_func<H: Host>(
         }
     };
     mem.release_frame(stack_base);
+    if mem.ctfe_depth_limit.is_some() {
+        mem.ctfe_depth -= 1;
+    }
     result
 }
 
@@ -1397,6 +1541,11 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::TlsAddr(off) => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: thread-local storage is not permitted".to_string(),
+                ));
+            }
             // C11 7.5: the implementation chooses where the
             // thread-local block lives. The VM is single-threaded;
             // we concatenate the TLS block onto the data segment
@@ -1522,6 +1671,17 @@ fn run_inst<H: Host>(
             mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
             mem.fill_bytes(dst_addr as usize, 0, *size as usize)?;
             return Ok(());
+        }
+        Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::AtomicStore { .. }
+            if prog.ctfe =>
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: atomic operation is not permitted".to_string(),
+            ));
         }
         Inst::AtomicRmw {
             op,
@@ -1828,6 +1988,11 @@ fn run_inst<H: Host>(
         Inst::CallExt {
             binding_idx, call, ..
         } => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: cannot call external function".to_string(),
+                ));
+            }
             let CallOperands {
                 args,
                 ret_agg,
@@ -1898,6 +2063,11 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::InlineAsm { asm, args } => {
+            if prog.ctfe {
+                return Err(C5Error::Runtime(
+                    "CTFE: inline assembly is not permitted".to_string(),
+                ));
+            }
             if prog.aarch64 {
                 asm_a64::run(mem, frame, asm, args, v)?;
             } else {

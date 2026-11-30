@@ -718,25 +718,13 @@ fn addr_is_slot(func: &FunctionSsa, addr: ValueId, slot: i64) -> bool {
     slot_base_offset(func, addr, slot).is_some()
 }
 
-/// If `addr` names `slot` -- either `LocalAddr(slot)` directly, or
-/// `BinopI(Add, LocalAddr(slot), K)` (a field address before the per-arch
-/// disp folds it into the store) -- return the byte offset from the slot
-/// base. A second-eightbyte store of a two-register return reaches the
-/// candidate filter in the unfolded `Add` form, so the result-slot writes
-/// must be recognized through it.
+/// The byte offset from `slot`'s base that `addr` names, when `addr` is
+/// `LocalAddr(slot)` plus constants. A second-eightbyte store of a
+/// two-register return reaches the candidate filter in that unfolded form,
+/// so the result-slot writes must be recognized through it.
 fn slot_base_offset(func: &FunctionSsa, addr: ValueId, slot: i64) -> Option<i64> {
-    match func.insts.get(addr as usize) {
-        Some(Inst::LocalAddr(s)) if *s == slot => Some(0),
-        Some(Inst::BinopI {
-            op: BinOp::Add,
-            lhs,
-            rhs_imm,
-        }) => match func.insts.get(*lhs as usize) {
-            Some(Inst::LocalAddr(s)) if *s == slot => Some(*rhs_imm),
-            _ => None,
-        },
-        _ => None,
-    }
+    let (base, off) = super::byteload::resolve_base_offset(func, addr, 0);
+    matches!(func.insts.get(base as usize), Some(Inst::LocalAddr(s)) if *s == slot).then_some(off)
 }
 
 /// The c5 out-pointer return epilogue: the caller passes the address of
@@ -7441,6 +7429,36 @@ mod tests {
             insts,
             ..Default::default()
         }
+    }
+
+    /// A result-slot write is recognized through any chain of constant
+    /// additions to the slot's address, as the shared decomposition follows.
+    #[test]
+    fn a_slot_address_is_recognized_through_constant_additions() {
+        let add = |lhs, rhs_imm| Inst::BinopI {
+            op: BinOp::Add,
+            lhs,
+            rhs_imm,
+        };
+        let func = FunctionSsa {
+            insts: alloc::vec![
+                Inst::LocalAddr(-3),
+                add(0, 8),
+                add(1, 4),
+                Inst::Imm(16),
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 3,
+                    rhs: 0,
+                },
+                Inst::LocalAddr(-4),
+            ],
+            ..Default::default()
+        };
+        let at = |addr| slot_base_offset(&func, addr, -3);
+        assert_eq!([0, 1, 2, 4].map(at), [Some(0), Some(8), Some(12), Some(16)]);
+        assert_eq!(at(5), None, "another slot");
+        assert_eq!(slot_base_offset(&func, 2, -4), None);
     }
 
     /// The flat splice builds the caller's tape through `tape::Rebuild`: an

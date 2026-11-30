@@ -115,6 +115,11 @@ mod jit_lane {
             .collect();
         let failures = crate::c5::tests::parity_failures(&table, |name, expected| {
             let src = crate::c5::tests::load_fixture(name);
+            // A program the JIT parity runs in a process of its own cannot
+            // run in this one.
+            if crate::c5::tests::jit::in_own_process(&src) {
+                return None;
+            }
             let program = program_for(&src, AutoVarInit::Zero);
             let opts = NativeOptions::new().with_optimize();
             let run = || jit_run_with_options(&program, &[name.to_string()], opts, &mut |_| {});

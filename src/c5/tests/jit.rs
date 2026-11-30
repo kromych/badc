@@ -49,6 +49,7 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
     ("block_scope_thread_local.c", TLS),
     ("deferred_jit_thread_local.c", TLS),
     ("scanf_reads_the_standard_input.c", STDIN),
+    ("inline_asm_section_symbol_minus_label.c", ASM_DATA),
     ("msvc_decl_decorators.c", TLS),
     ("thread_local_address_init.c", TLS),
     ("thread_local_aggregate_initializers.c", TLS),
@@ -85,6 +86,8 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
 #[cfg(windows)]
 const TLS: &str = "the JIT runs no thread-local storage";
+#[cfg(windows)]
+const ASM_DATA: &str = "the JIT does not resolve an asm section's relocation against data";
 #[cfg(windows)]
 const STDIN: &str =
     "it reads the standard input, which a program the JIT runs shares with the test process";
@@ -217,16 +220,19 @@ fn jit_exit(src: &str, args: &[&str]) -> i32 {
     beside_others(src, || jit_exit_held(src, args))
 }
 
-/// On Windows every child a test thread creates inherits each inheritable
-/// handle open in the process, and the C runtime opens files inheritable
-/// without delete sharing: a file a program in this process just closed
-/// can still be open in such a child, which makes deleting or renaming it
-/// fail. A program that does either runs in a process of its own.
-fn in_own_process(src: &str) -> bool {
-    cfg!(windows)
-        && ["remove(", "unlink(", "rmdir(", "rename("]
-            .iter()
-            .any(|call| src.contains(call))
+/// A program that changes the environment runs in a process of its own:
+/// the environment is the process's, and every child the tests start
+/// afterwards inherits it, so `clearenv` here would leave the system C
+/// driver no `PATH`. On Windows every child a test thread creates also
+/// inherits each inheritable handle open in the process, and the C runtime
+/// opens files inheritable without delete sharing: a file a program in this
+/// process just closed can still be open in such a child, which makes
+/// deleting or renaming it fail. A program that does either runs alone too.
+pub(super) fn in_own_process(src: &str) -> bool {
+    let environment = ["setenv(", "unsetenv(", "putenv(", "clearenv("];
+    let files = ["remove(", "unlink(", "rmdir(", "rename("];
+    environment.iter().any(|call| src.contains(call))
+        || (cfg!(windows) && files.iter().any(|call| src.contains(call)))
 }
 
 const CHILD_SRC: &str = "BADC_JIT_CHILD_SRC";
@@ -2589,6 +2595,15 @@ fn an_asm_label_naming_a_unit_function_binds_to_it() {
             assert!(image.is_ok(), "{target:?}: {:?}", image.err());
         }
     }
+}
+
+/// A program that empties the environment runs in a process of its own, so
+/// the test process keeps the `PATH` the system C driver it starts needs.
+#[test]
+fn a_program_that_clears_the_environment_leaves_the_tests_theirs() {
+    let path = std::env::var_os("PATH");
+    assert_eq!(jit_fixture("clearenv_empties_the_environment.c"), 0);
+    assert_eq!(std::env::var_os("PATH"), path);
 }
 
 /// A call, and a function's address, taken through a block-scope

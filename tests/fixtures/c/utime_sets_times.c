@@ -29,7 +29,10 @@ int main(void) {
     int rc = 0;
     if (!tmp) tmp = getenv("TEMP");
     if (!tmp) tmp = "/tmp";
-    snprintf(path, sizeof path, "%s/badc_utime_%ld_%d", tmp, (long)time(NULL), rand());
+    // Unique among the runs that overlap: each process has its pid, and
+    // each program the JIT runs in one process its own thread's stack.
+    snprintf(path, sizeof path, "%s/badc_utime_%ld_%llx", tmp, (long)getpid(),
+             (unsigned long long)(size_t)&t);
     if (!(f = fopen(path, "w"))) return 1;
     fclose(f);
     if (utime(path, &t) != 0) rc = 2;

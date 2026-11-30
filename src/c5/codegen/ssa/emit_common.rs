@@ -3571,6 +3571,38 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     program,
                     &param_ranges,
                 );
+                // Re-run inlining once when IPSCCP shrank callees (e.g., dead
+                // guards / CTFE calls folded away), unlocking per-site
+                // specialization of newly small helpers.
+                if native.inline_cap > 0 {
+                    let escaping = super::super::passes::ipa_const_param::escaping_functions(
+                        funcs, program, target,
+                    );
+                    let stack = if native.conserve_stack {
+                        super::super::passes::inline::StackGrowth::CONSERVE
+                    } else {
+                        super::super::passes::inline::StackGrowth::DEFAULT
+                    };
+                    super::super::passes::inline::run(
+                        funcs,
+                        super::super::passes::inline::Limits {
+                            cap: native.inline_cap,
+                            stack,
+                            repacked: true,
+                        },
+                        target.abi(),
+                        &code_syms,
+                        &extern_fns,
+                        &escaping,
+                        &mut sink,
+                    );
+                    super::super::passes::constfold::run(funcs);
+                    super::super::passes::simplify_branches::run_with_const_data(
+                        funcs,
+                        program,
+                        &param_ranges,
+                    );
+                }
             }
         });
     }

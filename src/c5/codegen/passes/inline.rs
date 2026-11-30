@@ -101,6 +101,12 @@ const CALLER_INST_BUDGET: usize = 2048;
 /// callees.
 const CALLED_ONCE_CAP: u32 = 512;
 
+/// Body-size bound for a non-escaping internal function reached by 2..=4 call
+/// sites that pass distinct compile-time constants to at least one parameter,
+/// unlocking per-site specialization that out-of-line IPSCCP cannot perform.
+const SPECIALIZED_CAP: u32 = 192;
+const SPECIALIZED_MAX_SITES: usize = 4;
+
 /// Local-slot count past which a *self-recursive* caller stops absorbing
 /// size-driven candidates. A recursive frame is paid once per recursion
 /// level, so inlining that inflates it multiplies stack use by the depth
@@ -4473,17 +4479,23 @@ pub(crate) fn run(
             }
         }
     }
-    // The size-driven rounds, then the rounds for the functions one call
-    // site reaches (`CALLED_ONCE_CAP`). Those run last so that no other
-    // splice copies the one site into a second caller.
+    // The size-driven rounds, then the rounds for functions reached by a
+    // single call site (`CALLED_ONCE_CAP`), then internal functions with
+    // 2..=4 call sites passing distinct constant arguments (`SPECIALIZED_CAP`).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Phase {
+        Size,
+        CalledOnce,
+        Specialized,
+    }
     let size_cap = cap;
-    for once in [false, true] {
-        let cap = if once {
-            size_cap.max(CALLED_ONCE_CAP)
-        } else {
-            size_cap
+    for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
+        let cap = match phase {
+            Phase::Size => size_cap,
+            Phase::CalledOnce => size_cap.max(CALLED_ONCE_CAP),
+            Phase::Specialized => size_cap.max(SPECIALIZED_CAP),
         };
-        if once && size_cap == 0 {
+        if phase != Phase::Size && size_cap == 0 {
             break;
         }
         // Iterate to a fixed point: each pass re-evaluates candidacy on
@@ -4494,13 +4506,18 @@ pub(crate) fn run(
             // Pair up `CallIndirect` sites the previous round's splices put
             // next to an `ImmCode` argument, so the devirtualized call is an
             // inline candidate this round.
-            if iter > 0 || once {
+            if iter > 0 || phase != Phase::Size {
                 devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns);
             }
-            let sites = if once {
+            let sites = if phase != Phase::Size {
                 call_site_counts(funcs)
             } else {
                 BTreeMap::new()
+            };
+            let specialized = if phase == Phase::Specialized {
+                distinct_const_arg_callees(funcs)
+            } else {
+                BTreeSet::new()
             };
             // The splice reads each callee's pre-iteration body while the
             // callers are rewritten in place, so the candidates -- and only
@@ -4512,12 +4529,25 @@ pub(crate) fn run(
             let shape: Vec<bool> = funcs
                 .iter()
                 .map(|f| {
-                    (!once
-                        || f.is_internal
-                            && sites.get(&f.ent_pc) == Some(&1)
-                            && !escaping.contains(&f.ent_pc)
-                            && !cyclic.contains(&f.ent_pc))
-                        && is_inline_candidate(f, cap, abi, None)
+                    let phase_ok = match phase {
+                        Phase::Size => true,
+                        Phase::CalledOnce => {
+                            f.is_internal
+                                && sites.get(&f.ent_pc) == Some(&1)
+                                && !escaping.contains(&f.ent_pc)
+                                && !cyclic.contains(&f.ent_pc)
+                        }
+                        Phase::Specialized => {
+                            f.is_internal
+                                && sites
+                                    .get(&f.ent_pc)
+                                    .is_some_and(|&n| (2..=SPECIALIZED_MAX_SITES).contains(&n))
+                                && specialized.contains(&f.ent_pc)
+                                && !escaping.contains(&f.ent_pc)
+                                && !cyclic.contains(&f.ent_pc)
+                        }
+                    };
+                    phase_ok && is_inline_candidate(f, cap, abi, None)
                 })
                 .collect();
             let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
@@ -4863,6 +4893,96 @@ fn call_site_counts(funcs: &[FunctionSsa]) -> BTreeMap<usize, usize> {
         }
     }
     sites
+}
+
+/// Callees where every direct call site passes a compile-time constant
+/// (`Imm` or local `ImmData`) at some parameter position, with at least two
+/// distinct constant values across sites.
+fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
+    // Per callee -> per param -> Option<(first_const, has_second_distinct)>
+    let mut info: BTreeMap<usize, Vec<Option<(i64, bool)>>> = BTreeMap::new();
+    for f in funcs {
+        let foreign_data: BTreeSet<ValueId> =
+            f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            let Inst::Call { target_pc, call } = &f.insts[v as usize]
+            else {
+                continue;
+            };
+            let CallOperands {
+                args,
+                ..
+            } = &**call;
+            let entry = info.entry(*target_pc).or_insert_with(|| vec![None; args.len()]);
+            if entry.len() > args.len() {
+                entry.truncate(args.len());
+            }
+            for (pi, slot) in entry.iter_mut().enumerate() {
+                let a = args[pi];
+                let cval = if a == NO_VALUE {
+                    None
+                } else {
+                    match f.insts[a as usize] {
+                        Inst::Imm(k) => Some(k),
+                        Inst::ImmData(off) if !foreign_data.contains(&a) => Some(off),
+                        _ => None,
+                    }
+                };
+                match (*slot, cval) {
+                    (Some((first, _)), Some(k)) if first != k => *slot = Some((first, true)),
+                    (Some(_), Some(_)) => {}
+                    (None, Some(k)) => *slot = Some((k, false)),
+                    (_, None) => *slot = Some((0, false)), // poisoned by non-const below
+                }
+            }
+        }
+    }
+    // Re-check cleanly: a parameter qualifies only if EVERY site passed a constant
+    // and at least two distinct values appeared.
+    let mut non_const: BTreeMap<usize, Vec<bool>> = BTreeMap::new();
+    for f in funcs {
+        let foreign_data: BTreeSet<ValueId> =
+            f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+        for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
+            let Inst::Call { target_pc, call } = &f.insts[v as usize]
+            else {
+                continue;
+            };
+            let CallOperands {
+                args,
+                ..
+            } = &**call;
+            let nc = non_const
+                .entry(*target_pc)
+                .or_insert_with(|| vec![false; args.len()]);
+            for (pi, flag) in nc.iter_mut().enumerate() {
+                if pi >= args.len() {
+                    *flag = true;
+                    continue;
+                }
+                let a = args[pi];
+                let is_const = a != NO_VALUE
+                    && match f.insts[a as usize] {
+                        Inst::Imm(_) => true,
+                        Inst::ImmData(_) => !foreign_data.contains(&a),
+                        _ => false,
+                    };
+                if !is_const {
+                    *flag = true;
+                }
+            }
+        }
+    }
+    info.into_iter()
+        .filter_map(|(pc, slots)| {
+            let nc = non_const.get(&pc)?;
+            let qualifies = slots
+                .iter()
+                .enumerate()
+                .any(|(pi, s)| matches!(s, Some((_, true))) && !nc.get(pi).copied().unwrap_or(true));
+            qualifies.then_some(pc)
+        })
+        .collect()
 }
 
 /// Standalone devirtualization sweep for after the inline run: the

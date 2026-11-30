@@ -389,7 +389,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn try_ctfe(&mut self, callee_idx: usize, args: &[i64]) -> Option<i64> {
+    fn try_ctfe(&mut self, callee_idx: usize, args: &[i64], arg_is_addr: &[bool]) -> Option<i64> {
         let callee = &self.funcs[callee_idx];
         if callee.fenv_access
             || callee.is_naked
@@ -410,6 +410,7 @@ impl<'a> Solver<'a> {
             step_limit: CTFE_PER_CALL_STEPS,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &self.mutable_ranges,
+            arg_is_addr,
         };
         let res = vm::run_ctfe_call(
             self.funcs,
@@ -453,6 +454,7 @@ impl<'a> Solver<'a> {
 
         if simple_int_call {
             let mut const_args = Vec::with_capacity(args.len());
+            let mut arg_is_addr = Vec::with_capacity(args.len());
             let mut all_const = true;
             for &a in args {
                 if a == NO_VALUE {
@@ -460,11 +462,15 @@ impl<'a> Solver<'a> {
                     break;
                 }
                 match self.states[fi].values[a as usize] {
-                    LatVal::Int(k) => const_args.push(k),
+                    LatVal::Int(k) => {
+                        const_args.push(k);
+                        arg_is_addr.push(false);
+                    }
                     LatVal::Addr(AddrConst::Data { base, disp }) => {
                         let off = base.wrapping_add(disp);
                         if self.const_data.contains_offset(off) {
                             const_args.push(off);
+                            arg_is_addr.push(true);
                         } else {
                             all_const = false;
                             break;
@@ -476,7 +482,7 @@ impl<'a> Solver<'a> {
                     }
                 }
             }
-            if all_const && let Some(res) = self.try_ctfe(callee_idx, &const_args) {
+            if all_const && let Some(res) = self.try_ctfe(callee_idx, &const_args, &arg_is_addr) {
                 self.states[fi].ctfe_folded.insert(v);
                 self.update_value(fi, v, LatVal::Int(res));
                 return;

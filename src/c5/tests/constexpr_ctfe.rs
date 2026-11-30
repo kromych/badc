@@ -573,3 +573,28 @@ fn ctfe_rejects_reading_relocated_pointer_slot_in_const_struct() {
     );
     assert_eq!(run_c23(src), 0);
 }
+
+#[test]
+fn ipsccp_ctfe_does_not_fold_pointer_returning_helpers() {
+    let src = r#"
+        static const char TAG[] = "hello";
+        static const char *get_tag(void) { return TAG; }
+        static const char *id_ptr(const char *p) { return p + 1; }
+        int main(void) {
+            const char *a = get_tag();
+            const char *b = id_ptr(TAG);
+            return (a[0] == 'h' && b[0] == 'e') ? 0 : 1;
+        }
+    "#;
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let has_call = main_fn
+        .insts
+        .iter()
+        .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. }));
+    assert!(
+        has_call,
+        "CTFE must not fold a pointer-returning call into a raw integer Imm"
+    );
+    assert_eq!(run_c23(src), 0);
+}

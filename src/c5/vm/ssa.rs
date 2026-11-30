@@ -169,6 +169,13 @@ struct Memory {
     /// `(ent_pc, args) -> return_val`, preventing exponential blowup on
     /// recursive `constexpr` / CTFE helpers (e.g. `fib`, `comb`).
     ctfe_memo: alloc::collections::BTreeMap<(usize, Vec<i64>), i64>,
+    /// CTFE mode: per-argument address-provenance flags passed to the next call.
+    ctfe_arg_is_addr: Vec<bool>,
+    /// CTFE mode: whether the most recently returned scalar carried address provenance.
+    ctfe_ret_is_addr: bool,
+    /// CTFE mode: memory byte offsets currently holding a stored address so
+    /// loads from stack slots preserve address provenance.
+    ctfe_addr_slots: alloc::collections::BTreeSet<usize>,
 }
 
 /// Metadata for one heap allocation. The SSA-VM never reuses
@@ -242,6 +249,9 @@ impl Memory {
             ctfe_depth: 0,
             ctfe_depth_limit: None,
             ctfe_memo: alloc::collections::BTreeMap::new(),
+            ctfe_arg_is_addr: Vec::new(),
+            ctfe_ret_is_addr: false,
+            ctfe_addr_slots: alloc::collections::BTreeSet::new(),
         };
         let base = stdio;
         for i in 0..3 {
@@ -731,6 +741,11 @@ struct Frame<'a> {
     /// written" -- harmless because the SSA tier never reads a
     /// value before its def emits.
     regs: Vec<i64>,
+    /// CTFE mode: per-SSA-value address provenance (`true` if the value
+    /// originates from a data/code/stack/TLS address or pointer argument).
+    is_addr: Vec<bool>,
+    /// CTFE mode: per-parameter address provenance passed into this frame.
+    arg_is_addr: Vec<bool>,
     /// Byte offset into `Memory::bytes` where this frame's
     /// locals + params start. Slot `-N` lives at
     /// `stack_base + (N - 1) * 8`; param `i + 2` lives at
@@ -981,11 +996,185 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     Ok(status)
 }
 
+/// Track address provenance for SSA value `v` during CTFE so VM-internal
+/// data/code/stack/TLS offsets cannot escape as raw integer constants or
+/// undergo address-dependent bitwise/arithmetic operations.
+fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<(), C5Error> {
+    let idx = v as usize;
+    match &frame.func.insts[idx] {
+        Inst::ImmData(_)
+        | Inst::ImmCode(_)
+        | Inst::ImmExtCode(_)
+        | Inst::LocalAddr(_)
+        | Inst::TlsAddr(_) => {
+            frame.is_addr[idx] = true;
+        }
+        Inst::ParamRef { idx: pi, .. } => {
+            frame.is_addr[idx] = frame.arg_is_addr.get(*pi as usize).copied().unwrap_or(false);
+        }
+        Inst::LoadLocal { off, disp, .. } => {
+            if let Some(base) = frame.slot_addr(*off) {
+                let addr = (base as i64).wrapping_add(i64::from(*disp)) as usize;
+                frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&addr)
+                    || (*off >= 2
+                        && *disp == 0
+                        && frame
+                            .arg_is_addr
+                            .get((*off - 2) as usize)
+                            .copied()
+                            .unwrap_or(false));
+            }
+        }
+        Inst::Load { addr, disp, .. } => {
+            let a = frame.regs[*addr as usize].wrapping_add(i64::from(*disp)) as usize;
+            frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
+        }
+        Inst::LoadIndexed {
+            base,
+            index,
+            scale,
+            index_ext,
+            ..
+        } => {
+            let idx_val = match index_ext {
+                crate::c5::ir::IndexExt::None => frame.regs[*index as usize],
+                crate::c5::ir::IndexExt::Sxtw => frame.regs[*index as usize] as i32 as i64,
+                crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
+            };
+            let a = frame.regs[*base as usize]
+                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale))) as usize;
+            frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
+        }
+        Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
+            frame.is_addr[idx] = frame.is_addr[*value as usize];
+        }
+        Inst::Select { cond, a, b, .. } => {
+            let c = frame.regs[*cond as usize];
+            let low_word = matches!(frame.func.cmp32.get(idx), Some(true));
+            let pick = if (if low_word { c as u32 as i64 } else { c }) != 0 {
+                *a
+            } else {
+                *b
+            };
+            frame.is_addr[idx] = frame.is_addr[pick as usize];
+        }
+        Inst::Binop { op, lhs, rhs } => {
+            let la = frame.is_addr[*lhs as usize];
+            let ra = frame.is_addr[*rhs as usize];
+            if la || ra {
+                match op {
+                    BinOp::Add if !(la && ra) => frame.is_addr[idx] = true,
+                    BinOp::Sub if la && !ra => frame.is_addr[idx] = true,
+                    BinOp::Sub if la && ra => frame.is_addr[idx] = false,
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::Ult
+                    | BinOp::Ule
+                    | BinOp::Ugt
+                    | BinOp::Uge => {
+                        if la != ra {
+                            let int_val = if la {
+                                frame.regs[*rhs as usize]
+                            } else {
+                                frame.regs[*lhs as usize]
+                            };
+                            if int_val != 0 {
+                                return Err(C5Error::Runtime(
+                                    "CTFE: comparing address with non-zero integer".to_string(),
+                                ));
+                            }
+                        }
+                        frame.is_addr[idx] = false;
+                    }
+                    _ => {
+                        return Err(C5Error::Runtime(
+                            "CTFE: non-additive operation on address".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Inst::BinopI { op, lhs, rhs_imm } => {
+            if frame.is_addr[*lhs as usize] {
+                match op {
+                    BinOp::Add | BinOp::Sub => frame.is_addr[idx] = true,
+                    BinOp::Eq | BinOp::Ne if *rhs_imm == 0 => frame.is_addr[idx] = false,
+                    _ => {
+                        return Err(C5Error::Runtime(
+                            "CTFE: non-additive immediate operation on address".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Inst::ShiftOp { lhs, rhs, .. } => {
+            if frame.is_addr[*lhs as usize] || frame.is_addr[*rhs as usize] {
+                return Err(C5Error::Runtime(
+                    "CTFE: shift operation on address".to_string(),
+                ));
+            }
+        }
+        Inst::StoreLocal {
+            off, disp, value, ..
+        } => {
+            if let Some(base) = frame.slot_addr(*off) {
+                let a = (base as i64).wrapping_add(i64::from(*disp)) as usize;
+                if frame.is_addr[*value as usize] {
+                    mem.ctfe_addr_slots.insert(a);
+                } else {
+                    mem.ctfe_addr_slots.remove(&a);
+                }
+            }
+        }
+        Inst::Store {
+            addr, disp, value, ..
+        } => {
+            let a = frame.regs[*addr as usize].wrapping_add(i64::from(*disp)) as usize;
+            if frame.is_addr[*value as usize] {
+                mem.ctfe_addr_slots.insert(a);
+            } else {
+                mem.ctfe_addr_slots.remove(&a);
+            }
+        }
+        Inst::StoreIndexed {
+            base,
+            index,
+            scale,
+            index_ext,
+            value,
+            ..
+        } => {
+            let idx_val = match index_ext {
+                crate::c5::ir::IndexExt::None => frame.regs[*index as usize],
+                crate::c5::ir::IndexExt::Sxtw => frame.regs[*index as usize] as i32 as i64,
+                crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
+            };
+            let a = frame.regs[*base as usize]
+                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale))) as usize;
+            if frame.is_addr[*value as usize] {
+                mem.ctfe_addr_slots.insert(a);
+            } else {
+                mem.ctfe_addr_slots.remove(&a);
+            }
+        }
+        Inst::Call { .. } | Inst::CallIndirect { .. } => {
+            frame.is_addr[idx] = mem.ctfe_ret_is_addr;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Configuration for deterministic compile-time function execution (CTFE).
 pub(crate) struct CtfeConfig<'a> {
     pub step_limit: u64,
     pub call_depth_limit: usize,
     pub mutable_data_ranges: &'a [(usize, usize)],
+    pub arg_is_addr: &'a [bool],
 }
 
 /// Pure, no-I/O host used during CTFE.
@@ -1048,8 +1237,15 @@ pub(crate) fn run_ctfe_call(
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
     mem.ctfe_steps_left = Some(cfg.step_limit);
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
+    mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
     let mut host = CtfeHost;
-    run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])
+    let ret = run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])?;
+    if mem.ctfe_ret_is_addr {
+        return Err(C5Error::Runtime(
+            "CTFE: cannot fold address return value to integer constant".to_string(),
+        ));
+    }
+    Ok(ret)
 }
 
 /// Execute a struct-returning `constexpr` function call in the CTFE sandbox
@@ -1085,6 +1281,12 @@ pub(crate) fn run_ctfe_agg_call(
         let mut full_args = Vec::with_capacity(args.len() + 1);
         full_args.push(out_addr as i64);
         full_args.extend_from_slice(args);
+        let mut full_is_addr = Vec::with_capacity(args.len() + 1);
+        full_is_addr.push(true);
+        for i in 0..args.len() {
+            full_is_addr.push(cfg.arg_is_addr.get(i).copied().unwrap_or(false));
+        }
+        mem.ctfe_arg_is_addr = full_is_addr;
         run_func(
             &prog,
             &mut mem,
@@ -1093,10 +1295,32 @@ pub(crate) fn run_ctfe_agg_call(
             &full_args,
             &[],
         )?;
+        if mem
+            .ctfe_addr_slots
+            .range(out_addr..out_addr.saturating_add(ret_size))
+            .next()
+            .is_some()
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: aggregate return value contains address".to_string(),
+            ));
+        }
         Ok(mem.read_bytes(out_addr, ret_size)?.to_vec())
     } else {
+        mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
         let ret_addr = run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])?;
-        Ok(mem.read_bytes(ret_addr as usize, ret_size)?.to_vec())
+        let base = ret_addr as usize;
+        if mem
+            .ctfe_addr_slots
+            .range(base..base.saturating_add(ret_size))
+            .next()
+            .is_some()
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: aggregate return value contains address".to_string(),
+            ));
+        }
+        Ok(mem.read_bytes(base, ret_size)?.to_vec())
     }
 }
 
@@ -1224,12 +1448,18 @@ fn run_func<H: Host>(
     args: &[i64],
     arg_aggs: &[Option<u32>],
 ) -> Result<i64, C5Error> {
+    let arg_is_addr = if mem.ctfe_readonly_data {
+        core::mem::take(&mut mem.ctfe_arg_is_addr)
+    } else {
+        Vec::new()
+    };
     let func = &prog.funcs[link.func_idx];
     // Intra-VM CTFE memoization for transitively pure scalar functions (no
     // pointer memory ops in this function or any transitive callee).
     let can_memo = prog.ctfe
         && prog.ctfe_memo_eligible.get(link.func_idx).copied().unwrap_or(false)
-        && arg_aggs.iter().all(|a| a.is_none());
+        && arg_aggs.iter().all(|a| a.is_none())
+        && arg_is_addr.iter().all(|&a| !a);
     if can_memo && let Some(&cached) = mem.ctfe_memo.get(&(func.ent_pc, args.to_vec())) {
         if let Some(rem) = &mut mem.ctfe_steps_left {
             if *rem == 0 {
@@ -1239,6 +1469,7 @@ fn run_func<H: Host>(
             }
             *rem -= 1;
         }
+        mem.ctfe_ret_is_addr = false;
         return Ok(cached);
     }
     if let Some(limit) = mem.ctfe_depth_limit {
@@ -1273,6 +1504,12 @@ fn run_func<H: Host>(
     let mut frame = Frame {
         func,
         regs: alloc::vec![i64::MIN; func.insts.len()],
+        is_addr: if mem.ctfe_readonly_data {
+            alloc::vec![false; func.insts.len()]
+        } else {
+            Vec::new()
+        },
+        arg_is_addr,
         stack_base,
         record,
         func_idx: link.func_idx,
@@ -1314,7 +1551,7 @@ fn run_func<H: Host>(
         mem.write_bytes(addr, &v.to_le_bytes())?;
     }
     let mut prev_block: Option<u32> = None;
-    let mut phi_updates: Vec<(u32, i64)> = Vec::new();
+    let mut phi_updates: Vec<(u32, i64, bool)> = Vec::new();
     let result: Result<i64, C5Error> = loop {
         let block = &frame.func.blocks[frame.block_idx];
         // Evaluate leading phi nodes simultaneously using the predecessor
@@ -1324,24 +1561,30 @@ fn run_func<H: Host>(
             phi_updates.clear();
             for v in block.inst_range.clone() {
                 if let Inst::Phi { incoming, .. } = &frame.func.insts[v as usize] {
-                    let val = incoming
+                    let (val, addr) = incoming
                         .iter()
                         .find(|&&(b, _)| b == pred)
                         .map(|&(_, src)| {
                             if src == super::super::ir::NO_VALUE {
-                                0
+                                (0, false)
                             } else {
-                                frame.regs[src as usize]
+                                (
+                                    frame.regs[src as usize],
+                                    mem.ctfe_readonly_data && frame.is_addr[src as usize],
+                                )
                             }
                         })
-                        .unwrap_or(0);
-                    phi_updates.push((v, val));
+                        .unwrap_or((0, false));
+                    phi_updates.push((v, val, addr));
                 } else {
                     break;
                 }
             }
-            for &(v, val) in &phi_updates {
+            for &(v, val, addr) in &phi_updates {
                 frame.regs[v as usize] = val;
+                if mem.ctfe_readonly_data {
+                    frame.is_addr[v as usize] = addr;
+                }
             }
         }
         prev_block = Some(frame.block_idx as u32);
@@ -1365,12 +1608,21 @@ fn run_func<H: Host>(
                 step_err = Some(e);
                 break;
             }
+            if mem.ctfe_readonly_data
+                && let Err(e) = ctfe_track_addr(mem, &mut frame, v)
+            {
+                step_err = Some(e);
+                break;
+            }
         }
         if let Some(e) = step_err {
             break Err(e);
         }
         match block.terminator {
             Terminator::Return(rv) => {
+                if mem.ctfe_readonly_data {
+                    mem.ctfe_ret_is_addr = rv.is_some_and(|rv| frame.is_addr[rv as usize]);
+                }
                 let r = rv.map_or(0, |rv| {
                     if let Some(bytes) = frame.sregs.get(&rv) {
                         mem.sve_ret = bytes.clone();
@@ -2122,6 +2374,12 @@ fn run_inst<H: Host>(
             let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
             let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
             let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
             let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
             mem.release_frame(copies);
             let ret = ret?;
@@ -2157,6 +2415,12 @@ fn run_inst<H: Host>(
             let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
             let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
             let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
             let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
             mem.release_frame(copies);
             let ret = ret?;

@@ -391,6 +391,7 @@ impl Compiler {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
+            arg_is_addr: &[],
         };
         if is_struct_value_ty(ret_ty) {
             let ret_size = self.size_of_type(ret_ty);

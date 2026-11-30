@@ -315,6 +315,19 @@ impl Compiler {
                 }
             }
         }
+        // Reject reads of unrelocated pointer slots in `self.data`.
+        for r in &self.data_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
+        for r in &self.extern_data_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
+        for r in &self.code_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
 
         // Lower defined functions in the unit so the callee and any pure helper
         // functions it calls can execute in the SSA VM.

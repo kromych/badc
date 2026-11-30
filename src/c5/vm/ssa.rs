@@ -605,6 +605,10 @@ struct Program<'a> {
     trace: bool,
     /// CTFE mode: reject impure / non-deterministic operations.
     ctfe: bool,
+    /// CTFE mode: per-function transitive scalar-purity flag for intra-VM
+    /// memoization (`true` iff neither this function nor any transitive callee
+    /// dereferences pointers or performs side effects).
+    ctfe_memo_eligible: Vec<bool>,
 }
 
 impl<'a> Program<'a> {
@@ -622,7 +626,66 @@ impl<'a> Program<'a> {
             aarch64: target.is_aarch64(),
             trace: false,
             ctfe: false,
+            ctfe_memo_eligible: Vec::new(),
         }
+    }
+
+    fn enable_ctfe(&mut self) {
+        self.ctfe = true;
+        let mut eligible: Vec<bool> = self
+            .funcs
+            .iter()
+            .map(|f| {
+                f.param_aggs.iter().all(|a| a.is_none())
+                    && f.agg_descs.is_empty()
+                    && !f.insts.iter().any(|i| {
+                        matches!(
+                            i,
+                            Inst::Load { .. }
+                                | Inst::Store { .. }
+                                | Inst::LoadIndexed { .. }
+                                | Inst::StoreIndexed { .. }
+                                | Inst::SegLoad { .. }
+                                | Inst::SegStore { .. }
+                                | Inst::Mcpy { .. }
+                                | Inst::CallExt { .. }
+                                | Inst::CallIndirect { .. }
+                                | Inst::InlineAsm { .. }
+                                | Inst::TlsAddr(_)
+                                | Inst::AtomicRmw { .. }
+                                | Inst::AtomicCas { .. }
+                                | Inst::AtomicCas16 { .. }
+                                | Inst::AtomicLoad { .. }
+                                | Inst::AtomicStore { .. }
+                        )
+                    })
+            })
+            .collect();
+        loop {
+            let mut changed = false;
+            for (fi, f) in self.funcs.iter().enumerate() {
+                if !eligible[fi] {
+                    continue;
+                }
+                for inst in &f.insts {
+                    if let Inst::Call { target_pc, .. } = inst {
+                        let ok = self
+                            .ent_pc_to_idx
+                            .get(target_pc)
+                            .is_some_and(|&ci| eligible[ci]);
+                        if !ok {
+                            eligible[fi] = false;
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.ctfe_memo_eligible = eligible;
     }
 
     fn with_bindings(mut self, names: &'a [alloc::string::String]) -> Self {
@@ -972,7 +1035,7 @@ pub(crate) fn run_ctfe_call(
     cfg: &CtfeConfig<'_>,
 ) -> Result<i64, C5Error> {
     let mut prog = Program::new(funcs, target);
-    prog.ctfe = true;
+    prog.enable_ctfe();
     let entry = prog.lookup(entry_pc).ok_or_else(|| {
         C5Error::Runtime(format!(
             "CTFE: callee at ent_pc {entry_pc} has no lowered body"
@@ -1003,7 +1066,7 @@ pub(crate) fn run_ctfe_agg_call(
     cfg: &CtfeConfig<'_>,
 ) -> Result<Vec<u8>, C5Error> {
     let mut prog = Program::new(funcs, target);
-    prog.ctfe = true;
+    prog.enable_ctfe();
     let entry = prog.lookup(entry_pc).ok_or_else(|| {
         C5Error::Runtime(format!(
             "CTFE: callee at ent_pc {entry_pc} has no lowered body"
@@ -1162,25 +1225,11 @@ fn run_func<H: Host>(
     arg_aggs: &[Option<u32>],
 ) -> Result<i64, C5Error> {
     let func = &prog.funcs[link.func_idx];
-    // Intra-VM CTFE memoization for pure scalar functions (no aggregate params
-    // and no pointer memory accesses in the body that could alias caller stack
-    // slots or return a stack-allocated aggregate).
+    // Intra-VM CTFE memoization for transitively pure scalar functions (no
+    // pointer memory ops in this function or any transitive callee).
     let can_memo = prog.ctfe
-        && arg_aggs.iter().all(|a| a.is_none())
-        && func.param_aggs.iter().all(|a| a.is_none())
-        && func.agg_descs.is_empty()
-        && !func.insts.iter().any(|i| {
-            matches!(
-                i,
-                Inst::Load { .. }
-                    | Inst::Store { .. }
-                    | Inst::LoadIndexed { .. }
-                    | Inst::StoreIndexed { .. }
-                    | Inst::SegLoad { .. }
-                    | Inst::SegStore { .. }
-                    | Inst::Mcpy { .. }
-            )
-        });
+        && prog.ctfe_memo_eligible.get(link.func_idx).copied().unwrap_or(false)
+        && arg_aggs.iter().all(|a| a.is_none());
     if can_memo && let Some(&cached) = mem.ctfe_memo.get(&(func.ent_pc, args.to_vec())) {
         if let Some(rem) = &mut mem.ctfe_steps_left {
             if *rem == 0 {

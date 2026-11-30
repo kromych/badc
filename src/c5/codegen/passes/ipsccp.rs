@@ -529,6 +529,24 @@ impl<'a> Solver<'a> {
                 }
             }
         }
+        // Reject CTFE reads of relocated slots in `program.data`, which hold
+        // unpatched raw offsets rather than runtime addresses.
+        for r in &program.data_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
+        for r in &program.extern_data_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
+        for r in &program.code_relocs {
+            let off = r.data_offset as usize;
+            mutable_ranges.push((off, off + 8));
+        }
+        for (off, _) in program.label_data_slots() {
+            let off = off as usize;
+            mutable_ranges.push((off, off + 8));
+        }
 
         let mut states = Vec::with_capacity(funcs.len());
         let mut cfg_worklist = Vec::new();

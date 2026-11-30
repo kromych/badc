@@ -527,3 +527,46 @@ fn ctfe_intra_vm_memoization_and_struct_returns() {
     );
     assert_eq!(rc, 0);
 }
+
+#[test]
+fn ctfe_memo_does_not_skip_forwarded_pointer_mutation() {
+    // `fwd` has no Load/Store of its own, only calls `inc(p)`. Calling `fwd(&x)`
+    // twice with the same stack address must mutate `x` both times (not hit memo).
+    let rc = run_c23(
+        "constexpr void inc(int *p) { *p += 1; }\n\
+         constexpr int fwd(int *p) { inc(p); return 1; }\n\
+         constexpr int run_twice(void) {\n\
+             int x = 0;\n\
+             fwd(&x);\n\
+             fwd(&x);\n\
+             return x;\n\
+         }\n\
+         static_assert(run_twice() == 2);\n\
+         int main(void) { return run_twice() == 2 ? 0 : 1; }\n",
+    );
+    assert_eq!(rc, 0);
+}
+
+#[test]
+fn ctfe_rejects_reading_relocated_pointer_slot_in_const_struct() {
+    // `TAB` holds a relocated pointer to `"hello"`; reading `TAB.s` through CTFE
+    // must not silently read raw unrelocated bytes.
+    let src = "\
+        struct S { const char *s; };\n\
+        static const struct S TAB = { \"hello\" };\n\
+        __attribute__((noinline)) static int first_ch(const struct S *p) {\n\
+            return p->s[0];\n\
+        }\n\
+        int main(void) { return first_ch(&TAB) == 'h' ? 0 : 1; }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let has_call = main_fn
+        .insts
+        .iter()
+        .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. }));
+    assert!(
+        has_call,
+        "CTFE must not fold a call that reads a relocated pointer slot"
+    );
+    assert_eq!(run_c23(src), 0);
+}

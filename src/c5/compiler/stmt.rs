@@ -2235,28 +2235,7 @@ impl Compiler {
         // `ImmData`; truncating here would leave that reference dangling. Only
         // the error paths roll the data back.
 
-        // Operands pinned to one fixed register may share it: an input
-        // and an output form a tied pair (the register carries the input
-        // value in and the output value out, like a matching constraint).
-        // Two outputs cannot both leave a value in one register.
-        let fixed_reg = |op: &AsmOperand| match op.constraint {
-            AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
-            _ => None,
-        };
-        for (i, a) in operands.iter().enumerate() {
-            let Some(r) = fixed_reg(a).filter(|_| a.is_output) else {
-                continue;
-            };
-            if operands[..i]
-                .iter()
-                .any(|b| b.is_output && fixed_reg(b) == Some(r))
-            {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "inline asm: two outputs bound to one fixed register",
-                ));
-            }
-        }
+        self.check_fixed_outputs(&operands)?;
         // Every register operand is preserved across the statement.
         for (op, _) in operands.iter().zip(operand_exprs.iter()) {
             // A `Bound` operand is deliberately excluded: preserving the
@@ -2268,34 +2247,12 @@ impl Compiler {
                 clobber_regs |= 1 << r;
             }
         }
-        // Canonicalize `%[name]` / `%<modifier>[name]` operand references
-        // to their positional `%N` / `%<modifier>N` forms while the names
-        // are at hand, so the per-arch template parsers see one spelling.
-        let template = if operand_names.iter().any(Option::is_some) {
-            match Self::rewrite_named_operand_refs(&template, &operand_names) {
-                Ok(t) => t,
-                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
-            }
-        } else {
-            template
-        };
-        // `asm goto` requires a label list; canonicalize the template's
-        // `%l[name]` / `%lN` references to label-list indices while the
-        // names and operand count are at hand.
-        let template = if is_goto {
-            if label_ids.is_empty() {
-                return Err(self.compile_err(
-                    Code::ASM_SYNTAX,
-                    "inline asm goto: at least one label is required",
-                ));
-            }
-            match Self::rewrite_goto_label_refs(&template, &label_names, operands.len()) {
-                Ok(t) => t,
-                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
-            }
-        } else {
-            template
-        };
+        let template = self.canonical_asm_template(
+            template,
+            &operand_names,
+            is_goto.then_some((&label_names, label_ids.is_empty())),
+            operands.len(),
+        )?;
         let block = AsmBlock {
             template,
             operands,
@@ -2338,6 +2295,79 @@ impl Compiler {
         self.ast.push_stmt(super::super::ast::Stmt::Expr(id), pos);
         self.ast_acc = None;
         Ok(())
+    }
+
+    /// Two outputs bound to one fixed register leave two values in it, which
+    /// is refused; an input and an output may share one as a tied pair.
+    fn check_fixed_outputs(
+        &self,
+        operands: &[super::super::ir::AsmOperand],
+    ) -> Result<(), C5Error> {
+        use super::super::ir::AsmConstraint;
+        // Operands pinned to one fixed register may share it: an input
+        // and an output form a tied pair (the register carries the input
+        // value in and the output value out, like a matching constraint).
+        // Two outputs cannot both leave a value in one register.
+        let fixed_reg = |op: &super::super::ir::AsmOperand| match op.constraint {
+            AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } => Some(r),
+            _ => None,
+        };
+        for (i, a) in operands.iter().enumerate() {
+            let Some(r) = fixed_reg(a).filter(|_| a.is_output) else {
+                continue;
+            };
+            if operands[..i]
+                .iter()
+                .any(|b| b.is_output && fixed_reg(b) == Some(r))
+            {
+                return Err(self.compile_err(
+                    Code::ASM_SYNTAX,
+                    "inline asm: two outputs bound to one fixed register",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The asm template with its operand and label references in positional
+    /// form. `goto` holds an `asm goto`'s label names and whether it has
+    /// none.
+    fn canonical_asm_template(
+        &self,
+        template: alloc::vec::Vec<u8>,
+        operand_names: &[Option<alloc::string::String>],
+        goto: Option<(&alloc::vec::Vec<alloc::string::String>, bool)>,
+        n_operands: usize,
+    ) -> Result<alloc::vec::Vec<u8>, C5Error> {
+        // Canonicalize `%[name]` / `%<modifier>[name]` operand references
+        // to their positional `%N` / `%<modifier>N` forms while the names
+        // are at hand, so the per-arch template parsers see one spelling.
+        let template = if operand_names.iter().any(Option::is_some) {
+            match Self::rewrite_named_operand_refs(&template, operand_names) {
+                Ok(t) => t,
+                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
+            }
+        } else {
+            template
+        };
+        // `asm goto` requires a label list; canonicalize the template's
+        // `%l[name]` / `%lN` references to label-list indices while the
+        // names and operand count are at hand.
+        let template = if let Some((label_names, no_labels)) = goto {
+            if no_labels {
+                return Err(self.compile_err(
+                    Code::ASM_SYNTAX,
+                    "inline asm goto: at least one label is required",
+                ));
+            }
+            match Self::rewrite_goto_label_refs(&template, label_names, n_operands) {
+                Ok(t) => t,
+                Err(m) => return Err(self.compile_err(Code::ASM_SYNTAX, m)),
+            }
+        } else {
+            template
+        };
+        Ok(template)
     }
 
     /// Canonicalize `asm goto` label references: `%l[name]` and `%lN`

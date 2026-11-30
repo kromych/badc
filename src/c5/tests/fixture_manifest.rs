@@ -1123,10 +1123,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("local_init_int_to_float.c", 0),
     row("sys_addr_in_static_init.c", 42).skip(WINDOWS, "it reads `/etc/hosts`, which Windows does not have"),
     row("sys_addr_zero_arg.c", 42).skip(WINDOWS, "Windows has no `geteuid`"),
-    row("libc_struct_buf_size.c", 42).skip(
-        WINDOWS,
-        "it stats `/tmp`, which on Windows names a directory of the current drive that need not exist",
-    ),
+    row("libc_struct_buf_size.c", 42),
     row("libc_basic.c", 0),
     row("memset_mcmp.c", 42),
     row("memcpy_basic.c", 'A' as i32),

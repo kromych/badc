@@ -13,16 +13,16 @@
 // garbage LR.
 //
 // The fixture proves the buffer-overflow regression has not
-// returned: call `stat()` on `/tmp` (always writable, always
-// exists, layout-compatible across macOS / Linux), check
-// the return code, then return 42 from main. If `struct stat`
+// returned: call `stat()` on `.`, the current directory, which
+// every target has, check the return code (a failed call fills
+// nothing), then return 42 from main. If `struct stat`
 // is too small for the platform's actual layout the saved
 // frame pointer gets clobbered and the post-`return 42`
 // epilogue crashes with SIGBUS.
 
 int main(void) {
     struct stat buf;
-    int rc = stat("/tmp", (char *)&buf);
-    if (rc != 0) { printf("stat /tmp failed: rc=%d\n", rc); return 1; }
+    int rc = stat(".", (char *)&buf);
+    if (rc != 0) { printf("stat . failed: rc=%d\n", rc); return 1; }
     return 42;
 }

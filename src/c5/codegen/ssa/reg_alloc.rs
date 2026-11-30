@@ -5652,11 +5652,13 @@ fn place_crowded(
 ) {
     let n = func.insts.len();
     let mut span = vec![(u32::MAX, 0u32); n];
+    // Per crowded value and block, its last read there.
+    let mut last_read: BTreeMap<(ValueId, u32), u32> = BTreeMap::new();
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     for (b, blk) in func.blocks.iter().enumerate() {
         let (start, end) = (blk.inst_range.start, blk.inst_range.end);
         // A value defined elsewhere is live from the block's start.
-        let mut cover = |v: ValueId, at: u32| {
+        let mut cover = |v: ValueId, at: u32, read: bool| {
             if (v as usize) < n && crowded[v as usize] {
                 let s = &mut span[v as usize];
                 let from = if block_of[v as usize] as usize == b {
@@ -5665,27 +5667,50 @@ fn place_crowded(
                     start
                 };
                 *s = (s.0.min(from), s.1.max(at));
+                if read {
+                    last_read.insert((v, b as u32), at);
+                }
             }
         };
         for idx in blk.inst_range.clone() {
-            cover(idx, idx);
+            cover(idx, idx, false);
             let inst = &func.insts[idx as usize];
             if !matches!(inst, Inst::Phi { .. }) {
-                for_each_operand(inst, |op| cover(op, idx));
+                for_each_operand(inst, |op| cover(op, idx, liveness.reads(idx)));
             }
         }
-        blk.terminator.for_each_operand(|op| cover(op, end));
+        blk.terminator.for_each_operand(|op| cover(op, end, true));
         liveness
             .block_liveness()
-            .for_each_live_out(b as crate::c5::ir::BlockId, |v| cover(v, end));
+            .for_each_live_out(b as crate::c5::ir::BlockId, |v| cover(v, end, false));
     }
     // Each crowded value's unit and its members, at most `UNIT_MAX`.
     const UNIT_MAX: usize = 8;
     let mut unit: Vec<u32> = (0..n as u32).collect();
     let mut members: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    // Whether `x` is live just past the definition of `y`: a phi's is its
+    // block's entry. Two values interfere when either is, of the other.
+    let blocks = liveness.block_liveness();
+    let is_phi = |v: u32| matches!(func.insts[v as usize], Inst::Phi { .. });
+    let live_past = |x: u32, y: u32| {
+        let (bx, by) = (block_of[x as usize], block_of[y as usize]);
+        if bx == by {
+            if is_phi(x) && is_phi(y) {
+                return true;
+            }
+            if x > y {
+                return false;
+            }
+        } else if !blocks.live_in(by, x) {
+            return false;
+        }
+        blocks.live_out(by, x) || last_read.get(&(x, by)).is_some_and(|&at| at > y)
+    };
     let clear = |a: u32, b: u32| {
-        let (a, b) = (span[a as usize], span[b as usize]);
-        a.1 <= b.0 || b.1 <= a.0
+        let apart = !live_past(a, b) && !live_past(b, a);
+        #[cfg(test)]
+        assert_eq!(apart, !liveness.interfere(func, a, b), "v{a} and v{b}");
+        apart
     };
     for (v, inst) in func.insts.iter().enumerate() {
         let Inst::Phi { incoming, .. } = inst else {
@@ -5699,8 +5724,9 @@ fn place_crowded(
             };
             let of = |u: u32| members.get(&u).map_or(alloc::vec![u], Vec::clone);
             let (ma, mb) = (of(a), of(b));
-            let apart = ma.iter().all(|&x| mb.iter().all(|&y| clear(x, y)));
-            if a != b && ma.len() + mb.len() <= UNIT_MAX && apart && !func.has_returns_twice_call {
+            let apart = || ma.iter().all(|&x| mb.iter().all(|&y| clear(x, y)));
+            let fits = a != b && ma.len() + mb.len() <= UNIT_MAX;
+            if fits && !func.has_returns_twice_call && apart() {
                 mb.iter().for_each(|&y| unit[y as usize] = a);
                 members.remove(&b);
                 members.insert(a, [ma, mb].concat());

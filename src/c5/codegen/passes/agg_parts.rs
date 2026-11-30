@@ -62,7 +62,7 @@ use crate::c5::codegen::abi_classify::{RegClass, RegPart, ScalarKind, register_p
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::codegen::{ArgPlacement, Target, offset_align};
 use crate::c5::ir::{
-    AggDesc, BinOp, BlockId, FpMask, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
+    AggDesc, BinOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
 };
 
 pub(crate) fn run(funcs: &mut [FunctionSsa], target: Target) {
@@ -468,10 +468,10 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     if let Some((ai, parts)) = ret_parts {
         let desc = &func.agg_descs[ai as usize];
         {
-            let mut fp_mask = FpMask::EMPTY;
+            let mut fp_mask = 0u64;
             for (k, p) in parts.iter().enumerate() {
                 if p.class != RegClass::Integer {
-                    fp_mask.set(k);
+                    fp_mask |= 1 << k;
                 }
             }
             for (b, block) in func.blocks.iter().enumerate() {
@@ -492,7 +492,7 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
                     Inst::AggParts {
                         desc: ai,
                         parts: vals,
-                        fp_mask: fp_mask.clone(),
+                        fp_mask,
                     },
                     false,
                 );
@@ -665,11 +665,11 @@ fn argument_values(
                     if on_stack {
                         stack_parts += parts.len();
                     }
-                    let mut fp_mask = FpMask::EMPTY;
+                    let mut fp_mask = 0u64;
                     let mut vals = Vec::with_capacity(parts.len());
                     for (j, p) in parts.iter().enumerate() {
                         if p.class != RegClass::Integer {
-                            fp_mask.set(j);
+                            fp_mask |= 1 << j;
                         }
                         vals.push(gather(plan, At::Before(v), args[k], p, desc));
                     }
@@ -862,7 +862,7 @@ mod tests {
             };
             assert_eq!(r + 1, f.blocks[0].inst_range.end, "{t}");
             assert_eq!(parts.len(), 2, "{t}");
-            assert!(fp_mask.is_empty(), "{t}");
+            assert_eq!(*fp_mask, 0, "{t}");
             for (k, &p) in parts.iter().enumerate() {
                 assert!(
                     matches!(f.insts[p as usize], Inst::Load { disp, kind: LoadKind::I64, .. }
@@ -920,7 +920,7 @@ mod tests {
                 panic!("{target:?} {name}: {t}")
             };
             assert_eq!(parts.len(), 1, "{t}");
-            assert!(fp_mask.has(0), "{t}");
+            assert_eq!(fp_mask & 1, 1, "{t}");
             assert!(
                 matches!(f.insts[parts[0] as usize], Inst::Load { kind, .. } if kind == load),
                 "{target:?} {name}: {t}"
@@ -1182,7 +1182,7 @@ mod tests {
         let Inst::AggParts { parts, fp_mask, .. } = &f.insts[r as usize] else {
             panic!("{t}")
         };
-        assert_eq!((parts.len(), fp_mask.count()), (2, 2), "{t}");
+        assert_eq!((parts.len(), fp_mask.count_ones()), (2, 2), "{t}");
         assert!(f.f32_values[parts[1] as usize], "{t}");
         const DOUBLES: &str = "struct D { double x, y; }; struct D id(struct D u) { return u; }";
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
@@ -1204,7 +1204,7 @@ mod tests {
             let Inst::AggParts { fp_mask, .. } = &f.insts[r as usize] else {
                 panic!("{t}")
             };
-            assert_eq!(fp_mask.count(), 2, "{target:?}: {t}");
+            assert_eq!(fp_mask.count_ones(), 2, "{target:?}: {t}");
         }
     }
 

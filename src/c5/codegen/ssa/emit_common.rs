@@ -1082,7 +1082,7 @@ pub(crate) fn schedule_fp_place_moves<B: EmitBackend>(
 pub(crate) fn emit_parts_return<B: EmitBackend>(
     b: &B,
     code: &mut CodeBuf,
-    (parts, fp_mask, alloc): (&[ValueId], &super::super::ir::FpMask, &Allocation),
+    (parts, fp_mask, alloc): (&[ValueId], u64, &Allocation),
     frame: B::Frame,
     regs: (&[u8], &[u8]),
     ((hold, stage), (fp_hold, fp_stage)): ((u8, u8), (u8, u8)),

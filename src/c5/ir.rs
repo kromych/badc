@@ -717,14 +717,16 @@ pub(crate) enum Inst {
     /// leaves it in a `kind` register. Emits nothing.
     AsmOut { op: u8, kind: LoadKind },
     /// The aggregate `agg_descs[desc]` as the values of its register
-    /// parts in class order, `fp_mask` naming the floating-point ones,
-    /// for a `Terminator::Return` in registers. Produces no value. The
-    /// last instruction of its block, so the parts are still in their
-    /// places when the return moves them.
+    /// parts in class order, bit `k` of `fp_mask` set where part `k` is
+    /// floating-point (a calling convention passes an aggregate in a few
+    /// registers), for a `Terminator::Return` or a call argument in
+    /// registers. Produces no value. Ahead of a return, the last
+    /// instruction of its block, so the parts are still in their places
+    /// when the return moves them.
     AggParts {
         desc: u32,
         parts: Vec<ValueId>,
-        fp_mask: FpMask,
+        fp_mask: u64,
     },
     /// SSA phi: at a join block where a promoted slot has more
     /// than one reaching definition, mem2reg synthesizes one of

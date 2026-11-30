@@ -807,7 +807,7 @@ mod tests {
         Inst::AggParts {
             desc: 0,
             parts,
-            fp_mask: crate::c5::ir::FpMask::EMPTY,
+            fp_mask: 0,
         }
     }
 

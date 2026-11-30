@@ -788,7 +788,7 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
         }
         Inst::AggParts { parts, fp_mask, .. } => {
             for (k, &p) in parts.iter().enumerate() {
-                f(p, fp_mask.has(k));
+                f(p, fp_mask >> k & 1 != 0);
             }
         }
         Inst::Select { cond, a, b, kind } => {
@@ -6432,7 +6432,7 @@ fn populate_return_hints(
         };
         // A return in registers takes each part in its class's register.
         if let Inst::AggParts { parts, fp_mask, .. } = &func.insts[v as usize] {
-            let regs = agg_part_regs(fp_mask, parts.len(), agg_return_regs(target));
+            let regs = agg_part_regs(*fp_mask, parts.len(), agg_return_regs(target));
             for (&p, &(_, r)) in parts.iter().zip(&regs) {
                 if hintable(p) {
                     try_set(hints, p, r);
@@ -6538,14 +6538,14 @@ pub(crate) fn agg_return_regs(target: Target) -> (&'static [u8], &'static [u8]) 
 /// Per part of an `AggParts` of `n` parts, `(is_fp, reg)` over the
 /// integer and floating-point return registers ([`agg_return_regs`]).
 pub(crate) fn agg_part_regs(
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     n: usize,
     (ints, fps): (&[u8], &[u8]),
 ) -> Vec<(bool, u8)> {
     let (mut int_i, mut fp_i) = (0usize, 0usize);
     (0..n)
         .map(|k| {
-            if fp_mask.has(k) {
+            if fp_mask >> k & 1 != 0 {
                 fp_i += 1;
                 (true, fps[(fp_i - 1).min(fps.len() - 1)])
             } else {
@@ -10567,15 +10567,12 @@ int main(void) { return 0; }
     /// nothing.
     #[test]
     fn register_parts_take_their_abi_registers() {
-        use crate::c5::ir::FpMask;
-        let mut fp_mask = FpMask::EMPTY;
-        fp_mask.set(1);
         assert_eq!(
-            agg_part_regs(&fp_mask, 2, agg_return_regs(Target::LinuxX64)),
+            agg_part_regs(0b10, 2, agg_return_regs(Target::LinuxX64)),
             alloc::vec![(false, X86_RAX), (true, 0)]
         );
         assert_eq!(
-            agg_part_regs(&FpMask::EMPTY, 2, agg_return_regs(Target::LinuxAarch64)),
+            agg_part_regs(0, 2, agg_return_regs(Target::LinuxAarch64)),
             alloc::vec![(false, 0), (false, 1)]
         );
         let src = "struct P { long a, b; }; struct P id(struct P v) { return v; }\n\

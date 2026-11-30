@@ -2407,7 +2407,7 @@ fn emit_return(
     let returned = value.and_then(|v| func.insts.get(v as usize));
     if let Some(Inst::AggParts { parts, fp_mask, .. }) = returned {
         let pair = (scratch(code, S0), scratch(code, S1));
-        emit_parts_return(code, parts, fp_mask, alloc, frame, pair)?;
+        emit_parts_return(code, parts, *fp_mask, alloc, frame, pair)?;
         emit_canary_check(code, frame, abi, extern_sites, extern_data_refs);
         restore_dynamic_sp(code, frame, alloc);
         restore_callee_saved(code, frame, alloc, ex);
@@ -2576,7 +2576,7 @@ fn wide_result(func: &FunctionSsa, abi: super::Abi) -> bool {
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     alloc: &Allocation,
     frame: Frame,
     (hold, stage): (Reg, Reg),

@@ -2561,7 +2561,7 @@ pub(super) fn emit_frame_exit(
 fn emit_parts_return(
     code: &mut CodeBuf,
     parts: &[super::super::ir::ValueId],
-    fp_mask: &super::super::ir::FpMask,
+    fp_mask: u64,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -2600,7 +2600,7 @@ fn emit_aggregate_return(
     abi: super::Abi,
 ) -> Emit {
     if let Some(Inst::AggParts { parts, fp_mask, .. }) = func.insts.get(value as usize) {
-        return emit_parts_return(code, parts, fp_mask, alloc, frame, scratch);
+        return emit_parts_return(code, parts, *fp_mask, alloc, frame, scratch);
     }
     let desc = &func.agg_descs[ai as usize];
     let size = desc.size;

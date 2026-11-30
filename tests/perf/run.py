@@ -1069,6 +1069,7 @@ def main() -> int:
         "spectral_norm.c",
         "mandelbrot.c",
         "horner.c",
+        "rk_implicit.c",
         # Integer search: permutation flips, bitmask backtracking, a
         # constraint solver over small arrays; allocation-bound tree walks.
         "fannkuch.c",

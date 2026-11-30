@@ -3682,6 +3682,14 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         pipeline.run("passes::divmod_const::run", &mut ssa_funcs, |funcs| {
             super::super::passes::divmod_const::run(funcs, &param_ranges);
         });
+        // 4x partial unrolling of small exact-multiple counted loops, now that
+        // inlining, IPSCCP, and constfold have exposed constant bounds and
+        // before index_fold folds the 4 unrolled address offsets.
+        if native.unroll_loops {
+            pipeline.run("passes::unroll::run_partial", &mut ssa_funcs, |funcs| {
+                super::super::passes::unroll::run_partial(funcs);
+            });
+        }
         // Indexed addressing: fold `base + index*scale` into the load /
         // store. Runs after every pass that reads the address arithmetic;
         // of the later ones only the store forwarding models the indexed

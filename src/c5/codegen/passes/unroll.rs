@@ -113,6 +113,22 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     }
 }
 
+/// 4x partial unrolling pass for post-inline / post-IPSCCP counted loops whose
+/// constant trip count is an exact multiple of 4 (`trip > MAX_TRIP`).
+pub(crate) fn run_partial(funcs: &mut [FunctionSsa]) {
+    for func in funcs.iter_mut() {
+        if func.has_returns_twice_call
+            || func
+                .blocks
+                .iter()
+                .any(|b| matches!(b.terminator, Terminator::AsmGoto { .. }))
+        {
+            continue;
+        }
+        partial_unroll_loops(func);
+    }
+}
+
 fn run_one(func: &mut FunctionSsa) {
     // A returns-twice call site must stay unique per source occurrence
     // (C99 7.13.2.1p3).
@@ -164,6 +180,366 @@ fn run_one(func: &mut FunctionSsa) {
         // inliner read a call site's arguments.
         super::constfold::run_one(func);
     }
+}
+
+/// 4x partial unrolling of small single-block counted loops whose constant
+/// trip count is an exact multiple of 4 (`trip > MAX_TRIP`, `trip % 4 == 0`).
+/// Duplicates the latch body 4 times inside the loop with no remainder loop
+/// and preserves exact evaluation order.
+fn partial_unroll_loops(func: &mut FunctionSsa) {
+    const FACTOR: usize = 4;
+    const MAX_LATCH_INSTS: usize = 32;
+    const MAX_PARTIAL: usize = 8;
+
+    let mut done_headers: BTreeSet<BlockId> = BTreeSet::new();
+    for _ in 0..MAX_PARTIAL {
+        if emitted_insts(func) > MAX_FUNC_INSTS {
+            return;
+        }
+        let Some((h, chain, phis)) =
+            find_partial_unrollable(func, &done_headers, FACTOR, MAX_LATCH_INSTS)
+        else {
+            return;
+        };
+        done_headers.insert(h);
+        partial_unroll_chain(func, h, &chain, &phis, FACTOR);
+        func.did_unroll = true;
+        super::constfold::run_one(func);
+        fold_chained_adds(func);
+    }
+}
+
+/// Collapse `(x + c1) + c2` -> `x + (c1 + c2)` after partial unrolling so
+/// chained `i + 1` steps collapse to `i + 1`, `i + 2`, `i + 3`, `i + 4` and
+/// `index_fold::fold_indexed_disp` folds all four into SIB displacements.
+fn fold_chained_adds(func: &mut FunctionSsa) {
+    for v in 0..func.insts.len() {
+        let Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs,
+            rhs_imm: c2,
+        } = func.insts[v]
+        else {
+            continue;
+        };
+        let inner = match func.insts[lhs as usize] {
+            Inst::Extend { value, .. } | Inst::Copy { value, .. } => value,
+            _ => lhs,
+        };
+        if let Inst::BinopI {
+            op: crate::c5::ir::BinOp::Add,
+            lhs: base,
+            rhs_imm: c1,
+        } = func.insts[inner as usize]
+            && let Some(sum) = c1.checked_add(c2)
+        {
+            func.insts[v] = Inst::BinopI {
+                op: crate::c5::ir::BinOp::Add,
+                lhs: base,
+                rhs_imm: sum,
+            };
+        }
+    }
+}
+
+fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
+    if !(c.is_bz && c.target == c.exit) {
+        return None;
+    }
+    let strip_ext = |v: ValueId| match func.insts[v as usize] {
+        Inst::Extend { value, .. } | Inst::Copy { value, .. } => value,
+        _ => v,
+    };
+    let binop_imm = |v: ValueId| -> Option<(crate::c5::ir::BinOp, ValueId, i64)> {
+        match func.insts[v as usize] {
+            Inst::BinopI { op, lhs, rhs_imm } => Some((op, lhs, rhs_imm)),
+            Inst::Binop { op, lhs, rhs } => {
+                if let Inst::Imm(k) = func.insts[strip_ext(rhs) as usize] {
+                    Some((op, lhs, k))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let (cond_op, cond_lhs, bound) = binop_imm(c.cond)?;
+    if !matches!(
+        cond_op,
+        crate::c5::ir::BinOp::Lt | crate::c5::ir::BinOp::Ult | crate::c5::ir::BinOp::Ne
+    ) {
+        return None;
+    }
+    let iv_phi = strip_ext(cond_lhs);
+    let &(_, init, back) = c.phis.iter().find(|&&(p, _, _)| p == iv_phi)?;
+    let Inst::Imm(i0) = func.insts[strip_ext(init) as usize] else {
+        return None;
+    };
+    let (step_op, step_lhs, step) = binop_imm(strip_ext(back))?;
+    if step_op != crate::c5::ir::BinOp::Add || strip_ext(step_lhs) != iv_phi || step <= 0 || bound <= i0 {
+        return None;
+    }
+    if i0 < 0 || bound > i32::MAX as i64 {
+        return None;
+    }
+    let span = bound.checked_sub(i0)?;
+    if span % step != 0 {
+        return None;
+    }
+    usize::try_from(span / step).ok()
+}
+
+fn find_partial_unrollable(
+    func: &FunctionSsa,
+    done_headers: &BTreeSet<BlockId>,
+    factor: usize,
+    max_body_insts: usize,
+) -> Option<(BlockId, Vec<BlockId>, Vec<(ValueId, ValueId, ValueId)>)> {
+    if func.blocks.len() < 2 {
+        return None;
+    }
+    let idom = dominators(func);
+    let preds = predecessors(func);
+    let rpo = rpo_numbers(func);
+    let loops = natural_loops(func, &idom, &preds, &rpo);
+    for l in &loops {
+        if done_headers.contains(&l.header) || l.body.len() < 2 || l.body.len() > MAX_LOOP_BLOCKS {
+            continue;
+        }
+        let Some(c) = Counter::of(func, l.header, &l.body, &preds) else {
+            continue;
+        };
+        // Walk the straight-line unconditional-jump chain from `c.enter` to `c.latch`.
+        let mut chain = Vec::new();
+        let mut cur = c.enter;
+        let mut ok_chain = true;
+        loop {
+            if chain.len() >= MAX_LOOP_BLOCKS || chain.contains(&cur) || cur == l.header {
+                ok_chain = false;
+                break;
+            }
+            chain.push(cur);
+            match func.blocks[cur as usize].terminator {
+                Terminator::Jmp(next) if cur == c.latch => {
+                    if next != l.header {
+                        ok_chain = false;
+                    }
+                    break;
+                }
+                Terminator::Jmp(next) => cur = next,
+                _ => {
+                    ok_chain = false;
+                    break;
+                }
+            }
+        }
+        if !ok_chain || chain.len() + 1 != l.body.len() {
+            continue;
+        }
+        let total_insts: usize = chain
+            .iter()
+            .map(|&b| func.blocks[b as usize].inst_range.len())
+            .sum();
+        if total_insts == 0 || total_insts > max_body_insts {
+            continue;
+        }
+        let ok_insts = chain.iter().all(|&b| {
+            func.blocks[b as usize].inst_range.clone().all(|v| {
+                !matches!(
+                    func.insts[v as usize],
+                    Inst::Call { .. }
+                        | Inst::CallExt { .. }
+                        | Inst::CallIndirect { .. }
+                        | Inst::InlineAsm { .. }
+                        | Inst::AllocaInit(_)
+                        | Inst::Mcpy { .. }
+                        | Inst::AtomicRmw { .. }
+                        | Inst::AtomicCas { .. }
+                        | Inst::AtomicCas16 { .. }
+                        | Inst::AtomicLoad { .. }
+                        | Inst::AtomicStore { .. }
+                        | Inst::Intrinsic { .. }
+                        | Inst::Load { volatile: true, .. }
+                        | Inst::Store { volatile: true, .. }
+                        | Inst::LoadLocal { volatile: true, .. }
+                        | Inst::StoreLocal { volatile: true, .. }
+                        | Inst::SegLoad { volatile: true, .. }
+                        | Inst::SegStore { volatile: true, .. }
+                        | Inst::Phi { .. }
+                )
+            })
+        });
+        if !ok_insts {
+            continue;
+        }
+        // Ensure no value defined in `chain` is used outside the loop.
+        let in_chain = |v: ValueId| {
+            chain
+                .iter()
+                .any(|&b| func.blocks[b as usize].inst_range.contains(&v))
+        };
+        let mut escapes = false;
+        for (bi, blk) in func.blocks.iter().enumerate() {
+            let b = bi as BlockId;
+            if b == l.header || chain.contains(&b) {
+                continue;
+            }
+            for pc in blk.inst_range.clone() {
+                func.insts[pc as usize].for_each_operand(|o| {
+                    if in_chain(o) {
+                        escapes = true;
+                    }
+                });
+            }
+            blk.terminator.for_each_operand(|o| {
+                if in_chain(o) {
+                    escapes = true;
+                }
+            });
+            if escapes {
+                break;
+            }
+        }
+        if escapes {
+            continue;
+        }
+        let Some(trip) = exact_affine_trip(func, &c) else {
+            continue;
+        };
+        if trip <= MAX_TRIP || trip % factor != 0 {
+            continue;
+        }
+        return Some((l.header, chain, c.phis));
+    }
+    None
+}
+
+fn partial_unroll_chain(
+    func: &mut FunctionSsa,
+    header: BlockId,
+    chain: &[BlockId],
+    phis: &[(ValueId, ValueId, ValueId)],
+    factor: usize,
+) {
+    let latch = *chain.last().unwrap();
+    let enter = chain[0];
+    let n_old = func.insts.len();
+    let n_blocks = func.blocks.len();
+    let body_insts: usize = chain
+        .iter()
+        .map(|&b| func.blocks[b as usize].inst_range.len())
+        .sum();
+    let mut cur: Vec<ValueId> = vec![NO_VALUE; n_old];
+    let mut final_back: Vec<ValueId> = vec![NO_VALUE; phis.len()];
+    let mut tape;
+    let mut new_blocks: Vec<Block> = Vec::with_capacity(n_blocks);
+    let mut guard = n_old + 4;
+
+    loop {
+        tape = Rebuild::with_capacity(n_old + body_insts * factor);
+        new_blocks.clear();
+        let (was_cur, was_back) = (cur.clone(), final_back.clone());
+
+        for ob in 0..n_blocks as BlockId {
+            let blk = &func.blocks[ob as usize];
+            let start = tape.next();
+            if ob == latch {
+                let mut copy_map = cur.clone();
+                let mut prev_back = vec![NO_VALUE; phis.len()];
+                for k in 0..factor {
+                    if k > 0 {
+                        for (pi, &(phi_id, _, _)) in phis.iter().enumerate() {
+                            copy_map[phi_id as usize] = prev_back[pi];
+                        }
+                    }
+                    for &cb in chain {
+                        for v in func.blocks[cb as usize].inst_range.clone() {
+                            let mut inst = func.insts[v as usize].clone();
+                            remap_inst_operands(&mut inst, &copy_map);
+                            let new_id = tape.keep(func, v, inst);
+                            copy_map[v as usize] = new_id;
+                        }
+                    }
+                    for (pi, &(_, _, back_id)) in phis.iter().enumerate() {
+                        prev_back[pi] = copy_map[back_id as usize];
+                    }
+                }
+                final_back = prev_back;
+                for &cb in chain {
+                    for v in func.blocks[cb as usize].inst_range.clone() {
+                        cur[v as usize] = copy_map[v as usize];
+                    }
+                }
+            } else if chain.contains(&ob) {
+                // Intermediate chain blocks are merged into `latch` and become unreachable.
+            } else {
+                for v in blk.inst_range.clone() {
+                    let mut inst = func.insts[v as usize].clone();
+                    if ob == header
+                        && let Some(pi) = phis.iter().position(|&(p, _, _)| p == v)
+                        && let Inst::Phi { incoming, .. } = &mut inst
+                    {
+                        for (pb, val) in incoming.iter_mut() {
+                            if *pb == latch {
+                                *val = final_back[pi];
+                            } else {
+                                *val = map_v(*val, &cur);
+                            }
+                        }
+                    } else {
+                        remap_inst_operands(&mut inst, &cur);
+                    }
+                    let new_id = tape.keep(func, v, inst);
+                    cur[v as usize] = new_id;
+                }
+            }
+            let end = tape.next();
+            let mut term = if ob != latch && chain.contains(&ob) {
+                Terminator::Jmp(latch)
+            } else {
+                blk.terminator.clone()
+            };
+            if ob == header && enter != latch {
+                match &mut term {
+                    Terminator::Bz {
+                        target,
+                        fall_through,
+                        ..
+                    }
+                    | Terminator::Bnz {
+                        target,
+                        fall_through,
+                        ..
+                    } => {
+                        if *target == enter {
+                            *target = latch;
+                        }
+                        if *fall_through == enter {
+                            *fall_through = latch;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            term.for_each_operand_mut(|v| *v = map_v(*v, &cur));
+            new_blocks.push(Block {
+                start_pc: blk.start_pc,
+                inst_range: start..end,
+                terminator: term,
+            });
+        }
+
+        if cur == was_cur && final_back == was_back {
+            break;
+        }
+        guard -= 1;
+        if guard == 0 {
+            break;
+        }
+    }
+
+    tape.install(func);
+    func.blocks = new_blocks;
 }
 
 /// A loop that passed every gate. `chain` is the loop's non-header

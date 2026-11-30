@@ -115,16 +115,16 @@ mod jit_lane {
             .collect();
         let failures = crate::c5::tests::parity_failures(&table, |name, expected| {
             let src = crate::c5::tests::load_fixture(name);
-            // A program the JIT parity runs in a process of its own cannot
-            // run in this one.
-            if crate::c5::tests::jit::in_own_process(&src) {
+            // A program the JIT parity runs in a process of its own, or one
+            // a signal ends, cannot run in this one.
+            if crate::c5::tests::jit::in_own_process(&src) || *expected < 0 {
                 return None;
             }
             let program = program_for(&src, AutoVarInit::Zero);
             let opts = NativeOptions::new().with_optimize();
             let run = || jit_run_with_options(&program, &[name.to_string()], opts, &mut |_| {});
             match crate::c5::tests::jit::beside_others(&src, run) {
-                Ok(code) if code == *expected => None,
+                Ok(code) if crate::c5::tests::jit::exit_status(code) == *expected => None,
                 Ok(code) => Some(alloc::format!("{name}: exit {code}, expected {expected}")),
                 Err(e) => Some(alloc::format!("{name}: {e}")),
             }

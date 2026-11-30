@@ -26,7 +26,7 @@
     ),
 ))]
 
-use super::fixture_tables::{BADC_FIXTURES, JIT_UNSUPPORTED_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, jit_refused};
 
 use crate::{Compiler, NativeOptions, jit_run, jit_run_with_options};
 
@@ -340,6 +340,22 @@ fn jit_exit_child() {
     .expect("jit_run failed");
     println!("{CHILD_RAN}");
     std::process::exit(code);
+}
+
+/// The status a process whose `main` returns `code` exits with, which the
+/// fixture rows state: a POSIX parent sees its low eight bits, a Windows
+/// one all 32.
+pub(super) fn exit_status(code: i32) -> i32 {
+    if cfg!(windows) { code } else { code & 0xff }
+}
+
+/// `main`'s value past eight bits reaches a POSIX parent truncated.
+#[test]
+fn a_status_past_eight_bits_is_the_one_the_process_exits_with() {
+    let src = "int main(void) { return 300; }\n";
+    let want = if cfg!(windows) { 300 } else { 44 };
+    assert_eq!(exit_status(jit_exit(src, &[])), want);
+    assert_eq!(jit_exit_in_child(src, &[], false), want);
 }
 
 /// A program the JIT runs in a child and a signal ends returns the
@@ -2491,8 +2507,11 @@ fn zero_filled_static_storage_runs() {
 /// regressed to a fault in the generated code instead: nothing in the
 /// suite ran a thread-local through the JIT.
 #[test]
-fn unsupported_fixtures_are_refused() {
-    let failures = super::parity_failures(JIT_UNSUPPORTED_FIXTURES, |name, needle| {
+fn refused_fixtures_are_refused() {
+    let refused: Vec<(&str, &str)> = (jit_refused().into_iter())
+        .map(|name| (name, "thread-local storage"))
+        .collect();
+    let failures = super::parity_failures(&refused, |name, needle| {
         let src = super::with_prelude(&super::load_fixture(name));
         let program = match Compiler::new(src).compile() {
             Ok(p) => p,
@@ -2509,9 +2528,9 @@ fn unsupported_fixtures_are_refused() {
     });
     assert!(
         failures.is_empty(),
-        "{} of {} unsupported JIT fixtures did not refuse as expected:\n  {}",
+        "{} of {} refused JIT fixtures did not refuse as expected:\n  {}",
         failures.len(),
-        JIT_UNSUPPORTED_FIXTURES.len(),
+        refused.len(),
         failures.join("\n  ")
     );
 }
@@ -2542,7 +2561,7 @@ fn fixture_parity() {
             let src = super::load_fixture(name);
             beside_others(&src, || jit_exit_in_child(&src, &[name], false))
         } else {
-            jit_fixture(name)
+            exit_status(jit_fixture(name))
         };
         (got != *expected).then(|| format!("{name}: expected {expected}, got {got}"))
     });
@@ -2577,7 +2596,7 @@ fn fixture_parity_native_optimized() {
         let got = if *expected < 0 {
             beside_others(&src, || jit_exit_in_child(&src, &[name], true))
         } else {
-            jit_exit_native_optimized(&src, &[name])
+            exit_status(jit_exit_native_optimized(&src, &[name]))
         };
         (got != *expected)
             .then(|| format!("{name} (native optimizer on): expected {expected}, got {got}"))

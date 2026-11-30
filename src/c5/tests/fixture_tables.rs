@@ -157,7 +157,7 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (ELF_X64, 96),
     (PE_X64, 101),
     (PE_ARM64, 102),
-    (JIT, 223),
+    (JIT, 102),
 ];
 
 /// The rows with a status that `runner` has not been shown to return. The
@@ -203,54 +203,12 @@ pub(super) fn report_unverified(
     }
 }
 
-/// Fixtures the JIT declines rather than runs, so the exit-code tables
-/// above cannot express them. Each must fail to load with a diagnostic
-/// naming the construct; `super::jit::unsupported_fixtures_are_refused`
-/// drives them. A construct that gains JIT support moves to
-/// [`JIT_FIXTURES`] with its expected exit code.
-pub(super) const JIT_UNSUPPORTED_FIXTURES: &[(&str, &str)] = &[
-    ("thread_local_reads_a_code_slot.c", "thread-local storage"),
-    (
-        "thread_local_slot_escapes_a_function.c",
-        "thread-local storage",
-    ),
-    (
-        "weak_thread_local_definition_by_symbol.c",
-        "thread-local storage",
-    ),
-    // The executing thread's TLS block belongs to the host runtime, so a
-    // thread-pointer-relative access has nothing to reach.
-    ("block_scope_thread_local.c", "thread-local storage"),
-    ("deferred_jit_thread_local.c", "thread-local storage"),
-    ("thread_local_address_init.c", "thread-local storage"),
-    (
-        "thread_local_fn_pointer_defined_later.c",
-        "thread-local storage",
-    ),
-    (
-        "thread_local_library_function_slot.c",
-        "thread-local storage",
-    ),
-    ("thread_local_address_per_thread.c", "thread-local storage"),
-    ("thread_local_basic.c", "thread-local storage"),
-    ("thread_local_gnu.c", "thread-local storage"),
-    ("thread_local_initializer.c", "thread-local storage"),
-    ("thread_local_object_alignment.c", "thread-local storage"),
-    ("thread_local_image_alignment.c", "thread-local storage"),
-    ("thread_local_tentative_array.c", "thread-local storage"),
-    (
-        "thread_local_tentative_completed_later.c",
-        "thread-local storage",
-    ),
-    ("thread_local_block_static_shadow.c", "thread-local storage"),
-    ("thread_local_zero_images.c", "thread-local storage"),
-    (
-        "thread_local_aggregate_initializers.c",
-        "thread-local storage",
-    ),
-    ("block_scope_object_alignment.c", "thread-local storage"),
-    ("thread_local_per_thread.c", "thread-local storage"),
-];
+/// The rows the JIT refuses rather than runs: the ones kept off it for
+/// thread-local storage.
+pub(super) fn jit_refused() -> Vec<&'static str> {
+    let refused = |f: &&Fixture| (f.skipped.iter()).any(|s| s.0 & JIT != 0 && s.1 == JIT_TLS);
+    FIXTURES.iter().filter(refused).map(|f| f.name).collect()
+}
 
 /// Every table above, named so a failure points at the stale entry's table.
 fn registration_tables() -> &'static [(&'static str, &'static [(&'static str, i32)])] {
@@ -278,12 +236,6 @@ fn every_registered_fixture_exists() {
             if !super::fixture_path(name).exists() {
                 missing.push(format!("{table}: {name}"));
             }
-        }
-    }
-    for (name, _) in JIT_UNSUPPORTED_FIXTURES {
-        checked += 1;
-        if !super::fixture_path(name).exists() {
-            missing.push(format!("JIT_UNSUPPORTED_FIXTURES: {name}"));
         }
     }
     assert!(

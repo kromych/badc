@@ -131,7 +131,7 @@ fn integer_boundary_c99_final_boss() {
 // The JIT installs no thread pointer for the c5 program -- the
 // executing thread's TLS belongs to the host runtime -- so it now
 // refuses a `_Thread_local` access instead of emitting code that
-// reads the host's block; `super::jit::unsupported_fixtures_are_refused`
+// reads the host's block; `super::jit::refused_fixtures_are_refused`
 // asserts the refusal. Native output is correct. Running the fixture
 // needs the access lowered to a JIT-owned per-thread block, which is
 // separate work on every JIT host.

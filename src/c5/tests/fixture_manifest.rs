@@ -2418,7 +2418,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("offsetof_multi_runtime_subscript.c", 0),
     row("offsetof_runtime_subscript.c", 0),
     unrun("oob_read.c"),
-    row("optimize_keeps_assert.c", -6).unverified(NATIVE | ELF | ELF_X64 | JIT).skip(WINDOWS, "on Windows `abort` ends the process with a status, not SIGABRT"),
+    row("optimize_keeps_assert.c", -6).unverified(JIT).skip(WINDOWS, "on Windows `abort` ends the process with a status, not SIGABRT"),
     row("overaligned_automatic_boundaries.c", 0),
     row("packed_enum.c", 0),
     row("parenthesized_address_constant.c", 0),

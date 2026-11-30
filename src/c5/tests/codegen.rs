@@ -7667,41 +7667,43 @@ fn undefined_references_stay_untyped() {
 /// test took the wrong branch on garbage high bits.
 #[test]
 fn external_bool_return_is_masked_before_branch() {
-    use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    let src = "int _Bool_ext(void);\n\
-               extern _Bool other(void);\n\
-               int main(void) { return other() ? 7 : 3; }\n";
-    let program = Compiler::with_target(src.to_string(), Target::LinuxX64)
-        .compile()
-        .unwrap();
-    let obj = emit_native_with_options(
-        &program,
-        Target::LinuxX64,
-        NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            ..NativeOptions::new()
-        },
-    )
-    .expect("emit relocatable");
-    let text = elf64_section(&obj, ".text").expect(".text");
-    // The branch reads the low byte of the bool return only: `and $0xff,
-    // %rax` ahead of a full test (the accumulator form 48 25 ff 00 00 00, or
-    // the 81 /4 form 48 81 e0 ff 00 00 00 of another register), or the
-    // `test $0xff, %al` (a8 ff) a mask fuses into when the branch alone
-    // reads it, followed by `je` / `jne`.
-    let masks = text
-        .windows(6)
-        .any(|w| w == [0x48, 0x25, 0xff, 0x00, 0x00, 0x00])
-        || text
-            .windows(7)
-            .any(|w| w == [0x48, 0x81, 0xe0, 0xff, 0x00, 0x00, 0x00])
-        || text
-            .windows(3)
-            .any(|w| w[..2] == [0xa8, 0xff] && matches!(w[2], 0x74 | 0x75 | 0x0f));
-    assert!(
-        masks,
-        "expected the external _Bool return to be masked to its low byte before use"
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
+        let src = "int _Bool_ext(void);\n\
+                   extern _Bool other(void);\n\
+                   int main(void) { return other() ? 7 : 3; }\n";
+        let program = Compiler::with_target(src.to_string(), Target::LinuxX64)
+            .compile()
+            .unwrap();
+        let obj = emit_native_with_options(
+            &program,
+            Target::LinuxX64,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..NativeOptions::new()
+            },
+        )
+        .expect("emit relocatable");
+        let text = elf64_section(&obj, ".text").expect(".text");
+        // The branch reads the low byte of the bool return only: `and $0xff,
+        // %rax` ahead of a full test (the accumulator form 48 25 ff 00 00 00, or
+        // the 81 /4 form 48 81 e0 ff 00 00 00 of another register), or the
+        // `test $0xff, %al` (a8 ff) a mask fuses into when the branch alone
+        // reads it, followed by `je` / `jne`.
+        let masks = text
+            .windows(6)
+            .any(|w| w == [0x48, 0x25, 0xff, 0x00, 0x00, 0x00])
+            || text
+                .windows(7)
+                .any(|w| w == [0x48, 0x81, 0xe0, 0xff, 0x00, 0x00, 0x00])
+            || text
+                .windows(3)
+                .any(|w| w[..2] == [0xa8, 0xff] && matches!(w[2], 0x74 | 0x75 | 0x0f));
+        assert!(
+            masks,
+            "expected the external _Bool return to be masked to its low byte before use"
+        );
+    })
 }
 
 #[test]
@@ -7919,44 +7921,46 @@ fn operandless_privileged_inline_asm_x64() {
 
 #[test]
 fn descriptor_table_inline_asm_x64() {
-    use crate::{NativeOptions, Target, emit_native_with_options};
-    // The descriptor-table registers are read and written, and cache lines
-    // flushed, through single-memory-operand asm. The x86_64 emit forces
-    // the operand address into r10 and selects the form by opcode + ModRM.reg:
-    //   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
-    //   sldt/str  = 0F 00 /0,/1 ; clflush   = 0F AE /7.
-    let program = super::compile_str_bare(
-        "typedef struct { unsigned short limit; unsigned long base; } DESC;\n\
-         void sgdt(DESC*g){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(*g)); }\n\
-         void lgdt(DESC*g){ __asm__ __volatile__(\"lgdt %0\"::\"m\"(*g)); }\n\
-         void sidt(DESC*g){ __asm__ __volatile__(\"sidt  %0\":\"=m\"(*g)); }\n\
-         void lidt(DESC*g){ __asm__ __volatile__(\"lidt %0\"::\"m\"(*g)); }\n\
-         unsigned short str_(void){ unsigned short d;\
-           __asm__ __volatile__(\"str  %0\":\"=r\"(d)); return d; }\n\
-         unsigned short sldt(void){ unsigned short d;\
-           __asm__ __volatile__(\"sldt  %0\":\"=g\"(d)); return d; }\n\
-         void lldt(unsigned short v){ __asm__ __volatile__(\"lldtw  %0\"::\"g\"(v)); }\n\
-         void* clflush(void*p){ __asm__ __volatile__(\"clflush (%0)\"::\"r\"(p):\"memory\");\
-           return p; }\n\
-         int main(){ return 0; }",
-    );
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
-        .expect("emit LinuxX64");
-    // REX.B(0x41) 0F <op2> ModRM(reg=field, rm=010): a memory operand in r10.
-    let modrm = |field: u8| (field << 3) | 0x02;
-    let has = |op2: u8, field: u8| {
-        bytes
-            .windows(4)
-            .any(|w| w[0] == 0x41 && w[1] == 0x0F && w[2] == op2 && w[3] == modrm(field))
-    };
-    assert!(has(0x01, 0), "expected `sgdt m` (0F 01 /0)");
-    assert!(has(0x01, 2), "expected `lgdt m` (0F 01 /2)");
-    assert!(has(0x01, 1), "expected `sidt m` (0F 01 /1)");
-    assert!(has(0x01, 3), "expected `lidt m` (0F 01 /3)");
-    assert!(has(0x00, 1), "expected `str m` (0F 00 /1)");
-    assert!(has(0x00, 0), "expected `sldt m` (0F 00 /0)");
-    assert!(has(0x00, 2), "expected `lldt m` (0F 00 /2)");
-    assert!(has(0xAE, 7), "expected `clflush m` (0F AE /7)");
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{NativeOptions, Target, emit_native_with_options};
+        // The descriptor-table registers are read and written, and cache lines
+        // flushed, through single-memory-operand asm. The x86_64 emit forces
+        // the operand address into r10 and selects the form by opcode + ModRM.reg:
+        //   sgdt/sidt = 0F 01 /0,/1 ; lgdt/lidt = 0F 01 /2,/3 ;
+        //   sldt/str  = 0F 00 /0,/1 ; clflush   = 0F AE /7.
+        let program = super::compile_str_bare(
+            "typedef struct { unsigned short limit; unsigned long base; } DESC;\n\
+             void sgdt(DESC*g){ __asm__ __volatile__(\"sgdt %0\":\"=m\"(*g)); }\n\
+             void lgdt(DESC*g){ __asm__ __volatile__(\"lgdt %0\"::\"m\"(*g)); }\n\
+             void sidt(DESC*g){ __asm__ __volatile__(\"sidt  %0\":\"=m\"(*g)); }\n\
+             void lidt(DESC*g){ __asm__ __volatile__(\"lidt %0\"::\"m\"(*g)); }\n\
+             unsigned short str_(void){ unsigned short d;\
+               __asm__ __volatile__(\"str  %0\":\"=r\"(d)); return d; }\n\
+             unsigned short sldt(void){ unsigned short d;\
+               __asm__ __volatile__(\"sldt  %0\":\"=g\"(d)); return d; }\n\
+             void lldt(unsigned short v){ __asm__ __volatile__(\"lldtw  %0\"::\"g\"(v)); }\n\
+             void* clflush(void*p){ __asm__ __volatile__(\"clflush (%0)\"::\"r\"(p):\"memory\");\
+               return p; }\n\
+             int main(){ return 0; }",
+        );
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, NativeOptions::default())
+            .expect("emit LinuxX64");
+        // REX.B(0x41) 0F <op2> ModRM(reg=field, rm=010): a memory operand in r10.
+        let modrm = |field: u8| (field << 3) | 0x02;
+        let has = |op2: u8, field: u8| {
+            bytes
+                .windows(4)
+                .any(|w| w[0] == 0x41 && w[1] == 0x0F && w[2] == op2 && w[3] == modrm(field))
+        };
+        assert!(has(0x01, 0), "expected `sgdt m` (0F 01 /0)");
+        assert!(has(0x01, 2), "expected `lgdt m` (0F 01 /2)");
+        assert!(has(0x01, 1), "expected `sidt m` (0F 01 /1)");
+        assert!(has(0x01, 3), "expected `lidt m` (0F 01 /3)");
+        assert!(has(0x00, 1), "expected `str m` (0F 00 /1)");
+        assert!(has(0x00, 0), "expected `sldt m` (0F 00 /0)");
+        assert!(has(0x00, 2), "expected `lldt m` (0F 00 /2)");
+        assert!(has(0xAE, 7), "expected `clflush m` (0F AE /7)");
+    })
 }
 
 #[test]
@@ -17196,112 +17200,114 @@ long g(long a, long b) { return sink(a, b); }\n";
 /// and saves them for its own caller, the xmm registers but under `-mno-sse`.
 #[test]
 fn a_call_clobbers_what_its_callee_s_convention_leaves_volatile() {
-    use crate::c5::codegen::ssa::liveness::Liveness;
-    use crate::c5::codegen::ssa::reg_alloc::{Place, allocate, call_clobbers};
-    use crate::{CompileOptions, Compiler, FixedRegs, Target};
-    let funcs = |src: &str, target: Target| {
-        let copts = CompileOptions {
-            no_entry_point: true,
-            ..Default::default()
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::c5::codegen::ssa::liveness::Liveness;
+        use crate::c5::codegen::ssa::reg_alloc::{Place, allocate, call_clobbers};
+        use crate::{CompileOptions, Compiler, FixedRegs, Target};
+        let funcs = |src: &str, target: Target| {
+            let copts = CompileOptions {
+                no_entry_point: true,
+                ..Default::default()
+            };
+            let program = Compiler::with_options(src.to_string(), target, copts)
+                .compile()
+                .expect("compile");
+            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+                .expect("ssa")
         };
-        let program = Compiler::with_options(src.to_string(), target, copts)
-            .compile()
-            .expect("compile");
-        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
-            .expect("ssa")
-    };
-    let mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
-    let xmm6_15 = 0xffc0u32;
-    let rsi_rdi = (1u32 << 6) | (1 << 7);
-    const WIN: &str = "\
-__attribute__((sysv_abi)) double svx(double);\n\
-__attribute__((sysv_abi)) long long svl(long long);\n\
-double f(double p, double q) { double s = p * q; double t = svx(p); return s + t + q; }\n\
-long long g(long long a, long long b, long long c) {\n\
-    long long t = svl(a);\n\
-    return t + a * b + c;\n\
-}\n";
-    let win = funcs(WIN, Target::WindowsX64);
-    for name in ["f", "g"] {
-        let func = win.iter().find(|f| f.name == name).expect(name);
-        let alloc = allocate(func, Target::WindowsX64, FixedRegs::NONE);
-        let live = Liveness::compute(func);
-        let mut calls = 0;
-        for (c, inst) in func.insts.iter().enumerate() {
-            if inst.call_conv().is_none() || !live.in_cfg(c as u32) {
-                continue;
-            }
-            calls += 1;
-            let clobbers = call_clobbers(
-                inst,
-                Target::WindowsX64,
-                Target::WindowsX64,
-                FixedRegs::NONE,
-            );
-            assert_eq!(
-                clobbers,
-                (rsi_rdi, xmm6_15),
-                "{name}: the System V call's set"
-            );
-            for v in 0..func.insts.len() as u32 {
-                if v == c as u32 || !live.in_cfg(v) || !live.live_after(func, v, c as u32) {
+        let mask = |regs: &[u8]| regs.iter().fold(0u32, |m, &r| m | 1 << r);
+        let xmm6_15 = 0xffc0u32;
+        let rsi_rdi = (1u32 << 6) | (1 << 7);
+        const WIN: &str = "\
+    __attribute__((sysv_abi)) double svx(double);\n\
+    __attribute__((sysv_abi)) long long svl(long long);\n\
+    double f(double p, double q) { double s = p * q; double t = svx(p); return s + t + q; }\n\
+    long long g(long long a, long long b, long long c) {\n\
+        long long t = svl(a);\n\
+        return t + a * b + c;\n\
+    }\n";
+        let win = funcs(WIN, Target::WindowsX64);
+        for name in ["f", "g"] {
+            let func = win.iter().find(|f| f.name == name).expect(name);
+            let alloc = allocate(func, Target::WindowsX64, FixedRegs::NONE);
+            let live = Liveness::compute(func);
+            let mut calls = 0;
+            for (c, inst) in func.insts.iter().enumerate() {
+                if inst.call_conv().is_none() || !live.in_cfg(c as u32) {
                     continue;
                 }
-                let kept = match alloc.places[v as usize] {
-                    Place::IntReg(r) => clobbers.0 & (1 << r) == 0,
-                    Place::FpReg(r) => clobbers.1 & (1 << r) == 0,
-                    _ => true,
-                };
-                assert!(
-                    kept,
-                    "{name}: v{v} at {:?} across the call",
-                    alloc.places[v as usize]
+                calls += 1;
+                let clobbers = call_clobbers(
+                    inst,
+                    Target::WindowsX64,
+                    Target::WindowsX64,
+                    FixedRegs::NONE,
                 );
+                assert_eq!(
+                    clobbers,
+                    (rsi_rdi, xmm6_15),
+                    "{name}: the System V call's set"
+                );
+                for v in 0..func.insts.len() as u32 {
+                    if v == c as u32 || !live.in_cfg(v) || !live.live_after(func, v, c as u32) {
+                        continue;
+                    }
+                    let kept = match alloc.places[v as usize] {
+                        Place::IntReg(r) => clobbers.0 & (1 << r) == 0,
+                        Place::FpReg(r) => clobbers.1 & (1 << r) == 0,
+                        _ => true,
+                    };
+                    assert!(
+                        kept,
+                        "{name}: v{v} at {:?} across the call",
+                        alloc.places[v as usize]
+                    );
+                }
             }
+            assert_eq!(calls, 1, "{name}");
+            assert_eq!(
+                mask(&alloc.gpr_used) & rsi_rdi,
+                rsi_rdi,
+                "{name}: {:?}",
+                alloc.gpr_used
+            );
+            assert_eq!(
+                mask(&alloc.fp_used) & xmm6_15,
+                xmm6_15,
+                "{name}: {:?}",
+                alloc.fp_used
+            );
+            let mut nosse = func.clone();
+            nosse.general_regs_only = true;
+            let alloc = allocate(&nosse, Target::WindowsX64, FixedRegs::NONE);
+            assert_eq!(
+                mask(&alloc.gpr_used) & rsi_rdi,
+                rsi_rdi,
+                "{name}: {:?}",
+                alloc.gpr_used
+            );
+            assert_eq!(
+                mask(&alloc.fp_used) & 0xff00,
+                0,
+                "{name} -mno-sse: {:?}",
+                alloc.fp_used
+            );
         }
-        assert_eq!(calls, 1, "{name}");
-        assert_eq!(
-            mask(&alloc.gpr_used) & rsi_rdi,
-            rsi_rdi,
-            "{name}: {:?}",
-            alloc.gpr_used
-        );
-        assert_eq!(
-            mask(&alloc.fp_used) & xmm6_15,
-            xmm6_15,
-            "{name}: {:?}",
-            alloc.fp_used
-        );
-        let mut nosse = func.clone();
-        nosse.general_regs_only = true;
-        let alloc = allocate(&nosse, Target::WindowsX64, FixedRegs::NONE);
-        assert_eq!(
-            mask(&alloc.gpr_used) & rsi_rdi,
-            rsi_rdi,
-            "{name}: {:?}",
-            alloc.gpr_used
-        );
-        assert_eq!(
-            mask(&alloc.fp_used) & 0xff00,
-            0,
-            "{name} -mno-sse: {:?}",
-            alloc.fp_used
-        );
-    }
-    // The same on a System V target; the reverse direction owes nothing more.
-    const LINUX: &str = "\
-long long svl(long long);\n\
-__attribute__((ms_abi)) long long msl(long long);\n\
-__attribute__((ms_abi)) long long ms_calls_out(long long a) { return svl(a) + 1; }\n\
-long long sv_calls_ms(long long a) { return msl(a) + 1; }\n";
-    let linux = funcs(LINUX, Target::LinuxX64);
-    let saved = |name: &str| {
-        let func = linux.iter().find(|f| f.name == name).expect(name);
-        let alloc = allocate(func, Target::LinuxX64, FixedRegs::NONE);
-        (mask(&alloc.gpr_used), mask(&alloc.fp_used))
-    };
-    assert_eq!(saved("ms_calls_out"), (rsi_rdi, xmm6_15));
-    assert_eq!(saved("sv_calls_ms"), (0, 0));
+        // The same on a System V target; the reverse direction owes nothing more.
+        const LINUX: &str = "\
+    long long svl(long long);\n\
+    __attribute__((ms_abi)) long long msl(long long);\n\
+    __attribute__((ms_abi)) long long ms_calls_out(long long a) { return svl(a) + 1; }\n\
+    long long sv_calls_ms(long long a) { return msl(a) + 1; }\n";
+        let linux = funcs(LINUX, Target::LinuxX64);
+        let saved = |name: &str| {
+            let func = linux.iter().find(|f| f.name == name).expect(name);
+            let alloc = allocate(func, Target::LinuxX64, FixedRegs::NONE);
+            (mask(&alloc.gpr_used), mask(&alloc.fp_used))
+        };
+        assert_eq!(saved("ms_calls_out"), (rsi_rdi, xmm6_15));
+        assert_eq!(saved("sv_calls_ms"), (0, 0));
+    })
 }
 
 /// A struct or union assigned from a compound literal whose initializer is
@@ -17605,42 +17611,44 @@ fn the_interpreter_zero_fills_the_destination() {
 /// fill takes without the flag.
 #[test]
 fn a_zero_fill_under_no_fp_regs_writes_no_xmm() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    let src = "struct S { long long w[512]; };\n\
-               void zero(struct S *p) { *p = (struct S){0}; }\n";
-    let text = |no_fp_regs: bool| {
-        let program = Compiler::with_options(
-            alloc::string::String::from(src),
-            Target::LinuxX64,
-            CompileOptions::default()
-                .with_no_entry_point(true)
-                .with_optimize(true),
-        )
-        .compile()
-        .expect("compile");
-        let opts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            no_fp_regs,
-            ..NativeOptions::new().with_optimize()
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let src = "struct S { long long w[512]; };\n\
+                   void zero(struct S *p) { *p = (struct S){0}; }\n";
+        let text = |no_fp_regs: bool| {
+            let program = Compiler::with_options(
+                alloc::string::String::from(src),
+                Target::LinuxX64,
+                CompileOptions::default()
+                    .with_no_entry_point(true)
+                    .with_optimize(true),
+            )
+            .compile()
+            .expect("compile");
+            let opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                no_fp_regs,
+                ..NativeOptions::new().with_optimize()
+            };
+            crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
+                .expect("lower")
+                .text
         };
-        crate::c5::codegen::lower_for(&program, Target::LinuxX64, opts)
-            .expect("lower")
-            .text
-    };
-    let has = |text: &[u8], pat: &[u8]| text.windows(pat.len()).any(|w| w == pat);
-    // `xorps xmm14, xmm14`, `movups [r10], xmm14`, `movq $0, [r10]`.
-    let (xorps, movups, store) = (
-        [0x45, 0x0F, 0x57, 0xF6],
-        [0x45, 0x0F, 0x11, 0x32],
-        [0x49, 0xC7, 0x02, 0, 0, 0, 0],
-    );
-    let plain = text(false);
-    assert!(has(&plain, &xorps) && has(&plain, &movups), "{plain:02x?}");
-    let no_sse = text(true);
-    assert!(
-        has(&no_sse, &store) && !has(&no_sse, &xorps[1..3]) && !has(&no_sse, &movups[1..3]),
-        "{no_sse:02x?}"
-    );
+        let has = |text: &[u8], pat: &[u8]| text.windows(pat.len()).any(|w| w == pat);
+        // `xorps xmm14, xmm14`, `movups [r10], xmm14`, `movq $0, [r10]`.
+        let (xorps, movups, store) = (
+            [0x45, 0x0F, 0x57, 0xF6],
+            [0x45, 0x0F, 0x11, 0x32],
+            [0x49, 0xC7, 0x02, 0, 0, 0, 0],
+        );
+        let plain = text(false);
+        assert!(has(&plain, &xorps) && has(&plain, &movups), "{plain:02x?}");
+        let no_sse = text(true);
+        assert!(
+            has(&no_sse, &store) && !has(&no_sse, &xorps[1..3]) && !has(&no_sse, &movups[1..3]),
+            "{no_sse:02x?}"
+        );
+    })
 }
 
 /// Under `-mno-sse` / `-mgeneral-regs-only` a GNU vector operation stays

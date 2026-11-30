@@ -5720,89 +5720,91 @@ fn a_dllimport_reference_reads_the_import_address_slot() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_pe_image_takes_a_function_imports_address_from_its_stub() {
-    use crate::c5::linker::link::MergedTarget;
-    use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    for target in [Target::WindowsX64, Target::WindowsAarch64] {
-        let program = Compiler::with_target(
-            String::from(
-                "#include <stdio.h>\n#include <stdlib.h>\n\
-                 int (*fp)(const char *) = puts;\n\
-                 int *nerr(void) { return &_sys_nerr; }\n\
-                 int main(void) { int (*volatile q)(const char *) = puts; return fp == q; }\n",
-            ),
-            target,
-        )
-        .compile()
-        .expect("compile");
-        let opts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            ..Default::default()
-        };
-        let bytes = emit_native_with_options(&program, target, opts).expect("emit");
-        let mut merged =
-            link_native_objects(&[parse_native_elf(&bytes).expect("parse")]).expect("link");
-        let puts = merged
-            .imports
-            .iter()
-            .position(|n| n == "puts")
-            .expect("import");
-        let stubs = emit_plt_for(&mut merged, target, false).expect("plt");
-        let stub = stubs
-            .iter()
-            .find(|t| t.import_index == puts)
-            .expect("stub")
-            .text_offset;
-        assert!(
-            (merged.data_abs_relocs.iter())
-                .any(|r| matches!(r.target, MergedTarget::Text(t) if t == stub as i64)),
-            "{target:?}: the data slot holds the stub"
-        );
-        assert!(
-            !merged
-                .pending_imports
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::c5::linker::link::MergedTarget;
+        use crate::c5::linker::{emit_plt_for, link_native_objects, parse_native_elf};
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        for target in [Target::WindowsX64, Target::WindowsAarch64] {
+            let program = Compiler::with_target(
+                String::from(
+                    "#include <stdio.h>\n#include <stdlib.h>\n\
+                     int (*fp)(const char *) = puts;\n\
+                     int *nerr(void) { return &_sys_nerr; }\n\
+                     int main(void) { int (*volatile q)(const char *) = puts; return fp == q; }\n",
+                ),
+                target,
+            )
+            .compile()
+            .expect("compile");
+            let opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..Default::default()
+            };
+            let bytes = emit_native_with_options(&program, target, opts).expect("emit");
+            let mut merged =
+                link_native_objects(&[parse_native_elf(&bytes).expect("parse")]).expect("link");
+            let puts = merged
+                .imports
                 .iter()
-                .any(|r| r.import_index == puts),
-            "{target:?}: no site reads the import's slot"
-        );
-        let nerr = merged.imports.iter().position(|n| n == "_sys_nerr");
-        let nerr = nerr.expect("data import");
-        assert!(
-            !stubs.iter().any(|t| t.import_index == nerr)
-                && (merged.pending_imports.iter()).any(|r| r.import_index == nerr),
-            "{target:?}: a data import keeps its slot"
-        );
-        match target {
-            Target::WindowsX64 => {
-                let text = &merged.text;
-                let reaches = |at: usize| {
-                    let disp = i32::from_le_bytes(text[at + 3..at + 7].try_into().unwrap());
-                    at as i64 + 7 + disp as i64 == stub as i64
-                };
-                assert!(
-                    (0..text.len().saturating_sub(7)).any(|at| text[at] == 0x48
-                        && text[at + 1] == 0x8D
-                        && text[at + 2] & 0xC7 == 0x05
-                        && reaches(at)),
-                    "{target:?}: `lea reg, [rip + stub]`"
-                );
-            }
-            _ => {
-                let parked: alloc::vec::Vec<u32> = (merged.pending_imports.iter())
-                    .filter(|r| r.addend == stub as i64)
-                    .map(|r| {
-                        let at = r.text_offset as usize;
-                        u32::from_le_bytes(merged.text[at..at + 4].try_into().unwrap())
-                    })
-                    .collect();
-                assert!(
-                    parked.iter().any(|w| w & 0x9F00_0000 == 0x9000_0000)
-                        && parked.iter().any(|w| w & 0xFFC0_0000 == 0x9100_0000),
-                    "{target:?}: `adrp` + `add` reach the stub: {parked:#010x?}"
-                );
+                .position(|n| n == "puts")
+                .expect("import");
+            let stubs = emit_plt_for(&mut merged, target, false).expect("plt");
+            let stub = stubs
+                .iter()
+                .find(|t| t.import_index == puts)
+                .expect("stub")
+                .text_offset;
+            assert!(
+                (merged.data_abs_relocs.iter())
+                    .any(|r| matches!(r.target, MergedTarget::Text(t) if t == stub as i64)),
+                "{target:?}: the data slot holds the stub"
+            );
+            assert!(
+                !merged
+                    .pending_imports
+                    .iter()
+                    .any(|r| r.import_index == puts),
+                "{target:?}: no site reads the import's slot"
+            );
+            let nerr = merged.imports.iter().position(|n| n == "_sys_nerr");
+            let nerr = nerr.expect("data import");
+            assert!(
+                !stubs.iter().any(|t| t.import_index == nerr)
+                    && (merged.pending_imports.iter()).any(|r| r.import_index == nerr),
+                "{target:?}: a data import keeps its slot"
+            );
+            match target {
+                Target::WindowsX64 => {
+                    let text = &merged.text;
+                    let reaches = |at: usize| {
+                        let disp = i32::from_le_bytes(text[at + 3..at + 7].try_into().unwrap());
+                        at as i64 + 7 + disp as i64 == stub as i64
+                    };
+                    assert!(
+                        (0..text.len().saturating_sub(7)).any(|at| text[at] == 0x48
+                            && text[at + 1] == 0x8D
+                            && text[at + 2] & 0xC7 == 0x05
+                            && reaches(at)),
+                        "{target:?}: `lea reg, [rip + stub]`"
+                    );
+                }
+                _ => {
+                    let parked: alloc::vec::Vec<u32> = (merged.pending_imports.iter())
+                        .filter(|r| r.addend == stub as i64)
+                        .map(|r| {
+                            let at = r.text_offset as usize;
+                            u32::from_le_bytes(merged.text[at..at + 4].try_into().unwrap())
+                        })
+                        .collect();
+                    assert!(
+                        parked.iter().any(|w| w & 0x9F00_0000 == 0x9000_0000)
+                            && parked.iter().any(|w| w & 0xFFC0_0000 == 0x9100_0000),
+                        "{target:?}: `adrp` + `add` reach the stub: {parked:#010x?}"
+                    );
+                }
             }
         }
-    }
+    })
 }
 
 /// A function a unit only takes the address of keeps the function type its
@@ -7042,55 +7044,57 @@ fn inline_linkage_follows_c99_6_7_4p7() {
 
 #[test]
 fn cpuid_xgetbv_asm_emit_for_x86_64() {
-    // The `cpuid` / `xgetbv` inline-asm forms (a common CPU feature
-    // probe) lower to dedicated intrinsics on x86_64: the `cpuid` (0F A2)
-    // and `xgetbv` (0F 01 D0) opcodes appear, and rbx, which `cpuid`
-    // writes and System V makes callee-saved, is pushed by the prologue
-    // and popped ahead of the frame teardown.
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let program = Compiler::new(
-        "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
-         __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
-         }\n\
-         static unsigned long long xgetbv(unsigned r) {\n\
-         unsigned lo, hi;\n\
-         __asm__ __volatile__(\"xgetbv\" : \"=a\"(lo),\"=d\"(hi) : \"c\"(r));\n\
-         return ((unsigned long long)hi << 32) | lo;\n\
-         }\n\
-         unsigned long long use_both(unsigned o[4]) { cpuid(1,0,o); return xgetbv(0); }\n\
-         int main(void){ unsigned o[4]; return (int)use_both(o); }\n"
-            .to_string(),
-    )
-    .compile()
-    .expect("compile");
-    let opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        ..Default::default()
-    };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-    assert!(
-        bytes.windows(2).any(|w| w == [0x0F, 0xA2]),
-        "cpuid opcode (0F A2) must be emitted"
-    );
-    assert!(
-        bytes.windows(3).any(|w| w == [0x0F, 0x01, 0xD0]),
-        "xgetbv opcode (0F 01 D0) must be emitted"
-    );
-    let code = super::codegen::function_bytes(&bytes, "cpuid");
-    let n = code.len() as u32;
-    let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
-    assert!(!uw.leaf, "{code:02x?}");
-    // `push rbx` directly after the frame allocation.
-    let saves_at = uw.steps.last().map_or(0, |s| s.0) as usize;
-    assert_eq!(
-        code[saves_at], 0x53,
-        "rbx (callee-saved, clobbered by cpuid) must be pushed: {code:02x?}"
-    );
-    // `pop rbx; leave; ret`.
-    assert!(
-        code.ends_with(&[0x5B, 0xC9, 0xC3]),
-        "rbx must be popped ahead of the teardown: {code:02x?}"
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // The `cpuid` / `xgetbv` inline-asm forms (a common CPU feature
+        // probe) lower to dedicated intrinsics on x86_64: the `cpuid` (0F A2)
+        // and `xgetbv` (0F 01 D0) opcodes appear, and rbx, which `cpuid`
+        // writes and System V makes callee-saved, is pushed by the prologue
+        // and popped ahead of the frame teardown.
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        let program = Compiler::new(
+            "static void cpuid(unsigned f, unsigned s, unsigned o[4]) {\n\
+             __asm__ __volatile__(\"cpuid\" : \"=a\"(o[0]),\"=b\"(o[1]),\"=c\"(o[2]),\"=d\"(o[3]) : \"a\"(f),\"c\"(s));\n\
+             }\n\
+             static unsigned long long xgetbv(unsigned r) {\n\
+             unsigned lo, hi;\n\
+             __asm__ __volatile__(\"xgetbv\" : \"=a\"(lo),\"=d\"(hi) : \"c\"(r));\n\
+             return ((unsigned long long)hi << 32) | lo;\n\
+             }\n\
+             unsigned long long use_both(unsigned o[4]) { cpuid(1,0,o); return xgetbv(0); }\n\
+             int main(void){ unsigned o[4]; return (int)use_both(o); }\n"
+                .to_string(),
+        )
+        .compile()
+        .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        assert!(
+            bytes.windows(2).any(|w| w == [0x0F, 0xA2]),
+            "cpuid opcode (0F A2) must be emitted"
+        );
+        assert!(
+            bytes.windows(3).any(|w| w == [0x0F, 0x01, 0xD0]),
+            "xgetbv opcode (0F 01 D0) must be emitted"
+        );
+        let code = super::codegen::function_bytes(&bytes, "cpuid");
+        let n = code.len() as u32;
+        let uw = crate::c5::codegen::decode_x86_64_prologue_unwind(&code, 0, n, n, 0);
+        assert!(!uw.leaf, "{code:02x?}");
+        // `push rbx` directly after the frame allocation.
+        let saves_at = uw.steps.last().map_or(0, |s| s.0) as usize;
+        assert_eq!(
+            code[saves_at], 0x53,
+            "rbx (callee-saved, clobbered by cpuid) must be pushed: {code:02x?}"
+        );
+        // `pop rbx; leave; ret`.
+        assert!(
+            code.ends_with(&[0x5B, 0xC9, 0xC3]),
+            "rbx must be popped ahead of the teardown: {code:02x?}"
+        );
+    })
 }
 
 #[test]
@@ -14145,104 +14149,106 @@ fn x86_call_replacement_encodes_and_relocates() {
 
 #[test]
 fn x86_replacement_goto_branch_relocates_to_block() {
-    // An `asm goto` places a `jnz %l[t_yes]` / `jmp %l[t_no]` in a pushed
-    // executable section. Each `asm goto` branch encodes to the
-    // rel32 form (`0F 85` / `E9` with a zero displacement) and a `R_X86_64_PC32`
-    // relocation to the label's caller block, deferred as `TextBlock` and
-    // rewritten to the block's text offset after layout -- byte-for-byte the GNU
-    // as cross-section branch. The same `.jtab` field (`.long %l - .`, the
-    // known-good data path) targets the same blocks; a rel32 branch's addend is
-    // the field's less 4 (the rel32 is measured from the byte after it).
-    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    let src = "\
-        int probe(int n) {\n\
-            __asm__ goto(\n\
-                \".pushsection .altinstr_replacement, \\\"ax\\\"\\n\"\n\
-                \"774:\\n jnz %l[t_yes]\\n jmp %l[t_no]\\n775:\\n\"\n\
-                \".popsection\\n\"\n\
-                \".pushsection .jtab,\\\"aw\\\"\\n\"\n\
-                \".long %l[t_yes] - ., %l[t_no] - .\\n\"\n\
-                \".popsection\\n\" : : : : t_yes, t_no);\n\
-            return n;\n\
-        t_yes:\n\
-            return 0x11;\n\
-        t_no:\n\
-            return 0x22;\n\
-        }\n\
-        int main(void) { return probe(0); }\n";
-    let program = Compiler::new(String::from(src)).compile().expect("compile");
-    let opts = NativeOptions {
-        output_kind: OutputKind::Relocatable,
-        ..Default::default()
-    };
-    let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
-    let sections = elf_sections(&bytes);
-    let body = |name: &str| {
-        sections
-            .iter()
-            .find(|(n, _, _, _)| n == name)
-            .unwrap_or_else(|| panic!("{name} missing"))
-            .3
-            .clone()
-    };
-    // `jnz %l0` -> `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0). The reloc
-    // fills each displacement -- identical to GNU as.
-    assert_eq!(
-        body(".altinstr_replacement"),
-        [0x0f, 0x85, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]
-    );
-    const R_X86_64_PC32: u64 = 2;
-    // Find the reloc at byte offset `off` in a `.rela.*` body; return
-    // `(r_info, r_addend)`.
-    let at = |rela: &[u8], off: u64| -> (u64, i64) {
-        for b in rela.as_chunks::<24>().0.iter() {
-            if u64::from_le_bytes(b[0..8].try_into().unwrap()) == off {
-                return (
-                    u64::from_le_bytes(b[8..16].try_into().unwrap()),
-                    i64::from_le_bytes(b[16..24].try_into().unwrap()),
-                );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // An `asm goto` places a `jnz %l[t_yes]` / `jmp %l[t_no]` in a pushed
+        // executable section. Each `asm goto` branch encodes to the
+        // rel32 form (`0F 85` / `E9` with a zero displacement) and a `R_X86_64_PC32`
+        // relocation to the label's caller block, deferred as `TextBlock` and
+        // rewritten to the block's text offset after layout -- byte-for-byte the GNU
+        // as cross-section branch. The same `.jtab` field (`.long %l - .`, the
+        // known-good data path) targets the same blocks; a rel32 branch's addend is
+        // the field's less 4 (the rel32 is measured from the byte after it).
+        use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+        let src = "\
+            int probe(int n) {\n\
+                __asm__ goto(\n\
+                    \".pushsection .altinstr_replacement, \\\"ax\\\"\\n\"\n\
+                    \"774:\\n jnz %l[t_yes]\\n jmp %l[t_no]\\n775:\\n\"\n\
+                    \".popsection\\n\"\n\
+                    \".pushsection .jtab,\\\"aw\\\"\\n\"\n\
+                    \".long %l[t_yes] - ., %l[t_no] - .\\n\"\n\
+                    \".popsection\\n\" : : : : t_yes, t_no);\n\
+                return n;\n\
+            t_yes:\n\
+                return 0x11;\n\
+            t_no:\n\
+                return 0x22;\n\
+            }\n\
+            int main(void) { return probe(0); }\n";
+        let program = Compiler::new(String::from(src)).compile().expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+        let sections = elf_sections(&bytes);
+        let body = |name: &str| {
+            sections
+                .iter()
+                .find(|(n, _, _, _)| n == name)
+                .unwrap_or_else(|| panic!("{name} missing"))
+                .3
+                .clone()
+        };
+        // `jnz %l0` -> `0F 85` + rel32(0); `jmp %l1` -> `E9` + rel32(0). The reloc
+        // fills each displacement -- identical to GNU as.
+        assert_eq!(
+            body(".altinstr_replacement"),
+            [0x0f, 0x85, 0, 0, 0, 0, 0xe9, 0, 0, 0, 0]
+        );
+        const R_X86_64_PC32: u64 = 2;
+        // Find the reloc at byte offset `off` in a `.rela.*` body; return
+        // `(r_info, r_addend)`.
+        let at = |rela: &[u8], off: u64| -> (u64, i64) {
+            for b in rela.as_chunks::<24>().0.iter() {
+                if u64::from_le_bytes(b[0..8].try_into().unwrap()) == off {
+                    return (
+                        u64::from_le_bytes(b[8..16].try_into().unwrap()),
+                        i64::from_le_bytes(b[16..24].try_into().unwrap()),
+                    );
+                }
             }
-        }
-        panic!("no reloc at offset {off}");
-    };
-    let code = body(".rela.altinstr_replacement");
-    let data = body(".rela.jtab");
-    // Two code branches: `jnz` rel32 at offset 2, `jmp` rel32 at offset 7.
-    let (ci_yes, ca_yes) = at(&code, 2);
-    let (ci_no, ca_no) = at(&code, 7);
-    // Two data fields: `%l0` at offset 0, `%l1` at offset 4.
-    let (di_yes, da_yes) = at(&data, 0);
-    let (di_no, da_no) = at(&data, 4);
-    assert_eq!(ci_yes & 0xffff_ffff, R_X86_64_PC32, "jnz field is PC32");
-    assert_eq!(ci_no & 0xffff_ffff, R_X86_64_PC32, "jmp field is PC32");
-    // Every field targets one symbol -- the `.text` section symbol the data
-    // path already resolves to; the branch is a cross-section reference to it.
-    assert_eq!(
-        ci_yes >> 32,
-        di_yes >> 32,
-        "jnz targets .text like the field"
-    );
-    assert_eq!(ci_no >> 32, di_no >> 32, "jmp targets .text like the field");
-    assert_eq!(di_yes >> 32, di_no >> 32, "both fields target .text");
-    // The branch addend is the field's less 4: `jmp rel32` counts from the byte
-    // after the displacement, `.long %l - .` from the field itself.
-    assert_eq!(ca_yes + 4, da_yes, "jnz addend = t_yes block off - 4");
-    assert_eq!(ca_no + 4, da_no, "jmp addend = t_no block off - 4");
-    assert_ne!(da_yes, da_no, "the two labels are different blocks");
-    // Each addend + 4 indexes the target block in `.text`: `t_yes` returns
-    // 0x11, `t_no` returns 0x22 (`mov $imm32, %eax` = `B8 imm32`).
-    let text = body(".text");
-    let at_block = |a: i64| &text[(a + 4) as usize..(a + 4) as usize + 5];
-    assert_eq!(
-        at_block(ca_yes),
-        [0xb8, 0x11, 0, 0, 0],
-        "t_yes: mov $0x11,%eax"
-    );
-    assert_eq!(
-        at_block(ca_no),
-        [0xb8, 0x22, 0, 0, 0],
-        "t_no: mov $0x22,%eax"
-    );
+            panic!("no reloc at offset {off}");
+        };
+        let code = body(".rela.altinstr_replacement");
+        let data = body(".rela.jtab");
+        // Two code branches: `jnz` rel32 at offset 2, `jmp` rel32 at offset 7.
+        let (ci_yes, ca_yes) = at(&code, 2);
+        let (ci_no, ca_no) = at(&code, 7);
+        // Two data fields: `%l0` at offset 0, `%l1` at offset 4.
+        let (di_yes, da_yes) = at(&data, 0);
+        let (di_no, da_no) = at(&data, 4);
+        assert_eq!(ci_yes & 0xffff_ffff, R_X86_64_PC32, "jnz field is PC32");
+        assert_eq!(ci_no & 0xffff_ffff, R_X86_64_PC32, "jmp field is PC32");
+        // Every field targets one symbol -- the `.text` section symbol the data
+        // path already resolves to; the branch is a cross-section reference to it.
+        assert_eq!(
+            ci_yes >> 32,
+            di_yes >> 32,
+            "jnz targets .text like the field"
+        );
+        assert_eq!(ci_no >> 32, di_no >> 32, "jmp targets .text like the field");
+        assert_eq!(di_yes >> 32, di_no >> 32, "both fields target .text");
+        // The branch addend is the field's less 4: `jmp rel32` counts from the byte
+        // after the displacement, `.long %l - .` from the field itself.
+        assert_eq!(ca_yes + 4, da_yes, "jnz addend = t_yes block off - 4");
+        assert_eq!(ca_no + 4, da_no, "jmp addend = t_no block off - 4");
+        assert_ne!(da_yes, da_no, "the two labels are different blocks");
+        // Each addend + 4 indexes the target block in `.text`: `t_yes` returns
+        // 0x11, `t_no` returns 0x22 (`mov $imm32, %eax` = `B8 imm32`).
+        let text = body(".text");
+        let at_block = |a: i64| &text[(a + 4) as usize..(a + 4) as usize + 5];
+        assert_eq!(
+            at_block(ca_yes),
+            [0xb8, 0x11, 0, 0, 0],
+            "t_yes: mov $0x11,%eax"
+        );
+        assert_eq!(
+            at_block(ca_no),
+            [0xb8, 0x22, 0, 0, 0],
+            "t_no: mov $0x22,%eax"
+        );
+    })
 }
 
 #[test]

@@ -663,6 +663,13 @@ def posix_steps(
             "step env BADC_MAX_GPR=2 BADC_MAX_FPR=2 python3 scripts/cargo_test.py "
             '--release --lib --features "codegen_test full"'
         )
+        # CI's scratch-first row: the x86-64 scratch pair first in a bank of
+        # four, every allocation checked. The suite lowers x86-64 code on
+        # either architecture's lane.
+        steps.append(
+            "step env BADC_MAX_GPR=4 BADC_MAX_FPR=4 BADC_X86_SCRATCH_FIRST=1 BADC_VERIFY_ALLOC=1 "
+            'python3 scripts/cargo_test.py --release --lib --features "codegen_test full"'
+        )
     if demos:
         linux = box.kind == "linux"
         steps += openssl_select(openssl) if linux else []

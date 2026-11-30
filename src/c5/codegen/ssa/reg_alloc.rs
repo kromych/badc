@@ -4318,6 +4318,14 @@ thread_local! {
         const { core::cell::Cell::new(None) };
 }
 
+/// Run `f` on the whole register file in its default order, which the
+/// pressure caps and `BADC_X86_SCRATCH_FIRST` change otherwise: for a test
+/// that asserts on the registers or bytes an allocation gives.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn with_default_registers<R>(f: impl FnOnce() -> R) -> R {
+    with_pool_size_override(usize::MAX, usize::MAX, f)
+}
+
 /// Run `f` with the per-thread register-pressure caps set to
 /// `(max_gpr, max_fpr)`, restoring the prior value on return or unwind.
 #[cfg(feature = "std")]
@@ -9152,44 +9160,46 @@ int main(void) { return 0; }
     /// never overwrites it.
     #[test]
     fn mcpy_dst_coalesce_fires_when_dst_dies_at_mcpy() {
-        use crate::c5::codegen::ssa::build::SsaBuilder;
+        super::with_default_registers(|| {
+            use crate::c5::codegen::ssa::build::SsaBuilder;
 
-        let targets = [
-            Target::MacOSAarch64,
-            Target::LinuxAarch64,
-            Target::WindowsAarch64,
-            Target::LinuxX64,
-            Target::WindowsX64,
-        ];
-        let mut b = SsaBuilder::new(0, 0, false);
-        let v_dst = b.imm(0x2000);
-        let v_src = b.imm(0x3000);
-        let v_copy = b.mcpy(v_dst, v_src, 8, 8);
-        let v_zero = b.imm(0);
-        b.return_(v_zero);
-        let unread = b.finish();
-        for target in targets {
-            let alloc = allocate(&unread, target);
-            assert_eq!(
-                alloc.places[v_copy as usize],
-                Place::None,
-                "an unread Mcpy result takes no place on {target:?}",
-            );
-        }
+            let targets = [
+                Target::MacOSAarch64,
+                Target::LinuxAarch64,
+                Target::WindowsAarch64,
+                Target::LinuxX64,
+                Target::WindowsX64,
+            ];
+            let mut b = SsaBuilder::new(0, 0, false);
+            let v_dst = b.imm(0x2000);
+            let v_src = b.imm(0x3000);
+            let v_copy = b.mcpy(v_dst, v_src, 8, 8);
+            let v_zero = b.imm(0);
+            b.return_(v_zero);
+            let unread = b.finish();
+            for target in targets {
+                let alloc = allocate(&unread, target);
+                assert_eq!(
+                    alloc.places[v_copy as usize],
+                    Place::None,
+                    "an unread Mcpy result takes no place on {target:?}",
+                );
+            }
 
-        let mut b = SsaBuilder::new(0, 0, false);
-        let v_dst = b.imm(0x2000);
-        let v_src = b.imm(0x3000);
-        let v_copy = b.mcpy(v_dst, v_src, 8, 8);
-        b.return_(v_copy);
-        let read = b.finish();
-        for target in targets {
-            let alloc = allocate(&read, target);
-            assert_eq!(
-                alloc.places[v_copy as usize], alloc.places[v_dst as usize],
-                "Mcpy result should reuse v_dst's freed register on {target:?}",
-            );
-        }
+            let mut b = SsaBuilder::new(0, 0, false);
+            let v_dst = b.imm(0x2000);
+            let v_src = b.imm(0x3000);
+            let v_copy = b.mcpy(v_dst, v_src, 8, 8);
+            b.return_(v_copy);
+            let read = b.finish();
+            for target in targets {
+                let alloc = allocate(&read, target);
+                assert_eq!(
+                    alloc.places[v_copy as usize], alloc.places[v_dst as usize],
+                    "Mcpy result should reuse v_dst's freed register on {target:?}",
+                );
+            }
+        })
     }
 
     /// A loop header `phi(v_init, v_back)` with `v_back` defined in the

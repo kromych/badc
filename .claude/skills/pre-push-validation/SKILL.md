@@ -33,7 +33,12 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     `tests/` are part of the gate)
   * the same run again under the register-pressure caps
     (`BADC_MAX_GPR=2 BADC_MAX_FPR=2`, `--features "codegen_test full"`), as CI's
-    pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers.
+    pressure matrix does -- on the Linux lanes, the only ones CI's matrix covers --
+    and once more as CI's scratch-first row runs it: caps of 4 with the x86-64
+    scratch pair first in the bank (`BADC_X86_SCRATCH_FIRST=1`) and every
+    allocation checked (`BADC_VERIFY_ALLOC=1`). A test that asserts on the
+    registers or bytes of the default allocation runs inside
+    `with_default_registers`, which neither setting reaches.
     Each of these suites runs through `scripts/cargo_test.py`, which fails a test
     binary that ends without reporting every test it announced: cargo judges a
     binary by its exit status alone.

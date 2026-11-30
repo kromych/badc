@@ -226,43 +226,46 @@ fn reloc_object_bytes_are_byte_stable_across_runs() {
 
 #[test]
 fn reloc_object_bytes_match_golden() {
-    // The table is pinned at the default register file. The `codegen_test`
-    // pressure knobs (BADC_MAX_GPR / BADC_MAX_FPR) force extra spills and
-    // legitimately change the emitted bytes; under a forced-pressure run the
-    // functional suite and demos are the gate, not this byte table.
-    if std::env::var_os("BADC_MAX_GPR").is_some() || std::env::var_os("BADC_MAX_FPR").is_some() {
-        return;
-    }
-    let mut actual = alloc::string::String::new();
-    let mut mismatch = GOLDEN.is_empty();
-    for fx in FIXTURES {
-        for (tname, t) in TARGETS {
-            let bytes = reloc_bytes(fx.src, *t);
-            let d = fnv1a(&bytes);
-            actual.push_str(&alloc::format!(
-                "    (\"{}\", \"{}\", 0x{:016x}, {}),\n",
-                fx.name,
-                tname,
-                d,
-                bytes.len()
-            ));
-            match GOLDEN
-                .iter()
-                .find(|(f, g, _, _)| *f == fx.name && *g == *tname)
-            {
-                Some((_, _, wd, wl)) => {
-                    if *wd != d || *wl != bytes.len() {
-                        mismatch = true;
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // The table is pinned at the default register file. The `codegen_test`
+        // pressure knobs (BADC_MAX_GPR / BADC_MAX_FPR) force extra spills and
+        // legitimately change the emitted bytes; under a forced-pressure run the
+        // functional suite and demos are the gate, not this byte table.
+        if std::env::var_os("BADC_MAX_GPR").is_some() || std::env::var_os("BADC_MAX_FPR").is_some()
+        {
+            return;
+        }
+        let mut actual = alloc::string::String::new();
+        let mut mismatch = GOLDEN.is_empty();
+        for fx in FIXTURES {
+            for (tname, t) in TARGETS {
+                let bytes = reloc_bytes(fx.src, *t);
+                let d = fnv1a(&bytes);
+                actual.push_str(&alloc::format!(
+                    "    (\"{}\", \"{}\", 0x{:016x}, {}),\n",
+                    fx.name,
+                    tname,
+                    d,
+                    bytes.len()
+                ));
+                match GOLDEN
+                    .iter()
+                    .find(|(f, g, _, _)| *f == fx.name && *g == *tname)
+                {
+                    Some((_, _, wd, wl)) => {
+                        if *wd != d || *wl != bytes.len() {
+                            mismatch = true;
+                        }
                     }
+                    None => mismatch = true,
                 }
-                None => mismatch = true,
             }
         }
-    }
-    assert!(
-        !mismatch,
-        "relocatable byte+reloc golden mismatch. Current table:\n{actual}"
-    );
+        assert!(
+            !mismatch,
+            "relocatable byte+reloc golden mismatch. Current table:\n{actual}"
+        );
+    })
 }
 
 #[test]

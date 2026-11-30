@@ -1939,75 +1939,78 @@ fn msvc_scalar_intrinsics_give_the_documented_values() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn msvc_instruction_intrinsics_encode_their_instructions() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
-    let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
-                 void ff(unsigned c) { __fastfail(c); }\n";
-    let object = |src: &str, t: Target| {
-        let copts = CompileOptions::default().with_no_entry_point(true);
-        let program = Compiler::with_options(src.to_string(), t, copts)
-            .compile()
-            .unwrap_or_else(|e| panic!("{t:?}: {e}"));
-        assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
-        let opts = NativeOptions {
-            output_kind: OutputKind::Relocatable,
-            ..Default::default()
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let fixture = super::load_fixture("msvc_intrinsics_instructions.c");
+        let traps = "#include <intrin.h>\nvoid brk(void) { __debugbreak(); }\n\
+                     void ff(unsigned c) { __fastfail(c); }\n";
+        let object = |src: &str, t: Target| {
+            let copts = CompileOptions::default().with_no_entry_point(true);
+            let program = Compiler::with_options(src.to_string(), t, copts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{t:?}: {e}"));
+            assert!(program.warnings.is_empty(), "{t:?}: {:?}", program.warnings);
+            let opts = NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                ..Default::default()
+            };
+            crate::emit_native_with_options(&program, t, opts)
+                .unwrap_or_else(|e| panic!("{t:?}: {e}"))
         };
-        crate::emit_native_with_options(&program, t, opts).unwrap_or_else(|e| panic!("{t:?}: {e}"))
-    };
-    let x64 = [
-        object(&fixture, Target::WindowsX64),
-        object(traps, Target::WindowsX64),
-    ]
-    .concat();
-    // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
-    // int3, int $0x29.
-    let x64_seqs: [&[u8]; 7] = [
-        &[0x0f, 0xa2],
-        &[0x0f, 0x31],
-        &[0xf3, 0x90],
-        &[0xf0, 0x83, 0x0c, 0x24, 0x00],
-        &[0x65, 0x48, 0x8b],
-        &[0xcc],
-        &[0xcd, 0x29],
-    ];
-    for seq in x64_seqs {
-        assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
-    }
-    let words: Vec<u32> = [fixture.as_str(), traps]
-        .into_iter()
-        .flat_map(|src| {
-            let obj = object(src, Target::WindowsAarch64);
-            let (words, _) = obj.as_chunks::<4>();
-            words
-                .iter()
-                .map(|w| u32::from_le_bytes(*w))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
-    for w in [
-        0xd43e0000u32,
-        0xd43e0060,
-        0xd5033bbf,
-        0xd5033f9f,
-        0xd5033fdf,
-        0xd503203f,
-        0xd503205f,
-        0xd503209f,
-        0xd50320bf,
-    ] {
-        assert!(words.contains(&w), "arm64: {w:08x}");
-    }
-    // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
-    for (mask, bits) in [
-        (0xffe0fc00u32, 0x1ac04000u32),
-        (0xffe0fc00, 0x9ac05c00),
-        (0xffffffe0, 0xd53b4400),
-        (0xffffffe0, 0xd51b4400),
-    ] {
-        assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
-    }
+        let x64 = [
+            object(&fixture, Target::WindowsX64),
+            object(traps, Target::WindowsX64),
+        ]
+        .concat();
+        // cpuid, rdtsc, pause, lock or [rsp], 0, a gs-relative 8-byte load,
+        // int3, int $0x29.
+        let x64_seqs: [&[u8]; 7] = [
+            &[0x0f, 0xa2],
+            &[0x0f, 0x31],
+            &[0xf3, 0x90],
+            &[0xf0, 0x83, 0x0c, 0x24, 0x00],
+            &[0x65, 0x48, 0x8b],
+            &[0xcc],
+            &[0xcd, 0x29],
+        ];
+        for seq in x64_seqs {
+            assert!(x64.windows(seq.len()).any(|w| w == seq), "x64: {seq:02x?}");
+        }
+        let words: Vec<u32> = [fixture.as_str(), traps]
+            .into_iter()
+            .flat_map(|src| {
+                let obj = object(src, Target::WindowsAarch64);
+                let (words, _) = obj.as_chunks::<4>();
+                words
+                    .iter()
+                    .map(|w| u32::from_le_bytes(*w))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // brk #0xf000 and #0xf003, dmb ish, dsb sy, isb, yield, wfe, sev, sevl.
+        for w in [
+            0xd43e0000u32,
+            0xd43e0060,
+            0xd5033bbf,
+            0xd5033f9f,
+            0xd5033fdf,
+            0xd503203f,
+            0xd503205f,
+            0xd503209f,
+            0xd50320bf,
+        ] {
+            assert!(words.contains(&w), "arm64: {w:08x}");
+        }
+        // crc32b, crc32cx, and mrs / msr of FPCR, in any registers.
+        for (mask, bits) in [
+            (0xffe0fc00u32, 0x1ac04000u32),
+            (0xffe0fc00, 0x9ac05c00),
+            (0xffffffe0, 0xd53b4400),
+            (0xffffffe0, 0xd51b4400),
+        ] {
+            assert!(words.iter().any(|w| w & mask == bits), "arm64: {bits:08x}");
+        }
+    })
 }
 
 /// Each `_Interlocked` intrinsic of the compare-exchange, exchange,

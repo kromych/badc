@@ -3512,44 +3512,46 @@ fn x64_a_register_list_in_a_directive_leaves_slot_sharing_alone() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x64_frame_pointer_clobber_stores_an_output_through_the_stack_pointer() {
-    // A register output into an object that stays in memory, here a
-    // volatile one, is stored back after the template, which wrote rbp,
-    // and before the restore, so the object's slot is addressed through
-    // rsp like the saves: `mov %rax, d(%rsp)` names the byte the function
-    // later reads as `d - frame_bytes(%rbp)`.
-    let src = "int h(int);\n\
-               long f(int v)\n\
-               {\n\
-                   int r = h(v);\n\
-                   volatile long x;\n\
-                   __asm__ volatile(\"xorq %%rbp, %%rbp\\n\\tmovq $7, %0\" : \"=r\"(x) : : \"rbp\");\n\
-                   return r + h(v) + x;\n\
-               }\n";
-    let text = asm_text(src, crate::Target::LinuxX64, true);
-    let frame = x64_frame_bytes(&text);
-    let at = text
-        .windows(3)
-        .position(|w| w == [0x48, 0x31, 0xed])
-        .expect("the template");
-    let (save, store) = (text[at - 1], text[at + 14]);
-    assert_eq!(
-        text[at + 3..at + 20],
-        [
-            0x48, 0xc7, 0xc0, 7, 0, 0, 0, // mov $7, %rax
-            0x48, 0x89, 0x44, 0x24, store, // mov %rax, disp8(%rsp)
-            0x48, 0x8b, 0x6c, 0x24, save, // mov disp8(%rsp), %rbp
-        ],
-        "{:02x?}",
-        &text[at..at + 20]
-    );
-    let disp = (i32::from(store) - frame) as u8;
-    assert!(
-        text[at + 20..]
-            .windows(4)
-            .any(|w| w[..2] == [0x48, 0x8b] && w[2] & 0xc7 == 0x45 && w[3] == disp),
-        "no rbp-relative read of the output's slot: {:02x?}",
-        &text[at..]
-    );
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // A register output into an object that stays in memory, here a
+        // volatile one, is stored back after the template, which wrote rbp,
+        // and before the restore, so the object's slot is addressed through
+        // rsp like the saves: `mov %rax, d(%rsp)` names the byte the function
+        // later reads as `d - frame_bytes(%rbp)`.
+        let src = "int h(int);\n\
+                   long f(int v)\n\
+                   {\n\
+                       int r = h(v);\n\
+                       volatile long x;\n\
+                       __asm__ volatile(\"xorq %%rbp, %%rbp\\n\\tmovq $7, %0\" : \"=r\"(x) : : \"rbp\");\n\
+                       return r + h(v) + x;\n\
+                   }\n";
+        let text = asm_text(src, crate::Target::LinuxX64, true);
+        let frame = x64_frame_bytes(&text);
+        let at = text
+            .windows(3)
+            .position(|w| w == [0x48, 0x31, 0xed])
+            .expect("the template");
+        let (save, store) = (text[at - 1], text[at + 14]);
+        assert_eq!(
+            text[at + 3..at + 20],
+            [
+                0x48, 0xc7, 0xc0, 7, 0, 0, 0, // mov $7, %rax
+                0x48, 0x89, 0x44, 0x24, store, // mov %rax, disp8(%rsp)
+                0x48, 0x8b, 0x6c, 0x24, save, // mov disp8(%rsp), %rbp
+            ],
+            "{:02x?}",
+            &text[at..at + 20]
+        );
+        let disp = (i32::from(store) - frame) as u8;
+        assert!(
+            text[at + 20..]
+                .windows(4)
+                .any(|w| w[..2] == [0x48, 0x8b] && w[2] & 0xc7 == 0x45 && w[3] == disp),
+            "no rbp-relative read of the output's slot: {:02x?}",
+            &text[at..]
+        );
+    })
 }
 
 // Emits a relocatable object, so it needs `native-emit`.
@@ -3974,52 +3976,56 @@ fn a_naked_function_refuses_what_needs_a_frame() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_naked_function_s_statements_are_emitted_or_refused() {
-    // A statement needing no storage is emitted; one that calls, needs an
-    // automatic object or reads a parameter no prologue homes is refused.
-    let naked = |body: &str| {
-        alloc::format!("int g; void h(void);\n__attribute__((naked)) void f(int a) {{ {body} }}\n")
-    };
-    for (body, why) in [
-        ("h(); asm(\"ret\");", "no frame to make a call from"),
-        (
-            "int x = g; asm(\"\" :: \"r\"(x));",
-            "no frame for an automatic object",
-        ),
-        (
-            "int v[a]; asm(\"ret\");",
-            "no frame for an automatic object",
-        ),
-        (
-            "asm(\"ret\" :: \"r\"(a));",
-            "no prologue to read a parameter in",
-        ),
-    ] {
-        for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
-            let err = asm_emit(&naked(body), target, false)
-                .err()
-                .unwrap_or_default();
-            assert!(err.contains(why), "{target:?}: {body}: {err}");
+    crate::c5::codegen::ssa::reg_alloc::with_default_registers(|| {
+        // A statement needing no storage is emitted; one that calls, needs an
+        // automatic object or reads a parameter no prologue homes is refused.
+        let naked = |body: &str| {
+            alloc::format!(
+                "int g; void h(void);\n__attribute__((naked)) void f(int a) {{ {body} }}\n"
+            )
+        };
+        for (body, why) in [
+            ("h(); asm(\"ret\");", "no frame to make a call from"),
+            (
+                "int x = g; asm(\"\" :: \"r\"(x));",
+                "no frame for an automatic object",
+            ),
+            (
+                "int v[a]; asm(\"ret\");",
+                "no frame for an automatic object",
+            ),
+            (
+                "asm(\"ret\" :: \"r\"(a));",
+                "no prologue to read a parameter in",
+            ),
+        ] {
+            for target in [crate::Target::LinuxX64, crate::Target::LinuxAarch64] {
+                let err = asm_emit(&naked(body), target, false)
+                    .err()
+                    .unwrap_or_default();
+                assert!(err.contains(why), "{target:?}: {body}: {err}");
+            }
         }
-    }
-    for (body, want) in [
-        ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),
-        // movl $1, g(%rip); retq
-        (
-            "g = 1; asm(\"ret\");",
-            &[0xc7, 0x05, 0, 0, 0, 0, 1, 0, 0, 0, 0xc3],
-        ),
-    ] {
-        assert_eq!(
-            asm_text(&naked(body), crate::Target::LinuxX64, false),
-            want,
-            "{body}"
-        );
-    }
-    // Its asm reads the parameters and returns the value.
-    let src = "__attribute__((naked)) int f(int a) { asm(\"movl %edi, %eax; ret\"); }\n\
-               int main(void) { return 0; }\n";
-    let warnings = super::compile_str_bare_with_diags(src, &["all", "extra"]).warnings;
-    assert!(warnings.is_empty(), "{warnings:?}");
+        for (body, want) in [
+            ("(void) a; ; asm(\"ret\");", &[0xc3u8][..]),
+            // movl $1, g(%rip); retq
+            (
+                "g = 1; asm(\"ret\");",
+                &[0xc7, 0x05, 0, 0, 0, 0, 1, 0, 0, 0, 0xc3],
+            ),
+        ] {
+            assert_eq!(
+                asm_text(&naked(body), crate::Target::LinuxX64, false),
+                want,
+                "{body}"
+            );
+        }
+        // Its asm reads the parameters and returns the value.
+        let src = "__attribute__((naked)) int f(int a) { asm(\"movl %edi, %eax; ret\"); }\n\
+                   int main(void) { return 0; }\n";
+        let warnings = super::compile_str_bare_with_diags(src, &["all", "extra"]).warnings;
+        assert!(warnings.is_empty(), "{warnings:?}");
+    })
 }
 
 // Emits a relocatable object, so it needs `native-emit`.

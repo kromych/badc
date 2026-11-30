@@ -152,12 +152,12 @@ pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT_HOST | JIT) }>
 /// Fixtures not yet run on each runner, in the order of the masks. A row
 /// that adds one says so here; a row that is shown to run takes one away.
 const UNVERIFIED: [(u8, usize); 6] = [
-    (NATIVE, 97),
-    (ELF, 96),
-    (ELF_X64, 96),
-    (PE_X64, 101),
-    (PE_ARM64, 102),
-    (JIT, 102),
+    (NATIVE, 44),
+    (ELF, 42),
+    (ELF_X64, 42),
+    (PE_X64, 46),
+    (PE_ARM64, 47),
+    (JIT, 101),
 ];
 
 /// The rows with a status that `runner` has not been shown to return. The

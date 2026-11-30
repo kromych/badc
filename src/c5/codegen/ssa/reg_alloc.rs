@@ -795,6 +795,21 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             f(*a, fp);
             f(*b, fp);
         }
+        Inst::VecSplat { value, kind, .. } => f(*value, fp_store(*kind, *value)),
+        Inst::SimdVal { op, args, .. } => match crate::c5::simd::get(*op).sem {
+            crate::c5::simd::Sem::ByElement(
+                crate::c5::simd::Sem::Float(_, w, _) | crate::c5::simd::Sem::FloatFma(w, ..),
+                _,
+            ) if !args.is_empty() => {
+                let last = args.len() - 1;
+                for &a in &args[..last] {
+                    f(a, false);
+                }
+                let e = args[last];
+                f(e, if *w == 4 { single(e) } else { !single(e) });
+            }
+            _ => for_each_operand(inst, |v| f(v, false)),
+        },
         _ => for_each_operand(inst, |v| f(v, false)),
     }
 }
@@ -2316,38 +2331,44 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         .map(|v| if crowded[v as usize] { NO_VALUE } else { v })
         .collect();
     let value_interference = liveness.interference(func, &value_of);
-    // x86-64: a two-address result joins the class of an operand dying at
-    // it, the one the lowering writes the result over, when no member of
-    // one class interferes with the other: the chain shares one register
-    // and the copy ahead of each step goes.
-    let joined: Vec<(ValueId, ValueId)> = if target.is_x86_64() {
-        let dies = |o: ValueId, v: usize| {
-            last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
-        };
-        // A fused multiply-add writes whichever operand its form names, so
-        // it joins only an accumulation: an addend that a fused
-        // multiply-add produced.
-        (func.insts.iter().enumerate())
-            .filter_map(|(v, inst)| {
-                let o = match *inst {
-                    Inst::Binop { .. } | Inst::BinopI { .. } => x86_two_address(inst)
+    // Two-address results join the class of an operand dying at them, the
+    // one the lowering writes the result over, when no member of one class
+    // interferes with the other: the chain shares one register and the copy
+    // ahead of each step goes. `Form::Vvv` / `Form::VvvI` SIMD rows
+    // accumulate into `args[0]` on both x86-64 and AArch64.
+    let dies = |o: ValueId, v: usize| {
+        last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
+    };
+    let joined: Vec<(ValueId, ValueId)> = (func.insts.iter().enumerate())
+        .filter_map(|(v, inst)| {
+            let o = match *inst {
+                Inst::SimdVal { op, ref args, .. }
+                    if matches!(
+                        crate::c5::simd::get(op).form,
+                        crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
+                    ) =>
+                {
+                    args.first().copied().filter(|&o| dies(o, v))?
+                }
+                Inst::Binop { .. } | Inst::BinopI { .. } if target.is_x86_64() => {
+                    x86_two_address(inst)
                         .into_iter()
                         .flatten()
-                        .find(|&o| dies(o, v))?,
-                    Inst::Fma { c, .. }
-                        if dies(c, v) && matches!(func.insts[c as usize], Inst::Fma { .. }) =>
-                    {
-                        c
-                    }
-                    _ => return None,
-                };
-                Some((v as ValueId, o))
-            })
-            .filter(|&(v, o)| !crowded[v as usize] && !crowded[o as usize])
-            .collect()
-    } else {
-        Vec::new()
-    };
+                        .find(|&o| dies(o, v))?
+                }
+                Inst::Fma { c, .. }
+                    if target.is_x86_64()
+                        && dies(c, v)
+                        && matches!(func.insts[c as usize], Inst::Fma { .. }) =>
+                {
+                    c
+                }
+                _ => return None,
+            };
+            Some((v as ValueId, o))
+        })
+        .filter(|&(v, o)| !crowded[v as usize] && !crowded[o as usize])
+        .collect();
     let mut calls_after_def =
         super::emit_common::time_pass("ssa::liveness::values_live_across_calls", || {
             compute_calls_after_def(func, &liveness, target)
@@ -2480,9 +2501,21 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     }
     // A two-address result and an operand dying at it follow each other;
     // an unread operand, a constant read off its literal, holds no register.
-    if target.is_x86_64() {
+    if target.is_x86_64() || target.is_aarch64() {
         for (v, inst) in func.insts.iter().enumerate() {
-            for (k, operand) in x86_two_address(inst).into_iter().enumerate() {
+            let candidates = if target.is_x86_64() {
+                x86_two_address(inst)
+            } else if let Inst::SimdVal { op, args, .. } = inst
+                && matches!(
+                    crate::c5::simd::get(*op).form,
+                    crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
+                )
+            {
+                [args.first().copied(), None, None]
+            } else {
+                [None; 3]
+            };
+            for (k, operand) in candidates.into_iter().enumerate() {
                 let Some(o) = operand.filter(|&o| {
                     last_use.get(o as usize) == Some(&(v as u32)) && use_counts[o as usize] > 0
                 }) else {

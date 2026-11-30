@@ -2829,8 +2829,18 @@ pub(super) fn emit_vec_extract(
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
             return fail("VecExtract: dst not fp reg / spill");
         };
-        // A scalar reads only its low bits: the low lane in place is it.
-        if loff == 0 && x == dd.0 && matches!(dst, Place::FpReg(_)) {
+        // A scalar reads only its low bits: the low lane in place is it,
+        // and to another register is a `vmovaps` / `vmovapd` rename.
+        if loff == 0 {
+            if x != dd.0 {
+                let mov = if kind == LoadKind::F64 {
+                    "vmovapd"
+                } else {
+                    "vmovaps"
+                };
+                encode_wide(code, mov, &[wide_reg(16, x), wide_reg(16, dd.0)])?;
+            }
+            mirror_fp_dst(code, dst, dd, frame);
             return Ok(());
         }
         let ops = match kind {

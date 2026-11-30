@@ -845,7 +845,7 @@ fn invariant_op(func: &FunctionSsa, v: ValueId) -> bool {
                     && rhs_imm != 0
                     && rhs_imm != -1)
         }
-        Inst::Extend { .. } | Inst::Neg(_) => true,
+        Inst::Extend { .. } | Inst::Neg(_) | Inst::VecSplat { .. } | Inst::VecConst { .. } => true,
         Inst::FpCast {
             kind: FpCastKind::FpBits | FpCastKind::BitsFp,
             ..

@@ -860,7 +860,9 @@ fn emit_vec_extract(
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
-    use super::encode::{enc_dup_elem_scalar, enc_smov_gen, enc_umov_gen};
+    use super::encode::{
+        enc_dup_elem_scalar, enc_fmov_d_d, enc_fmov_s_s, enc_smov_gen, enc_umov_gen,
+    };
     // An 8-byte vector's lanes are the low ones of its D register's.
     let place = place_of(alloc, vec);
     let qn = match bytes {
@@ -883,8 +885,18 @@ fn emit_vec_extract(
         let Some(dd) = fp_or_spill_dst(dst, frame) else {
             return fail("VecExtract: dst not fp reg / spill");
         };
-        // A scalar reads only its low bits: the low lane in place is it.
-        if index == 0 && dd == qn && matches!(dst, Place::FpReg(_)) {
+        // A scalar reads only its low bits: the low lane in place is it,
+        // and to another register is a zero-latency `fmov` rename.
+        if index == 0 {
+            if dd != qn {
+                let word = if kind == LoadKind::F64 {
+                    enc_fmov_d_d(dd, qn)
+                } else {
+                    enc_fmov_s_s(dd, qn)
+                };
+                emit(code, word);
+            }
+            store_spilled_fp(code, frame, dst, dd);
             return Ok(());
         }
         emit(code, enc_dup_elem_scalar(dd, qn, esize, index));

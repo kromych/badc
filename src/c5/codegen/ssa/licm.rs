@@ -910,15 +910,17 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
                     }
                     let at = insert_point(func, dest)?;
                     // An operand is available ahead of the copy: in a block
-                    // dominating the destination, or in the destination
-                    // before the insertion point.
+                    // dominating the destination, in the destination before
+                    // the insertion point, or an operand-free `Inst::Imm`
+                    // (which `apply_pure` clones ahead of the hoisted copy).
                     let ready = ops.iter().all(|&o| {
                         let (ob, oat) = home[o as usize];
-                        ob != NO_BLOCK
+                        let dom_ready = ob != NO_BLOCK
                             && !loops[l].contains(ob)
                             && dominates(&idom, ob, dest)
                             && (ob != dest || oat < at || (oat == at && moved[o as usize]))
-                            && (!moved[o as usize] || oat <= at)
+                            && (!moved[o as usize] || oat <= at);
+                        dom_ready || matches!(func.insts[o as usize], Inst::Imm(_))
                     });
                     ready.then_some((dest, at))
                 });
@@ -963,17 +965,16 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
 /// operands, and point its readers at it. Returns the copies' ids.
 fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueId>) {
     let n_old = func.insts.len() as ValueId;
+    let idom = dominators(func);
+    let bof = block_of(func);
     let mut copy_of = vec![NO_VALUE; func.insts.len()];
     let mut ins: Vec<Insertion> = Vec::with_capacity(hoists.len());
-    // Every copy's id is known before any is built, as one may read
-    // another sorted after it at the same position.
-    for (k, h) in hoists.iter().enumerate() {
-        for &s in &h.sites {
-            copy_of[s as usize] = n_old + k as ValueId;
-        }
-    }
+    let mut hoist_ins_idx: Vec<usize> = Vec::with_capacity(hoists.len());
+    // Emit each hoisted instruction; if an operand is a loop-local `Inst::Imm`
+    // that does not already dominate `h.at`, clone it immediately ahead of `h`.
     for h in hoists {
         let site = h.sites[0];
+        let dest_blk = bof[h.at as usize];
         let mut inst = func.insts[site as usize].clone();
         if let Inst::Extend { nsw, .. } = &mut inst {
             *nsw = (h.sites.iter())
@@ -982,8 +983,28 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         inst.for_each_operand_mut(|o| {
             if copy_of[*o as usize] != NO_VALUE {
                 *o = copy_of[*o as usize];
+            } else if let Inst::Imm(k) = func.insts[*o as usize] {
+                let ob = bof[*o as usize];
+                let dom_ready =
+                    ob != NO_BLOCK && dominates(&idom, ob, dest_blk) && (ob != dest_blk || *o < h.at);
+                if !dom_ready {
+                    let imm_id = n_old + ins.len() as ValueId;
+                    ins.push(Insertion {
+                        at: At::Before(h.at),
+                        inst: Inst::Imm(k),
+                        is_f32: func.f32_values.get(*o as usize).copied().unwrap_or(false),
+                        copy_of: Some(*o),
+                    });
+                    *o = imm_id;
+                }
             }
         });
+        let my_idx = ins.len();
+        let my_id = n_old + my_idx as ValueId;
+        hoist_ins_idx.push(my_idx);
+        for &s in &h.sites {
+            copy_of[s as usize] = my_id;
+        }
         ins.push(Insertion {
             at: At::Before(h.at),
             inst,
@@ -993,15 +1014,18 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
     }
     let (rewrite, undo) = super::tape::insert_undoable(func, &ins);
     let mut redirect: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
+    let mut hoist_ids: Vec<ValueId> = Vec::with_capacity(hoists.len());
     for (k, h) in hoists.iter().enumerate() {
+        let id = rewrite.ids[hoist_ins_idx[k]];
+        hoist_ids.push(id);
         for &s in &h.sites {
-            redirect[rewrite.remap[s as usize] as usize] = rewrite.ids[k];
+            redirect[rewrite.remap[s as usize] as usize] = id;
         }
     }
     // The copies read each other by their new ids already; only the sites'
     // readers move.
     redirect_uses(func, &redirect);
-    (undo, rewrite.ids)
+    (undo, hoist_ids)
 }
 
 /// Move the pure instructions of [`plan_pure`] when the spill traffic the
@@ -2203,6 +2227,30 @@ mod tests {
         assert!(
             alloc.gpr_used.is_empty(),
             "prefix pruning must not buy callee-saved registers"
+        );
+    }
+
+    #[test]
+    fn invariant_fp_mul_over_inline_imm_hoists_on_x86_64() {
+        // On x86-64, an `Inst::Imm` (-2.0) inside a loop is not hoisted by
+        // Phase 1, but `plan_pure` should still hoist `Fmul(Imm(-2.0), p)`
+        // by cloning the `Imm` ahead of the hoisted multiply.
+        let mut f = loop_func(vec![
+            Inst::Imm((-2.0f64).to_bits() as i64),
+            Inst::Binop {
+                op: BinOp::Fmul,
+                lhs: 1, // preheader value
+                rhs: BODY,
+            },
+            sink(BODY + 1),
+        ]);
+        allocate_hoisted(&mut f, Target::LinuxX64);
+        assert!(
+            f.blocks[0]
+                .inst_range
+                .clone()
+                .any(|v| matches!(f.insts[v as usize], Inst::Binop { op: BinOp::Fmul, .. })),
+            "Fmul over loop-local Imm(-2.0) should hoist to preheader on x86-64"
         );
     }
 

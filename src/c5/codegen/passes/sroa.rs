@@ -712,39 +712,178 @@ struct FieldUse {
     stores: usize,
 }
 
-/// Rewrite every splittable object's accesses to per-field slots,
-/// decompose its block initializer, and neutralize the dead
-/// base-address instructions. Returns one [`Split`] per object actually
-/// split. `budget` is the target's usable GPR file: an object whose
-/// fields alone take more registers stays memory-resident -- the mem2reg
-/// re-run would spill its loop-carried phis back to the frame at a net
-/// loss -- and is reconsidered after the next promotion.
-fn split_objects(
-    func: &mut FunctionSsa,
-    regs: Budget,
-    footprints: &FootprintMap,
-    split_already: &BTreeSet<i64>,
-    retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
-) -> Round {
-    let budget = regs.usable;
-    let Some(mut cells_of) = candidate_objects(func) else {
-        return Round::default();
-    };
-    cells_of.retain(|base, _| !split_already.contains(base));
-    if cells_of.is_empty() {
-        return Round::default();
+/// The fields of each object its surviving accesses use, and the fields
+/// an object's narrower accesses fold into. An object whose accesses do not
+/// partition its bytes, or whose folded field a conversion would read, is
+/// `declined`.
+#[allow(clippy::type_complexity)]
+fn group_fields(
+    func: &FunctionSsa,
+    (accesses, demoted, consumed): (&[Access], &BTreeSet<u32>, &[bool]),
+    declined: &mut BTreeSet<i64>,
+) -> (
+    BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
+    BTreeMap<i64, BTreeSet<(i64, i64)>>,
+) {
+    // Group the surviving accesses into fields and check that the byte
+    // ranges partition: two accesses are the same field or disjoint.
+    let mut fields_of: BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>> = BTreeMap::new();
+    for a in accesses {
+        if declined.contains(&a.base) || demoted.contains(&a.id) {
+            continue;
+        }
+        let (fp, load) = match &func.insts[a.id as usize] {
+            Inst::Load { kind, .. } => (matches!(kind, LoadKind::F32 | LoadKind::F64), true),
+            Inst::Store { kind, .. } => (matches!(kind, StoreKind::F32 | StoreKind::F64), false),
+            _ => (false, false),
+        };
+        let use_ = fields_of
+            .entry(a.base)
+            .or_default()
+            .entry((a.off, a.width))
+            .or_default();
+        use_.fp |= fp;
+        use_.int |= !fp;
+        if load {
+            use_.loads += 1;
+        } else {
+            use_.stores += 1;
+        }
+    }
+    // An access inside a wider field of its object folds into it; the
+    // field then moves as an integer of its width (`canonical`).
+    let mut canonical: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
+    for (base, fields) in fields_of.iter_mut() {
+        match fold_contained(fields) {
+            Some(folded) if folded.is_empty() => {}
+            Some(folded) => {
+                canonical.insert(*base, folded);
+            }
+            None => {
+                declined.insert(*base);
+            }
+        }
+    }
+    // A folded field takes its other accesses as conversions: a `float`
+    // has no bit move, and the conversion a store becomes is not the value
+    // its id names. A call's view of the object is not converted.
+    for a in accesses {
+        let Some(folded) = canonical.get(&a.base) else {
+            continue;
+        };
+        let Some(&(foff, fw)) = folded
+            .iter()
+            .find(|&&(o, w)| o <= a.off && a.off + a.width <= o + w)
+        else {
+            continue;
+        };
+        let (fp32, fp64) = match &func.insts[a.id as usize] {
+            Inst::Load { kind, .. } => (*kind == LoadKind::F32, *kind == LoadKind::F64),
+            Inst::Store { kind, .. } => (*kind == StoreKind::F32, *kind == StoreKind::F64),
+            _ => (false, false),
+        };
+        let converted_store = a.store && ((a.off, a.width) != (foff, fw) || fp64);
+        if fp32 || (fp64 && fw != 8) || (converted_store && consumed[a.id as usize]) {
+            declined.insert(a.base);
+        }
     }
 
-    // Resolve every value to its (base_slot, byte_offset) when it is an
-    // address expression rooted at a `LocalAddr` through constant Add /
-    // Sub chains; None otherwise. Memoised with an in-progress guard
-    // against the cyclic references the unordered SSA tape may carry.
-    let n = func.insts.len();
-    let mut state: Vec<u8> = alloc::vec![0u8; n];
-    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
-    for v in 0..n {
-        resolve_addr(&func.insts, v as ValueId, &mut state, &mut resolved);
+    (fields_of, canonical)
+}
+
+/// Decline each object a copy out of cannot decompose as a block
+/// initializer does, and add the gap fields a copy reads to `fields_of`.
+fn check_copies_out(
+    (copies, inits): (&[CopyOut], &[BlockInit]),
+    fields_of: &mut BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>>,
+    declined: &mut BTreeSet<i64>,
+    (budget, caller_regs): (usize, usize),
+) {
+    // A copy out reads every field in its span, `gap_fields` included, and
+    // must decompose as a block initializer does.
+    let mut inits_of: BTreeMap<i64, Vec<&BlockInit>> = BTreeMap::new();
+    for w in inits {
+        inits_of.entry(w.base).or_default().push(w);
     }
+    for c in copies.iter().filter(|c| !c.nop) {
+        if declined.contains(&c.base) {
+            continue;
+        }
+        let writes: &[&BlockInit] = inits_of.get(&c.base).map_or(&[], Vec::as_slice);
+        let empty = BTreeMap::new();
+        let known = fields_of.get(&c.base).unwrap_or(&empty);
+        let Some(gaps) = gap_fields(known, writes, c, budget) else {
+            declined.insert(c.base);
+            continue;
+        };
+        let Some(fields) = (if gaps.is_empty() {
+            fields_of.get_mut(&c.base)
+        } else {
+            Some(fields_of.entry(c.base).or_default())
+        }) else {
+            continue;
+        };
+        for key in gaps {
+            fields.insert(key, FieldUse::default());
+        }
+        let end = c.off + c.size;
+        let align = c.align.max(1);
+        let filled = |off: i64, width: i64| {
+            let mut under = writes
+                .iter()
+                .filter(|w| w.off < off + width && off < w.off + w.size)
+                .peekable();
+            under.peek().is_some() && under.all(|w| matches!(w.source, InitSource::Fill(_)))
+        };
+        let mut ok = true;
+        let mut moved = 0i64;
+        for (&(off, width), use_) in fields.iter_mut() {
+            if off + width <= c.off || off >= end {
+                continue;
+            }
+            if use_.stores > 0 || !filled(off, width) {
+                moved += 1;
+            }
+            ok &= off >= c.off
+                && off + width <= end
+                && width <= align
+                && (off - c.off) % width == 0
+                && off - c.off <= i32::MAX as i64;
+            use_.loads += 1;
+        }
+        // The destination address and each moved non-constant value are live at
+        // the copy; more of them than its words and scratch registers cost saves.
+        if !ok || (moved > (c.size + 7) / 8 && moved >= caller_regs as i64) {
+            declined.insert(c.base);
+        }
+    }
+}
+
+/// What one walk over the instructions finds of each candidate object: the
+/// objects declined and why not split, their accesses, block
+/// initializations, copies out, the reads nothing consumes, and the objects
+/// a same-unit call reaches with the ranges it reads and writes.
+struct Scan {
+    declined: BTreeSet<i64>,
+    accesses: Vec<Access>,
+    inits: Vec<BlockInit>,
+    copies: Vec<CopyOut>,
+    waiting: Vec<(i64, i64, usize)>,
+    dead_reads: Vec<(u32, i64)>,
+    address_live: BTreeSet<i64>,
+    call_reads: BTreeMap<i64, Vec<(i64, i64)>>,
+    call_writes: BTreeMap<i64, Vec<(i64, i64)>>,
+}
+
+/// The [`Scan`] of `func` over the objects of `cells_of`, given each
+/// value's resolved address and whether anything reads it.
+fn scan_objects(
+    func: &FunctionSsa,
+    cells_of: &BTreeMap<i64, i64>,
+    resolved: &[Option<(i64, i64)>],
+    consumed: &[bool],
+    (budget, footprints): (usize, &FootprintMap),
+) -> Scan {
     let base_of = |v: ValueId| -> Option<i64> {
         resolved
             .get(v as usize)
@@ -753,24 +892,6 @@ fn split_objects(
             .map(|(b, _)| b)
             .filter(|b| cells_of.contains_key(b))
     };
-    // Values an operand or a terminator reads.
-    let mut consumed: Vec<bool> = alloc::vec![false; n];
-    for inst in &func.insts {
-        for_each_operand(inst, |v| {
-            if let Some(c) = consumed.get_mut(v as usize) {
-                *c = true;
-            }
-        });
-    }
-    for block in &func.blocks {
-        let mut term = block.terminator;
-        term.for_each_operand_mut(|v| {
-            if let Some(c) = consumed.get_mut(*v as usize) {
-                *c = true;
-            }
-        });
-    }
-
     // A base drops out the moment any access or use fails a condition.
     let mut declined: BTreeSet<i64> = BTreeSet::new();
     let mut accesses: Vec<Access> = Vec::new();
@@ -988,6 +1109,89 @@ fn split_objects(
             }
         }
     }
+    Scan {
+        declined,
+        accesses,
+        inits,
+        copies,
+        waiting,
+        dead_reads,
+        address_live,
+        call_reads,
+        call_writes,
+    }
+}
+
+/// Rewrite every splittable object's accesses to per-field slots,
+/// decompose its block initializer, and neutralize the dead
+/// base-address instructions. Returns one [`Split`] per object actually
+/// split. `budget` is the target's usable GPR file: an object whose
+/// fields alone take more registers stays memory-resident -- the mem2reg
+/// re-run would spill its loop-carried phis back to the frame at a net
+/// loss -- and is reconsidered after the next promotion.
+fn split_objects(
+    func: &mut FunctionSsa,
+    regs: Budget,
+    footprints: &FootprintMap,
+    split_already: &BTreeSet<i64>,
+    retained: &BTreeMap<i64, BTreeSet<(i64, i64)>>,
+) -> Round {
+    let budget = regs.usable;
+    let Some(mut cells_of) = candidate_objects(func) else {
+        return Round::default();
+    };
+    cells_of.retain(|base, _| !split_already.contains(base));
+    if cells_of.is_empty() {
+        return Round::default();
+    }
+
+    // Resolve every value to its (base_slot, byte_offset) when it is an
+    // address expression rooted at a `LocalAddr` through constant Add /
+    // Sub chains; None otherwise. Memoised with an in-progress guard
+    // against the cyclic references the unordered SSA tape may carry.
+    let n = func.insts.len();
+    let mut state: Vec<u8> = alloc::vec![0u8; n];
+    let mut resolved: Vec<Option<(i64, i64)>> = alloc::vec![None; n];
+    for v in 0..n {
+        resolve_addr(&func.insts, v as ValueId, &mut state, &mut resolved);
+    }
+    let base_of = |v: ValueId| -> Option<i64> {
+        resolved
+            .get(v as usize)
+            .copied()
+            .flatten()
+            .map(|(b, _)| b)
+            .filter(|b| cells_of.contains_key(b))
+    };
+    // Values an operand or a terminator reads.
+    let mut consumed: Vec<bool> = alloc::vec![false; n];
+    for inst in &func.insts {
+        for_each_operand(inst, |v| {
+            if let Some(c) = consumed.get_mut(v as usize) {
+                *c = true;
+            }
+        });
+    }
+    for block in &func.blocks {
+        let mut term = block.terminator;
+        term.for_each_operand_mut(|v| {
+            if let Some(c) = consumed.get_mut(*v as usize) {
+                *c = true;
+            }
+        });
+    }
+
+    let Scan {
+        mut declined,
+        accesses,
+        mut inits,
+        copies,
+        waiting,
+        dead_reads,
+        mut address_live,
+        call_reads,
+        call_writes,
+    } = scan_objects(func, &cells_of, &resolved, &consumed, (budget, footprints));
     // A base address reaching a terminator escapes.
     for block in &func.blocks {
         if let Some(base) = block.terminator.operand().and_then(&base_of) {
@@ -1039,127 +1243,14 @@ fn split_objects(
         }
     }
 
-    // Group the surviving accesses into fields and check that the byte
-    // ranges partition: two accesses are the same field or disjoint.
-    let mut fields_of: BTreeMap<i64, BTreeMap<(i64, i64), FieldUse>> = BTreeMap::new();
-    for a in &accesses {
-        if declined.contains(&a.base) || demoted.contains(&a.id) {
-            continue;
-        }
-        let (fp, load) = match &func.insts[a.id as usize] {
-            Inst::Load { kind, .. } => (matches!(kind, LoadKind::F32 | LoadKind::F64), true),
-            Inst::Store { kind, .. } => (matches!(kind, StoreKind::F32 | StoreKind::F64), false),
-            _ => (false, false),
-        };
-        let use_ = fields_of
-            .entry(a.base)
-            .or_default()
-            .entry((a.off, a.width))
-            .or_default();
-        use_.fp |= fp;
-        use_.int |= !fp;
-        if load {
-            use_.loads += 1;
-        } else {
-            use_.stores += 1;
-        }
-    }
-    // An access inside a wider field of its object folds into it; the
-    // field then moves as an integer of its width (`canonical`).
-    let mut canonical: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
-    for (base, fields) in fields_of.iter_mut() {
-        match fold_contained(fields) {
-            Some(folded) if folded.is_empty() => {}
-            Some(folded) => {
-                canonical.insert(*base, folded);
-            }
-            None => {
-                declined.insert(*base);
-            }
-        }
-    }
-    // A folded field takes its other accesses as conversions: a `float`
-    // has no bit move, and the conversion a store becomes is not the value
-    // its id names. A call's view of the object is not converted.
-    for a in &accesses {
-        let Some(folded) = canonical.get(&a.base) else {
-            continue;
-        };
-        let Some(&(foff, fw)) = folded
-            .iter()
-            .find(|&&(o, w)| o <= a.off && a.off + a.width <= o + w)
-        else {
-            continue;
-        };
-        let (fp32, fp64) = match &func.insts[a.id as usize] {
-            Inst::Load { kind, .. } => (*kind == LoadKind::F32, *kind == LoadKind::F64),
-            Inst::Store { kind, .. } => (*kind == StoreKind::F32, *kind == StoreKind::F64),
-            _ => (false, false),
-        };
-        let converted_store = a.store && ((a.off, a.width) != (foff, fw) || fp64);
-        if fp32 || (fp64 && fw != 8) || (converted_store && consumed[a.id as usize]) {
-            declined.insert(a.base);
-        }
-    }
-
-    // A copy out reads every field in its span, `gap_fields` included, and
-    // must decompose as a block initializer does.
-    let mut inits_of: BTreeMap<i64, Vec<&BlockInit>> = BTreeMap::new();
-    for w in &inits {
-        inits_of.entry(w.base).or_default().push(w);
-    }
-    for c in copies.iter().filter(|c| !c.nop) {
-        if declined.contains(&c.base) {
-            continue;
-        }
-        let writes: &[&BlockInit] = inits_of.get(&c.base).map_or(&[], Vec::as_slice);
-        let empty = BTreeMap::new();
-        let known = fields_of.get(&c.base).unwrap_or(&empty);
-        let Some(gaps) = gap_fields(known, writes, c, budget) else {
-            declined.insert(c.base);
-            continue;
-        };
-        let Some(fields) = (if gaps.is_empty() {
-            fields_of.get_mut(&c.base)
-        } else {
-            Some(fields_of.entry(c.base).or_default())
-        }) else {
-            continue;
-        };
-        for key in gaps {
-            fields.insert(key, FieldUse::default());
-        }
-        let end = c.off + c.size;
-        let align = c.align.max(1);
-        let filled = |off: i64, width: i64| {
-            let mut under = writes
-                .iter()
-                .filter(|w| w.off < off + width && off < w.off + w.size)
-                .peekable();
-            under.peek().is_some() && under.all(|w| matches!(w.source, InitSource::Fill(_)))
-        };
-        let mut ok = true;
-        let mut moved = 0i64;
-        for (&(off, width), use_) in fields.iter_mut() {
-            if off + width <= c.off || off >= end {
-                continue;
-            }
-            if use_.stores > 0 || !filled(off, width) {
-                moved += 1;
-            }
-            ok &= off >= c.off
-                && off + width <= end
-                && width <= align
-                && (off - c.off) % width == 0
-                && off - c.off <= i32::MAX as i64;
-            use_.loads += 1;
-        }
-        // The destination address and each moved non-constant value are live at
-        // the copy; more of them than its words and scratch registers cost saves.
-        if !ok || (moved > (c.size + 7) / 8 && moved >= regs.caller as i64) {
-            declined.insert(c.base);
-        }
-    }
+    let (mut fields_of, canonical) =
+        group_fields(func, (&accesses, &demoted, &consumed), &mut declined);
+    check_copies_out(
+        (&copies, &inits),
+        &mut fields_of,
+        &mut declined,
+        (budget, regs.caller),
+    );
     // A field an earlier attempt left in a fresh slot stays in its object,
     // which keeps its storage for it.
     for (base, keep) in retained {

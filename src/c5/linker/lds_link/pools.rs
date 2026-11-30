@@ -416,6 +416,11 @@ impl<'a> LdsLinker<'a> {
         let Some(sym) = self.objects[oi].symbols.get(si) else {
             return false;
         };
+        // A definition a displaced COMDAT group held is that group's,
+        // whatever copy of its name the link resolves to.
+        if self.dropped_home(oi, sym).is_some() {
+            return true;
+        }
         let (doi, dsi) = if sym.binding() != STB_LOCAL && !sym.name.is_empty() {
             match self.globals.get(&sym.name) {
                 Some(&d) => d,

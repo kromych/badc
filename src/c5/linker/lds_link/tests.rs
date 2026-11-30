@@ -3308,6 +3308,43 @@ fn eh_unit_typed(text: &str, name: &str, cie: &[u8], shtype: u32) -> Vec<u8> {
 const EH_GC_SCRIPT: &str =
     "SECTIONS { . = 0x1000; .text : { *(.text*) } .eh_frame : { *(.eh_frame) } }";
 
+/// Two units define `f` in one COMDAT group. The later group's text is
+/// discarded, and the FDE its `.eh_frame` holds for it goes too: the frame
+/// table describes `f` once, at the surviving copy, whether the FDE
+/// relocates against the text section's symbol (1) or against `f` (4).
+#[test]
+fn a_displaced_groups_fde_leaves_the_frame_table() {
+    let script = parse_linker_script(EH_GC_SCRIPT).expect("parses");
+    let unit = |path: &str, target: u32| {
+        let mut eh = eh_cie_zr();
+        eh.extend_from_slice(&eh_fde(0x1c));
+        let obj = TestObj::new()
+            .sec(
+                ".text.f",
+                SHT_PROGBITS,
+                SHF_ALLOC | SHF_EXECINSTR,
+                8,
+                &[0x90; 8],
+            )
+            .sec(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, &eh)
+            .reloc(1, 0x20, target, rt::R_X86_64_PC32, 0)
+            .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
+            .group(comdat::GRP_COMDAT, 0, &[0])
+            .build(EM_X86_64);
+        parse_lds_object(path, obj).expect("parses")
+    };
+    for target in [1, 4] {
+        let objs = alloc::vec![unit("a.o", target), unit("b.o", target)];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let (addr, body) = image_section(&res.image, ".eh_frame");
+        let pcs: Vec<u64> = (eh_frame::scan(&body, addr).expect("scans").iter())
+            .map(|e| e.pc)
+            .collect();
+        let f = find_sym(&image_symbols(&res.image), "f");
+        assert_eq!(pcs, [f], "relocated against symbol {target}");
+    }
+}
+
 /// `--gc-sections` drops the FDE describing collected code, and the
 /// CIE only that FDE named goes with it. `.eh_frame` is kept but
 /// does not propagate, so the collector never reaches the text

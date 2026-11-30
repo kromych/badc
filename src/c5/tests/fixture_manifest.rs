@@ -2377,7 +2377,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_fixed_reg_output_width.c", 0).skip(A64 | CLI_A64, X64_ASM).skip(PE_X64, LONG_64),
     no_status("inline_asm_leaf_sp_clobber.c", BADC_DEFINED),
     row("inline_asm_memory_operand.c", 0).skip(A64 | CLI_A64, X64_ASM),
-    row("inline_asm_section_symbol_minus_label.c", 42).unverified(NATIVE).skip(ELF | ELF_X64, "a single image cannot resolve its asm section's relocation against data"),
+    row("inline_asm_section_symbol_minus_label.c", 42).skip(NATIVE, MACHO_NAMES).skip(ELF | ELF_X64, "a single image cannot resolve its asm section's relocation against data"),
     no_status("inline_asm_stack_switch_spill.c", BADC_DEFINED),
     no_status("inline_asm_x64_mmx_fpu.c", NO_REFERENCE).skip(CLI_A64, X64_ASM),
     row("inline_asm_x64_patch_site.c", 0).skip(A64 | CLI_A64, X64_ASM),

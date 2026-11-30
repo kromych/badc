@@ -7477,7 +7477,10 @@ mod tests {
         )
         .expect("produce_ssa_funcs");
         let func = funcs.iter().find(|f| f.name == "f").expect("f");
-        let mut alloc = super::allocate(func, target, FixedRegs::NONE);
+        // The whole register file, whatever caps the run sets: the pair is
+        // reached only past the other registers.
+        let whole = || super::allocate(func, target, FixedRegs::NONE);
+        let mut alloc = with_pool_size_override(usize::MAX, usize::MAX, whole);
         check_scratch_sites(func, target, &alloc);
         let in_pair = |p: &Place| matches!(p, Place::IntReg(r) if X86_SCRATCH_PAIR.contains(r));
         let v = (alloc.places.iter().enumerate())

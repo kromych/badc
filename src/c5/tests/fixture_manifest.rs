@@ -840,7 +840,8 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         
         .skip(PE_ARM64, LONG_64),
     row("inline_asm_a64_ldrb_reg.c", 42),
-    row("inline_asm_a64_sysop.c", 42).unverified(PE_ARM64),
+    row("inline_asm_a64_sysop.c", 42)
+        .skip(PE_ARM64, "Windows ends its `dc cvac` at EL0 with an illegal-instruction exception"),
     row("inline_asm_a64_adr.c", 42),
     row("inline_asm_a64_sym_reloc.c", 42)
         

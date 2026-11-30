@@ -131,6 +131,7 @@ const DW_CC_NORMAL: u8 = 0x01;
 const DW_AT_UPPER_BOUND: u8 = 0x2f;
 const DW_AT_CONST_VALUE: u8 = 0x1c;
 const DW_AT_DECLARATION: u8 = 0x3c;
+const DW_AT_ADDRESS_CLASS: u8 = 0x33;
 
 const DW_FORM_ADDR: u8 = 0x01;
 const DW_FORM_DATA8: u8 = 0x07;
@@ -213,6 +214,8 @@ const ABBREV_SUBROUTINE_TYPE_VOID_UNPROTOTYPED: u64 = 48;
 const ABBREV_SUBROUTINE_TYPE_NO_PARAMS: u64 = 49;
 const ABBREV_SUBROUTINE_TYPE_VOID_NO_PARAMS: u64 = 50;
 const ABBREV_ENUMERATION_TYPE_DECL: u64 = 51;
+const ABBREV_POINTER_TYPE_ADDR_CLASS: u64 = 52;
+const ABBREV_POINTER_TYPE_VOID_ADDR_CLASS: u64 = 53;
 
 /// Compilation-unit header for `.debug_info` (DWARF 4, 32-bit form).
 #[repr(C, packed)]
@@ -759,6 +762,25 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
         tag: DW_TAG_RESTRICT_TYPE,
         has_children: false,
         attrs: &[],
+    },
+    AbbrevDecl {
+        code: ABBREV_POINTER_TYPE_ADDR_CLASS,
+        tag: DW_TAG_POINTER_TYPE,
+        has_children: false,
+        attrs: &[
+            (DW_AT_BYTE_SIZE, DW_FORM_DATA1),
+            (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
+            (DW_AT_TYPE, DW_FORM_REF4),
+        ],
+    },
+    AbbrevDecl {
+        code: ABBREV_POINTER_TYPE_VOID_ADDR_CLASS,
+        tag: DW_TAG_POINTER_TYPE,
+        has_children: false,
+        attrs: &[
+            (DW_AT_BYTE_SIZE, DW_FORM_DATA1),
+            (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
+        ],
     },
 ];
 
@@ -1353,8 +1375,11 @@ type TypeId = usize;
 enum TypeNode {
     /// C99 scalar, keyed by the leaf tag with its unsigned marker.
     Base(i64),
-    /// `DW_TAG_pointer_type`.
-    Pointer(Option<TypeId>),
+    /// `DW_TAG_pointer_type`, with an optional `DW_AT_address_class`.
+    Pointer {
+        inner: Option<TypeId>,
+        addr_class: Option<u32>,
+    },
     /// Struct / union whose definition this unit has.
     Aggregate(usize),
     /// Struct / union the unit only forward-declares (C99 6.7.2.3).
@@ -1405,6 +1430,7 @@ struct Spelled {
     typedef: Option<u32>,
     base: Quals,
     outer: Quals,
+    addr_space: Option<(u32, u8)>,
 }
 
 impl Spelled {
@@ -1412,9 +1438,16 @@ impl Spelled {
     /// level at the object's depth answers the same base-vs-object
     /// question the two `const` carriers do (C99 6.7.5.1p1).
     fn of(tag: i64, spelling: DeclSpelling, typedef: Option<u32>) -> Self {
-        use crate::c5::compiler::types::{is_volatile_object_ty, is_volatile_ty};
+        use crate::c5::compiler::types::{
+            dwarf_segment_address_space, is_volatile_object_ty, is_volatile_ty,
+        };
         let volatile_object = is_volatile_object_ty(tag);
         let volatile_base = is_volatile_ty(tag) && !volatile_object;
+        let addr_space = if spelling.addr_space != 0 {
+            Some((spelling.addr_space, spelling.addr_space_level))
+        } else {
+            dwarf_segment_address_space(tag)
+        };
         Spelled {
             typedef,
             base: Quals {
@@ -1427,6 +1460,7 @@ impl Spelled {
                 volatile: volatile_object,
                 restrict: spelling.outer_restrict,
             },
+            addr_space,
         }
     }
 }
@@ -1518,7 +1552,10 @@ impl<'a> TypeCatalog<'a> {
     fn pointer_chain(&mut self, base: TypeId, depth: u8) -> TypeId {
         let mut cur = base;
         for _ in 0..depth {
-            cur = self.intern(TypeNode::Pointer(Some(cur)));
+            cur = self.intern(TypeNode::Pointer {
+                inner: Some(cur),
+                addr_class: None,
+            });
         }
         cur
     }
@@ -1596,15 +1633,19 @@ impl<'a> TypeCatalog<'a> {
             Some((i, levels)) => (Some(self.of_typedef(i)), levels),
             None => (self.of_key_base(key), key.depth()),
         };
+        let base_depth = key.depth() - levels;
         cur = self.qualify(cur, sp.base);
-        for _ in 0..levels {
-            cur = Some(self.intern(TypeNode::Pointer(cur)));
+        for i in 0..levels {
+            let pointee_depth = base_depth + i;
+            let addr_class = sp
+                .addr_space
+                .and_then(|(n, lvl)| (lvl == pointee_depth).then_some(n));
+            cur = Some(self.intern(TypeNode::Pointer {
+                inner: cur,
+                addr_class,
+            }));
         }
         self.qualify(cur, sp.outer)
-    }
-
-    fn of_key(&mut self, key: TypeKey) -> TypeId {
-        self.of_key_spelled(key, Spelled::default())
     }
 
     /// The DIE of the typedef at symbol `i` over the type its own
@@ -1642,7 +1683,7 @@ impl<'a> TypeCatalog<'a> {
             );
             // A function type is the pointer's referent (`typedef int F(int)`).
             return match (sym.is_function_type, &self.nodes[fn_ptr]) {
-                (true, TypeNode::Pointer(inner)) => *inner,
+                (true, TypeNode::Pointer { inner, .. }) => *inner,
                 _ => Some(fn_ptr),
             };
         }
@@ -1653,7 +1694,13 @@ impl<'a> TypeCatalog<'a> {
 
     fn of_tag(&mut self, tag: i64) -> TypeId {
         match decompose_pointer_chain(tag) {
-            Some(key) => self.of_key(key),
+            Some(key) => {
+                let sp = Spelled {
+                    addr_space: crate::c5::compiler::types::dwarf_segment_address_space(tag),
+                    ..Spelled::default()
+                };
+                self.of_key_spelled(key, sp)
+            }
             None => self.unspecified(),
         }
     }
@@ -1831,6 +1878,11 @@ impl<'a> TypeCatalog<'a> {
                     typedef: alias,
                     base,
                     outer: Quals::default(),
+                    addr_space: if spelling.addr_space != 0 {
+                        Some((spelling.addr_space, spelling.addr_space_level))
+                    } else {
+                        crate::c5::compiler::types::dwarf_segment_address_space(tag)
+                    },
                 };
                 let ret = match key.peel(depth) {
                     None => Some(self.unspecified()),
@@ -1962,13 +2014,36 @@ fn build_type_die(catalog: &mut TypeCatalog, node: &TypeNode, strs: &mut StrPool
             die.bytes.push(base.byte_size);
             die.bytes.push(base.encoding);
         }
-        TypeNode::Pointer(None) => {
+        TypeNode::Pointer {
+            inner: None,
+            addr_class: None,
+        } => {
             write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_VOID);
             die.bytes.push(catalog.addr_bytes);
         }
-        TypeNode::Pointer(Some(inner)) => {
+        TypeNode::Pointer {
+            inner: None,
+            addr_class: Some(class),
+        } => {
+            write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_VOID_ADDR_CLASS);
+            die.bytes.push(catalog.addr_bytes);
+            write_uleb128(&mut die.bytes, u64::from(*class));
+        }
+        TypeNode::Pointer {
+            inner: Some(inner),
+            addr_class: None,
+        } => {
             write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE);
             die.bytes.push(catalog.addr_bytes);
+            die.push_ref(*inner);
+        }
+        TypeNode::Pointer {
+            inner: Some(inner),
+            addr_class: Some(class),
+        } => {
+            write_uleb128(&mut die.bytes, ABBREV_POINTER_TYPE_ADDR_CLASS);
+            die.bytes.push(catalog.addr_bytes);
+            write_uleb128(&mut die.bytes, u64::from(*class));
             die.push_ref(*inner);
         }
         TypeNode::Declaration(id) => {
@@ -2234,7 +2309,8 @@ mod abbrev_golden {
              00222e00030e110112073f19270c360b0000232e01030e110112073f19270c360b40\
              180000242e00030e11011207270c360b0000252e01030e11011207270c360b401800\
              00261600030e49130000271600030e00002826004913000029260000002a35004913\
-             00002b350000002c3700491300002d3700000000"
+             00002b350000002c3700491300002d37000000340f000b0b330f49130000350f000b\
+             0b330f000000"
         );
     }
 }
@@ -2309,12 +2385,15 @@ mod address_width {
         let symbols: [crate::c5::symbol::Symbol; 0] = [];
         let addr_bytes = class.addr_size() as u8;
         let mut catalog = TypeCatalog::new(&structs, &symbols, target, addr_bytes);
-        let int_ptr = catalog.of_key(TypeKey::Scalar {
-            leaf: Ty::Int as i64,
-            depth: 1,
-        });
+        let int_ptr = catalog.of_key_spelled(
+            TypeKey::Scalar {
+                leaf: Ty::Int as i64,
+                depth: 1,
+            },
+            Spelled::default(),
+        );
         let node = catalog.node(int_ptr).clone();
-        assert!(matches!(node, TypeNode::Pointer(Some(_))));
+        assert!(matches!(node, TypeNode::Pointer { inner: Some(_), .. }));
         let die = build_type_die(&mut catalog, &node, &mut StrPool::new());
         let long = base_key_for_leaf(Ty::Long as i64, target, addr_bytes).expect("long base type");
         (die.bytes[1], long.byte_size)

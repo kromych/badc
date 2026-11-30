@@ -480,6 +480,7 @@ impl Compiler {
         self.check_atomic_base(qual_bits, base)?;
         let lbt = apply_qual_bits(base, qual_bits);
         self.check_atomic_type(lbt)?;
+        self.adopt_base_addr_space(lbt);
         let base_spelling = self.take_base_spelling();
         let base_enum_tag = self.pending.base_enum_tag.take();
         // A typedef-carried type alignment applies to every declarator of

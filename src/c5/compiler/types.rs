@@ -691,6 +691,18 @@ pub(crate) fn segment_of_object_ty(ty: i64) -> Option<Segment> {
     }
 }
 
+/// DWARF `DW_AT_address_class` value and derivation level for an x86 named
+/// address space (`__seg_fs` = 1, `__seg_gs` = 2, matching GCC's
+/// `ADDR_SPACE_SEG_FS` / `ADDR_SPACE_SEG_GS`), or `None`.
+pub(crate) fn dwarf_segment_address_space(ty: i64) -> Option<(u32, u8)> {
+    let class = match segment_of_ty(ty)? {
+        Segment::Fs => 1,
+        Segment::Gs => 2,
+    };
+    let level = ((ty & SEG_LVL_MASK) >> SEG_LVL_SHIFT) as u8;
+    Some((class, level))
+}
+
 /// Drop the qualifiers an assignment does not carry. C99 6.3.2.1p2
 /// gives the value of an lvalue the unqualified version of the
 /// lvalue's type, and 6.5.16.1p1 constrains only the pointed-to

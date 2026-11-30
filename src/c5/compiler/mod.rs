@@ -1342,6 +1342,7 @@ pub(in crate::c5::compiler) struct Pending {
     pub spell_base_const: bool,
     pub spell_base_restrict: bool,
     pub spell_base_typedef: Option<u32>,
+    pub spell_base_addr_space: (u32, u8),
 
     /// Side channel from `parse_decl_base_type`: the base type named an
     /// enum tag that has no definition yet, so it took `int`.
@@ -1488,6 +1489,9 @@ pub(in crate::c5::compiler) struct Pending {
     /// `declarator_outer_const` for `restrict` (`T *restrict p`).
     /// Debug info only.
     pub declarator_outer_restrict: bool,
+    /// `(N, level)` from a pointer-level `__attribute__((address_space(N)))`
+    /// in the declarator. Debug info only.
+    pub declarator_addr_space: (u32, u8),
     /// Set true while parsing a block-scope object declarator, where
     /// a non-constant array dimension is a C99 6.7.6.2 variable-length
     /// array. Elsewhere (file scope, struct member, typedef, cast,
@@ -1841,6 +1845,8 @@ pub(super) struct DeclAttrs {
     pub is_naked: bool,
     /// `_Noreturn` / `noreturn` (C11 6.7.4), the keyword or the attribute.
     pub noreturn: bool,
+    /// `address_space(N)`: non-generic address space number for DWARF.
+    pub addr_space: Option<u32>,
 }
 
 /// The declaration-specifier carriers of an enclosing, still-open
@@ -1903,6 +1909,7 @@ impl Pending {
             spell_base_const: core::mem::take(&mut self.spell_base_const),
             spell_base_restrict: core::mem::take(&mut self.spell_base_restrict),
             spell_base_typedef: self.spell_base_typedef.take(),
+            spell_base_addr_space: core::mem::take(&mut self.spell_base_addr_space),
             base_enum_tag: self.base_enum_tag.take(),
             base_is_function_type: core::mem::take(&mut self.base_is_function_type),
             fn_ptr_indirection: self.fn_ptr_indirection.take(),
@@ -1922,6 +1929,7 @@ impl Pending {
         self.spell_base_const = s.spell_base_const;
         self.spell_base_restrict = s.spell_base_restrict;
         self.spell_base_typedef = s.spell_base_typedef;
+        self.spell_base_addr_space = s.spell_base_addr_space;
         self.base_enum_tag = s.base_enum_tag;
         self.base_is_function_type = s.base_is_function_type;
         self.fn_ptr_indirection = s.fn_ptr_indirection;
@@ -1946,6 +1954,7 @@ pub(super) struct DeclTypeCarriers {
     spell_base_const: bool,
     spell_base_restrict: bool,
     spell_base_typedef: Option<u32>,
+    spell_base_addr_space: (u32, u8),
     base_enum_tag: Option<u32>,
     base_is_function_type: bool,
     fn_ptr_indirection: Option<i64>,
@@ -1967,6 +1976,7 @@ impl Default for Pending {
             spell_base_const: false,
             spell_base_restrict: false,
             spell_base_typedef: None,
+            spell_base_addr_space: (0, 0),
             base_enum_tag: None,
             fn_params: None,
             fn_ptr_indirection: None,
@@ -1990,6 +2000,7 @@ impl Default for Pending {
             base_array_taken: false,
             declarator_outer_const: false,
             declarator_outer_restrict: false,
+            declarator_addr_space: (0, 0),
             vla_allowed: false,
             vla_dim_expr: None,
             vm_bound_stores: alloc::vec::Vec::new(),

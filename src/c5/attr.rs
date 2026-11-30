@@ -45,6 +45,9 @@ pub(crate) enum Attr {
     Nonnull,
     /// `returns_nonnull`, which `-fsanitize=returns-nonnull-attribute` checks.
     ReturnsNonnull,
+    /// `address_space(N)`: non-generic address space number for DWARF
+    /// `DW_AT_address_class`.
+    AddressSpace,
     /// Parsed with its operands and without effect on the code badc emits.
     Accepted,
 }
@@ -107,6 +110,7 @@ const TABLE: &[(&str, Attr, Spelling)] = &[
     ("sentinel", Accepted, Gnu),
     ("nonnull", Nonnull, Gnu),
     ("returns_nonnull", ReturnsNonnull, Gnu),
+    ("address_space", AddressSpace, Gnu),
     ("warn_unused_result", Accepted, Gnu),
     ("alloc_size", Accepted, Gnu),
     ("alloc_align", Accepted, Gnu),

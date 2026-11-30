@@ -1159,6 +1159,7 @@ impl Compiler {
             | Attr::CallDiagnostic
             | Attr::Nonnull
             | Attr::ReturnsNonnull
+            | Attr::AddressSpace
             | Attr::Accepted => {}
         }
     }
@@ -1221,6 +1222,7 @@ impl Compiler {
         let is_alias = named == Some(Attr::Alias);
         let is_visibility = named == Some(Attr::Visibility);
         let is_patchable_entry = named == Some(Attr::PatchableFunctionEntry);
+        let is_address_space = named == Some(Attr::AddressSpace);
         // Where `nonnull` / `returns_nonnull` is written, which
         // a sanitizer report's note names.
         let nonnull_at = matches!(named, Some(Attr::Nonnull | Attr::ReturnsNonnull)).then(|| {
@@ -1405,6 +1407,22 @@ impl Compiler {
             self.next()?; // function name
             if self.lex.tk != ')' {
                 return Err(self.compile_err(Code::SYNTAX, "`)` expected after `cleanup` operand"));
+            }
+            self.next()?;
+        } else if is_address_space && self.lex.tk == '(' {
+            self.next()?; // `(`
+            let n = self.parse_constant_int()?;
+            if n < 0 || n > u32::MAX as i64 {
+                return Err(self.compile_err(
+                    Code::INVALID_DECLARATION,
+                    "`address_space` operand must be a non-negative 32-bit integer",
+                ));
+            }
+            self.pending.attrs.addr_space = Some(n as u32);
+            if self.lex.tk != ')' {
+                return Err(
+                    self.compile_err(Code::SYNTAX, "`)` expected after `address_space` operand")
+                );
             }
             self.next()?;
         }
@@ -1861,6 +1879,19 @@ impl Compiler {
             )
     }
 
+    /// Record a pending `__attribute__((address_space(N)))` from the base
+    /// specifiers at `base_ty`'s pointer depth for `take_base_spelling`;
+    /// address space 0 is the generic one and records nothing.
+    pub(super) fn adopt_base_addr_space(&mut self, base_ty: i64) {
+        if let Some(n) = self.pending.attrs.addr_space.take() {
+            self.pending.spell_base_addr_space = if n != 0 {
+                (n, types::ptr_depth_of(base_ty) as u8)
+            } else {
+                (0, 0)
+            };
+        }
+    }
+
     /// Snapshot the base type's spelling and clear the carriers. A
     /// declaration context calls this twice: once before its leading
     /// specifiers, discarding whatever a nested parse left behind, and
@@ -1868,12 +1899,16 @@ impl Compiler {
     /// to precede the declarator, which can nest a parse of its own
     /// (an inner parameter list, a `sizeof` in an array bound).
     pub(super) fn take_base_spelling(&mut self) -> crate::c5::symbol::DeclSpelling {
+        let (addr_space, addr_space_level) =
+            core::mem::take(&mut self.pending.spell_base_addr_space);
         crate::c5::symbol::DeclSpelling {
             typedef: self.pending.spell_base_typedef.take(),
             base_const: core::mem::take(&mut self.pending.spell_base_const),
             base_restrict: core::mem::take(&mut self.pending.spell_base_restrict),
             outer_const: false,
             outer_restrict: false,
+            addr_space,
+            addr_space_level,
         }
     }
 
@@ -1884,9 +1919,16 @@ impl Compiler {
         &self,
         base: crate::c5::symbol::DeclSpelling,
     ) -> crate::c5::symbol::DeclSpelling {
+        let (addr_space, addr_space_level) = if self.pending.declarator_addr_space.0 != 0 {
+            self.pending.declarator_addr_space
+        } else {
+            (base.addr_space, base.addr_space_level)
+        };
         crate::c5::symbol::DeclSpelling {
             outer_const: self.pending.declarator_outer_const,
             outer_restrict: self.pending.declarator_outer_restrict,
+            addr_space,
+            addr_space_level,
             ..base
         }
     }
@@ -2081,6 +2123,7 @@ impl Compiler {
         // `__attribute__((vector_size(N)))` rebuilds the base type into a
         // vector of N bytes before qualifiers apply.
         bt = self.apply_pending_type_attributes(bt)?;
+        self.adopt_base_addr_space(bt);
         // Written after the base type is complete, so a nested parse inside
         // it (a parameter list in an aggregate body) leaves nothing behind.
         self.pending.base_enum_tag = enum_tag;
@@ -2241,6 +2284,11 @@ impl Compiler {
         // would otherwise be lost; DWARF 4 5.3 names it with a
         // DW_TAG_typedef DIE.
         self.pending.spell_base_typedef = Some(idx as u32);
+        let typedef_sp = self.symbols[idx].binding.decl_spelling;
+        if typedef_sp.addr_space != 0 && self.pending.spell_base_addr_space.0 == 0 {
+            self.pending.spell_base_addr_space =
+                (typedef_sp.addr_space, typedef_sp.addr_space_level);
+        }
         let typedef_fpi = self.symbols[idx].fn_ptr_indirection;
         if typedef_fpi > 0 {
             self.pending.fn_ptr_indirection = Some(typedef_fpi);

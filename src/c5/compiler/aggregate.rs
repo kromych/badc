@@ -1067,6 +1067,7 @@ impl Compiler {
         // `vector_size(N)` among the specifiers makes the base type a vector,
         // as for any other declaration, so a pointer declarator points to one.
         field_base = self.apply_pending_vector_size(field_base)?;
+        self.adopt_base_addr_space(field_base);
         field_base = super::types::apply_qual_bits(field_base, leading_quals | trailing_quals);
         self.check_atomic_type(field_base)?;
         let base_spelling = self.take_base_spelling();

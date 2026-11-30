@@ -959,6 +959,7 @@ impl Compiler {
         // so only the last derivation's qualifiers count.
         let mut outer_const = false;
         let mut outer_restrict = false;
+        let mut decl_addr_space = (0u32, 0u8);
         while self.lex.tk == Token::MulOp {
             self.next()?;
             ty = self.ptr_level(ty);
@@ -979,6 +980,9 @@ impl Compiler {
                     ty = self.apply_pointer_qualifier(ty, &mut uptr)?;
                 } else if self.at_attribute_specifier() {
                     self.skip_declarator_attributes(entity_start)?;
+                    if let Some(n) = self.pending.attrs.addr_space.take() {
+                        decl_addr_space = (n, super::types::ptr_depth_of(ty) as u8);
+                    }
                 } else {
                     break;
                 }
@@ -986,6 +990,7 @@ impl Compiler {
         }
         self.pending.declarator_outer_const = outer_const;
         self.pending.declarator_outer_restrict = outer_restrict;
+        self.pending.declarator_addr_space = decl_addr_space;
         // C99 6.7.7p3 + 6.7.6.1: `A *p` for an array typedef `A` declares
         // a pointer to the array. Rebuild the flat tag into the
         // aggregate-backed pointer-to-array form so the array layer rides

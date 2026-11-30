@@ -58,6 +58,7 @@ const DW_AT_CALLING_CONVENTION: u32 = 0x36;
 const DW_CC_NORMAL: u8 = 0x01;
 const DW_AT_CONST_VALUE: u32 = 0x1c;
 const DW_AT_DECLARATION: u32 = 0x3c;
+const DW_AT_ADDRESS_CLASS: u32 = 0x33;
 
 const DW_ATE_ADDRESS: u8 = 0x01;
 const DW_ATE_BOOLEAN: u8 = 0x02;
@@ -444,6 +445,7 @@ struct SubprogVar {
     decl_line: u32,
     array_size: u32,
     decl_file: u32,
+    decl_spelling: crate::c5::symbol::DeclSpelling,
 }
 
 /// Native bytes from a function's `low_pc` to the first byte of its body --
@@ -731,6 +733,7 @@ fn collect_subprograms(
                 decl_line: v.decl_line,
                 array_size: v.array_size,
                 decl_file: v.decl_file,
+                decl_spelling: v.decl_spelling,
             })
             .collect();
 
@@ -770,14 +773,26 @@ enum CatalogEntry {
     /// Scalar base type.
     Base(BaseTypeKey),
     /// Pointer chain rooted at `leaf` with `depth >= 1`.
-    Pointer { leaf: BaseTypeKey, depth: u8 },
+    Pointer {
+        leaf: BaseTypeKey,
+        depth: u8,
+        addr_space: Option<(u32, u8)>,
+    },
     /// Aggregate type by struct-registry id.
     Struct { id: u32 },
     /// Pointer chain rooted at a struct.
-    StructPointer { id: u32, depth: u8 },
+    StructPointer {
+        id: u32,
+        depth: u8,
+        addr_space: Option<(u32, u8)>,
+    },
     /// Placeholder `void *` for variables we can't classify (a type tag the
     /// c5 frontend produced that doesn't fit any band).
     VoidStar,
+}
+
+fn ptr_addr_class(depth: u8, addr_space: Option<(u32, u8)>) -> Option<u32> {
+    addr_space.and_then(|(n, lvl)| (lvl + 1 == depth).then_some(n))
 }
 
 impl CatalogEntry {
@@ -785,7 +800,15 @@ impl CatalogEntry {
     fn die_size(&self, structs: &[StructDef]) -> u32 {
         match self {
             CatalogEntry::Base(_) | CatalogEntry::VoidStar => 7,
-            CatalogEntry::Pointer { .. } | CatalogEntry::StructPointer { .. } => 6,
+            CatalogEntry::Pointer {
+                depth, addr_space, ..
+            }
+            | CatalogEntry::StructPointer {
+                depth, addr_space, ..
+            } => match ptr_addr_class(*depth, *addr_space) {
+                None => 6,
+                Some(n) => 6 + uleb128_byte_len(u64::from(n)),
+            },
             CatalogEntry::Struct { id } if structs.get(*id as usize).is_some_and(|s| s.is_enum) => {
                 1 + 4
             }
@@ -827,7 +850,7 @@ impl TypeCatalog {
         let mut entries: BTreeSet<CatalogEntry> = BTreeSet::new();
         for sub in subs {
             for v in &sub.variables {
-                let entry = classify(v.type_tag, target);
+                let entry = classify_spelled(v.type_tag, v.decl_spelling, target);
                 Self::insert_with_chain(&mut entries, entry);
             }
         }
@@ -878,7 +901,7 @@ impl TypeCatalog {
                 continue;
             };
             for f in &s.fields {
-                let entry = classify(f.ty, target);
+                let entry = classify_spelled(f.ty, f.decl_spelling, target);
                 Self::insert_with_chain(&mut entries, entry);
                 if let CatalogEntry::Struct { id } | CatalogEntry::StructPointer { id, .. } = entry
                 {
@@ -938,16 +961,32 @@ impl TypeCatalog {
     /// each level's pointee already present.
     fn insert_with_chain(entries: &mut BTreeSet<CatalogEntry>, entry: CatalogEntry) {
         match entry {
-            CatalogEntry::Pointer { leaf, depth } => {
+            CatalogEntry::Pointer {
+                leaf,
+                depth,
+                addr_space,
+            } => {
                 entries.insert(CatalogEntry::Base(leaf));
                 for d in 1..=depth {
-                    entries.insert(CatalogEntry::Pointer { leaf, depth: d });
+                    entries.insert(CatalogEntry::Pointer {
+                        leaf,
+                        depth: d,
+                        addr_space: addr_space.filter(|&(_, lvl)| lvl < d),
+                    });
                 }
             }
-            CatalogEntry::StructPointer { id, depth } => {
+            CatalogEntry::StructPointer {
+                id,
+                depth,
+                addr_space,
+            } => {
                 entries.insert(CatalogEntry::Struct { id });
                 for d in 1..=depth {
-                    entries.insert(CatalogEntry::StructPointer { id, depth: d });
+                    entries.insert(CatalogEntry::StructPointer {
+                        id,
+                        depth: d,
+                        addr_space: addr_space.filter(|&(_, lvl)| lvl < d),
+                    });
                 }
             }
             other => {
@@ -959,7 +998,21 @@ impl TypeCatalog {
 
 /// Resolve a c5 type tag to its catalog entry.
 fn classify(ty: i64, target: Target) -> CatalogEntry {
+    classify_spelled(ty, crate::c5::symbol::DeclSpelling::default(), target)
+}
+
+/// Resolve a c5 type tag and declaration spelling to its catalog entry.
+fn classify_spelled(
+    ty: i64,
+    spelling: crate::c5::symbol::DeclSpelling,
+    target: Target,
+) -> CatalogEntry {
     let bare = types::strip_unsigned(ty);
+    let raw_as = if spelling.addr_space != 0 {
+        Some((spelling.addr_space, spelling.addr_space_level))
+    } else {
+        types::dwarf_segment_address_space(ty)
+    };
 
     if bare >= types::STRUCT_BASE {
         let id = types::struct_id_of(bare) as u32;
@@ -967,7 +1020,11 @@ fn classify(ty: i64, target: Target) -> CatalogEntry {
         return if depth == 0 {
             CatalogEntry::Struct { id }
         } else {
-            CatalogEntry::StructPointer { id, depth }
+            CatalogEntry::StructPointer {
+                id,
+                depth,
+                addr_space: raw_as.filter(|&(_, lvl)| lvl < depth),
+            }
         };
     }
 
@@ -1015,6 +1072,7 @@ fn classify(ty: i64, target: Target) -> CatalogEntry {
         CatalogEntry::Pointer {
             leaf: leaf_key,
             depth,
+            addr_space: raw_as.filter(|&(_, lvl)| lvl < depth),
         }
     }
 }
@@ -1145,6 +1203,7 @@ const ABBREV_ENUMERATOR: u64 = 18;
 const ABBREV_SUBPROGRAM_INTERNAL: u64 = 19;
 const ABBREV_ENUMERATION_TYPE_ANON: u64 = 20;
 const ABBREV_ENUMERATION_TYPE_DECL: u64 = 21;
+const ABBREV_POINTER_TYPE_ADDR_CLASS: u64 = 22;
 
 /// One `.debug_abbrev` declaration: the abbreviation code, its DWARF tag,
 /// whether the DIE has children, and the ordered (attribute, form) pairs.
@@ -1238,6 +1297,16 @@ const ABBREV_DECLS: &[AbbrevDecl] = &[
         tag: DW_TAG_POINTER_TYPE,
         has_children: false,
         attrs: &[(DW_AT_BYTE_SIZE, DW_FORM_DATA1), (DW_AT_TYPE, DW_FORM_REF4)],
+    },
+    AbbrevDecl {
+        code: ABBREV_POINTER_TYPE_ADDR_CLASS,
+        tag: DW_TAG_POINTER_TYPE,
+        has_children: false,
+        attrs: &[
+            (DW_AT_BYTE_SIZE, DW_FORM_DATA1),
+            (DW_AT_ADDRESS_CLASS, DW_FORM_UDATA),
+            (DW_AT_TYPE, DW_FORM_REF4),
+        ],
     },
     // structure_type -- DW_AT_byte_size is DATA4 since aggregates routinely
     // exceed 256 bytes; children are DW_TAG_member DIEs.
@@ -1512,7 +1581,7 @@ impl InfoUnit<'_> {
                 if v.array_size == 0 || v.is_parameter {
                     continue;
                 }
-                let entry = classify(v.type_tag, self.target);
+                let entry = classify_spelled(v.type_tag, v.decl_spelling, self.target);
                 if matches!(entry, CatalogEntry::Base(_) | CatalogEntry::Pointer { .. }) {
                     pairs.insert((entry, v.array_size));
                 }
@@ -1535,7 +1604,7 @@ impl InfoUnit<'_> {
                 if f.array_size <= 0 || f.bit_width > 0 {
                     continue;
                 }
-                let entry = classify(f.ty, self.target);
+                let entry = classify_spelled(f.ty, f.decl_spelling, self.target);
                 if matches!(entry, CatalogEntry::Base(_) | CatalogEntry::Pointer { .. }) {
                     pairs.insert((entry, f.array_size as u32));
                 }
@@ -1664,7 +1733,7 @@ impl InfoUnit<'_> {
                 };
                 write_uleb128(body, abbrev);
                 body.extend_from_slice(&v.name_off.to_le_bytes());
-                let entry = classify(v.type_tag, self.target);
+                let entry = classify_spelled(v.type_tag, v.decl_spelling, self.target);
                 let elem_off = *self
                     .entry_offsets
                     .get(&entry)
@@ -1787,36 +1856,58 @@ fn emit_type_die(
             body.push(key.byte_size);
             body.push(key.encoding);
         }
-        CatalogEntry::Pointer { leaf, depth } => {
+        CatalogEntry::Pointer {
+            leaf,
+            depth,
+            addr_space,
+        } => {
             let pointee = if *depth == 1 {
                 CatalogEntry::Base(*leaf)
             } else {
                 CatalogEntry::Pointer {
                     leaf: *leaf,
                     depth: depth - 1,
+                    addr_space: addr_space.filter(|&(_, lvl)| lvl + 1 < *depth),
                 }
             };
             let pointee_off = *entry_offsets
                 .get(&pointee)
                 .expect("chain insertion guarantees the pointee was placed");
-            write_uleb128(body, ABBREV_POINTER_TYPE);
-            body.push(8);
+            if let Some(class) = ptr_addr_class(*depth, *addr_space) {
+                write_uleb128(body, ABBREV_POINTER_TYPE_ADDR_CLASS);
+                body.push(8);
+                write_uleb128(body, u64::from(class));
+            } else {
+                write_uleb128(body, ABBREV_POINTER_TYPE);
+                body.push(8);
+            }
             body.extend_from_slice(&pointee_off.to_le_bytes());
         }
-        CatalogEntry::StructPointer { id, depth } => {
+        CatalogEntry::StructPointer {
+            id,
+            depth,
+            addr_space,
+        } => {
             let pointee = if *depth == 1 {
                 CatalogEntry::Struct { id: *id }
             } else {
                 CatalogEntry::StructPointer {
                     id: *id,
                     depth: depth - 1,
+                    addr_space: addr_space.filter(|&(_, lvl)| lvl + 1 < *depth),
                 }
             };
             let pointee_off = *entry_offsets
                 .get(&pointee)
                 .expect("chain insertion guarantees the pointee was placed");
-            write_uleb128(body, ABBREV_POINTER_TYPE);
-            body.push(8);
+            if let Some(class) = ptr_addr_class(*depth, *addr_space) {
+                write_uleb128(body, ABBREV_POINTER_TYPE_ADDR_CLASS);
+                body.push(8);
+                write_uleb128(body, u64::from(class));
+            } else {
+                write_uleb128(body, ABBREV_POINTER_TYPE);
+                body.push(8);
+            }
             body.extend_from_slice(&pointee_off.to_le_bytes());
         }
         CatalogEntry::Struct { id } => {
@@ -1851,7 +1942,7 @@ fn emit_type_die(
                 // Resolve member type. The offsets for subsequent fields
                 // are already correct because c5 baked the array stride
                 // into the member offsets at parse time.
-                let member_entry = classify(f.ty, target);
+                let member_entry = classify_spelled(f.ty, f.decl_spelling, target);
                 let elem_off = *entry_offsets
                     .get(&member_entry)
                     .expect("collect() walked every struct field's type into the catalog");
@@ -2514,10 +2605,11 @@ mod tests {
             "011101250e130b030e1b0e1101120710170000022e01030e110112073f19270c360b\
              40180000132e01030e11011207270c360b40180000032400030e0b0b3e0b00000434\
              00030e491302183a0f3b0f0000050500030e491302183a0f3b0f0000060f000b0b49\
-             130000071301030e0b060000081701030e0b060000090d00030e4913380600000a0d\
-             00030e49136b0f0d0f00000b2e01030e110112073f19491300000c0500030e491300\
-             000d180000000e0500030e4913021800000f0101491300001021002f0f0000110401\
-             03080b0b00001404010b0b0000150400030e3c19000012280003081c0d000000"
+             130000160f000b0b330f49130000071301030e0b060000081701030e0b060000090d\
+             00030e4913380600000a0d00030e49136b0f0d0f00000b2e01030e110112073f1949\
+             1300000c0500030e491300000d180000000e0500030e4913021800000f0101491300\
+             001021002f0f000011040103080b0b00001404010b0b0000150400030e3c19000012\
+             280003081c0d000000"
         );
     }
 
@@ -2691,14 +2783,14 @@ mod tests {
         let int_ptr = (Ty::Int as i64) + (Ty::Ptr as i64);
         let int_ptr_ptr = (Ty::Int as i64) + 2 * (Ty::Ptr as i64);
         match classify(int_ptr, Target::LinuxX64) {
-            CatalogEntry::Pointer { leaf, depth } => {
+            CatalogEntry::Pointer { leaf, depth, .. } => {
                 assert_eq!(leaf.name, "int");
                 assert_eq!(depth, 1);
             }
             other => panic!("expected Pointer, got {other:?}"),
         }
         match classify(int_ptr_ptr, Target::LinuxX64) {
-            CatalogEntry::Pointer { leaf, depth } => {
+            CatalogEntry::Pointer { leaf, depth, .. } => {
                 assert_eq!(leaf.name, "int");
                 assert_eq!(depth, 2);
             }
@@ -2720,7 +2812,11 @@ mod tests {
         let s_ptr = types::STRUCT_BASE + Ty::Ptr as i64;
         assert_eq!(
             classify(s_ptr, Target::LinuxX64),
-            CatalogEntry::StructPointer { id: 0, depth: 1 },
+            CatalogEntry::StructPointer {
+                id: 0,
+                depth: 1,
+                addr_space: None,
+            },
         );
     }
 
@@ -3249,10 +3345,21 @@ mod tests {
     fn pointer_chain_insert_back_fills_shallower_levels() {
         let mut entries: BTreeSet<CatalogEntry> = BTreeSet::new();
         let leaf = base_of(Ty::Int as i64, Target::LinuxX64);
-        TypeCatalog::insert_with_chain(&mut entries, CatalogEntry::Pointer { leaf, depth: 3 });
+        TypeCatalog::insert_with_chain(
+            &mut entries,
+            CatalogEntry::Pointer {
+                leaf,
+                depth: 3,
+                addr_space: None,
+            },
+        );
         assert!(entries.contains(&CatalogEntry::Base(leaf)));
         for d in 1..=3 {
-            assert!(entries.contains(&CatalogEntry::Pointer { leaf, depth: d }));
+            assert!(entries.contains(&CatalogEntry::Pointer {
+                leaf,
+                depth: d,
+                addr_space: None,
+            }));
         }
         assert_eq!(entries.len(), 4);
     }

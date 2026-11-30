@@ -23,6 +23,11 @@ pub struct DeclSpelling {
     /// C99 6.7.5.1p1 takes from the outermost derivation.
     pub outer_const: bool,
     pub outer_restrict: bool,
+    /// Non-zero `N` from `__attribute__((address_space(N)))` and the
+    /// pointer derivation level it qualifies (0 for the base type), for
+    /// DWARF `DW_AT_address_class`.
+    pub addr_space: u32,
+    pub addr_space_level: u8,
 }
 
 #[derive(Clone, Debug, Default)]

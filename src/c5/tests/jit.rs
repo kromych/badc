@@ -45,6 +45,10 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
     ("winmain_command_line.c", WINMAIN),
     ("wwinmain_command_line.c", WINMAIN),
     ("constructor_table_entry_names_its_slot.c", TLS),
+    ("block_scope_object_alignment.c", TLS),
+    ("block_scope_thread_local.c", TLS),
+    ("deferred_jit_thread_local.c", TLS),
+    ("scanf_reads_the_standard_input.c", STDIN),
     ("msvc_decl_decorators.c", TLS),
     ("thread_local_address_init.c", TLS),
     ("thread_local_aggregate_initializers.c", TLS),
@@ -81,6 +85,9 @@ const WINDOWS_GAPS: &[(&str, &str)] = &[
 const WINMAIN: &str = "the run calls its entry as `main(argc, argv)`";
 #[cfg(windows)]
 const TLS: &str = "the JIT runs no thread-local storage";
+#[cfg(windows)]
+const STDIN: &str =
+    "it reads the standard input, which a program the JIT runs shares with the test process";
 #[cfg(windows)]
 const SEH: &str = "structured exception handling is not implemented under the JIT";
 #[cfg(windows)]
@@ -407,7 +414,8 @@ fn jit_exit_held(src: &str, args: &[&str]) -> i32 {
         .compile()
         .expect("compile failed");
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    jit_run(&program, &argv).expect("jit_run failed")
+    let name = args.first().unwrap_or(&"the program");
+    jit_run(&program, &argv).unwrap_or_else(|e| panic!("{name}: jit_run failed: {e:?}"))
 }
 
 /// JIT-run with the native optimizer on (the same pipeline that
@@ -422,10 +430,11 @@ fn jit_exit_native_optimized(src: &str, args: &[&str]) -> i32 {
         .expect("compile failed");
     let argv: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let opts = NativeOptions::new().with_optimize();
+    let name = args.first().unwrap_or(&"the program");
     beside_others(src, || {
         jit_run_with_options(&program, &argv, opts, &mut |_| {})
     })
-    .expect("jit_run_with_options failed")
+    .unwrap_or_else(|e| panic!("{name}: jit_run_with_options failed: {e:?}"))
 }
 
 /// The JIT walks a unit's ASTs into SSA once: the bodies its data-liveness

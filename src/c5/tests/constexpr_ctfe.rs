@@ -397,3 +397,36 @@ fn ipsccp_parameter_range_lattice_settles_guard() {
         "expected parameter range [2, 5] to fold `x > 10` to an unconditional jump"
     );
 }
+
+#[test]
+fn ipsccp_addr_const_data_and_string_ctfe() {
+    // `const` table load inside IPSCCP + `const char *` argument to a `noinline`
+    // pure function both fold in the same fixed point.
+    let src = "\
+        static const int TAB[4] = { 3, 5, 7, 11 };\n\
+        __attribute__((noinline)) static int cstrlen(const char *s) {\n\
+            int n = 0;\n\
+            while (s[n]) n++;\n\
+            return n;\n\
+        }\n\
+        __attribute__((noinline)) static int dbl(int x) { return x * 2; }\n\
+        int main(void) {\n\
+            int a = dbl(TAB[2]);\n\
+            int b = cstrlen(\"hello\");\n\
+            return a + b;\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let any_call = main_fn
+        .insts
+        .iter()
+        .any(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }));
+    assert!(!any_call, "expected dbl(TAB[2]) and cstrlen(\"hello\") to fold");
+    assert!(
+        main_fn
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(19))),
+        "expected dbl(7) + cstrlen(\"hello\") == 19"
+    );
+}

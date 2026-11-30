@@ -51,7 +51,7 @@ impl AddrConst {
         }
     }
 
-    fn displaced(self, by: i64) -> Self {
+    pub(crate) fn displaced(self, by: i64) -> Self {
         match self {
             AddrConst::Data { base, disp } => AddrConst::Data {
                 base,
@@ -256,6 +256,10 @@ impl<'a> ConstData<'a> {
             .then_some(len)
     }
 
+    pub(crate) fn contains_offset(&self, off: i64) -> bool {
+        self.intervals.iter().any(|&(lo, hi)| off >= lo && off < hi)
+    }
+
     /// The value of `[off, off + width)` when the whole read sits inside
     /// one const interval: the image bytes, zero-extended to eight, when
     /// it overlaps no relocation slot; the patched address when it is
@@ -263,7 +267,7 @@ impl<'a> ConstData<'a> {
     /// wholly-zero, relocation-free object the data compaction moved to
     /// the `.bss` region, which every writer maps to a zero-filled vaddr
     /// range; its value is zero.
-    fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
+    pub(crate) fn read(&self, off: i64, width: i64) -> Option<ConstValue> {
         if !self
             .intervals
             .iter()

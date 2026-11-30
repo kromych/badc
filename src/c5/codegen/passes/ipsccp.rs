@@ -23,11 +23,14 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::const_global_fold::{AddrConst, ConstData, ConstValue};
 use super::ipa_const_param::escaping_functions;
 use super::value_range::{Range, UNIVERSE};
 use crate::c5::codegen::Target;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
-use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
+use crate::c5::ir::{
+    BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
+};
 use crate::c5::program::Program;
 use crate::c5::token::Token;
 use crate::c5::vm::{self, CtfeConfig, eval};
@@ -43,13 +46,16 @@ const CTFE_MAX_CALLS_PER_TU: usize = 256;
 /// `Bottom`, guaranteeing strictly finite lattice height on loop phis.
 const MAX_RANGE_WIDENS: u8 = 4;
 
-/// Integer value lattice: `Top > Int(k) > Range(r) > Bottom`.
+/// Integer and address value lattice:
+/// `Top > {Int(k), Addr(a)} > Range(r) > Bottom`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LatVal {
     /// Unreached / indeterminate.
     Top,
     /// Single known 64-bit integer register value.
     Int(i64),
+    /// Known link-time address constant (non-null data/code/import symbol).
+    Addr(AddrConst),
     /// Known inclusive integer range (not a singleton, not `UNIVERSE`).
     Range(Range),
     /// Overdefined / varying.
@@ -61,6 +67,8 @@ impl LatVal {
         match (self, other) {
             (LatVal::Top, x) | (x, LatVal::Top) => x,
             (LatVal::Bottom, _) | (_, LatVal::Bottom) => LatVal::Bottom,
+            (LatVal::Addr(a), LatVal::Addr(b)) if a == b => LatVal::Addr(a),
+            (LatVal::Addr(_), _) | (_, LatVal::Addr(_)) => LatVal::Bottom,
             (LatVal::Int(a), LatVal::Int(b)) if a == b => LatVal::Int(a),
             (LatVal::Int(a), LatVal::Int(b)) => {
                 let r = Range::exact(a).hull(Range::exact(b));
@@ -99,8 +107,36 @@ impl LatVal {
         match self {
             LatVal::Int(k) => Some(Range::exact(k)),
             LatVal::Range(r) => Some(r),
-            LatVal::Top | LatVal::Bottom => None,
+            LatVal::Top | LatVal::Addr(_) | LatVal::Bottom => None,
         }
+    }
+}
+
+fn int_load_width(kind: LoadKind) -> Option<i64> {
+    match kind {
+        LoadKind::I8 | LoadKind::U8 => Some(1),
+        LoadKind::I16 | LoadKind::U16 => Some(2),
+        LoadKind::I32 | LoadKind::U32 => Some(4),
+        LoadKind::I64 => Some(8),
+        _ => None,
+    }
+}
+
+fn extend_const_bytes(raw: [u8; 8], kind: LoadKind) -> i64 {
+    let u = u64::from_le_bytes(raw);
+    match kind {
+        LoadKind::I8 => u as u8 as i8 as i64,
+        LoadKind::I16 => u as u16 as i16 as i64,
+        LoadKind::I32 => u as u32 as i32 as i64,
+        _ => u as i64,
+    }
+}
+
+fn eval_index_ext(idx: i64, ext: IndexExt) -> i64 {
+    match ext {
+        IndexExt::None => idx,
+        IndexExt::Sxtw => idx as i32 as i64,
+        IndexExt::Uxtw => idx as u32 as i64,
     }
 }
 
@@ -181,6 +217,9 @@ struct FuncState {
     ctfe_folded: BTreeSet<ValueId>,
     /// Bitmask of parameters read via `ParamRef { kind: LoadKind::I64 }`.
     raw_i64_params: u64,
+    /// `Inst::ImmData` values that carry an external data relocation (not an
+    /// in-unit data-segment offset).
+    extern_data_vals: BTreeSet<ValueId>,
     /// True if all callers of this function are visible in `funcs`.
     closed_callers: bool,
     /// True if this function cannot be preempted at link/load time.
@@ -239,6 +278,9 @@ impl FuncState {
             Purity::Pure
         };
 
+        let extern_data_vals: BTreeSet<ValueId> =
+            func.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
+
         Self {
             block_exec: vec![false; n_blocks],
             edge_exec: BTreeSet::new(),
@@ -257,6 +299,7 @@ impl FuncState {
             purity_dependents: Vec::new(),
             ctfe_folded: BTreeSet::new(),
             raw_i64_params,
+            extern_data_vals,
             closed_callers,
             non_interposable,
         }
@@ -272,6 +315,7 @@ struct Solver<'a> {
     ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
     ctfe_calls_used: usize,
     data: &'a [u8],
+    const_data: ConstData<'a>,
     mutable_ranges: Vec<(usize, usize)>,
     target: Target,
 }
@@ -338,6 +382,7 @@ impl<'a> Solver<'a> {
             ctfe_cache: BTreeMap::new(),
             ctfe_calls_used: 0,
             data: &program.data,
+            const_data: ConstData::build(program),
             mutable_ranges,
             target,
         }
@@ -527,7 +572,72 @@ impl<'a> Solver<'a> {
 
         let val = match inst {
             Inst::Imm(k) => LatVal::Int(*k),
+            Inst::ImmData(off) => {
+                if self.states[fi].extern_data_vals.contains(&v) {
+                    LatVal::Bottom
+                } else {
+                    LatVal::Addr(AddrConst::Data {
+                        base: *off,
+                        disp: 0,
+                    })
+                }
+            }
+            Inst::ImmCode(pc) => LatVal::Addr(AddrConst::Code(*pc)),
+            Inst::ImmExtCode(binding) => LatVal::Addr(AddrConst::Import(*binding)),
             Inst::Undef => LatVal::Top,
+            Inst::Load {
+                addr,
+                disp,
+                kind,
+                volatile: false,
+                ..
+            } => {
+                let av = self.states[fi].values[*addr as usize];
+                match (av, int_load_width(*kind)) {
+                    (LatVal::Top, _) => LatVal::Top,
+                    (LatVal::Addr(AddrConst::Data { base, disp: d }), Some(w)) => {
+                        let off = base.wrapping_add(d).wrapping_add(i64::from(*disp));
+                        match self.const_data.read(off, w) {
+                            Some(ConstValue::Bytes(raw)) => {
+                                LatVal::Int(extend_const_bytes(raw, *kind))
+                            }
+                            Some(ConstValue::Addr(a)) => LatVal::Addr(a),
+                            None => LatVal::Bottom,
+                        }
+                    }
+                    _ => LatVal::Bottom,
+                }
+            }
+            Inst::LoadIndexed {
+                base,
+                index,
+                index_ext,
+                scale,
+                kind,
+                ..
+            } => {
+                let bv = self.states[fi].values[*base as usize];
+                let iv = self.states[fi].values[*index as usize];
+                match (bv, iv, int_load_width(*kind)) {
+                    (LatVal::Top, _, _) | (_, LatVal::Top, _) => LatVal::Top,
+                    (
+                        LatVal::Addr(AddrConst::Data { base: b, disp: d }),
+                        LatVal::Int(idx),
+                        Some(w),
+                    ) => {
+                        let scaled = eval_index_ext(idx, *index_ext).wrapping_mul(i64::from(*scale));
+                        let off = b.wrapping_add(d).wrapping_add(scaled);
+                        match self.const_data.read(off, w) {
+                            Some(ConstValue::Bytes(raw)) => {
+                                LatVal::Int(extend_const_bytes(raw, *kind))
+                            }
+                            Some(ConstValue::Addr(a)) => LatVal::Addr(a),
+                            None => LatVal::Bottom,
+                        }
+                    }
+                    _ => LatVal::Bottom,
+                }
+            }
             Inst::ParamRef { idx, kind } => {
                 let p = self.states[fi]
                     .param_vals
@@ -579,6 +689,29 @@ impl<'a> Solver<'a> {
                     (LatVal::Int(a), LatVal::Int(b)) => {
                         eval::fold_binop(*op, a, b).map_or(LatVal::Bottom, LatVal::Int)
                     }
+                    (LatVal::Addr(a), LatVal::Int(k)) if *op == BinOp::Add => {
+                        LatVal::Addr(a.displaced(k))
+                    }
+                    (LatVal::Int(k), LatVal::Addr(a)) if *op == BinOp::Add => {
+                        LatVal::Addr(a.displaced(k))
+                    }
+                    (LatVal::Addr(a), LatVal::Int(k)) if *op == BinOp::Sub => {
+                        LatVal::Addr(a.displaced(k.wrapping_neg()))
+                    }
+                    (
+                        LatVal::Addr(AddrConst::Data { base: b1, disp: d1 }),
+                        LatVal::Addr(AddrConst::Data { base: b2, disp: d2 }),
+                    ) if *op == BinOp::Sub && b1 == b2 => LatVal::Int(d1.wrapping_sub(d2)),
+                    (LatVal::Addr(_), LatVal::Int(0)) | (LatVal::Int(0), LatVal::Addr(_))
+                        if *op == BinOp::Eq =>
+                    {
+                        LatVal::Int(0)
+                    }
+                    (LatVal::Addr(_), LatVal::Int(0)) | (LatVal::Int(0), LatVal::Addr(_))
+                        if *op == BinOp::Ne =>
+                    {
+                        LatVal::Int(1)
+                    }
                     _ => eval_range_compare(*op, lv, rv).unwrap_or(LatVal::Bottom),
                 }
             }
@@ -589,6 +722,12 @@ impl<'a> Solver<'a> {
                     LatVal::Int(a) => {
                         eval::fold_binop(*op, a, *rhs_imm).map_or(LatVal::Bottom, LatVal::Int)
                     }
+                    LatVal::Addr(a) if *op == BinOp::Add => LatVal::Addr(a.displaced(*rhs_imm)),
+                    LatVal::Addr(a) if *op == BinOp::Sub => {
+                        LatVal::Addr(a.displaced(rhs_imm.wrapping_neg()))
+                    }
+                    LatVal::Addr(_) if *op == BinOp::Eq && *rhs_imm == 0 => LatVal::Int(0),
+                    LatVal::Addr(_) if *op == BinOp::Ne && *rhs_imm == 0 => LatVal::Int(1),
                     _ => eval_range_compare(*op, lv, LatVal::Int(*rhs_imm))
                         .unwrap_or(LatVal::Bottom),
                 }
@@ -602,6 +741,7 @@ impl<'a> Solver<'a> {
                         self.states[fi].values[*b as usize]
                     }
                 }
+                LatVal::Addr(_) => self.states[fi].values[*a as usize],
                 LatVal::Range(r) => {
                     let (lo, hi) = r.bounds();
                     if lo > 0 || hi < 0 {
@@ -660,19 +800,32 @@ impl<'a> Solver<'a> {
                     && fp_arg_mask.is_empty()
                     && arg_aggs.iter().all(|a| a.is_none());
 
-                // Opportunistic CTFE: if all arguments are constant integers,
-                // evaluate this specific call site in the pure VM sandbox.
+                // Opportunistic CTFE: if all arguments are constant integers or
+                // pointers into constant data, evaluate this specific call site
+                // in the pure VM sandbox.
                 if simple_int_call {
                     let mut const_args = Vec::with_capacity(args.len());
                     let mut all_const = true;
                     for &a in args {
-                        if a != NO_VALUE
-                            && let LatVal::Int(k) = self.states[fi].values[a as usize]
-                        {
-                            const_args.push(k);
-                        } else {
+                        if a == NO_VALUE {
                             all_const = false;
                             break;
+                        }
+                        match self.states[fi].values[a as usize] {
+                            LatVal::Int(k) => const_args.push(k),
+                            LatVal::Addr(AddrConst::Data { base, disp }) => {
+                                let off = base.wrapping_add(disp);
+                                if self.const_data.contains_offset(off) {
+                                    const_args.push(off);
+                                } else {
+                                    all_const = false;
+                                    break;
+                                }
+                            }
+                            _ => {
+                                all_const = false;
+                                break;
+                            }
                         }
                     }
                     if all_const && let Some(res) = self.try_ctfe(callee_idx, &const_args) {
@@ -744,7 +897,7 @@ impl<'a> Solver<'a> {
                 match cv {
                     LatVal::Top => {}
                     LatVal::Int(0) => self.mark_edge(fi, bid, target),
-                    LatVal::Int(_) => self.mark_edge(fi, bid, fall_through),
+                    LatVal::Int(_) | LatVal::Addr(_) => self.mark_edge(fi, bid, fall_through),
                     LatVal::Range(r) => {
                         let (lo, hi) = r.bounds();
                         if lo > 0 || hi < 0 {
@@ -773,7 +926,7 @@ impl<'a> Solver<'a> {
                 match cv {
                     LatVal::Top => {}
                     LatVal::Int(0) => self.mark_edge(fi, bid, fall_through),
-                    LatVal::Int(_) => self.mark_edge(fi, bid, target),
+                    LatVal::Int(_) | LatVal::Addr(_) => self.mark_edge(fi, bid, target),
                     LatVal::Range(r) => {
                         let (lo, hi) = r.bounds();
                         if lo > 0 || hi < 0 {
@@ -973,7 +1126,11 @@ pub(crate) fn run(
                         // opportunistically evaluated via pure CTFE.
                         st.ctfe_folded.contains(&v)
                     }
-                    Inst::Binop { .. }
+                    Inst::Load {
+                        volatile: false, ..
+                    }
+                    | Inst::LoadIndexed { .. }
+                    | Inst::Binop { .. }
                     | Inst::BinopI { .. }
                     | Inst::Neg(_)
                     | Inst::Extend { .. }
@@ -998,7 +1155,7 @@ pub(crate) fn run(
                     fall_through,
                 } if cond != NO_VALUE => match st.values[cond as usize] {
                     LatVal::Int(0) => Some((target, fall_through)),
-                    LatVal::Int(_) => Some((fall_through, target)),
+                    LatVal::Int(_) | LatVal::Addr(_) => Some((fall_through, target)),
                     LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
                         Some((fall_through, target))
                     }
@@ -1010,7 +1167,7 @@ pub(crate) fn run(
                     fall_through,
                 } if cond != NO_VALUE => match st.values[cond as usize] {
                     LatVal::Int(0) => Some((fall_through, target)),
-                    LatVal::Int(_) => Some((target, fall_through)),
+                    LatVal::Int(_) | LatVal::Addr(_) => Some((target, fall_through)),
                     LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
                         Some((target, fall_through))
                     }

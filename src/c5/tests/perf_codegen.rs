@@ -11297,3 +11297,306 @@ int main(void) {
     .expect("jit_run_with_options");
     assert_eq!(status, 0);
 }
+
+#[test]
+fn loop_vec_reduces_integers_and_spectral_norm_and_blends_selects_on_both_targets() {
+    const SRC: &str = "\
+double mul_a_row(const double *u, int i, int n) {
+    double sum = 0.0;
+    for (int j = 0; j < n; j++) {
+        sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+    }
+    return sum;
+}
+int sum_i32(const int *a, int n) {
+    int s = 0;
+    for (int i = 0; i < n; i++) s += a[i];
+    return s;
+}
+void blend_gt(
+    int *restrict out,
+    const int *restrict a,
+    const int *restrict b,
+    const int *restrict x,
+    const int *restrict y,
+    int n
+) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] > b[i] ? xv : yv;
+    }
+}
+";
+    let is_vex_ymm = |bytes: &[u8], i: &X64Insn| {
+        i.vex
+            && match bytes[i.at] {
+                0xC5 => bytes[i.at + 1] & 4 != 0,
+                _ => bytes[i.at + 2] & 4 != 0,
+            }
+    };
+
+    let x_obj = object_at(SRC, Target::LinuxX64, true);
+
+    // `spectral_norm` inner row: 4-wide `vdivpd %ymm` (`op == 0x0F5E`).
+    let mul_bytes = function_bytes(&x_obj, "mul_a_row");
+    let mul_insns = x64_insns(&mul_bytes);
+    assert!(
+        mul_insns
+            .iter()
+            .any(|i| is_vex_ymm(&mul_bytes, i) && i.op == 0x0F5E),
+        "expected ymm vdivpd in mul_a_row: {mul_insns:x?}"
+    );
+    let mul_a64 = a64(SRC, "mul_a_row");
+    // AArch64: `fdiv v.2d` (`0x6E60_FC00`) + `scvtf v.2d` (`0x4E61_D800`).
+    assert!(
+        mul_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x6E60_FC00),
+        "expected fdiv.2d in mul_a_row: {mul_a64:08x?}"
+    );
+    assert!(
+        mul_a64.iter().any(|&w| (w & 0xFFFF_FC00) == 0x4E61_D800),
+        "expected scvtf.2d in mul_a_row: {mul_a64:08x?}"
+    );
+
+    // Associative integer reduction: `vpaddd %ymm` (`op == 0x0FFE`) on x86-64;
+    // `add v.4s` (`0x4EA0_8400`) + `addv s, v.4s` (`0x4EB1_B800`) on AArch64.
+    let sum_bytes = function_bytes(&x_obj, "sum_i32");
+    let sum_insns = x64_insns(&sum_bytes);
+    assert!(
+        sum_insns
+            .iter()
+            .any(|i| is_vex_ymm(&sum_bytes, i) && i.op == 0x0FFE),
+        "expected ymm vpaddd in sum_i32: {sum_insns:x?}"
+    );
+    let sum_a64 = a64(SRC, "sum_i32");
+    assert!(
+        sum_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4EA0_8400),
+        "expected add.4s in sum_i32: {sum_a64:08x?}"
+    );
+    assert!(
+        sum_a64.iter().any(|&w| (w & 0xFFFF_FC00) == 0x4EB1_B800),
+        "expected addv.4s in sum_i32: {sum_a64:08x?}"
+    );
+
+    // `Select` blend: `vpcmpgtd %ymm` (`0x0F66`) + `vpblendvb %ymm` (`0x3A4C`) on x86-64;
+    // `cmgt v.4s` (`0x4EA0_3400`) + `bsl v.16b` (`0x6E60_1C00`) on AArch64.
+    let blend_bytes = function_bytes(&x_obj, "blend_gt");
+    let blend_insns = x64_insns(&blend_bytes);
+    assert!(
+        blend_insns
+            .iter()
+            .any(|i| is_vex_ymm(&blend_bytes, i) && i.op == 0x0F66),
+        "expected ymm vpcmpgtd in blend_gt: {blend_insns:x?}"
+    );
+    assert!(
+        blend_insns
+            .iter()
+            .any(|i| is_vex_ymm(&blend_bytes, i) && i.op == 0x3A4C),
+        "expected ymm vpblendvb in blend_gt: {blend_insns:x?}"
+    );
+    let blend_a64 = a64(SRC, "blend_gt");
+    assert!(
+        blend_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x4EA0_3400),
+        "expected cmgt.4s in blend_gt: {blend_a64:08x?}"
+    );
+    assert!(
+        blend_a64.iter().any(|&w| (w & 0xFFE0_FC00) == 0x6E60_1C00),
+        "expected bsl.16b in blend_gt: {blend_a64:08x?}"
+    );
+}
+
+#[test]
+fn loop_vec_preserves_reduction_select_and_iv_step_semantics() {
+    const SRC: &str = "\
+double sqrt(double);
+
+__attribute__((noinline)) void mul_a(const double *u, double *v, int n) {
+    for (int i = 0; i < n; i++) {
+        double sum = 0.0;
+        for (int j = 0; j < n; j++) {
+            sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+        }
+        v[i] = sum;
+    }
+}
+__attribute__((noinline)) void mul_at(const double *u, double *v, int n) {
+    for (int i = 0; i < n; i++) {
+        double sum = 0.0;
+        for (int j = 0; j < n; j++) {
+            sum += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + j + 1);
+        }
+        v[i] = sum;
+    }
+}
+static void mul_ata(const double *u, double *v, double *tmp, int n) {
+    mul_a(u, tmp, n);
+    mul_at(tmp, v, n);
+}
+
+__attribute__((noinline)) int red_add_i32(const int *a, int n, int init) {
+    int s = init;
+    for (int i = 0; i < n; i++) s += a[i];
+    return s;
+}
+__attribute__((noinline)) short red_add_i16(const short *a, int n, short init) {
+    short s = init;
+    for (int i = 0; i < n; i++) s = (short)(s + a[i]);
+    return s;
+}
+__attribute__((noinline)) unsigned int red_xor_u32(const unsigned int *a, int n, unsigned int init) {
+    unsigned int s = init;
+    for (int i = 0; i < n; i++) s ^= a[i];
+    return s;
+}
+__attribute__((noinline)) unsigned int red_and_u32(const unsigned int *a, int n, unsigned int init) {
+    unsigned int s = init;
+    for (int i = 0; i < n; i++) s &= a[i];
+    return s;
+}
+__attribute__((noinline)) long long red_or_i64(const long long *a, int n, long long init) {
+    long long s = init;
+    for (int i = 0; i < n; i++) s |= a[i];
+    return s;
+}
+__attribute__((noinline)) double red_dot_f64(const double *a, const double *b, int n, double init) {
+    double s = init;
+    for (int i = 0; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
+__attribute__((noinline)) void sel_s32(int *restrict out, const int *restrict a, const int *restrict b, const int *restrict x, const int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] < b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_u32(unsigned int *restrict out, const unsigned int *restrict a, const unsigned int *restrict b, const unsigned int *restrict x, const unsigned int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        unsigned int xv = x[i], yv = y[i];
+        out[i] = a[i] > b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_f32(float *restrict out, const float *restrict a, const float *restrict b, const float *restrict x, const float *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        float xv = x[i], yv = y[i];
+        out[i] = a[i] <= b[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void sel_mask(int *restrict out, const int *restrict m, const int *restrict x, const int *restrict y, int n) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = m[i] ? xv : yv;
+    }
+}
+__attribute__((noinline)) void iv_step_zero(int *restrict out, int n) {
+    for (int i = 0; i < n; i++) out[i] = i * 3 - 5;
+}
+__attribute__((noinline)) void iv_step_nonzero(int *restrict out, int lo, int hi) {
+    for (int i = lo; i < hi; i++) out[i - lo] = i * 5 + 11;
+}
+
+int main(void) {
+    /* 1. Spectral norm(100) check against its nine-decimal value 1.274219991. */
+    double u[100], v[100], tmp[100];
+    for (int i = 0; i < 100; i++) u[i] = 1.0;
+    for (int step = 0; step < 10; step++) {
+        mul_ata(u, v, tmp, 100);
+        mul_ata(v, u, tmp, 100);
+    }
+    double vbv = red_dot_f64(u, v, 100, 0.0);
+    double vv = red_dot_f64(v, v, 100, 0.0);
+    double sn = sqrt(vbv / vv);
+    double diff = sn - 1.274219991;
+    if (diff < 0.0) diff = -diff;
+    if (diff > 1e-9) return 10;
+
+    /* 2. Associative integer reductions across negative, exact, and remainder counts. */
+    int ia[70];
+    short sa[70];
+    unsigned int ua[70], uand[70];
+    long long la[70];
+    for (int k = 0; k < 70; k++) {
+        ia[k] = (k * 17) - 300;
+        sa[k] = (short)((k * 131) - 2000);
+        ua[k] = (unsigned int)(0x9E3779B9u * (unsigned int)(k + 1));
+        uand[k] = 0xFFFFFF00u | (unsigned int)((k % 3 == 0) ? 0xFFu : 0x5Au);
+        la[k] = 1LL << (k % 61);
+    }
+    int lens[10] = { -3, 0, 1, 3, 4, 7, 8, 16, 33, 65 };
+    for (int t = 0; t < 10; t++) {
+        int n = lens[t];
+        int exp_i = 42;
+        short exp_s = -19;
+        unsigned int exp_x = 0xCAFEBABEu;
+        unsigned int exp_a = 0xDEADBEEFu;
+        long long exp_o = 0x102030405LL;
+        for (int i = 0; i < n; i++) {
+            exp_i += ia[i];
+            exp_s = (short)(exp_s + sa[i]);
+            exp_x ^= ua[i];
+            exp_a &= uand[i];
+            exp_o |= la[i];
+        }
+        if (red_add_i32(ia, n, 42) != exp_i) return 20;
+        if (red_add_i16(sa, n, -19) != exp_s) return 21;
+        if (red_xor_u32(ua, n, 0xCAFEBABEu) != exp_x) return 22;
+        if (red_and_u32(uand, n, 0xDEADBEEFu) != exp_a) return 23;
+        if (red_or_i64(la, n, 0x102030405LL) != exp_o) return 24;
+    }
+
+    /* 3. Signed, unsigned (high-bit), float, and bare-mask Select blends. */
+    int s_out[37], s_x[37], s_y[37], s_m[37];
+    unsigned int u_out[37], u_a[37], u_b[37], u_x[37], u_y[37];
+    float f_out[37], f_a[37], f_b[37], f_x[37], f_y[37];
+    for (int k = 0; k < 37; k++) {
+        s_x[k] = 1000 + k;
+        s_y[k] = -1000 - k;
+        s_m[k] = (k % 3) == 1 ? 0 : (k - 18);
+        u_a[k] = (k & 1) ? (0x80000000u + (unsigned int)k) : (unsigned int)k;
+        u_b[k] = 50u;
+        u_x[k] = 0x11110000u + (unsigned int)k;
+        u_y[k] = 0x22220000u + (unsigned int)k;
+        f_a[k] = (float)(k - 18) * 0.5f;
+        f_b[k] = -1.25f;
+        f_x[k] = (float)k + 0.25f;
+        f_y[k] = -(float)k - 0.5f;
+    }
+    sel_s32(s_out, ia, ia + 5, s_x, s_y, 37);
+    sel_u32(u_out, u_a, u_b, u_x, u_y, 37);
+    sel_f32(f_out, f_a, f_b, f_x, f_y, 37);
+    for (int k = 0; k < 37; k++) {
+        if (s_out[k] != (ia[k] < ia[k + 5] ? s_x[k] : s_y[k])) return 30;
+        if (u_out[k] != (u_a[k] > u_b[k] ? u_x[k] : u_y[k])) return 31;
+        if (f_out[k] != (f_a[k] <= f_b[k] ? f_x[k] : f_y[k])) return 32;
+    }
+    sel_mask(s_out, s_m, s_x, s_y, 37);
+    for (int k = 0; k < 37; k++) {
+        if (s_out[k] != (s_m[k] ? s_x[k] : s_y[k])) return 33;
+    }
+
+    /* 4. Vector IV step phis from zero and non-zero signed initial bounds. */
+    int iv0[35], ivn[35];
+    iv_step_zero(iv0, 35);
+    iv_step_nonzero(ivn, -7, 28);
+    for (int k = 0; k < 35; k++) {
+        if (iv0[k] != k * 3 - 5) return 40;
+        if (ivn[k] != (k - 7) * 5 + 11) return 41;
+    }
+    return 0;
+}
+";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}

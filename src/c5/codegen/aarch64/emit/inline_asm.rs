@@ -622,15 +622,11 @@ impl AsmOperands<'_> {
         ) {
             return Some(alloc::format!("[x{r}]"));
         }
-        let wide = self
-            .asm
-            .operands
-            .get(idx as usize)
-            .map(|o| o.width >= 8)
-            .unwrap_or(true);
+        // With no modifier a general register prints as its `x` view, whatever
+        // the operand's width, as GCC's AArch64 operand modifiers specify.
         Some(alloc::format!(
             "{}{}",
-            if force.unwrap_or(wide) { 'x' } else { 'w' },
+            if force.unwrap_or(true) { 'x' } else { 'w' },
             r
         ))
     }
@@ -684,7 +680,7 @@ impl AsmOperands<'_> {
             },
             _ => Opnd::Reg {
                 num: r,
-                is64: is64.unwrap_or(self.asm.operands[idx as usize].width >= 8),
+                is64: is64.unwrap_or(true),
                 sp: false,
             },
         })

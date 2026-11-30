@@ -18680,6 +18680,42 @@ pub(super) fn function_bytes(obj: &[u8], name: &str) -> alloc::vec::Vec<u8> {
     text[start..start + size as usize].to_vec()
 }
 
+/// With no modifier an AArch64 general-register operand prints as its `x`
+/// view whatever its width, as GCC's operand modifiers specify, and `%w`
+/// gives the `w` view. An `int`, and on Windows a `long`, is 32 bits.
+#[test]
+fn a_narrow_asm_operand_prints_as_its_x_register() {
+    const SRC: &str = "int load(int *p) { int v; __asm__(\"ldr %0, [%1]\" : \"=r\"(v) : \"r\"(p)); return v; }\n\
+        int load_w(int *p) { int v; __asm__(\"ldr %w0, [%1]\" : \"=r\"(v) : \"r\"(p)); return v; }\n\
+        long here(void) { long a; __asm__(\"adr %0, 1f\\n1:\" : \"=r\"(a)); return a; }\n";
+    for target in [crate::Target::LinuxAarch64, crate::Target::WindowsAarch64] {
+        let obj = relocatable_object(SRC, target);
+        // The template's LDR (unsigned offset): offset 0 from neither sp nor fp.
+        let ldr = |name| {
+            let ws = function_words(&obj, name);
+            let is_ldr =
+                |w: &u32| w & 0xbfff_fc00 == 0xb940_0000 && !matches!((w >> 5) & 31, 29 | 31);
+            ws.into_iter()
+                .find(is_ldr)
+                .unwrap_or_else(|| panic!("{target:?}: no LDR in `{name}`"))
+        };
+        assert_ne!(
+            ldr("load") & 1 << 30,
+            0,
+            "{target:?}: `%0` of an `int` loads 8 bytes"
+        );
+        assert_eq!(
+            ldr("load_w") & 1 << 30,
+            0,
+            "{target:?}: `%w0` loads 4 bytes"
+        );
+        let adr = function_words(&obj, "here")
+            .iter()
+            .any(|w| w & 0x9f00_0000 == 0x1000_0000);
+        assert!(adr, "{target:?}: `adr %0` of a `long`");
+    }
+}
+
 pub(super) fn function_words(obj: &[u8], name: &str) -> alloc::vec::Vec<u32> {
     let b = function_bytes(obj, name);
     b.as_chunks::<4>()

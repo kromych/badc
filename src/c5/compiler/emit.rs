@@ -1155,6 +1155,7 @@ impl Compiler {
             param_tys,
             param_arrival_tys,
             param_local_slots,
+            restrict_params: 0,
             returns_struct,
             return_struct_size,
             return_ty,

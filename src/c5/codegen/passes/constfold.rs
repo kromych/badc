@@ -1925,6 +1925,7 @@ mod tests {
             is_weak: false,
             is_internal: false,
             const_params: 0,
+            restrict_params: 0,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
             f32_values: vec![false; n],
             cmp32: Vec::new(),

@@ -328,6 +328,23 @@ impl<'o> Alias<'o> {
         })
     }
 
+    /// The `width` bytes starting at `addr + disp`, read or written in `block`.
+    #[allow(dead_code)]
+    pub(crate) fn slice(
+        &self,
+        func: &FunctionSsa,
+        addr: ValueId,
+        disp: i64,
+        width: u64,
+        block: BlockId,
+    ) -> Access {
+        Access {
+            form: self.form(func, addr, MAX_DEPTH).offset(disp),
+            width,
+            block,
+        }
+    }
+
     /// `base + index * scale`, the index read as `index_ext` says.
     fn indexed(
         &self,
@@ -439,8 +456,15 @@ impl<'o> Alias<'o> {
         }
     }
 
-    /// Whether `a` and `b` touch no common byte.
+    /// Whether `a` and `b` touch no common byte (given at least one is a
+    /// write when `restrict` parameters are consulted, C99 6.7.3.1p4).
     pub(crate) fn disjoint(&mut self, func: &FunctionSsa, a: &Access, b: &Access) -> bool {
+        if func.restrict_params != 0
+            && (restrict_disjoint(func, &a.form, &b.form)
+                || restrict_disjoint(func, &b.form, &a.form))
+        {
+            return true;
+        }
         let diff = a.form.plus(&b.form.clone().scale(-1));
         let lo = 1 - a.width as i128;
         let hi = b.width as i128 - 1;
@@ -520,6 +544,127 @@ impl<'o> Alias<'o> {
         };
         let size = (end - start) as i128;
         sum_bounds(a.form.c, &span).is_some_and(|(lo, hi)| lo >= 0 && hi + a.width as i128 <= size)
+    }
+}
+
+/// Whether `r` is based on a `restrict`-qualified pointer parameter `p`
+/// (C99 6.7.3.1) and `other` is formed from a base and index terms that
+/// cannot depend on `p`.
+fn restrict_disjoint(func: &FunctionSsa, r: &Form, other: &Form) -> bool {
+    let is_ptr_val = |v: ValueId| {
+        matches!(
+            func.insts.get(v as usize),
+            Some(
+                Inst::Load {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadLocal {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadIndexed {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::ParamRef {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::Call { .. }
+                    | Inst::CallExt { .. }
+                    | Inst::CallIndirect { .. }
+            )
+        )
+    };
+    let mut r_param: Option<u32> = None;
+    for &(t, k) in &r.terms {
+        match t {
+            Term::Value(v) if is_ptr_val(v) => {
+                let Some(&Inst::ParamRef {
+                    idx,
+                    kind: LoadKind::I64,
+                }) = func.insts.get(v as usize)
+                else {
+                    return false;
+                };
+                if k != 1
+                    || idx >= 64
+                    || (func.restrict_params & (1u64 << idx)) == 0
+                    || r_param.is_some()
+                {
+                    return false;
+                }
+                r_param = Some(idx);
+            }
+            Term::Value(_) | Term::Ext(..) => {}
+            _ => return false,
+        }
+    }
+    let Some(p_idx) = r_param else {
+        return false;
+    };
+    let mut has_other_base = false;
+    for &(t, k) in &other.terms {
+        match t {
+            Term::Object(_) | Term::DataAt(_) | Term::Slot(_) => {
+                if k != 1 || has_other_base {
+                    return false;
+                }
+                has_other_base = true;
+            }
+            Term::Value(v) if is_ptr_val(v) => {
+                let Some(&Inst::ParamRef {
+                    idx,
+                    kind: LoadKind::I64,
+                }) = func.insts.get(v as usize)
+                else {
+                    return false;
+                };
+                if k != 1 || idx == p_idx || has_other_base {
+                    return false;
+                }
+                has_other_base = true;
+            }
+            Term::Value(u) | Term::Ext(u, _) => {
+                if !independent_of_param(func, u, p_idx, MAX_DEPTH) {
+                    return false;
+                }
+            }
+        }
+    }
+    has_other_base
+}
+
+fn independent_of_param(func: &FunctionSsa, v: ValueId, p_idx: u32, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let rec = |x: ValueId| independent_of_param(func, x, p_idx, depth - 1);
+    match func.insts.get(v as usize) {
+        Some(Inst::Imm(_) | Inst::Undef) => true,
+        Some(&Inst::ParamRef { idx, .. }) => idx != p_idx,
+        Some(&Inst::Binop { lhs, rhs, .. } | &Inst::ShiftOp { lhs, rhs, .. }) => {
+            rec(lhs) && rec(rhs)
+        }
+        Some(
+            &Inst::BinopI { lhs: x, .. }
+            | &Inst::Neg(x)
+            | &Inst::Extend { value: x, .. }
+            | &Inst::Copy { value: x, .. }
+            | &Inst::BitField { value: x, .. }
+            | &Inst::Bswap { value: x, .. }
+            | &Inst::BitCount { value: x, .. },
+        ) => rec(x),
+        Some(
+            &Inst::MulAdd { a, b, c, .. }
+            | &Inst::Select {
+                cond: a,
+                a: b,
+                b: c,
+                ..
+            },
+        ) => rec(a) && rec(b) && rec(c),
+        Some(Inst::Phi { incoming, .. }) => incoming
+            .iter()
+            .all(|&(_, u)| u == v || independent_of_param(func, u, p_idx, depth - 1)),
+        _ => false,
     }
 }
 
@@ -940,5 +1085,47 @@ mod tests {
                 f.insts[v as usize]
             );
         }
+    }
+
+    /// A `restrict`-qualified pointer parameter is disjoint from another
+    /// parameter, a file-scope object, and a frame slot, provided the other
+    /// address's index terms do not depend on the `restrict` parameter.
+    #[test]
+    fn restrict_pointer_parameters_disambiguate_independent_bases() {
+        let mut f = func(alloc::vec![
+            param(0), // 0: a (restrict)
+            param(1), // 1: b
+            Inst::ParamRef {
+                // 2: i
+                idx: 2,
+                kind: LoadKind::I32,
+            },
+            binop_i(BinOp::Shl, 2, 3),   // 3: i * 8
+            add(0, 3),                   // 4: a + i*8
+            add(1, 3),                   // 5: b + i*8
+            store(4, 0, StoreKind::I64), // 6: a[i] = ...
+            load(5, 0),                  // 7: b[i]
+            Inst::ImmData(80),           // 8: &glob
+            load(8, 0),                  // 9: glob
+            Inst::LocalAddr(-2),         // 10: &slot
+            load(10, 0),                 // 11: slot
+            // Derived expression `b + (a - b)` DOES depend on `a`:
+            Inst::Binop {
+                // 12: a - b
+                op: BinOp::Sub,
+                lhs: 0,
+                rhs: 1,
+            },
+            add(1, 12),  // 13: b + (a - b)
+            load(13, 0), // 14: *(b + (a - b))
+        ]);
+        // Without `restrict`, `a[i]` and `b[i]` may alias.
+        assert!(!apart(&f, 6, 7));
+        // Mark parameter 0 (`a`) as `restrict`.
+        f.restrict_params = 1 << 0;
+        assert!(apart(&f, 6, 7));
+        assert!(apart(&f, 6, 9));
+        assert!(apart(&f, 6, 11));
+        assert!(!apart(&f, 6, 14));
     }
 }

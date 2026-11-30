@@ -2178,6 +2178,16 @@ impl Compiler {
             ret_ty_for_finish,
             alloca_top_slot_finish,
         );
+        let mut restrict_params = 0u64;
+        for (p, &idx) in params.indices.iter().enumerate().take(64) {
+            let sym = &self.symbols[idx];
+            if super::types::is_pointer_ty(sym.type_) && sym.binding.decl_spelling.outer_restrict {
+                restrict_params |= 1u64 << p;
+            }
+        }
+        if let Some(ff) = self.finished_functions.last_mut() {
+            ff.restrict_params = restrict_params;
+        }
         self.current_function_name.clear();
         self.current_func_returns_void = false;
         self.current_func_variadic = false;

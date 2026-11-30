@@ -1176,10 +1176,15 @@ impl Compiler {
             // C99 6.7.5.3p7 + 6.7.5.2p1: `[`'s contents may be
             // prefixed by `static` and / or any type qualifier
             // (`const` / `volatile` / `restrict`) in a parameter
-            // declarator. The keywords are hints to the compiler;
-            // c5 doesn't act on them but consumes them so the
-            // dimension expression parses cleanly.
+            // declarator, where the outermost array derivation decays to
+            // a qualified pointer (`T p[restrict]`).
+            if param_ctx {
+                self.pending.declarator_outer_restrict = false;
+            }
             while self.lex.tk == Token::Static || self.lex.tk == Token::TypeQual {
+                if param_ctx && self.lex.tk == Token::TypeQual {
+                    self.pending.declarator_outer_restrict |= self.lex_is_restrict_qual();
+                }
                 self.next()?;
             }
             if self.lex.tk == ']' {

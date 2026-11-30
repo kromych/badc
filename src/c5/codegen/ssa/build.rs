@@ -240,6 +240,7 @@ impl SsaBuilder {
             no_instrument: false,
             no_stack_protector: false,
             const_params: 0,
+            restrict_params: 0,
             insts: Vec::new(),
             inst_src: Vec::new(),
             blocks: Vec::new(),
@@ -479,6 +480,10 @@ impl SsaBuilder {
     /// (`__attribute__((ms_abi))` / `((sysv_abi))`).
     pub(crate) fn set_conv(&mut self, conv: crate::c5::codegen::CallConv) {
         self.func.conv = conv;
+    }
+
+    pub(crate) fn set_restrict_params(&mut self, mask: u64) {
+        self.func.restrict_params = mask;
     }
 
     /// Enable the register-divisor modulo split. See [`Self::binop`].

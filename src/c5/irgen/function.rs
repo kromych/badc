@@ -222,6 +222,7 @@ impl<'a> ParamEntry<'a> {
         let hidden = ret_outptr && matches!(abi_target, Target::LinuxX64 | Target::WindowsX64);
         let shift = usize::from(hidden);
         b.set_n_params(shift + fun.n_params);
+        b.set_restrict_params(fun.restrict_params.checked_shl(shift as u32).unwrap_or(0));
         let host_abi = !fun.is_variadic && (!ret_outptr || hidden);
         // A small aggregate parameter arrives in argument registers
         // rather than by the caller's address (AAPCS64 6.8.2), and takes

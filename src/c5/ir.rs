@@ -2757,6 +2757,9 @@ pub(crate) struct FunctionSsa {
     /// argument register has no reader left, so the entry spill of
     /// their frame cell buys nothing. Indices past 63 are not tracked.
     pub const_params: u64,
+    /// Bit `i` set when SSA parameter `i` (`Inst::ParamRef { idx: i }`, 0..64)
+    /// was declared `restrict` (C99 6.7.3.1).
+    pub restrict_params: u64,
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
@@ -3374,6 +3377,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             no_instrument: _,
             no_stack_protector: _,
             const_params: _,
+            restrict_params: _,
             insts,
             inst_src: _,
             blocks: _,

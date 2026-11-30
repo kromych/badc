@@ -443,12 +443,15 @@ impl Compiler {
             // peeking for `,` or `)`.
             let mut ty = base;
             let mut leading_ptr_count = 0;
+            let mut leading_outer_restrict = false;
             while self.lex.tk == Token::MulOp {
                 self.next()?;
                 ty = self.ptr_level(ty);
                 leading_ptr_count += 1;
+                leading_outer_restrict = false;
                 let mut uptr = false;
                 while self.lex.tk == Token::TypeQual {
+                    leading_outer_restrict |= self.lex_is_restrict_qual();
                     ty = self.apply_pointer_qualifier(ty, &mut uptr)?;
                 }
             }
@@ -559,6 +562,9 @@ impl Compiler {
             // type but don't bind any symbol.
             self.pending.param_decl_context = true;
             let (param_idx, mut full_ty, array_size, _) = self.parse_declarator(ty)?;
+            if full_ty == ty && array_size == 0 && leading_ptr_count > 0 {
+                self.pending.declarator_outer_restrict = leading_outer_restrict;
+            }
             if implicit_int {
                 self.report_implicit_int(ImplicitInt::Declarator(param_idx), param_at)?;
             }

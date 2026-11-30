@@ -927,6 +927,9 @@ pub(crate) struct FinishedFunction {
     /// scalar / pointer / unhandled shape -- the walker
     /// skips the entry-Mcpy for those.
     pub param_local_slots: alloc::vec::Vec<i64>,
+    /// Bit `i` set when declared parameter `i` (0..64) has `restrict` on its
+    /// outermost pointer derivation (`T *restrict p` or `T p[restrict]`).
+    pub restrict_params: u64,
     /// True when the declared return type is a struct value
     /// (`struct T` rather than `struct T *`). Walker uses
     /// this to lower `return s;` as the C99 ABI's
@@ -1527,6 +1530,7 @@ impl crate::c5::layout::DataOffsets for FinishedFunction {
             param_tys: _,
             param_arrival_tys: _,
             param_local_slots: _,
+            restrict_params: _,
             returns_struct: _,
             return_struct_size: _,
             return_ty: _,

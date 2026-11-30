@@ -135,7 +135,9 @@ fn plan(func: &FunctionSsa, alloc: &Allocation) -> Vec<Run> {
                 continue;
             }
             // A skipped instruction reads nothing (`spill_traffic` alike).
-            if matches!(inst, Inst::Phi { .. })
+            // An `AggParts` part is read at its call, a barrier, which
+            // names it in its `parts`.
+            if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. })
                 || super::emit_common::is_dead_pure_counts(func, inst, idx, &alloc.use_counts)
             {
                 continue;
@@ -226,7 +228,8 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
         runs.iter().map(|r| rewrite.remap[r.src as usize]).collect();
     let mut readers: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
     for (i, inst) in func.insts.iter().enumerate() {
-        if matches!(inst, Inst::Phi { .. }) {
+        // An `AggParts` part keeps the value its call's `parts` names.
+        if matches!(inst, Inst::Phi { .. } | Inst::AggParts { .. }) {
             continue;
         }
         inst.for_each_operand(|op| {
@@ -798,6 +801,50 @@ mod tests {
         });
         assert_eq!(phi_in.expect("phi survives")[0].1, 0, "edge use keeps v0");
         assert_eq!(last_store, Some(cp[0]), "the in-block use takes the copy");
+    }
+
+    fn parts_of(parts: Vec<ValueId>) -> Inst {
+        Inst::AggParts {
+            desc: 0,
+            parts,
+            fp_mask: crate::c5::ir::FpMask::EMPTY,
+        }
+    }
+
+    /// An `AggParts` part is read at its call, which the call's `parts`
+    /// names, so two reads of a spilled value by one `AggParts` plan no run:
+    /// a copy there would end its range before the call moves the part.
+    #[test]
+    fn an_aggregate_part_is_no_use_ahead_of_its_call() {
+        let f = func_with(
+            vec![load(), parts_of(vec![0, 0]), store_of(0), store_of(0)],
+            vec![block(0..4, Terminator::Return(None))],
+        );
+        let runs = plan(&f, &alloc_spilling_v0(4));
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].first, runs[0].last), (2, 3));
+    }
+
+    /// An `AggParts` inside a run's window keeps reading the value its
+    /// call names; the run's other uses take the copy.
+    #[test]
+    fn an_aggregate_part_inside_the_window_is_not_rewritten() {
+        let mut f = func_with(
+            vec![load(), store_of(0), parts_of(vec![0]), store_of(0)],
+            vec![block(0..4, Terminator::Return(None))],
+        );
+        let runs = plan(&f, &alloc_spilling_v0(4));
+        assert_eq!(runs.len(), 1);
+        apply(&mut f, &runs);
+        let cp = copies(&f);
+        assert_eq!(cp.len(), 1);
+        for inst in &f.insts {
+            match inst {
+                Inst::AggParts { parts, .. } => assert_eq!(parts, &[0], "the part keeps v0"),
+                Inst::StoreLocal { value, .. } => assert_eq!(*value, cp[0]),
+                _ => {}
+            }
+        }
     }
 
     /// The rewrite keeps the tape's order and every block's extent, so

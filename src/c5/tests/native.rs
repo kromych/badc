@@ -1284,19 +1284,7 @@ fn fixture_parity_with_values_crowded_out() {
 /// Every fixture at -O0 or -O, built under `label`, with the crowd bounds
 /// of `crowd` when it gives them.
 fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize)>) {
-    let opts = match optimize {
-        true => NativeOptions::new().with_optimize(),
-        false => NativeOptions::default(),
-    };
-    let failures = super::parity_failures(NATIVE_FIXTURES, |name, expected| {
-        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
-        let outcome = match crowd {
-            Some(bounds) => super::crowded(bounds, build),
-            None => build(),
-        };
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
-    });
+    let failures = failures_under(NATIVE_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
         "{} of {} native fixtures regressed under {label}:\n  {}",
@@ -1304,6 +1292,36 @@ fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize
         NATIVE_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
+}
+
+/// [`super::fixture_tables::report_unverified`] for this runner.
+#[test]
+#[ignore = "a report, run by hand with --ignored --nocapture"]
+fn unverified_fixtures_report() {
+    super::fixture_tables::report_unverified(super::fixture_tables::NATIVE, failures_under);
 }
 
 /// [`BADC_FIXTURES`], at -O0 and -O.

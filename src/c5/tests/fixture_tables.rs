@@ -70,6 +70,7 @@ pub(super) const ELF_X64: u8 = 1 << 2;
 pub(super) const PE_X64: u8 = 1 << 3;
 pub(super) const PE_ARM64: u8 = 1 << 4;
 pub(super) const JIT: u8 = 1 << 5;
+const ALL: u8 = NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64 | JIT;
 
 /// One fixture: the exit status every runner expects of it, and the
 /// runners it does not run on.
@@ -80,8 +81,9 @@ pub(super) struct Fixture {
     /// Runners it has not been run on: no one has shown the status holds
     /// there. [`UNVERIFIED`] pins how many there are.
     pub unverified: u8,
-    /// Runners it is kept off, and why.
-    pub skipped: (u8, &'static str),
+    /// Runners it is kept off, and why: up to three reasons, each with the
+    /// runners it holds for.
+    pub skipped: [(u8, &'static str); 3],
 }
 
 pub(super) const fn row(name: &'static str, exit: i32) -> Fixture {
@@ -89,13 +91,13 @@ pub(super) const fn row(name: &'static str, exit: i32) -> Fixture {
         name,
         exit,
         unverified: 0,
-        skipped: (0, ""),
+        skipped: [(0, ""); 3],
     }
 }
 
 /// A fixture no runner has run: its status is not known to any.
 pub(super) const fn unrun(name: &'static str) -> Fixture {
-    row(name, 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64 | JIT)
+    row(name, 0).unverified(ALL)
 }
 
 impl Fixture {
@@ -105,12 +107,20 @@ impl Fixture {
     }
 
     pub(super) const fn skip(mut self, runners: u8, why: &'static str) -> Fixture {
-        self.skipped = (runners, why);
+        let mut at = 0;
+        while self.skipped[at].0 != 0 {
+            at += 1;
+        }
+        self.skipped[at] = (runners, why);
         self
     }
 
+    const fn kept_off(&self) -> u8 {
+        self.skipped[0].0 | self.skipped[1].0 | self.skipped[2].0
+    }
+
     const fn runs_on(&self, runner: u8) -> bool {
-        (self.unverified | self.skipped.0) & runner == 0
+        (self.unverified | self.kept_off()) & runner == 0
     }
 }
 
@@ -2588,6 +2598,48 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (JIT, 774),
 ];
 
+/// The rows whose status `runner` has not been shown to return. A row no
+/// runner has run has no status yet.
+fn unverified_on(runner: u8) -> Vec<(&'static str, i32)> {
+    (FIXTURES.iter())
+        .filter(|f| f.unverified & runner != 0 && f.unverified != ALL)
+        .map(|f| (f.name, f.exit))
+        .collect()
+}
+
+/// A runner's `#[ignore]`d report: the rows of [`unverified_on`] built at
+/// -O0 and at -O, each also the way [`super::crowded`] compiles, by
+/// `failures`, whose messages begin with the fixture's name. Prints `RUNS
+/// name` for a row that returns its status every way, which can leave the
+/// runner's unverified list, and `FAILS` with the first message of each
+/// other row, which is the reason its skip states.
+pub(super) fn report_unverified(
+    runner: u8,
+    failures: impl Fn(&[(&str, i32)], &'static str, bool, Option<(usize, usize)>) -> Vec<String>,
+) {
+    let corpus = unverified_on(runner);
+    let crowd = Some((4, 6));
+    let levels = [
+        ("-O0u", false, None),
+        ("-Ou", true, None),
+        ("-O0cu", false, crowd),
+        ("-Ocu", true, crowd),
+    ];
+    let failed: Vec<String> = (levels.into_iter())
+        .flat_map(|(label, optimize, crowd)| failures(&corpus, label, optimize, crowd))
+        .collect();
+    for (name, _) in &corpus {
+        let named = |m: &&String| {
+            m.strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with(' '))
+        };
+        match failed.iter().find(named) {
+            None => println!("RUNS {name}"),
+            Some(m) => println!("FAILS {}", m.replace('\n', " | ")),
+        }
+    }
+}
+
 /// Fixtures the JIT declines rather than runs, so the exit-code tables
 /// above cannot express them. Each must fail to load with a diagnostic
 /// naming the construct; `super::jit::unsupported_fixtures_are_refused`
@@ -2775,18 +2827,12 @@ fn the_unverified_counts_are_the_pinned_ones() {
         assert_eq!(n, pinned, "runner mask {runner:#x}");
     }
     for f in FIXTURES {
-        let (runners, why) = f.skipped;
-        assert_eq!(
-            runners == 0,
-            why.is_empty(),
-            "{}: a skip states its reason",
-            f.name
-        );
-        assert_eq!(
-            f.unverified & runners,
-            0,
-            "{}: unverified and skipped",
-            f.name
-        );
+        let mut seen = f.unverified;
+        for (runners, why) in f.skipped {
+            let stated = runners == 0 || !why.is_empty();
+            assert!(stated, "{}: a skip states its reason", f.name);
+            assert_eq!(seen & runners, 0, "{}: a runner is off it twice", f.name);
+            seen |= runners;
+        }
     }
 }

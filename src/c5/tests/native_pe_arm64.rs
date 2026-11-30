@@ -771,19 +771,7 @@ fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize
         eprintln!("skip fixture parity ({label}): no PE runner on this host");
         return;
     }
-    let opts = match optimize {
-        true => NativeOptions::new().with_optimize(),
-        false => NativeOptions::default(),
-    };
-    let failures = super::parity_failures(NATIVE_PE_ARM64_FIXTURES, |name, expected| {
-        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
-        let outcome = match crowd {
-            Some(bounds) => super::crowded(bounds, build),
-            None => build(),
-        };
-        (!outcome.matches(*expected))
-            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
-    });
+    let failures = failures_under(NATIVE_PE_ARM64_FIXTURES, label, optimize, crowd);
     assert!(
         failures.is_empty(),
         "{} of {} PE/aarch64 fixtures regressed under {label}:\n  {}",
@@ -791,6 +779,39 @@ fn parity_under(label: &'static str, optimize: bool, crowd: Option<(usize, usize
         NATIVE_PE_ARM64_FIXTURES.len(),
         failures.join("\n  ")
     );
+}
+
+/// The failures of `corpus` at -O0 or -O, built under `label`, with the
+/// crowd bounds of `crowd` when it gives them.
+fn failures_under(
+    corpus: &[(&str, i32)],
+    label: &'static str,
+    optimize: bool,
+    crowd: Option<(usize, usize)>,
+) -> Vec<String> {
+    let opts = match optimize {
+        true => NativeOptions::new().with_optimize(),
+        false => NativeOptions::default(),
+    };
+    super::parity_failures(corpus, |name, expected| {
+        let build = || build_and_run_fixture_with_options(name, opts.clone(), label);
+        let outcome = match crowd {
+            Some(bounds) => super::crowded(bounds, build),
+            None => build(),
+        };
+        (!outcome.matches(*expected))
+            .then(|| format!("{name} ({label}): expected exit {expected}, got {outcome:?}"))
+    })
+}
+
+/// [`super::fixture_tables::report_unverified`] for this runner.
+#[test]
+#[ignore = "a report, run by hand with --ignored --nocapture"]
+fn unverified_fixtures_report() {
+    if !host_can_run_pe() {
+        return;
+    }
+    super::fixture_tables::report_unverified(super::fixture_tables::PE_ARM64, failures_under);
 }
 
 /// `RtlVirtualUnwind` walks frames built under `-mbranch-protection=bti`,

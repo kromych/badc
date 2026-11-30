@@ -2350,100 +2350,111 @@ fn fold_direct_slot_accesses(func: &mut FunctionSsa) {
     }
 }
 
-fn promote(func: &mut FunctionSsa) -> Vec<i64> {
-    // Opt out of promotion for A/B measurement against the unpromoted
-    // frame-slot codegen. Diagnostic only: read under the `codegen_test`
-    // feature so a production build never consults the environment.
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_NO_MEM2REG").is_ok() {
-        return Vec::new();
+/// Insert a phi at each iterated-dominance-frontier block of a promoted
+/// slot that needs one. Gives, by block, the slots and their phis.
+fn promoted_phis(
+    func: &mut FunctionSsa,
+    (phi_blocks, fp_slot_kind): (
+        &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+        &alloc::collections::BTreeMap<i64, LoadKind>,
+    ),
+    slots: &BTreeSet<i64>,
+    phi_promote: bool,
+) -> Vec<Vec<(i64, ValueId)>> {
+    let phi_id_at: alloc::collections::BTreeMap<(BlockId, i64), ValueId> = if phi_promote {
+        let promoted_phi_blocks: alloc::collections::BTreeMap<i64, BTreeSet<BlockId>> = phi_blocks
+            .iter()
+            .filter(|(s, _)| slots.contains(s))
+            .map(|(s, b)| (*s, b.clone()))
+            .collect();
+        // An FP-classed slot's phi carries its FP `LoadKind` so
+        // `result_kind` classes the phi in the FP register file; every
+        // other slot uses the full-width integer kind (a narrow-load
+        // slot extends the reaching value at each load, on top of an
+        // `I64` phi).
+        let phi_slot_kind: alloc::collections::BTreeMap<i64, LoadKind> = promoted_phi_blocks
+            .keys()
+            .map(|s| (*s, fp_slot_kind.get(s).copied().unwrap_or(LoadKind::I64)))
+            .collect();
+        insert_phis(func, &promoted_phi_blocks, &phi_slot_kind)
+    } else {
+        alloc::collections::BTreeMap::new()
+    };
+    let mut phis_at: Vec<Vec<(i64, ValueId)>> = alloc::vec![Vec::new(); func.blocks.len()];
+    for ((b, slot), id) in &phi_id_at {
+        phis_at[*b as usize].push((*slot, *id));
     }
-    let _ = split_address_phi_loads(func);
-    fold_direct_slot_accesses(func);
-    // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
-    // locals and the allocator spills are then frame-pointer-relative
-    // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached
-    // through `Alloca` / `AllocaSave` / `AllocaRestore` SSA values, not
-    // a promotable slot. Address-free slots are therefore disjoint from
-    // the dynamic region and promote safely (`candidate_slots` already
-    // excludes the reserved slot), so such a local's constant reaches
-    // an `"i"` asm operand.
-    copy_words(func);
-    let candidates = candidate_slots(func);
-    if candidates.is_empty() {
-        return Vec::new();
-    }
-    let escape = SlotEscape::new(func, &candidates);
-    let access = slot_accesses(func, &candidates, &escape);
-    // A slot whose every load sits past its escape has nothing to
-    // promote. A write-only address-free slot stays for the dead-store
-    // neutralization below.
-    let promotable: BTreeSet<i64> = candidates
-        .into_iter()
-        .filter(|s| access[s].has_load || !escape.escapes(*s))
-        .collect();
-    if promotable.is_empty() {
-        return Vec::new();
-    }
-    // A slot live into the entry block is read on some path no store
-    // reaches. An automatic object's read there yields an indeterminate
-    // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
-    // parameter cell, or storage the prologue or a call fills, holds a
-    // value no instruction stores and stays in memory.
-    let live = slot_live_in_sets(func, &promotable, &escape);
-    let filled = filled_locals(func);
-    let promotable: BTreeSet<i64> = promotable
-        .into_iter()
-        .filter(|&s| !(live.contains(0, s) && (s >= 0 || filled.contains(&s))))
-        .collect();
-    if promotable.is_empty() {
-        return Vec::new();
-    }
-    // Write-only address-free slots: every store is dead per C99
-    // 6.2.4p2 (the slot's value is never observed). Neutralize each
-    // such store to `Inst::Imm(0)`; the dead-pure check in the emit
-    // drops it, the frame slot remains allocated by the prologue but
-    // costs no per-call memory traffic.
-    let dead_slots: BTreeSet<i64> = promotable
-        .iter()
-        .filter(|s| access[s].has_store && !access[s].has_load)
-        .copied()
-        .collect();
-    if !dead_slots.is_empty() {
-        for inst in func.insts.iter_mut() {
-            if let Inst::StoreLocal { disp: 0, off, .. } = inst
-                && dead_slots.contains(off)
-            {
-                *inst = Inst::Imm(0);
-            }
+    phis_at
+}
+
+/// The children of each block in the dominator tree `idom` describes.
+fn dom_children(idom: &[BlockId]) -> Vec<Vec<BlockId>> {
+    let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); idom.len()];
+    for (b, &id) in idom.iter().enumerate() {
+        if id != NO_BLOCK && id as usize != b {
+            children[id as usize].push(b as BlockId);
         }
     }
-    let idom = dominators(func);
-    let df = dominance_frontiers(func, &idom);
-    let phi_blocks = phi_placement(func, &promotable, &df, &live);
-    // A label's phi moves run at the end of each indirect branch, on its
-    // other edges too; `split_crit_edges` isolates them for one branch only,
-    // so a slot merging at a label two branches reach stays in memory.
-    let label_merges: BTreeSet<i64> = if func.indirect_branches().nth(1).is_some() {
-        phi_blocks
+    children
+}
+
+/// Under `codegen_test`, the counts `BADC_MEM2REG_STATS` asks for and the
+/// slots `BADC_DUMP_MEM2REG` asks for.
+#[allow(unused_variables)]
+fn report_promotion(
+    func: &FunctionSsa,
+    promotable: &BTreeSet<i64>,
+    phi_blocks: &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+    slots: &BTreeSet<i64>,
+) {
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_MEM2REG_STATS").is_ok() {
+        let phi_gated = promotable
             .iter()
-            .filter(|(_, bs)| bs.iter().any(|b| func.computed_goto_targets.contains(b)))
-            .map(|(&s, _)| s)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
-    // Multi-block merges promote through an SSA phi at each join: the
-    // per-arch emit reads `Inst::Phi` and emits the predecessor-exit
-    // moves the parallel-copy lowering expects, and the allocator
-    // coalesces each phi class through the interference-checked
-    // congruence. The per-thread override lets a test force the
-    // pre-promotion frame-slot lowering for an A/B comparison without
-    // touching a sibling test on another thread.
-    #[cfg(feature = "std")]
-    let phi_promote = phi_promote_override().unwrap_or(true);
-    #[cfg(not(feature = "std"))]
-    let phi_promote = true;
+            .filter(|s| phi_blocks.contains_key(s))
+            .count();
+        eprintln!(
+            "mem2reg-stats: promotable={} phi_gated={phi_gated} promoted={}",
+            promotable.len(),
+            slots.len()
+        );
+    }
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_DUMP_MEM2REG").is_ok() {
+        eprintln!(
+            "mem2reg: fn {} ent_pc={} promoting slots {:?}",
+            func.name, func.ent_pc, slots
+        );
+    }
+}
+
+/// The promoted slots and the form the rename takes each one's values
+/// in: a narrow integer extended at each load, a floating-point slot's
+/// kind, a slot reused at several widths, and a slot read in both register
+/// files.
+struct SlotForms {
+    slots: BTreeSet<i64>,
+    narrow_load: alloc::collections::BTreeMap<i64, LoadKind>,
+    fp_slot_kind: alloc::collections::BTreeMap<i64, LoadKind>,
+    mixed_slots: BTreeSet<i64>,
+    bits: alloc::collections::BTreeMap<i64, SlotClass>,
+}
+
+/// Decide [`SlotForms`] for the `promotable` slots. A double stored into an
+/// integer-file slot is rewritten to the cast in place.
+fn slot_forms(
+    func: &mut FunctionSsa,
+    (promotable, escape, access): (
+        &BTreeSet<i64>,
+        &SlotEscape,
+        &alloc::collections::BTreeMap<i64, SlotAccess>,
+    ),
+    (phi_blocks, label_merges): (
+        &alloc::collections::BTreeMap<i64, BTreeSet<BlockId>>,
+        &BTreeSet<i64>,
+    ),
+    phi_promote: bool,
+) -> SlotForms {
     // Slots read at one narrow width promote by extending the reaching
     // value at each load; full-width I64 slots redirect the load to
     // the value directly. An FP-classed slot (all stores produce a
@@ -2553,69 +2564,137 @@ fn promote(func: &mut FunctionSsa) -> Vec<i64> {
     // only prunes FP slots excluded by an earlier filter such as the
     // phi-promote gate).
     fp_slot_kind.retain(|s, _| slots.contains(s));
+    SlotForms {
+        slots,
+        narrow_load,
+        fp_slot_kind,
+        mixed_slots,
+        bits,
+    }
+}
+
+fn promote(func: &mut FunctionSsa) -> Vec<i64> {
+    // Opt out of promotion for A/B measurement against the unpromoted
+    // frame-slot codegen. Diagnostic only: read under the `codegen_test`
+    // feature so a production build never consults the environment.
+    #[cfg(feature = "codegen_test")]
+    if std::env::var("BADC_NO_MEM2REG").is_ok() {
+        return Vec::new();
+    }
+    let _ = split_address_phi_loads(func);
+    fold_direct_slot_accesses(func);
+    // A non-zero `AllocaInit` moves sp at runtime, but both the fixed
+    // locals and the allocator spills are then frame-pointer-relative
+    // (`Frame::dynamic_sp`); only the alloca storage rides sp, reached
+    // through `Alloca` / `AllocaSave` / `AllocaRestore` SSA values, not
+    // a promotable slot. Address-free slots are therefore disjoint from
+    // the dynamic region and promote safely (`candidate_slots` already
+    // excludes the reserved slot), so such a local's constant reaches
+    // an `"i"` asm operand.
+    copy_words(func);
+    let candidates = candidate_slots(func);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let escape = SlotEscape::new(func, &candidates);
+    let access = slot_accesses(func, &candidates, &escape);
+    // A slot whose every load sits past its escape has nothing to
+    // promote. A write-only address-free slot stays for the dead-store
+    // neutralization below.
+    let promotable: BTreeSet<i64> = candidates
+        .into_iter()
+        .filter(|s| access[s].has_load || !escape.escapes(*s))
+        .collect();
+    if promotable.is_empty() {
+        return Vec::new();
+    }
+    // A slot live into the entry block is read on some path no store
+    // reaches. An automatic object's read there yields an indeterminate
+    // value (C99 6.2.4p5, 6.7.8p10), which the rename supplies; a
+    // parameter cell, or storage the prologue or a call fills, holds a
+    // value no instruction stores and stays in memory.
+    let live = slot_live_in_sets(func, &promotable, &escape);
+    let filled = filled_locals(func);
+    let promotable: BTreeSet<i64> = promotable
+        .into_iter()
+        .filter(|&s| !(live.contains(0, s) && (s >= 0 || filled.contains(&s))))
+        .collect();
+    if promotable.is_empty() {
+        return Vec::new();
+    }
+    // Write-only address-free slots: every store is dead per C99
+    // 6.2.4p2 (the slot's value is never observed). Neutralize each
+    // such store to `Inst::Imm(0)`; the dead-pure check in the emit
+    // drops it, the frame slot remains allocated by the prologue but
+    // costs no per-call memory traffic.
+    let dead_slots: BTreeSet<i64> = promotable
+        .iter()
+        .filter(|s| access[s].has_store && !access[s].has_load)
+        .copied()
+        .collect();
+    if !dead_slots.is_empty() {
+        for inst in func.insts.iter_mut() {
+            if let Inst::StoreLocal { disp: 0, off, .. } = inst
+                && dead_slots.contains(off)
+            {
+                *inst = Inst::Imm(0);
+            }
+        }
+    }
+    let idom = dominators(func);
+    let df = dominance_frontiers(func, &idom);
+    let phi_blocks = phi_placement(func, &promotable, &df, &live);
+    // A label's phi moves run at the end of each indirect branch, on its
+    // other edges too; `split_crit_edges` isolates them for one branch only,
+    // so a slot merging at a label two branches reach stays in memory.
+    let label_merges: BTreeSet<i64> = if func.indirect_branches().nth(1).is_some() {
+        phi_blocks
+            .iter()
+            .filter(|(_, bs)| bs.iter().any(|b| func.computed_goto_targets.contains(b)))
+            .map(|(&s, _)| s)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    // Multi-block merges promote through an SSA phi at each join: the
+    // per-arch emit reads `Inst::Phi` and emits the predecessor-exit
+    // moves the parallel-copy lowering expects, and the allocator
+    // coalesces each phi class through the interference-checked
+    // congruence. The per-thread override lets a test force the
+    // pre-promotion frame-slot lowering for an A/B comparison without
+    // touching a sibling test on another thread.
+    #[cfg(feature = "std")]
+    let phi_promote = phi_promote_override().unwrap_or(true);
+    #[cfg(not(feature = "std"))]
+    let phi_promote = true;
+    let SlotForms {
+        slots,
+        narrow_load,
+        fp_slot_kind,
+        mixed_slots,
+        bits,
+    } = slot_forms(
+        func,
+        (&promotable, &escape, &access),
+        (&phi_blocks, &label_merges),
+        phi_promote,
+    );
     // A slot that needs a join phi (its definition reaches a merge
     // from more than one block) is not promoted by the redirect; count
     // these to size the remaining opportunity.
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_MEM2REG_STATS").is_ok() {
-        let phi_gated = promotable
-            .iter()
-            .filter(|s| phi_blocks.contains_key(s))
-            .count();
-        eprintln!(
-            "mem2reg-stats: promotable={} phi_gated={phi_gated} promoted={}",
-            promotable.len(),
-            slots.len()
-        );
-    }
+    report_promotion(func, &promotable, &phi_blocks, &slots);
     if slots.is_empty() {
         return Vec::new();
     }
-    #[cfg(feature = "codegen_test")]
-    if std::env::var("BADC_DUMP_MEM2REG").is_ok() {
-        eprintln!(
-            "mem2reg: fn {} ent_pc={} promoting slots {:?}",
-            func.name, func.ent_pc, slots
-        );
-    }
 
     // Phi insertion at iterated-dominance-frontier blocks, for the
-    // promoted slots that need it. `phi_id_at[(b, slot)]` is the new
-    // `Inst::Phi` value-id at block `b`'s head; `phis_at[b]` is the
-    // same lookup keyed by block, populated for O(1) iteration at
-    // block entry and at the predecessor-exit `incoming` push below.
-    let n = func.blocks.len();
-    let phi_id_at: alloc::collections::BTreeMap<(BlockId, i64), ValueId> = if phi_promote {
-        let promoted_phi_blocks: alloc::collections::BTreeMap<i64, BTreeSet<BlockId>> = phi_blocks
-            .iter()
-            .filter(|(s, _)| slots.contains(s))
-            .map(|(s, b)| (*s, b.clone()))
-            .collect();
-        // An FP-classed slot's phi carries its FP `LoadKind` so
-        // `result_kind` classes the phi in the FP register file; every
-        // other slot uses the full-width integer kind (a narrow-load
-        // slot extends the reaching value at each load, on top of an
-        // `I64` phi).
-        let phi_slot_kind: alloc::collections::BTreeMap<i64, LoadKind> = promoted_phi_blocks
-            .keys()
-            .map(|s| (*s, fp_slot_kind.get(s).copied().unwrap_or(LoadKind::I64)))
-            .collect();
-        insert_phis(func, &promoted_phi_blocks, &phi_slot_kind)
-    } else {
-        alloc::collections::BTreeMap::new()
-    };
-    let mut phis_at: Vec<Vec<(i64, ValueId)>> = alloc::vec![Vec::new(); n];
-    for ((b, slot), id) in &phi_id_at {
-        phis_at[*b as usize].push((*slot, *id));
-    }
+    // promoted slots that need it: `phis_at[b]` holds the slots and their
+    // phis at block `b`'s head, read at block entry and at the
+    // predecessor-exit `incoming` push below.
+    let phis_at = promoted_phis(func, (&phi_blocks, &fp_slot_kind), &slots, phi_promote);
 
     // Dominator-tree children, from idom.
-    let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
-    for (b, &id) in idom.iter().enumerate() {
-        if id != NO_BLOCK && id as usize != b {
-            children[id as usize].push(b as BlockId);
-        }
-    }
+    let children = dom_children(&idom);
 
     // A load no store reaches reads an indeterminate value (C99 6.2.4p5,
     // 6.7.8p10) and becomes `Inst::Undef` in place. A phi takes one over an

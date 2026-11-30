@@ -3571,6 +3571,22 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                 }
             },
         );
+        // Unified IPSCCP + purity lattice + memoized opportunistic CTFE to a
+        // fixed point: folds pure constant-argument calls and propagates
+        // return/parameter constants and ranges across the call graph.
+        pipeline.run("passes::ipsccp::run", &mut ssa_funcs, |funcs| {
+            let res = super::super::passes::ipsccp::run(funcs, program, target);
+            if res.rewrites > 0 {
+                for (pc, ranges) in res.param_ranges {
+                    param_ranges.entry(pc).or_insert(ranges);
+                }
+                super::super::passes::simplify_branches::run_with_const_data(
+                    funcs,
+                    program,
+                    &param_ranges,
+                );
+            }
+        });
     }
     // Re-run static DCE: inlining a static callee into its last caller,
     // and the branch fold dropping calls in unreachable arms, can leave

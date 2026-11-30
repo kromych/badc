@@ -1,0 +1,1043 @@
+//! Interprocedural Sparse Conditional Constant Propagation (IPSCCP) with a
+//! purity lattice and memoized opportunistic CTFE run to a fixed point.
+//!
+//! Solves two coupled lattices over all defined `FunctionSsa` bodies in a
+//! translation unit:
+//!
+//! 1. **Value lattice** (`Top > Int(i64) > Range(Range) > Bottom`) over every
+//!    integer SSA value, formal parameter, and function return value, tracked
+//!    optimistically over executable CFG edges so dead branches and
+//!    unreachable call sites do not pollute live parameters or phis.
+//! 2. **Purity lattice** (`Pure < ReadConstOnly < Impure`) over executable
+//!    blocks of each function, propagated upward across call edges.
+//!
+//! At each executable `Inst::Call` to a non-interposable defined function
+//! whose arguments are all `LatVal::Int(_)`, the solver opportunistically
+//! evaluates the call through `vm::run_ctfe_call` (memoized per `(ent_pc, args)`
+//! and bounded by per-call and per-TU step budgets). A trapping, impure, or
+//! budget-exceeding call simply falls back to the standard IPSCCP summary
+//! without emitting a diagnostic, preserving runtime behavior.
+
+use crate::c5::ir::CallOperands;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::ipa_const_param::escaping_functions;
+use super::value_range::{Range, UNIVERSE};
+use crate::c5::codegen::Target;
+use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
+use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId};
+use crate::c5::program::Program;
+use crate::c5::token::Token;
+use crate::c5::vm::{self, CtfeConfig, eval};
+
+/// Per-call SSA step cap for opportunistic `-O` CTFE (much tighter than
+/// explicit `constexpr` so compile time stays bounded).
+const CTFE_PER_CALL_STEPS: u64 = 16_384;
+/// Maximum recursion depth for opportunistic CTFE.
+const CTFE_DEPTH_LIMIT: usize = 64;
+/// Maximum distinct CTFE VM invocations per translation unit.
+const CTFE_MAX_CALLS_PER_TU: usize = 256;
+/// Maximum `Range -> Range` widenings on one lattice cell before widening to
+/// `Bottom`, guaranteeing strictly finite lattice height on loop phis.
+const MAX_RANGE_WIDENS: u8 = 4;
+
+/// Integer value lattice: `Top > Int(k) > Range(r) > Bottom`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LatVal {
+    /// Unreached / indeterminate.
+    Top,
+    /// Single known 64-bit integer register value.
+    Int(i64),
+    /// Known inclusive integer range (not a singleton, not `UNIVERSE`).
+    Range(Range),
+    /// Overdefined / varying.
+    Bottom,
+}
+
+impl LatVal {
+    fn join(self, other: LatVal, widens: &mut u8) -> LatVal {
+        match (self, other) {
+            (LatVal::Top, x) | (x, LatVal::Top) => x,
+            (LatVal::Bottom, _) | (_, LatVal::Bottom) => LatVal::Bottom,
+            (LatVal::Int(a), LatVal::Int(b)) if a == b => LatVal::Int(a),
+            (LatVal::Int(a), LatVal::Int(b)) => {
+                let r = Range::exact(a).hull(Range::exact(b));
+                if r.is_universe() {
+                    LatVal::Bottom
+                } else {
+                    LatVal::Range(r)
+                }
+            }
+            (LatVal::Range(r), LatVal::Int(a)) | (LatVal::Int(a), LatVal::Range(r)) => {
+                let merged = r.hull(Range::exact(a));
+                if merged == r {
+                    LatVal::Range(r)
+                } else if merged.is_universe() || *widens >= MAX_RANGE_WIDENS {
+                    LatVal::Bottom
+                } else {
+                    *widens += 1;
+                    LatVal::Range(merged)
+                }
+            }
+            (LatVal::Range(a), LatVal::Range(b)) => {
+                let merged = a.hull(b);
+                if merged == a {
+                    LatVal::Range(a)
+                } else if merged.is_universe() || *widens >= MAX_RANGE_WIDENS {
+                    LatVal::Bottom
+                } else {
+                    *widens += 1;
+                    LatVal::Range(merged)
+                }
+            }
+        }
+    }
+
+    fn as_range(self) -> Option<Range> {
+        match self {
+            LatVal::Int(k) => Some(Range::exact(k)),
+            LatVal::Range(r) => Some(r),
+            LatVal::Top | LatVal::Bottom => None,
+        }
+    }
+}
+
+/// Function purity lattice over executable blocks: `Pure < ReadConstOnly < Impure`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Purity {
+    Pure,
+    ReadConstOnly,
+    Impure,
+}
+
+impl Purity {
+    fn join(self, other: Purity) -> Purity {
+        if self >= other { self } else { other }
+    }
+}
+
+fn narrow_to_kind(k: i64, kind: LoadKind) -> Option<i64> {
+    match kind {
+        LoadKind::I64 => Some(k),
+        LoadKind::I32 => Some(k as i32 as i64),
+        LoadKind::U32 => Some(k as u32 as i64),
+        LoadKind::I16 => Some(k as i16 as i64),
+        LoadKind::U16 => Some(k as u16 as i64),
+        LoadKind::I8 => Some(k as i8 as i64),
+        LoadKind::U8 => Some(k as u8 as i64),
+        _ => None,
+    }
+}
+
+fn range_fits_kind(r: Range, kind: LoadKind) -> bool {
+    let (lo, hi) = r.bounds();
+    match kind {
+        LoadKind::I64 => true,
+        LoadKind::I32 => lo >= i32::MIN as i128 && hi <= i32::MAX as i128,
+        LoadKind::U32 => lo >= 0 && hi <= u32::MAX as i128,
+        LoadKind::I16 => lo >= i16::MIN as i128 && hi <= i16::MAX as i128,
+        LoadKind::U16 => lo >= 0 && hi <= u16::MAX as i128,
+        LoadKind::I8 => lo >= i8::MIN as i128 && hi <= i8::MAX as i128,
+        LoadKind::U8 => lo >= 0 && hi <= u8::MAX as i128,
+        _ => false,
+    }
+}
+
+fn is_int_value(func: &FunctionSsa, v: ValueId) -> bool {
+    let idx = v as usize;
+    let Some(inst) = func.insts.get(idx) else {
+        return false;
+    };
+    !func.f32_values.get(idx).copied().unwrap_or(false) && !produces_fp_result(inst)
+}
+
+/// Per-function solver state.
+struct FuncState {
+    block_exec: Vec<bool>,
+    edge_exec: BTreeSet<(BlockId, BlockId)>,
+    values: Vec<LatVal>,
+    value_widens: Vec<u8>,
+    param_vals: Vec<LatVal>,
+    param_widens: Vec<u8>,
+    ret_val: LatVal,
+    ret_widens: u8,
+    purity: Purity,
+    /// `ValueId` -> owning `BlockId`.
+    inst_block: Vec<BlockId>,
+    /// Intra-function def-use edges (`v` -> instructions that read `v`).
+    val_users: Vec<Vec<ValueId>>,
+    /// Blocks whose terminator reads `v`.
+    term_users: Vec<Vec<BlockId>>,
+    /// `param_idx` -> `Inst::ParamRef` instructions reading that parameter.
+    param_refs: Vec<Vec<ValueId>>,
+    /// Call sites in other functions whose result depends on this function's
+    /// return value: `(caller_idx, call_val_id)`.
+    ret_dependents: Vec<(usize, ValueId)>,
+    /// Call sites whose caller purity depends on this function's purity.
+    purity_dependents: Vec<usize>,
+    /// Call sites in this function that were folded by opportunistic CTFE.
+    ctfe_folded: BTreeSet<ValueId>,
+    /// Bitmask of parameters read via `ParamRef { kind: LoadKind::I64 }`.
+    raw_i64_params: u64,
+    /// True if all callers of this function are visible in `funcs`.
+    closed_callers: bool,
+    /// True if this function cannot be preempted at link/load time.
+    non_interposable: bool,
+}
+
+impl FuncState {
+    fn new(
+        func: &FunctionSsa,
+        closed_callers: bool,
+        non_interposable: bool,
+    ) -> Self {
+        let n_insts = func.insts.len();
+        let n_blocks = func.blocks.len();
+        let mut inst_block = vec![0u32; n_insts];
+        let mut val_users: Vec<Vec<ValueId>> = vec![Vec::new(); n_insts];
+        let mut term_users: Vec<Vec<BlockId>> = vec![Vec::new(); n_insts];
+        let mut param_refs: Vec<Vec<ValueId>> = vec![Vec::new(); func.n_params];
+        let mut raw_i64_params: u64 = 0;
+
+        for (bi, b) in func.blocks.iter().enumerate() {
+            let bid = bi as BlockId;
+            for v in b.inst_range.clone() {
+                let vi = v as usize;
+                inst_block[vi] = bid;
+                let inst = &func.insts[vi];
+                if let Inst::ParamRef { idx, kind } = *inst {
+                    if (idx as usize) < param_refs.len() {
+                        param_refs[idx as usize].push(v);
+                    }
+                    if idx < 64 && matches!(kind, LoadKind::I64) {
+                        raw_i64_params |= 1u64 << idx;
+                    }
+                }
+                inst.for_each_operand(|op| {
+                    if (op as usize) < n_insts {
+                        val_users[op as usize].push(v);
+                    }
+                });
+            }
+            b.terminator.for_each_operand(|op| {
+                if (op as usize) < n_insts {
+                    term_users[op as usize].push(bid);
+                }
+            });
+        }
+
+        let initial_param = if closed_callers {
+            LatVal::Top
+        } else {
+            LatVal::Bottom
+        };
+        let initial_purity = if func.fenv_access || func.is_naked || !non_interposable {
+            Purity::Impure
+        } else {
+            Purity::Pure
+        };
+
+        Self {
+            block_exec: vec![false; n_blocks],
+            edge_exec: BTreeSet::new(),
+            values: vec![LatVal::Top; n_insts],
+            value_widens: vec![0; n_insts],
+            param_vals: vec![initial_param; func.n_params],
+            param_widens: vec![0; func.n_params],
+            ret_val: LatVal::Top,
+            ret_widens: 0,
+            purity: initial_purity,
+            inst_block,
+            val_users,
+            term_users,
+            param_refs,
+            ret_dependents: Vec::new(),
+            purity_dependents: Vec::new(),
+            ctfe_folded: BTreeSet::new(),
+            raw_i64_params,
+            closed_callers,
+            non_interposable,
+        }
+    }
+}
+
+struct Solver<'a> {
+    funcs: &'a [FunctionSsa],
+    ent_pc_to_idx: BTreeMap<usize, usize>,
+    states: Vec<FuncState>,
+    cfg_worklist: Vec<(usize, BlockId)>,
+    ssa_worklist: Vec<(usize, ValueId)>,
+    ctfe_cache: BTreeMap<(usize, Vec<i64>), Option<i64>>,
+    ctfe_calls_used: usize,
+    data: &'a [u8],
+    mutable_ranges: Vec<(usize, usize)>,
+    target: Target,
+}
+
+impl<'a> Solver<'a> {
+    fn new(funcs: &'a [FunctionSsa], program: &'a Program, target: Target) -> Self {
+        let ent_pc_to_idx: BTreeMap<usize, usize> = funcs
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.ent_pc, i))
+            .collect();
+        let escaping = escaping_functions(funcs, program, target);
+        let interposable: BTreeSet<usize> = if program.interposable_refs {
+            program
+                .symbols
+                .iter()
+                .filter(|s| s.is_interposable_definition() && s.is_fun_entity())
+                .map(|s| s.val as usize)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
+        // Mutable global data ranges for CTFE read protection.
+        let mut mutable_ranges = Vec::new();
+        for s in &program.symbols {
+            if s.class == Token::Glo as i64
+                && s.defined_here
+                && !s.storage_is_const
+                && !s.is_constexpr
+                && !s.is_compound_literal
+                && !s.is_thread_local
+                && !s.is_alias
+            {
+                let start = s.val.max(0) as usize;
+                let size = s.data_byte_size.max(s.reserved_data_bytes).max(0) as usize;
+                if size > 0 && start + size <= program.data.len() {
+                    mutable_ranges.push((start, start + size));
+                }
+            }
+        }
+
+        let mut states = Vec::with_capacity(funcs.len());
+        let mut cfg_worklist = Vec::new();
+        for (fi, f) in funcs.iter().enumerate() {
+            let closed = f.is_internal
+                && !f.is_variadic
+                && !f.is_naked
+                && !escaping.contains(&f.ent_pc);
+            let non_interposable = f.is_internal || !interposable.contains(&f.ent_pc);
+            let st = FuncState::new(f, closed, non_interposable);
+            states.push(st);
+            if !closed && !f.blocks.is_empty() {
+                cfg_worklist.push((fi, 0));
+            }
+        }
+
+        Self {
+            funcs,
+            ent_pc_to_idx,
+            states,
+            cfg_worklist,
+            ssa_worklist: Vec::new(),
+            ctfe_cache: BTreeMap::new(),
+            ctfe_calls_used: 0,
+            data: &program.data,
+            mutable_ranges,
+            target,
+        }
+    }
+
+    fn run(&mut self) {
+        while !self.cfg_worklist.is_empty() || !self.ssa_worklist.is_empty() {
+            while let Some((fi, bid)) = self.cfg_worklist.pop() {
+                if self.states[fi].block_exec[bid as usize] {
+                    continue;
+                }
+                self.states[fi].block_exec[bid as usize] = true;
+                let range = self.funcs[fi].blocks[bid as usize].inst_range.clone();
+                for v in range {
+                    self.visit_inst(fi, v);
+                }
+                self.visit_terminator(fi, bid);
+            }
+            while let Some((fi, v)) = self.ssa_worklist.pop() {
+                let users = self.states[fi].val_users[v as usize].clone();
+                for u in users {
+                    let ub = self.states[fi].inst_block[u as usize];
+                    if self.states[fi].block_exec[ub as usize] {
+                        self.visit_inst(fi, u);
+                    }
+                }
+                let tusers = self.states[fi].term_users[v as usize].clone();
+                for bid in tusers {
+                    if self.states[fi].block_exec[bid as usize] {
+                        self.visit_terminator(fi, bid);
+                    }
+                }
+            }
+        }
+    }
+
+    fn mark_edge(&mut self, fi: usize, from: BlockId, to: BlockId) {
+        if self.states[fi].edge_exec.insert((from, to)) {
+            if !self.states[fi].block_exec[to as usize] {
+                self.cfg_worklist.push((fi, to));
+            } else {
+                // Re-evaluate phis in `to` now that a new incoming edge is live.
+                let range = self.funcs[fi].blocks[to as usize].inst_range.clone();
+                for v in range {
+                    if matches!(self.funcs[fi].insts[v as usize], Inst::Phi { .. }) {
+                        self.visit_inst(fi, v);
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn update_value(&mut self, fi: usize, v: ValueId, new_val: LatVal) {
+        let vi = v as usize;
+        let old = self.states[fi].values[vi];
+        let mut widens = self.states[fi].value_widens[vi];
+        let joined = old.join(new_val, &mut widens);
+        self.states[fi].value_widens[vi] = widens;
+        if joined != old {
+            self.states[fi].values[vi] = joined;
+            self.ssa_worklist.push((fi, v));
+        }
+    }
+
+    fn worsen_purity(&mut self, fi: usize, p: Purity) {
+        let old = self.states[fi].purity;
+        let next = old.join(p);
+        if next != old {
+            self.states[fi].purity = next;
+            let deps = self.states[fi].purity_dependents.clone();
+            for caller in deps {
+                self.worsen_purity(caller, next);
+            }
+        }
+    }
+
+    fn update_param(&mut self, callee: usize, idx: usize, arg_val: LatVal) {
+        if idx >= self.states[callee].param_vals.len() {
+            return;
+        }
+        let old = self.states[callee].param_vals[idx];
+        let mut widens = self.states[callee].param_widens[idx];
+        let joined = old.join(arg_val, &mut widens);
+        self.states[callee].param_widens[idx] = widens;
+        if joined != old {
+            self.states[callee].param_vals[idx] = joined;
+            let refs = self.states[callee].param_refs[idx].clone();
+            for rv in refs {
+                let rb = self.states[callee].inst_block[rv as usize];
+                if self.states[callee].block_exec[rb as usize] {
+                    self.visit_inst(callee, rv);
+                }
+            }
+        }
+    }
+
+    fn update_return(&mut self, fi: usize, val: LatVal) {
+        let old = self.states[fi].ret_val;
+        let mut widens = self.states[fi].ret_widens;
+        let joined = old.join(val, &mut widens);
+        self.states[fi].ret_widens = widens;
+        if joined != old {
+            self.states[fi].ret_val = joined;
+            let deps = self.states[fi].ret_dependents.clone();
+            for (caller, call_v) in deps {
+                let cb = self.states[caller].inst_block[call_v as usize];
+                if self.states[caller].block_exec[cb as usize] {
+                    self.visit_inst(caller, call_v);
+                }
+            }
+        }
+    }
+
+    fn try_ctfe(&mut self, callee_idx: usize, args: &[i64]) -> Option<i64> {
+        let callee = &self.funcs[callee_idx];
+        if callee.fenv_access
+            || callee.is_naked
+            || callee.is_variadic
+            || !self.states[callee_idx].non_interposable
+        {
+            return None;
+        }
+        let key = (callee.ent_pc, args.to_vec());
+        if let Some(&cached) = self.ctfe_cache.get(&key) {
+            return cached;
+        }
+        if self.ctfe_calls_used >= CTFE_MAX_CALLS_PER_TU {
+            return None;
+        }
+        self.ctfe_calls_used += 1;
+        let cfg = CtfeConfig {
+            step_limit: CTFE_PER_CALL_STEPS,
+            call_depth_limit: CTFE_DEPTH_LIMIT,
+            mutable_data_ranges: &self.mutable_ranges,
+        };
+        let res = vm::run_ctfe_call(
+            self.funcs,
+            self.data,
+            callee.ent_pc,
+            args,
+            self.target,
+            &cfg,
+        )
+        .ok();
+        self.ctfe_cache.insert(key, res);
+        res
+    }
+
+    fn visit_inst(&mut self, fi: usize, v: ValueId) {
+        let func = &self.funcs[fi];
+        let inst = &func.insts[v as usize];
+
+        // Track purity effects of this executable instruction.
+        match inst {
+            Inst::Store { .. }
+            | Inst::StoreIndexed { .. }
+            | Inst::SegStore { .. }
+            | Inst::CallExt { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::InlineAsm { .. }
+            | Inst::TlsAddr(_)
+            | Inst::AtomicRmw { .. }
+            | Inst::AtomicCas { .. }
+            | Inst::AtomicCas16 { .. }
+            | Inst::AtomicLoad { .. }
+            | Inst::AtomicStore { .. } => {
+                self.worsen_purity(fi, Purity::Impure);
+            }
+            Inst::Load { volatile: true, .. }
+            | Inst::LoadLocal { volatile: true, .. }
+            | Inst::StoreLocal { volatile: true, .. }
+            | Inst::SegLoad { volatile: true, .. } => {
+                self.worsen_purity(fi, Purity::Impure);
+            }
+            Inst::Load { .. } | Inst::LoadIndexed { .. } | Inst::SegLoad { .. } => {
+                self.worsen_purity(fi, Purity::ReadConstOnly);
+            }
+            _ => {}
+        }
+
+        if !is_int_value(func, v) {
+            self.update_value(fi, v, LatVal::Bottom);
+            return;
+        }
+
+        let val = match inst {
+            Inst::Imm(k) => LatVal::Int(*k),
+            Inst::Undef => LatVal::Top,
+            Inst::ParamRef { idx, kind } => {
+                let p = self.states[fi]
+                    .param_vals
+                    .get(*idx as usize)
+                    .copied()
+                    .unwrap_or(LatVal::Bottom);
+                match p {
+                    LatVal::Int(k) => narrow_to_kind(k, *kind)
+                        .map_or(LatVal::Bottom, LatVal::Int),
+                    other => other,
+                }
+            }
+            Inst::Copy { value, is_fp: false } => self.states[fi].values[*value as usize],
+            Inst::Neg(x) => match self.states[fi].values[*x as usize] {
+                LatVal::Top => LatVal::Top,
+                LatVal::Int(k) => LatVal::Int(k.wrapping_neg()),
+                _ => LatVal::Bottom,
+            },
+            Inst::Extend { value, kind, .. } => match self.states[fi].values[*value as usize] {
+                LatVal::Top => LatVal::Top,
+                LatVal::Int(k) => narrow_to_kind(k, *kind)
+                    .map_or(LatVal::Bottom, LatVal::Int),
+                LatVal::Range(r) if range_fits_kind(r, *kind) => LatVal::Range(r),
+                _ => LatVal::Bottom,
+            },
+            Inst::Bswap { value, width } => match self.states[fi].values[*value as usize] {
+                LatVal::Top => LatVal::Top,
+                LatVal::Int(k) => {
+                    let r = match *width {
+                        2 => i64::from((k as u16).swap_bytes()),
+                        4 => i64::from((k as u32).swap_bytes()),
+                        8 => (k as u64).swap_bytes() as i64,
+                        _ => return self.update_value(fi, v, LatVal::Bottom),
+                    };
+                    LatVal::Int(r)
+                }
+                _ => LatVal::Bottom,
+            },
+            Inst::BitCount { op, value, width } => match self.states[fi].values[*value as usize] {
+                LatVal::Top => LatVal::Top,
+                LatVal::Int(k) => LatVal::Int(eval::eval_bit_count(*op, k, *width)),
+                _ => LatVal::Bottom,
+            },
+            Inst::Binop { op, lhs, rhs } => {
+                let lv = self.states[fi].values[*lhs as usize];
+                let rv = self.states[fi].values[*rhs as usize];
+                match (lv, rv) {
+                    (LatVal::Top, _) | (_, LatVal::Top) => LatVal::Top,
+                    (LatVal::Int(a), LatVal::Int(b)) => {
+                        eval::fold_binop(*op, a, b).map_or(LatVal::Bottom, LatVal::Int)
+                    }
+                    _ => eval_range_compare(*op, lv, rv).unwrap_or(LatVal::Bottom),
+                }
+            }
+            Inst::BinopI { op, lhs, rhs_imm } => {
+                let lv = self.states[fi].values[*lhs as usize];
+                match lv {
+                    LatVal::Top => LatVal::Top,
+                    LatVal::Int(a) => {
+                        eval::fold_binop(*op, a, *rhs_imm).map_or(LatVal::Bottom, LatVal::Int)
+                    }
+                    _ => eval_range_compare(*op, lv, LatVal::Int(*rhs_imm))
+                        .unwrap_or(LatVal::Bottom),
+                }
+            }
+            Inst::Select { cond, a, b, .. } => match self.states[fi].values[*cond as usize] {
+                LatVal::Top => LatVal::Top,
+                LatVal::Int(c) => {
+                    if c != 0 {
+                        self.states[fi].values[*a as usize]
+                    } else {
+                        self.states[fi].values[*b as usize]
+                    }
+                }
+                LatVal::Range(r) => {
+                    let (lo, hi) = r.bounds();
+                    if lo > 0 || hi < 0 {
+                        self.states[fi].values[*a as usize]
+                    } else {
+                        let mut w = 0;
+                        self.states[fi].values[*a as usize]
+                            .join(self.states[fi].values[*b as usize], &mut w)
+                    }
+                }
+                LatVal::Bottom => {
+                    let mut w = 0;
+                    self.states[fi].values[*a as usize]
+                        .join(self.states[fi].values[*b as usize], &mut w)
+                }
+            },
+            Inst::Phi { incoming, .. } => {
+                let bid = self.states[fi].inst_block[v as usize];
+                let mut acc = LatVal::Top;
+                let mut w = 0;
+                for &(pred, val_id) in incoming {
+                    if self.states[fi].edge_exec.contains(&(pred, bid)) {
+                        let iv = if val_id == NO_VALUE {
+                            LatVal::Bottom
+                        } else {
+                            self.states[fi].values[val_id as usize]
+                        };
+                        acc = acc.join(iv, &mut w);
+                    }
+                }
+                acc
+            }
+            Inst::Call { target_pc, call } => {
+                let CallOperands {
+                    args,
+                    fp_return,
+                    fp_arg_mask,
+                    low_word_args,
+                    arg_aggs,
+                    ret_agg,
+                    ret_slot_local,
+                    ..
+                } = &**call;
+                let Some(&callee_idx) = self.ent_pc_to_idx.get(target_pc) else {
+                    self.worsen_purity(fi, Purity::Impure);
+                    self.update_value(fi, v, LatVal::Bottom);
+                    return;
+                };
+                if !self.states[callee_idx].purity_dependents.contains(&fi) {
+                    self.states[callee_idx].purity_dependents.push(fi);
+                }
+
+                let simple_int_call = !*fp_return
+                    && ret_agg.is_none()
+                    && *ret_slot_local == 0
+                    && fp_arg_mask.is_empty()
+                    && arg_aggs.iter().all(|a| a.is_none());
+
+                // Opportunistic CTFE: if all arguments are constant integers,
+                // evaluate this specific call site in the pure VM sandbox.
+                if simple_int_call {
+                    let mut const_args = Vec::with_capacity(args.len());
+                    let mut all_const = true;
+                    for &a in args {
+                        if a != NO_VALUE
+                            && let LatVal::Int(k) = self.states[fi].values[a as usize]
+                        {
+                            const_args.push(k);
+                        } else {
+                            all_const = false;
+                            break;
+                        }
+                    }
+                    if all_const && let Some(res) = self.try_ctfe(callee_idx, &const_args) {
+                        self.states[fi].ctfe_folded.insert(v);
+                        self.update_value(fi, v, LatVal::Int(res));
+                        return;
+                    }
+                }
+
+                // Not CTFE-folded: propagate through the standard IPSCCP
+                // call-graph summary.
+                self.states[fi].ctfe_folded.remove(&v);
+                let cp = self.states[callee_idx].purity;
+                self.worsen_purity(fi, cp);
+
+                if !self.funcs[callee_idx].blocks.is_empty()
+                    && !self.states[callee_idx].block_exec[0]
+                {
+                    self.cfg_worklist.push((callee_idx, 0));
+                }
+
+                if self.states[callee_idx].closed_callers {
+                    let raw_mask = self.states[callee_idx].raw_i64_params;
+                    for (pi, &a) in args.iter().enumerate() {
+                        let low_word = pi < 64 && (low_word_args & (1u64 << pi)) != 0;
+                        let raw_read = pi < 64 && (raw_mask & (1u64 << pi)) != 0;
+                        let av = if a == NO_VALUE
+                            || fp_arg_mask.has(pi)
+                            || arg_aggs.get(pi).copied().flatten().is_some()
+                            || (low_word && raw_read)
+                        {
+                            LatVal::Bottom
+                        } else {
+                            self.states[fi].values[a as usize]
+                        };
+                        self.update_param(callee_idx, pi, av);
+                    }
+                }
+
+                if !self.states[callee_idx].ret_dependents.contains(&(fi, v)) {
+                    self.states[callee_idx].ret_dependents.push((fi, v));
+                }
+                if simple_int_call && self.states[callee_idx].non_interposable {
+                    self.states[callee_idx].ret_val
+                } else {
+                    LatVal::Bottom
+                }
+            }
+            _ => LatVal::Bottom,
+        };
+
+        self.update_value(fi, v, val);
+    }
+
+    fn visit_terminator(&mut self, fi: usize, bid: BlockId) {
+        let term = self.funcs[fi].blocks[bid as usize].terminator;
+        match term {
+            Terminator::Jmp(t) => self.mark_edge(fi, bid, t),
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            } => {
+                let cv = if cond == NO_VALUE {
+                    LatVal::Bottom
+                } else {
+                    self.states[fi].values[cond as usize]
+                };
+                match cv {
+                    LatVal::Top => {}
+                    LatVal::Int(0) => self.mark_edge(fi, bid, target),
+                    LatVal::Int(_) => self.mark_edge(fi, bid, fall_through),
+                    LatVal::Range(r) => {
+                        let (lo, hi) = r.bounds();
+                        if lo > 0 || hi < 0 {
+                            self.mark_edge(fi, bid, fall_through);
+                        } else {
+                            self.mark_edge(fi, bid, target);
+                            self.mark_edge(fi, bid, fall_through);
+                        }
+                    }
+                    LatVal::Bottom => {
+                        self.mark_edge(fi, bid, target);
+                        self.mark_edge(fi, bid, fall_through);
+                    }
+                }
+            }
+            Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => {
+                let cv = if cond == NO_VALUE {
+                    LatVal::Bottom
+                } else {
+                    self.states[fi].values[cond as usize]
+                };
+                match cv {
+                    LatVal::Top => {}
+                    LatVal::Int(0) => self.mark_edge(fi, bid, fall_through),
+                    LatVal::Int(_) => self.mark_edge(fi, bid, target),
+                    LatVal::Range(r) => {
+                        let (lo, hi) = r.bounds();
+                        if lo > 0 || hi < 0 {
+                            self.mark_edge(fi, bid, target);
+                        } else {
+                            self.mark_edge(fi, bid, target);
+                            self.mark_edge(fi, bid, fall_through);
+                        }
+                    }
+                    LatVal::Bottom => {
+                        self.mark_edge(fi, bid, target);
+                        self.mark_edge(fi, bid, fall_through);
+                    }
+                }
+            }
+            Terminator::Return(rv) => {
+                if let Some(v) = rv {
+                    let lv = if v == NO_VALUE {
+                        LatVal::Bottom
+                    } else {
+                        self.states[fi].values[v as usize]
+                    };
+                    self.update_return(fi, lv);
+                } else {
+                    self.update_return(fi, LatVal::Bottom);
+                }
+            }
+            Terminator::JumpTable { idx, table } => {
+                let targets = self.funcs[fi].jump_tables[table as usize].clone();
+                let iv = if idx == NO_VALUE {
+                    LatVal::Bottom
+                } else {
+                    self.states[fi].values[idx as usize]
+                };
+                match iv {
+                    LatVal::Top => {}
+                    LatVal::Int(k) if k >= 0 && (k as usize) < targets.len() => {
+                        self.mark_edge(fi, bid, targets[k as usize]);
+                    }
+                    _ => {
+                        for t in targets {
+                            self.mark_edge(fi, bid, t);
+                        }
+                    }
+                }
+            }
+            Terminator::AsmGoto { table } => {
+                self.worsen_purity(fi, Purity::Impure);
+                let targets = self.funcs[fi].jump_tables[table as usize].clone();
+                for t in targets {
+                    self.mark_edge(fi, bid, t);
+                }
+            }
+            Terminator::GotoIndirect { .. } => {
+                let targets = self.funcs[fi].computed_goto_targets.clone();
+                for t in targets {
+                    self.mark_edge(fi, bid, t);
+                }
+            }
+            Terminator::TailExt(_) => {
+                self.worsen_purity(fi, Purity::Impure);
+            }
+            Terminator::Unreachable => {}
+        }
+    }
+}
+
+/// Evaluate a comparison when at least one operand is a `Range` and the
+/// result is settled for every value in the range(s).
+fn eval_range_compare(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
+    let (lr, rr) = (lhs.as_range()?, rhs.as_range()?);
+    let (llo, lhi) = lr.bounds();
+    let (rlo, rhi) = rr.bounds();
+    let ans = match op {
+        BinOp::Eq => {
+            if lhi < rlo || rhi < llo {
+                Some(0)
+            } else {
+                None
+            }
+        }
+        BinOp::Ne => {
+            if lhi < rlo || rhi < llo {
+                Some(1)
+            } else {
+                None
+            }
+        }
+        BinOp::Lt => {
+            if lhi < rlo {
+                Some(1)
+            } else if llo >= rhi {
+                Some(0)
+            } else {
+                None
+            }
+        }
+        BinOp::Le => {
+            if lhi <= rlo {
+                Some(1)
+            } else if llo > rhi {
+                Some(0)
+            } else {
+                None
+            }
+        }
+        BinOp::Gt => {
+            if llo > rhi {
+                Some(1)
+            } else if lhi <= rlo {
+                Some(0)
+            } else {
+                None
+            }
+        }
+        BinOp::Ge => {
+            if llo >= rhi {
+                Some(1)
+            } else if lhi < rlo {
+                Some(0)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    ans.map(LatVal::Int)
+}
+
+/// Result of running IPSCCP + opportunistic CTFE to a fixed point.
+pub(crate) struct IpsccpResult {
+    /// Settled entry parameter ranges for closed-caller internal functions,
+    /// keyed by `ent_pc`.
+    pub param_ranges: BTreeMap<usize, Vec<Range>>,
+    /// Number of instructions or branches rewritten.
+    pub rewrites: usize,
+}
+
+/// Run IPSCCP + purity lattice + opportunistic CTFE to a fixed point over
+/// `funcs`, then materialize constant values, folded calls, and settled
+/// conditional branches in place.
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    program: &Program,
+    target: Target,
+) -> IpsccpResult {
+    let states = {
+        let mut solver = Solver::new(funcs, program, target);
+        solver.run();
+        solver.states
+    };
+
+    let mut rewrites = 0usize;
+    let mut param_ranges: BTreeMap<usize, Vec<Range>> = BTreeMap::new();
+
+    for (fi, func) in funcs.iter_mut().enumerate() {
+        let st = &states[fi];
+        if st.closed_callers && !st.param_vals.is_empty() {
+            let ranges: Vec<Range> = st
+                .param_vals
+                .iter()
+                .map(|v| v.as_range().unwrap_or(UNIVERSE))
+                .collect();
+            if ranges.iter().any(|r| !r.is_universe()) {
+                param_ranges.insert(func.ent_pc, ranges);
+            }
+        }
+
+        // Only rewrite functions that were actually reached; unreached internal
+        // functions will be dropped by static DCE.
+        if st.block_exec.is_empty() || !st.block_exec[0] {
+            continue;
+        }
+
+        for bi in 0..func.blocks.len() {
+            if !st.block_exec[bi] {
+                continue;
+            }
+            let range = func.blocks[bi].inst_range.clone();
+            for v in range {
+                let vi = v as usize;
+                let LatVal::Int(k) = st.values[vi] else {
+                    continue;
+                };
+                if matches!(func.insts[vi], Inst::Imm(_)) {
+                    continue;
+                }
+                let can_replace = match &func.insts[vi] {
+                    Inst::ParamRef { idx, .. } => {
+                        if *idx < 64 {
+                            func.const_params |= 1u64 << *idx;
+                        }
+                        true
+                    }
+                    Inst::Call { .. } => {
+                        // Replace a call with `Imm(k)` only if it was
+                        // opportunistically evaluated via pure CTFE.
+                        st.ctfe_folded.contains(&v)
+                    }
+                    Inst::Binop { .. }
+                    | Inst::BinopI { .. }
+                    | Inst::Neg(_)
+                    | Inst::Extend { .. }
+                    | Inst::Bswap { .. }
+                    | Inst::BitCount { .. }
+                    | Inst::Select { .. }
+                    | Inst::Copy { is_fp: false, .. } => true,
+                    _ => false,
+                };
+                if can_replace {
+                    func.insts[vi] = Inst::Imm(k);
+                    rewrites += 1;
+                }
+            }
+
+            // Fold settled conditional terminators and drop the dead edge from
+            // the skipped successor's phi nodes so SSA stays verified.
+            let folded = match func.blocks[bi].terminator {
+                Terminator::Bz {
+                    cond,
+                    target,
+                    fall_through,
+                } if cond != NO_VALUE => match st.values[cond as usize] {
+                    LatVal::Int(0) => Some((target, fall_through)),
+                    LatVal::Int(_) => Some((fall_through, target)),
+                    LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
+                        Some((fall_through, target))
+                    }
+                    _ => None,
+                },
+                Terminator::Bnz {
+                    cond,
+                    target,
+                    fall_through,
+                } if cond != NO_VALUE => match st.values[cond as usize] {
+                    LatVal::Int(0) => Some((fall_through, target)),
+                    LatVal::Int(_) => Some((target, fall_through)),
+                    LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
+                        Some((target, fall_through))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some((kept, dropped)) = folded {
+                func.blocks[bi].terminator = Terminator::Jmp(kept);
+                if dropped != kept {
+                    let pred = bi as BlockId;
+                    let drange = func.blocks[dropped as usize].inst_range.clone();
+                    for pv in drange {
+                        if let Inst::Phi { incoming, .. } = &mut func.insts[pv as usize] {
+                            incoming.retain(|&(b, _)| b != pred);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                rewrites += 1;
+            }
+        }
+    }
+
+    IpsccpResult {
+        param_ranges,
+        rewrites,
+    }
+}

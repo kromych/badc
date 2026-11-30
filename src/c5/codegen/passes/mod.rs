@@ -23,6 +23,7 @@ pub(crate) mod index_ext;
 pub(crate) mod index_fold;
 pub(crate) mod inline;
 pub(crate) mod ipa_const_param;
+pub(crate) mod ipsccp;
 pub(crate) mod layout;
 pub(crate) mod merge_blocks;
 pub(crate) mod merge_stores;

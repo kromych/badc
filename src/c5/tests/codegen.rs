@@ -4229,7 +4229,7 @@ fn native_eligible_callee_skips_param_spill_in_prologue() {
             if (n < 2) return (long)n;
             return fib(n - 1) + fib(n - 2);
         }
-        int main(void) { return (int)(fib(10) - 55); }
+        int main(int argc, char **argv) { (void)argv; return (int)fib(argc); }
     ";
     let program = Compiler::new(crate::c5::tests::with_prelude(src))
         .compile()

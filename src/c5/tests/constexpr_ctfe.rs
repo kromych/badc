@@ -236,3 +236,164 @@ fn ctfe_rejects_impure_and_nonterminating_calls() {
         "not defined yet",
     );
 }
+
+fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::FunctionSsa>, usize) {
+    let opts = CompileOptions::default()
+        .with_std(CStd(Some(202311)))
+        .with_optimize(true);
+    let prog = Compiler::with_options(src.to_string(), Target::host(), opts)
+        .compile()
+        .unwrap_or_else(|e| panic!("compile failed: {e}\nsource:\n{src}"));
+    let mut funcs =
+        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
+            .expect("produce_ssa_funcs");
+    for f in &mut funcs {
+        crate::c5::codegen::ssa::mem2reg::run(f);
+    }
+    let res = crate::c5::codegen::passes::ipsccp::run(&mut funcs, &prog, Target::host());
+    for f in &funcs {
+        crate::c5::codegen::ssa::verify::check(f)
+            .unwrap_or_else(|e| panic!("SSA verify failed on `{}`: {e}", f.name));
+    }
+    (prog, funcs, res.rewrites)
+}
+
+#[test]
+fn ipsccp_opportunistic_ctfe_fixed_point_chain() {
+    // Plain C functions (not marked `constexpr`), marked `noinline` so the
+    // inliner cannot fold them; IPSCCP folds `h(3) -> g(...) -> f(...)` to a
+    // fixed point and settles the dead branch guarding an undefined canary.
+    let src = "\
+        extern void unreachable_canary(void);\n\
+        __attribute__((noinline)) static int h(int x) { return x * 2 + 1; }\n\
+        __attribute__((noinline)) static int g(int x) {\n\
+            int acc = 0;\n\
+            for (int i = 1; i <= x; i++) acc += i;\n\
+            return acc;\n\
+        }\n\
+        __attribute__((noinline)) static int f(int n) {\n\
+            return n <= 1 ? 1 : n + f(n - 1);\n\
+        }\n\
+        int main(void) {\n\
+            int r = f(g(h(2)));\n\
+            if (r != 120) unreachable_canary();\n\
+            return r;\n\
+        }\n";
+    let (_prog, funcs, rewrites) = compile_and_ipsccp(src);
+    assert!(rewrites > 0, "expected IPSCCP rewrites");
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let has_call_to_fgh = main_fn.insts.iter().any(|inst| {
+        matches!(inst, crate::c5::ir::Inst::Call { target_pc, .. }
+            if funcs.iter().any(|f| f.ent_pc == *target_pc && matches!(f.name.as_str(), "f" | "g" | "h")))
+    });
+    assert!(
+        !has_call_to_fgh,
+        "expected chained calls f(g(h(2))) to be opportunistically CTFE-folded"
+    );
+}
+
+#[test]
+fn ipsccp_per_site_ctfe_with_distinct_arguments() {
+    // Two distinct constant arguments to one `noinline` function: single-constant
+    // parameter propagation cannot fold either, but per-site CTFE folds both.
+    let src = "\
+        __attribute__((noinline)) static int fib(int n) {\n\
+            return n <= 1 ? n : fib(n - 1) + fib(n - 2);\n\
+        }\n\
+        int main(void) {\n\
+            return fib(10) + fib(8);\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let any_call = main_fn
+        .insts
+        .iter()
+        .any(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }));
+    assert!(!any_call, "expected both fib(10) and fib(8) to fold");
+    assert!(
+        main_fn
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(76))),
+        "expected fib(10) + fib(8) == 76"
+    );
+}
+
+#[test]
+fn ipsccp_path_sensitive_purity_preserves_impure_call() {
+    // `maybe_mutate(0)` takes the pure path and folds to 42;
+    // `maybe_mutate(1)` writes global `g` and MUST remain a runtime call.
+    let src = "\
+        int g = 0;\n\
+        __attribute__((noinline)) static int maybe_mutate(int flag) {\n\
+            if (flag) { g = 7; return 10; }\n\
+            return 42;\n\
+        }\n\
+        int main(void) {\n\
+            int a = maybe_mutate(0);\n\
+            int b = maybe_mutate(1);\n\
+            return (a == 42 && b == 10 && g == 7) ? 0 : 1;\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let call_count = main_fn
+        .insts
+        .iter()
+        .filter(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }))
+        .count();
+    assert_eq!(
+        call_count, 1,
+        "expected pure call maybe_mutate(0) to fold while impure maybe_mutate(1) stays"
+    );
+    // Also verify runtime execution produces 0.
+    assert_eq!(run_c23(src), 0);
+}
+
+#[test]
+fn ipsccp_trapping_call_does_not_error_or_fold() {
+    let src = "\
+        __attribute__((noinline)) static int safe_div(int a, int b) {\n\
+            return a / b;\n\
+        }\n\
+        int main(void) {\n\
+            int ok = safe_div(20, 4);\n\
+            int bad = 0;\n\
+            if (ok != 5) bad = safe_div(1, 0);\n\
+            return ok + bad == 5 ? 0 : 1;\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    assert!(
+        main_fn
+            .insts
+            .iter()
+            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(5))),
+        "expected safe_div(20, 4) to fold to 5"
+    );
+    assert_eq!(run_c23(src), 0);
+}
+
+#[test]
+fn ipsccp_parameter_range_lattice_settles_guard() {
+    let src = "\
+        extern void unreachable_canary(void);\n\
+        int sink;\n\
+        __attribute__((noinline)) static int check(int x) {\n\
+            if (x > 10) unreachable_canary();\n\
+            sink = x;\n\
+            return x + 1;\n\
+        }\n\
+        int main(void) {\n\
+            return check(2) + check(5);\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let check_fn = funcs.iter().find(|f| f.name == "check").expect("check");
+    // The entry block's branch `if (x > 10)` must be folded to an unconditional Jmp.
+    assert!(
+        matches!(
+            check_fn.blocks[0].terminator,
+            crate::c5::ir::Terminator::Jmp(_)
+        ),
+        "expected parameter range [2, 5] to fold `x > 10` to an unconditional jump"
+    );
+}

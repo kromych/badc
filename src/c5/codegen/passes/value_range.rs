@@ -66,7 +66,7 @@ pub(crate) const UNIVERSE: Range = Range {
 };
 
 impl Range {
-    fn exact(v: i64) -> Self {
+    pub(crate) fn exact(v: i64) -> Self {
         Range {
             lo: v as i128,
             hi: v as i128,

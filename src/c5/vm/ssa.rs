@@ -1181,8 +1181,38 @@ fn run_func<H: Host>(
         let addr = stack_base + (locals + i) * 8;
         mem.write_bytes(addr, &v.to_le_bytes())?;
     }
+    let mut prev_block: Option<u32> = None;
+    let mut phi_updates: Vec<(u32, i64)> = Vec::new();
     let result: Result<i64, C5Error> = loop {
         let block = &frame.func.blocks[frame.block_idx];
+        // Evaluate leading phi nodes simultaneously using the predecessor
+        // block that transferred control here (enables executing post-mem2reg
+        // SSA during `-O` opportunistic CTFE).
+        if let Some(pred) = prev_block {
+            phi_updates.clear();
+            for v in block.inst_range.clone() {
+                if let Inst::Phi { incoming, .. } = &frame.func.insts[v as usize] {
+                    let val = incoming
+                        .iter()
+                        .find(|&&(b, _)| b == pred)
+                        .map(|&(_, src)| {
+                            if src == super::super::ir::NO_VALUE {
+                                0
+                            } else {
+                                frame.regs[src as usize]
+                            }
+                        })
+                        .unwrap_or(0);
+                    phi_updates.push((v, val));
+                } else {
+                    break;
+                }
+            }
+            for &(v, val) in &phi_updates {
+                frame.regs[v as usize] = val;
+            }
+        }
+        prev_block = Some(frame.block_idx as u32);
         let mut step_err: Option<C5Error> = None;
         for v in block.inst_range.clone() {
             if let Some(rem) = &mut mem.ctfe_steps_left {
@@ -1553,6 +1583,16 @@ fn run_inst<H: Host>(
             // regular data-segment offset.
             frame.regs[v as usize] = (prog.tls_base as i64).wrapping_add(*off);
             return Ok(());
+        }
+        Inst::Load { volatile: true, .. }
+        | Inst::Store { volatile: true, .. }
+        | Inst::LoadLocal { volatile: true, .. }
+        | Inst::StoreLocal { volatile: true, .. }
+            if prog.ctfe =>
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: volatile access is not permitted".to_string(),
+            ));
         }
         Inst::Load {
             addr, disp, kind, ..
@@ -2139,7 +2179,7 @@ fn run_inst<H: Host>(
         Inst::ParamPart { .. } => "ParamPart",
         Inst::RetPart { .. } => "RetPart",
         Inst::AggParts { .. } => "AggParts",
-        Inst::Phi { .. } => "Phi",
+        Inst::Phi { .. } => return Ok(()),
     };
     Err(C5Error::Runtime(format!("vm_ssa: {name} not implemented",)))
 }

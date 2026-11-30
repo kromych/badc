@@ -69,6 +69,7 @@
 //! way the base address dies and the frame compaction reclaims what is
 //! left unreferenced.
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -233,12 +234,14 @@ pub(crate) fn param_footprints(funcs: &[FunctionSsa]) -> FootprintMap {
                     }
                 }
                 Inst::Call {
-                    target_pc,
-                    args,
-                    fixed_args,
-                    arg_aggs,
-                    ..
+                    target_pc, call, ..
                 } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ..
+                    } = &**call;
                     for (j, &a) in args.iter().enumerate() {
                         if let Some((p, off)) = at(a) {
                             // A variadic argument is read off the stack,
@@ -477,12 +480,13 @@ fn copy_arguments(func: &mut FunctionSsa) -> BTreeSet<i64> {
     // (call, argument, object address, size, align)
     let mut sites: Vec<(usize, usize, ValueId, i64, i64)> = Vec::new();
     for (i, inst) in func.insts.iter().enumerate() {
-        let (Inst::Call { args, arg_aggs, .. }
-        | Inst::CallIndirect { args, arg_aggs, .. }
-        | Inst::CallExt { args, arg_aggs, .. }) = inst
+        let (Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. }) = inst
         else {
             continue;
         };
+        let CallOperands { arg_aggs, args, .. } = &**call;
         for (j, agg) in arg_aggs.iter().enumerate() {
             let (Some(d), Some(&a)) = (agg, args.get(j)) else {
                 continue;
@@ -535,10 +539,11 @@ fn copy_arguments(func: &mut FunctionSsa) -> BTreeSet<i64> {
     let rewrite = tape::insert(func, &ins);
     for (k, &(i, j, ..)) in sites.iter().enumerate() {
         let addr = rewrite.ids[2 * k];
-        if let Inst::Call { args, .. }
-        | Inst::CallIndirect { args, .. }
-        | Inst::CallExt { args, .. } = &mut func.insts[rewrite.remap[i] as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut func.insts[rewrite.remap[i] as usize]
         {
+            let CallOperands { args, .. } = &mut **call;
             args[j] = addr;
         }
     }
@@ -568,10 +573,11 @@ fn uncopy_arguments(func: &mut FunctionSsa, temps: &BTreeSet<i64>) {
         return;
     }
     for inst in &mut func.insts {
-        if let Inst::Call { args, .. }
-        | Inst::CallIndirect { args, .. }
-        | Inst::CallExt { args, .. } = inst
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = inst
         {
+            let CallOperands { args, .. } = &mut **call;
             for a in args.iter_mut() {
                 if let Some(&src) = back.get(a) {
                     *a = src;
@@ -1065,12 +1071,14 @@ fn scan_objects(
             // says; an opaque parameter, a variadic argument, and every
             // other call form decline the object as any other use does.
             Inst::Call {
-                target_pc,
-                args,
-                fixed_args,
-                arg_aggs,
-                ..
+                target_pc, call, ..
             } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    fixed_args,
+                    ..
+                } = &**call;
                 for (j, &a) in args.iter().enumerate() {
                     let Some((base, off)) = resolved.get(a as usize).copied().flatten() else {
                         continue;
@@ -1819,9 +1827,12 @@ fn pinned_slots(func: &FunctionSsa) -> BTreeSet<i64> {
             Inst::AllocaInit(off) | Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
                 add(*off)
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => add(*ret_slot_local),
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &**call;
+                add(*ret_slot_local)
+            }
             _ => {}
         }
     }
@@ -2209,14 +2220,18 @@ mod tests {
         insts.extend(extra);
         insts.push(Inst::CallExt {
             binding_idx: 0,
-            args: alloc::vec![0],
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: alloc::vec![Some(0)],
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args: alloc::vec![0],
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: alloc::vec![Some(0)],
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         });
         let mut f = func(insts, Terminator::Return(None), alloc::vec![(-2, 2)]);
         f.agg_descs = alloc::vec![crate::c5::ir::AggDesc {
@@ -3873,17 +3888,20 @@ mod tests {
         let insts = alloc::vec![
             Inst::Call {
                 target_pc: 7,
-                args: Vec::new(),
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: Some(0),
-                ret_slot_local: -2,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: Vec::new(),
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: Some(0),
+                    ret_slot_local: -2,
+                    parts: Vec::new()
+                }
+                .into()
             }, // v0
             Inst::LocalAddr(-2), // v1
             load(1),             // v2
@@ -4027,17 +4045,20 @@ mod tests {
     fn call_to(target_pc: usize, args: Vec<ValueId>) -> Inst {
         Inst::Call {
             target_pc,
-            fixed_args: args.len(),
-            args,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                fixed_args: args.len(),
+                args,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 

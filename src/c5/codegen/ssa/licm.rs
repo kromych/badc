@@ -1487,6 +1487,7 @@ fn call_free_only(
 mod tests {
     use super::super::super::ir::{Block, LoadKind, StoreKind, Terminator};
     use super::*;
+    use crate::c5::ir::CallOperands;
 
     fn plan(func: &FunctionSsa, target: Target) -> Vec<Hoist> {
         super::plan(func, target, FixedRegs::NONE)
@@ -1649,14 +1650,18 @@ mod tests {
         // end, where its range crosses no call.
         let call = Inst::CallExt {
             binding_idx: 0,
-            args: vec![2],
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args: vec![2],
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         };
         let pre = vec![
             local(2),
@@ -2096,14 +2101,18 @@ mod tests {
             load(BODY),
             Inst::CallExt {
                 binding_idx: 0,
-                args: vec![BODY + 1],
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                fp_return: false,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
+                call: CallOperands {
+                    args: vec![BODY + 1],
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    fp_return: false,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    ..Default::default()
+                }
+                .into(),
             },
             sink(BODY + 2),
         ]);

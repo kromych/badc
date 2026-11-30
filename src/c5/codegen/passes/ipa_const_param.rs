@@ -43,6 +43,7 @@
 //! expand.
 
 use super::value_range::{Range, UNIVERSE};
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -267,14 +268,16 @@ pub(crate) fn run(
     for f in funcs.iter() {
         for inst in &f.insts {
             let Inst::Call {
-                target_pc,
-                args,
-                low_word_args,
-                ..
+                target_pc, call, ..
             } = inst
             else {
                 continue;
             };
+            let CallOperands {
+                args,
+                low_word_args,
+                ..
+            } = &**call;
             let unbounded = low_word_args & raw_reads.get(target_pc).copied().unwrap_or(0);
             let Some(n) = agreed.get(target_pc).map(|a| a.consts.len()) else {
                 continue;
@@ -402,17 +405,20 @@ mod tests {
                     },
                     Inst::Call {
                         target_pc: 7,
-                        args: alloc::vec![1],
-                        fixed_args: 1,
-                        fp_return: false,
-                        fp_arg_mask: FpMask::EMPTY,
-                        low_word_args,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        callee_conv: crate::c5::codegen::CallConv::Target,
-                        arg_aggs: Vec::new(),
-                        ret_agg: None,
-                        ret_slot_local: 0,
-                        parts: Vec::new(),
+                        call: CallOperands {
+                            args: alloc::vec![1],
+                            fixed_args: 1,
+                            fp_return: false,
+                            fp_arg_mask: FpMask::EMPTY,
+                            low_word_args,
+                            arg_widths: crate::c5::ir::ArgWidths::default(),
+                            callee_conv: crate::c5::codegen::CallConv::Target,
+                            arg_aggs: Vec::new(),
+                            ret_agg: None,
+                            ret_slot_local: 0,
+                            parts: Vec::new()
+                        }
+                        .into()
                     },
                 ],
                 2,

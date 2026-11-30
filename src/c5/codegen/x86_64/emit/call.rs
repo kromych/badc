@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Place every argument into its System V / Win64 slot in an order that
 /// survives overlaps: the allocator's caller-saved bank covers the
@@ -1367,14 +1368,17 @@ pub(super) fn detect_tail_call<'a>(
     let (target, args, fp_arg_mask) = match &func.insts[v as usize] {
         Inst::Call {
             target_pc,
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            fixed_args,
-            callee_conv,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             // The tail-call plan is the scalar one, which would pass an
             // aggregate by address rather than in its eightbytes.
             if arg_aggs.iter().any(Option::is_some) {
@@ -1400,12 +1404,15 @@ pub(super) fn detect_tail_call<'a>(
         }
         Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             let index = imports.index_of_binding(*binding_idx)?;
             let imp = &imports.imports[index];
             // A library callee extends nothing, and the extension this call
@@ -1581,15 +1588,17 @@ mod tests {
             crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("ssa");
         let func = funcs.iter().find(|f| f.name == "swap6").expect("swap6");
-        let Some(Inst::Call {
-            args,
-            fp_arg_mask,
-            callee_conv,
-            ..
-        }) = func.insts.iter().find(|i| matches!(i, Inst::Call { .. }))
+        let Some(Inst::Call { call, .. }) =
+            func.insts.iter().find(|i| matches!(i, Inst::Call { .. }))
         else {
             panic!("swap6 calls sv6");
         };
+        let CallOperands {
+            args,
+            callee_conv,
+            fp_arg_mask,
+            ..
+        } = &**call;
         let mut alloc = super::super::ssa::reg_alloc::allocate(func, target, FixedRegs::NONE);
         let sources = [
             Place::FpReg(1),

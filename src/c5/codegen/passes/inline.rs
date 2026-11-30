@@ -35,6 +35,7 @@
 //! slots into the caller's frame and joins its returns; one rebuild of
 //! the caller takes every site a round accepts.
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -622,12 +623,13 @@ fn devirtualize_indirect_calls(
             let Inst::CallIndirect {
                 target,
                 callee_variadic,
-                callee_conv,
+                call,
                 ..
             } = inst
             else {
                 continue;
             };
+            let CallOperands { callee_conv, .. } = &**call;
             let Some(Inst::ImmCode(k)) = funcs[fi].insts.get(*target as usize) else {
                 continue;
             };
@@ -673,37 +675,10 @@ fn devirtualize_indirect_calls(
         }
         for (ci, target_pc, ki) in rewrites {
             let taken = core::mem::replace(&mut funcs[fi].insts[ci], Inst::Imm(0));
-            let Inst::CallIndirect {
-                args,
-                fixed_args,
-                fp_return,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                callee_conv,
-                arg_aggs,
-                ret_agg,
-                ret_slot_local,
-                parts,
-                ..
-            } = taken
-            else {
+            let Inst::CallIndirect { call, .. } = taken else {
                 unreachable!("collected above");
             };
-            funcs[fi].insts[ci] = Inst::Call {
-                target_pc,
-                args,
-                fixed_args,
-                fp_return,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                callee_conv,
-                arg_aggs,
-                ret_agg,
-                ret_slot_local,
-                parts,
-            };
+            funcs[fi].insts[ci] = Inst::Call { target_pc, call };
             if let Some(ki) = ki {
                 succ[fi].insert(ki);
             }
@@ -1433,16 +1408,10 @@ fn candidacy(
             // the rest of the callee's locals -- the same shift its
             // `LocalAddr` readers take -- so the call reproduces there. The
             // flat path allocates no region and keeps the rejection.
-            Inst::Call {
-                ret_agg,
-                ret_slot_local,
-                ..
-            }
-            | Inst::CallIndirect {
-                ret_agg,
-                ret_slot_local,
-                ..
-            } if ret_agg.is_none() || (reloc && *ret_slot_local < 0) => {
+            Inst::Call { call: cop, .. }
+            | Inst::CallIndirect { call: cop, .. }
+                if cop.ret_agg.is_none() || (reloc && cop.ret_slot_local < 0) =>
+            {
                 // A call through a function pointer differs only in that the
                 // target is one more value operand for the splice to remap;
                 // the call is opaque -- the target is never spliced and runs
@@ -1452,11 +1421,8 @@ fn candidacy(
             // A library call is as opaque as a direct one. One that passes
             // or returns an aggregate names descriptors of the callee's own
             // table, which the splice does not translate.
-            Inst::CallExt {
-                ret_agg: None,
-                arg_aggs,
-                ..
-            } if arg_aggs.iter().all(Option::is_none) => {}
+            Inst::CallExt { call: cop, .. }
+                if cop.ret_agg.is_none() && cop.arg_aggs.iter().all(Option::is_none) => {}
             // A phi merging values across the callee's own blocks. The
             // multi-block splice translates its incoming values through
             // `callee_remap` and shifts its predecessor block ids into the
@@ -1930,9 +1896,9 @@ fn lasting_cells(callee: &FunctionSsa, live: &[bool], param_copy: bool, relocate
             Inst::LocalAddr(off) | Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
                 off
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => ret_slot_local,
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => call.ret_slot_local,
             _ => continue,
         };
         if !live[v] || off >= 0 {
@@ -2152,9 +2118,10 @@ pub(super) fn remap_inst_operands(inst: &mut Inst, remap: &[ValueId]) {
 /// body holding it.
 fn shift_ret_slot(inst: &mut Inst, region_base: i64) {
     let slot = match inst {
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => ret_slot_local,
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { ret_slot_local, .. } = &mut **call;
+            ret_slot_local
+        }
         _ => return,
     };
     if *slot < 0 {
@@ -2388,15 +2355,12 @@ fn splice_arg_addresses(
 /// index whatever sits at that position in the caller.
 fn remap_inst_agg_descs(inst: &mut Inst, agg_map: &[u32]) {
     let (arg_aggs, ret_agg) = match inst {
-        Inst::Call {
-            arg_aggs, ret_agg, ..
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs, ret_agg, ..
+            } = &mut **call;
+            (arg_aggs, ret_agg)
         }
-        | Inst::CallIndirect {
-            arg_aggs, ret_agg, ..
-        }
-        | Inst::CallExt {
-            arg_aggs, ret_agg, ..
-        } => (arg_aggs, ret_agg),
         _ => return,
     };
     for a in arg_aggs.iter_mut().flatten() {
@@ -3983,30 +3947,34 @@ fn inline_caller(
                 let inst = &caller.insts[old_pc as usize];
                 let inlined = match inst {
                     Inst::Call {
-                        target_pc,
-                        args,
-                        arg_aggs,
-                        ret_slot_local,
-                        ..
-                    } => callees
-                        .get(target_pc)
-                        // A call passing fewer arguments than the callee has
-                        // parameters (an argument-count mismatch, e.g. via a
-                        // macro) would leave a callee `ParamRef` with no
-                        // matching argument; inlining it resolves that ref to
-                        // NO_VALUE. Leave such a call un-inlined so the IR
-                        // stays well-formed.
-                        .filter(|c| args.len() >= c.n_params)
-                        // A read of the call's result needs a value to map to.
-                        .filter(|c| !result_read_without_value(&reads, old_pc, c))
-                        // An aggregate-returning callee's result slot
-                        // redirects to the site's return slot; without one
-                        // the redirect has no destination.
-                        .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
-                        .and_then(|c| {
-                            splice_arg_addresses(&caller.insts, args, arg_aggs, c)
-                                .map(|a| (*c, a, *ret_slot_local, *target_pc))
-                        }),
+                        target_pc, call, ..
+                    } => {
+                        let CallOperands {
+                            arg_aggs,
+                            args,
+                            ret_slot_local,
+                            ..
+                        } = &**call;
+                        callees
+                            .get(target_pc)
+                            // A call passing fewer arguments than the callee has
+                            // parameters (an argument-count mismatch, e.g. via a
+                            // macro) would leave a callee `ParamRef` with no
+                            // matching argument; inlining it resolves that ref to
+                            // NO_VALUE. Leave such a call un-inlined so the IR
+                            // stays well-formed.
+                            .filter(|c| args.len() >= c.n_params)
+                            // A read of the call's result needs a value to map to.
+                            .filter(|c| !result_read_without_value(&reads, old_pc, c))
+                            // An aggregate-returning callee's result slot
+                            // redirects to the site's return slot; without one
+                            // the redirect has no destination.
+                            .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
+                            .and_then(|c| {
+                                splice_arg_addresses(&caller.insts, args, arg_aggs, c)
+                                    .map(|a| (*c, a, *ret_slot_local, *target_pc))
+                            })
+                    }
                     _ => None,
                 };
                 // Multi-block callees, and single-block callees whose asm /
@@ -4221,12 +4189,12 @@ fn inline_caller(
     let has_multiblock_call = caller.blocks.iter().any(|b| {
         (b.inst_range.start..b.inst_range.end).any(|pc| {
             matches!(&caller.insts[pc as usize],
-                Inst::Call { target_pc, args, ret_slot_local, .. }
+                Inst::Call { target_pc, call: cop, .. }
                 if callees.get(target_pc).is_some_and(|c| (c.blocks.len() > 1
                     || facts[target_pc].needs_reloc)
-                    && args.len() >= c.n_params
+                    && cop.args.len() >= c.n_params
                     && !result_read_without_value(&reads, pc, c)
-                    && (c.ret_agg.is_none() || *ret_slot_local != 0)))
+                    && (c.ret_agg.is_none() || cop.ret_slot_local != 0)))
         })
     });
     if !any_change && !has_multiblock_call {
@@ -4322,13 +4290,7 @@ fn splice_multi_block(
         for (b_idx, block) in caller.blocks.iter().enumerate() {
             for pc in block.inst_range.start..block.inst_range.end {
                 let optional_open = steps < MAX_MULTI_BLOCK_SPLICE_STEPS;
-                if let Inst::Call {
-                    target_pc,
-                    args,
-                    arg_aggs,
-                    ret_slot_local,
-                    ..
-                } = &caller.insts[pc as usize]
+                if let Inst::Call { target_pc, call, .. } = &caller.insts[pc as usize]
                     && let Some(c) = callees.get(target_pc)
                     && (optional_open || c.is_always_inline)
                     && (c.is_always_inline || placement.cycle_open(*target_pc))
@@ -4337,10 +4299,16 @@ fn splice_multi_block(
                     // The guards of the single-block path; an
                     // aggregate-returning callee also needs the site's
                     // return slot for the postfix copy.
-                    && args.len() >= c.n_params
+                    && call.args.len() >= c.n_params
                     && !result_read_without_value(&reads, pc, c)
-                    && (c.ret_agg.is_none() || *ret_slot_local != 0)
+                    && (c.ret_agg.is_none() || call.ret_slot_local != 0)
                 {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
                     let f = &facts[target_pc];
                     let cost = if promotes {
                         f.lasting_cost
@@ -5000,17 +4968,20 @@ mod tests {
     fn call_to(target_pc: usize) -> Inst {
         Inst::Call {
             target_pc,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 
@@ -5282,18 +5253,21 @@ mod tests {
             Inst::Imm(0x4000),
             Inst::CallIndirect {
                 target: 2,
-                args: alloc::vec![],
                 callee_variadic: false,
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                arg_aggs: alloc::vec![],
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: alloc::vec![],
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    arg_aggs: alloc::vec![],
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new()
+                }
+                .into()
             },
             Inst::LoadLocal {
                 disp: 0,
@@ -5838,17 +5812,20 @@ mod tests {
         let abi = Target::LinuxX64.abi();
         let call_self = Inst::Call {
             target_pc: 5,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let f = FunctionSsa {
             ent_pc: 5,
@@ -6165,7 +6142,8 @@ mod tests {
         let callee = superseded_byte_helper(5, 40, true);
         let arg = Inst::Imm(0);
         let mut call = call_to(5);
-        if let Inst::Call { args, .. } = &mut call {
+        if let Inst::Call { call, .. } = &mut call {
+            let CallOperands { args, .. } = &mut **call;
             args.push(0);
         }
         let caller = FunctionSsa {
@@ -6228,7 +6206,8 @@ mod tests {
             },
         ];
         let mut call = call_to(5);
-        if let Inst::Call { args, .. } = &mut call {
+        if let Inst::Call { call, .. } = &mut call {
+            let CallOperands { args, .. } = &mut **call;
             args.push(0);
         }
         let caller = FunctionSsa {
@@ -6835,17 +6814,20 @@ mod tests {
             name: "use".into(),
             insts: vec![Inst::Call {
                 target_pc: 5,
-                args: Vec::new(),
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: Vec::new(),
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             }],
             ..Default::default()
         };
@@ -6923,17 +6905,20 @@ mod tests {
         let abi = Target::LinuxX64.abi();
         let call = |target_pc| Inst::Call {
             target_pc,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let reason_for_opt = |kind: i64| {
             let caller = FunctionSsa {
@@ -7210,17 +7195,20 @@ mod tests {
         assert!(is_inline_candidate(&callee, 32, abi, None));
         let call = |arg: ValueId| Inst::Call {
             target_pc: 100,
-            args: alloc::vec![arg],
-            fixed_args: 1,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: alloc::vec![arg],
+                fixed_args: 1,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let caller_insts = alloc::vec![
             Inst::Imm(41),
@@ -7439,18 +7427,21 @@ mod tests {
             Inst::ImmCode(k),
             Inst::CallIndirect {
                 target: 0,
-                args: alloc::vec![],
                 callee_variadic,
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: alloc::vec![],
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: alloc::vec![],
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: alloc::vec![],
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new()
+                }
+                .into()
             },
             Inst::Imm(0),
         ];

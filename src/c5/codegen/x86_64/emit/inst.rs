@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct BranchFixup {
@@ -962,97 +963,111 @@ fn emit_call_inst(
     let asm_extern_call_sites = &mut *cx.asm_extern_call_sites;
     match inst {
         Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            callee_conv,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call(
-            code,
-            dst,
-            *target_pc,
-            args,
-            *fixed_args,
-            alloc,
-            frame,
-            callee_abi(abi, target, *callee_conv),
-            fixups,
-            variadic_targets.contains(target_pc),
-            *fp_return,
-            fp_arg_mask,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            ends_path,
-        ),
+            target_pc, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call(
+                code,
+                dst,
+                *target_pc,
+                args,
+                *fixed_args,
+                alloc,
+                frame,
+                callee_abi(abi, target, *callee_conv),
+                fixups,
+                variadic_targets.contains(target_pc),
+                *fp_return,
+                fp_arg_mask,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                ends_path,
+            )
+        }
         Inst::CallExt {
-            binding_idx,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call_ext(
-            code,
-            dst,
-            v,
-            *binding_idx,
-            args,
-            fp_arg_mask,
-            alloc,
-            frame,
-            // A libc import follows the target's convention, never the
-            // caller's.
-            callee_abi(abi, target, super::CallConv::Target),
-            target,
-            plt_call_fixups,
-            imports,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            ends_path,
-        ),
+            binding_idx, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_ext(
+                code,
+                dst,
+                v,
+                *binding_idx,
+                args,
+                fp_arg_mask,
+                alloc,
+                frame,
+                // A libc import follows the target's convention, never the
+                // caller's.
+                callee_abi(abi, target, super::CallConv::Target),
+                target,
+                plt_call_fixups,
+                imports,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                ends_path,
+            )
+        }
         Inst::CallIndirect {
             target: callee,
-            args,
             callee_variadic,
-            fp_return,
-            fp_arg_mask,
-            callee_conv,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
+            call,
             ..
-        } => emit_call_indirect(
-            code,
-            dst,
-            *callee,
-            args,
-            *callee_variadic,
-            alloc,
-            frame,
-            callee_abi(abi, target, *callee_conv),
-            *fp_return,
-            fp_arg_mask,
-            arg_aggs,
-            &func.agg_descs,
-            *ret_agg,
-            *ret_slot_local,
-            func,
-            asm_extern_call_sites,
-            &mut *cx.user_extern_data_refs,
-            ends_path,
-        ),
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_indirect(
+                code,
+                dst,
+                *callee,
+                args,
+                *callee_variadic,
+                alloc,
+                frame,
+                callee_abi(abi, target, *callee_conv),
+                *fp_return,
+                fp_arg_mask,
+                arg_aggs,
+                &func.agg_descs,
+                *ret_agg,
+                *ret_slot_local,
+                func,
+                asm_extern_call_sites,
+                &mut *cx.user_extern_data_refs,
+                ends_path,
+            )
+        }
         _ => unreachable!(),
     }
 }

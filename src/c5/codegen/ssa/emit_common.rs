@@ -10,6 +10,7 @@ use super::code_buf::CodeBuf;
 use super::reg_alloc::{Allocation, Place};
 use super::sve_alloc::PredPlace;
 use crate::c5::diag::{Code, Diagnostic, Sink};
+use crate::c5::ir::CallOperands;
 
 /// Mutable emit output the two backends thread identically through their
 /// per-instruction lowering: the machine-code buffer and the relocation/fixup
@@ -427,9 +428,9 @@ fn local_named(inst: &super::super::ir::Inst) -> Option<i64> {
         | Inst::StoreLocal { off, .. }
         | Inst::LocalAddr(off)
         | Inst::AllocaInit(off) => off,
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => ret_slot_local,
+        Inst::Call { ref call, .. }
+        | Inst::CallIndirect { ref call, .. }
+        | Inst::CallExt { ref call, .. } => call.ret_slot_local,
         _ => 0,
     };
     (off < 0).then_some(off)
@@ -2137,17 +2138,27 @@ fn unwind_free_jumps(
                     Some(Inst::Imm(0))
                 }
                 Inst::CallExt {
-                    binding_idx, args, ..
-                } if arm64 && named(*binding_idx, "__c5_msvcrt_setjmp") => Some(Inst::Intrinsic {
-                    kind: I::SetjmpAArch64 as i64,
-                    args: alloc::vec![args[0]],
-                }),
+                    binding_idx,
+                    call: cop,
+                    ..
+                } if arm64 && named(*binding_idx, "__c5_msvcrt_setjmp") => {
+                    let CallOperands { args, .. } = &**cop;
+                    Some(Inst::Intrinsic {
+                        kind: I::SetjmpAArch64 as i64,
+                        args: alloc::vec![args[0]],
+                    })
+                }
                 Inst::CallExt {
-                    binding_idx, args, ..
-                } if arm64 && named(*binding_idx, "__c5_msvcrt_longjmp") => Some(Inst::Intrinsic {
-                    kind: I::LongjmpAArch64 as i64,
-                    args: args.clone(),
-                }),
+                    binding_idx,
+                    call: cop,
+                    ..
+                } if arm64 && named(*binding_idx, "__c5_msvcrt_longjmp") => {
+                    let CallOperands { args, .. } = &**cop;
+                    Some(Inst::Intrinsic {
+                        kind: I::LongjmpAArch64 as i64,
+                        args: args.clone(),
+                    })
+                }
                 _ => None,
             };
             if let Some(swap) = swap {
@@ -3405,7 +3416,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                         whole(kind) || vector(f, f.param_aggs.get(*idx as usize).copied().flatten())
                     }
                     Inst::RetPart { kind, .. } => whole(kind),
-                    Inst::Call { ret_agg, .. } => vector(f, *ret_agg),
+                    Inst::Call { call, .. } => { let CallOperands { ret_agg, .. } = &**call; vector(f, *ret_agg) },
                     Inst::AggParts { desc, parts, .. } => {
                         vector(f, Some(*desc))
                             || parts.iter().any(|&p| {

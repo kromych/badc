@@ -12,6 +12,7 @@
 //! passes leave in the tape, unread. An SVE value is read only by a reader
 //! of its register file.
 
+use crate::c5::ir::CallOperands;
 use alloc::format;
 use alloc::string::String;
 
@@ -241,9 +242,10 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
                     expect(a, row_kinds.get(k).copied().flatten());
                 }
             }
-            Inst::Call { args, .. }
-            | Inst::CallIndirect { args, .. }
-            | Inst::CallExt { args, .. } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { args, .. } = &**call;
                 for &a in args {
                     expect(a, of(a));
                 }

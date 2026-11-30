@@ -1,6 +1,7 @@
 //! Codegen tests: compile a fixture and inspect post-link metadata.
 
 use super::compile_fixture_bare;
+use crate::c5::ir::CallOperands;
 
 #[test]
 fn entry_pc_points_at_main() {
@@ -5807,7 +5808,10 @@ fn a_by_reference_argument_is_the_address_of_a_copy() {
     // alignment, or `None` when the argument carries an aggregate layout.
     let copy = |f: &FunctionSsa, j: usize| -> Option<(i64, i64)> {
         let (args, aggs) = f.insts.iter().find_map(|i| match i {
-            Inst::Call { args, arg_aggs, .. } => Some((args, arg_aggs)),
+            Inst::Call { call, .. } => {
+                let CallOperands { arg_aggs, args, .. } = &**call;
+                Some((args, arg_aggs))
+            }
             _ => None,
         })?;
         if aggs.get(j).is_some_and(Option::is_some) {
@@ -5876,7 +5880,10 @@ fn an_atomic_member_ends_a_homogeneous_aggregate_on_macos() {
         let f = funcs.iter().find(|f| f.name == "f").expect("f");
         let hfa: alloc::vec::Vec<bool> = (f.insts.iter())
             .filter_map(|i| match i {
-                Inst::Call { arg_aggs, .. } => arg_aggs[0],
+                Inst::Call { call, .. } => {
+                    let CallOperands { arg_aggs, .. } = &**call;
+                    arg_aggs[0]
+                }
                 _ => None,
             })
             .map(|a| f.agg_descs[a as usize].homogeneous.is_some())
@@ -5935,7 +5942,7 @@ fn win64_small_fp_aggregates_pass_as_integers() {
             .find(|f| f.name == alloc::format!("call{i}"))
             .expect("call");
         let tagged = call.insts.iter().any(|inst| {
-            matches!(inst, Inst::Call { arg_aggs, .. } if arg_aggs.first().is_some_and(Option::is_some))
+            matches!(inst, Inst::Call { call: cop, .. } if cop.arg_aggs.first().is_some_and(Option::is_some))
         });
         assert!(tagged, "`{ty}` argument takes no layout");
     }
@@ -5990,12 +5997,15 @@ fn a_variadic_hidden_pointer_callee_takes_named_arguments_by_class() {
         .insts
         .iter()
         .find_map(|i| match i {
-            Inst::Call {
-                fixed_args,
-                arg_aggs,
-                fp_arg_mask,
-                ..
-            } => Some((*fixed_args, arg_aggs.clone(), fp_arg_mask.clone())),
+            Inst::Call { call, .. } => {
+                let CallOperands {
+                    arg_aggs,
+                    fixed_args,
+                    fp_arg_mask,
+                    ..
+                } = &**call;
+                Some((*fixed_args, arg_aggs.clone(), fp_arg_mask.clone()))
+            }
             _ => None,
         })
         .expect("call");
@@ -6114,17 +6124,26 @@ fn win64_variadic_and_unprototyped_calls_keep_fp_arguments_in_fp_registers() {
             .insts
             .iter()
             .find_map(|i| match i {
-                Inst::Call {
-                    fixed_args,
-                    fp_arg_mask,
-                    ..
-                } => Some((false, *fixed_args, fp_arg_mask.clone())),
+                Inst::Call { call, .. } => {
+                    let CallOperands {
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    Some((false, *fixed_args, fp_arg_mask.clone()))
+                }
                 Inst::CallIndirect {
                     callee_variadic,
-                    fixed_args,
-                    fp_arg_mask,
+                    call,
                     ..
-                } => Some((*callee_variadic, *fixed_args, fp_arg_mask.clone())),
+                } => {
+                    let CallOperands {
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    Some((*callee_variadic, *fixed_args, fp_arg_mask.clone()))
+                }
                 _ => None,
             })
             .expect("call")
@@ -6220,7 +6239,10 @@ fn an_empty_record_takes_no_register_outside_microsoft_x64() {
             .insts
             .iter()
             .find_map(|i| match i {
-                Inst::Call { arg_aggs, .. } => Some(arg_aggs.clone()),
+                Inst::Call { call, .. } => {
+                    let CallOperands { arg_aggs, .. } = &**call;
+                    Some(arg_aggs.clone())
+                }
                 _ => None,
             })
             .expect("call");
@@ -6336,12 +6358,12 @@ fn windows_arm64_variadic_calls_pass_a_named_float_as_its_own_bits() {
             .insts
             .iter()
             .find_map(|i| match i {
-                Inst::Call {
-                    args, fp_arg_mask, ..
+                Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                    let CallOperands {
+                        args, fp_arg_mask, ..
+                    } = &**call;
+                    Some((args.clone(), fp_arg_mask.clone()))
                 }
-                | Inst::CallIndirect {
-                    args, fp_arg_mask, ..
-                } => Some((args.clone(), fp_arg_mask.clone())),
                 _ => None,
             })
             .expect("call");
@@ -6416,7 +6438,10 @@ fn windows_arm64_variadic_imports_pass_named_arguments_in_the_integer_bank() {
             .insts
             .iter()
             .find_map(|i| match i {
-                Inst::CallExt { fp_arg_mask, .. } => Some(fp_arg_mask.clone()),
+                Inst::CallExt { call, .. } => {
+                    let CallOperands { fp_arg_mask, .. } = &**call;
+                    Some(fp_arg_mask.clone())
+                }
                 _ => None,
             })
             .expect("CallExt");
@@ -6482,8 +6507,8 @@ fn an_aggregate_call_result_takes_its_type_alignment() {
         int use_f32(void) { return f32().a[1]; }\n\
         int main(void) { return use_f16() + use_g16() + use_f32(); }\n";
     let placed = |f: &FunctionSsa| {
-        let slot = f.insts.iter().find_map(|i| match *i {
-            Inst::Call { ret_slot_local, .. } => Some(ret_slot_local),
+        let slot = f.insts.iter().find_map(|i| match i {
+            Inst::Call { call, .. } => Some(call.ret_slot_local),
             _ => None,
         });
         let member = f.over_aligned.iter().find(|m| Some(m.slot) == slot);
@@ -7200,7 +7225,10 @@ fn redeclared_callee_keeps_aggregate_argument_in_address_form() {
         .insts
         .iter()
         .find_map(|i| match i {
-            Inst::Call { args, .. } => Some(args.clone()),
+            Inst::Call { call, .. } => {
+                let CallOperands { args, .. } = &**call;
+                Some(args.clone())
+            }
             _ => None,
         })
         .expect("a call in `caller`");
@@ -16939,7 +16967,8 @@ fn address_of_compound_literal_argument_stays_a_scalar_pointer() {
                 .insts
                 .iter()
                 .find_map(|inst| match inst {
-                    Inst::CallIndirect { args, arg_aggs, .. } => {
+                    Inst::CallIndirect { call, .. } => {
+                        let CallOperands { arg_aggs, args, .. } = &**call;
                         Some((args.clone(), matches!(arg_aggs.get(1), Some(Some(_)))))
                     }
                     _ => None,
@@ -19276,7 +19305,10 @@ fn argument_classes_take_their_own_registers() {
                 .insts
                 .iter()
                 .find_map(|i| match i {
-                    Inst::Call { fp_arg_mask, .. } => Some(fp_arg_mask.clone()),
+                    Inst::Call { call, .. } => {
+                        let CallOperands { fp_arg_mask, .. } = &**call;
+                        Some(fp_arg_mask.clone())
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("{target:?}: `{name}` makes no call"))
@@ -19862,7 +19894,10 @@ fn hidden_result_pointer_leaves_argument_classes_in_place() {
             .insts
             .iter()
             .find_map(|i| match i {
-                Inst::Call { fp_arg_mask, .. } => Some(fp_arg_mask.clone()),
+                Inst::Call { call, .. } => {
+                    let CallOperands { fp_arg_mask, .. } = &**call;
+                    Some(fp_arg_mask.clone())
+                }
                 _ => None,
             })
             .expect("the call to f");

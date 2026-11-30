@@ -499,6 +499,7 @@ pub(crate) fn split_across_calls(func: &mut FunctionSsa, target: Target) {
 mod tests {
     use super::super::super::ir::{Block, LoadKind, StoreKind, Terminator};
     use super::*;
+    use crate::c5::ir::CallOperands;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();
@@ -533,14 +534,18 @@ mod tests {
     fn call_of(args: Vec<ValueId>) -> Inst {
         Inst::CallExt {
             binding_idx: 0,
-            args,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         }
     }
 
@@ -626,17 +631,20 @@ mod tests {
     fn a_reader_that_is_a_call_ends_the_run() {
         let call = |args: Vec<ValueId>| Inst::Call {
             target_pc: 2,
-            args,
-            fixed_args: 1,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args: 1,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let mul = |lhs, rhs| Inst::Binop {
             op: crate::c5::ir::BinOp::Mul,
@@ -669,7 +677,7 @@ mod tests {
         );
         split_across_calls(&mut f, Target::LinuxX64);
         assert_eq!(imms(&f, 5), vec![3, 9, 15], "{:?}", f.insts);
-        assert!(matches!(&f.insts[10], Inst::Call { args, .. } if args == &[9]));
+        assert!(matches!(&f.insts[10], Inst::Call { call: cop, .. } if cop.args == [9]));
         assert!(matches!(
             f.insts[16],
             Inst::Binop {
@@ -690,8 +698,8 @@ mod tests {
         );
         split_across_calls(&mut f, Target::LinuxAarch64);
         assert_eq!(imms(&f, 5), vec![0, 2]);
-        assert!(matches!(&f.insts[1], Inst::CallExt { args, .. } if args == &[0]));
-        assert!(matches!(&f.insts[3], Inst::CallExt { args, .. } if args == &[2]));
+        assert!(matches!(&f.insts[1], Inst::CallExt { call: cop, .. } if cop.args == [0]));
+        assert!(matches!(&f.insts[3], Inst::CallExt { call: cop, .. } if cop.args == [2]));
     }
 
     /// Two-block shape: `b0: k; call; branch` -- `b1: store k`, `b2: store k`.

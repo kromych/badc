@@ -27,6 +27,7 @@
 //! defined earlier in the same block or in a dominating block
 //! ([`super::verify`]); the entry block is block 0.
 
+use crate::c5::ir::CallOperands;
 use alloc::vec::Vec;
 
 use super::super::ir::{
@@ -736,22 +737,15 @@ impl SsaBuilder {
         if vector && !self.func.vector_objects.contains(&ret_slot_local) {
             self.func.vector_objects.push(ret_slot_local);
         }
-        if let Inst::Call {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        }
-        | Inst::CallIndirect {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        }
-        | Inst::CallExt {
-            ret_agg: ra,
-            ret_slot_local: rs,
-            ..
-        } = &mut self.func.insts[v as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut self.func.insts[v as usize]
         {
+            let CallOperands {
+                ret_agg: ra,
+                ret_slot_local: rs,
+                ..
+            } = &mut **call;
             *ra = Some(ret_agg);
             *rs = ret_slot_local;
         }
@@ -764,10 +758,11 @@ impl SsaBuilder {
     /// first argument, `ret_agg` left unset.
     pub(crate) fn set_call_out_slot(&mut self, v: ValueId, slot: i64) {
         let slot = self.call_result_slot(slot);
-        if let Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } = &mut self.func.insts[v as usize]
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = &mut self.func.insts[v as usize]
         {
+            let CallOperands { ret_slot_local, .. } = &mut **call;
             *ret_slot_local = slot;
         }
     }
@@ -785,9 +780,12 @@ impl SsaBuilder {
     /// Record the call's [`Inst::Call::arg_widths`].
     pub(crate) fn set_call_arg_widths(&mut self, v: ValueId, widths: crate::c5::ir::ArgWidths) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { arg_widths, .. }
-            | Inst::CallIndirect { arg_widths, .. }
-            | Inst::CallExt { arg_widths, .. } => *arg_widths = widths,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { arg_widths, .. } = &mut **call;
+                *arg_widths = widths
+            }
             _ => {}
         }
     }
@@ -795,18 +793,22 @@ impl SsaBuilder {
     /// Record the call's [`Inst::Call::low_word_args`].
     pub(crate) fn set_call_low_word_args(&mut self, v: ValueId, mask: u64) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { low_word_args, .. }
-            | Inst::CallIndirect { low_word_args, .. }
-            | Inst::CallExt { low_word_args, .. } => *low_word_args = mask,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { low_word_args, .. } = &mut **call;
+                *low_word_args = mask
+            }
             _ => {}
         }
     }
 
     pub(crate) fn set_call_arg_aggs(&mut self, v: ValueId, arg_aggs: Vec<Option<u32>>) {
         match &mut self.func.insts[v as usize] {
-            Inst::Call { arg_aggs: a, .. }
-            | Inst::CallIndirect { arg_aggs: a, .. }
-            | Inst::CallExt { arg_aggs: a, .. } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { arg_aggs: a, .. } = &mut **call;
                 *a = arg_aggs;
             }
             _ => {}
@@ -1762,17 +1764,20 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::Call {
             target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         })
     }
 
@@ -1792,17 +1797,20 @@ impl SsaBuilder {
         self.cross_call();
         let v = self.push(Inst::Call {
             target_pc: 0,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         });
         self.func.extern_call_refs.push((v, sym_idx));
         v
@@ -1823,18 +1831,21 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::CallIndirect {
             target,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args,
+                fixed_args,
+                fp_return,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         })
     }
 
@@ -2091,14 +2102,18 @@ impl SsaBuilder {
         self.cross_call();
         self.push(Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args,
+                fp_arg_mask,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         })
     }
 

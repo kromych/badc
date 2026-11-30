@@ -56,6 +56,7 @@
 //! the per-arch emit's `is_dead_pure` skip drop it. `resolve` walks
 //! redirect chains so stacked extends collapse.
 
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind,
     Terminator, ValueId,
@@ -333,22 +334,20 @@ fn compute_high_observed_through(
                     observe(&mut hi, &mut work, *a);
                 }
             }
-            Inst::Call {
-                args,
-                low_word_args,
-                ..
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                let CallOperands {
+                    args,
+                    low_word_args,
+                    ..
+                } = &**call;
+                observe_args(&mut hi, &mut work, args, *low_word_args)
             }
-            | Inst::CallExt {
-                args,
-                low_word_args,
-                ..
-            } => observe_args(&mut hi, &mut work, args, *low_word_args),
-            Inst::CallIndirect {
-                target,
-                args,
-                low_word_args,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands {
+                    args,
+                    low_word_args,
+                    ..
+                } = &**call;
                 observe(&mut hi, &mut work, *target);
                 observe_args(&mut hi, &mut work, args, *low_word_args);
             }
@@ -568,9 +567,12 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
     };
     for inst in &func.insts {
         match inst {
-            Inst::Call { args, .. }
-            | Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
+            Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+                for a in &call.args {
+                    mark(&mut placed, *a);
+                }
+            }
+            Inst::Intrinsic { args, .. }
             | Inst::Simd { args, .. }
             | Inst::SimdVal { args, .. }
             | Inst::InlineAsm { args, .. } => {
@@ -578,7 +580,8 @@ fn dedup_dominated_extends(func: &FunctionSsa, redirect: &mut [Option<ValueId>])
                     mark(&mut placed, *a);
                 }
             }
-            Inst::CallIndirect { args, .. } => {
+            Inst::CallIndirect { call, .. } => {
+                let CallOperands { args, .. } = &**call;
                 for a in args {
                     mark(&mut placed, *a);
                 }
@@ -836,14 +839,12 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
         for idx in 0..func.insts.len() {
             let Inst::Call {
-                target_pc,
-                args,
-                arg_aggs,
-                ..
+                target_pc, call, ..
             } = &func.insts[idx]
             else {
                 continue;
             };
+            let CallOperands { arg_aggs, args, .. } = &**call;
             let Some(params) = by_ent.get(target_pc) else {
                 continue;
             };
@@ -867,7 +868,8 @@ fn drop_call_arg_reextends(funcs: &mut [FunctionSsa]) {
             if rewrites.is_empty() {
                 continue;
             }
-            if let Inst::Call { args, .. } = &mut func.insts[idx] {
+            if let Inst::Call { call, .. } = &mut func.insts[idx] {
+                let CallOperands { args, .. } = &mut **call;
                 for (k, v) in rewrites {
                     args[k] = v;
                 }
@@ -1958,14 +1960,18 @@ mod tests {
             },
             Inst::CallExt {
                 binding_idx: 0,
-                args: vec![2],
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                fp_return: false,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
+                call: CallOperands {
+                    args: vec![2],
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    fp_return: false,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    ..Default::default()
+                }
+                .into(),
             },
             Inst::FpCast {
                 kind: crate::c5::ir::FpCastKind::IntToFp,
@@ -2255,17 +2261,20 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 99,
-                    args: alloc::vec![3],
-                    fixed_args: 1,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: alloc::vec![3],
+                        fixed_args: 1,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
             ],
             vec![
@@ -2291,9 +2300,10 @@ mod tests {
             ],
         );
         run_one(&mut f);
-        let Inst::Call { args, .. } = &f.insts[4] else {
+        let Inst::Call { call, .. } = &f.insts[4] else {
             panic!("expected Call at v4");
         };
+        let CallOperands { args, .. } = &**call;
         assert_eq!(
             args[0], 3,
             "a call-argument extend keeps its own position; dedup must not \
@@ -2320,17 +2330,20 @@ mod tests {
                     },
                     _ => Inst::Call {
                         target_pc: 99,
-                        args: Vec::new(),
-                        fixed_args: 0,
-                        fp_return: false,
-                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                        low_word_args: 0,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        callee_conv: crate::c5::codegen::CallConv::Target,
-                        arg_aggs: Vec::new(),
-                        ret_agg: None,
-                        ret_slot_local: 0,
-                        parts: Vec::new(),
+                        call: CallOperands {
+                            args: Vec::new(),
+                            fixed_args: 0,
+                            fp_return: false,
+                            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                            low_word_args: 0,
+                            arg_widths: crate::c5::ir::ArgWidths::default(),
+                            callee_conv: crate::c5::codegen::CallConv::Target,
+                            arg_aggs: Vec::new(),
+                            ret_agg: None,
+                            ret_slot_local: 0,
+                            parts: Vec::new(),
+                        }
+                        .into(),
                     },
                 });
             }
@@ -2440,17 +2453,20 @@ mod tests {
                 },
                 Inst::Call {
                     target_pc: 7,
-                    args: alloc::vec![2],
-                    fixed_args: 1,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: alloc::vec![2],
+                        fixed_args: 1,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
             ],
             vec![Block {
@@ -2464,9 +2480,10 @@ mod tests {
     }
 
     fn call_arg(funcs: &[FunctionSsa]) -> u32 {
-        let Inst::Call { args, .. } = &funcs[1].insts[3] else {
+        let Inst::Call { call, .. } = &funcs[1].insts[3] else {
             panic!("expected Call at v3");
         };
+        let CallOperands { args, .. } = &**call;
         args[0]
     }
 
@@ -2531,14 +2548,18 @@ mod tests {
                 },
                 Inst::CallExt {
                     binding_idx: 0,
-                    args: alloc::vec![2],
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    fp_return: false,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
+                    call: CallOperands {
+                        args: alloc::vec![2],
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        fp_return: false,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        ..Default::default()
+                    }
+                    .into(),
                 },
             ],
             vec![Block {
@@ -2550,9 +2571,10 @@ mod tests {
         caller.ent_pc = 9;
         let mut funcs = alloc::vec![caller];
         run(&mut funcs);
-        let Inst::CallExt { args, .. } = &funcs[0].insts[3] else {
+        let Inst::CallExt { call, .. } = &funcs[0].insts[3] else {
             panic!("expected CallExt at v3");
         };
+        let CallOperands { args, .. } = &**call;
         assert_eq!(
             args[0], 2,
             "an external callee's entry behavior is unknown; the extend stays",

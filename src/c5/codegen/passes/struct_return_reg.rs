@@ -173,16 +173,12 @@ fn slot_ctx(func: &FunctionSsa, derived: bool) -> SlotCtx {
             Inst::LoadLocal { off, .. } | Inst::StoreLocal { off, .. } => {
                 opaque.insert(*off);
             }
-            Inst::Call {
-                ret_slot_local: s, ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: s, ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: s, ..
-            } if *s != 0 => {
-                opaque.insert(*s);
+            Inst::Call { call: cop, .. }
+            | Inst::CallIndirect { call: cop, .. }
+            | Inst::CallExt { call: cop, .. }
+                if cop.ret_slot_local != 0 =>
+            {
+                opaque.insert(cop.ret_slot_local);
             }
             _ => {}
         }

@@ -761,6 +761,7 @@ fn run_one(func: &mut FunctionSsa, target_little_endian: bool) {
 #[cfg(test)]
 mod tests {
     use super::{run, run_one};
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{
         BinOp, Block, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
     };
@@ -1156,17 +1157,20 @@ mod tests {
                 u8_load(0, 0), // v1
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new()
+                    }
+                    .into()
                 }, // v2
                 u8_load(0, 1), // v3
                 shl(3, 8),     // v4

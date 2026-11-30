@@ -538,6 +538,7 @@ mod tests {
     use super::super::super::ir::{Block, LoadKind, StoreKind, Terminator};
     use super::super::reg_alloc::{RegBanks, with_pool_size_override};
     use super::*;
+    use crate::c5::ir::CallOperands;
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();
@@ -581,14 +582,18 @@ mod tests {
     fn call_of(args: Vec<ValueId>) -> Inst {
         Inst::CallExt {
             binding_idx: 0,
-            args,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         }
     }
 

@@ -26,6 +26,73 @@ pub(crate) const NO_VALUE: ValueId = u32::MAX;
 /// Index into a function's block list.
 pub(crate) type BlockId = u32;
 
+/// The operands of a call, which few instructions carry: boxed in
+/// [`Inst::Call`], [`Inst::CallIndirect`] and [`Inst::CallExt`] so every
+/// instruction stays small.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CallOperands {
+    pub args: Vec<ValueId>,
+    /// Count of named (fixed) parameters the callee declares.
+    /// For a variadic callee this is the prototype's
+    /// pre-ellipsis parameter count; `args[fixed_args..]` are
+    /// the variadic arguments. For a non-variadic callee it
+    /// equals `args.len()`, or 0 for a call without a prototype
+    /// under the Microsoft x64 convention, which places its
+    /// arguments as a variadic call's. The per-arch emit feeds it to
+    /// `plan_call_args` so a host variadic ABI (macOS arm64:
+    /// AAPCS64 6.4.1 for the named args, all-stack at 8-byte
+    /// stride for the variadic tail) places the variadic
+    /// arguments correctly.
+    pub fixed_args: usize,
+    /// True when the callee's return type is a floating-point
+    /// scalar (C99 6.2.5p10). The return value lives in the FP
+    /// return register (xmm0 / d0), so the call's result is
+    /// FP-classed and read from there.
+    pub fp_return: bool,
+    /// Per-argument FP-ness mask: bit `i` set when argument `i`
+    /// is a floating-point scalar passed in an FP argument
+    /// register (System V AMD64 3.2.3 / AAPCS64 6.4.1). Derived
+    /// from the argument's C type, not its register placement: a
+    /// floating-point constant can ride an integer register as its
+    /// `Imm` bit pattern, so the placement alone cannot classify
+    /// it. The per-arch emit feeds this to `plan_call_args`.
+    pub fp_arg_mask: FpMask,
+    /// Bit `i` set when the callee reads argument `i` in the low 32
+    /// bits alone: a named integer parameter no wider than 32 bits,
+    /// whose upper half every supported ABI leaves unspecified (System
+    /// V AMD64 3.2.3, AAPCS64 6.8.2), or such an argument past the
+    /// prototype, which `va_arg` reads as a promoted `int`; a narrower
+    /// one still arrives extended to 32 bits (Apple arm64). Clear past
+    /// bit 63.
+    pub low_word_args: u64,
+    /// The width of each argument narrower than 8 bytes: a named
+    /// parameter's type, past the prototype the promoted argument's.
+    pub arg_widths: ArgWidths,
+    /// The calling convention the callee's declaration names.
+    pub callee_conv: crate::c5::codegen::CallConv,
+    /// Host-ABI aggregate metadata. Parallel to `args`:
+    /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of
+    /// an aggregate laid out by the function's `agg_descs[i]`,
+    /// passed by value per the host ABI; `None` is a scalar arg.
+    /// Empty (treated as all-`None`) for a scalar-only call.
+    pub arg_aggs: Vec<Option<u32>>,
+    /// `Some(i)` when the callee returns the aggregate
+    /// `agg_descs[i]` by value; `None` for scalar / void.
+    pub ret_agg: Option<u32>,
+    /// Negative frame slot of the caller-allocated result
+    /// temporary an aggregate return materializes into: through the
+    /// host ABI when `ret_agg` is set, else through the c5
+    /// out-pointer the call passes as `args[0]`. A frame slot rather
+    /// than a `ValueId` so it survives value renumbering. `0` for a
+    /// call returning no aggregate, and for one whose `RetPart`s read
+    /// the result registers.
+    pub ret_slot_local: i64,
+    /// The parts of each argument given as an `Inst::AggParts`, read
+    /// here: the marshalling moves them from their places, so they live
+    /// up to the call whatever comes between it and the `AggParts`.
+    pub parts: Vec<ValueId>,
+}
+
 /// A single SSA instruction. Each variant carries enough operand
 /// metadata for the per-arch lowering to emit native code
 /// directly.
@@ -340,78 +407,18 @@ pub(crate) enum Inst {
     /// Floating-point <-> integer cast.
     FpCast { kind: FpCastKind, value: ValueId },
     /// Direct call to a c5 user function at ent_pc `target_pc`.
-    /// The call site marshals `args` per the host ABI; the per-arch
-    /// emit picks per-arg placements. The instruction's defined
-    /// value is the call's return slot.
+    /// The call site marshals the arguments of `call` per the host ABI;
+    /// the per-arch emit picks per-arg placements. The instruction's
+    /// defined value is the call's return slot.
     Call {
         target_pc: usize,
-        args: Vec<ValueId>,
-        /// Count of named (fixed) parameters the callee declares.
-        /// For a variadic callee this is the prototype's
-        /// pre-ellipsis parameter count; `args[fixed_args..]` are
-        /// the variadic arguments. For a non-variadic callee it
-        /// equals `args.len()`, or 0 for a call without a prototype
-        /// under the Microsoft x64 convention, which places its
-        /// arguments as a variadic call's. The per-arch emit feeds it to
-        /// `plan_call_args` so a host variadic ABI (macOS arm64:
-        /// AAPCS64 6.4.1 for the named args, all-stack at 8-byte
-        /// stride for the variadic tail) places the variadic
-        /// arguments correctly.
-        fixed_args: usize,
-        /// True when the callee's return type is a floating-point
-        /// scalar (C99 6.2.5p10). The return value lives in the FP
-        /// return register (xmm0 / d0), so the call's result is
-        /// FP-classed and read from there.
-        fp_return: bool,
-        /// Per-argument FP-ness mask: bit `i` set when argument `i`
-        /// is a floating-point scalar passed in an FP argument
-        /// register (System V AMD64 3.2.3 / AAPCS64 6.4.1). Derived
-        /// from the argument's C type, not its register placement: a
-        /// floating-point constant can ride an integer register as its
-        /// `Imm` bit pattern, so the placement alone cannot classify
-        /// it. The per-arch emit feeds this to `plan_call_args`.
-        fp_arg_mask: FpMask,
-        /// Bit `i` set when the callee reads argument `i` in the low 32
-        /// bits alone: a named integer parameter no wider than 32 bits,
-        /// whose upper half every supported ABI leaves unspecified (System
-        /// V AMD64 3.2.3, AAPCS64 6.8.2), or such an argument past the
-        /// prototype, which `va_arg` reads as a promoted `int`; a narrower
-        /// one still arrives extended to 32 bits (Apple arm64). Clear past
-        /// bit 63.
-        low_word_args: u64,
-        /// The width of each argument narrower than 8 bytes: a named
-        /// parameter's type, past the prototype the promoted argument's.
-        arg_widths: ArgWidths,
-        /// The calling convention the callee's declaration names.
-        callee_conv: crate::c5::codegen::CallConv,
-        /// Host-ABI aggregate metadata. Parallel to `args`:
-        /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of
-        /// an aggregate laid out by the function's `agg_descs[i]`,
-        /// passed by value per the host ABI; `None` is a scalar arg.
-        /// Empty (treated as all-`None`) for a scalar-only call.
-        arg_aggs: Vec<Option<u32>>,
-        /// `Some(i)` when the callee returns the aggregate
-        /// `agg_descs[i]` by value; `None` for scalar / void.
-        ret_agg: Option<u32>,
-        /// Negative frame slot of the caller-allocated result
-        /// temporary an aggregate return materializes into: through the
-        /// host ABI when `ret_agg` is set, else through the c5
-        /// out-pointer the call passes as `args[0]`. A frame slot rather
-        /// than a `ValueId` so it survives value renumbering. `0` for a
-        /// call returning no aggregate, and for one whose `RetPart`s read
-        /// the result registers.
-        ret_slot_local: i64,
-        /// The parts of each argument given as an `Inst::AggParts`, read
-        /// here: the marshalling moves them from their places, so they live
-        /// up to the call whatever comes between it and the `AggParts`.
-        parts: Vec<ValueId>,
+        call: alloc::boxed::Box<CallOperands>,
     },
     /// Indirect call: the target's address comes from `target`
     /// (typically the loaded value of a function pointer). Args
     /// flow through the same planner.
     CallIndirect {
         target: ValueId,
-        args: Vec<ValueId>,
         /// True when the pointed-to function's prototype is variadic.
         /// The walker reads it off the callee fn-pointer's declared
         /// type; an unprototyped callee counts as variadic with no
@@ -420,61 +427,14 @@ pub(crate) enum Inst {
         /// does. Drives the per-arch emit's choice of the host
         /// variadic ABI vs the c5 cdecl stack-push shape.
         callee_variadic: bool,
-        /// Named (fixed) parameter count of the pointed-to function;
-        /// see [`Self::Call::fixed_args`]. Equals `args.len()` unless
-        /// `callee_variadic`.
-        fixed_args: usize,
-        /// See [`Self::Call::fp_return`].
-        fp_return: bool,
-        /// See [`Self::Call::fp_arg_mask`].
-        fp_arg_mask: FpMask,
-        /// See [`Self::Call::low_word_args`].
-        low_word_args: u64,
-        /// See [`Self::Call::arg_widths`].
-        arg_widths: ArgWidths,
-        /// Calling convention the pointed-to function follows, read off
-        /// the callee pointer's declared type
-        /// (`__attribute__((ms_abi))` / `((sysv_abi))`). Selects the
-        /// argument placement, shadow space and variadic dialect the
-        /// call site marshals to.
-        callee_conv: crate::c5::codegen::CallConv,
-        /// See [`Self::Call::arg_aggs`].
-        arg_aggs: Vec<Option<u32>>,
-        /// See [`Self::Call::ret_agg`].
-        ret_agg: Option<u32>,
-        /// See [`Self::Call::ret_slot_local`].
-        ret_slot_local: i64,
-        /// See [`Self::Call::parts`].
-        parts: Vec<ValueId>,
+        call: alloc::boxed::Box<CallOperands>,
     },
-    /// External library call.
+    /// External library call. Its `call` leaves `fixed_args`,
+    /// `callee_conv` and `parts` at their defaults, which no lowering of a
+    /// library call reads.
     CallExt {
         binding_idx: i64,
-        args: Vec<ValueId>,
-        fp_arg_mask: FpMask,
-        /// See [`Self::Call::low_word_args`].
-        low_word_args: u64,
-        /// See [`Self::Call::arg_widths`].
-        arg_widths: ArgWidths,
-        /// True when the callee returns a floating-point scalar, so the
-        /// result is delivered in the FP return register (d0 / xmm0) and
-        /// the value is FP-classed. Mirrors [`Self::Call::fp_return`];
-        /// without it an FP libc result is force-bridged through a GPR.
-        fp_return: bool,
-        /// Per-argument aggregate tags, as for [`Self::Call::arg_aggs`]:
-        /// `arg_aggs[k] = Some(i)` marks `args[k]` as the address of a
-        /// by-value struct laid out by `agg_descs[i]`, so the emitter packs
-        /// its bytes into the platform-ABI argument registers. Empty for the
-        /// common scalar-only libc call.
-        arg_aggs: Vec<Option<u32>>,
-        /// Host-ABI by-value struct return, as for [`Self::Call::ret_agg`]:
-        /// `Some(i)` marks the callee as returning `agg_descs[i]` by value in
-        /// the platform return registers, gathered into the result temp at
-        /// `ret_slot_local`. `None` for a scalar / void return.
-        ret_agg: Option<u32>,
-        /// Frame slot of the aggregate-return result temp. `0` unless
-        /// `ret_agg` is set.
-        ret_slot_local: i64,
+        call: alloc::boxed::Box<CallOperands>,
     },
     /// Whole-object zero fill: `size` bytes at `dst` become zero. What
     /// an assignment from a zero image lowers to once the image is not
@@ -887,7 +847,8 @@ impl Inst {
     /// library import.
     pub(crate) fn call_conv(&self) -> Option<crate::c5::codegen::CallConv> {
         match self {
-            Inst::Call { callee_conv, .. } | Inst::CallIndirect { callee_conv, .. } => {
+            Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                let CallOperands { callee_conv, .. } = &**call;
                 Some(*callee_conv)
             }
             Inst::CallExt { .. } => Some(crate::c5::codegen::CallConv::Target),
@@ -1045,15 +1006,18 @@ impl Inst {
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(*value),
             Inst::Copy { value, .. } => f(*value),
             Inst::FpCast { value, .. } => f(*value),
-            Inst::Call { args, parts, .. } => {
+            Inst::Call { call, .. } => {
+                let CallOperands { args, parts, .. } = &**call;
                 for &a in args.iter().chain(parts) {
                     f(a);
                 }
             }
-            Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
-            | Inst::Simd { args, .. }
-            | Inst::SimdVal { args, .. } => {
+            Inst::CallExt { call, .. } => {
+                for &a in &call.args {
+                    f(a);
+                }
+            }
+            Inst::Intrinsic { args, .. } | Inst::Simd { args, .. } | Inst::SimdVal { args, .. } => {
                 for &a in args {
                     f(a);
                 }
@@ -1066,12 +1030,8 @@ impl Inst {
                     }
                 }
             }
-            Inst::CallIndirect {
-                target,
-                args,
-                parts,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands { args, parts, .. } = &**call;
                 f(*target);
                 for &a in args.iter().chain(parts) {
                     f(a);
@@ -1190,15 +1150,18 @@ impl Inst {
             Inst::Bswap { value, .. } | Inst::BitCount { value, .. } => f(value),
             Inst::Copy { value, .. } => f(value),
             Inst::FpCast { value, .. } => f(value),
-            Inst::Call { args, parts, .. } => {
+            Inst::Call { call, .. } => {
+                let CallOperands { args, parts, .. } = &mut **call;
                 for a in args.iter_mut().chain(parts) {
                     f(a);
                 }
             }
-            Inst::CallExt { args, .. }
-            | Inst::Intrinsic { args, .. }
-            | Inst::Simd { args, .. }
-            | Inst::SimdVal { args, .. } => {
+            Inst::CallExt { call, .. } => {
+                for a in &mut call.args {
+                    f(a);
+                }
+            }
+            Inst::Intrinsic { args, .. } | Inst::Simd { args, .. } | Inst::SimdVal { args, .. } => {
                 for a in args {
                     f(a);
                 }
@@ -1208,12 +1171,8 @@ impl Inst {
                     f(a);
                 }
             }
-            Inst::CallIndirect {
-                target,
-                args,
-                parts,
-                ..
-            } => {
+            Inst::CallIndirect { target, call, .. } => {
+                let CallOperands { args, parts, .. } = &mut **call;
                 f(target);
                 for a in args.iter_mut().chain(parts) {
                     f(a);
@@ -3463,6 +3422,16 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The call operands live out of line and an aggregate's part mask is
+    /// one word, so an instruction is five words, not the twenty of the
+    /// call variants' fields.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn an_instruction_is_five_words() {
+        assert_eq!(core::mem::size_of::<Inst>(), 40);
+        assert_eq!(core::mem::align_of::<Inst>(), 8);
+    }
 
     /// Positions below 64 are held inline and allocate nothing; a mask is
     /// equal to another with the same positions whatever order set them.

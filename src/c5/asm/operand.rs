@@ -672,6 +672,7 @@ pub(crate) fn asm_operand_form(func: &FunctionSsa, arg: u32) -> alloc::string::S
 mod tests {
     use super::{asm_operand_code_base, asm_operand_const, asm_operand_data_target};
     use crate::c5::asm::AsmSectionTarget;
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{
         AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, Block, FunctionSsa, Inst, LoadKind,
         StoreKind, Terminator,
@@ -724,17 +725,20 @@ mod tests {
     fn call() -> Inst {
         Inst::Call {
             target_pc: 7,
-            args: alloc::vec::Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: alloc::vec::Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: alloc::vec::Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: alloc::vec::Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         }
     }
 
@@ -897,7 +901,8 @@ mod tests {
     #[test]
     fn exposed_slot_is_unsettled_by_a_call() {
         let mut passed = call();
-        if let Inst::Call { args, .. } = &mut passed {
+        if let Inst::Call { call, .. } = &mut passed {
+            let CallOperands { args, .. } = &mut **call;
             args.push(0);
         }
         for escape in [passed, asm_with(0, false, AsmConstraint::Reg)] {

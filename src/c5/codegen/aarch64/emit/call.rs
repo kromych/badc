@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Caller-saved registers an indirect call can stage its target in; see
 /// `emit_call_indirect`. The outgoing area holds it when none is free.
@@ -444,7 +445,7 @@ pub(super) fn emit_va_arg_aapcs64(
 /// them are floating-point, the by-value aggregate tags, and the aggregate
 /// result temp when the callee returns one.
 #[derive(Clone, Copy)]
-pub(super) struct CallOperands<'a> {
+pub(super) struct CallSite<'a> {
     pub(super) args: &'a [u32],
     pub(super) fp_arg_mask: &'a crate::c5::ir::FpMask,
     pub(super) arg_widths: crate::c5::ir::ArgWidths,
@@ -455,7 +456,7 @@ pub(super) struct CallOperands<'a> {
     pub(super) ends_path: bool,
 }
 
-impl CallOperands<'_> {
+impl CallSite<'_> {
     /// The placement of the arguments, the same for every call form: the
     /// leading [`super::named_args`] of them as named, the rest by the
     /// callee convention's variadic rules. `fixed_args` is the prototype's
@@ -489,7 +490,7 @@ pub(super) fn emit_call_ext(
     dst: Place,
     v: super::super::ir::ValueId,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     binding_idx: i64,
     plt_call_fixups: &mut Vec<PltCallFixup>,
 ) -> Emit {
@@ -504,7 +505,7 @@ pub(super) fn emit_call_ext(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,
@@ -605,7 +606,7 @@ pub(super) enum TailTarget {
 pub(super) struct TailCall<'a> {
     pub(super) pc: usize,
     target: TailTarget,
-    ops: CallOperands<'a>,
+    ops: CallSite<'a>,
     fixed_args: usize,
 }
 
@@ -633,7 +634,7 @@ pub(super) fn detect_tail_call<'a>(
     let (v, void) = super::ssa::emit_common::tail_call_site(func, alloc, block)?;
     let ext = |tag: i64| super::return_extension(tag, target);
     let own = ext(func.ret_type_tag?);
-    let operands = |args, fp_arg_mask, arg_widths, arg_aggs| CallOperands {
+    let operands = |args, fp_arg_mask, arg_widths, arg_aggs| CallSite {
         args,
         fp_arg_mask,
         arg_widths,
@@ -645,15 +646,18 @@ pub(super) fn detect_tail_call<'a>(
     let (callee, ops, fixed_args) = match &func.insts[v as usize] {
         Inst::Call {
             target_pc,
-            args,
-            fixed_args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            callee_conv,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                callee_conv,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             if variadic_targets.contains(target_pc)
                 || *fixed_args < args.len()
                 || *callee_conv != func.conv
@@ -671,13 +675,16 @@ pub(super) fn detect_tail_call<'a>(
         }
         Inst::CallExt {
             binding_idx,
-            args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg: None,
+            call: cop,
             ..
-        } => {
+        } if cop.ret_agg.is_none() => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**cop;
             let index = imports.index_of_binding(*binding_idx)?;
             let imp = &imports.imports[index];
             // The caller extends a library function's result, which the
@@ -791,7 +798,7 @@ pub(super) fn emit_call(
     code: &mut CodeBuf,
     dst: Place,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     target_pc: usize,
     fixed_args: usize,
     fixups: &mut Vec<Fixup>,
@@ -807,7 +814,7 @@ pub(super) fn emit_call(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,
@@ -1042,7 +1049,7 @@ pub(super) fn emit_call_indirect(
     code: &mut CodeBuf,
     dst: Place,
     fcx: &FnCtx,
-    ops: CallOperands,
+    ops: CallSite,
     target: u32,
     callee_variadic: bool,
     fixed_args: usize,
@@ -1058,7 +1065,7 @@ pub(super) fn emit_call_indirect(
         ..
     } = *fcx;
     let agg_descs = &func.agg_descs;
-    let CallOperands {
+    let CallSite {
         args,
         arg_aggs,
         ret_agg,

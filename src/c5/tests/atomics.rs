@@ -6,6 +6,7 @@
 //! checked against the code rather than asserted; a last test reads the
 //! optimized SSA for the treatment the passes owe an atomic access.
 
+use crate::c5::ir::CallOperands;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1427,7 +1428,10 @@ fn generic_load_and_store_of_an_odd_size_call_the_runtime() {
         };
         let calls: Vec<(Option<i64>, Option<i64>)> = (f.insts.iter())
             .filter_map(|i| match i {
-                Inst::Call { args, .. } if args.len() == 4 => Some((imm(args[0]), imm(args[3]))),
+                Inst::Call { call: cop, .. } if cop.args.len() == 4 => {
+                    let CallOperands { args, .. } = &**cop;
+                    Some((imm(args[0]), imm(args[3])))
+                }
                 _ => None,
             })
             .collect();

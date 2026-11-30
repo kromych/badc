@@ -867,6 +867,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
 #[cfg(test)]
 mod tests {
     use super::{BankCapacity, run_one};
+    use crate::c5::ir::CallOperands;
     use crate::c5::ir::{BinOp, Block, FpCastKind, FunctionSsa, Inst, Terminator, ValueId};
     use alloc::vec::Vec;
 
@@ -1118,14 +1119,18 @@ mod tests {
     fn dup_across_call() -> FunctionSsa {
         let call = Inst::CallExt {
             binding_idx: 0,
-            args: Vec::new(),
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args: Vec::new(),
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         };
         fresh(
             alloc::vec![Inst::Imm(3), Inst::Imm(5), add(0, 1), call, add(0, 1)],
@@ -1157,14 +1162,18 @@ mod tests {
     fn dup_across_call_in_loop() -> FunctionSsa {
         let call = Inst::CallExt {
             binding_idx: 0,
-            args: Vec::new(),
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
+            call: CallOperands {
+                args: Vec::new(),
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                ..Default::default()
+            }
+            .into(),
         };
         fresh(
             alloc::vec![

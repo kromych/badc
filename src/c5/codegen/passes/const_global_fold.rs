@@ -19,6 +19,7 @@
 //! the value makes unreachable -- the shape a build-time assertion, or a
 //! call to an `__attribute__((error))` helper, is compiled into.
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -557,19 +558,25 @@ pub(crate) fn fold_data_queries(func: &mut FunctionSsa, cd: &ConstData<'_>) -> b
                 }
             }
             Inst::CallExt {
-                binding_idx, args, ..
+                binding_idx,
+                call: cop,
+                ..
             } if Some(*binding_idx) == cd.strlen.0
-                && args.len() == 1
-                && folds_as_builtin(func, args[0], cd.strlen_folds) =>
+                && cop.args.len() == 1
+                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
             {
+                let CallOperands { args, .. } = &**cop;
                 data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
             }
             Inst::Call {
-                target_pc, args, ..
+                target_pc,
+                call: cop,
+                ..
             } if Some(*target_pc) == cd.strlen.1
-                && args.len() == 1
-                && folds_as_builtin(func, args[0], cd.strlen_folds) =>
+                && cop.args.len() == 1
+                && folds_as_builtin(func, cop.args[0], cd.strlen_folds) =>
             {
+                let CallOperands { args, .. } = &**cop;
                 data_offset(func, &ext, args[0], 8).and_then(|o| cd.string_len(o))
             }
             _ => None,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Read-only per-function context threaded through the per-instruction
 /// lowering.
@@ -336,92 +337,106 @@ pub(super) fn emit_inst(
             code, func, *op, v, dst, *lhs, *rhs_imm, alloc, frame, scratch,
         ),
         Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call(
-            code,
-            dst,
-            fcx,
-            CallOperands {
-                args,
-                fp_arg_mask,
-                arg_widths: *arg_widths,
+            target_pc, call, ..
+        } => {
+            let CallOperands {
                 arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
-            *target_pc,
-            *fixed_args,
-            fixups,
-            variadic_targets.contains(target_pc),
-            *fp_return,
-        ),
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call(
+                code,
+                dst,
+                fcx,
+                CallSite {
+                    args,
+                    fp_arg_mask,
+                    arg_widths: *arg_widths,
+                    arg_aggs,
+                    ret_agg: *ret_agg,
+                    ret_slot_off: *ret_slot_local,
+                    ends_path: fcx.ends_path[v as usize],
+                },
+                *target_pc,
+                *fixed_args,
+                fixups,
+                variadic_targets.contains(target_pc),
+                *fp_return,
+            )
+        }
         Inst::CallExt {
-            binding_idx,
-            args,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => emit_call_ext(
-            code,
-            dst,
-            v,
-            fcx,
-            CallOperands {
+            binding_idx, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
                 args,
                 fp_arg_mask,
-                arg_widths: *arg_widths,
-                arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
-            *binding_idx,
-            cx.plt_call_fixups,
-        ),
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_ext(
+                code,
+                dst,
+                v,
+                fcx,
+                CallSite {
+                    args,
+                    fp_arg_mask,
+                    arg_widths: *arg_widths,
+                    arg_aggs,
+                    ret_agg: *ret_agg,
+                    ret_slot_off: *ret_slot_local,
+                    ends_path: fcx.ends_path[v as usize],
+                },
+                *binding_idx,
+                cx.plt_call_fixups,
+            )
+        }
         Inst::CallIndirect {
             target,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            arg_widths,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
+            call,
             ..
-        } => emit_call_indirect(
-            code,
-            dst,
-            fcx,
-            CallOperands {
-                args,
-                fp_arg_mask,
-                arg_widths: *arg_widths,
+        } => {
+            let CallOperands {
                 arg_aggs,
-                ret_agg: *ret_agg,
-                ret_slot_off: *ret_slot_local,
-                ends_path: fcx.ends_path[v as usize],
-            },
-            *target,
-            *callee_variadic,
-            *fixed_args,
-            *fp_return,
-            &mut *cx.user_extern_data_refs,
-        ),
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            emit_call_indirect(
+                code,
+                dst,
+                fcx,
+                CallSite {
+                    args,
+                    fp_arg_mask,
+                    arg_widths: *arg_widths,
+                    arg_aggs,
+                    ret_agg: *ret_agg,
+                    ret_slot_off: *ret_slot_local,
+                    ends_path: fcx.ends_path[v as usize],
+                },
+                *target,
+                *callee_variadic,
+                *fixed_args,
+                *fp_return,
+                &mut *cx.user_extern_data_refs,
+            )
+        }
         Inst::Mcpy {
             dst: d,
             src: s,

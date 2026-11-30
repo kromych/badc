@@ -35,6 +35,7 @@
 //! reg-to-reg move / call-site marshalling).
 
 use super::operands::{compute_use_counts, for_each_operand, operand_reads, operands_read};
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BinaryHeap};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -752,25 +753,22 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
         }
         Inst::StoreLocal { value, kind, .. } => f(*value, fp_store(*kind, *value)),
         Inst::Copy { value, is_fp } => f(*value, *is_fp),
-        Inst::Call {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
+        Inst::Call { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            fp_args(args, fp_arg_mask, arg_aggs, f)
         }
-        | Inst::CallExt {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
-        } => fp_args(args, fp_arg_mask, arg_aggs, f),
-        Inst::CallIndirect {
-            target,
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            ..
-        } => {
+        Inst::CallIndirect { target, call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
             f(*target, false);
             fp_args(args, fp_arg_mask, arg_aggs, f);
         }
@@ -5463,14 +5461,16 @@ fn result_kind(inst: &Inst) -> ResultKind {
         // delivers its value in the FP return register (xmm0 / d0),
         // so the call's result is FP-classed. `fp_return` is set by
         // the walker from the callee's return type.
-        Call { fp_return, .. } | CallIndirect { fp_return, .. } => {
+        Call { call, .. } | CallIndirect { call, .. } => {
+            let CallOperands { fp_return, .. } = &**call;
             if *fp_return {
                 ResultKind::Fp
             } else {
                 ResultKind::Int
             }
         }
-        CallExt { fp_return, .. } => {
+        CallExt { call, .. } => {
+            let CallOperands { fp_return, .. } = &**call;
             if *fp_return {
                 ResultKind::Fp
             } else {
@@ -5525,23 +5525,30 @@ fn call_plan<'f>(
     crate::c5::codegen::CallPlan,
 )> {
     let (args, fixed, fp_arg_mask, arg_aggs, widths) = match inst {
-        Inst::Call {
-            args,
-            fixed_args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        } => (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths),
+        Inst::Call { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (args, *fixed_args, fp_arg_mask, arg_aggs, *arg_widths)
+        }
         Inst::CallIndirect {
-            args,
             callee_variadic,
-            fixed_args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
+            call,
             ..
         } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fixed_args,
+                fp_arg_mask,
+                ..
+            } = &**call;
             let fixed = if *callee_variadic {
                 *fixed_args
             } else {
@@ -5549,13 +5556,16 @@ fn call_plan<'f>(
             };
             (args, fixed, fp_arg_mask, arg_aggs, *arg_widths)
         }
-        Inst::CallExt {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        } => (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths),
+        Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (args, args.len(), fp_arg_mask, arg_aggs, *arg_widths)
+        }
         _ => return None,
     };
     let abi = target.abi_for(inst.call_conv()?);
@@ -6461,9 +6471,10 @@ fn populate_return_hints(
 /// reaches. Zero for anything that is not a call.
 fn fp_arg_count(inst: &Inst) -> usize {
     match inst {
-        Inst::Call { fp_arg_mask, .. }
-        | Inst::CallIndirect { fp_arg_mask, .. }
-        | Inst::CallExt { fp_arg_mask, .. } => fp_arg_mask.count(),
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { fp_arg_mask, .. } = &**call;
+            fp_arg_mask.count()
+        }
         _ => 0,
     }
 }
@@ -6640,18 +6651,22 @@ fn compute_call_target_forbid(func: &FunctionSsa, target: Target) -> Vec<u64> {
     for inst in &func.insts {
         let Inst::CallIndirect {
             target: t,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_arg_mask,
-            arg_widths,
-            callee_conv,
-            arg_aggs,
+            call,
             ..
         } = inst
         else {
             continue;
         };
+        let CallOperands {
+            arg_aggs,
+            arg_widths,
+            args,
+            callee_conv,
+            fixed_args,
+            fp_arg_mask,
+            ..
+        } = &**call;
         let abi = target.abi_for(*callee_conv);
         if (*t as usize) >= forbid.len() {
             continue;
@@ -9688,18 +9703,21 @@ int main(void) { return 0; }
     fn indirect_call_target_is_read_once() {
         let call = Inst::CallIndirect {
             target: 0,
-            args: vec![1],
             callee_variadic: false,
-            fixed_args: 1,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: vec![1],
+                fixed_args: 1,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let f = branch_func(vec![load_i64(), load_i64(), call], 2);
         assert_eq!(compute_use_counts(&f)[..2], [1, 1]);
@@ -10195,17 +10213,20 @@ int main(void) { return 0; }
                 local_i64(2),
                 Inst::Call {
                     target_pc: 0,
-                    args: Vec::new(),
-                    fixed_args: 0,
-                    fp_return: false,
-                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                    low_word_args: 0,
-                    arg_widths: crate::c5::ir::ArgWidths::default(),
-                    callee_conv: crate::c5::codegen::CallConv::Target,
-                    arg_aggs: Vec::new(),
-                    ret_agg: None,
-                    ret_slot_local: 0,
-                    parts: Vec::new(),
+                    call: CallOperands {
+                        args: Vec::new(),
+                        fixed_args: 0,
+                        fp_return: false,
+                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                        low_word_args: 0,
+                        arg_widths: crate::c5::ir::ArgWidths::default(),
+                        callee_conv: crate::c5::codegen::CallConv::Target,
+                        arg_aggs: Vec::new(),
+                        ret_agg: None,
+                        ret_slot_local: 0,
+                        parts: Vec::new(),
+                    }
+                    .into(),
                 },
                 Inst::Binop {
                     op: BinOp::Add,
@@ -10356,17 +10377,20 @@ int main(void) { return 0; }
             );
             let call = Inst::Call {
                 target_pc: 0,
-                args: Vec::new(),
-                fixed_args: 0,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: Vec::new(),
+                    fixed_args: 0,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             };
             let func = store_func(
                 vec![
@@ -10428,17 +10452,20 @@ int main(void) { return 0; }
         let bin = |op, lhs, rhs| Inst::Binop { op, lhs, rhs };
         let call = Inst::Call {
             target_pc: 0,
-            args: Vec::new(),
-            fixed_args: 0,
-            fp_return: false,
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            callee_conv: crate::c5::codegen::CallConv::Target,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: 0,
-            parts: Vec::new(),
+            call: CallOperands {
+                args: Vec::new(),
+                fixed_args: 0,
+                fp_return: false,
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                callee_conv: crate::c5::codegen::CallConv::Target,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: 0,
+                parts: Vec::new(),
+            }
+            .into(),
         };
         let part = |slot| Inst::RetPart {
             slot,

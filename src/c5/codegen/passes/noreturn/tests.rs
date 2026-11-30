@@ -1,21 +1,25 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{BinOp, LoadKind, ValueId};
 use alloc::vec;
 
 fn call(target_pc: usize) -> Inst {
     Inst::Call {
         target_pc,
-        args: Vec::new(),
-        fixed_args: 0,
-        fp_return: false,
-        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-        low_word_args: 0,
-        arg_widths: crate::c5::ir::ArgWidths::default(),
-        callee_conv: crate::c5::codegen::CallConv::Target,
-        arg_aggs: Vec::new(),
-        ret_agg: None,
-        ret_slot_local: 0,
-        parts: Vec::new(),
+        call: CallOperands {
+            args: Vec::new(),
+            fixed_args: 0,
+            fp_return: false,
+            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+            low_word_args: 0,
+            arg_widths: crate::c5::ir::ArgWidths::default(),
+            callee_conv: crate::c5::codegen::CallConv::Target,
+            arg_aggs: Vec::new(),
+            ret_agg: None,
+            ret_slot_local: 0,
+            parts: Vec::new(),
+        }
+        .into(),
     }
 }
 
@@ -103,14 +107,18 @@ fn a_library_binding_that_does_not_return_ends_its_block() {
     let mut f = returns_call_plus_one(10, 0);
     f.insts[0] = Inst::CallExt {
         binding_idx: 7,
-        args: Vec::new(),
-        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-        low_word_args: 0,
-        arg_widths: crate::c5::ir::ArgWidths::default(),
-        fp_return: false,
-        arg_aggs: Vec::new(),
-        ret_agg: None,
-        ret_slot_local: 0,
+        call: CallOperands {
+            args: Vec::new(),
+            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+            low_word_args: 0,
+            arg_widths: crate::c5::ir::ArgWidths::default(),
+            fp_return: false,
+            arg_aggs: Vec::new(),
+            ret_agg: None,
+            ret_slot_local: 0,
+            ..Default::default()
+        }
+        .into(),
     };
     let mut funcs = vec![f];
     seal_all(&mut funcs, known(&[], &[], &[7]), false);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Per-function stack-frame layout. Every region is an explicit byte
 /// count so the prologue and epilogue read the same values.
@@ -467,7 +468,7 @@ pub(super) fn outgoing_bytes(
         let (mz, mp) = copies.get();
         copies.set((mz.max(z), mp.max(p)));
     };
-    let call_scratch = |ops: super::CallOperands, callee_variadic: bool, fixed_args: usize| {
+    let call_scratch = |ops: super::CallSite, callee_variadic: bool, fixed_args: usize| {
         let plan = ops.plan(func, abi, callee_variadic, fixed_args);
         note_copies(&plan, ops.args);
         plan.scratch_bytes
@@ -480,37 +481,43 @@ pub(super) fn outgoing_bytes(
             }
             match inst {
                 Inst::Call {
-                    target_pc,
-                    args,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ..
-                } => note(
-                    &mut max_out,
-                    call_scratch(
-                        super::CallOperands {
-                            args,
-                            fp_arg_mask,
-                            arg_widths: *arg_widths,
-                            arg_aggs,
-                            ret_agg: None,
-                            ret_slot_off: 0,
-                            ends_path: false,
-                        },
-                        variadic_targets.contains(target_pc),
-                        *fixed_args,
-                    ),
-                ),
-                Inst::CallExt {
-                    binding_idx,
-                    args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ..
+                    target_pc, call, ..
                 } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    note(
+                        &mut max_out,
+                        call_scratch(
+                            super::CallSite {
+                                args,
+                                fp_arg_mask,
+                                arg_widths: *arg_widths,
+                                arg_aggs,
+                                ret_agg: None,
+                                ret_slot_off: 0,
+                                ends_path: false,
+                            },
+                            variadic_targets.contains(target_pc),
+                            *fixed_args,
+                        ),
+                    )
+                }
+                Inst::CallExt {
+                    binding_idx, call, ..
+                } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
                     let Some(i) = imports.index_of_binding(*binding_idx) else {
                         continue;
                     };
@@ -518,7 +525,7 @@ pub(super) fn outgoing_bytes(
                     note(
                         &mut max_out,
                         call_scratch(
-                            super::CallOperands {
+                            super::CallSite {
                                 args,
                                 fp_arg_mask,
                                 arg_widths: *arg_widths,
@@ -534,16 +541,20 @@ pub(super) fn outgoing_bytes(
                 }
                 Inst::CallIndirect {
                     target,
-                    args,
                     callee_variadic,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    arg_aggs,
-                    ret_agg,
+                    call,
                     ..
                 } => {
-                    let ops = super::CallOperands {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ret_agg,
+                        ..
+                    } = &**call;
+                    let ops = super::CallSite {
                         args,
                         fp_arg_mask,
                         arg_widths: *arg_widths,

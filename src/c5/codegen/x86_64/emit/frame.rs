@@ -1,4 +1,5 @@
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// Per-function stack-frame layout. Every region is an explicit byte
 /// count, 16-aligned at each boundary, so the prologue and the epilogue
@@ -239,31 +240,30 @@ fn call_stack_bytes(
 ) -> Option<u32> {
     let widths = crate::c5::ir::ArgWidths::default();
     let (args, arg_aggs, fp_arg_mask, abi) = match inst {
-        Inst::Call {
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            callee_conv,
-            ..
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                callee_conv,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (
+                args,
+                arg_aggs,
+                fp_arg_mask,
+                super::call::callee_abi(abi, target, *callee_conv),
+            )
         }
-        | Inst::CallIndirect {
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            callee_conv,
-            ..
-        } => (
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            super::call::callee_abi(abi, target, *callee_conv),
-        ),
-        Inst::CallExt {
-            args,
-            arg_aggs,
-            fp_arg_mask,
-            ..
-        } => (args, arg_aggs, fp_arg_mask, abi),
+        Inst::CallExt { call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
+            (args, arg_aggs, fp_arg_mask, abi)
+        }
         _ => return None,
     };
     let aggs = super::ssa::emit_common::build_call_aggs(func, args, arg_aggs, abi);

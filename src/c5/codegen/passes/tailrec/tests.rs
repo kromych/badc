@@ -1,5 +1,6 @@
 use super::*;
 use crate::c5::codegen::ssa::operands::for_each_operand;
+use crate::c5::ir::CallOperands;
 use crate::c5::ir::{BinOp, StoreKind};
 
 fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
@@ -150,17 +151,20 @@ fn accum_add_long() -> FunctionSsa {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
             Inst::Binop {
                 op: BinOp::Add,
@@ -409,17 +413,20 @@ fn const_void_tail() -> FunctionSsa {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
             Inst::Imm(0), // tail return value
         ],
@@ -606,17 +613,20 @@ fn pure_value_tail_is_left_to_emit_conversion() {
             },
             Inst::Call {
                 target_pc: 0,
-                args: vec![2],
-                fixed_args: 1,
-                fp_return: false,
-                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                low_word_args: 0,
-                arg_widths: crate::c5::ir::ArgWidths::default(),
-                callee_conv: crate::c5::codegen::CallConv::Target,
-                arg_aggs: Vec::new(),
-                ret_agg: None,
-                ret_slot_local: 0,
-                parts: Vec::new(),
+                call: CallOperands {
+                    args: vec![2],
+                    fixed_args: 1,
+                    fp_return: false,
+                    fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                    low_word_args: 0,
+                    arg_widths: crate::c5::ir::ArgWidths::default(),
+                    callee_conv: crate::c5::codegen::CallConv::Target,
+                    arg_aggs: Vec::new(),
+                    ret_agg: None,
+                    ret_slot_local: 0,
+                    parts: Vec::new(),
+                }
+                .into(),
             },
         ],
         vec![

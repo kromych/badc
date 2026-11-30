@@ -29,6 +29,7 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::ir::CallOperands;
 use alloc::format;
 use alloc::string::String;
 
@@ -277,35 +278,47 @@ fn fmt_inst(inst: &Inst) -> String {
             format!("FpCast {{ kind={}, value=v{value} }}", fmt_fp_cast(*kind),)
         }
         Call {
-            target_pc,
-            args,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            ..
-        } => format!(
-            "Call {{ target_pc={target_pc}, args=[{}], fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
-            fmt_value_list(args),
-        ),
+            target_pc, call, ..
+        } => {
+            let CallOperands {
+                args,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**call;
+            format!(
+                "Call {{ target_pc={target_pc}, args=[{}], fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
+                fmt_value_list(args),
+            )
+        }
         CallIndirect {
             target,
-            args,
             callee_variadic,
-            fixed_args,
-            fp_return,
-            fp_arg_mask,
-            ..
-        } => format!(
-            "CallIndirect {{ target=v{target}, args=[{}], callee_variadic={callee_variadic}, fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
-            fmt_value_list(args),
-        ),
-        CallExt {
-            binding_idx,
-            args,
-            fp_arg_mask,
-            fp_return,
+            call,
             ..
         } => {
+            let CallOperands {
+                args,
+                fixed_args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**call;
+            format!(
+                "CallIndirect {{ target=v{target}, args=[{}], callee_variadic={callee_variadic}, fixed_args={fixed_args}, fp_return={fp_return}, fp_arg_mask={fp_arg_mask:#x} }}",
+                fmt_value_list(args),
+            )
+        }
+        CallExt {
+            binding_idx, call, ..
+        } => {
+            let CallOperands {
+                args,
+                fp_arg_mask,
+                fp_return,
+                ..
+            } = &**call;
             // Most external calls are integer-returning; show `fp_return`
             // only when set so the common case keeps a stable form.
             let fp = if *fp_return { ", fp_return=true" } else { "" };

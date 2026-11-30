@@ -54,6 +54,7 @@
 
 use super::super::ir::{BinOp, BlockId, FunctionSsa, Inst, RegionMember, ValueId};
 use super::mem2reg::SuccGraph;
+use crate::c5::ir::CallOperands;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
@@ -419,27 +420,16 @@ fn use_scan(
                     }
                 }
             }
-            Inst::Call {
-                args,
-                arg_aggs,
-                ret_agg,
-                ret_slot_local,
-                ..
-            }
-            | Inst::CallIndirect {
-                args,
-                arg_aggs,
-                ret_agg,
-                ret_slot_local,
-                ..
-            }
-            | Inst::CallExt {
-                args,
-                arg_aggs,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands {
+                    arg_aggs,
+                    args,
+                    ret_agg,
+                    ret_slot_local,
+                    ..
+                } = &**call;
                 for (k, &a) in args.iter().enumerate() {
                     let Some((base, off)) = base_of(a) else {
                         continue;
@@ -1308,9 +1298,10 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
                 | Inst::StoreLocal { off, .. } => {
                     referenced.insert(*off);
                 }
-                Inst::Call { ret_slot_local, .. }
-                | Inst::CallIndirect { ret_slot_local, .. }
-                | Inst::CallExt { ret_slot_local, .. } => {
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    let CallOperands { ret_slot_local, .. } = &**call;
                     referenced.insert(*ret_slot_local);
                 }
                 _ => {}
@@ -1616,9 +1607,10 @@ fn retarget_slots(f: &mut FunctionSsa, new_off: &Moves<i64>, movable: &impl Fn(i
                     *off = new_off.get(*off).unwrap_or(0);
                 }
             }
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => {
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &mut **call;
                 if let Some(nn) = new_off.get(*ret_slot_local) {
                     *ret_slot_local = nn;
                 }
@@ -2757,18 +2749,22 @@ mod tests {
                     },
                     Inst::CallExt {
                         binding_idx: 0,
-                        args: alloc::vec![1],
-                        fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-                        low_word_args: 0,
-                        arg_widths: crate::c5::ir::ArgWidths::default(),
-                        fp_return: false,
-                        arg_aggs: if by_value {
-                            alloc::vec![Some(0)]
-                        } else {
-                            alloc::vec![]
-                        },
-                        ret_agg: None,
-                        ret_slot_local: 0,
+                        call: CallOperands {
+                            args: alloc::vec![1],
+                            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                            low_word_args: 0,
+                            arg_widths: crate::c5::ir::ArgWidths::default(),
+                            fp_return: false,
+                            arg_aggs: if by_value {
+                                alloc::vec![Some(0)]
+                            } else {
+                                alloc::vec![]
+                            },
+                            ret_agg: None,
+                            ret_slot_local: 0,
+                            ..Default::default()
+                        }
+                        .into()
                     },
                     Inst::LocalAddr(-4),
                     Inst::Binop {

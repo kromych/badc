@@ -6,6 +6,7 @@
 //! the host-bridge / argv staging / exit-code plumbing lives in
 //! `super::Vm`.
 
+use crate::c5::ir::CallOperands;
 use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
@@ -1767,14 +1768,16 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::Call {
-            target_pc,
-            args,
-            fixed_args,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
+            target_pc, call, ..
         } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
             let callee = prog.lookup(*target_pc).ok_or_else(|| {
                 C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}",))
             })?;
@@ -1787,15 +1790,15 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
             return Ok(());
         }
-        Inst::CallIndirect {
-            target,
-            args,
-            fixed_args,
-            arg_aggs,
-            ret_agg,
-            ret_slot_local,
-            ..
-        } => {
+        Inst::CallIndirect { target, call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
             let raw = frame.regs[*target as usize];
             // A call through the address of an imported function
             // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
@@ -1823,12 +1826,14 @@ fn run_inst<H: Host>(
             return Ok(());
         }
         Inst::CallExt {
-            binding_idx,
-            args,
-            ret_agg,
-            ret_slot_local,
-            ..
+            binding_idx, call, ..
         } => {
+            let CallOperands {
+                args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
             let call = LibraryCall {
                 name: prog.binding_name(*binding_idx)?,
                 ret_agg: *ret_agg,

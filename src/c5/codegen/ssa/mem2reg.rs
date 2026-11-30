@@ -22,6 +22,7 @@
 //! address is taken, and every load from that point on reads memory
 //! ([`SlotEscape`]).
 
+use crate::c5::ir::CallOperands;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
@@ -1171,9 +1172,10 @@ pub(crate) fn insert_phis(
 /// which the prologue stores, and a call's aggregate result temporary.
 fn filled_locals(func: &FunctionSsa) -> BTreeSet<i64> {
     let calls = func.insts.iter().filter_map(|inst| match inst {
-        Inst::Call { ret_slot_local, .. }
-        | Inst::CallIndirect { ret_slot_local, .. }
-        | Inst::CallExt { ret_slot_local, .. } => Some(*ret_slot_local),
+        Inst::Call { call, .. } | Inst::CallIndirect { call, .. } | Inst::CallExt { call, .. } => {
+            let CallOperands { ret_slot_local, .. } = &**call;
+            Some(*ret_slot_local)
+        }
         _ => None,
     });
     calls
@@ -4986,14 +4988,18 @@ mod tests {
         let mut result = stored_on_one_arm(-1);
         result.insts.push(Inst::CallExt {
             binding_idx: 0,
-            args: Vec::new(),
-            fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
-            low_word_args: 0,
-            arg_widths: crate::c5::ir::ArgWidths::default(),
-            fp_return: false,
-            arg_aggs: Vec::new(),
-            ret_agg: None,
-            ret_slot_local: -1,
+            call: CallOperands {
+                args: Vec::new(),
+                fp_arg_mask: crate::c5::ir::FpMask::EMPTY,
+                low_word_args: 0,
+                arg_widths: crate::c5::ir::ArgWidths::default(),
+                fp_return: false,
+                arg_aggs: Vec::new(),
+                ret_agg: None,
+                ret_slot_local: -1,
+                ..Default::default()
+            }
+            .into(),
         });
         result.inst_src.push(crate::c5::ir::InstSrc::default());
         result.f32_values.push(false);

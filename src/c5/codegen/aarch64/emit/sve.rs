@@ -7,6 +7,7 @@
 use super::super::ssa::sve_alloc::{PRED_HOLD, PRED_STAGE, PredPlace, reaches_other_pcs};
 use super::super::table::Opnd;
 use super::*;
+use crate::c5::ir::CallOperands;
 
 /// `ldr` / `str` of a whole Z (`vector`) or P register at
 /// `[n, #imm, mul vl]`.
@@ -421,28 +422,17 @@ fn scratch_writes(func: &FunctionSsa, alloc: &Allocation, target: Target) -> ([b
         }
     }
     for inst in &func.insts {
-        if let Inst::Call {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        }
-        | Inst::CallIndirect {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        }
-        | Inst::CallExt {
-            args,
-            fp_arg_mask,
-            arg_aggs,
-            arg_widths,
-            ..
-        } = inst
+        if let Inst::Call { call, .. }
+        | Inst::CallIndirect { call, .. }
+        | Inst::CallExt { call, .. } = inst
         {
+            let CallOperands {
+                arg_aggs,
+                arg_widths,
+                args,
+                fp_arg_mask,
+                ..
+            } = &**call;
             let abi = target.abi_for(inst.call_conv().unwrap_or_default());
             let aggs = super::ssa::emit_common::build_call_aggs(func, args, arg_aggs, abi);
             let n = args.len();

@@ -374,16 +374,14 @@ fn classify(func: &FunctionSsa, b: BlockId) -> Class {
     let args = match &func.insts[call_pc as usize] {
         Inst::Call {
             target_pc,
-            args,
-            arg_aggs,
-            ret_agg,
+            call: cop,
             ..
         } if *target_pc == func.ent_pc
-            && ret_agg.is_none()
-            && arg_aggs.iter().all(Option::is_none)
-            && args.len() == func.n_params =>
+            && cop.ret_agg.is_none()
+            && cop.arg_aggs.iter().all(Option::is_none)
+            && cop.args.len() == func.n_params =>
         {
-            args.clone()
+            cop.args.clone()
         }
         // The last effectful op is not a plain self-call (a foreign call
         // or an aggregate-passing self-call): a base return.

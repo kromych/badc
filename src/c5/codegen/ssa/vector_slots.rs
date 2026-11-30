@@ -901,19 +901,10 @@ fn eligible(func: &FunctionSsa, spliced: bool, w: Whole) -> BTreeSet<i64> {
                     }
                 }
             }
-            Inst::AllocaInit(off)
-            | Inst::Call {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: off,
-                ..
-            } => reject.extend(covering(off)),
+            Inst::AllocaInit(off) => reject.extend(covering(off)),
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => reject.extend(covering(call.ret_slot_local)),
             _ => {}
         }
     }
@@ -1663,20 +1654,14 @@ fn cell_slots(func: &FunctionSsa) -> (BTreeSet<i64>, BTreeSet<ValueId>) {
                     && (disp == 0 && matches!(kind, StoreKind::I64 | StoreKind::F64)
                         || cell_lane(i64::from(disp), lane_store_bytes(kind))),
             ),
-            Inst::AllocaInit(off)
-            | Inst::Call {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallIndirect {
-                ret_slot_local: off,
-                ..
-            }
-            | Inst::CallExt {
-                ret_slot_local: off,
-                ..
-            } => {
+            Inst::AllocaInit(off) => {
                 reject.insert(off);
+                continue;
+            }
+            Inst::Call { ref call, .. }
+            | Inst::CallIndirect { ref call, .. }
+            | Inst::CallExt { ref call, .. } => {
+                reject.insert(call.ret_slot_local);
                 continue;
             }
             _ => continue,

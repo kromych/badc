@@ -56,6 +56,7 @@
 //! to the caller's argument and copy a returned object field by field, and
 //! before `sroa`.
 
+use crate::c5::ir::CallOperands;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::abi_classify::{RegClass, RegPart, ScalarKind, register_parts};
@@ -519,24 +520,16 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
             _ => Vec::new(),
         };
         match &mut func.insts[rewrite.remap[v as usize] as usize] {
-            Inst::Call {
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                parts,
-                ..
-            }
-            | Inst::CallIndirect {
-                args,
-                arg_aggs,
-                fp_arg_mask,
-                low_word_args,
-                arg_widths,
-                parts,
-                ..
-            } => {
+            Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                let CallOperands {
+                    arg_aggs,
+                    arg_widths,
+                    args,
+                    fp_arg_mask,
+                    low_word_args,
+                    parts,
+                    ..
+                } = &mut **call;
                 args[k] = value;
                 let ArgValue::Scalar { fp } = kind else {
                     parts.extend(read);
@@ -554,9 +547,12 @@ fn run_one(func: &mut FunctionSsa, target: Target) {
     }
     for v in calls {
         match &mut func.insts[rewrite.remap[v as usize] as usize] {
-            Inst::Call { ret_slot_local, .. }
-            | Inst::CallIndirect { ret_slot_local, .. }
-            | Inst::CallExt { ret_slot_local, .. } => *ret_slot_local = 0,
+            Inst::Call { call, .. }
+            | Inst::CallIndirect { call, .. }
+            | Inst::CallExt { call, .. } => {
+                let CallOperands { ret_slot_local, .. } = &mut **call;
+                *ret_slot_local = 0
+            }
             _ => unreachable!("only a call's result slot is released"),
         }
     }
@@ -592,22 +588,17 @@ fn argument_values(
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
             let (args, arg_aggs, fixed_args, fp_arg_mask, arg_widths) = match inst {
-                Inst::Call {
-                    args,
-                    arg_aggs,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    ..
+                Inst::Call { call, .. } | Inst::CallIndirect { call, .. } => {
+                    let CallOperands {
+                        arg_aggs,
+                        arg_widths,
+                        args,
+                        fixed_args,
+                        fp_arg_mask,
+                        ..
+                    } = &**call;
+                    (args, arg_aggs, *fixed_args, fp_arg_mask, *arg_widths)
                 }
-                | Inst::CallIndirect {
-                    args,
-                    arg_aggs,
-                    fixed_args,
-                    fp_arg_mask,
-                    arg_widths,
-                    ..
-                } => (args, arg_aggs, *fixed_args, fp_arg_mask, *arg_widths),
                 _ => continue,
             };
             let Some(conv) = inst.call_conv() else {
@@ -729,21 +720,16 @@ fn call_parts(
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
             let (ret_agg, slot) = match inst {
-                Inst::Call {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
+                Inst::Call { call, .. }
+                | Inst::CallIndirect { call, .. }
+                | Inst::CallExt { call, .. } => {
+                    let CallOperands {
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    (*ret_agg, *ret_slot_local)
                 }
-                | Inst::CallIndirect {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                }
-                | Inst::CallExt {
-                    ret_agg,
-                    ret_slot_local,
-                    ..
-                } => (*ret_agg, *ret_slot_local),
                 _ => continue,
             };
             let Some(conv) = inst.call_conv() else {
@@ -1235,7 +1221,10 @@ mod tests {
         };
         let slot_of = |f: &FunctionSsa| {
             f.insts.iter().find_map(|i| match i {
-                Inst::Call { ret_slot_local, .. } => Some(*ret_slot_local),
+                Inst::Call { call, .. } => {
+                    let CallOperands { ret_slot_local, .. } = &**call;
+                    Some(*ret_slot_local)
+                }
                 _ => None,
             })
         };
@@ -1288,10 +1277,7 @@ mod tests {
         assert!(
             f.insts.iter().any(|i| matches!(
                 i,
-                Inst::Call {
-                    callee_conv: CallConv::Ms,
-                    ..
-                }
+                Inst::Call { call, .. } if call.callee_conv == CallConv::Ms
             )),
             "the direct call carries its callee's convention"
         );

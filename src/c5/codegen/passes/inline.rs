@@ -2975,6 +2975,245 @@ impl Emitted {
     }
 }
 
+/// Append one site's callee body to `out` and its blocks to `new_blocks`,
+/// each instruction translated into the caller's values, frame and block
+/// numbering; a multi-return callee ends in the join phi and the jump to
+/// the postfix.
+fn emit_callee_body(
+    p: &mut SitePlan<'_>,
+    out: &mut Emitted,
+    remap: &[ValueId],
+    new_blocks: &mut Vec<Block>,
+) {
+    let callee = p.callee;
+    let remapped_args: Vec<ValueId> = p.args.iter().map(|&a| map_v(a, remap)).collect();
+    let shift = |b: BlockId| b + p.callee_base;
+    let mut phi_incoming: Vec<(BlockId, ValueId)> = Vec::new();
+    for (ci, cblock) in callee.blocks.iter().enumerate() {
+        let block_start = out.len();
+        for ce_pc in cblock.inst_range.clone() {
+            // A superseded arena entry the emit issues nothing for.
+            if !p.facts.live[ce_pc as usize] {
+                p.callee_remap[ce_pc as usize] = NO_VALUE;
+                continue;
+            }
+            let cinst = &callee.insts[ce_pc as usize];
+            let f32 = (callee.f32_values.get(ce_pc as usize).copied()).unwrap_or(false);
+            let relocated = |off: i64| {
+                if off < 0 {
+                    off - p.region_base
+                } else {
+                    p.param_cell_reloc[&off]
+                }
+            };
+            let id = match cinst {
+                // Reproduce the phi in the caller: incoming values route
+                // through `callee_remap`; predecessor block ids shift into
+                // the caller's numbering.
+                Inst::Phi { incoming, kind } => {
+                    let incoming = (incoming.iter())
+                        .map(|&(pred, v)| (shift(pred), map_v(v, &p.callee_remap)))
+                        .collect();
+                    out.push(
+                        Inst::Phi {
+                            incoming,
+                            kind: *kind,
+                        },
+                        f32,
+                    )
+                }
+                Inst::ParamRef { idx, kind } => {
+                    let arg = remapped_args
+                        .get(*idx as usize)
+                        .copied()
+                        .unwrap_or(NO_VALUE);
+                    splice_param_ref(
+                        *kind,
+                        arg,
+                        crate::c5::ir::InstSrc::default(),
+                        &mut out.insts,
+                        &mut out.src,
+                        &mut out.f32,
+                    )
+                }
+                // A forwarded parameter cell: the argument value the
+                // caller would have placed in its outgoing stack slot,
+                // taking the read's width conversion.
+                Inst::LoadLocal {
+                    disp: 0, off, kind, ..
+                } if p.facts.forwarded.contains(off) => {
+                    let arg = (remapped_args.get((*off - 2) as usize).copied()).unwrap_or(NO_VALUE);
+                    splice_param_ref(
+                        *kind,
+                        arg,
+                        crate::c5::ir::InstSrc::default(),
+                        &mut out.insts,
+                        &mut out.src,
+                        &mut out.f32,
+                    )
+                }
+                // A bound parameter cell resolves to the caller's
+                // argument, mirroring the counting pass.
+                Inst::LocalAddr(s) if p.param_slot_arg.contains_key(s) => {
+                    (remapped_args.get(p.param_slot_arg[s]).copied()).unwrap_or(NO_VALUE)
+                }
+                // A relocated slot access: a callee own local (negative)
+                // shifts below the caller's own locals; a materialized
+                // parameter cell takes its fresh slot from
+                // `param_cell_reloc`. The remaining cells (0, 1, dead
+                // parameter spills) and the alloca init carry no live
+                // value into the body and are dropped.
+                Inst::LocalAddr(s) if *s < 0 || *s >= 2 => {
+                    out.push(Inst::LocalAddr(relocated(*s)), false)
+                }
+                Inst::LoadLocal {
+                    off,
+                    disp,
+                    kind,
+                    volatile,
+                } if *off < 0 || p.param_cell_reloc.contains_key(off) => out.push(
+                    Inst::LoadLocal {
+                        off: relocated(*off),
+                        disp: *disp,
+                        kind: *kind,
+                        volatile: *volatile,
+                    },
+                    f32,
+                ),
+                Inst::StoreLocal {
+                    off,
+                    disp,
+                    value,
+                    kind,
+                    volatile,
+                    ..
+                } if *off < 0 || p.param_cell_reloc.contains_key(off) => out.push(
+                    Inst::StoreLocal {
+                        off: relocated(*off),
+                        disp: *disp,
+                        value: map_v(*value, &p.callee_remap),
+                        kind: *kind,
+                        volatile: *volatile,
+                        nsw: false,
+                    },
+                    false,
+                ),
+                Inst::LifetimeEnd(off) if *off < 0 && !p.held_ends.contains(off) => {
+                    out.push(Inst::LifetimeEnd(off - p.region_base), false)
+                }
+                Inst::LoadLocal { .. }
+                | Inst::StoreLocal { .. }
+                | Inst::AllocaInit(_)
+                | Inst::LifetimeEnd(_) => NO_VALUE,
+                _ => {
+                    match rewrite_callee_inst(cinst, &remapped_args, &p.callee_remap, &p.agg_map) {
+                        // A nested call's aggregate-return slot is a callee
+                        // own local; it takes the region shift its `LocalAddr`
+                        // readers take just above.
+                        Some(mut translated) => {
+                            shift_ret_slot(&mut translated, p.region_base);
+                            out.push(translated, f32)
+                        }
+                        None => continue,
+                    }
+                }
+            };
+            p.callee_remap[ce_pc as usize] = id;
+        }
+        let terminator = match cblock.terminator {
+            Terminator::Jmp(b) => Terminator::Jmp(shift(b)),
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            } => Terminator::Bz {
+                cond: map_v(cond, &p.callee_remap),
+                target: shift(target),
+                fall_through: shift(fall_through),
+            },
+            Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => Terminator::Bnz {
+                cond: map_v(cond, &p.callee_remap),
+                target: shift(target),
+                fall_through: shift(fall_through),
+            },
+            Terminator::Return(v) => {
+                let rv = map_ret(v, &p.callee_remap);
+                if p.use_join {
+                    phi_incoming.push((shift(ci as u32), rv));
+                    Terminator::Jmp(p.join_id)
+                } else {
+                    // An aggregate return leaves the call's remap at
+                    // NO_VALUE: the postfix copy reads `rv` and the
+                    // caller consumes its own return slot.
+                    debug_assert!(
+                        p.ret_pieces.is_some() || remap[p.call_pc as usize] == rv,
+                        "the counting pass mapped the call to its return"
+                    );
+                    Terminator::Jmp(p.postfix_id)
+                }
+            }
+            // A block sealed after a noreturn call: no successor, no
+            // value; carry it through unchanged (no block id to shift).
+            Terminator::Unreachable => Terminator::Unreachable,
+            Terminator::TailExt(_) => unreachable!("filter rejects TailExt"),
+            Terminator::GotoIndirect { .. } => {
+                unreachable!("filter rejects GotoIndirect")
+            }
+            // The callee row is appended after the caller's own rows in
+            // `merged_jump_tables`; the successors it names shift into
+            // caller space there. A switch's index operand remaps like
+            // any other; an asm template's label refs resolve through
+            // the row at emit.
+            Terminator::JumpTable { idx, table } => Terminator::JumpTable {
+                idx: map_v(idx, &p.callee_remap),
+                table: p.jt_base + table,
+            },
+            Terminator::AsmGoto { table } => Terminator::AsmGoto {
+                table: p.jt_base + table,
+            },
+        };
+        new_blocks.push(Block {
+            start_pc: 0,
+            inst_range: block_start..out.len(),
+            terminator,
+        });
+    }
+    // Multi-return join: a phi merges each return's value into the call
+    // result, then branches to the postfix. The phi lands one id past
+    // the spliced callee body, matching the counting pass; a floating
+    // result joins in the FP file (`fp_join_kind`).
+    if p.use_join {
+        let kind = match callee.ret_is_fp && callee.ret_agg.is_none() {
+            true => fp_join_kind(callee).unwrap_or(LoadKind::I64),
+            false => LoadKind::I64,
+        };
+        let phi_id = out.push(
+            Inst::Phi {
+                incoming: phi_incoming,
+                kind,
+            },
+            kind == LoadKind::F32,
+        );
+        debug_assert_eq!(
+            phi_id,
+            if p.ret_pieces.is_some() {
+                p.agg_join_phi
+            } else {
+                remap[p.call_pc as usize]
+            }
+        );
+        new_blocks.push(Block {
+            start_pc: 0,
+            inst_range: phi_id..out.len(),
+            terminator: Terminator::Jmp(p.postfix_id),
+        });
+    }
+}
+
 /// Splice every site of a round into `caller` in one rebuild of its body.
 /// A site splits its block at the call: the instructions ahead of it end in
 /// a jump into the callee's body, appended after the caller's blocks, and
@@ -3249,237 +3488,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
     // emitted after its body.
     let callee_insts_start = out.len();
     for p in plans.iter_mut() {
-        let callee = p.callee;
-        let remapped_args: Vec<ValueId> = p.args.iter().map(|&a| map_v(a, &remap)).collect();
-        let shift = |b: BlockId| b + p.callee_base;
-        let mut phi_incoming: Vec<(BlockId, ValueId)> = Vec::new();
-        for (ci, cblock) in callee.blocks.iter().enumerate() {
-            let block_start = out.len();
-            for ce_pc in cblock.inst_range.clone() {
-                // A superseded arena entry the emit issues nothing for.
-                if !p.facts.live[ce_pc as usize] {
-                    p.callee_remap[ce_pc as usize] = NO_VALUE;
-                    continue;
-                }
-                let cinst = &callee.insts[ce_pc as usize];
-                let f32 = (callee.f32_values.get(ce_pc as usize).copied()).unwrap_or(false);
-                let relocated = |off: i64| {
-                    if off < 0 {
-                        off - p.region_base
-                    } else {
-                        p.param_cell_reloc[&off]
-                    }
-                };
-                let id = match cinst {
-                    // Reproduce the phi in the caller: incoming values route
-                    // through `callee_remap`; predecessor block ids shift into
-                    // the caller's numbering.
-                    Inst::Phi { incoming, kind } => {
-                        let incoming = (incoming.iter())
-                            .map(|&(pred, v)| (shift(pred), map_v(v, &p.callee_remap)))
-                            .collect();
-                        out.push(
-                            Inst::Phi {
-                                incoming,
-                                kind: *kind,
-                            },
-                            f32,
-                        )
-                    }
-                    Inst::ParamRef { idx, kind } => {
-                        let arg = remapped_args
-                            .get(*idx as usize)
-                            .copied()
-                            .unwrap_or(NO_VALUE);
-                        splice_param_ref(
-                            *kind,
-                            arg,
-                            crate::c5::ir::InstSrc::default(),
-                            &mut out.insts,
-                            &mut out.src,
-                            &mut out.f32,
-                        )
-                    }
-                    // A forwarded parameter cell: the argument value the
-                    // caller would have placed in its outgoing stack slot,
-                    // taking the read's width conversion.
-                    Inst::LoadLocal {
-                        disp: 0, off, kind, ..
-                    } if p.facts.forwarded.contains(off) => {
-                        let arg =
-                            (remapped_args.get((*off - 2) as usize).copied()).unwrap_or(NO_VALUE);
-                        splice_param_ref(
-                            *kind,
-                            arg,
-                            crate::c5::ir::InstSrc::default(),
-                            &mut out.insts,
-                            &mut out.src,
-                            &mut out.f32,
-                        )
-                    }
-                    // A bound parameter cell resolves to the caller's
-                    // argument, mirroring the counting pass.
-                    Inst::LocalAddr(s) if p.param_slot_arg.contains_key(s) => {
-                        (remapped_args.get(p.param_slot_arg[s]).copied()).unwrap_or(NO_VALUE)
-                    }
-                    // A relocated slot access: a callee own local (negative)
-                    // shifts below the caller's own locals; a materialized
-                    // parameter cell takes its fresh slot from
-                    // `param_cell_reloc`. The remaining cells (0, 1, dead
-                    // parameter spills) and the alloca init carry no live
-                    // value into the body and are dropped.
-                    Inst::LocalAddr(s) if *s < 0 || *s >= 2 => {
-                        out.push(Inst::LocalAddr(relocated(*s)), false)
-                    }
-                    Inst::LoadLocal {
-                        off,
-                        disp,
-                        kind,
-                        volatile,
-                    } if *off < 0 || p.param_cell_reloc.contains_key(off) => out.push(
-                        Inst::LoadLocal {
-                            off: relocated(*off),
-                            disp: *disp,
-                            kind: *kind,
-                            volatile: *volatile,
-                        },
-                        f32,
-                    ),
-                    Inst::StoreLocal {
-                        off,
-                        disp,
-                        value,
-                        kind,
-                        volatile,
-                        ..
-                    } if *off < 0 || p.param_cell_reloc.contains_key(off) => out.push(
-                        Inst::StoreLocal {
-                            off: relocated(*off),
-                            disp: *disp,
-                            value: map_v(*value, &p.callee_remap),
-                            kind: *kind,
-                            volatile: *volatile,
-                            nsw: false,
-                        },
-                        false,
-                    ),
-                    Inst::LifetimeEnd(off) if *off < 0 && !p.held_ends.contains(off) => {
-                        out.push(Inst::LifetimeEnd(off - p.region_base), false)
-                    }
-                    Inst::LoadLocal { .. }
-                    | Inst::StoreLocal { .. }
-                    | Inst::AllocaInit(_)
-                    | Inst::LifetimeEnd(_) => NO_VALUE,
-                    _ => match rewrite_callee_inst(
-                        cinst,
-                        &remapped_args,
-                        &p.callee_remap,
-                        &p.agg_map,
-                    ) {
-                        // A nested call's aggregate-return slot is a callee
-                        // own local; it takes the region shift its `LocalAddr`
-                        // readers take just above.
-                        Some(mut translated) => {
-                            shift_ret_slot(&mut translated, p.region_base);
-                            out.push(translated, f32)
-                        }
-                        None => continue,
-                    },
-                };
-                p.callee_remap[ce_pc as usize] = id;
-            }
-            let terminator = match cblock.terminator {
-                Terminator::Jmp(b) => Terminator::Jmp(shift(b)),
-                Terminator::Bz {
-                    cond,
-                    target,
-                    fall_through,
-                } => Terminator::Bz {
-                    cond: map_v(cond, &p.callee_remap),
-                    target: shift(target),
-                    fall_through: shift(fall_through),
-                },
-                Terminator::Bnz {
-                    cond,
-                    target,
-                    fall_through,
-                } => Terminator::Bnz {
-                    cond: map_v(cond, &p.callee_remap),
-                    target: shift(target),
-                    fall_through: shift(fall_through),
-                },
-                Terminator::Return(v) => {
-                    let rv = map_ret(v, &p.callee_remap);
-                    if p.use_join {
-                        phi_incoming.push((shift(ci as u32), rv));
-                        Terminator::Jmp(p.join_id)
-                    } else {
-                        // An aggregate return leaves the call's remap at
-                        // NO_VALUE: the postfix copy reads `rv` and the
-                        // caller consumes its own return slot.
-                        debug_assert!(
-                            p.ret_pieces.is_some() || remap[p.call_pc as usize] == rv,
-                            "the counting pass mapped the call to its return"
-                        );
-                        Terminator::Jmp(p.postfix_id)
-                    }
-                }
-                // A block sealed after a noreturn call: no successor, no
-                // value; carry it through unchanged (no block id to shift).
-                Terminator::Unreachable => Terminator::Unreachable,
-                Terminator::TailExt(_) => unreachable!("filter rejects TailExt"),
-                Terminator::GotoIndirect { .. } => {
-                    unreachable!("filter rejects GotoIndirect")
-                }
-                // The callee row is appended after the caller's own rows in
-                // `merged_jump_tables`; the successors it names shift into
-                // caller space there. A switch's index operand remaps like
-                // any other; an asm template's label refs resolve through
-                // the row at emit.
-                Terminator::JumpTable { idx, table } => Terminator::JumpTable {
-                    idx: map_v(idx, &p.callee_remap),
-                    table: p.jt_base + table,
-                },
-                Terminator::AsmGoto { table } => Terminator::AsmGoto {
-                    table: p.jt_base + table,
-                },
-            };
-            new_blocks.push(Block {
-                start_pc: 0,
-                inst_range: block_start..out.len(),
-                terminator,
-            });
-        }
-        // Multi-return join: a phi merges each return's value into the call
-        // result, then branches to the postfix. The phi lands one id past
-        // the spliced callee body, matching the counting pass; a floating
-        // result joins in the FP file (`fp_join_kind`).
-        if p.use_join {
-            let kind = match callee.ret_is_fp && callee.ret_agg.is_none() {
-                true => fp_join_kind(callee).unwrap_or(LoadKind::I64),
-                false => LoadKind::I64,
-            };
-            let phi_id = out.push(
-                Inst::Phi {
-                    incoming: phi_incoming,
-                    kind,
-                },
-                kind == LoadKind::F32,
-            );
-            debug_assert_eq!(
-                phi_id,
-                if p.ret_pieces.is_some() {
-                    p.agg_join_phi
-                } else {
-                    remap[p.call_pc as usize]
-                }
-            );
-            new_blocks.push(Block {
-                start_pc: 0,
-                inst_range: phi_id..out.len(),
-                terminator: Terminator::Jmp(p.postfix_id),
-            });
-        }
+        emit_callee_body(p, &mut out, &remap, &mut new_blocks);
     }
     debug_assert_eq!(out.len(), at);
 

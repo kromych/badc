@@ -1,8 +1,8 @@
 //! Graph-coloring register allocator over the [`FunctionSsa`] output
 //! of [`super::ssa`]. Produces a per-`Inst` [`Place`] (a host
 //! register or a spill slot) that the per-arch SSA emit
-//! (`ssa_emit_aarch64.rs` / `ssa_emit_x86_64.rs`) consumes when
-//! emitting native instructions.
+//! (`aarch64/emit` / `x86_64/emit`) consumes when emitting native
+//! instructions.
 //!
 //! ## Algorithm
 //!
@@ -4367,8 +4367,7 @@ pub(crate) fn with_default_registers<R>(f: impl FnOnce() -> R) -> R {
 
 /// Run `f` with the per-thread register-pressure caps set to
 /// `(max_gpr, max_fpr)`, restoring the prior value on return or unwind.
-#[cfg(feature = "std")]
-#[allow(dead_code)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn with_pool_size_override<R>(
     max_gpr: usize,
     max_fpr: usize,
@@ -5599,8 +5598,7 @@ std::thread_local! {
 
 /// Run `f` with this thread's crowd bounds set, as
 /// [`with_pool_size_override`] sets the register caps.
-#[cfg(feature = "std")]
-#[allow(dead_code)]
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn with_crowd_bounds<R>(bounds: (usize, usize), f: impl FnOnce() -> R) -> R {
     let prior = CROWD_OVERRIDE.with(|cell| cell.replace(Some(bounds)));
     struct Restore(Option<(usize, usize)>);

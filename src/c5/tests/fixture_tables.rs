@@ -137,7 +137,7 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (ELF, 99),
     (ELF_X64, 98),
     (PE_X64, 108),
-    (PE_ARM64, 110),
+    (PE_ARM64, 109),
     (JIT, 223),
 ];
 

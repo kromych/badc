@@ -2148,6 +2148,16 @@ fn encode_sym_operand(
             "aarch64 inline asm: operand expression `{expr}` needs a section layout"
         ));
     };
+    // COFF has no GOT and no relocation that addresses one; clang refuses
+    // the operand for a COFF target too.
+    use crate::c5::asm::AsmRelocKind as K;
+    if syms.format == crate::c5::codegen::BinaryFormat::Pe
+        && matches!(kind, K::A64GotPage21 | K::A64GotLo12)
+    {
+        return Err(alloc::format!(
+            "aarch64 inline asm: `{name}` is addressed through a GOT, which a COFF object has no relocation for"
+        ));
+    }
     let name = crate::c5::asm::asm_symbol_name(syms.format, &name).into_owned();
     let target = match syms.data_sym_offsets.get(name.as_str()) {
         Some(&off) if !kind.names_own_symbol() => {

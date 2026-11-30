@@ -835,7 +835,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_a64_ldrb_reg.c", 42),
     row("inline_asm_a64_sysop.c", 42).unverified(PE_ARM64 | JIT),
     row("inline_asm_a64_adr.c", 42),
-    row("inline_asm_a64_sym_reloc.c", 42).unverified(PE_ARM64 | JIT).skip(X64 | CLI_X64, A64_ASM),
+    row("inline_asm_a64_sym_reloc.c", 42)
+        .unverified(JIT)
+        .skip(X64 | CLI_X64, A64_ASM)
+        .skip(PE_ARM64, "a COFF object has no relocation for its `:got:` operands; clang refuses them too"),
     row("inline_asm_a64_ccmp.c", 42),
     row("inline_asm_a64_bitfield.c", 42),
     row("inline_asm_a64_prfm.c", 42),

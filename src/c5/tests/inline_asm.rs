@@ -376,6 +376,35 @@ fn template_operand_reference_past_the_operand_list_is_diagnosed() {
     assert!(msg.contains("`%2` names no operand"), "{msg}");
 }
 
+/// A `:got:` operand names a GOT slot, which a COFF object has neither a
+/// GOT nor a relocation for: windows-arm64 refuses it with a diagnostic, as
+/// clang does, and linux-aarch64 takes it.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_got_operand_is_refused_for_coff() {
+    use crate::{NativeOptions, Target};
+    let src = "long cell;\nint main(void) {\n    long *p;\n    __asm__(\"adrp %x0, :got:cell\\n\\tldr %x0, [%x0, #:got_lo12:cell]\" : \"=r\"(p));\n    return p == &cell ? 0 : 1;\n}\n";
+    for (target, refused) in [
+        (Target::WindowsAarch64, true),
+        (Target::LinuxAarch64, false),
+    ] {
+        let program =
+            crate::Compiler::with_options(super::with_prelude(src), target, Default::default())
+                .compile()
+                .expect("compile");
+        let emitted = crate::c5::object::emit_native_single_tu_for_test(
+            &program,
+            target,
+            NativeOptions::default(),
+        );
+        match (emitted, refused) {
+            (Err(e), true) => assert!(alloc::format!("{e}").contains("COFF"), "{target:?}: {e}"),
+            (Ok(_), false) => {}
+            (r, _) => panic!("{target:?}: {:?}", r.map(|_| ())),
+        }
+    }
+}
+
 // Emits a native image, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]

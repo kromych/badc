@@ -430,3 +430,34 @@ fn ipsccp_addr_const_data_and_string_ctfe() {
         "expected dbl(7) + cstrlen(\"hello\") == 19"
     );
 }
+
+#[test]
+fn ipsccp_known_bits_alignment_and_flags() {
+    // `(x << 3) & 7` is proven 0 and `(flags | 4) & 4` is proven 4 even when
+    // `x` and `flags` are unknown runtime parameters.
+    let src = "\
+        extern void unreachable_canary(void);\n\
+        int check_align(int x, int flags) {\n\
+            int low = (x << 3) & 7;\n\
+            if (low != 0) unreachable_canary();\n\
+            int set = (flags | 4) & 4;\n\
+            if (set == 0) unreachable_canary();\n\
+            return low + set;\n\
+        }\n\
+        int main(int argc, char **argv) { (void)argv; return check_align(argc, argc); }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let f = funcs
+        .iter()
+        .find(|f| f.name == "check_align")
+        .expect("check_align");
+    assert!(
+        matches!(f.blocks[0].terminator, crate::c5::ir::Terminator::Jmp(_)),
+        "expected KnownBits to fold `((x << 3) & 7) != 0` to unconditional Jmp"
+    );
+    assert!(
+        f.insts
+            .iter()
+            .any(|inst| matches!(inst, crate::c5::ir::Inst::Imm(4))),
+        "expected `low + set` to fold to 4"
+    );
+}

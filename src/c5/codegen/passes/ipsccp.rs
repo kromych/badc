@@ -46,8 +46,143 @@ const CTFE_MAX_CALLS_PER_TU: usize = 256;
 /// `Bottom`, guaranteeing strictly finite lattice height on loop phis.
 const MAX_RANGE_WIDENS: u8 = 4;
 
+/// Bitwise abstract domain: bit `i` set in `zero` means bit `i` is proven 0;
+/// bit `i` set in `one` means bit `i` is proven 1. Invariant: `zero & one == 0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KnownBits {
+    zero: u64,
+    one: u64,
+}
+
+impl KnownBits {
+    const UNKNOWN: Self = Self { zero: 0, one: 0 };
+
+    fn exact(v: i64) -> Self {
+        let u = v as u64;
+        Self { zero: !u, one: u }
+    }
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            zero: self.zero & other.zero,
+            one: self.one & other.one,
+        }
+    }
+
+    fn as_const(self) -> Option<i64> {
+        ((self.zero | self.one) == u64::MAX).then_some(self.one as i64)
+    }
+
+    fn is_nonzero(self) -> bool {
+        self.one != 0
+    }
+
+    fn is_unknown(self) -> bool {
+        self.zero == 0 && self.one == 0
+    }
+
+    fn known_ne(self, other: Self) -> bool {
+        (self.zero & other.one) != 0 || (self.one & other.zero) != 0
+    }
+
+    fn bit_and(self, other: Self) -> Self {
+        Self {
+            zero: self.zero | other.zero,
+            one: self.one & other.one,
+        }
+    }
+
+    fn bit_or(self, other: Self) -> Self {
+        Self {
+            zero: self.zero & other.zero,
+            one: self.one | other.one,
+        }
+    }
+
+    fn bit_xor(self, other: Self) -> Self {
+        Self {
+            zero: (self.zero & other.zero) | (self.one & other.one),
+            one: (self.zero & other.one) | (self.one & other.zero),
+        }
+    }
+
+    fn shl_const(self, k: u32) -> Self {
+        if k == 0 {
+            return self;
+        }
+        Self {
+            zero: (self.zero << k) | ((1u64 << k) - 1),
+            one: self.one << k,
+        }
+    }
+
+    fn shru_const(self, k: u32) -> Self {
+        if k == 0 {
+            return self;
+        }
+        Self {
+            zero: (self.zero >> k) | (!0u64 << (64 - k)),
+            one: self.one >> k,
+        }
+    }
+
+    fn shr_const(self, k: u32) -> Self {
+        if k == 0 {
+            return self;
+        }
+        Self {
+            zero: ((self.zero as i64) >> k) as u64,
+            one: ((self.one as i64) >> k) as u64,
+        }
+    }
+
+    fn extend_kind(self, kind: LoadKind) -> Self {
+        match kind {
+            LoadKind::U8 => Self {
+                zero: self.zero | !0xFFu64,
+                one: self.one & 0xFFu64,
+            },
+            LoadKind::U16 => Self {
+                zero: self.zero | !0xFFFFu64,
+                one: self.one & 0xFFFFu64,
+            },
+            LoadKind::U32 => Self {
+                zero: self.zero | !0xFFFF_FFFFu64,
+                one: self.one & 0xFFFF_FFFFu64,
+            },
+            LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => {
+                let bits = match kind {
+                    LoadKind::I8 => 8u32,
+                    LoadKind::I16 => 16u32,
+                    _ => 32u32,
+                };
+                let mask = (1u64 << bits) - 1;
+                let sign = 1u64 << (bits - 1);
+                let high = !mask;
+                if (self.zero & sign) != 0 {
+                    Self {
+                        zero: (self.zero & mask) | high,
+                        one: self.one & mask,
+                    }
+                } else if (self.one & sign) != 0 {
+                    Self {
+                        zero: self.zero & mask,
+                        one: (self.one & mask) | high,
+                    }
+                } else {
+                    Self {
+                        zero: self.zero & mask,
+                        one: self.one & mask,
+                    }
+                }
+            }
+            _ => self,
+        }
+    }
+}
+
 /// Integer and address value lattice:
-/// `Top > {Int(k), Addr(a)} > Range(r) > Bottom`.
+/// `Top > {Int(k), Addr(a)} > Bounded(Range, KnownBits) > Bottom`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LatVal {
     /// Unreached / indeterminate.
@@ -56,13 +191,48 @@ enum LatVal {
     Int(i64),
     /// Known link-time address constant (non-null data/code/import symbol).
     Addr(AddrConst),
-    /// Known inclusive integer range (not a singleton, not `UNIVERSE`).
-    Range(Range),
+    /// Reduced product of inclusive integer range and bitwise known bits.
+    Bounded(Range, KnownBits),
     /// Overdefined / varying.
     Bottom,
 }
 
 impl LatVal {
+    fn from_product(r: Range, kb: KnownBits) -> Self {
+        if let Some(k) = kb.as_const() {
+            return LatVal::Int(k);
+        }
+        let (lo, hi) = r.bounds();
+        if lo == hi {
+            return LatVal::Int(lo as i64);
+        }
+        if r.is_universe() && kb.is_unknown() {
+            LatVal::Bottom
+        } else {
+            LatVal::Bounded(r, kb)
+        }
+    }
+
+    fn known_bits(self) -> KnownBits {
+        match self {
+            LatVal::Int(k) => KnownBits::exact(k),
+            LatVal::Bounded(_, kb) => kb,
+            LatVal::Top | LatVal::Addr(_) | LatVal::Bottom => KnownBits::UNKNOWN,
+        }
+    }
+
+    fn is_definitely_nonzero(self) -> bool {
+        match self {
+            LatVal::Int(k) => k != 0,
+            LatVal::Addr(_) => true,
+            LatVal::Bounded(r, kb) => {
+                let (lo, hi) = r.bounds();
+                lo > 0 || hi < 0 || kb.is_nonzero()
+            }
+            LatVal::Top | LatVal::Bottom => false,
+        }
+    }
+
     fn join(self, other: LatVal, widens: &mut u8) -> LatVal {
         match (self, other) {
             (LatVal::Top, x) | (x, LatVal::Top) => x,
@@ -72,33 +242,34 @@ impl LatVal {
             (LatVal::Int(a), LatVal::Int(b)) if a == b => LatVal::Int(a),
             (LatVal::Int(a), LatVal::Int(b)) => {
                 let r = Range::exact(a).hull(Range::exact(b));
-                if r.is_universe() {
-                    LatVal::Bottom
-                } else {
-                    LatVal::Range(r)
-                }
+                let kb = KnownBits::exact(a).join(KnownBits::exact(b));
+                Self::from_product(r, kb)
             }
-            (LatVal::Range(r), LatVal::Int(a)) | (LatVal::Int(a), LatVal::Range(r)) => {
-                let merged = r.hull(Range::exact(a));
-                if merged == r {
-                    LatVal::Range(r)
-                } else if merged.is_universe() || *widens >= MAX_RANGE_WIDENS {
-                    LatVal::Bottom
+            (LatVal::Bounded(r, kb), LatVal::Int(a)) | (LatVal::Int(a), LatVal::Bounded(r, kb)) => {
+                let merged_kb = kb.join(KnownBits::exact(a));
+                let merged_r = r.hull(Range::exact(a));
+                let final_r = if merged_r == r {
+                    r
+                } else if merged_r.is_universe() || *widens >= MAX_RANGE_WIDENS {
+                    UNIVERSE
                 } else {
                     *widens += 1;
-                    LatVal::Range(merged)
-                }
+                    merged_r
+                };
+                Self::from_product(final_r, merged_kb)
             }
-            (LatVal::Range(a), LatVal::Range(b)) => {
-                let merged = a.hull(b);
-                if merged == a {
-                    LatVal::Range(a)
-                } else if merged.is_universe() || *widens >= MAX_RANGE_WIDENS {
-                    LatVal::Bottom
+            (LatVal::Bounded(ra, kba), LatVal::Bounded(rb, kbb)) => {
+                let merged_kb = kba.join(kbb);
+                let merged_r = ra.hull(rb);
+                let final_r = if merged_r == ra {
+                    ra
+                } else if merged_r.is_universe() || *widens >= MAX_RANGE_WIDENS {
+                    UNIVERSE
                 } else {
                     *widens += 1;
-                    LatVal::Range(merged)
-                }
+                    merged_r
+                };
+                Self::from_product(final_r, merged_kb)
             }
         }
     }
@@ -106,8 +277,8 @@ impl LatVal {
     fn as_range(self) -> Option<Range> {
         match self {
             LatVal::Int(k) => Some(Range::exact(k)),
-            LatVal::Range(r) => Some(r),
-            LatVal::Top | LatVal::Addr(_) | LatVal::Bottom => None,
+            LatVal::Bounded(r, _) if !r.is_universe() => Some(r),
+            _ => None,
         }
     }
 }
@@ -660,8 +831,16 @@ impl<'a> Solver<'a> {
                 LatVal::Top => LatVal::Top,
                 LatVal::Int(k) => narrow_to_kind(k, *kind)
                     .map_or(LatVal::Bottom, LatVal::Int),
-                LatVal::Range(r) if range_fits_kind(r, *kind) => LatVal::Range(r),
-                _ => LatVal::Bottom,
+                LatVal::Bounded(r, kb) => {
+                    let nr = if range_fits_kind(r, *kind) {
+                        r
+                    } else {
+                        UNIVERSE
+                    };
+                    LatVal::from_product(nr, kb.extend_kind(*kind))
+                }
+                LatVal::Bottom => LatVal::from_product(UNIVERSE, KnownBits::UNKNOWN.extend_kind(*kind)),
+                LatVal::Addr(_) => LatVal::Bottom,
             },
             Inst::Bswap { value, width } => match self.states[fi].values[*value as usize] {
                 LatVal::Top => LatVal::Top,
@@ -712,7 +891,9 @@ impl<'a> Solver<'a> {
                     {
                         LatVal::Int(1)
                     }
-                    _ => eval_range_compare(*op, lv, rv).unwrap_or(LatVal::Bottom),
+                    _ => eval_range_compare(*op, lv, rv)
+                        .or_else(|| eval_known_bits_binop(*op, lv, rv))
+                        .unwrap_or(LatVal::Bottom),
                 }
             }
             Inst::BinopI { op, lhs, rhs_imm } => {
@@ -729,30 +910,15 @@ impl<'a> Solver<'a> {
                     LatVal::Addr(_) if *op == BinOp::Eq && *rhs_imm == 0 => LatVal::Int(0),
                     LatVal::Addr(_) if *op == BinOp::Ne && *rhs_imm == 0 => LatVal::Int(1),
                     _ => eval_range_compare(*op, lv, LatVal::Int(*rhs_imm))
+                        .or_else(|| eval_known_bits_binop(*op, lv, LatVal::Int(*rhs_imm)))
                         .unwrap_or(LatVal::Bottom),
                 }
             }
             Inst::Select { cond, a, b, .. } => match self.states[fi].values[*cond as usize] {
                 LatVal::Top => LatVal::Top,
-                LatVal::Int(c) => {
-                    if c != 0 {
-                        self.states[fi].values[*a as usize]
-                    } else {
-                        self.states[fi].values[*b as usize]
-                    }
-                }
-                LatVal::Addr(_) => self.states[fi].values[*a as usize],
-                LatVal::Range(r) => {
-                    let (lo, hi) = r.bounds();
-                    if lo > 0 || hi < 0 {
-                        self.states[fi].values[*a as usize]
-                    } else {
-                        let mut w = 0;
-                        self.states[fi].values[*a as usize]
-                            .join(self.states[fi].values[*b as usize], &mut w)
-                    }
-                }
-                LatVal::Bottom => {
+                LatVal::Int(0) => self.states[fi].values[*b as usize],
+                v if v.is_definitely_nonzero() => self.states[fi].values[*a as usize],
+                _ => {
                     let mut w = 0;
                     self.states[fi].values[*a as usize]
                         .join(self.states[fi].values[*b as usize], &mut w)
@@ -897,17 +1063,8 @@ impl<'a> Solver<'a> {
                 match cv {
                     LatVal::Top => {}
                     LatVal::Int(0) => self.mark_edge(fi, bid, target),
-                    LatVal::Int(_) | LatVal::Addr(_) => self.mark_edge(fi, bid, fall_through),
-                    LatVal::Range(r) => {
-                        let (lo, hi) = r.bounds();
-                        if lo > 0 || hi < 0 {
-                            self.mark_edge(fi, bid, fall_through);
-                        } else {
-                            self.mark_edge(fi, bid, target);
-                            self.mark_edge(fi, bid, fall_through);
-                        }
-                    }
-                    LatVal::Bottom => {
+                    v if v.is_definitely_nonzero() => self.mark_edge(fi, bid, fall_through),
+                    _ => {
                         self.mark_edge(fi, bid, target);
                         self.mark_edge(fi, bid, fall_through);
                     }
@@ -926,17 +1083,8 @@ impl<'a> Solver<'a> {
                 match cv {
                     LatVal::Top => {}
                     LatVal::Int(0) => self.mark_edge(fi, bid, fall_through),
-                    LatVal::Int(_) | LatVal::Addr(_) => self.mark_edge(fi, bid, target),
-                    LatVal::Range(r) => {
-                        let (lo, hi) = r.bounds();
-                        if lo > 0 || hi < 0 {
-                            self.mark_edge(fi, bid, target);
-                        } else {
-                            self.mark_edge(fi, bid, target);
-                            self.mark_edge(fi, bid, fall_through);
-                        }
-                    }
-                    LatVal::Bottom => {
+                    v if v.is_definitely_nonzero() => self.mark_edge(fi, bid, target),
+                    _ => {
                         self.mark_edge(fi, bid, target);
                         self.mark_edge(fi, bid, fall_through);
                     }
@@ -1056,6 +1204,60 @@ fn eval_range_compare(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
     ans.map(LatVal::Int)
 }
 
+/// Bitwise transfer function over `KnownBits`. Collapses to `LatVal::Int`
+/// whenever all 64 bits become known (e.g. `(x << 3) & 7 == 0`).
+fn eval_known_bits_binop(op: BinOp, lhs: LatVal, rhs: LatVal) -> Option<LatVal> {
+    let lk = lhs.known_bits();
+    let rk = rhs.known_bits();
+    match op {
+        BinOp::And => {
+            let kb = lk.bit_and(rk);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Or => {
+            let kb = lk.bit_or(rk);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Xor => {
+            let kb = lk.bit_xor(rk);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Shl => {
+            let LatVal::Int(k) = rhs else {
+                return None;
+            };
+            if !(0..64).contains(&k) {
+                return None;
+            }
+            let kb = lk.shl_const(k as u32);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Shru => {
+            let LatVal::Int(k) = rhs else {
+                return None;
+            };
+            if !(0..64).contains(&k) {
+                return None;
+            }
+            let kb = lk.shru_const(k as u32);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Shr => {
+            let LatVal::Int(k) = rhs else {
+                return None;
+            };
+            if !(0..64).contains(&k) {
+                return None;
+            }
+            let kb = lk.shr_const(k as u32);
+            (!kb.is_unknown()).then(|| LatVal::from_product(UNIVERSE, kb))
+        }
+        BinOp::Eq => lk.known_ne(rk).then_some(LatVal::Int(0)),
+        BinOp::Ne => lk.known_ne(rk).then_some(LatVal::Int(1)),
+        _ => None,
+    }
+}
+
 /// Result of running IPSCCP + opportunistic CTFE to a fixed point.
 pub(crate) struct IpsccpResult {
     /// Settled entry parameter ranges for closed-caller internal functions,
@@ -1155,10 +1357,7 @@ pub(crate) fn run(
                     fall_through,
                 } if cond != NO_VALUE => match st.values[cond as usize] {
                     LatVal::Int(0) => Some((target, fall_through)),
-                    LatVal::Int(_) | LatVal::Addr(_) => Some((fall_through, target)),
-                    LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
-                        Some((fall_through, target))
-                    }
+                    v if v.is_definitely_nonzero() => Some((fall_through, target)),
                     _ => None,
                 },
                 Terminator::Bnz {
@@ -1167,10 +1366,7 @@ pub(crate) fn run(
                     fall_through,
                 } if cond != NO_VALUE => match st.values[cond as usize] {
                     LatVal::Int(0) => Some((fall_through, target)),
-                    LatVal::Int(_) | LatVal::Addr(_) => Some((target, fall_through)),
-                    LatVal::Range(r) if r.bounds().0 > 0 || r.bounds().1 < 0 => {
-                        Some((target, fall_through))
-                    }
+                    v if v.is_definitely_nonzero() => Some((target, fall_through)),
                     _ => None,
                 },
                 _ => None,

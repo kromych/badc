@@ -510,41 +510,21 @@ pub(super) fn asm_operand_const_at(func: &FunctionSsa, args: &[u32], i: usize) -
         .and_then(|&a| crate::c5::asm::asm_operand_const(func, a))
 }
 
-/// Statements share the scratch region -- each one's slots are dead at
-/// its own end -- unless a template names the stack pointer. Such a
-/// block can be resumed by a jump from outside the control-flow graph,
-/// after a later statement has reused the region, so its store-back
-/// would read that statement's value as the output address. Every
-/// statement then owns a slice of its own.
-fn asm_regions_are_private(func: &FunctionSsa) -> bool {
-    func.has_sp_asm()
-}
-
-/// Bytes of frame scratch the function's inline asm needs: the largest
-/// statement, or the sum where the statements do not share
-/// ([`asm_regions_are_private`]).
+/// [`super::ssa::emit_common::asm_scratch_bytes`] of this target's
+/// statements.
 pub(super) fn asm_scratch_bytes(
     func: &FunctionSsa,
     alloc: &Allocation,
     fixed: super::FixedRegs,
     target: Target,
 ) -> u32 {
-    let private = asm_regions_are_private(func);
-    let mut bytes = 0u32;
-    for inst in &func.insts {
-        let Inst::InlineAsm { asm, args } = inst else {
-            continue;
-        };
-        let Some(n) = asm_stmt_bytes(func, alloc, fixed, target, asm, args) else {
-            continue;
-        };
-        bytes = if private { bytes + n } else { bytes.max(n) };
-    }
-    super::ssa::emit_common::align16(bytes)
+    super::ssa::emit_common::asm_scratch_bytes(func, |asm, args| {
+        asm_stmt_bytes(func, alloc, fixed, target, asm, args)
+    })
 }
 
-/// Byte offset of one statement's slice from the region base: zero while
-/// the statements share it, else the sum of the slices ahead of it.
+/// [`super::ssa::emit_common::asm_region_offset`] of this target's
+/// statements.
 pub(super) fn asm_region_offset(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -552,17 +532,9 @@ pub(super) fn asm_region_offset(
     target: Target,
     site: usize,
 ) -> u32 {
-    if !asm_regions_are_private(func) {
-        return 0;
-    }
-    let mut off = 0u32;
-    for inst in func.insts.iter().take(site) {
-        let Inst::InlineAsm { asm, args } = inst else {
-            continue;
-        };
-        off += asm_stmt_bytes(func, alloc, fixed, target, asm, args).unwrap_or(0);
-    }
-    off
+    super::ssa::emit_common::asm_region_offset(func, site, |asm, args| {
+        asm_stmt_bytes(func, alloc, fixed, target, asm, args)
+    })
 }
 
 /// The operand register assignment one statement's lowering makes; the

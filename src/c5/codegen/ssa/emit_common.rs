@@ -133,6 +133,56 @@ pub(crate) fn align16(n: u32) -> u32 {
     (n + 15) & !15
 }
 
+/// Whether each inline-asm statement of `func` owns a slice of the frame's
+/// asm scratch region: where a statement moves sp, another's slot address
+/// formed before it would read that statement's value as its own.
+fn asm_regions_are_private(func: &FunctionSsa) -> bool {
+    func.has_sp_asm()
+}
+
+/// Bytes of frame scratch `func`'s inline asm needs, given each
+/// statement's (`stmt_bytes`, `None` for one that takes none): the largest
+/// statement, or the sum where they do not share
+/// ([`asm_regions_are_private`]), rounded up to 16.
+pub(crate) fn asm_scratch_bytes(
+    func: &FunctionSsa,
+    stmt_bytes: impl Fn(&super::super::ir::AsmBlock, &[ValueId]) -> Option<u32>,
+) -> u32 {
+    let private = asm_regions_are_private(func);
+    let mut bytes = 0u32;
+    for inst in &func.insts {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        let Some(n) = stmt_bytes(asm, args) else {
+            continue;
+        };
+        bytes = if private { bytes + n } else { bytes.max(n) };
+    }
+    align16(bytes)
+}
+
+/// Byte offset of the slice of the statement at `site` from the region
+/// base: zero while the statements share it, else the sum of the slices
+/// ahead of it.
+pub(crate) fn asm_region_offset(
+    func: &FunctionSsa,
+    site: usize,
+    stmt_bytes: impl Fn(&super::super::ir::AsmBlock, &[ValueId]) -> Option<u32>,
+) -> u32 {
+    if !asm_regions_are_private(func) {
+        return 0;
+    }
+    let mut off = 0u32;
+    for inst in func.insts.iter().take(site) {
+        let Inst::InlineAsm { asm, args } = inst else {
+            continue;
+        };
+        off += stmt_bytes(asm, args).unwrap_or(0);
+    }
+    off
+}
+
 /// Byte count for `n` 8-byte slots rounded to 16-byte alignment.
 /// The SSA model stores every per-slot value as a raw 8-byte bit
 /// pattern (the c5 cdecl convention), and every region in the

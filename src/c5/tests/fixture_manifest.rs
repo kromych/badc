@@ -2317,7 +2317,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("extern_decl_then_define.c", 0),
     unrun("extern_in_function.c"),
     row("fenv_rounding_and_exceptions.c", 0),
-    row("file_io.c", 1),
+    row("file_io.c", 1).skip(
+        ALL,
+        "it reads `test_dummy.txt` from the working directory, which `programs::file_io` writes there",
+    ),
     unrun("file_scope_asm_local_labels.c").skip(CLI_A64, X64_ASM),
     unrun("file_scope_asm_sym_mem.c").skip(CLI_A64, X64_ASM).skip(CLI_X64, "its `R_X86_64_32S` displacement has no value in a position-independent image"),
     unrun("file_scope_asm_sym_riprel.c").skip(CLI_A64, X64_ASM),
@@ -2341,7 +2344,10 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("generic_selection.c", 0),
     row("generic_selection_qualified.c", 0),
     row("generic_selection_subscript_arm.c", 0),
-    row("getenv_value.c", 1),
+    row("getenv_value.c", 1).skip(
+        ALL,
+        "it reads `C4RS_TEST_GETENV`, which `intrinsics` tests set in the test process",
+    ),
     unrun("getopt_unistd_globals.c"),
     row("global_member_array_decay_pointer_init.c", 0),
     row("global_mutual_reference_init.c", 0),

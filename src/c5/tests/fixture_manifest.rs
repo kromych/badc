@@ -959,7 +959,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("inline_asm_sp_reg_var.c", 42),
     row("declarator_list_forms.c", 42),
     row("inline_asm_named_operands.c", 42),
-    row("inline_asm_const_modifier.c", 42).unverified(PE_X64),
+    row("inline_asm_const_modifier.c", 42).skip(PE_X64, LONG_64),
     row("inline_asm_branch_target_operand.c", 42),
     row("inline_asm_x64_segment.c", 42),
     row("inline_asm_a64_barriers.c", 42).skip(X64 | CLI_X64, A64_ASM),

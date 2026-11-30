@@ -1022,9 +1022,19 @@ impl<'a> Solver<'a> {
                         let av = if a == NO_VALUE
                             || fp_arg_mask.has(pi)
                             || arg_aggs.get(pi).copied().flatten().is_some()
-                            || (low_word && raw_read)
                         {
                             LatVal::Bottom
+                        } else if low_word && raw_read {
+                            // System V / AAPCS64 leave the upper 32 bits of a
+                            // narrow argument unspecified; keep the known low
+                            // 32 bits so `& 0xFFFFFFFF` / `Extend(I32)` still
+                            // fold to the exact 32-bit constant.
+                            let kb = self.states[fi].values[a as usize].known_bits();
+                            let low_kb = KnownBits {
+                                zero: kb.zero & 0xFFFF_FFFF,
+                                one: kb.one & 0xFFFF_FFFF,
+                            };
+                            LatVal::from_product(UNIVERSE, low_kb)
                         } else {
                             self.states[fi].values[a as usize]
                         };

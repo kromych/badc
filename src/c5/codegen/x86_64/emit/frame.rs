@@ -1102,9 +1102,8 @@ pub(super) fn pick_caller_saved_scratch(
     None
 }
 
-/// What the prologue reserves below the return address: the pushed rbp,
-/// the frame's regions, and the realigned region with the slack its `and`
-/// may descend by. What `-Wframe-larger-than=` measures.
+/// [`super::ssa::emit_common::frame_stack`] of this target's frame, whose
+/// record is 8 bytes; nothing for a function that sets up no frame.
 pub(super) fn frame_stack(
     func: &FunctionSsa,
     frame: Frame,
@@ -1114,15 +1113,8 @@ pub(super) fn frame_stack(
     if func.is_naked || is_full_leaf(func, frame, alloc, abi) {
         return Default::default();
     }
-    let mut parts = frame.parts;
-    parts.record = 8;
-    if frame.realign_align > 0 {
-        parts.aligned = parts
-            .aligned
-            .saturating_add(frame.realign_region_bytes)
-            .saturating_add(frame.realign_align - 1);
-    }
-    parts
+    let realign = (frame.realign_align, frame.realign_region_bytes);
+    super::ssa::emit_common::frame_stack(frame.parts, 8, realign)
 }
 
 /// A function that needs no frame at all: nothing to reserve, no parameter

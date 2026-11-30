@@ -245,6 +245,22 @@ pub(crate) struct FrameStack {
     pub outgoing: u32,
 }
 
+/// What the prologue reserves below the return address, as
+/// `-Wframe-larger-than=` measures it: the frame record of `record` bytes,
+/// the frame's regions, and a realigned region of `realign.1` bytes with
+/// the slack its `and` to `realign.0` may descend by.
+pub(crate) fn frame_stack(mut parts: FrameStack, record: u32, realign: (u32, u32)) -> FrameStack {
+    let (align, region) = realign;
+    parts.record = record;
+    if align > 0 {
+        parts.aligned = parts
+            .aligned
+            .saturating_add(region)
+            .saturating_add(align - 1);
+    }
+    parts
+}
+
 impl FrameStack {
     pub(crate) fn total(&self) -> u32 {
         self.parts()

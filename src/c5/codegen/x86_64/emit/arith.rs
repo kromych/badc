@@ -500,9 +500,7 @@ pub(super) fn emit_fma(
     // A load the instruction reads as its memory operand
     // (`Allocation::fp_mem_operand`) is the r/m operand; its register holds
     // nothing.
-    let folded = [a, b, c]
-        .iter()
-        .position(|x| alloc.fp_mem_operand.contains(x));
+    let folded = [a, b, c].iter().position(|x| alloc.fp_mem_operand(*x));
     let mut ops = [a, b, c].map(|x| place_of(alloc, x));
     if let Some(k) = folded {
         ops[k] = Place::None;
@@ -1209,7 +1207,7 @@ fn emit_fp_compare(
     let f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
     let signals = crate::c5::ir::fp_compare_signals(op);
     let mut literal = None;
-    if alloc.fp_mem_operand.contains(&second) {
+    if alloc.fp_mem_operand(second) {
         super::encode::emit_comis_rip(code, !f32, signals, dn);
         literal = Some(code.len());
     } else {

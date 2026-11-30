@@ -214,6 +214,7 @@ pub(crate) fn emit_function(
     sibling_calls: bool,
     ret_tags: &alloc::collections::BTreeMap<usize, i64>,
 ) -> Emit {
+    alloc.prepare_emit(func, target);
     let abi = {
         let mut a = target.abi();
         a.sibling_calls = sibling_calls;
@@ -1109,7 +1110,7 @@ impl FunctionEmitter<'_, '_> {
             return self.emit_block_addr(v, place, *tb);
         }
         if let (Inst::Imm(bits), Place::FpReg(d)) = (inst, place)
-            && !alloc.imm_held.get(v as usize).copied().unwrap_or(false)
+            && !alloc.imm_held(v)
         {
             let (x, single) = (self.fcx.scratch.primary, alloc.is_f32(v));
             let literals = &mut self.fp_literals;

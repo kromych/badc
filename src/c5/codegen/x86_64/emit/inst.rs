@@ -334,7 +334,7 @@ pub(super) fn emit_inst(
             spill_dst_to_slot(code, dst, rd, frame);
             Ok(())
         }
-        Inst::Imm(_) if alloc.imm_held.get(v as usize).copied().unwrap_or(false) => Ok(()),
+        Inst::Imm(_) if alloc.imm_held(v) => Ok(()),
         Inst::Imm(value) => {
             let Some(rd) = int_or_spill_dst(code, dst) else {
                 return fail("Imm: dst not int reg / spill");
@@ -386,7 +386,7 @@ pub(super) fn emit_inst(
             emit_abs_indexed(code, &mut *out.abs_addr_refs, inst, v, dst, fcx)
         }
         // Read by the next instruction as its memory operand.
-        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand.contains(&v) => Ok(()),
+        Inst::Load { pc_rel: true, .. } if alloc.fp_mem_operand(v) => Ok(()),
         Inst::Load { pc_rel: true, .. } | Inst::Store { pc_rel: true, .. } => {
             emit_pc_rel(code, data_fixups, inst, v, dst, fcx)
         }
@@ -401,12 +401,12 @@ pub(super) fn emit_inst(
         // A comparison reads a folded constant as its memory operand.
         Inst::Binop { op, lhs, rhs }
             if crate::c5::ir::is_fp_comparison_op(*op)
-                && (alloc.fp_mem_operand.contains(rhs) || alloc.fp_mem_operand.contains(lhs)) =>
+                && (alloc.fp_mem_operand(*rhs) || alloc.fp_mem_operand(*lhs)) =>
         {
             let end =
                 super::arith::emit_fp_compare_folded(code, *op, v, dst, *lhs, *rhs, alloc, frame)?;
             if let Some(end) = end {
-                let folded = if alloc.fp_mem_operand.contains(rhs) {
+                let folded = if alloc.fp_mem_operand(*rhs) {
                     *rhs
                 } else {
                     *lhs
@@ -423,9 +423,9 @@ pub(super) fn emit_inst(
         }
         // The allocator folds a commuting operation's first operand only.
         Inst::Binop { op, lhs, rhs }
-            if alloc.fp_mem_operand.contains(rhs) || alloc.fp_mem_operand.contains(lhs) =>
+            if alloc.fp_mem_operand(*rhs) || alloc.fp_mem_operand(*lhs) =>
         {
-            let (held, folded) = if alloc.fp_mem_operand.contains(rhs) {
+            let (held, folded) = if alloc.fp_mem_operand(*rhs) {
                 (*lhs, *rhs)
             } else {
                 (*rhs, *lhs)
@@ -601,9 +601,7 @@ pub(super) fn emit_inst(
             neg_product,
             neg_addend,
         } => {
-            let folded = [*a, *b, *c]
-                .into_iter()
-                .find(|x| alloc.fp_mem_operand.contains(x));
+            let folded = [*a, *b, *c].into_iter().find(|x| alloc.fp_mem_operand(*x));
             let mem = match folded {
                 Some(f) => match folded_operand(code, f, fcx) {
                     Some(mem) => Some(mem),
@@ -691,7 +689,7 @@ fn emit_mem_inst(
     }
     match inst {
         // Read by the next instruction as its memory operand.
-        Inst::Load { .. } | Inst::LoadIndexed { .. } if alloc.fp_mem_operand.contains(&v) => Ok(()),
+        Inst::Load { .. } | Inst::LoadIndexed { .. } if alloc.fp_mem_operand(v) => Ok(()),
         Inst::Load {
             addr,
             disp,

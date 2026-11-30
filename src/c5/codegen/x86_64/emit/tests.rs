@@ -652,6 +652,7 @@ mod fma_tests {
         }
         alloc.places[v as usize] = dst;
         alloc.spill_count = alloc.spill_count.max(4);
+        alloc.prepare_emit(&func, target);
         let frame = compute_frame(&func, &alloc, target.abi(), target);
         let mut code = CodeBuf::default();
         assert!(

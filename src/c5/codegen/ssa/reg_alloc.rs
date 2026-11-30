@@ -160,9 +160,6 @@ pub(crate) struct Allocation {
     /// one, which its `csinc` forms; that increment, read by nothing else,
     /// is never materialized.
     pub select_inc: Vec<bool>,
-    /// Per value: an `Imm` whose register already holds its constant
-    /// ([`imm_already_held`]), which emits nothing.
-    pub imm_held: Vec<bool>,
     /// True for a store, or an x86-64 locked read-modify-write, that takes
     /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
     /// Every reader of that `Imm` is such an instruction, so its use count
@@ -182,9 +179,9 @@ pub(crate) struct Allocation {
     pub stack_load: alloc::collections::BTreeMap<ValueId, (i64, i32, LoadKind)>,
     /// Per value: an `Imm` placed in the FP file ([`fp_constants`]).
     pub fp_const: Vec<bool>,
-    /// x86-64: the floating loads the next instruction reads as its memory
-    /// operand ([`fp_memory_operands`]). Such a load emits nothing.
-    pub fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// x86-64: the floating constants every reader takes from memory
+    /// ([`fp_literal_operands`]), as the coloring found them.
+    pub fp_literals: alloc::collections::BTreeSet<ValueId>,
     /// Per instruction whose lowering writes registers besides its result,
     /// the mask of those holding a value live across it: the fixed registers
     /// of an x86-64 shift or division ([`x86_implicit_writes`]), a count
@@ -203,12 +200,10 @@ pub(crate) struct Allocation {
     /// reinterpret an f32-typed `Imm` through a 32-bit `fmov` / `movd`.
     /// Empty (all-false) for SSA built outside the walker.
     pub f32_values: Vec<bool>,
-    /// Per-value upper-bit observation (see
-    /// `drop_redundant_extend::compute_high_observed`). The emit
-    /// consults this to skip a `ParamRef` entry sign-extension when no
-    /// consumer reads the parameter's bits above bit 31. Empty or
-    /// out-of-range entries default to observed, keeping the extension.
-    pub high_observed: Vec<bool>,
+    /// What only emission reads, filled once by [`Allocation::prepare_emit`]
+    /// for the allocation that is emitted: a trial allocation, which LICM
+    /// and range splitting weigh by its places and saves, never computes it.
+    pub emit_only: core::cell::OnceCell<EmitOnly>,
     /// Per value: a clear high word by range; unknown values are not clear.
     /// Filled when first asked for ([`Allocation::high_clear`]): one aarch64
     /// lowering reads it, and only of the allocation that is emitted.
@@ -222,11 +217,6 @@ pub(crate) struct Allocation {
     pub cmp32: Vec<bool>,
     /// `FunctionSsa::div32`.
     pub div32: Vec<bool>,
-    /// Per value: an `Inst::BitCount` whose operand cannot be zero in the
-    /// counted bytes, so the lowering's guard for the undefined zero case
-    /// is dead. Filled on x86-64, the only target whose count
-    /// instructions need one; empty entries read as false.
-    pub count_nonzero: Vec<bool>,
     /// Per value: its vector width ([`wide_values`]).
     pub wide: Vec<VecWidth>,
     /// Registers an `Inst::InlineAsm` statement must preserve around its
@@ -354,6 +344,23 @@ fn asm_output_places(
         .collect()
 }
 
+/// The analyses only emission reads ([`Allocation::emit_only`]).
+#[derive(Debug, Clone)]
+pub(crate) struct EmitOnly {
+    /// Per value: an `Imm` whose register already holds its constant
+    /// ([`imm_already_held`]), which emits nothing.
+    imm_held: Vec<bool>,
+    /// x86-64: the floating loads the next instruction reads as its memory
+    /// operand ([`fp_memory_operands`]). Such a load emits nothing.
+    fp_mem_operand: alloc::collections::BTreeSet<ValueId>,
+    /// Per-value upper-bit observation
+    /// (`drop_redundant_extend::compute_high_observed`): a value no reader
+    /// observes above bit 31 skips a sign extension. Unknown values count
+    /// as observed.
+    high_observed: Vec<bool>,
+    /// x86-64, per `Inst::BitCount`: its operand cannot be zero.
+    count_nonzero: Vec<bool>,
+}
 impl Allocation {
     /// [`asm_output_places`] under this allocation.
     pub(crate) fn asm_output_places(
@@ -373,7 +380,50 @@ impl Allocation {
     /// True when the `Inst::BitCount` at `v` reads an operand that cannot
     /// be zero, so the lowering may drop its zero guard.
     pub(crate) fn count_nonzero(&self, v: ValueId) -> bool {
-        self.count_nonzero.get(v as usize).copied().unwrap_or(false)
+        self.emitted()
+            .count_nonzero
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether the `Imm` at `v` finds its constant in its register already.
+    pub(crate) fn imm_held(&self, v: ValueId) -> bool {
+        self.emitted()
+            .imm_held
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// x86-64: whether the floating load at `v` is the next instruction's
+    /// memory operand.
+    pub(crate) fn fp_mem_operand(&self, v: ValueId) -> bool {
+        self.emitted().fp_mem_operand.contains(&v)
+    }
+
+    /// Compute what only emission reads, once, for `func`, which this
+    /// allocates for `target`.
+    pub(crate) fn prepare_emit(&self, func: &FunctionSsa, target: Target) {
+        use crate::c5::codegen::passes::{drop_redundant_extend, value_range};
+        self.emit_only.get_or_init(|| EmitOnly {
+            imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
+            fp_mem_operand: if target.is_x86_64() {
+                fp_memory_operands(func, &self.use_counts, self.fp_literals.clone())
+            } else {
+                alloc::collections::BTreeSet::new()
+            },
+            high_observed: drop_redundant_extend::compute_high_observed(func),
+            count_nonzero: if target.is_x86_64() {
+                value_range::counts_over_nonzero(func)
+            } else {
+                Vec::new()
+            },
+        });
+    }
+
+    fn emitted(&self) -> &EmitOnly {
+        (self.emit_only.get()).expect("an allocation is prepared for emission before it is emitted")
     }
 
     pub(crate) fn is_wide(&self, v: ValueId) -> bool {
@@ -401,7 +451,12 @@ impl Allocation {
     /// 32-bit widening of it produces bits nothing observes. Unknown
     /// values count as observed.
     pub(crate) fn high_dead(&self, v: ValueId) -> bool {
-        !self.high_observed.get(v as usize).copied().unwrap_or(true)
+        !self
+            .emitted()
+            .high_observed
+            .get(v as usize)
+            .copied()
+            .unwrap_or(true)
     }
 
     /// Whether `v`, a value of the `func` this allocates, has a clear high
@@ -2191,23 +2246,21 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             branch_fused: Vec::new(),
             mask_tests: Vec::new(),
             select_inc: Vec::new(),
-            imm_held: Vec::new(),
             imm_store: Vec::new(),
             call_set: alloc::collections::BTreeMap::new(),
             select_set: alloc::collections::BTreeSet::new(),
             stack_load: alloc::collections::BTreeMap::new(),
-            fp_mem_operand: alloc::collections::BTreeSet::new(),
+            fp_literals: alloc::collections::BTreeSet::new(),
             fp_const,
             implicit_live: Vec::new(),
             #[cfg(test)]
             hints,
             f32_values: Vec::new(),
-            high_observed: Vec::new(),
+            emit_only: core::cell::OnceCell::new(),
             high_clear: Vec::new().into(),
             merge_at: Default::default(),
             cmp32: Vec::new(),
             div32: Vec::new(),
-            count_nonzero: Vec::new(),
             wide: Vec::new(),
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),
@@ -3247,12 +3300,6 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
         });
-        let imm_held = imm_already_held(func, &places, &use_counts, target);
-        let fp_mem_operand = if target.is_x86_64() {
-            fp_memory_operands(func, &use_counts, fp_literals)
-        } else {
-            alloc::collections::BTreeSet::new()
-        };
         Allocation {
             places,
             fenv_access: func.fenv_access,
@@ -3267,29 +3314,21 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             branch_fused,
             mask_tests,
             select_inc,
-            imm_held,
             imm_store,
             call_set,
             select_set,
             stack_load,
-            fp_mem_operand,
+            fp_literals,
             fp_const,
             implicit_live,
             #[cfg(test)]
             hints: hints.clone(),
             f32_values: func.f32_values.clone(),
-            high_observed: crate::c5::codegen::passes::drop_redundant_extend::compute_high_observed(
-                func,
-            ),
+            emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
             merge_at: core::cell::OnceCell::new(),
             cmp32: func.cmp32.clone(),
             div32: func.div32.clone(),
-            count_nonzero: if target.is_x86_64() {
-                crate::c5::codegen::passes::value_range::counts_over_nonzero(func)
-            } else {
-                Vec::new()
-            },
             wide,
             asm_preserve,
             call_saves: saves_at,
@@ -9149,6 +9188,27 @@ int main(void) { return 0; }
                 load_place, addr_place,
                 "v_load should reuse v_addr's freed register on {target:?}",
             );
+        }
+    }
+
+    /// An allocation computes what only emission reads when it is prepared
+    /// for emission, and once: a trial that LICM or range splitting weighs
+    /// and drops never does.
+    #[test]
+    fn the_emit_only_analyses_wait_for_emission() {
+        use crate::c5::codegen::ssa::build::SsaBuilder;
+        let mut b = SsaBuilder::new(0, 0, false);
+        let k = b.imm(7);
+        b.return_(k);
+        let func = b.finish();
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let alloc = allocate(&func, target);
+            assert!(alloc.emit_only.get().is_none(), "{target:?}");
+            alloc.prepare_emit(&func, target);
+            let first = alloc.emit_only.get().map(|e| e as *const EmitOnly);
+            alloc.prepare_emit(&func, target);
+            assert!(first.is_some(), "{target:?}");
+            assert_eq!(alloc.emit_only.get().map(|e| e as *const EmitOnly), first);
         }
     }
 

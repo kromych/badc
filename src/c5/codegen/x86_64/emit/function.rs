@@ -272,6 +272,7 @@ pub(crate) fn emit_function(
     (sibling_calls, red_zone): (bool, bool),
     padding: super::super::BranchPadding,
 ) -> Emit {
+    alloc.prepare_emit(func, target);
     let abi = {
         let mut a = target.abi_for(func.conv);
         a.sibling_calls = sibling_calls;
@@ -1163,7 +1164,7 @@ impl FnEmit<'_, '_> {
         // A floating constant in an xmm register: +0.0 by a zeroing xor, the
         // rest by a load of a read-only literal of its precision.
         if let (Inst::Imm(bits), Place::FpReg(d)) = (inst, place)
-            && !alloc.imm_held.get(v as usize).copied().unwrap_or(false)
+            && !alloc.imm_held(v)
         {
             let code = &mut *self.out.cx.code;
             if *bits == 0 {

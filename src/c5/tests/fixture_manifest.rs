@@ -2224,7 +2224,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("always_inline_return_address.c", 0),
     row("anon_group_designator_chain.c", 0),
     row("anon_union_nested_init.c", 0),
-    row("arm_neon_i8mm_dot_and_matrix_products.c", 0).unverified(NATIVE | PE_ARM64),
+    row("arm_neon_i8mm_dot_and_matrix_products.c", 0),
     row("array_compound_literal_address_const.c", 0),
     row("array_field_designator_local.c", 0),
     row("array_init_constant_expression.c", 0),

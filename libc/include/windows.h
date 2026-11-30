@@ -331,6 +331,7 @@ typedef enum {
 #pragma binding(kernel32::VirtualUnlock,           "VirtualUnlock")
 #pragma binding(kernel32::GetLargePageMinimum,     "GetLargePageMinimum")
 #pragma binding(kernel32::GetCurrentProcessorNumber, "GetCurrentProcessorNumber")
+#pragma binding(kernel32::IsProcessorFeaturePresent, "IsProcessorFeaturePresent")
 #pragma binding(kernel32::GetNumaHighestNodeNumber, "GetNumaHighestNodeNumber")
 #pragma binding(kernel32::GetNumaNodeProcessorMask, "GetNumaNodeProcessorMask")
 #pragma binding(kernel32::LoadLibraryA,            "LoadLibraryA")
@@ -2171,6 +2172,10 @@ BOOL VirtualLock(LPVOID lpAddress, SIZE_T dwSize);
 BOOL VirtualUnlock(LPVOID lpAddress, SIZE_T dwSize);
 SIZE_T GetLargePageMinimum(void);
 DWORD GetCurrentProcessorNumber(void);
+/* IsProcessorFeaturePresent features (winnt.h). */
+#define PF_ARM_SVE_I8MM_INSTRUCTIONS_AVAILABLE 57
+#define PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE 66
+BOOL IsProcessorFeaturePresent(DWORD ProcessorFeature);
 BOOL GetNumaHighestNodeNumber(PULONG HighestNodeNumber);
 BOOL GetNumaNodeProcessorMask(UCHAR Node, PULONGLONG ProcessorMask);
 HMODULE LoadLibraryA(LPCSTR lpLibFileName);

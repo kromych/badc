@@ -279,10 +279,12 @@ impl<'o> Alias<'o> {
                 index,
                 index_ext,
                 scale,
+                disp,
                 kind,
                 ..
             } => (
-                self.indexed(func, base, index, index_ext, scale),
+                self.indexed(func, base, index, index_ext, scale)
+                    .offset(disp as i64),
                 kind.bytes(),
             ),
             Inst::StoreIndexed {
@@ -290,10 +292,12 @@ impl<'o> Alias<'o> {
                 index,
                 index_ext,
                 scale,
+                disp,
                 kind,
                 ..
             } => (
-                self.indexed(func, base, index, index_ext, scale),
+                self.indexed(func, base, index, index_ext, scale)
+                    .offset(disp as i64),
                 kind.bytes(),
             ),
             Inst::LoadLocal {
@@ -715,6 +719,7 @@ mod tests {
             index,
             index_ext,
             scale: 4,
+            disp: 0,
             value: 0,
             kind: StoreKind::I32,
             abs_base: false,

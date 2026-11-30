@@ -597,6 +597,7 @@ impl<'a> Solver<'a> {
                 index,
                 index_ext,
                 scale,
+                disp,
                 kind,
                 ..
             } => {
@@ -611,7 +612,10 @@ impl<'a> Solver<'a> {
                     ) => {
                         let scaled =
                             eval_index_ext(idx, *index_ext).wrapping_mul(i64::from(*scale));
-                        let off = b.wrapping_add(d).wrapping_add(scaled);
+                        let off = b
+                            .wrapping_add(d)
+                            .wrapping_add(scaled)
+                            .wrapping_add(i64::from(*disp));
                         match self.const_data.read(off, w) {
                             Some(ConstValue::Bytes(raw)) => {
                                 LatVal::Int(extend_const_bytes(raw, *kind))

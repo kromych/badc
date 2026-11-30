@@ -3834,6 +3834,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         }
         if target.is_x86_64() {
             super::super::passes::index_fold::mark_pc_rel_accesses(f, native.strict_align);
+            if native.optimizes() {
+                super::super::passes::index_fold::fold_indexed_disp(f);
+            }
         }
         f.general_regs_only = native.no_fp_regs;
         if native.no_fp_regs && super::super::passes::general_regs::run(f).is_err() {

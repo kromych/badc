@@ -196,12 +196,14 @@ fn fmt_inst(inst: &Inst) -> String {
             index,
             index_ext,
             scale,
+            disp,
             kind,
             abs_base,
         } => format!(
-            "LoadIndexed {{ base=v{base}{}, index=v{index}{}, scale={scale}, kind={} }}",
+            "LoadIndexed {{ base=v{base}{}, index=v{index}{}, scale={scale}{}, kind={} }}",
             fmt_abs_base(*abs_base),
             fmt_index_ext(*index_ext),
+            fmt_disp(*disp),
             fmt_load_kind(*kind),
         ),
         StoreIndexed {
@@ -209,13 +211,15 @@ fn fmt_inst(inst: &Inst) -> String {
             index,
             index_ext,
             scale,
+            disp,
             value,
             kind,
             abs_base,
         } => format!(
-            "StoreIndexed {{ base=v{base}{}, index=v{index}{}, scale={scale}, value=v{value}, kind={} }}",
+            "StoreIndexed {{ base=v{base}{}, index=v{index}{}, scale={scale}{}, value=v{value}, kind={} }}",
             fmt_abs_base(*abs_base),
             fmt_index_ext(*index_ext),
+            fmt_disp(*disp),
             fmt_store_kind(*kind),
         ),
         Binop { op, lhs, rhs } => {

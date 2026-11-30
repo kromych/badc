@@ -788,11 +788,12 @@ fn load_key(inst: &Inst) -> Option<(i64, ValueId, ValueId, i32, LoadKind, u8, bo
             index,
             index_ext,
             scale,
+            disp,
             kind,
             abs_base,
         } => {
             let how = scale as i64 | (index_ext as i64) << 8 | (abs_base as i64) << 16;
-            Some((how, base, index, 0, kind, 0, false))
+            Some((how, base, index, disp, kind, 0, false))
         }
         _ => None,
     }

@@ -713,7 +713,7 @@ pub(super) fn emit_load_indexed(
     dst: Place,
     base: u32,
     (index, ext): (u32, IndexExt),
-    scale: u8,
+    (scale, extra_disp): (u8, i32),
     kind: LoadKind,
     (hi, keep_f32): (bool, bool),
     alloc: &Allocation,
@@ -727,6 +727,7 @@ pub(super) fn emit_load_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("LoadIndexed: base / index not int reg / spill");
         };
@@ -759,6 +760,7 @@ pub(super) fn emit_load_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("LoadIndexed: base / index not int reg / spill");
         };
@@ -806,6 +808,7 @@ pub(super) fn emit_load_indexed(
         (place_of(alloc, base), place_of(alloc, index)),
         frame,
         frame_base,
+        extra_disp,
     ) else {
         return fail("LoadIndexed: base / index not int reg / spill");
     };
@@ -845,24 +848,29 @@ pub(super) fn indexed_operands(
     (base, index): (Place, Place),
     frame: Frame,
     frame_base: Option<(Reg, i32)>,
+    extra_disp: i32,
 ) -> Option<(Reg, Reg, i32)> {
     match frame_base {
-        Some((fb, disp)) => Some((fb, materialize_int(code, index, S0, frame)?, disp)),
+        Some((fb, disp)) => Some((
+            fb,
+            materialize_int(code, index, S0, frame)?,
+            disp.checked_add(extra_disp)?,
+        )),
         None => {
             let regs = materialize_int_operands_distinct(code, &[base, index], frame)?;
-            Some((regs[0], regs[1], 0))
+            Some((regs[0], regs[1], extra_disp))
         }
     }
 }
 
-/// Lower `Inst::StoreIndexed`: `*(kind*)(base + index * scale) = value`.
+/// Lower `Inst::StoreIndexed`: `*(kind*)(base + index * scale + disp) = value`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_store_indexed(
     code: &mut CodeBuf,
     dst: Place,
     base: u32,
     (index, ext): (u32, IndexExt),
-    scale: u8,
+    (scale, extra_disp): (u8, i32),
     value: u32,
     kind: StoreKind,
     alloc: &Allocation,
@@ -882,6 +890,7 @@ pub(super) fn emit_store_indexed(
             (place_of(alloc, base), place_of(alloc, index)),
             frame,
             frame_base,
+            extra_disp,
         ) else {
             return fail("StoreIndexed: base / index not int reg / spill");
         };
@@ -932,6 +941,7 @@ pub(super) fn emit_store_indexed(
         (place_of(alloc, base), place_of(alloc, index)),
         frame,
         frame_base,
+        extra_disp,
     ) else {
         return fail("StoreIndexed: base / index not int reg / spill");
     };
@@ -1048,12 +1058,14 @@ pub(super) fn emit_zero_test_of_load(code: &mut CodeBuf, inst: &Inst, fcx: &FnCt
             base,
             index,
             scale,
+            disp: inst_disp,
             kind,
             ..
         } => {
             let places = (place_of(alloc, *base), place_of(alloc, *index));
             let frame_base = super::inst::frame_object_base(fcx.func, *base, frame, fcx.abi);
-            let Some((rbase, rindex, disp)) = indexed_operands(code, places, frame, frame_base)
+            let Some((rbase, rindex, disp)) =
+                indexed_operands(code, places, frame, frame_base, *inst_disp)
             else {
                 return fail("LoadIndexed: base / index not int reg / spill");
             };
@@ -1140,6 +1152,7 @@ pub(super) fn emit_store_of_imm(
             index,
             index_ext,
             scale,
+            disp: inst_disp,
             ..
         } => {
             if *index_ext != IndexExt::None || *scale != width {
@@ -1147,7 +1160,8 @@ pub(super) fn emit_store_of_imm(
             }
             let places = (place_of(alloc, *base), place_of(alloc, *index));
             let frame_base = super::inst::frame_object_base(func, *base, frame, abi);
-            let Some((rbase, rindex, disp)) = indexed_operands(code, places, frame, frame_base)
+            let Some((rbase, rindex, disp)) =
+                indexed_operands(code, places, frame, frame_base, *inst_disp)
             else {
                 return fail("StoreIndexed: base / index not int reg / spill");
             };

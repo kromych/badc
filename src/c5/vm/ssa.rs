@@ -1033,6 +1033,7 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             base,
             index,
             scale,
+            disp,
             index_ext,
             ..
         } => {
@@ -1042,7 +1043,8 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
                 crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
             };
             let a = frame.regs[*base as usize]
-                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale))) as usize;
+                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale)))
+                .wrapping_add(i64::from(*disp)) as usize;
             frame.is_addr[idx] = mem.ctfe_addr_slots.contains(&a);
         }
         Inst::Copy { value, .. } | Inst::Extend { value, .. } => {
@@ -1144,6 +1146,7 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             base,
             index,
             scale,
+            disp,
             index_ext,
             value,
             ..
@@ -1154,7 +1157,8 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
                 crate::c5::ir::IndexExt::Uxtw => frame.regs[*index as usize] as u32 as i64,
             };
             let a = frame.regs[*base as usize]
-                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale))) as usize;
+                .wrapping_add(idx_val.wrapping_mul(i64::from(*scale)))
+                .wrapping_add(i64::from(*disp)) as usize;
             if frame.is_addr[*value as usize] {
                 mem.ctfe_addr_slots.insert(a);
             } else {

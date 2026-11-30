@@ -1955,6 +1955,7 @@ mod tests {
                 index: 2,
                 index_ext: IndexExt::None,
                 scale: 4,
+                disp: 0,
                 kind: LoadKind::I32,
                 abs_base: false,
             },

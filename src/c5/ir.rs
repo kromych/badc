@@ -247,16 +247,18 @@ pub(crate) enum Inst {
         index: ValueId,
         index_ext: IndexExt,
         scale: u8,
+        disp: i32,
         kind: LoadKind,
         abs_base: bool,
     },
-    /// Store to `base + index * scale`. Companion to
+    /// Store to `base + index * scale + disp`. Companion to
     /// [`Self::LoadIndexed`].
     StoreIndexed {
         base: ValueId,
         index: ValueId,
         index_ext: IndexExt,
         scale: u8,
+        disp: i32,
         value: ValueId,
         kind: StoreKind,
         abs_base: bool,
@@ -3521,6 +3523,7 @@ mod tests {
                     index: 2,
                     index_ext: IndexExt::None,
                     scale: 8,
+                    disp: 0,
                     kind: LoadKind::I64,
                     abs_base: false,
                 },
@@ -3532,6 +3535,7 @@ mod tests {
                     index: 2,
                     index_ext: IndexExt::Sxtw,
                     scale: 8,
+                    disp: 0,
                     value: 3,
                     kind: StoreKind::I64,
                     abs_base: false,

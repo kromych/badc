@@ -89,6 +89,66 @@ fn scaled_store_width(kind: StoreKind) -> Option<u8> {
     }
 }
 
+/// Fold a constant offset on the index of an x86-64 `LoadIndexed` /
+/// `StoreIndexed` (`base + (i +/- c) * scale`) into the SIB displacement
+/// (`disp + (+/-c) * scale`).
+pub(crate) fn fold_indexed_disp(func: &mut FunctionSsa) {
+    let rewrites: Vec<(usize, ValueId, i32)> = func
+        .insts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, inst)| {
+            let (index, scale, disp) = match *inst {
+                Inst::LoadIndexed {
+                    index,
+                    index_ext: IndexExt::None,
+                    scale,
+                    disp,
+                    abs_base: false,
+                    ..
+                }
+                | Inst::StoreIndexed {
+                    index,
+                    index_ext: IndexExt::None,
+                    scale,
+                    disp,
+                    abs_base: false,
+                    ..
+                } => (index, scale, disp),
+                _ => return None,
+            };
+            let (lhs, offset) = match func.insts.get(index as usize)? {
+                Inst::BinopI {
+                    op: BinOp::Add,
+                    lhs,
+                    rhs_imm,
+                } => (*lhs, *rhs_imm),
+                Inst::BinopI {
+                    op: BinOp::Sub,
+                    lhs,
+                    rhs_imm,
+                } => (*lhs, rhs_imm.checked_neg()?),
+                _ => return None,
+            };
+            let delta = offset.checked_mul(i64::from(scale))?;
+            let new_disp = i64::from(disp).checked_add(delta)?;
+            if new_disp.abs() > 0x0FFF_FFFF {
+                return None;
+            }
+            Some((i, lhs, new_disp as i32))
+        })
+        .collect();
+    for (i, new_index, new_disp) in rewrites {
+        match &mut func.insts[i] {
+            Inst::LoadIndexed { index, disp, .. } | Inst::StoreIndexed { index, disp, .. } => {
+                *index = new_index;
+                *disp = new_disp;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Mark the indexed integer accesses whose base is a data address to carry
 /// that address as their displacement (`abs_base`), for an x86-64 object
 /// linked at fixed addresses
@@ -747,6 +807,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                                 index,
                                 index_ext: IndexExt::None,
                                 scale,
+                                disp: 0,
                                 kind: *kind,
                                 abs_base: false,
                             },
@@ -787,6 +848,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
                                 index,
                                 index_ext: IndexExt::None,
                                 scale,
+                                disp: 0,
                                 value: *value,
                                 kind: *kind,
                                 abs_base: false,

@@ -3366,6 +3366,7 @@ mod tests {
             index,
             index_ext: IndexExt::None,
             scale,
+            disp: 0,
             kind,
             abs_base: false,
         }
@@ -3377,6 +3378,7 @@ mod tests {
             index,
             index_ext: IndexExt::None,
             scale,
+            disp: 0,
             value,
             kind,
             abs_base: false,

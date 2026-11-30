@@ -50,6 +50,7 @@ fn load(base: u32, index: u32, scale: u8, kind: LoadKind) -> Inst {
         index,
         index_ext: IndexExt::None,
         scale,
+        disp: 0,
         kind,
         abs_base: false,
     }
@@ -61,6 +62,7 @@ fn store(base: u32, index: u32, scale: u8, value: u32, kind: StoreKind) -> Inst 
         index,
         index_ext: IndexExt::None,
         scale,
+        disp: 0,
         value,
         kind,
         abs_base: false,

@@ -2205,6 +2205,7 @@ mod tests {
                 index: 0,
                 index_ext: IndexExt::None,
                 scale: 2,
+                disp: 0,
                 kind: LoadKind::I16,
                 abs_base: false,
             },

@@ -792,6 +792,7 @@ fn emit_mem_inst(
             index,
             index_ext,
             scale,
+            disp,
             kind,
             ..
         } => emit_load_indexed(
@@ -799,7 +800,7 @@ fn emit_mem_inst(
             dst,
             *base,
             (*index, *index_ext),
-            *scale,
+            (*scale, *disp),
             *kind,
             (!alloc.high_dead(v), alloc.is_f32(v)),
             alloc,
@@ -811,6 +812,7 @@ fn emit_mem_inst(
             index,
             index_ext,
             scale,
+            disp,
             value,
             kind,
             ..
@@ -819,7 +821,7 @@ fn emit_mem_inst(
             dst,
             *base,
             (*index, *index_ext),
-            *scale,
+            (*scale, *disp),
             *value,
             *kind,
             alloc,
@@ -874,13 +876,18 @@ fn folded_operand(
             Some(super::super::encode::Mem::at(base, disp))
         }
         Inst::LoadIndexed {
-            base, index, scale, ..
+            base,
+            index,
+            scale,
+            disp: inst_disp,
+            ..
         } => {
             let (base, index, disp) = super::mem::indexed_operands(
                 code,
                 (place_of(alloc, base), place_of(alloc, index)),
                 frame,
                 frame_object_base(func, base, frame, abi),
+                inst_disp,
             )?;
             Some(super::super::encode::Mem::Base {
                 base,

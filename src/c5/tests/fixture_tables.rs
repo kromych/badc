@@ -1959,41 +1959,40 @@ pub(super) const FIXTURES: &[Fixture] = &[
     row("owned_parameter_copies.c", 0),
     row("loop_invariant_loads_beside_stores.c", 0),
     row("block_scope_typedef_restores_the_outer_typedef.c", 0),
-    row("attribute_alias_keeps_declared_type.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("c99_float_math_and_vsscanf.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
+    row("attribute_alias_keeps_declared_type.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("c99_float_math_and_vsscanf.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
     row("function_slot_names_no_c_definition.c", 0).unverified(NATIVE),
-    row("weak_definition_not_inlined.c", 42).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("weak_alias_call_not_inlined.c", 42).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("nested_block_decl_alignment.c", 42).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("speculative_init_parse_data_rewind.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
+    row("weak_definition_not_inlined.c", 42).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("weak_alias_call_not_inlined.c", 42).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("nested_block_decl_alignment.c", 42).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("speculative_init_parse_data_rewind.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
     row("weak_extern_data_address.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("stmt_expr_goto_label_value.c", 0).unverified(NATIVE),
+    row("stmt_expr_goto_label_value.c", 0),
     // Entry ParamRef placement must be a parallel copy when the
     // allocator's chosen home registers cycle with the incoming
     // argument registers (a parameter swap). The independent per-inst
     // `mov dst, arg_reg` order clobbered a source before it was read.
-    row("param_reg_swap.c", 77).unverified(NATIVE | PE_X64 | PE_ARM64),
-    row("tail_call_outside_return_block.c", 0)
-        .unverified(NATIVE | ELF_X64 | PE_X64 | PE_ARM64 | JIT),
-    row("fma_contraction.c", 0).unverified(NATIVE),
-    row("overaligned_automatic.c", 0).unverified(NATIVE),
-    row("const_addr_same_object_compare.c", 0).unverified(NATIVE),
+    row("param_reg_swap.c", 77).unverified(PE_X64 | PE_ARM64),
+    row("tail_call_outside_return_block.c", 0).unverified(ELF_X64 | PE_X64 | PE_ARM64 | JIT),
+    row("fma_contraction.c", 0),
+    row("overaligned_automatic.c", 0),
+    row("const_addr_same_object_compare.c", 0),
     row("byteswap_glibc.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("zero_length_array_sizeof.c", 0).unverified(NATIVE | ELF_X64),
+    row("zero_length_array_sizeof.c", 0).unverified(ELF_X64),
     row("file_scope_asm_a64_relocs.c", 42).unverified(NATIVE | ELF_X64 | PE_X64 | PE_ARM64 | JIT),
     row("file_scope_asm_a64_label_diff_operand.c", 42)
         .unverified(NATIVE | ELF_X64 | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_a64_section_branches.c", 42)
         .unverified(NATIVE | ELF_X64 | PE_X64 | PE_ARM64 | JIT),
-    row("clearenv_empties_the_environment.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("fma_numeric_kernels.c", 0).unverified(NATIVE),
-    row("param_incoming_reg_clobber.c", 0).unverified(NATIVE),
-    row("indexed_load_store.c", 0).unverified(NATIVE),
-    row("struct_field_displacement.c", 0).unverified(NATIVE),
-    row("indexed_swap_shared_addr.c", 0).unverified(NATIVE),
-    row("store_to_load_forward.c", 0).unverified(NATIVE),
-    row("inc_dec_step_one.c", 0).unverified(NATIVE),
-    row("logical_op_normalize.c", 0).unverified(NATIVE),
+    row("clearenv_empties_the_environment.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("fma_numeric_kernels.c", 0),
+    row("param_incoming_reg_clobber.c", 0),
+    row("indexed_load_store.c", 0),
+    row("struct_field_displacement.c", 0),
+    row("indexed_swap_shared_addr.c", 0),
+    row("store_to_load_forward.c", 0),
+    row("inc_dec_step_one.c", 0),
+    row("logical_op_normalize.c", 0),
     // On Elf:
     // AAPCS64 returns binary128 in v0, which the caller stores whole and
     // reads back as its image; read as d0, `strtold` lands at 0.0 for any
@@ -2004,11 +2003,11 @@ pub(super) const FIXTURES: &[Fixture] = &[
     // post-call to narrow st(0) to FP64. The fixture locks the
     // round-trip in -- regressions surface as `strtold` landing
     // on stale xmm0 garbage instead of the parsed value.
-    row("strtold_aapcs_return.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("vfork_shared_stack_slot_reuse.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
+    row("strtold_aapcs_return.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
+    row("vfork_shared_stack_slot_reuse.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
     // Registered from the compile-only sweep; see the module comment.
     row("aarch64_hwcap_auxv.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
-    row("epoll_event_array_readback.c", 0).unverified(NATIVE | PE_X64 | PE_ARM64 | JIT),
+    row("epoll_event_array_readback.c", 0).unverified(PE_X64 | PE_ARM64 | JIT),
     row("x86_simd_intrinsics.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_catalog.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_paren_disp.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
@@ -2016,7 +2015,7 @@ pub(super) const FIXTURES: &[Fixture] = &[
         .unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_crc32.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_label_directive.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("inline_asm_x64_sse.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("inline_asm_x64_sse.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_setcc.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_cmov.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_bound_operands.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
@@ -2031,8 +2030,8 @@ pub(super) const FIXTURES: &[Fixture] = &[
     row("inline_asm_x64_stream_branches.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_sp_callee_regions.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_mem_disp.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("inline_asm_x64_m_global_call.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("ms_abi_firmware_boundary.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("inline_asm_x64_m_global_call.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
+    row("ms_abi_firmware_boundary.c", 0).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_riprel_addr_const.c", 42)
         .unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("cpuid_partial_outputs.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
@@ -2055,74 +2054,67 @@ pub(super) const FIXTURES: &[Fixture] = &[
     row("register_var_asm_operand_split.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("register_var_asm_operand_r11.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("register_var_asm_operand_r10.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("attribute_alias_target_later.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("attribute_alias_target_later.c", 0).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_sib.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_sib_nobase.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_port_dx.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_c_mem.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("inline_asm_x64_seg_c_mem.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("inline_asm_x64_seg_c_mem.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_seg_c_percpu.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_sym_riprel.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("inline_seg_percpu_accessor.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("seg_gs_lvalue_spellings.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("seg_gs_aggregate_copy.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("inline_seg_percpu_accessor.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
+    row("seg_gs_lvalue_spellings.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
+    row("seg_gs_aggregate_copy.c", 42).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_align.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_align_above_section.c", 42)
         .unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("file_scope_asm_local_label_branch.c", 42)
         .unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
     row("inline_asm_x64_flag_outputs.c", 42).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("sysv_abi_call_clobbers.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("ms_abi_caller_of_sysv_pointer.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("ms_abi_caller_of_sysv_pointer_args.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
+    row("sysv_abi_call_clobbers.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("ms_abi_caller_of_sysv_pointer.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("ms_abi_caller_of_sysv_pointer_args.c", 0).unverified(ELF | PE_ARM64 | JIT),
     row("call_conv_block_scope.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_declarator_positions.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_of_result_types.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_typedef_scopes.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_of_derived_types.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_derived_calls_keep_values.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("call_conv_across_scopes.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("sysv_abi_tail_call.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("x87_control_word.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
+    row("call_conv_declarator_positions.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("call_conv_of_result_types.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("call_conv_typedef_scopes.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("call_conv_of_derived_types.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("call_conv_derived_calls_keep_values.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("call_conv_across_scopes.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("sysv_abi_tail_call.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("x87_control_word.c", 0).unverified(ELF | PE_X64 | PE_ARM64 | JIT),
     // A dynamic import binds its library's default symbol version
     // (`.gnu.version_r`), not the oldest definition of the name. The
     // pthread_cond_init + CLOCK_MONOTONIC sequence returns EINVAL under
     // glibc's old @GLIBC_2.2.5 stub and 0 under the @@GLIBC_2.3.2
     // default.
     row("elf_symbol_version_default.c", 0).unverified(NATIVE | ELF | PE_X64 | PE_ARM64 | JIT),
-    row("inline_asm_x64_pd_x87_moves.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("avx_halves_and_casts.c", 0).unverified(NATIVE | ELF | PE_ARM64 | JIT),
-    row("crt_initializer_tables_run.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("tls_callbacks_run.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("constructor_table_entry_names_its_slot.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("environ_address_names_the_vector.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_ARM64 | JIT),
-    row("isa_availability_follows_cpuid.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("interlocked_functions_out_of_line.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("ucrt_entry_point_without_its_header.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("winmain_command_line.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("wwinmain_command_line.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("spawn_nowait_handle_is_pointer_sized.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("ucrt_stdlib_declares_sort_types_and_errno.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("windows_alloca_comes_from_malloc_h.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("undeclared_library_calls_keep_the_header_types.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("windows_unwind_api_walks_to_the_caller.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("intsafe_conversions_and_arithmetic.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("crt_integer_strings_heap_locale_and_class_masks.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("wide_eof_returned_by_the_c_runtime.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("stat_fills_the_runtime_layout.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("gdi_draws_into_a_dib_section.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("mbcs_strings_step_by_double_byte_characters.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("win32_generic_names_take_the_ansi_forms.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("tchar_bounds_checked_names_reach_the_runtime.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("wide_string_functions_of_string_h_reach_the_runtime.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("stdlib_minmax_and_wcreate_locale_follow_the_ucrt.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | JIT),
+    row("inline_asm_x64_pd_x87_moves.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("avx_halves_and_casts.c", 0).unverified(ELF | PE_ARM64 | JIT),
+    row("crt_initializer_tables_run.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("tls_callbacks_run.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("constructor_table_entry_names_its_slot.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("environ_address_names_the_vector.c", 0).unverified(ELF | ELF_X64 | PE_ARM64 | JIT),
+    row("isa_availability_follows_cpuid.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("interlocked_functions_out_of_line.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("ucrt_entry_point_without_its_header.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("winmain_command_line.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("wwinmain_command_line.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("spawn_nowait_handle_is_pointer_sized.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("ucrt_stdlib_declares_sort_types_and_errno.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("windows_alloca_comes_from_malloc_h.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("undeclared_library_calls_keep_the_header_types.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("windows_unwind_api_walks_to_the_caller.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("intsafe_conversions_and_arithmetic.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("crt_integer_strings_heap_locale_and_class_masks.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("wide_eof_returned_by_the_c_runtime.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("stat_fills_the_runtime_layout.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("gdi_draws_into_a_dib_section.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("mbcs_strings_step_by_double_byte_characters.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("win32_generic_names_take_the_ansi_forms.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("tchar_bounds_checked_names_reach_the_runtime.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("wide_string_functions_of_string_h_reach_the_runtime.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("stdlib_minmax_and_wcreate_locale_follow_the_ucrt.c", 0).unverified(ELF | ELF_X64 | JIT),
     row("winsock_servent_and_hostent.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
     // On PeX64:
     // Windows x86_64 alignment of `_setjmp`: the header's macro
@@ -2134,57 +2126,51 @@ pub(super) const FIXTURES: &[Fixture] = &[
     // Windows AArch64 setjmp / longjmp: msvcrt's `_setjmpex` stores the
     // frame the unwinder reports for its caller, and its `longjmp`
     // unwinds to it through each frame's unwind record.
-    row("setjmp_basic_stack.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("setjmp_misaligned.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("setjmp_longjmp.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
+    row("setjmp_basic_stack.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("setjmp_misaligned.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("setjmp_longjmp.c", 0).unverified(ELF | ELF_X64 | JIT),
     row("inline_asm_section_label.c", 42).unverified(NATIVE | ELF | ELF_X64 | PE_ARM64 | JIT),
-    row("msvc_pragma_operator_in_place.c", 0).unverified(NATIVE | ELF | ELF_X64 | JIT),
-    row("struct_arg_value_form_inline.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_cross_block.c", 42).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_addr_taken_neighbor.c", 42).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_i64_local.c", 84).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_narrow_store_trunc.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_unsigned_narrow.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mem2reg_value_across_call.c", 33).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("inline_forward_ref_value.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("natural_width_local.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("return_value_in_callee_saved.c", 7).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("divmod_preserves_rdx.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("commutative_imm_lhs_swap.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("comparison_imm_lhs_swap.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("binop_imm_chain_fold.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("binop_spill_lhs_rhs_in_dst.c", 59).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("mul_pow2_to_shift.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("int32_sign_extend_elision.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("arg_register_cycle.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("indirect_call_six_args_spilled_target.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("scalar_compound_literal_lvalue.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("static_function_pointer_identity.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("file_scope_typeof.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("msvc_pragma_operator_in_place.c", 0).unverified(ELF | ELF_X64 | JIT),
+    row("struct_arg_value_form_inline.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_cross_block.c", 42).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_addr_taken_neighbor.c", 42).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_i64_local.c", 84).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_narrow_store_trunc.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_unsigned_narrow.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mem2reg_value_across_call.c", 33).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("inline_forward_ref_value.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("natural_width_local.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("return_value_in_callee_saved.c", 7).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("divmod_preserves_rdx.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("commutative_imm_lhs_swap.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("comparison_imm_lhs_swap.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("binop_imm_chain_fold.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("binop_spill_lhs_rhs_in_dst.c", 59).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("mul_pow2_to_shift.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("int32_sign_extend_elision.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("arg_register_cycle.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("indirect_call_six_args_spilled_target.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("scalar_compound_literal_lvalue.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("static_function_pointer_identity.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("file_scope_typeof.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
     // VaArg rd/ap register-aliasing fix: the dst register and the
     // `&ap` source register can land on the same physical reg;
     // without the fix the second and later va_arg reads return the
     // same garbage. `show` prints `first n=3 v[0]=11 v[1]=22
     // v[2]=33`, which the fixture's main does not check directly --
     // pin via the exit status (0).
-    row("va_arg_int_seq.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("va_arg_int_seq.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
     // VaStart + VaCopy emit shapes where the allocator places
     // `&last` (VaStart) or `&src` / `&dst` (VaCopy) on r10. The
     // prior emit used SCRATCH_R10 as the staging register and
     // produced a load through a stale operand when r10 aliased
     // an operand; the fix routes through r13 (outside both
     // `caller_gprs` and `callee_gprs`).
-    row("ssa_va_start_va_copy_aliasing.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("volatile_pointee_not_pointer_cell.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("volatile_pointer_object_cell.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("volatile_fn_pointer_declarator.c", 0)
-        .unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
-    row("generic_selection_volatile.c", 0).unverified(NATIVE | ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("ssa_va_start_va_copy_aliasing.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("volatile_pointee_not_pointer_cell.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("volatile_pointer_object_cell.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("volatile_fn_pointer_declarator.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
+    row("generic_selection_volatile.c", 0).unverified(ELF | ELF_X64 | PE_X64 | PE_ARM64),
     // No runner takes these: `tests/cli_fixture_smoke.rs` compiles each, and
     // some are inputs of tests of their own.
     unrun("addr_compare_same_function_inline.c"),
@@ -2594,7 +2580,7 @@ pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT) }>(JIT);
 /// Fixtures not yet run on each runner, in the order of the masks. A row
 /// that adds one says so here; a row that is shown to run takes one away.
 const UNVERIFIED: [(u8, usize); 6] = [
-    (NATIVE, 494),
+    (NATIVE, 392),
     (ELF, 645),
     (ELF_X64, 706),
     (PE_X64, 939),

@@ -104,25 +104,9 @@ const THREADS: &str = "the JIT unmaps a program once its main returns, while a d
 #[cfg(not(windows))]
 const WINDOWS_GAPS: &[(&str, &str)] = &[];
 
-/// The PE rows the arm64 JIT does not run, with the reason.
-#[cfg(all(windows, target_arch = "aarch64"))]
-const ARM64_GAPS: &[(&str, &str)] = &[(
-    "call_conv_block_scope.c",
-    // TODO: run it once an asm label naming a function the unit defines
-    // binds in a single AArch64 image.
-    "an asm label names a function the unit defines, which a single AArch64 image leaves undefined",
-)];
-#[cfg(not(all(windows, target_arch = "aarch64")))]
-const ARM64_GAPS: &[(&str, &str)] = &[];
-
 fn parity() -> Vec<(&'static str, i32)> {
     (PARITY.iter())
-        .filter(|(name, _)| {
-            !WINDOWS_GAPS
-                .iter()
-                .chain(ARM64_GAPS)
-                .any(|(gap, _)| gap == name)
-        })
+        .filter(|(name, _)| !WINDOWS_GAPS.iter().any(|(gap, _)| gap == name))
         .filter(|(name, _)| runs_without_linker(name))
         .copied()
         .collect()
@@ -2575,6 +2559,36 @@ fn fixture_parity_native_optimized() {
         table.len(),
         failures.join("\n  ")
     );
+}
+
+/// A call through a declaration whose asm label names a function the unit
+/// defines reaches that function, at block scope and at file scope, in the
+/// JIT and in a single ELF image. On Mach-O the label names the raw symbol,
+/// not the function's underscored one, as with ld64.
+#[test]
+fn an_asm_label_naming_a_unit_function_binds_to_it() {
+    let at = |decl_in_main: bool| {
+        let decl = "ll other(ll, ll) __asm__(\"sv_ext\");\n";
+        let (outer, inner) = if decl_in_main { ("", decl) } else { (decl, "") };
+        alloc::format!(
+            "typedef long long ll;\nll sv_ext(ll a, ll b) {{ return a * 7 - b; }}\n{outer}\
+             int main(void) {{\n{inner}    return (int)other(2, 4) == 10 ? 0 : 1;\n}}\n"
+        )
+    };
+    for src in [at(true), at(false)] {
+        if !cfg!(target_os = "macos") {
+            assert_eq!(jit_exit(&src, &[]), 0, "{src}");
+        }
+        #[cfg(feature = "native-emit")]
+        for target in [crate::Target::LinuxAarch64, crate::Target::LinuxX64] {
+            let program =
+                Compiler::with_options(super::with_prelude(&src), target, Default::default())
+                    .compile()
+                    .expect("compile");
+            let image = crate::emit_native_with_options(&program, target, NativeOptions::default());
+            assert!(image.is_ok(), "{target:?}: {:?}", image.err());
+        }
+    }
 }
 
 /// A call, and a function's address, taken through a block-scope

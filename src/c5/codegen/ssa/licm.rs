@@ -1500,13 +1500,7 @@ fn hoist_frame_values(
         return alloc;
     }
     let cost = placement_cost(func, &alloc, target);
-    let undo = apply(func, &hoists);
-    let alt = super::reg_alloc::allocate(func, target, fixed);
-    if placement_cost(func, &alt, target) <= cost {
-        return alt;
-    }
-    undo.restore(func);
-    alloc
+    try_hoist_materials(func, target, fixed, &hoists, cost).map_or(alloc, |(_, alt, _)| alt)
 }
 
 /// With the whole plan rejected, the copies for loops without a call: a

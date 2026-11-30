@@ -219,6 +219,27 @@ pub(crate) fn absorb_padding(data: &mut [u8], start: usize, end: usize, pad: usi
     data[at..at + 4].copy_from_slice(&(len + pad as u32).to_le_bytes());
 }
 
+/// Leave the records starting at `drop`, offsets into the unwind-table
+/// contribution `data`, out of it in place: each is zeroed and the kept
+/// record ahead of it grown over it, so its bytes read as `DW_CFA_nop`s.
+/// A dropped record with no kept one ahead of it stays.
+pub(crate) fn blank_entries(data: &mut [u8], drop: &[usize]) {
+    let Ok(entries) = entries(data) else {
+        return;
+    };
+    let mut kept: Option<usize> = None;
+    for e in &entries {
+        match kept {
+            Some(at) if drop.contains(&e.off) => {
+                data[e.off..e.off + e.len].fill(0);
+                let len = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                data[at..at + 4].copy_from_slice(&(len + e.len as u32).to_le_bytes());
+            }
+            _ => kept = Some(e.off),
+        }
+    }
+}
+
 /// Walk `.eh_frame`, returning one entry per FDE. `sec_addr` is the
 /// section's final address; entries come back in address order, which
 /// is the order an unwinder binary-searches.

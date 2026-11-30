@@ -920,6 +920,7 @@ impl FamilyMaps<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn group_named_bytes(
     data: &mut Vec<u8>,
     objs: &[NativeObject],
@@ -928,6 +929,7 @@ fn group_named_bytes(
     mut maps: FamilyMaps<'_>,
     extents: &mut Vec<NamedExtent>,
     groups: &SectionGroups,
+    comdats: &super::comdat::CoffSelection,
 ) {
     let open_align = match groups.pe() && fam == SectionFamily::Text {
         true => pe_code_section_align(objs),
@@ -979,6 +981,12 @@ fn group_named_bytes(
         data.extend_from_slice(&src[s.offset as usize..(s.offset + s.size) as usize]);
         if s.name == EH_FRAME {
             last_eh = Some((at as usize, data.len()));
+            let gone: Vec<usize> = (displaced_fdes(&objs[i], i, s, comdats).iter())
+                .map(|&(start, _)| (start - s.offset) as usize)
+                .collect();
+            if !gone.is_empty() {
+                crate::c5::object::eh_frame::blank_entries(&mut data[at as usize..], &gone);
+            }
         }
         maps.of(s.family)[i]
             .moved
@@ -1018,6 +1026,43 @@ fn moved_section(obj: &NativeObject, s: &super::object::InputSection, merged: u6
 
 /// End the group `name`: the unwind table takes the zero-length entry that
 /// terminates it, which a crt object supplies to other links.
+/// The FDEs of `obj`'s unwind-table section `s` whose initial location
+/// names a function the unit defines in a displaced COMDAT group's text,
+/// as ascending `(start, end)` offsets in the section's family blob. A
+/// discarded group's code takes its unwind entry along (System V gABI,
+/// "Section Groups").
+fn displaced_fdes(
+    obj: &NativeObject,
+    unit: usize,
+    s: &super::object::InputSection,
+    comdats: &super::comdat::CoffSelection,
+) -> Vec<(u64, u64)> {
+    let (blob, relocs) = match s.family {
+        SectionFamily::RelRo => (&obj.relro, &obj.relro_relocs),
+        SectionFamily::Data => (&obj.data, &obj.data_relocs),
+        _ => return Vec::new(),
+    };
+    let gone = comdats.displaced(unit, SectionFamily::Text);
+    let bytes = blob.get(s.offset as usize..(s.offset + s.size) as usize);
+    let Some(Ok(entries)) = bytes
+        .filter(|_| !gone.is_empty())
+        .map(crate::c5::object::eh_frame::entries)
+    else {
+        return Vec::new();
+    };
+    let names_gone = |field: u64| {
+        let r = relocs.iter().find(|r| r.offset == field);
+        let sym = r.and_then(|r| obj.symbols.get(r.sym_idx));
+        sym.is_some_and(|sym| {
+            sym.section == NativeSymSection::Text && super::comdat::in_spans(&gone, sym.value)
+        })
+    };
+    (entries.iter())
+        .filter(|e| e.cie.is_some() && names_gone(s.offset + e.off as u64 + 8))
+        .map(|e| (s.offset + e.off as u64, s.offset + (e.off + e.len) as u64))
+        .collect()
+}
+
 fn close_named_group(data: &mut Vec<u8>, name: &str, extents: &mut [NamedExtent]) {
     if name != EH_FRAME {
         return;
@@ -2454,6 +2499,7 @@ impl<'a> Link<'a> {
                 FamilyMaps::One(&mut self.text_map),
                 &mut named_extents,
                 &self.groups,
+                &self.comdats,
             );
             let last = (named_extents.iter()).rfind(|e| e.sec == NativeSymSection::Text);
             if last.is_some_and(|e| !self.groups.folded(&e.name)) {
@@ -2490,6 +2536,7 @@ impl<'a> Link<'a> {
                 FamilyMaps::One(&mut self.text_map),
                 &mut named_extents,
                 &self.groups,
+                &self.comdats,
             );
         }
         self.keep_end_label_byte(SectionFamily::RoData);
@@ -2509,6 +2556,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         // One alignment covers the whole data image: the writers place
         // every region from it, and each region starts at a multiple of
@@ -2551,6 +2599,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         align_up(&mut self.data, self.data_align);
         self.data_relro_len = self.data.len();
@@ -2591,6 +2640,7 @@ impl<'a> Link<'a> {
             },
             &mut named_extents,
             &self.groups,
+            &self.comdats,
         );
         group_named_zerofill(
             &mut self.bss_size,
@@ -4501,11 +4551,16 @@ impl<'a> Link<'a> {
             // A relocation site is a blob offset, so it moves with the
             // section that carries it.
             let gone = |family| self.comdats.displaced(i, family);
-            let (data, relro, tls) = (
+            let (data, mut relro, tls) = (
                 gone(SectionFamily::Data),
                 gone(SectionFamily::RelRo),
                 gone(SectionFamily::Tdata),
             );
+            // The FDEs a displaced group's code took along stay unrelocated.
+            for s in obj.sections.iter().filter(|s| s.name == EH_FRAME) {
+                relro.extend(displaced_fdes(obj, i, s, &self.comdats));
+            }
+            relro.sort_unstable();
             let live = super::comdat::live;
             let sited: Vec<(&NativeReloc, u64, bool)> = live(&obj.data_relocs, &data)
                 .map(|r| (r, self.rw_map[i].at(r.offset), false))
@@ -8159,6 +8214,74 @@ mod tests {
         assert_eq!(&table[16..28], &cie[..]);
         assert_eq!(&table[28..], &[0; 4], "the terminator");
         assert!(!merged.defined.keys().any(|k| k.contains(EH_FRAME)));
+    }
+
+    /// Two units define `f` in one COMDAT group. The later group's text is
+    /// displaced and the FDE its `.eh_frame` holds for `f` goes with it: the
+    /// record is blanked into the CIE ahead of it and its relocation is not
+    /// applied, so the frame table holds one FDE.
+    #[test]
+    fn a_displaced_groups_fde_leaves_the_frame_table() {
+        use super::super::object::{Comdat, InputSection, NativeReloc, NativeSymbol};
+        let cie: alloc::vec::Vec<u8> = [8u32.to_le_bytes(), 0u32.to_le_bytes()]
+            .concat()
+            .into_iter()
+            .chain([1, 0, 1, 0x78])
+            .collect();
+        // Length 12, the distance back to the CIE, the initial location and
+        // the range.
+        let fde: alloc::vec::Vec<u8> = [12u32, 16, 0, 16]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let section = |name: &str, family, size| InputSection {
+            name: name.to_string(),
+            family,
+            offset: 0,
+            size,
+            align: 8,
+        };
+        let symbol = |name: &str| NativeSymbol {
+            name: name.to_string(),
+            section: NativeSymSection::Text,
+            value: 0,
+            size: if name.is_empty() { 0 } else { 16 },
+            binding: if name.is_empty() { 0 } else { 2 },
+            kind: if name.is_empty() { 0 } else { 2 },
+            visibility: 0,
+            input_section: None,
+        };
+        let unit = || NativeObject {
+            unique: Default::default(),
+            text: alloc::vec![0xc3; 16],
+            relro: [cie.clone(), fde.clone()].concat(),
+            relro_align: 8,
+            sections: alloc::vec![
+                section(".text.f", SectionFamily::Text, 16),
+                section(EH_FRAME, SectionFamily::RelRo, 28),
+            ],
+            relro_relocs: alloc::vec![NativeReloc {
+                offset: 20,
+                sym_idx: 1,
+                rtype: R_X86_64_PC32,
+                addend: 0,
+            }],
+            symbols: alloc::vec![symbol(""), symbol("f")],
+            comdats: alloc::vec![Comdat {
+                key: "f".into(),
+                selection: super::super::comdat::IMAGE_COMDAT_SELECT_ANY,
+                size: 0,
+                checksum: 0,
+                sections: alloc::vec![0],
+            }],
+            ..blank_object(NativeMachine::X86_64)
+        };
+        let merged = link_native_objects(&[unit(), unit()]).expect("link");
+        let eh = (merged.named_sections.iter())
+            .find(|n| n.name == EH_FRAME)
+            .expect("one .eh_frame");
+        let table = &merged.data[eh.offset as usize..(eh.offset + eh.size) as usize];
+        assert_eq!(crate::c5::object::eh_frame::count_fdes(table), 1);
     }
 
     /// The merge keeps per-input-section identity: each contribution's

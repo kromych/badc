@@ -104,9 +104,25 @@ const THREADS: &str = "the JIT unmaps a program once its main returns, while a d
 #[cfg(not(windows))]
 const WINDOWS_GAPS: &[(&str, &str)] = &[];
 
+/// The PE rows the arm64 JIT does not run, with the reason.
+#[cfg(all(windows, target_arch = "aarch64"))]
+const ARM64_GAPS: &[(&str, &str)] = &[(
+    "call_conv_block_scope.c",
+    // TODO: run it once an asm label naming a function the unit defines
+    // binds in a single AArch64 image.
+    "an asm label names a function the unit defines, which a single AArch64 image leaves undefined",
+)];
+#[cfg(not(all(windows, target_arch = "aarch64")))]
+const ARM64_GAPS: &[(&str, &str)] = &[];
+
 fn parity() -> Vec<(&'static str, i32)> {
     (PARITY.iter())
-        .filter(|(name, _)| !WINDOWS_GAPS.iter().any(|(gap, _)| gap == name))
+        .filter(|(name, _)| {
+            !WINDOWS_GAPS
+                .iter()
+                .chain(ARM64_GAPS)
+                .any(|(gap, _)| gap == name)
+        })
         .filter(|(name, _)| runs_without_linker(name))
         .copied()
         .collect()

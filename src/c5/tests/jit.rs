@@ -2555,7 +2555,7 @@ fn crt_tables_run_in_section_name_order() {
 
 #[test]
 fn fixture_parity() {
-    let table = parity();
+    let table = super::fixture_tables::at_level(&parity(), false);
     let failures = super::parity_failures(&table, |name, expected| {
         let got = if *expected < 0 {
             let src = super::load_fixture(name);

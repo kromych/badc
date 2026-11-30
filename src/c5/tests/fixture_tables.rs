@@ -170,6 +170,18 @@ fn unverified_on(runner: u8) -> Vec<(&'static str, i32)> {
         .collect()
 }
 
+/// The rows of `table` a build at the level `optimize` names links: at
+/// -O0, all but the ones that link only once -O deletes a call ([`NEEDS_O`]).
+pub(super) fn at_level<'a>(table: &[(&'a str, i32)], optimize: bool) -> Vec<(&'a str, i32)> {
+    let needs_o = |name: &str| {
+        (FIXTURES.iter()).any(|f| f.name == name && f.skipped.iter().any(|s| s.1 == NEEDS_O))
+    };
+    (table.iter())
+        .filter(|(name, _)| optimize || !needs_o(name))
+        .copied()
+        .collect()
+}
+
 /// A runner's `#[ignore]`d report: the rows of [`unverified_on`] built at
 /// -O0 and at -O, each also the way [`super::crowded`] compiles, by
 /// `failures`, whose messages begin with the fixture's name. Prints `RUNS
@@ -189,7 +201,9 @@ pub(super) fn report_unverified(
         ("-Ocu", true, crowd),
     ];
     let failed: Vec<String> = (levels.into_iter())
-        .flat_map(|(label, optimize, crowd)| failures(&corpus, label, optimize, crowd))
+        .flat_map(|(label, optimize, crowd)| {
+            failures(&at_level(&corpus, optimize), label, optimize, crowd)
+        })
         .collect();
     for (name, _) in &corpus {
         let named = |m: &&String| {

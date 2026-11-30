@@ -11,7 +11,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_ELF_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 /// Outcome of compiling-and-running a native ELF binary. Mirrors
@@ -686,11 +686,12 @@ fn string_extensions_join_the_linux_link() {
 
 #[test]
 fn fixture_parity() {
-    let failures = super::parity_failures(NATIVE_ELF_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture(name);
-        (!outcome.matches(*expected))
-            .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
-    });
+    let failures =
+        super::parity_failures(&at_level(NATIVE_ELF_FIXTURES, false), |name, expected| {
+            let outcome = build_and_run_fixture(name);
+            (!outcome.matches(*expected))
+                .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
+        });
     assert!(
         failures.is_empty(),
         "{} of {} ELF fixtures regressed:\n  {}",
@@ -753,6 +754,7 @@ fn failures_under(
     optimize: bool,
     crowd: Option<(usize, usize)>,
 ) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
     let opts = match optimize {
         true => NativeOptions::new().with_optimize(),
         false => NativeOptions::default(),

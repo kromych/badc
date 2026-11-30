@@ -26,7 +26,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_X64_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_PE_X64_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target};
 
 /// On Windows we run the binary directly; on macOS / Linux we go
@@ -745,11 +745,14 @@ fn fixture_parity() {
         eprintln!("skip fixture_parity: no PE runner on this host");
         return;
     }
-    let failures = super::parity_failures(NATIVE_PE_X64_FIXTURES, |name, expected| {
-        let outcome = build_and_run_fixture(name);
-        (!outcome.matches(*expected))
-            .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
-    });
+    let failures = super::parity_failures(
+        &at_level(NATIVE_PE_X64_FIXTURES, false),
+        |name, expected| {
+            let outcome = build_and_run_fixture(name);
+            (!outcome.matches(*expected))
+                .then(|| format!("{name}: expected {expected}, got {outcome:?}"))
+        },
+    );
     assert!(
         failures.is_empty(),
         "{} of {} PE/x86_64 fixtures regressed:\n  {}",
@@ -816,6 +819,7 @@ fn failures_under(
     optimize: bool,
     crowd: Option<(usize, usize)>,
 ) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
     let opts = match optimize {
         true => NativeOptions::new().with_optimize(),
         false => NativeOptions::default(),

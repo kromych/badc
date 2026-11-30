@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use super::fixture_tables::{BADC_FIXTURES, NATIVE_FIXTURES};
+use super::fixture_tables::{BADC_FIXTURES, NATIVE_FIXTURES, at_level};
 use crate::{Compiler, NativeOptions, Target, emit_native, emit_native_with_options};
 
 /// Outcome of compiling-and-running a native binary. The fine-grained
@@ -1238,7 +1238,7 @@ fn bit_counts_without_fp_registers_run() {
 
 #[test]
 fn fixture_parity() {
-    let failures = super::parity_failures(NATIVE_FIXTURES, |name, expected| {
+    let failures = super::parity_failures(&at_level(NATIVE_FIXTURES, false), |name, expected| {
         let outcome = build_and_run_fixture(name);
         (!outcome.matches(*expected))
             .then(|| format!("{name}: expected exit {expected}, got {outcome:?}"))
@@ -1307,6 +1307,7 @@ fn failures_under(
     optimize: bool,
     crowd: Option<(usize, usize)>,
 ) -> Vec<String> {
+    let corpus = &at_level(corpus, optimize);
     let opts = match optimize {
         true => NativeOptions::new().with_optimize(),
         false => NativeOptions::default(),

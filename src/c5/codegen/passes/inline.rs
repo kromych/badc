@@ -43,6 +43,7 @@ use crate::c5::codegen::Abi;
 use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
 use crate::c5::codegen::ssa::emit_common::ExternFnTarget;
 use crate::c5::codegen::ssa::operands::for_each_operand;
+use crate::c5::codegen::ssa::tape::Rebuild;
 use crate::c5::diag::{Code, Level, Sink};
 use crate::c5::ir::{
     AsmConstraint, BinOp, Block, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind,
@@ -3723,6 +3724,21 @@ fn splice_param_ref(
     new_inst_src: &mut Vec<crate::c5::ir::InstSrc>,
     new_f32: &mut Vec<bool>,
 ) -> ValueId {
+    match param_read(kind, arg) {
+        Ok(inst) => {
+            let id = new_insts.len() as u32;
+            new_insts.push(inst);
+            new_inst_src.push(src_pos);
+            new_f32.push(false);
+            id
+        }
+        Err(v) => v,
+    }
+}
+
+/// The instruction [`splice_param_ref`] reads parameter `arg` of `kind`
+/// with, or the argument itself where it takes it unchanged.
+fn param_read(kind: LoadKind, arg: ValueId) -> Result<Inst, ValueId> {
     let inst = match kind {
         LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => Inst::Extend {
             value: arg,
@@ -3748,14 +3764,10 @@ fn splice_param_ref(
         | LoadKind::V512
         | LoadKind::SveVector
         | LoadKind::SvePredicate => {
-            return arg;
+            return Err(arg);
         }
     };
-    let id = new_insts.len() as u32;
-    new_insts.push(inst);
-    new_inst_src.push(src_pos);
-    new_f32.push(false);
-    id
+    Ok(inst)
 }
 
 /// Instructions `splice_param_ref` emits for `kind`; the multi-block
@@ -3916,19 +3928,11 @@ fn inline_caller(
         }
     }
     let mut spliced_optional: Vec<usize> = Vec::new();
-    let mut new_insts: Vec<Inst> = Vec::with_capacity(caller.insts.len());
-    let mut new_inst_src: Vec<crate::c5::ir::InstSrc> = Vec::with_capacity(caller.inst_src.len());
-    let mut new_f32: Vec<bool> = Vec::with_capacity(caller.insts.len());
+    let mut tape;
     // `remap[old_id]` is the new ValueId in the spliced caller. An
     // inlined Call's slot maps to the callee's translated Return value.
     let mut remap: Vec<ValueId> = vec![NO_VALUE; caller.insts.len()];
     let mut new_block_starts: Vec<u32> = Vec::with_capacity(caller.blocks.len());
-    // `inst_idx` rewrites recorded per-section so the extern-ref
-    // tables (`extern_call_refs` etc.) can be retargeted at the end.
-    let mut extern_call_remap: Vec<(u32, u32, u32)> = Vec::new(); // (old_idx, new_idx, sym)
-    let mut extern_imm_code_remap: Vec<(u32, u32, u32)> = Vec::new();
-    let mut extern_imm_data_remap: Vec<(u32, u32, u32)> = Vec::new();
-    let mut extern_tls_remap: Vec<(u32, u32, u32)> = Vec::new();
     let mut any_change = false;
 
     // The block array is not ordered definitions-before-uses: a value
@@ -3947,9 +3951,7 @@ fn inline_caller(
     let mut spliced_code_refs: Vec<(u32, u32)> = Vec::new();
     let mut spliced_tls_refs: Vec<(u32, u32)> = Vec::new();
     loop {
-        new_insts.clear();
-        new_inst_src.clear();
-        new_f32.clear();
+        tape = Rebuild::with_capacity(caller.insts.len());
         new_block_starts.clear();
         spliced_data_refs.clear();
         spliced_code_refs.clear();
@@ -3957,7 +3959,7 @@ fn inline_caller(
         spliced_optional.clear();
         let before = remap.clone();
         for block in &caller.blocks {
-            new_block_starts.push(new_insts.len() as u32);
+            new_block_starts.push(tape.next());
             for old_pc in block.inst_range.start..block.inst_range.end {
                 let src_pos = caller
                     .inst_src
@@ -4077,11 +4079,8 @@ fn inline_caller(
                                     // return slot; the callee's result
                                     // writes land where the caller reads
                                     // the aggregate return.
-                                    let new_id = new_insts.len() as u32;
-                                    new_insts.push(Inst::LocalAddr(ret_slot));
-                                    new_inst_src.push(src_pos);
-                                    new_f32.push(false);
-                                    callee_remap[ce_pc as usize] = new_id;
+                                    callee_remap[ce_pc as usize] =
+                                        tape.add(Inst::LocalAddr(ret_slot), src_pos, false);
                                     continue;
                                 }
                                 if out_ptr.as_ref().is_some_and(|o| o.slot == *s) {
@@ -4105,14 +4104,10 @@ fn inline_caller(
                                 } else {
                                     NO_VALUE
                                 };
-                                callee_remap[ce_pc as usize] = splice_param_ref(
-                                    *kind,
-                                    arg,
-                                    src_pos,
-                                    &mut new_insts,
-                                    &mut new_inst_src,
-                                    &mut new_f32,
-                                );
+                                callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
+                                    Ok(read) => tape.add(read, src_pos, false),
+                                    Err(arg) => arg,
+                                };
                                 continue;
                             }
                             // A forwarded parameter cell: the argument value
@@ -4125,14 +4120,10 @@ fn inline_caller(
                                     .get((*off - 2) as usize)
                                     .copied()
                                     .unwrap_or(NO_VALUE);
-                                callee_remap[ce_pc as usize] = splice_param_ref(
-                                    *kind,
-                                    arg,
-                                    src_pos,
-                                    &mut new_insts,
-                                    &mut new_inst_src,
-                                    &mut new_f32,
-                                );
+                                callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
+                                    Ok(read) => tape.add(read, src_pos, false),
+                                    Err(arg) => arg,
+                                };
                                 continue;
                             }
                             // Walker-emitted cdecl-cell loads + stores
@@ -4153,17 +4144,9 @@ fn inline_caller(
                         if let Some(translated) =
                             rewrite_callee_inst(cinst, &remapped_args, &callee_remap, agg_map)
                         {
-                            let new_id = new_insts.len() as u32;
-                            callee_remap[ce_pc as usize] = new_id;
-                            new_insts.push(translated);
-                            new_inst_src.push(src_pos);
-                            new_f32.push(
-                                callee
-                                    .f32_values
-                                    .get(ce_pc as usize)
-                                    .copied()
-                                    .unwrap_or(false),
-                            );
+                            let f32 = callee.f32_values.get(ce_pc as usize).copied();
+                            callee_remap[ce_pc as usize] =
+                                tape.add(translated, src_pos, f32.unwrap_or(false));
                         }
                     }
                     for &(ce_vid, sym) in &callee.extern_imm_data_refs {
@@ -4199,19 +4182,9 @@ fn inline_caller(
                         map_ret(ret_v, &callee_remap)
                     };
                 } else {
-                    let new_id = new_insts.len() as u32;
                     let mut mapped = inst.clone();
                     remap_inst_operands(&mut mapped, &remap);
-                    new_insts.push(mapped);
-                    new_inst_src.push(src_pos);
-                    new_f32.push(
-                        caller
-                            .f32_values
-                            .get(old_pc as usize)
-                            .copied()
-                            .unwrap_or(false),
-                    );
-                    remap[old_pc as usize] = new_id;
+                    remap[old_pc as usize] = tape.keep(caller, old_pc, mapped);
                 }
             }
         }
@@ -4262,7 +4235,7 @@ fn inline_caller(
             let end = if block_idx + 1 < new_block_starts.len() {
                 new_block_starts[block_idx + 1]
             } else {
-                new_insts.len() as u32
+                tape.next()
             };
             let mut term = block.terminator;
             remap_terminator(&mut term, &remap);
@@ -4273,44 +4246,10 @@ fn inline_caller(
             });
         }
 
-        // Retarget extern-ref tables through the caller's remap. Drop
-        // entries whose old inst was an inlined call (remap may now point
-        // at a translated callee inst that's not the original Call).
-        let retarget = |refs: &Vec<(u32, u32)>, out: &mut Vec<(u32, u32, u32)>| {
-            for &(inst_idx, sym) in refs {
-                if (inst_idx as usize) < remap.len() {
-                    let new_idx = remap[inst_idx as usize];
-                    if new_idx != NO_VALUE
-                        && let Some(orig) = caller.insts.get(inst_idx as usize)
-                        && let Some(new) = new_insts.get(new_idx as usize)
-                        && core::mem::discriminant(orig) == core::mem::discriminant(new)
-                    {
-                        out.push((inst_idx, new_idx, sym));
-                    }
-                }
-            }
-        };
-        retarget(&caller.extern_call_refs, &mut extern_call_remap);
-        retarget(&caller.extern_imm_code_refs, &mut extern_imm_code_remap);
-        retarget(&caller.extern_imm_data_refs, &mut extern_imm_data_remap);
-        retarget(&caller.extern_tls_refs, &mut extern_tls_remap);
-
-        // TODO: build through `tape::Rebuild`, which carries `cmp32` and
-        // `div32`; the splice merges the tables of two functions.
-        caller.insts = new_insts;
-        caller.inst_src = new_inst_src;
-        caller.f32_values = new_f32;
+        // A kept caller instruction takes its marks and table entries along;
+        // an inlined call's go with it.
+        tape.install(caller);
         caller.blocks = new_blocks;
-        caller.extern_call_refs = extern_call_remap.iter().map(|(_, n, s)| (*n, *s)).collect();
-        caller.extern_imm_code_refs = extern_imm_code_remap
-            .iter()
-            .map(|(_, n, s)| (*n, *s))
-            .collect();
-        caller.extern_imm_data_refs = extern_imm_data_remap
-            .iter()
-            .map(|(_, n, s)| (*n, *s))
-            .collect();
-        caller.extern_tls_refs = extern_tls_remap.iter().map(|(_, n, s)| (*n, *s)).collect();
 
         // Append the symbol references carried from spliced callee insts.
         caller
@@ -7502,6 +7441,55 @@ mod tests {
             insts,
             ..Default::default()
         }
+    }
+
+    /// The flat splice builds the caller's tape through `tape::Rebuild`: an
+    /// instruction it keeps takes its 32-bit marks to its new id, here two
+    /// ids on, past the two instructions the callee adds.
+    #[test]
+    fn a_kept_instruction_keeps_its_marks_across_a_splice() {
+        let one = |insts: Vec<Inst>, ret: ValueId| {
+            let n = insts.len();
+            FunctionSsa {
+                inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
+                f32_values: alloc::vec![false; n],
+                blocks: alloc::vec![Block {
+                    start_pc: 0,
+                    inst_range: 0..n as u32,
+                    terminator: Terminator::Return(Some(ret)),
+                }],
+                insts,
+                ..Default::default()
+            }
+        };
+        let lt = Inst::Binop {
+            op: BinOp::Lt,
+            lhs: 0,
+            rhs: 1,
+        };
+        let mut caller = one(alloc::vec![call_to(600), Inst::Imm(5), lt], 2);
+        caller.ent_pc = 1;
+        (caller.cmp32, caller.div32) = (alloc::vec![false, false, true], alloc::vec![false, true]);
+        let add = Inst::BinopI {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs_imm: 4,
+        };
+        let mut callee = one(alloc::vec![Inst::Imm(3), add], 1);
+        callee.ent_pc = 600;
+        let mut funcs = alloc::vec![caller, callee];
+        run(&mut funcs, 32, Target::LinuxX64.abi(), &BTreeMap::new());
+        let f = &funcs[0];
+        assert_eq!(calls_to(f, 600), 0, "the callee is spliced");
+        let at = |want: fn(&Inst) -> bool| f.insts.iter().position(want).expect("kept") as ValueId;
+        let marked = |marks: &[bool]| -> Vec<ValueId> {
+            (0..marks.len() as ValueId)
+                .filter(|&v| marks[v as usize])
+                .collect()
+        };
+        let is_lt = |i: &Inst| matches!(i, Inst::Binop { op: BinOp::Lt, .. });
+        assert_eq!(marked(&f.cmp32), [at(is_lt)]);
+        assert_eq!(marked(&f.div32), [at(|i| matches!(i, Inst::Imm(5)))]);
     }
 
     fn leaf(ent_pc: usize) -> FunctionSsa {

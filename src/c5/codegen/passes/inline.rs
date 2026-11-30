@@ -852,6 +852,232 @@ fn is_inline_candidate(
     candidacy(func, cap, abi, reason_out, false)
 }
 
+/// The gates [`candidacy`] applies to `func`'s declaration and shape: its
+/// attributes, the aggregates and the returns the splice has to reproduce,
+/// and its size against `cap`. The first gate that refuses says why and
+/// gives `None`; else the host-ABI aggregates the splice reproduces.
+fn shape_admits(
+    func: &FunctionSsa,
+    cap: u32,
+    abi: Abi,
+    into_itself: bool,
+    say: &mut dyn FnMut(core::fmt::Arguments),
+) -> Option<BTreeSet<u32>> {
+    // `noinline` keeps a body out of line, which the GNU C documentation of
+    // `__builtin_return_address` relies on. Checked before every other gate
+    // so the request holds whatever the body's shape.
+    if func.is_noinline {
+        say(format_args!("noinline"));
+        return None;
+    }
+    // A variadic callee names its argument tail only through the
+    // `va_start` family (C99 7.15): the intrinsics walk the callee's own
+    // incoming-argument area, which the splice does not reproduce. A body
+    // that runs none of them reads only its named parameters, which
+    // resolve to the call's arguments exactly as a fixed prototype's do.
+    // The surplus arguments are evaluated by the caller either way, so
+    // dropping the call keeps their side effects.
+    if func.is_variadic && reads_variadic_tail(func) {
+        say(format_args!("variadic body reads its argument tail"));
+        return None;
+    }
+    // A naked function's body is raw asm implementing its own calling
+    // convention -- prologue, stack management, and the return / control
+    // transfer (a `ret` or a stack-switching `jmp`). Splicing that asm into
+    // a caller discards the contract: the inlined `ret` transfers control
+    // away from the caller and the stack manipulation corrupts the caller's
+    // frame. A naked function is never an inline candidate.
+    if func.is_naked {
+        say(format_args!("naked function"));
+        return None;
+    }
+    // TODO: SVE values across the splice: the call's result is a `RetPart`
+    // of z0 or p0, and a parameter passed by reference is a copy's address.
+    if func.sve_pcs.is_some() {
+        say(format_args!("SVE procedure call standard"));
+        return None;
+    }
+    // A weak definition is replaceable: the linker binds every reference to
+    // a strong definition of the same name when one exists in another
+    // object, so the body visible here need not be the one that runs.
+    // Splicing it in would commit the caller to this unit's copy.
+    if func.is_weak {
+        say(format_args!("weak definition"));
+        return None;
+    }
+    // A self-recursive callee stays out of line: splicing it does not
+    // remove the recursion -- the recursive calls come along -- so
+    // inlining only unrolls the call tree one level per candidacy-fixpoint
+    // round, unbounded code growth for no call elimination.
+    if !into_itself
+        && func
+            .insts
+            .iter()
+            .any(|i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == func.ent_pc))
+    {
+        say(format_args!("self-recursive"));
+        return None;
+    }
+    // A body calling a returns-twice function (setjmp family / vfork)
+    // stays out of line: splicing it would silently drop the caller's
+    // no-slot-share discipline (`FunctionSsa::has_returns_twice_call`).
+    if func.has_returns_twice_call {
+        say(format_args!("calls a returns-twice function"));
+        return None;
+    }
+    // Host-ABI aggregates the splice itself has to reproduce: the callee's
+    // by-value parameters, whose frame copy the prefix re-emits from the
+    // caller's argument, and its return, which the splice delivers into the
+    // caller's return slot. `agg_descs` also holds the layouts a nested
+    // call's `arg_aggs` names; those are marshalled by the per-arch call
+    // plan exactly as they would be out of line, so their class is not
+    // this pass's concern.
+    let spliced_aggs: BTreeSet<u32> = func
+        .param_aggs
+        .iter()
+        .flatten()
+        .copied()
+        .chain(func.ret_agg)
+        .collect();
+    // A by-value parameter arrives as a single argument value whatever its
+    // ABI class: the SSA `Inst::Call` carries one arg per struct parameter,
+    // the address of the caller's object, and the marshalling into
+    // registers or the outgoing-args area happens below this tier. The
+    // splice drops the call and copies the descriptor's bytes from that
+    // address into the relocated parameter cell the body's
+    // `LocalAddr(slot)` reads, which is what the prologue does out of line
+    // for every class. So the parameter side gates on nothing but the
+    // descriptor being present.
+    for &i in func.param_aggs.iter().flatten() {
+        if func.agg_descs.get(i as usize).is_none() {
+            say(format_args!("aggregate descriptor {i} out of range"));
+            return None;
+        }
+    }
+    // A by-value aggregate parameter's cell is filled by the prologue from
+    // the incoming argument. The splice reproduces that copy into the
+    // relocated cell, which needs the cell to sit inside the callee's own
+    // local range the splice relocates.
+    for (i, _) in func
+        .param_aggs
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.is_some())
+    {
+        let s = func.param_local_slots.get(i).copied().unwrap_or(0);
+        if s != 0 && !(s < 0 && -s <= func.locals) {
+            say(format_args!(
+                "by-value aggregate parameter cell outside the relocatable frame"
+            ));
+            return None;
+        }
+    }
+    // A return is delivered in the return registers of its class --
+    // integer, SSE or vector, loaded by the epilogue from the returned
+    // address and stored by the call site into its return slot -- or
+    // through the caller-supplied indirect-result pointer. Every class
+    // names the caller's return slot, which the splice writes directly:
+    // by redirecting the callee's result slot to it (flat path) or by the
+    // postfix per-field copy (reloc path). Only a descriptor the ABI
+    // classes as neither is out.
+    if let Some(i) = func.ret_agg {
+        let Some(d) = func.agg_descs.get(i as usize) else {
+            say(format_args!("aggregate descriptor {i} out of range"));
+            return None;
+        };
+        let class = classify_aggregate(d, abi, true);
+        let reproducible = matches!(class, AggClass::ReturnIndirect)
+            || matches!(class, AggClass::Regs(ref regs) if !regs.is_empty());
+        if !reproducible {
+            say(format_args!(
+                "aggregate return neither in registers nor indirect"
+            ));
+            return None;
+        }
+    }
+    // A static initializer holding one of the callee's label addresses
+    // names a single code location, so that label's block has to stay in
+    // the out-of-line body the data slot relocates against.
+    if !func.label_data_relocs.is_empty() {
+        say(format_args!("label address in static data"));
+        return None;
+    }
+    // A single `Return` block rewrites to `Jmp(postfix)`; multiple route
+    // through a synthetic join block whose phi merges the per-return
+    // values into the call result. Both need the multi-block splice
+    // (`splice_sites`); the flat aggregate splice handles one
+    // Return only. `JumpTable` and `AsmGoto` ride the same path: each
+    // names its successors in a `jump_tables` row, which the splice
+    // clones with the callee's block ids shifted into the caller and the
+    // row index shifted past the caller's own rows, and a `JumpTable`'s
+    // index operand remaps like any other. `GotoIndirect` stays out of
+    // line: its successor set is the `BlockAddr` computed-goto list,
+    // which is not remapped here.
+    let mut return_blocks = 0usize;
+    for blk in &func.blocks {
+        match blk.terminator {
+            Terminator::Return(_) => return_blocks += 1,
+            Terminator::TailExt(_) => {
+                say(format_args!("TailExt terminator"));
+                return None;
+            }
+            Terminator::GotoIndirect { .. } => {
+                say(format_args!("GotoIndirect terminator"));
+                return None;
+            }
+            Terminator::JumpTable { .. } | Terminator::AsmGoto { .. } => {}
+            // A block sealed after a `_Noreturn` call is not a return:
+            // control never reaches its end, so the splice needs no
+            // postfix merge for it. The multi-block splice preserves it
+            // as-is (it has no successor and no block-id operands).
+            Terminator::Unreachable => {}
+            Terminator::Jmp(_) | Terminator::Bz { .. } | Terminator::Bnz { .. } => {}
+        }
+    }
+    // A call to a function that never returns ends the path it is on.
+    // That path is predicted cold and the call is kept: the body would
+    // grow the caller for nothing on the paths that return, and the
+    // annotations that describe it name the out-of-line function. Held out
+    // of line for a callee declared `_Noreturn` (C11 6.7.4) and for one no
+    // path returns from -- every exit traps or calls a `_Noreturn`
+    // function -- unless the request is mandatory.
+    if (func.is_noreturn || return_blocks == 0) && !func.is_always_inline {
+        say(format_args!("never returns"));
+        return None;
+    }
+    // A mandatory request for a body no path returns from splices it
+    // as-is, leaving the site's continuation unreachable. It has no value
+    // to merge into the call's result, so a void callee only.
+    let void = (func.ret_type_tag).is_some_and(crate::c5::compiler::types::is_void_ty);
+    if return_blocks == 0 && !void {
+        say(format_args!("no Return block"));
+        return None;
+    }
+    // Multiple returns merge through the postfix join phi. An aggregate
+    // return joins its per-return result addresses the same way -- the
+    // postfix copy then reads the merged address. A `float` or `double`
+    // joins in the FP file, so each returned value must be one it holds:
+    // a floating result or a constant; a `long double` stays out. A flat
+    // (single-block) callee has one Return by construction.
+    if return_blocks > 1 && func.ret_is_fp && fp_join_kind(func).is_none() {
+        say(format_args!("{return_blocks} FP Return blocks (need 1)"));
+        return None;
+    }
+    // The body-size bound `body_cap` selects for this function; the
+    // other shape constraints apply whichever it is. Arena length plus
+    // block count is the cheap upper bound on `emitted_inst_count`, so a
+    // body that fits under it needs no count.
+    let bound = body_cap(func, cap);
+    if func.insts.len() + func.blocks.len() > bound {
+        let n = emitted_after_cleanup(func, bound);
+        if n > bound {
+            say(format_args!("{n} insts > cap {bound}"));
+            return None;
+        }
+    }
+    Some(spliced_aggs)
+}
+
 /// [`is_inline_candidate`], with the self-recursion gate waived when
 /// `into_itself`: the splice of [`inline_self`] bounds the depth itself.
 fn candidacy(
@@ -884,218 +1110,9 @@ fn candidacy(
         }
     };
 
-    // `noinline` keeps a body out of line, which the GNU C documentation of
-    // `__builtin_return_address` relies on. Checked before every other gate
-    // so the request holds whatever the body's shape.
-    if func.is_noinline {
-        say(format_args!("noinline"));
+    let Some(spliced_aggs) = shape_admits(func, cap, abi, into_itself, &mut say) else {
         return false;
-    }
-    // A variadic callee names its argument tail only through the
-    // `va_start` family (C99 7.15): the intrinsics walk the callee's own
-    // incoming-argument area, which the splice does not reproduce. A body
-    // that runs none of them reads only its named parameters, which
-    // resolve to the call's arguments exactly as a fixed prototype's do.
-    // The surplus arguments are evaluated by the caller either way, so
-    // dropping the call keeps their side effects.
-    if func.is_variadic && reads_variadic_tail(func) {
-        say(format_args!("variadic body reads its argument tail"));
-        return false;
-    }
-    // A naked function's body is raw asm implementing its own calling
-    // convention -- prologue, stack management, and the return / control
-    // transfer (a `ret` or a stack-switching `jmp`). Splicing that asm into
-    // a caller discards the contract: the inlined `ret` transfers control
-    // away from the caller and the stack manipulation corrupts the caller's
-    // frame. A naked function is never an inline candidate.
-    if func.is_naked {
-        say(format_args!("naked function"));
-        return false;
-    }
-    // TODO: SVE values across the splice: the call's result is a `RetPart`
-    // of z0 or p0, and a parameter passed by reference is a copy's address.
-    if func.sve_pcs.is_some() {
-        say(format_args!("SVE procedure call standard"));
-        return false;
-    }
-    // A weak definition is replaceable: the linker binds every reference to
-    // a strong definition of the same name when one exists in another
-    // object, so the body visible here need not be the one that runs.
-    // Splicing it in would commit the caller to this unit's copy.
-    if func.is_weak {
-        say(format_args!("weak definition"));
-        return false;
-    }
-    // A self-recursive callee stays out of line: splicing it does not
-    // remove the recursion -- the recursive calls come along -- so
-    // inlining only unrolls the call tree one level per candidacy-fixpoint
-    // round, unbounded code growth for no call elimination.
-    if !into_itself
-        && func
-            .insts
-            .iter()
-            .any(|i| matches!(i, Inst::Call { target_pc, .. } if *target_pc == func.ent_pc))
-    {
-        say(format_args!("self-recursive"));
-        return false;
-    }
-    // A body calling a returns-twice function (setjmp family / vfork)
-    // stays out of line: splicing it would silently drop the caller's
-    // no-slot-share discipline (`FunctionSsa::has_returns_twice_call`).
-    if func.has_returns_twice_call {
-        say(format_args!("calls a returns-twice function"));
-        return false;
-    }
-    // Host-ABI aggregates the splice itself has to reproduce: the callee's
-    // by-value parameters, whose frame copy the prefix re-emits from the
-    // caller's argument, and its return, which the splice delivers into the
-    // caller's return slot. `agg_descs` also holds the layouts a nested
-    // call's `arg_aggs` names; those are marshalled by the per-arch call
-    // plan exactly as they would be out of line, so their class is not
-    // this pass's concern.
-    let spliced_aggs: BTreeSet<u32> = func
-        .param_aggs
-        .iter()
-        .flatten()
-        .copied()
-        .chain(func.ret_agg)
-        .collect();
-    // A by-value parameter arrives as a single argument value whatever its
-    // ABI class: the SSA `Inst::Call` carries one arg per struct parameter,
-    // the address of the caller's object, and the marshalling into
-    // registers or the outgoing-args area happens below this tier. The
-    // splice drops the call and copies the descriptor's bytes from that
-    // address into the relocated parameter cell the body's
-    // `LocalAddr(slot)` reads, which is what the prologue does out of line
-    // for every class. So the parameter side gates on nothing but the
-    // descriptor being present.
-    for &i in func.param_aggs.iter().flatten() {
-        if func.agg_descs.get(i as usize).is_none() {
-            say(format_args!("aggregate descriptor {i} out of range"));
-            return false;
-        }
-    }
-    // A by-value aggregate parameter's cell is filled by the prologue from
-    // the incoming argument. The splice reproduces that copy into the
-    // relocated cell, which needs the cell to sit inside the callee's own
-    // local range the splice relocates.
-    for (i, _) in func
-        .param_aggs
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| a.is_some())
-    {
-        let s = func.param_local_slots.get(i).copied().unwrap_or(0);
-        if s != 0 && !(s < 0 && -s <= func.locals) {
-            say(format_args!(
-                "by-value aggregate parameter cell outside the relocatable frame"
-            ));
-            return false;
-        }
-    }
-    // A return is delivered in the return registers of its class --
-    // integer, SSE or vector, loaded by the epilogue from the returned
-    // address and stored by the call site into its return slot -- or
-    // through the caller-supplied indirect-result pointer. Every class
-    // names the caller's return slot, which the splice writes directly:
-    // by redirecting the callee's result slot to it (flat path) or by the
-    // postfix per-field copy (reloc path). Only a descriptor the ABI
-    // classes as neither is out.
-    if let Some(i) = func.ret_agg {
-        let Some(d) = func.agg_descs.get(i as usize) else {
-            say(format_args!("aggregate descriptor {i} out of range"));
-            return false;
-        };
-        let class = classify_aggregate(d, abi, true);
-        let reproducible = matches!(class, AggClass::ReturnIndirect)
-            || matches!(class, AggClass::Regs(ref regs) if !regs.is_empty());
-        if !reproducible {
-            say(format_args!(
-                "aggregate return neither in registers nor indirect"
-            ));
-            return false;
-        }
-    }
-    // A static initializer holding one of the callee's label addresses
-    // names a single code location, so that label's block has to stay in
-    // the out-of-line body the data slot relocates against.
-    if !func.label_data_relocs.is_empty() {
-        say(format_args!("label address in static data"));
-        return false;
-    }
-    // A single `Return` block rewrites to `Jmp(postfix)`; multiple route
-    // through a synthetic join block whose phi merges the per-return
-    // values into the call result. Both need the multi-block splice
-    // (`splice_sites`); the flat aggregate splice handles one
-    // Return only. `JumpTable` and `AsmGoto` ride the same path: each
-    // names its successors in a `jump_tables` row, which the splice
-    // clones with the callee's block ids shifted into the caller and the
-    // row index shifted past the caller's own rows, and a `JumpTable`'s
-    // index operand remaps like any other. `GotoIndirect` stays out of
-    // line: its successor set is the `BlockAddr` computed-goto list,
-    // which is not remapped here.
-    let mut return_blocks = 0usize;
-    for blk in &func.blocks {
-        match blk.terminator {
-            Terminator::Return(_) => return_blocks += 1,
-            Terminator::TailExt(_) => {
-                say(format_args!("TailExt terminator"));
-                return false;
-            }
-            Terminator::GotoIndirect { .. } => {
-                say(format_args!("GotoIndirect terminator"));
-                return false;
-            }
-            Terminator::JumpTable { .. } | Terminator::AsmGoto { .. } => {}
-            // A block sealed after a `_Noreturn` call is not a return:
-            // control never reaches its end, so the splice needs no
-            // postfix merge for it. The multi-block splice preserves it
-            // as-is (it has no successor and no block-id operands).
-            Terminator::Unreachable => {}
-            Terminator::Jmp(_) | Terminator::Bz { .. } | Terminator::Bnz { .. } => {}
-        }
-    }
-    // A call to a function that never returns ends the path it is on.
-    // That path is predicted cold and the call is kept: the body would
-    // grow the caller for nothing on the paths that return, and the
-    // annotations that describe it name the out-of-line function. Held out
-    // of line for a callee declared `_Noreturn` (C11 6.7.4) and for one no
-    // path returns from -- every exit traps or calls a `_Noreturn`
-    // function -- unless the request is mandatory.
-    if (func.is_noreturn || return_blocks == 0) && !func.is_always_inline {
-        say(format_args!("never returns"));
-        return false;
-    }
-    // A mandatory request for a body no path returns from splices it
-    // as-is, leaving the site's continuation unreachable. It has no value
-    // to merge into the call's result, so a void callee only.
-    let void = (func.ret_type_tag).is_some_and(crate::c5::compiler::types::is_void_ty);
-    if return_blocks == 0 && !void {
-        say(format_args!("no Return block"));
-        return false;
-    }
-    // Multiple returns merge through the postfix join phi. An aggregate
-    // return joins its per-return result addresses the same way -- the
-    // postfix copy then reads the merged address. A `float` or `double`
-    // joins in the FP file, so each returned value must be one it holds:
-    // a floating result or a constant; a `long double` stays out. A flat
-    // (single-block) callee has one Return by construction.
-    if return_blocks > 1 && func.ret_is_fp && fp_join_kind(func).is_none() {
-        say(format_args!("{return_blocks} FP Return blocks (need 1)"));
-        return false;
-    }
-    // The body-size bound `body_cap` selects for this function; the
-    // other shape constraints apply whichever it is. Arena length plus
-    // block count is the cheap upper bound on `emitted_inst_count`, so a
-    // body that fits under it needs no count.
-    let bound = body_cap(func, cap);
-    if func.insts.len() + func.blocks.len() > bound {
-        let n = emitted_after_cleanup(func, bound);
-        if n > bound {
-            say(format_args!("{n} insts > cap {bound}"));
-            return false;
-        }
-    }
+    };
     // Walker emits dead `LoadLocal { off >= 2 }` cells alongside the
     // matching `ParamRef`; the cells carry no live value into the
     // body. The inliner drops them at splice time. A live LoadLocal

@@ -2552,6 +2552,34 @@ fn fixture_parity_native_optimized() {
     );
 }
 
+/// [`super::fixture_tables::report_unverified`] for the JIT, each row in a
+/// child process so that a fault ends the child and not the report. The
+/// JIT's parity runs no crowded build.
+#[test]
+#[ignore = "a report, run by hand with --ignored --nocapture"]
+fn unverified_fixtures_report() {
+    use super::fixture_tables::{JIT, report_unverified};
+    report_unverified(JIT, |corpus, label, optimize, crowd| {
+        if crowd.is_some() {
+            return Vec::new();
+        }
+        super::parity_failures(corpus, |name, expected| {
+            let src = super::load_fixture(name);
+            match std::panic::catch_unwind(|| child_exit(&src, &[name], optimize, false)) {
+                Ok(got) if got == *expected => None,
+                Ok(got) => Some(format!("{name} ({label}): expected {expected}, got {got}")),
+                Err(e) => {
+                    let text = (e.downcast_ref::<String>().map(String::as_str))
+                        .or_else(|| e.downcast_ref::<&str>().copied())
+                        .unwrap_or("");
+                    let why = text.lines().find(|l| l.contains("error")).unwrap_or(text);
+                    Some(format!("{name} ({label}): expected {expected}, got {why}"))
+                }
+            }
+        })
+    });
+}
+
 /// [`BADC_FIXTURES`], at -O0 and -O.
 #[test]
 fn badc_fixtures() {

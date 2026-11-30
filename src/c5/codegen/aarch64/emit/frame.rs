@@ -1088,17 +1088,11 @@ fn param_cells_bytes(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) ->
     16 * placements.iter().filter(|p| register_carried(p)).count() as u32
 }
 
-/// Whether any parameter is read from memory: a register scalar whose home
-/// store survives, or one that arrives on the incoming stack. A
-/// register-passed aggregate lives in its body local.
+/// [`super::ssa::emit_common::param_home_needed`] of this target's
+/// placements.
 fn param_home_needed(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> bool {
-    let placements = param_placements(func, abi);
     let elidable = param_elidable_mask(func, alloc, abi);
-    placements.iter().enumerate().any(|(i, p)| match p {
-        super::ArgPlacement::IntReg(_) | super::ArgPlacement::FpReg(_) => !elidable[i],
-        super::ArgPlacement::StructRegs { .. } | super::ArgPlacement::PredReg(_) => false,
-        _ => true,
-    })
+    super::ssa::emit_common::param_home_needed(&param_placements(func, abi), &elidable)
 }
 
 /// [`super::ssa::emit_common::frame_stack`] of this target's frame, whose

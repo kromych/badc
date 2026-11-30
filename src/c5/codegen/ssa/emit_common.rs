@@ -590,6 +590,24 @@ pub(crate) fn scan_param_slot_usage(
 /// it never writes.
 const PARAM_HOME_BYTES: u32 = 8;
 
+/// Whether any parameter of `placements` is read from memory: a register
+/// scalar whose home store survives (`elidable` is false for it), or one
+/// that arrives on the incoming stack. A register-passed aggregate lives in
+/// its body local, and an SVE predicate in its register.
+pub(crate) fn param_home_needed(
+    placements: &[crate::c5::codegen::ArgPlacement],
+    elidable: &[bool],
+) -> bool {
+    use crate::c5::codegen::ArgPlacement;
+    placements.iter().enumerate().any(|(i, p)| match p {
+        ArgPlacement::IntReg(_) | ArgPlacement::FpReg(_) => {
+            !elidable.get(i).copied().unwrap_or(false)
+        }
+        ArgPlacement::StructRegs { .. } | ArgPlacement::PredReg(_) => false,
+        _ => true,
+    })
+}
+
 /// Per parameter of `placements`, whether its home cell can be elided and
 /// whether the entry store to it is dead, from one scan of the body. A
 /// register scalar's cell is elidable when the entry seeds it and nothing

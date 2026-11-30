@@ -1301,19 +1301,11 @@ fn param_cells(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> u64 {
     })
 }
 
-/// Whether any parameter is read from memory: a register scalar whose home
-/// store survives, or one that arrives on the incoming stack. A
-/// register-passed aggregate lives in its body local.
+/// [`super::ssa::emit_common::param_home_needed`] of this target's
+/// placements.
 fn param_home_needed(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> bool {
-    let placements = param_placements(func, abi);
     let elidable = param_elidable_mask(func, alloc, abi);
-    placements.iter().enumerate().any(|(i, p)| match p {
-        super::ArgPlacement::IntReg(_) | super::ArgPlacement::FpReg(_) => {
-            !elidable.get(i).copied().unwrap_or(false)
-        }
-        super::ArgPlacement::StructRegs { .. } => false,
-        _ => true,
-    })
+    super::ssa::emit_common::param_home_needed(&param_placements(func, abi), &elidable)
 }
 
 /// `mask[i]`: parameter `i` is a register-passed scalar read only through

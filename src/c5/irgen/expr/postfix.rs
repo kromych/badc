@@ -82,6 +82,7 @@ impl<'a> Walker<'a> {
                 sym, class, val, ..
             } = self.ast.expr(callee)
             && (*class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class))
+            && bound_later(self.symbols, *sym, *class).is_none()
         {
             return self.call_direct_out_ptr(b, *sym, *val, args, callee_conv, ty);
         }
@@ -124,6 +125,9 @@ impl<'a> Walker<'a> {
         } = self.ast.expr(callee)
             && !through_slot
         {
+            if let Some(index) = bound_later(self.symbols, *sym, *class) {
+                return self.call_binding(b, *sym, index, call_args);
+            }
             if *class == Token::Fun as i64 || binding_defined_here(self.symbols, *sym, *class) {
                 return self.call_direct(b, *sym, *val, call_args);
             }

@@ -2552,6 +2552,26 @@ fn fixture_parity_native_optimized() {
     );
 }
 
+/// A call, and a function's address, taken through a block-scope
+/// declaration before a header binds the name to the library reach the
+/// library's function: every declaration of the name denotes one function
+/// (C17 6.2.2p2). The source has no prelude, so the binding comes later.
+#[test]
+fn a_block_scope_declaration_reaches_a_binding_made_later() {
+    let src = "static int called(void) { int atoi(const char *); return atoi(\"42\"); }\n\
+               static int (*taken(void))(const char *) { int atoi(const char *); return atoi; }\n\
+               #include <stdlib.h>\n\
+               int main(void) { return called() == 42 && taken()(\"7\") == 7 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    for opts in [
+        NativeOptions::default(),
+        NativeOptions::new().with_optimize(),
+    ] {
+        let got = jit_run_with_options(&program, &[], opts, &mut |_| {});
+        assert_eq!(got.expect("run"), 0);
+    }
+}
+
 /// [`super::fixture_tables::report_unverified`] for the JIT, each row in a
 /// child process so that a fault ends the child and not the report. The
 /// JIT's parity runs no crowded build.

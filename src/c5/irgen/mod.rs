@@ -174,6 +174,14 @@ pub(crate) fn binding_defined_here(symbols: &[Symbol], sym: u32, class: i64) -> 
             .is_some_and(|s| s.class == Token::Fun as i64)
 }
 
+/// The binding index of a `Token::Fun` snapshot whose name a later
+/// `#pragma binding` gave to the library: every declaration of the name
+/// denotes the one function (C17 6.2.2p2), the library's.
+pub(crate) fn bound_later(symbols: &[Symbol], sym: u32, class: i64) -> Option<i64> {
+    let s = symbols.get(sym as usize)?;
+    (class == Token::Fun as i64 && s.class == Token::Sys as i64).then_some(s.val)
+}
+
 /// The address the non-TLS `Token::Glo` identifier node `id` lowers to.
 pub(crate) fn glo_ident_addr(
     symbols: &[Symbol],

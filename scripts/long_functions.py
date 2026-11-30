@@ -21,7 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 500
-CEILING = 12
+CEILING = 11
 
 FN = re.compile(r"^(\s*)(?:pub(?:\([a-z]+\))? )?(?:const )?(?:unsafe )?(?:extern \"C\" )?fn (\w+)")
 TEST_MOD = re.compile(r"^(\s*)mod \w+ \{")

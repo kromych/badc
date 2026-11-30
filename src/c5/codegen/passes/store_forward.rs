@@ -678,89 +678,14 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
                 func.insts[i] = load;
                 any = true;
             }
-            // A copy whose source bytes one store wrote whole -- through
-            // the source address, or into the frame slot it names -- stores
-            // that value at the destination. The copy's value, the
-            // destination address, is the destination's.
-            let whole = |kind: StoreKind, src_idx: u32| {
-                kind != StoreKind::F80 && span(src_idx, i) <= MAX_FORWARD_DISTANCE
-            };
-            if let Inst::Mcpy {
-                dst,
-                src,
-                size,
-                align,
-            } = func.insts[i]
-                && let Some((value, kind)) = table
-                    .at(src, 0)
-                    .find_map(|e| {
-                        let Inst::Store {
-                            addr, value, kind, ..
-                        } = func.insts[e.src_idx as usize]
-                        else {
-                            return None;
-                        };
-                        (e.addr == src
-                            && addr == src
-                            && e.disp == 0
-                            && value == e.value
-                            && i64::from(kind.object_bytes()) == size
-                            && whole(kind, e.src_idx))
-                        .then_some((value, kind))
-                    })
-                    .or_else(|| {
-                        let at = slot_bytes(func, src, 0)?;
-                        slot_table.iter().find_map(|e| {
-                            let Inst::StoreLocal { value, kind, .. } =
-                                func.insts[e.src_idx as usize]
-                            else {
-                                return None;
-                            };
-                            (e.off * 8 + i64::from(e.disp) == at
-                                && value == e.value
-                                && i64::from(kind.object_bytes()) == size
-                                && whole(kind, e.src_idx))
-                            .then_some((value, kind))
-                        })
-                    })
-            {
-                func.insts[i] = Inst::Store {
-                    addr: dst,
-                    disp: 0,
-                    value,
-                    kind,
-                    volatile: false,
-                    align: if i64::from(align) >= size {
-                        0
-                    } else {
-                        align as u8
-                    },
-                    pc_rel: false,
-                };
+            if let Some(dst) = copy_as_store(func, i, (&table, &slot_table), &span) {
                 redirect[i] = Some(dst);
                 any = true;
             }
             if writes_memory(&func.insts[i]) {
                 copies.clear();
             }
-            if let Inst::Mcpy {
-                dst,
-                src,
-                size,
-                align,
-            } = func.insts[i]
-                && let (base, at) = super::byteload::resolve_base_offset(func, dst, 0)
-                && let Some(&Inst::LocalAddr(off)) = func.insts.get(base as usize)
-            {
-                copies.push(Copied {
-                    off,
-                    at,
-                    size,
-                    src,
-                    align,
-                    idx: i as u32,
-                });
-            }
+            copies.extend(copied_into_frame(func, i));
             match &func.insts[i] {
                 // A volatile load must perform its own memory access
                 // (C99 5.1.2.3p2 / 6.7.3p6): it neither reuses an
@@ -1175,31 +1100,132 @@ fn run_one(func: &mut FunctionSsa, objects: &[(i64, i64)]) {
         return;
     }
 
-    fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
-        let mut guard = 0u32;
-        while v != NO_VALUE && (v as usize) < redirect.len() {
-            match redirect[v as usize] {
-                Some(t) if t != v => {
-                    v = t;
-                    guard += 1;
-                    if guard > redirect.len() as u32 {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
-        v
+    apply_redirects(func, &redirect);
+}
+
+/// A copy at `i` whose source bytes one store wrote whole -- through the
+/// source address, or into the frame slot it names -- becomes a store of
+/// that value at the destination. Gives the destination address, which is
+/// the copy's value.
+fn copy_as_store(
+    func: &mut FunctionSsa,
+    i: usize,
+    (table, slot_table): (&PtrTable, &[SlotEntry]),
+    span: &impl Fn(u32, usize) -> u32,
+) -> Option<ValueId> {
+    let whole = |kind: StoreKind, src_idx: u32| {
+        kind != StoreKind::F80 && span(src_idx, i) <= MAX_FORWARD_DISTANCE
+    };
+    if let Inst::Mcpy {
+        dst,
+        src,
+        size,
+        align,
+    } = func.insts[i]
+        && let Some((value, kind)) = table
+            .at(src, 0)
+            .find_map(|e| {
+                let Inst::Store {
+                    addr, value, kind, ..
+                } = func.insts[e.src_idx as usize]
+                else {
+                    return None;
+                };
+                (e.addr == src
+                    && addr == src
+                    && e.disp == 0
+                    && value == e.value
+                    && i64::from(kind.object_bytes()) == size
+                    && whole(kind, e.src_idx))
+                .then_some((value, kind))
+            })
+            .or_else(|| {
+                let at = slot_bytes(func, src, 0)?;
+                slot_table.iter().find_map(|e| {
+                    let Inst::StoreLocal { value, kind, .. } = func.insts[e.src_idx as usize]
+                    else {
+                        return None;
+                    };
+                    (e.off * 8 + i64::from(e.disp) == at
+                        && value == e.value
+                        && i64::from(kind.object_bytes()) == size
+                        && whole(kind, e.src_idx))
+                    .then_some((value, kind))
+                })
+            })
+    {
+        func.insts[i] = Inst::Store {
+            addr: dst,
+            disp: 0,
+            value,
+            kind,
+            volatile: false,
+            align: if i64::from(align) >= size {
+                0
+            } else {
+                align as u8
+            },
+            pc_rel: false,
+        };
+        return Some(dst);
     }
+    None
+}
+
+/// A copy at `i` into a frame slot, for a later copy out of that slot.
+fn copied_into_frame(func: &FunctionSsa, i: usize) -> Option<Copied> {
+    let Inst::Mcpy {
+        dst,
+        src,
+        size,
+        align,
+    } = func.insts[i]
+    else {
+        return None;
+    };
+    let (base, at) = super::byteload::resolve_base_offset(func, dst, 0);
+    let &Inst::LocalAddr(off) = func.insts.get(base as usize)? else {
+        return None;
+    };
+    Some(Copied {
+        off,
+        at,
+        size,
+        src,
+        align,
+        idx: i as u32,
+    })
+}
+
+/// The value `v`'s chain of redirects ends at; a cycle stops where it is.
+fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
+    let mut guard = 0u32;
+    while v != NO_VALUE && (v as usize) < redirect.len() {
+        match redirect[v as usize] {
+            Some(t) if t != v => {
+                v = t;
+                guard += 1;
+                if guard > redirect.len() as u32 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    v
+}
+
+/// Rewrite every operand to the value its chain of redirects ends at.
+fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) {
     for inst in func.insts.iter_mut() {
         // A forwarded load keeps its slot but is now unreferenced; its
         // own operand need not be resolved.
-        inst.for_each_operand_mut(|op| *op = resolve(&redirect, *op));
+        inst.for_each_operand_mut(|op| *op = resolve(redirect, *op));
     }
     for block in func.blocks.iter_mut() {
         block
             .terminator
-            .for_each_operand_mut(|v| *v = resolve(&redirect, *v));
+            .for_each_operand_mut(|v| *v = resolve(redirect, *v));
     }
 }
 

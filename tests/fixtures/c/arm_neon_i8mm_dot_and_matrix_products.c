@@ -2,9 +2,12 @@
  * matrix products vmmlaq and vusmmlaq, over seeded lanes with the extreme
  * bytes: the result bits hash to what AArch64 hardware with FEAT_I8MM
  * gives. A CPU without the feature, which the system reports, runs none of
- * it; elsewhere the unit is empty. */
+ * it; `ASSUME_FEAT_I8MM` skips the query for an emulator that implements
+ * the feature. Elsewhere the unit is empty. */
 #if defined(__aarch64__)
-#if defined(__linux__)
+#if defined(ASSUME_FEAT_I8MM)
+static int has_i8mm(void) { return 1; }
+#elif defined(__linux__)
 #include <sys/auxv.h>
 static int has_i8mm(void) { return (getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0; }
 #elif defined(__APPLE__)

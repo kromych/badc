@@ -1707,30 +1707,23 @@ pub(super) fn split_sym_addend(s: &str) -> Option<&str> {
     Some(s)
 }
 
+/// The template's text with its comments stripped and each `%=` expanded
+/// to the instance's number.
+fn template_text(tmpl: &[u8]) -> Result<String, String> {
+    let text =
+        core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
+    let text = crate::c5::asm::strip_asm_comments(text, crate::c5::asm::AsmComments::A64)
+        .unwrap_or_else(|| String::from(text));
+    Ok(crate::c5::asm::expand_template_uniq(&text).unwrap_or(text))
+}
+
 /// Parse an AArch64 inline-asm template into its instruction sequence.
 /// Instructions are separated by `;` or newlines; operands by commas. A piece
 /// that is all raw bytes (a `.byte`-family directive or a hex-byte run) becomes
 /// a raw-byte instruction.
 pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
-    let text =
-        core::str::from_utf8(tmpl).map_err(|_| String::from("inline asm: non-UTF8 template"))?;
-    let stripped;
-    let text = match crate::c5::asm::strip_asm_comments(text, crate::c5::asm::AsmComments::A64) {
-        Some(t) => {
-            stripped = t;
-            stripped.as_str()
-        }
-        None => text,
-    };
-    // `%=` expands to a per-instance number (shared helper).
-    let expanded;
-    let text = match crate::c5::asm::expand_template_uniq(text) {
-        Some(t) => {
-            expanded = t;
-            expanded.as_str()
-        }
-        None => text,
-    };
+    let text = template_text(tmpl)?;
+    let text = text.as_str();
     // Pre-scan the label definitions so an operand naming one resolves to a
     // template label rather than a symbol; named labels intern in definition
     // order.

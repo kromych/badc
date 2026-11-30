@@ -1269,6 +1269,10 @@ fn redirect_uses(func: &mut FunctionSsa, redirect: &[ValueId]) {
 /// Place each hoist's copy and point its sites at it.
 /// [`super::tape::insert`] carries the renumbering the copies force.
 fn apply(func: &mut FunctionSsa, hoists: &[Hoist]) -> Undo {
+    apply_with_ids(func, hoists).0
+}
+
+fn apply_with_ids(func: &mut FunctionSsa, hoists: &[Hoist]) -> (Undo, Vec<ValueId>) {
     let ins: Vec<Insertion> = hoists
         .iter()
         .map(|h| Insertion {
@@ -1279,7 +1283,7 @@ fn apply(func: &mut FunctionSsa, hoists: &[Hoist]) -> Undo {
         })
         .collect();
     let (rewrite, undo) = super::tape::insert_undoable(func, &ins);
-    let copy_id = &rewrite.ids;
+    let copy_id = rewrite.ids;
     // The copy inherits the site's binding: a bound `ImmData` /
     // `ImmCode` / `TlsAddr` names a cross-TU symbol's address, which
     // only the table records.
@@ -1327,7 +1331,62 @@ fn apply(func: &mut FunctionSsa, hoists: &[Hoist]) -> Undo {
         }
     }
     redirect_uses(func, &redirect);
-    undo
+    (undo, copy_id)
+}
+
+/// Try hoisting `hoists` without increasing [`placement_cost`] or spilling any
+/// hoisted copy. When the full batch overflows the available registers, drop
+/// spilled copies or trim the lowest-profit tail so the highest-profit subset
+/// that fits at zero extra cost is still hoisted.
+fn try_hoist_materials(
+    func: &mut FunctionSsa,
+    target: Target,
+    fixed: FixedRegs,
+    hoists: &[Hoist],
+    base_cost: u64,
+) -> Option<(Undo, Allocation, u64)> {
+    if hoists.is_empty() {
+        return None;
+    }
+    let mut active: Vec<Hoist> = hoists.to_vec();
+    for _ in 0..8 {
+        if active.is_empty() {
+            return None;
+        }
+        let (undo, copy_ids) = apply_with_ids(func, &active);
+        let alt = super::reg_alloc::allocate(func, target, fixed);
+        let spilled: Vec<bool> = copy_ids
+            .iter()
+            .map(|&c| matches!(alt.places[c as usize], Place::Spill(_)))
+            .collect();
+        let any_spilled = spilled.iter().any(|&s| s);
+        let cost = placement_cost(func, &alt, target);
+        if !any_spilled && cost <= base_cost {
+            return Some((undo, alt, cost));
+        }
+        undo.restore(func);
+        if any_spilled {
+            active = active
+                .into_iter()
+                .zip(spilled)
+                .filter_map(|(h, s)| (!s).then_some(h))
+                .collect();
+        } else {
+            active.sort_by(|a, b| {
+                b.profit
+                    .cmp(&a.profit)
+                    .then((a.at, a.key).cmp(&(b.at, b.key)))
+            });
+            let next_len = if active.len() > 4 {
+                active.len() / 2
+            } else {
+                active.len() - 1
+            };
+            active.truncate(next_len);
+            active.sort_by_key(|h| (h.at, h.key));
+        }
+    }
+    None
 }
 
 /// Loop-weighted spill traffic plus the prologue's saves and the
@@ -1393,12 +1452,7 @@ pub(crate) fn allocate_hoisted(
     // or an extra save. The loads it makes invariant are judged with it:
     // a moved load stops one load per iteration, and a reload the longer
     // ranges add costs one.
-    let mat = (!hoists.is_empty()).then(|| {
-        let undo = apply(func, &hoists);
-        let alt = super::reg_alloc::allocate(func, target, fixed);
-        let cost = placement_cost(func, &alt, target);
-        (undo, alt, cost)
-    });
+    let mat = try_hoist_materials(func, target, fixed, &hoists, base_cost);
     let loads = if hoists.is_empty() {
         early
     } else {
@@ -1417,12 +1471,8 @@ pub(crate) fn allocate_hoisted(
                 undo.restore(func);
             }
             match mat {
-                Some((_, alt, cost)) if cost <= base_cost => alt,
-                Some((undo, _, _)) => {
-                    undo.restore(func);
-                    call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base)
-                }
-                None => base,
+                Some((_, alt, _)) => alt,
+                None => call_free_only(func, target, fixed, &hoists, base_cost).unwrap_or(base),
             }
         }
     };
@@ -2122,6 +2172,43 @@ mod tests {
         assert!(
             !pre.clone()
                 .any(|v| matches!(f.insts[v as usize], Inst::ImmData(0x38)))
+        );
+    }
+
+    #[test]
+    fn partial_prefix_hoists_when_full_batch_exceeds_budget() {
+        // 13 distinct wide constants exceed AArch64's free caller-saved budget
+        // when hoisted together, so an all-or-nothing gate would hoist none;
+        // prefix pruning keeps the highest-profit subset at zero extra cost.
+        let mut body = Vec::new();
+        let mut acc = 1u32; // preheader `Imm(0)`
+        for i in 0..13i64 {
+            let k = 0x1234_5678_0000i64 + i * 0x1_0001;
+            let c = BODY + body.len() as u32;
+            body.push(Inst::Imm(k));
+            let add = BODY + body.len() as u32;
+            body.push(Inst::Binop {
+                op: BinOp::Add,
+                lhs: acc,
+                rhs: c,
+            });
+            acc = add;
+        }
+        body.push(sink(acc));
+        let mut f = loop_func(body);
+        assert!(plan(&f, Target::LinuxAarch64).len() > 4);
+        let alloc = allocate_hoisted(&mut f, Target::LinuxAarch64);
+        let pre = f.blocks[0].inst_range.clone();
+        let hoisted_count = pre
+            .filter(|&v| matches!(f.insts[v as usize], Inst::Imm(k) if k >= 0x1234_5678_0000))
+            .count();
+        assert!(
+            hoisted_count > 0,
+            "prefix pruning should hoist the subset that fits in free registers"
+        );
+        assert!(
+            alloc.gpr_used.is_empty(),
+            "prefix pruning must not buy callee-saved registers"
         );
     }
 

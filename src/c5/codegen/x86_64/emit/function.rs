@@ -1675,46 +1675,31 @@ impl FnEmit<'_, '_> {
         Ok(())
     }
 
-    /// Materialize each jump table into the read-only blob: an address fixup
-    /// for the lea site, then one slot per entry (a 4-byte table-relative
-    /// difference, or the relocatable form's 8-byte absolute address).
+    /// Materialize each jump table into the read-only blob
+    /// ([`super::ssa::emit_common::lay_jump_tables`]); the lea site takes
+    /// an absolute 32-bit reference where the image is addressed so.
     fn materialize_jump_tables(&mut self, rodata: &mut super::RodataBuild) {
-        let width: usize = if self.abs_jump_tables { 8 } else { 4 };
-        for &(site, table) in &self.jump_table_fixups {
-            while !rodata.bytes.len().is_multiple_of(width) {
-                rodata.bytes.push(0);
-            }
-            let base = rodata.bytes.len() as u64;
-            if self.abs32_addrs {
-                self.out.abs_addr_refs.push(super::AbsAddrRef {
-                    field_offset: site,
-                    target: super::AbsAddrTarget::Rodata(base),
-                });
-            } else {
-                rodata.addr_fixups.push(super::RodataAddrFixup {
-                    code_offset: site,
-                    rodata_offset: base,
-                    part: crate::c5::codegen::AddrPart::Whole,
-                });
-            }
-            for (i, &t) in self.fcx.func.jump_tables[table as usize].iter().enumerate() {
-                let slot_offset = base + (i * width) as u64;
-                let text_offset = self.block_offsets[t as usize] as u64;
-                if self.abs_jump_tables {
-                    rodata.abs64.push(super::RodataAbs64 {
-                        slot_offset,
-                        text_offset,
+        let (abs32, out) = (self.abs32_addrs, &mut self.out);
+        let tables = &self.fcx.func.jump_tables;
+        let fixups = &self.jump_table_fixups;
+        let width = if self.abs_jump_tables { 8 } else { 4 };
+        super::ssa::emit_common::lay_jump_tables(
+            rodata,
+            fixups,
+            tables,
+            &self.block_offsets,
+            width,
+            |rodata, site, base| {
+                if abs32 {
+                    out.abs_addr_refs.push(super::AbsAddrRef {
+                        field_offset: site,
+                        target: super::AbsAddrTarget::Rodata(base),
                     });
                 } else {
-                    rodata.rel32.push(super::RodataRel32 {
-                        slot_offset,
-                        base_offset: base,
-                        text_offset,
-                    });
+                    super::ssa::emit_common::rodata_site_fixup(rodata, site, base);
                 }
-                rodata.bytes.resize(rodata.bytes.len() + width, 0);
-            }
-        }
+            },
+        );
     }
 }
 

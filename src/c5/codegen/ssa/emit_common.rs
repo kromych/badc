@@ -245,6 +245,62 @@ pub(crate) struct FrameStack {
     pub outgoing: u32,
 }
 
+/// The fixup by which the code at `site` takes the address of the
+/// read-only blob's byte `base`.
+pub(crate) fn rodata_site_fixup(
+    rodata: &mut crate::c5::codegen::RodataBuild,
+    site: usize,
+    base: u64,
+) {
+    rodata
+        .addr_fixups
+        .push(crate::c5::codegen::RodataAddrFixup {
+            code_offset: site,
+            rodata_offset: base,
+            part: crate::c5::codegen::AddrPart::Whole,
+        });
+}
+
+/// Lay each jump table `fixups` names, `(site, table)`, into `rodata`: the
+/// site's fixup through `site_fixup`, then one `width`-byte slot per entry
+/// of `tables`, a 4-byte difference from the table's base or the
+/// relocatable form's 8-byte absolute address of the entry's block, whose
+/// code offset `block_offsets` gives.
+pub(crate) fn lay_jump_tables(
+    rodata: &mut crate::c5::codegen::RodataBuild,
+    fixups: &[(usize, u32)],
+    tables: &[alloc::vec::Vec<u32>],
+    block_offsets: &[usize],
+    width: usize,
+    mut site_fixup: impl FnMut(&mut crate::c5::codegen::RodataBuild, usize, u64),
+) {
+    use crate::c5::codegen::{RodataAbs64, RodataRel32};
+    for &(site, table) in fixups {
+        while !rodata.bytes.len().is_multiple_of(width) {
+            rodata.bytes.push(0);
+        }
+        let base = rodata.bytes.len() as u64;
+        site_fixup(rodata, site, base);
+        for (i, &t) in tables[table as usize].iter().enumerate() {
+            let slot_offset = base + (i * width) as u64;
+            let text_offset = block_offsets[t as usize] as u64;
+            if width == 8 {
+                rodata.abs64.push(RodataAbs64 {
+                    slot_offset,
+                    text_offset,
+                });
+            } else {
+                rodata.rel32.push(RodataRel32 {
+                    slot_offset,
+                    base_offset: base,
+                    text_offset,
+                });
+            }
+            rodata.bytes.resize(rodata.bytes.len() + width, 0);
+        }
+    }
+}
+
 /// What the prologue reserves below the return address, as
 /// `-Wframe-larger-than=` measures it: the frame record of `record` bytes,
 /// the frame's regions, and a realigned region of `realign.1` bytes with

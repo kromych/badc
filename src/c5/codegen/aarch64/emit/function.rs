@@ -1660,43 +1660,21 @@ impl FunctionEmitter<'_, '_> {
         Ok(())
     }
 
-    /// Materialize each jump table into the read-only blob: one address
-    /// fixup for the adrp+add site, then one slot per entry (a 4-byte
-    /// `target - table_base` difference, or the relocatable form's 8-byte
-    /// absolute address left for the object's relocations). Runs past the
-    /// last bail site so a bailed function leaves the blob untouched.
+    /// Materialize each jump table into the read-only blob
+    /// ([`super::ssa::emit_common::lay_jump_tables`]), the adrp+add site
+    /// taking the table's address. Runs past the last bail site so a bailed
+    /// function leaves the blob untouched.
     fn materialize_jump_tables(&mut self) {
-        let func = self.fcx.func;
-        let width: usize = if self.abs_jump_tables { 8 } else { 4 };
-        for (addr_site, table) in core::mem::take(&mut self.jump_table_fixups) {
-            let rodata = &mut *self.rodata;
-            while !rodata.bytes.len().is_multiple_of(width) {
-                rodata.bytes.push(0);
-            }
-            let base = rodata.bytes.len() as u64;
-            rodata.addr_fixups.push(super::RodataAddrFixup {
-                code_offset: addr_site,
-                rodata_offset: base,
-                part: crate::c5::codegen::AddrPart::Whole,
-            });
-            for (i, &t) in func.jump_tables[table as usize].iter().enumerate() {
-                let slot_offset = base + (i * width) as u64;
-                let text_offset = self.block_offsets[t as usize] as u64;
-                if self.abs_jump_tables {
-                    rodata.abs64.push(super::RodataAbs64 {
-                        slot_offset,
-                        text_offset,
-                    });
-                } else {
-                    rodata.rel32.push(super::RodataRel32 {
-                        slot_offset,
-                        base_offset: base,
-                        text_offset,
-                    });
-                }
-                rodata.bytes.resize(rodata.bytes.len() + width, 0);
-            }
-        }
+        let fixups = core::mem::take(&mut self.jump_table_fixups);
+        let width = if self.abs_jump_tables { 8 } else { 4 };
+        super::ssa::emit_common::lay_jump_tables(
+            &mut *self.rodata,
+            &fixups,
+            &self.fcx.func.jump_tables,
+            &self.block_offsets,
+            width,
+            super::ssa::emit_common::rodata_site_fixup,
+        );
     }
 }
 

@@ -1070,6 +1070,8 @@ def main() -> int:
         "mandelbrot.c",
         "horner.c",
         "rk_implicit.c",
+        "h2o_rhf.c",
+        "h2o_vib.c",
         # Integer search: permutation flips, bitmask backtracking, a
         # constraint solver over small arrays; allocation-bound tree walks.
         "fannkuch.c",

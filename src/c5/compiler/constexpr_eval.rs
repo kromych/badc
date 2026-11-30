@@ -13,7 +13,7 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
-use super::const_expr::{ConstRoot, ConstVal};
+use super::const_expr::{ConstAddr, ConstRoot, ConstVal};
 use super::types::{
     is_atomic_object_ty, is_floating_scalar, is_pointer_ty, is_struct_value_ty, is_unsigned_ty,
     is_void_ty, is_volatile_ty, narrow_const_int, strip_unsigned, struct_id_of,
@@ -219,12 +219,6 @@ impl Compiler {
                 format!("CTFE: `void` function `{fn_name}` produces no value"),
             ));
         }
-        if is_struct_value_ty(ret_ty) {
-            return Err(self.compile_err(
-                Code::CONSTANT_EXPRESSION,
-                format!("CTFE: aggregate-returning `constexpr` function `{fn_name}` is not supported"),
-            ));
-        }
         if prototyped && args.len() != param_types.len() {
             return Err(self.compile_err(
                 Code::CONSTANT_EXPRESSION,
@@ -365,6 +359,35 @@ impl Compiler {
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
         };
+        if is_struct_value_ty(ret_ty) {
+            let ret_size = self.size_of_type(ret_ty);
+            let abi = super::struct_return_abi(&self.structs, self.target, ret_ty);
+            let indirect = matches!(abi, super::StructReturnAbi::OutPtr);
+            let bytes = super::super::vm::run_ctfe_agg_call(
+                &ssa_funcs,
+                &self.data,
+                entry_pc,
+                &raw_args,
+                ret_size,
+                indirect,
+                self.target,
+                &cfg,
+            )
+            .map_err(|e| self.compile_err(Code::CONSTANT_EXPRESSION, format!("{e}")))?;
+            self.symbols[fn_idx].binding.was_referenced = true;
+            let off = self.stage_template_bytes(ret_size);
+            self.data[off..off + ret_size].copy_from_slice(&bytes);
+            let sym = self.intern_compound_literal_symbol(off as i64, ret_ty, ret_size as i64);
+            self.symbols[sym].storage_is_const = true;
+            return Ok(ConstVal::Addr(ConstAddr {
+                value: off as i64,
+                root: ConstRoot::Data(sym),
+                elem_size: (ret_size as i64).max(1),
+                pointee: Some(ret_ty),
+                ty: ret_ty,
+                function: false,
+            }));
+        }
         let raw = super::super::vm::run_ctfe_call(
             &ssa_funcs,
             &self.data,

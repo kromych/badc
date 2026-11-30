@@ -2819,6 +2819,77 @@ impl Compiler {
     /// for any other shape: no chain to a non-pointer, a chain ending at an
     /// array, aggregate or `long double`, an index outside the object, or
     /// bytes a relocation patches other than a whole address.
+    /// Fold a `.field` / `[i]` member chain starting from a staged constant
+    /// struct in `self.data` (e.g. a struct-returning `constexpr` call).
+    fn fold_staged_struct_member(&mut self, mut off: i64, mut ty: i64) -> Result<ConstVal, C5Error> {
+        let mut dims: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
+        let mut bits: Option<(u32, u32, usize)> = None;
+        let mut function = false;
+        loop {
+            if self.lex.tk == Token::Dot && dims.is_empty() && is_struct_value_ty(ty) {
+                self.next()?;
+                if self.lex.tk != Token::Id {
+                    return Err(self.compile_err(Code::SYNTAX, "field name expected after `.`"));
+                }
+                let name = &self.symbols[self.lex.curr_id_idx].name;
+                let field = self.structs[struct_id_of(ty)]
+                    .fields
+                    .iter()
+                    .find(|f| &f.name == name)
+                    .map(|f| {
+                        let b = (f.bit_width > 0).then_some((
+                            f.bit_offset,
+                            f.bit_width,
+                            f.bit_unit_size as usize,
+                        ));
+                        let f_dims = if !f.array_dims.is_empty() {
+                            f.array_dims.clone()
+                        } else if f.array_size > 0 {
+                            alloc::vec![f.array_size]
+                        } else {
+                            alloc::vec::Vec::new()
+                        };
+                        (f.offset as i64, f.ty, f_dims, b, f.fn_ptr_indirection == 1)
+                    });
+                let Some((f_off, f_ty, f_dims, f_bits, f_fn)) = field else {
+                    return Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "unknown struct member in constant expression",
+                    ));
+                };
+                (off, ty, dims, bits, function) = (off + f_off, f_ty, f_dims, f_bits, f_fn);
+                self.next()?;
+            } else if self.lex.tk == Token::Brak && !dims.is_empty() {
+                self.next()?;
+                let n = self.parse_const_expr_cond_val()?.as_int();
+                if self.lex.tk != ']' || n < 0 || n >= dims[0] {
+                    return Err(self.compile_err(
+                        Code::CONSTANT_EXPRESSION,
+                        "constant subscript out of range",
+                    ));
+                }
+                self.next()?;
+                let row: i64 = dims[1..].iter().product();
+                off += n * row * self.size_of_type(ty) as i64;
+                dims.remove(0);
+            } else {
+                break;
+            }
+        }
+        let size = self.size_of_type(ty);
+        if let Some((bit, width, unit)) = bits {
+            self.read_const_bits(false, off as usize, unit, bit, width, ty)
+        } else {
+            self.read_const_slot(false, off as usize, size, (ty, function))
+        }
+        .ok_or_else(|| {
+            self.compile_err(
+                Code::CONSTANT_EXPRESSION,
+                "struct member cannot be folded as a constant scalar",
+            )
+        })
+    }
+
     fn try_fold_const_object_read(&mut self) -> Result<Option<ConstVal>, C5Error> {
         let idx = self.lex.curr_id_idx;
         let s = &self.symbols[idx];
@@ -3369,7 +3440,16 @@ impl Compiler {
                         ));
                     }
                     self.next()?;
-                    return self.eval_ctfe_call(idx, &args);
+                    let mut res = self.eval_ctfe_call(idx, &args)?;
+                    // Support `.field` / `[i]` chains on a struct-returning
+                    // `constexpr` call (`make_point(3, 4).x`).
+                    if let ConstVal::Addr(a) = res
+                        && is_struct_value_ty(a.ty)
+                        && self.lex.tk == Token::Dot
+                    {
+                        res = self.fold_staged_struct_member(a.value, a.ty)?;
+                    }
+                    return Ok(res);
                 }
                 self.restore_lex(snap);
             }

@@ -494,3 +494,36 @@ fn ipsccp_replaces_uses_of_constant_returning_impure_call() {
     );
     assert_eq!(run_c23(src), 0);
 }
+
+#[test]
+fn ctfe_intra_vm_memoization_and_struct_returns() {
+    // `fib(40)` would take 331M calls without intra-VM memoization; with
+    // memoization it completes in 41 calls well within the step budget.
+    // Also exercises both small (register-returned) and large (indirect
+    // out-pointer) struct-returning `constexpr` functions.
+    let rc = run_c23(
+        "constexpr long fib(int n) {\n\
+             return n <= 1 ? (long)n : fib(n - 1) + fib(n - 2);\n\
+         }\n\
+         static_assert(fib(40) == 102334155L);\n\
+         struct Small { int x; int y; };\n\
+         constexpr struct Small make_small(int a, int b) {\n\
+             struct Small s = { a + 1, b * 2 };\n\
+             return s;\n\
+         }\n\
+         static_assert(make_small(3, 5).x == 4);\n\
+         static_assert(make_small(3, 5).y == 10);\n\
+         struct Big { long a; long b; long c; long d; };\n\
+         constexpr struct Big make_big(long k) {\n\
+             struct Big r = { k, k + 1, k + 2, k + 3 };\n\
+             return r;\n\
+         }\n\
+         static_assert(make_big(10).d == 13);\n\
+         int arr[make_small(3, 5).y];\n\
+         static_assert(sizeof(arr) == 10 * sizeof(int));\n\
+         int main(void) {\n\
+             return (fib(10) == 55 && make_small(2, 4).y == 8 && make_big(5).c == 7) ? 0 : 1;\n\
+         }\n",
+    );
+    assert_eq!(rc, 0);
+}

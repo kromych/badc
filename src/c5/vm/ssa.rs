@@ -165,6 +165,10 @@ struct Memory {
     /// CTFE mode: current call depth and maximum permitted call depth.
     ctfe_depth: usize,
     ctfe_depth_limit: Option<usize>,
+    /// CTFE mode: intra-run memoization of pure scalar-argument subcalls
+    /// `(ent_pc, args) -> return_val`, preventing exponential blowup on
+    /// recursive `constexpr` / CTFE helpers (e.g. `fib`, `comb`).
+    ctfe_memo: alloc::collections::BTreeMap<(usize, Vec<i64>), i64>,
 }
 
 /// Metadata for one heap allocation. The SSA-VM never reuses
@@ -237,6 +241,7 @@ impl Memory {
             ctfe_steps_left: None,
             ctfe_depth: 0,
             ctfe_depth_limit: None,
+            ctfe_memo: alloc::collections::BTreeMap::new(),
         };
         let base = stdio;
         for i in 0..3 {
@@ -984,6 +989,54 @@ pub(crate) fn run_ctfe_call(
     run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])
 }
 
+/// Execute a struct-returning `constexpr` function call in the CTFE sandbox
+/// and return the raw bytes of the returned aggregate.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_ctfe_agg_call(
+    funcs: &[FunctionSsa],
+    data: &[u8],
+    entry_pc: usize,
+    args: &[i64],
+    ret_size: usize,
+    indirect_outptr: bool,
+    target: crate::c5::codegen::Target,
+    cfg: &CtfeConfig<'_>,
+) -> Result<Vec<u8>, C5Error> {
+    let mut prog = Program::new(funcs, target);
+    prog.ctfe = true;
+    let entry = prog.lookup(entry_pc).ok_or_else(|| {
+        C5Error::Runtime(format!(
+            "CTFE: callee at ent_pc {entry_pc} has no lowered body"
+        ))
+    })?;
+    let mut img = data.to_vec();
+    let stdio = reserve_stdio(&mut img);
+    let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
+    mem.ctfe_readonly_data = true;
+    mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_steps_left = Some(cfg.step_limit);
+    mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
+    let mut host = CtfeHost;
+    if indirect_outptr {
+        let out_addr = mem.alloc_frame(ret_size.max(8))?;
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push(out_addr as i64);
+        full_args.extend_from_slice(args);
+        run_func(
+            &prog,
+            &mut mem,
+            &mut host,
+            CallLink::entry(entry),
+            &full_args,
+            &[],
+        )?;
+        Ok(mem.read_bytes(out_addr, ret_size)?.to_vec())
+    } else {
+        let ret_addr = run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])?;
+        Ok(mem.read_bytes(ret_addr as usize, ret_size)?.to_vec())
+    }
+}
+
 /// `exit(status)` unwinds the interpreter through the `Result`
 /// channel. The sentinel stays private to this module: it is
 /// produced only by the `exit` shim and consumed at the program
@@ -1109,6 +1162,36 @@ fn run_func<H: Host>(
     arg_aggs: &[Option<u32>],
 ) -> Result<i64, C5Error> {
     let func = &prog.funcs[link.func_idx];
+    // Intra-VM CTFE memoization for pure scalar functions (no aggregate params
+    // and no pointer memory accesses in the body that could alias caller stack
+    // slots or return a stack-allocated aggregate).
+    let can_memo = prog.ctfe
+        && arg_aggs.iter().all(|a| a.is_none())
+        && func.param_aggs.iter().all(|a| a.is_none())
+        && func.agg_descs.is_empty()
+        && !func.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Load { .. }
+                    | Inst::Store { .. }
+                    | Inst::LoadIndexed { .. }
+                    | Inst::StoreIndexed { .. }
+                    | Inst::SegLoad { .. }
+                    | Inst::SegStore { .. }
+                    | Inst::Mcpy { .. }
+            )
+        });
+    if can_memo && let Some(&cached) = mem.ctfe_memo.get(&(func.ent_pc, args.to_vec())) {
+        if let Some(rem) = &mut mem.ctfe_steps_left {
+            if *rem == 0 {
+                return Err(C5Error::Runtime(
+                    "CTFE: step limit exceeded (possible infinite loop)".to_string(),
+                ));
+            }
+            *rem -= 1;
+        }
+        return Ok(cached);
+    }
     if let Some(limit) = mem.ctfe_depth_limit {
         mem.ctfe_depth += 1;
         if mem.ctfe_depth > limit {
@@ -1330,6 +1413,12 @@ fn run_func<H: Host>(
     mem.release_frame(stack_base);
     if mem.ctfe_depth_limit.is_some() {
         mem.ctfe_depth -= 1;
+    }
+    if can_memo
+        && let Ok(val) = result
+        && mem.ctfe_memo.len() < 4096
+    {
+        mem.ctfe_memo.insert((func.ent_pc, args.to_vec()), val);
     }
     result
 }

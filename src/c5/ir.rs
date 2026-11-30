@@ -2546,37 +2546,55 @@ impl ArgWidths {
 }
 
 /// The positions of a call's arguments, or of a function's parameters, that
-/// hold a floating-point scalar, for any argument count.
+/// hold a floating-point scalar, for any argument count: positions below 64
+/// in `low`, the rest by 64-bit word in `high`, which ends at the word of the
+/// highest position set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct FpMask(Vec<u64>);
+pub(crate) struct FpMask {
+    low: u64,
+    high: Vec<u64>,
+}
 
 impl FpMask {
-    pub(crate) const EMPTY: FpMask = FpMask(Vec::new());
+    pub(crate) const EMPTY: FpMask = FpMask {
+        low: 0,
+        high: Vec::new(),
+    };
 
     pub(crate) fn set(&mut self, i: usize) {
-        let word = i / 64;
-        if self.0.len() <= word {
-            self.0.resize(word + 1, 0);
+        let Some(word) = (i / 64).checked_sub(1) else {
+            self.low |= 1 << i;
+            return;
+        };
+        if self.high.len() <= word {
+            self.high.resize(word + 1, 0);
         }
-        self.0[word] |= 1 << (i % 64);
+        self.high[word] |= 1 << (i % 64);
     }
 
     pub(crate) fn has(&self, i: usize) -> bool {
-        self.0.get(i / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
+        match (i / 64).checked_sub(1) {
+            None => self.low & (1 << i) != 0,
+            Some(word) => self
+                .high
+                .get(word)
+                .is_some_and(|w| w & (1 << (i % 64)) != 0),
+        }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.low == 0 && self.high.is_empty()
     }
 
     pub(crate) fn count(&self) -> usize {
-        self.0.iter().map(|w| w.count_ones() as usize).sum()
+        let high: u32 = self.high.iter().map(|w| w.count_ones()).sum();
+        (self.low.count_ones() + high) as usize
     }
 
     /// Every position moved up by `by`, for a hidden leading argument.
     pub(crate) fn shifted(&self, by: usize) -> FpMask {
         let mut out = FpMask::EMPTY;
-        for i in (0..self.0.len() * 64).filter(|&i| self.has(i)) {
+        for i in (0..(self.high.len() + 1) * 64).filter(|&i| self.has(i)) {
             out.set(i + by);
         }
         out
@@ -2585,11 +2603,10 @@ impl FpMask {
     /// The mask whose positions are the set bits of `bits`.
     #[cfg(test)]
     pub(crate) fn from_bits(bits: u64) -> FpMask {
-        let mut out = FpMask::EMPTY;
-        for i in (0..64).filter(|i| (bits >> i) & 1 != 0) {
-            out.set(i);
+        FpMask {
+            low: bits,
+            high: Vec::new(),
         }
-        out
     }
 }
 
@@ -2599,11 +2616,12 @@ impl core::fmt::LowerHex for FpMask {
         if f.alternate() {
             f.write_str("0x")?;
         }
-        let Some((top, rest)) = self.0.split_last() else {
-            return f.write_str("0");
+        let Some((top, rest)) = self.high.split_last() else {
+            return write!(f, "{:x}", self.low);
         };
         write!(f, "{top:x}")?;
-        rest.iter().rev().try_for_each(|w| write!(f, "{w:016x}"))
+        rest.iter().rev().try_for_each(|w| write!(f, "{w:016x}"))?;
+        write!(f, "{:016x}", self.low)
     }
 }
 
@@ -3443,6 +3461,31 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Positions below 64 are held inline and allocate nothing; a mask is
+    /// equal to another with the same positions whatever order set them.
+    #[test]
+    fn fp_mask_holds_its_first_word_inline() {
+        let mut m = FpMask::EMPTY;
+        for i in [63, 0, 5] {
+            m.set(i);
+        }
+        assert_eq!(m.high.capacity(), 0);
+        assert_eq!(m, FpMask::from_bits(1 | 1 << 5 | 1 << 63));
+        let mut wide = FpMask::EMPTY;
+        for i in [130, 3] {
+            wide.set(i);
+        }
+        let mut other = FpMask::from_bits(1 << 3);
+        other.set(130);
+        assert_eq!(wide, other);
+        assert_eq!(wide.high.len(), 2);
+        assert!(wide.has(130) && !wide.has(66) && !wide.has(194));
+        assert_eq!(
+            alloc::format!("{wide:#x}"),
+            "0x400000000000000000000000000000008"
+        );
+    }
 
     /// One instance of every operand-bearing `Inst` shape, with distinct
     /// operand ids so a dropped field is visible in the visit order.

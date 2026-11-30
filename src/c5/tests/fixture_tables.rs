@@ -142,6 +142,7 @@ impl Fixture {
 /// `.unverified(RUNNERS)` or `.skip(RUNNERS, why)` for the runners it stays
 /// off.
 pub(super) const FIXTURES: &[Fixture] = &[
+    row("assert_writes_to_stderr_and_aborts.c", 0).unverified(JIT),
     row("two_stored_doubles_read_as_a_vector.c", 0),
     row("frame_without_pointer_borrows.c", 0),
     row("frame_slots_without_a_red_zone.c", 0),
@@ -2818,7 +2819,7 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (ELF_X64, 334),
     (PE_X64, 342),
     (PE_ARM64, 344),
-    (JIT, 774),
+    (JIT, 775),
 ];
 
 /// The rows with a status that `runner` has not been shown to return.

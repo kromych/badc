@@ -134,10 +134,10 @@ pub(super) const JIT_FIXTURES: &[(&str, i32)] = &on::<{ count(JIT) }>(JIT);
 /// that adds one says so here; a row that is shown to run takes one away.
 const UNVERIFIED: [(u8, usize); 6] = [
     (NATIVE, 98),
-    (ELF, 99),
-    (ELF_X64, 98),
-    (PE_X64, 108),
-    (PE_ARM64, 109),
+    (ELF, 97),
+    (ELF_X64, 97),
+    (PE_X64, 101),
+    (PE_ARM64, 102),
     (JIT, 223),
 ];
 

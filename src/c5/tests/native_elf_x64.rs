@@ -25,8 +25,13 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
+    /// A negative status is the signal that ends the program.
     fn matches(&self, expected: i32) -> bool {
-        matches!(self, RunOutcome::Exit(c) if *c == expected)
+        match *self {
+            RunOutcome::Exit(c) => c == expected,
+            RunOutcome::Signal(s) => expected < 0 && s == -expected,
+            _ => false,
+        }
     }
 }
 

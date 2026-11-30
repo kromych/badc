@@ -157,7 +157,7 @@ const UNVERIFIED: [(u8, usize); 6] = [
     (ELF_X64, 0),
     (PE_X64, 4),
     (PE_ARM64, 5),
-    (JIT, 59),
+    (JIT, 6),
 ];
 
 /// The rows with a status that `runner` has not been shown to return. The

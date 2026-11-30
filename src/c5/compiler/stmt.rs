@@ -3383,6 +3383,199 @@ impl Compiler {
         self.check_register_decays(decays)
     }
 
+    /// `return expr? ;` (C99 6.8.6.4): the value converts to the function's
+    /// return type as if by assignment.
+    fn parse_return_stmt(&mut self) -> Result<(), C5Error> {
+        let at = self.site();
+        self.check_seh_exit("`return`", None)?;
+        self.next()?;
+        let value_at = self.site();
+        let ret_ty = self.current_func_return_ty;
+        let returns_sve = self.sve_type_of(ret_ty).is_some();
+        let returns_struct = is_struct_value_ty(ret_ty) && !returns_sve;
+        let returns_void = self.current_func_returns_void;
+        let mut return_value: Option<super::super::ast::ExprId> = None;
+        if self.lex.tk != ';' {
+            if returns_sve {
+                return_value = Some(self.parse_sve_operand(ret_ty, "return")?);
+            } else if returns_void {
+                self.parse_full_expr_or_void()?;
+                // C99 6.8.6.4p1: a return statement with an expression
+                // shall not appear in a function whose return type is
+                // void. A void-typed operand (`return f();`,
+                // `return (void)x;`) is the established exception
+                // outside -pedantic-errors and is evaluated for its
+                // side effects with no value returned.
+                if !is_void_ty(self.ty) {
+                    // Lowered, the value is evaluated and discarded
+                    // like a void-typed operand.
+                    let got = super::types::format_type(self.ty, &self.structs);
+                    self.report_at(
+                        Code::RETURN_MISMATCH,
+                        at,
+                        format!(
+                            "`return` with a value of type `{got}` in a function \
+                             returning `void`"
+                        ),
+                    )?;
+                }
+                return_value = self.ast_acc;
+            } else if returns_struct {
+                // Push the hidden out-pointer (loaded from
+                // val=2 -- the slot the caller pushed before
+                // the declared args) and emit Mcpy to copy
+                // the source struct's bytes into the caller's
+                // result temp. Then Lev. The accumulator
+                // value Lev returns is overwritten by the
+                // call site's `Lea result_temp` after the
+                // call so the assignment has a stable
+                // address to copy from.
+                self.emit_lea(2);
+                self.mark_emit_other();
+                self.ast_psh();
+                self.expr(Token::Assign as i64)?;
+                // The 128-bit integer shares the aggregate carrier but
+                // is an integer type: C99 6.8.6.4p3 converts the operand as
+                // if by assignment, so a scalar widens into it the way the
+                // assignment and argument paths already widen one.
+                let int128_from_scalar = self.is_int128_ty(ret_ty) && !is_struct_value_ty(self.ty);
+                if !int128_from_scalar && (!is_struct_ty(self.ty) || struct_ptr_depth(self.ty) != 0)
+                {
+                    return Err(self.compile_err(
+                        Code::INVALID_OPERANDS,
+                        "returning a non-struct value from a \
+                         struct-returning function",
+                    ));
+                }
+                // C99 6.8.6.4p3: the returned value is converted as
+                // if by assignment. Diagnose a return of an
+                // incompatible struct type, matching the assignment
+                // path.
+                let lax = self.lax_vectors;
+                if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
+                    .filter(|_| !int128_from_scalar)
+                {
+                    let want = super::types::format_type(ret_ty, &self.structs);
+                    let got = super::types::format_type(self.ty, &self.structs);
+                    let text = format!("{} in return (declared={want}, returned={got})", m.reason);
+                    if m.no_conversion {
+                        return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
+                    }
+                    self.report_mismatch(&m, at, text)?;
+                }
+                self.mark_emit_other();
+                // Mirror the rhs expression into the walker's
+                // `Stmt::Return(Some(_))` so the AST-driven
+                // SSA sees the source struct and can emit the
+                // Mcpy into the slot-2 out-pointer: load slot
+                // 2, copy `size_of(ret_ty)` bytes from the
+                // source expression's address into it, then
+                // return.
+                return_value = self.ast_acc;
+            } else {
+                self.parse_full_expr()?;
+                // C99 6.8.6.4p3 + 6.5.16.1: the value is converted
+                // to the return type as if by assignment. Diagnose
+                // the same incompatible pointer / integer cases the
+                // assignment path flags, before the conversion
+                // rewrites `self.ty`.
+                let rhs_is_zero = self.value_is_null_pointer_constant();
+                let rhs_is_untyped = self.last_emit_was_indirect_call();
+                let ret_fn = self.current_func_ret_fn.clone().map(|(f, d)| (*f, d));
+                let value_fn = self.value_fn_type(self.ast_acc);
+                let what = ("return", "declared", "returned");
+                let (from, to) = ((self.ty, &value_fn), (ret_ty, &ret_fn));
+                if !self.check_function_conversion(to, from, true, at, what)?
+                    && let Some(m) = Self::type_warning_with_flags(
+                        &self.structs,
+                        ret_ty,
+                        self.ty,
+                        rhs_is_zero,
+                        rhs_is_untyped,
+                        self.lax_vectors,
+                    )
+                {
+                    let want = self.typed_text(ret_ty, &ret_fn);
+                    let got = self.typed_text(self.ty, &value_fn);
+                    let text = format!("{} in return (declared={want}, returned={got})", m.reason);
+                    if m.no_conversion {
+                        return Err(self.compile_err_at(Code::INCOMPATIBLE_TYPES, at.line, text));
+                    }
+                    self.report_mismatch(&m, at, text)?;
+                }
+                self.check_value_conversion_of(self.ast_acc, ret_ty, 0, value_at);
+                // Reuse `convert_assign_rhs` so an `int`-typed
+                // `return` from a `double`-returning function lifts
+                // through the int-to-float cast rather than landing
+                // the integer's bit pattern in the FP slot.
+                self.convert_assign_rhs(ret_ty);
+                return_value = self.ast_acc;
+                if let (Some(attr), Some(value)) = (self.current_func_returns_nonnull, return_value)
+                    && super::types::is_pointer_ty(ret_ty)
+                {
+                    let pos = at
+                        .offset
+                        .map_or((at.line as u32, 0), |o| self.lex.position_at(o as usize));
+                    self.sanitize_nonnull_return(value, attr, pos);
+                }
+            }
+        } else if !returns_void {
+            // Bare `return;` in a function returning non-void.
+            // C99 leaves the returned value indeterminate (6.9.1p12
+            // -- undefined behavior if the caller uses it); C23
+            // 6.8.6.4 and every current toolchain reject it. Lowered,
+            // the return carries no value, as reaching the closing
+            // brace does.
+            self.report_at(
+                Code::RETURN_MISMATCH,
+                at,
+                "`return` with no value in a function returning non-void".into(),
+            )?;
+        }
+        self.emit_dead_stores_and_flush();
+        // Run every enclosing scope's `__attribute__((cleanup))`
+        // functions before leaving the function. C's scope-exit order
+        // evaluates the returned value first, so spill a returned value
+        // to a temporary and run the cleanups between its evaluation
+        // and the return; a void return's expression is evaluated for
+        // side effects first, then discarded.
+        if self.has_cleanups_above(0) {
+            let mut items = alloc::vec::Vec::new();
+            if returns_void && let Some(v) = return_value.take() {
+                let pos = self.ast_src_pos();
+                items.push(self.ast.push_stmt(super::super::ast::Stmt::Expr(v), pos));
+            }
+            // The returns running one cleanup list share its calls and
+            // the value's temporary, so the walker builds one exit.
+            let key = (self.cleanups_from(0), return_value.is_some());
+            if let Some(v) = return_value {
+                let (assign, value) = self.spill_to_return_temp(&key, v, ret_ty);
+                items.push(assign);
+                return_value = Some(value);
+            }
+            let key_of_site = key.clone();
+            let calls = self.return_cleanup_calls(key);
+            let jump = self.ast_emit_return(return_value);
+            let pos = self.ast_src_pos();
+            let cleanup_jump = super::super::ast::Stmt::CleanupJump {
+                cleanups: calls,
+                jump,
+            };
+            let site = self.ast.push_stmt(cleanup_jump, pos);
+            if let Some(exit) = self.return_exits.get_mut(&key_of_site) {
+                exit.sites.push(site);
+            }
+            items.push(site);
+            self.ast_wrap_block_items(&items);
+        } else {
+            let start = self.ast.stmts.len();
+            self.ast_emit_return(return_value);
+            self.coalesce_exit_since(start);
+        }
+        self.consume(b';', "semicolon expected")?;
+        Ok(())
+    }
+
     fn stmt_inner(&mut self) -> Result<(), C5Error> {
         // The return lineage captured for a postfix indirect call never
         // spans a statement, so it cannot reach an unrelated call.
@@ -3716,206 +3909,7 @@ impl Compiler {
             self.ast_emit_continue();
             self.coalesce_exit_since(start);
         } else if self.lex.tk == Token::Return {
-            let at = self.site();
-            self.check_seh_exit("`return`", None)?;
-            self.next()?;
-            let value_at = self.site();
-            let ret_ty = self.current_func_return_ty;
-            let returns_sve = self.sve_type_of(ret_ty).is_some();
-            let returns_struct = is_struct_value_ty(ret_ty) && !returns_sve;
-            let returns_void = self.current_func_returns_void;
-            let mut return_value: Option<super::super::ast::ExprId> = None;
-            if self.lex.tk != ';' {
-                if returns_sve {
-                    return_value = Some(self.parse_sve_operand(ret_ty, "return")?);
-                } else if returns_void {
-                    self.parse_full_expr_or_void()?;
-                    // C99 6.8.6.4p1: a return statement with an expression
-                    // shall not appear in a function whose return type is
-                    // void. A void-typed operand (`return f();`,
-                    // `return (void)x;`) is the established exception
-                    // outside -pedantic-errors and is evaluated for its
-                    // side effects with no value returned.
-                    if !is_void_ty(self.ty) {
-                        // Lowered, the value is evaluated and discarded
-                        // like a void-typed operand.
-                        let got = super::types::format_type(self.ty, &self.structs);
-                        self.report_at(
-                            Code::RETURN_MISMATCH,
-                            at,
-                            format!(
-                                "`return` with a value of type `{got}` in a function \
-                                 returning `void`"
-                            ),
-                        )?;
-                    }
-                    return_value = self.ast_acc;
-                } else if returns_struct {
-                    // Push the hidden out-pointer (loaded from
-                    // val=2 -- the slot the caller pushed before
-                    // the declared args) and emit Mcpy to copy
-                    // the source struct's bytes into the caller's
-                    // result temp. Then Lev. The accumulator
-                    // value Lev returns is overwritten by the
-                    // call site's `Lea result_temp` after the
-                    // call so the assignment has a stable
-                    // address to copy from.
-                    self.emit_lea(2);
-                    self.mark_emit_other();
-                    self.ast_psh();
-                    self.expr(Token::Assign as i64)?;
-                    // The 128-bit integer shares the aggregate carrier but
-                    // is an integer type: C99 6.8.6.4p3 converts the operand as
-                    // if by assignment, so a scalar widens into it the way the
-                    // assignment and argument paths already widen one.
-                    let int128_from_scalar =
-                        self.is_int128_ty(ret_ty) && !is_struct_value_ty(self.ty);
-                    if !int128_from_scalar
-                        && (!is_struct_ty(self.ty) || struct_ptr_depth(self.ty) != 0)
-                    {
-                        return Err(self.compile_err(
-                            Code::INVALID_OPERANDS,
-                            "returning a non-struct value from a \
-                             struct-returning function",
-                        ));
-                    }
-                    // C99 6.8.6.4p3: the returned value is converted as
-                    // if by assignment. Diagnose a return of an
-                    // incompatible struct type, matching the assignment
-                    // path.
-                    let lax = self.lax_vectors;
-                    if let Some(m) = Self::type_warning(&self.structs, ret_ty, self.ty, false, lax)
-                        .filter(|_| !int128_from_scalar)
-                    {
-                        let want = super::types::format_type(ret_ty, &self.structs);
-                        let got = super::types::format_type(self.ty, &self.structs);
-                        let text =
-                            format!("{} in return (declared={want}, returned={got})", m.reason);
-                        if m.no_conversion {
-                            return Err(self.compile_err_at(
-                                Code::INCOMPATIBLE_TYPES,
-                                at.line,
-                                text,
-                            ));
-                        }
-                        self.report_mismatch(&m, at, text)?;
-                    }
-                    self.mark_emit_other();
-                    // Mirror the rhs expression into the walker's
-                    // `Stmt::Return(Some(_))` so the AST-driven
-                    // SSA sees the source struct and can emit the
-                    // Mcpy into the slot-2 out-pointer: load slot
-                    // 2, copy `size_of(ret_ty)` bytes from the
-                    // source expression's address into it, then
-                    // return.
-                    return_value = self.ast_acc;
-                } else {
-                    self.parse_full_expr()?;
-                    // C99 6.8.6.4p3 + 6.5.16.1: the value is converted
-                    // to the return type as if by assignment. Diagnose
-                    // the same incompatible pointer / integer cases the
-                    // assignment path flags, before the conversion
-                    // rewrites `self.ty`.
-                    let rhs_is_zero = self.value_is_null_pointer_constant();
-                    let rhs_is_untyped = self.last_emit_was_indirect_call();
-                    let ret_fn = self.current_func_ret_fn.clone().map(|(f, d)| (*f, d));
-                    let value_fn = self.value_fn_type(self.ast_acc);
-                    let what = ("return", "declared", "returned");
-                    let (from, to) = ((self.ty, &value_fn), (ret_ty, &ret_fn));
-                    if !self.check_function_conversion(to, from, true, at, what)?
-                        && let Some(m) = Self::type_warning_with_flags(
-                            &self.structs,
-                            ret_ty,
-                            self.ty,
-                            rhs_is_zero,
-                            rhs_is_untyped,
-                            self.lax_vectors,
-                        )
-                    {
-                        let want = self.typed_text(ret_ty, &ret_fn);
-                        let got = self.typed_text(self.ty, &value_fn);
-                        let text =
-                            format!("{} in return (declared={want}, returned={got})", m.reason);
-                        if m.no_conversion {
-                            return Err(self.compile_err_at(
-                                Code::INCOMPATIBLE_TYPES,
-                                at.line,
-                                text,
-                            ));
-                        }
-                        self.report_mismatch(&m, at, text)?;
-                    }
-                    self.check_value_conversion_of(self.ast_acc, ret_ty, 0, value_at);
-                    // Reuse `convert_assign_rhs` so an `int`-typed
-                    // `return` from a `double`-returning function lifts
-                    // through the int-to-float cast rather than landing
-                    // the integer's bit pattern in the FP slot.
-                    self.convert_assign_rhs(ret_ty);
-                    return_value = self.ast_acc;
-                    if let (Some(attr), Some(value)) =
-                        (self.current_func_returns_nonnull, return_value)
-                        && super::types::is_pointer_ty(ret_ty)
-                    {
-                        let pos = at
-                            .offset
-                            .map_or((at.line as u32, 0), |o| self.lex.position_at(o as usize));
-                        self.sanitize_nonnull_return(value, attr, pos);
-                    }
-                }
-            } else if !returns_void {
-                // Bare `return;` in a function returning non-void.
-                // C99 leaves the returned value indeterminate (6.9.1p12
-                // -- undefined behavior if the caller uses it); C23
-                // 6.8.6.4 and every current toolchain reject it. Lowered,
-                // the return carries no value, as reaching the closing
-                // brace does.
-                self.report_at(
-                    Code::RETURN_MISMATCH,
-                    at,
-                    "`return` with no value in a function returning non-void".into(),
-                )?;
-            }
-            self.emit_dead_stores_and_flush();
-            // Run every enclosing scope's `__attribute__((cleanup))`
-            // functions before leaving the function. C's scope-exit order
-            // evaluates the returned value first, so spill a returned value
-            // to a temporary and run the cleanups between its evaluation
-            // and the return; a void return's expression is evaluated for
-            // side effects first, then discarded.
-            if self.has_cleanups_above(0) {
-                let mut items = alloc::vec::Vec::new();
-                if returns_void && let Some(v) = return_value.take() {
-                    let pos = self.ast_src_pos();
-                    items.push(self.ast.push_stmt(super::super::ast::Stmt::Expr(v), pos));
-                }
-                // The returns running one cleanup list share its calls and
-                // the value's temporary, so the walker builds one exit.
-                let key = (self.cleanups_from(0), return_value.is_some());
-                if let Some(v) = return_value {
-                    let (assign, value) = self.spill_to_return_temp(&key, v, ret_ty);
-                    items.push(assign);
-                    return_value = Some(value);
-                }
-                let key_of_site = key.clone();
-                let calls = self.return_cleanup_calls(key);
-                let jump = self.ast_emit_return(return_value);
-                let pos = self.ast_src_pos();
-                let cleanup_jump = super::super::ast::Stmt::CleanupJump {
-                    cleanups: calls,
-                    jump,
-                };
-                let site = self.ast.push_stmt(cleanup_jump, pos);
-                if let Some(exit) = self.return_exits.get_mut(&key_of_site) {
-                    exit.sites.push(site);
-                }
-                items.push(site);
-                self.ast_wrap_block_items(&items);
-            } else {
-                let start = self.ast.stmts.len();
-                self.ast_emit_return(return_value);
-                self.coalesce_exit_since(start);
-            }
-            self.consume(b';', "semicolon expected")?;
+            self.parse_return_stmt()?;
         } else if self.lex.tk == '{' {
             self.parse_block_stmt(false)?;
         } else if self.lex.tk == ';' {

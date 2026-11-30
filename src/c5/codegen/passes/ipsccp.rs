@@ -28,6 +28,7 @@ use super::ipa_const_param::escaping_functions;
 use super::value_range::{Range, UNIVERSE};
 use crate::c5::codegen::Target;
 use crate::c5::codegen::ssa::reg_alloc::produces_fp_result;
+use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
     BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
@@ -1303,6 +1304,7 @@ pub(crate) fn run(
             continue;
         }
 
+        let mut const_ret_calls: Vec<(ValueId, i64)> = Vec::new();
         for bi in 0..func.blocks.len() {
             if !st.block_exec[bi] {
                 continue;
@@ -1325,8 +1327,17 @@ pub(crate) fn run(
                     }
                     Inst::Call { .. } => {
                         // Replace a call with `Imm(k)` only if it was
-                        // opportunistically evaluated via pure CTFE.
-                        st.ctfe_folded.contains(&v)
+                        // opportunistically evaluated via pure CTFE. For a
+                        // side-effectful call whose return value is a known
+                        // constant, keep the call and replace its uses below.
+                        if st.ctfe_folded.contains(&v) {
+                            true
+                        } else {
+                            if !st.val_users[vi].is_empty() || !st.term_users[vi].is_empty() {
+                                const_ret_calls.push((v, k));
+                            }
+                            false
+                        }
                     }
                     Inst::Load {
                         volatile: false, ..
@@ -1385,6 +1396,43 @@ pub(crate) fn run(
                     }
                 }
                 rewrites += 1;
+            }
+        }
+
+        // Materialize `Imm(k)` after each constant-returning impure call and
+        // redirect all uses of the call's return value to the immediate while
+        // preserving the call's side effects.
+        if !const_ret_calls.is_empty() {
+            let ins: Vec<Insertion> = const_ret_calls
+                .iter()
+                .map(|&(call_v, k)| Insertion {
+                    at: At::After(call_v),
+                    inst: Inst::Imm(k),
+                    is_f32: false,
+                    copy_of: None,
+                })
+                .collect();
+            let rw = tape::insert(func, &ins);
+            let repl: BTreeMap<ValueId, ValueId> = const_ret_calls
+                .iter()
+                .enumerate()
+                .map(|(i, &(old_call, _))| (rw.remap[old_call as usize], rw.ids[i]))
+                .collect();
+            for inst in &mut func.insts {
+                inst.for_each_operand_mut(|op| {
+                    if let Some(&imm_v) = repl.get(op) {
+                        *op = imm_v;
+                        rewrites += 1;
+                    }
+                });
+            }
+            for b in &mut func.blocks {
+                b.terminator.for_each_operand_mut(|op| {
+                    if let Some(&imm_v) = repl.get(op) {
+                        *op = imm_v;
+                        rewrites += 1;
+                    }
+                });
             }
         }
     }

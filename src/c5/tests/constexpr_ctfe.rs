@@ -461,3 +461,36 @@ fn ipsccp_known_bits_alignment_and_flags() {
         "expected `low + set` to fold to 4"
     );
 }
+
+#[test]
+fn ipsccp_replaces_uses_of_constant_returning_impure_call() {
+    // `bump_and_zero` has a side effect (`counter++`) so the call must stay,
+    // but it always returns 0 so `return bump_and_zero();` redirects to `Imm(0)`.
+    let src = "\
+        int counter = 0;\n\
+        __attribute__((noinline)) static int bump_and_zero(void) {\n\
+            counter++;\n\
+            return 0;\n\
+        }\n\
+        int main(void) {\n\
+            int r = bump_and_zero();\n\
+            return r;\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let call_v = main_fn
+        .insts
+        .iter()
+        .position(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }))
+        .expect("impure call must be preserved") as u32;
+    // The return terminator must no longer read `call_v` directly.
+    let reads_call = main_fn
+        .blocks
+        .iter()
+        .any(|b| b.terminator.operand() == Some(call_v));
+    assert!(
+        !reads_call,
+        "expected uses of constant-returning impure call to be redirected to Imm(0)"
+    );
+    assert_eq!(run_c23(src), 0);
+}

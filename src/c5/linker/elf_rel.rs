@@ -84,9 +84,9 @@ pub(crate) struct ElfRel {
     /// The `SHT_SYMTAB` section and the string table it names.
     pub symtab: Option<(u32, u32)>,
     pub symbols: Vec<RelSymbol>,
-    /// Per relocation section, in header order: the section it relocates
-    /// (`sh_info`) and its entries.
-    pub relocs: Vec<(u32, Vec<RelReloc>)>,
+    /// Per relocation section, in header order: its own index, the section
+    /// it relocates (`sh_info`) and its entries.
+    pub relocs: Vec<(u32, u32, Vec<RelReloc>)>,
     pub groups: Vec<RelGroup>,
 }
 
@@ -251,6 +251,12 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
             if sh.sh_link as usize >= shnum || sh.sh_link == 0 {
                 return Err(malformed(source, ".symtab sh_link out of range"));
             }
+            if shdrs[sh.sh_link as usize].sh_type != SHT_STRTAB {
+                return Err(malformed(
+                    source,
+                    ".symtab's linked .strtab section is not SHT_STRTAB",
+                ));
+            }
             if sh.sh_entsize != class.sym_size() {
                 return Err(malformed(source, ".symtab entry size mismatch"));
             }
@@ -310,8 +316,8 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
     // Relocation tables. An `SHT_REL` entry keeps its addend in the field
     // it relocates, so it is read out of the target's bytes and the entry
     // becomes RELA-shaped.
-    let mut relocs: Vec<(u32, Vec<RelReloc>)> = Vec::new();
-    for sh in &shdrs {
+    let mut relocs: Vec<(u32, u32, Vec<RelReloc>)> = Vec::new();
+    for (i, sh) in shdrs.iter().enumerate() {
         let rel = match sh.sh_type {
             SHT_RELA => false,
             SHT_REL => true,
@@ -378,7 +384,7 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
                 addend,
             });
         }
-        relocs.push((sh.sh_info, list));
+        relocs.push((i as u32, sh.sh_info, list));
     }
 
     // Section groups: a flag word, then member section indices.

@@ -180,7 +180,7 @@ pub fn parse_lds_object(source: &str, bytes: Vec<u8>) -> Result<LdsObject, C5Err
             size: s.size,
         })
         .collect();
-    for (target, list) in &o.relocs {
+    for (_, target, list) in &o.relocs {
         let Some(&t) = shndx_map.get(target) else {
             continue;
         };

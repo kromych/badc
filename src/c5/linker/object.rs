@@ -60,7 +60,6 @@ const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
 const SHN_COMMON: u16 = 0xfff2;
 
-const ELF64_SYM_SIZE: usize = core::mem::size_of::<Elf64Sym>();
 const ELF64_RELA_SIZE: usize = core::mem::size_of::<Elf64Rela>();
 
 // On-disk record shapes and the class oracle are shared with the
@@ -1537,27 +1536,21 @@ pub fn detect_binary_format(bytes: &[u8]) -> Option<BinaryFormat> {
 /// on every shape divergence (truncated bytes, wrong machine,
 /// missing `.text`, etc.).
 pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
-    let (machine, shdrs, shstrtab_bytes) = read_elf_headers(bytes)?;
-    let roles = classify_sections(&shdrs, shstrtab_bytes)?;
-    let symtab_sh_i = roles.symtab.ok_or_else(|| {
-        link_err(
+    let (machine, elf, shstrtab_bytes) = read_elf_headers(bytes)?;
+    let shdrs = &elf.headers;
+    let roles = classify_sections(shdrs, shstrtab_bytes)?;
+    if roles.symtab.is_none() {
+        return Err(link_err(
             Code::MALFORMED_INPUT,
             MODULE,
             "ELF object has no `.symtab` section",
-        )
-    })?;
-    let blobs = concat_families(bytes, &shdrs, &roles)?;
+        ));
+    }
+    let blobs = concat_families(bytes, shdrs, &roles)?;
     let (sections, record_of) =
-        input_section_records(&shdrs, shstrtab_bytes, roles.tdata.len(), &blobs)?;
-    let (symbols, unique, shndx_map) =
-        decode_symbols(bytes, &shdrs, symtab_sh_i, &blobs, &roles, &record_of)?;
-    let relocs = decode_relocs(
-        bytes,
-        &shdrs,
-        &roles.rela_sections,
-        &shndx_map,
-        symbols.len(),
-    )?;
+        input_section_records(shdrs, shstrtab_bytes, roles.tdata.len(), &blobs)?;
+    let (symbols, unique, shndx_map) = decode_symbols(&elf, &blobs, &roles, &record_of);
+    let relocs = decode_relocs(&elf, &roles.rela_sections, &shndx_map)?;
     let mut note = match roles.badc_note {
         Some(i) => BadcNote::parse(section_slice(bytes, &shdrs[i])?)?,
         None => BadcNote::default(),
@@ -1582,18 +1575,12 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
     for &i in &roles.deplibs {
         default_libs.extend(nul_separated(section_slice(bytes, &shdrs[i])?));
     }
-    let debug = debug_sections(bytes, &shdrs, shstrtab_bytes, &roles, symbols.len())?;
-    let (comdats, comdat_of) = elf_comdats(
-        bytes,
-        &shdrs,
-        &roles.groups,
-        &symbols,
-        &sections,
-        &record_of,
-    )?;
+    let debug = debug_sections(bytes, shdrs, shstrtab_bytes, &roles, symbols.len())?;
+    let (comdats, comdat_of) =
+        elf_comdats(bytes, shdrs, &roles.groups, &symbols, &sections, &record_of)?;
     let init_funcs = decode_init_arrays(
         bytes,
-        &shdrs,
+        shdrs,
         &roles.init_array_sections,
         &symbols,
         &comdat_of,
@@ -1676,7 +1663,9 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
 /// The file header checks, the machine, every section header and the
 /// section name table. The reader is section-name driven, so header
 /// order does not matter past this point.
-fn read_elf_headers(bytes: &[u8]) -> Result<(NativeMachine, Vec<Elf64Shdr>, &[u8]), C5Error> {
+fn read_elf_headers(
+    bytes: &[u8],
+) -> Result<(NativeMachine, super::elf_rel::ElfRel, &[u8]), C5Error> {
     // The native link takes the ELF64 little-endian objects it writes; the
     // shared reader checks the rest.
     if bytes.len() >= 6 && &bytes[0..4] == b"\x7fELF" {
@@ -1695,21 +1684,17 @@ fn read_elf_headers(bytes: &[u8]) -> Result<(NativeMachine, Vec<Elf64Shdr>, &[u8
             ));
         }
     }
-    let o = super::elf_rel::read("", bytes)?;
+    let mut o = super::elf_rel::read("", bytes)?;
     let machine = elf_machine(o.machine)?;
-    let mut shdrs = o.headers;
     // The x86-64 psABI types unwind tables SHT_X86_64_UNWIND, which clang
     // gives `.eh_frame`; the link reads it as SHT_PROGBITS.
     if machine == NativeMachine::X86_64 {
-        for sh in shdrs
-            .iter_mut()
-            .filter(|sh| sh.sh_type == SHT_X86_64_UNWIND)
-        {
+        for sh in (o.headers.iter_mut()).filter(|sh| sh.sh_type == SHT_X86_64_UNWIND) {
             sh.sh_type = SHT_PROGBITS;
         }
     }
-    let shstrtab_bytes = section_slice(bytes, &shdrs[o.shstrndx as usize])?;
-    Ok((machine, shdrs, shstrtab_bytes))
+    let shstrtab_bytes = section_slice(bytes, &o.headers[o.shstrndx as usize])?;
+    Ok((machine, o, shstrtab_bytes))
 }
 
 /// What each section header contributes, decided by name and flags.
@@ -2188,47 +2173,15 @@ fn input_section_records(
 /// the offset within the section); they surface with their name field
 /// empty and the matching `section` kind.
 fn decode_symbols(
-    bytes: &[u8],
-    shdrs: &[Elf64Shdr],
-    symtab_sh_i: usize,
+    elf: &super::elf_rel::ElfRel,
     blobs: &FamilyBlobs,
     roles: &SectionRoles,
     record_of: &[Option<u32>],
-) -> Result<(Vec<NativeSymbol>, Vec<String>, ShndxMap), C5Error> {
-    let symtab_sh = &shdrs[symtab_sh_i];
-    // `.symtab` -> linked `.strtab` lives at `sh_link`.
-    let strtab_sh_i = symtab_sh.sh_link as usize;
-    let strtab_sh = shdrs.get(strtab_sh_i).ok_or_else(|| {
-        link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!(".symtab's sh_link ({strtab_sh_i}) is not a valid section index"),
-        )
-    })?;
-    if strtab_sh.sh_type != SHT_STRTAB {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            ".symtab's linked .strtab section is not SHT_STRTAB",
-        ));
-    }
-    let strtab_bytes = section_slice(bytes, strtab_sh)?;
-    if symtab_sh.sh_entsize != ELF64_SYM_SIZE as u64 {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!(
-                ".symtab entry size is {} bytes; expected {ELF64_SYM_SIZE}",
-                symtab_sh.sh_entsize,
-            ),
-        ));
-    }
-    let symtab_bytes = section_slice(bytes, symtab_sh)?;
-    let n_syms = symtab_bytes.len() / ELF64_SYM_SIZE;
-    let mut symbols: Vec<NativeSymbol> = Vec::with_capacity(n_syms);
+) -> (Vec<NativeSymbol>, Vec<String>, ShndxMap) {
+    let mut symbols: Vec<NativeSymbol> = Vec::with_capacity(elf.symbols.len());
     let mut unique: Vec<String> = Vec::new();
     let shndx_map = ShndxMap::build(
-        shdrs.len(),
+        elf.headers.len(),
         &[
             (&blobs.text.2, NativeSymSection::Text),
             (&blobs.rodata.2, NativeSymSection::RoData),
@@ -2243,37 +2196,30 @@ fn decode_symbols(
         roles.debug_str,
         &roles.debug_other,
     );
-    for i in 0..n_syms {
-        let sym: Elf64Sym = read_struct(symtab_bytes, i * ELF64_SYM_SIZE)?;
-        let name = if sym.st_name == 0 {
-            String::new()
-        } else {
-            strtab_str(strtab_bytes, sym.st_name as usize)?.to_string()
-        };
+    for sym in &elf.symbols {
         // An `STB_GNU_UNIQUE` definition links as a global one.
-        let binding = match sym.st_info >> 4 {
+        let binding = match sym.info >> 4 {
             10 => {
-                if sym.st_shndx != SHN_UNDEF {
-                    unique.push(name.clone());
+                if sym.extended || sym.shndx != SHN_UNDEF as u32 {
+                    unique.push(sym.name.clone());
                 }
                 1
             }
             b => b,
         };
-        let kind = sym.st_info & 0xf;
-        let (section, value_offset) = shndx_map.lookup(sym.st_shndx);
+        let (section, value_offset) = shndx_map.lookup_symbol(sym.shndx, sym.extended);
         symbols.push(NativeSymbol {
-            name,
+            name: sym.name.clone(),
             section,
-            value: sym.st_value + value_offset,
-            size: sym.st_size,
+            value: sym.value + value_offset,
+            size: sym.size,
             binding,
-            kind,
-            visibility: sym.st_other & 0x3,
-            input_section: record_of.get(sym.st_shndx as usize).copied().flatten(),
+            kind: sym.info & 0xf,
+            visibility: sym.other & 0x3,
+            input_section: record_of.get(sym.shndx as usize).copied().flatten(),
         });
     }
-    Ok((symbols, unique, shndx_map))
+    (symbols, unique, shndx_map)
 }
 
 /// The relocations of each patchable family, `r_offset` rebased by
@@ -2312,34 +2258,24 @@ fn check_reloc_sym(
 }
 
 fn decode_relocs(
-    bytes: &[u8],
-    shdrs: &[Elf64Shdr],
+    elf: &super::elf_rel::ElfRel,
     rela_sections: &[usize],
     shndx_map: &ShndxMap,
-    n_syms: usize,
 ) -> Result<FamilyRelocs, C5Error> {
     let mut relocs = FamilyRelocs::default();
-    for &rela_sh_i in rela_sections {
-        let rela_sh = &shdrs[rela_sh_i];
-        if rela_sh.sh_type != SHT_RELA {
+    for (rela_sh_i, target_shndx, list) in &elf.relocs {
+        let rela_sh_i = *rela_sh_i as usize;
+        if !rela_sections.contains(&rela_sh_i) {
+            continue;
+        }
+        if elf.headers[rela_sh_i].sh_type != SHT_RELA {
             return Err(link_err(
                 Code::MALFORMED_INPUT,
                 MODULE,
                 &format!(".rela.* section at index {rela_sh_i} is not SHT_RELA",),
             ));
         }
-        if rela_sh.sh_entsize != ELF64_RELA_SIZE as u64 {
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!(
-                    ".rela.* entry size at index {rela_sh_i} is {} bytes; expected {ELF64_RELA_SIZE}",
-                    rela_sh.sh_entsize,
-                ),
-            ));
-        }
-        let target_shndx = rela_sh.sh_info as usize;
-        let (target_base, dest) = match shndx_map.lookup(target_shndx as u16) {
+        let (target_base, dest) = match shndx_map.lookup_index(*target_shndx) {
             (NativeSymSection::Text, base) => (base, &mut relocs.text),
             (NativeSymSection::RelRo, base) => (base, &mut relocs.relro),
             (NativeSymSection::Data, base) => (base, &mut relocs.data),
@@ -2357,20 +2293,12 @@ fn decode_relocs(
                 ));
             }
         };
-        let rela_bytes = section_slice(bytes, rela_sh)?;
-        let n_relocs = rela_bytes.len() / ELF64_RELA_SIZE;
-        for j in 0..n_relocs {
-            let rela: Elf64Rela = read_struct(rela_bytes, j * ELF64_RELA_SIZE)?;
-            let sym_idx = (rela.r_info >> 32) as usize;
-            check_reloc_sym(sym_idx, n_syms, rela_sh_i, j)?;
-            let rtype = (rela.r_info & 0xffff_ffff) as u32;
-            dest.push(NativeReloc {
-                offset: target_base + rela.r_offset,
-                sym_idx,
-                rtype,
-                addend: rela.r_addend,
-            });
-        }
+        dest.extend(list.iter().map(|r| NativeReloc {
+            offset: target_base + r.offset,
+            sym_idx: r.sym as usize,
+            rtype: r.rtype,
+            addend: r.addend,
+        }));
     }
     Ok(relocs)
 }
@@ -2974,6 +2902,22 @@ impl ShndxMap {
         Self { entries }
     }
 
+    /// The family and base of the section a symbol's index names: an
+    /// extended index is always a section, a 16-bit one may be special.
+    fn lookup_symbol(&self, shndx: u32, extended: bool) -> (NativeSymSection, u64) {
+        if extended {
+            self.lookup_index(shndx)
+        } else {
+            self.lookup(shndx as u16)
+        }
+    }
+
+    /// The family and base of section `shndx`.
+    fn lookup_index(&self, shndx: u32) -> (NativeSymSection, u64) {
+        (self.entries.get(shndx as usize).copied().flatten())
+            .unwrap_or((NativeSymSection::Undef, 0))
+    }
+
     fn lookup(&self, shndx: u16) -> (NativeSymSection, u64) {
         match shndx {
             SHN_UNDEF => (NativeSymSection::Undef, 0),
@@ -3388,7 +3332,7 @@ mod tests {
                 body,
                 sh_link: link,
                 sh_info: info,
-                sh_entsize: ELF64_SYM_SIZE as u64,
+                sh_entsize: (ElfClass::Elf64.sym_size() as usize) as u64,
                 sh_size_override: None,
                 sh_addralign: 0,
                 sh_flags: 0,
@@ -4175,7 +4119,7 @@ mod tests {
                 body: dynsym,
                 sh_link: 2,
                 sh_info: 0,
-                sh_entsize: ELF64_SYM_SIZE as u64,
+                sh_entsize: (ElfClass::Elf64.sym_size() as usize) as u64,
                 sh_size_override: None,
                 sh_addralign: 0,
                 sh_flags: 0,

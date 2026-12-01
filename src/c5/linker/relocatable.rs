@@ -300,7 +300,7 @@ pub fn parse_et_rel(bytes: &[u8], source: &str) -> Result<EtRel, C5Error> {
         });
     }
     // Relocations for a consumed section carry nothing.
-    for (target, list) in &o.relocs {
+    for (_, target, list) in &o.relocs {
         if let Some(ci) = carried_at(*target) {
             sections[ci].relocs.extend(list.iter().map(|r| EtReloc {
                 offset: r.offset,

@@ -1477,9 +1477,25 @@ impl Compiler {
         }
     }
 
-    /// Run `f` over an operand that is not evaluated (C99 6.5.3.4p2,
-    /// 6.5.13p4, 6.5.14p4, 6.5.15p4).
+    /// Run `f` over an operand that is not evaluated and whose code the
+    /// caller drops (C99 6.5.3.4p2): the frame slots it reserved go with
+    /// it, unless it has variable-length array type and is evaluated.
     pub(super) fn unevaluated<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
+    ) -> Result<T, C5Error> {
+        let frame = self.frame_mark();
+        let r = self.unevaluated_in_tree(f);
+        if self.pending.last_array_decay_vla.is_none() {
+            self.frame_rewind(frame);
+        }
+        r
+    }
+
+    /// Run `f` over an arm a constant does not select (C99 6.5.13p4,
+    /// 6.5.14p4, 6.5.15p4). Its node stays in the tree and the lowering
+    /// decides whether to emit it, so its frame slots stay.
+    fn unevaluated_in_tree<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
     ) -> Result<T, C5Error> {
@@ -1487,6 +1503,27 @@ impl Compiler {
         let r = f(self);
         self.unevaluated -= 1;
         r
+    }
+
+    /// Where the frame's slot allocation stands.
+    pub(super) fn frame_mark(&self) -> FrameMark {
+        FrameMark {
+            offsets: [self.loc_offs, self.committed_loc_offs, self.max_loc_offs],
+            temps: [
+                self.multi_cell_temps.len(),
+                self.array_temps.len(),
+                self.pending_block_locals.len(),
+            ],
+        }
+    }
+
+    /// Release the frame slots reserved since `m`, which no code uses, and
+    /// the debug records of the locals that held them.
+    pub(super) fn frame_rewind(&mut self, m: FrameMark) {
+        [self.loc_offs, self.committed_loc_offs, self.max_loc_offs] = m.offsets;
+        self.multi_cell_temps.truncate(m.temps[0]);
+        self.array_temps.truncate(m.temps[1]);
+        self.pending_block_locals.truncate(m.temps[2]);
     }
 
     /// A reference to `idx` that no evaluation follows (C99 6.5.3.4p2, 6.6p3):
@@ -1503,7 +1540,11 @@ impl Compiler {
         taken: bool,
         f: impl FnOnce(&mut Self) -> Result<T, C5Error>,
     ) -> Result<T, C5Error> {
-        if taken { f(self) } else { self.unevaluated(f) }
+        if taken {
+            f(self)
+        } else {
+            self.unevaluated_in_tree(f)
+        }
     }
 
     /// The constant- and enum-conversion checks of `e` converted to `to`, a
@@ -1718,4 +1759,13 @@ impl Compiler {
         self.ast_acc = rhs_ast;
         Ok(())
     }
+}
+
+/// Where a function's frame slot allocation stands: the local offset, the
+/// committed and high-water offsets, the temporaries' lists, and the closed
+/// blocks' locals.
+#[derive(Clone, Copy)]
+pub(super) struct FrameMark {
+    offsets: [i64; 3],
+    temps: [usize; 3],
 }

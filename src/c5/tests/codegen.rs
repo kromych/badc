@@ -16496,6 +16496,45 @@ fn stack_protector_modes_select_the_shapes_gcc_selects() {
     );
 }
 
+/// An operand that is not evaluated reserves no frame slot: a statement
+/// expression's array in a `sizeof`, `_Alignof` or `__typeof__` operand,
+/// or in the arm `__builtin_choose_expr` does not select, leaves the frame
+/// and the debug variables as they are without the operand.
+#[test]
+fn an_unevaluated_operand_reserves_no_frame_slot() {
+    let body = |e: &str| {
+        alloc::format!(
+            "void g(int *);\nlong f(void) {{ int x = 1; g(&x); return {e} + x; }}\n\
+                        int main(void) {{ return (int)f(); }}\n"
+        )
+    };
+    let locals = |e: &str| {
+        let target = crate::Target::LinuxX64;
+        let program = crate::Compiler::with_target(body(e), target)
+            .compile()
+            .expect("compile");
+        let funcs =
+            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+                .expect("produce_ssa_funcs");
+        funcs.iter().find(|f| f.name == "f").expect("f").locals
+    };
+    let bare = locals("0");
+    for e in [
+        "sizeof(({ int b[64]; b[0] = 0; 0; }))",
+        "_Alignof(({ int b[64]; b[0]; }))",
+        "sizeof(__typeof__(({ int b[64]; b[0]; })))",
+        "__builtin_choose_expr(1, 0, ({ int b[64]; b[0]; }))",
+        "__builtin_choose_expr(0, ({ int b[64]; b[0]; }), 0)",
+    ] {
+        assert_eq!(locals(e), bare, "{e}");
+        let program = crate::Compiler::with_target(body(e), crate::Target::LinuxX64)
+            .compile()
+            .expect("compile");
+        let names: Vec<&str> = program.variables.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["x"], "{e}");
+    }
+}
+
 /// C99 6.5.3.4p2: a `sizeof` operand is not evaluated, so `&x` in it takes
 /// no address and leaves the function to `-fstack-protector-strong` as if
 /// it were absent; an `&x` the function evaluates still counts.

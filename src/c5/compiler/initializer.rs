@@ -378,6 +378,7 @@ pub(super) struct ParseMark {
     block_statics: usize,
     next_block_static_id: usize,
     next_compound_literal_id: usize,
+    frame: super::diag::FrameMark,
     /// The literals warned as longer than their arrays, which go with the
     /// diagnostics: a parse that follows warns again.
     warned_string_overruns: alloc::collections::BTreeSet<usize>,
@@ -3555,6 +3556,7 @@ impl Compiler {
             block_statics: self.pending_block_static_syms.len(),
             next_block_static_id: self.next_block_static_id,
             next_compound_literal_id: self.next_compound_literal_id,
+            frame: self.frame_mark(),
             warned_string_overruns: self.warned_string_overruns.clone(),
         }
     }
@@ -3616,6 +3618,7 @@ impl Compiler {
         }
         self.next_block_static_id = cp.next_block_static_id;
         self.next_compound_literal_id = cp.next_compound_literal_id;
+        self.frame_rewind(cp.frame);
         self.warned_string_overruns = cp.warned_string_overruns;
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which

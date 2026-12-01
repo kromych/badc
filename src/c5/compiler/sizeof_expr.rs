@@ -596,7 +596,7 @@ impl Compiler {
                 core::mem::take(&mut p.last_array_decay_dims),
                 p.last_array_decay_vla,
             );
-            me.expr_or_void(Token::Assign as i64)?;
+            me.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
             me.next_ent_pc = saved_text_len;
             me.clear_recent_emits();
             me.ast_vstack.truncate(vstack_depth);

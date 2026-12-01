@@ -1788,7 +1788,8 @@ Disassembly of section .text:
 
 <w_vget_lane_f32>:
                	ldr	d0, [x1]
-               	st1	{ v0.s }[1], [x0]
+               	mov	s0, v0.s[1]
+               	str	s0, [x0]
                	ret
 
 <w_vgetq_lane_f32>:

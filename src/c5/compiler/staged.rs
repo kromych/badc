@@ -91,7 +91,7 @@ pub(super) enum Kept {
     Transient,
     /// Found by key -- a name, a tag body's offset -- again after a rewind.
     Keyed,
-    /// Named by tree nodes; TODO(#2278): whole-arena scans see stale ones.
+    /// Named by tree nodes; TODO(#2338): whole-arena scans see stale ones.
     Tree,
     /// Written as a definition or file-scope declaration completes.
     Completion,

@@ -11422,7 +11422,6 @@ void blend_gt(
 #[test]
 fn loop_vec_preserves_reduction_select_and_iv_step_semantics() {
     const SRC: &str = "\
-
 __attribute__((noinline)) void mul_a(const double *u, double *v, int n) {
     for (int i = 0; i < n; i++) {
         double sum = 0.0;

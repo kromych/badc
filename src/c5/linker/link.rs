@@ -55,10 +55,10 @@ use crate::c5::object::elf_reloc_types::AbsCheck;
 use crate::c5::object::elf_reloc_types::{
     R_AARCH64_ABS32, R_AARCH64_ABS64, R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_GOT_PAGE,
     R_AARCH64_ADR_PREL_LO21, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26, R_AARCH64_JUMP26,
-    R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_PREL32, R_AARCH64_PREL64,
-    R_AARCH64_TLS_DTPREL64, R_AARCH64_TLSDESC_ADD_LO12, R_AARCH64_TLSDESC_ADR_PAGE21,
-    R_AARCH64_TLSDESC_CALL, R_AARCH64_TLSDESC_LD64_LO12, R_AARCH64_TLSGD_ADD_LO12_NC,
-    R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
+    R_AARCH64_LD_PREL_LO19, R_AARCH64_LD64_GOT_LO12_NC, R_AARCH64_LDST64_ABS_LO12_NC,
+    R_AARCH64_PREL32, R_AARCH64_PREL64, R_AARCH64_TLS_DTPREL64, R_AARCH64_TLSDESC_ADD_LO12,
+    R_AARCH64_TLSDESC_ADR_PAGE21, R_AARCH64_TLSDESC_CALL, R_AARCH64_TLSDESC_LD64_LO12,
+    R_AARCH64_TLSGD_ADD_LO12_NC, R_AARCH64_TLSGD_ADR_PAGE21, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21,
     R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC, R_PE_ADDR32NB, R_X86_64_32, R_X86_64_32S, R_X86_64_64,
     R_X86_64_DTPOFF32, R_X86_64_DTPOFF64, R_X86_64_GOT64, R_X86_64_GOTOFF64, R_X86_64_GOTPC32,
     R_X86_64_GOTPC32_TLSDESC, R_X86_64_GOTPC64, R_X86_64_GOTPCREL, R_X86_64_GOTTPOFF,
@@ -3512,13 +3512,12 @@ impl<'a> Link<'a> {
         let mut slot_of = BTreeMap::new();
         let first = align_usize(self.data.len(), 8) as u64;
         for (i, obj) in objs.iter().enumerate() {
-            if self.machine != NativeMachine::X86_64 {
-                break;
-            }
             let resolver = self.resolver_calls(obj);
             let gone = self.comdats.displaced(i, SectionFamily::Text);
             for reloc in super::comdat::live(&obj.text_relocs, &gone) {
-                if !is_x86_64_got_slot_ref(reloc.rtype) || resolver.calls.contains(&reloc.offset) {
+                if !is_got_reloc(self.machine, reloc.rtype)
+                    || resolver.calls.contains(&reloc.offset)
+                {
                     continue;
                 }
                 let Some(sym) = obj.symbols.get(reloc.sym_idx) else {
@@ -3846,6 +3845,11 @@ impl<'a> Link<'a> {
             || (section == NativeSymSection::Undef
                 && !self.defined.contains_key(name)
                 && self.absolute_defined.contains_key(name));
+        // An aarch64 pair to a defined symbol relaxes to `adrp` + `add`,
+        // which no page reaches for an absolute value.
+        if self.machine == NativeMachine::Aarch64 {
+            return absolute;
+        }
         let how = got_relax::got_use(&self.text, field, rtype);
         if defined {
             return how == got_relax::GotUse::Operand;
@@ -4004,10 +4008,13 @@ impl<'a> Link<'a> {
                     );
                     // `G + A` is the slot's distance from the GOT base.
                     let to_slot = NativeReloc {
-                        rtype: if reloc.rtype == R_X86_64_GOT64 {
-                            R_X86_64_GOTOFF64
-                        } else {
-                            R_X86_64_PC32
+                        rtype: match (self.machine, reloc.rtype) {
+                            (NativeMachine::X86_64, R_X86_64_GOT64) => R_X86_64_GOTOFF64,
+                            (NativeMachine::X86_64, _) => R_X86_64_PC32,
+                            (NativeMachine::Aarch64, R_AARCH64_ADR_GOT_PAGE) => {
+                                R_AARCH64_ADR_PREL_PG_HI21
+                            }
+                            (NativeMachine::Aarch64, _) => R_AARCH64_LDST64_ABS_LO12_NC,
                         },
                         ..*reloc
                     };

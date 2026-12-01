@@ -622,6 +622,9 @@ struct Program<'a> {
     /// memoization (`true` iff neither this function nor any transitive callee
     /// dereferences pointers or performs side effects).
     ctfe_memo_eligible: Vec<bool>,
+    /// CTFE mode: per function, the values that name an object or a function
+    /// defined in another unit, whose contents and effects are that unit's.
+    ctfe_foreign: Vec<alloc::collections::BTreeSet<ValueId>>,
 }
 
 impl<'a> Program<'a> {
@@ -640,11 +643,20 @@ impl<'a> Program<'a> {
             trace: false,
             ctfe: false,
             ctfe_memo_eligible: Vec::new(),
+            ctfe_foreign: Vec::new(),
         }
     }
 
     fn enable_ctfe(&mut self) {
         self.ctfe = true;
+        self.ctfe_foreign = (self.funcs.iter())
+            .map(|f| {
+                (f.extern_imm_data_refs.iter())
+                    .chain(&f.extern_imm_code_refs)
+                    .map(|&(v, _)| v)
+                    .collect()
+            })
+            .collect();
         let mut eligible: Vec<bool> = self
             .funcs
             .iter()
@@ -2118,6 +2130,13 @@ fn run_inst<H: Host>(
         Inst::Undef => {
             frame.regs[v as usize] = 0;
             return Ok(());
+        }
+        Inst::ImmData(_) | Inst::ImmCode(_)
+            if prog.ctfe && prog.ctfe_foreign[frame.func_idx].contains(&v) =>
+        {
+            return Err(C5Error::Runtime(
+                "CTFE: an object or a function of another unit".to_string(),
+            ));
         }
         Inst::ImmData(off) => {
             // Data-segment offset lands directly in the

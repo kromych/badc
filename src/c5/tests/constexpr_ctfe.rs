@@ -769,3 +769,24 @@ fn ctfe_does_not_run_an_intrinsic_that_reads_the_machine() {
     );
     assert_eq!(body.matches(" Call {").count(), 2, "{body}");
 }
+
+/// An object defined in another unit is that unit's: a function that reads
+/// one and writes another keeps its call, where the evaluation had read the
+/// first as zero, skipped the store and deleted the call.
+#[test]
+fn ctfe_does_not_touch_another_units_objects() {
+    let src = "\
+        extern int flag;\n\
+        extern int out;\n\
+        __attribute__((noinline)) static void touch(void) { if (flag) out = 1; }\n\
+        int main(void) { touch(); return out; }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    assert!(
+        main_fn
+            .insts
+            .iter()
+            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+        "touch() stays a call"
+    );
+}

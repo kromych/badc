@@ -9561,11 +9561,9 @@ void pull(void) {\n\
                 .filter(|l| l.contains("Load {") && l.contains(disp) && !l.ends_with("-> -"))
                 .count()
         };
-        // `x` and `y` pair into one `V128` load at `disp=0,`; `bi`'s copy
-        // moves before the loop, leaving `bj`'s alone in the body.
-        assert_eq!(live("disp=0,"), 1, "{target:?} disp=0,\n{dump}");
-        assert_eq!(live("disp=8,"), 0, "{target:?} disp=8,\n{dump}");
-        assert_eq!(live("disp=16,"), 1, "{target:?} disp=16,\n{dump}");
+        for disp in ["disp=0,", "disp=8,", "disp=16,"] {
+            assert_eq!(live(disp), 1, "{target:?} {disp}\n{dump}");
+        }
         assert_eq!(live("disp=48,"), 1, "{target:?}\n{dump}");
     }
 }
@@ -11003,13 +11001,14 @@ double one(const double *x) { double t = x[0]; return reals(1, 2, 3, 4, 5, 6, 7,
     assert_eq!(insns.iter().filter(moves).count(), 0, "{insns:x?}");
 }
 
-/// Straight-line (SLP) vectorization pairs `nbody`'s adjacent `x`/`y` and
-/// `vx`/`vy` double lanes into `V128` loads, FMAs, and stores on both targets,
-/// sharing `[dx, dy]` between `bi` and `bj` and coalescing the accumulator
-/// on AArch64 without extra `mov.16b` copies.
+/// Straight-line (SLP) vectorization pairs aligned 64-byte `body` structs'
+/// adjacent `x`/`y` and `vx`/`vy` double lanes into `V128` loads, FMAs, and
+/// stores on both targets without extra `mov.16b` copies on AArch64, while
+/// skipping 2-lane SLP on odd-stride 56-byte array elements that would split
+/// cache lines across consecutive elements.
 #[test]
 fn slp_pairs_nbody_velocity_and_position_updates_on_both_targets() {
-    const SRC: &str = "struct body { double x, y, z, vx, vy, vz, mass; };\n\
+    const SRC: &str = "struct body { double x, y, z, pad, vx, vy, vz, mass; };\n\
 double sqrt(double);\n\
 void advance(struct body *b, int n, double dt) {\n\
     for (int i = 0; i < n; i++) {\n\
@@ -11048,6 +11047,22 @@ void advance(struct body *b, int n, double dt) {\n\
             .filter(|l| l.contains("VecBinop { op=Fsub, lane=F64, bytes=16"))
             .count();
         assert_eq!(fsub_vec, 1, "{target:?}\n{dump}");
+    }
+    // Odd 56-byte element stride (`56 % 16 != 0`) keeps 2-lane stores scalar.
+    const ODD_STRIDE_SRC: &str = "struct body_odd { double x, y, z, vx, vy, vz, mass; };\n\
+void step_odd(struct body_odd *b, int n, double dt) {\n\
+    for (int i = 0; i < n; i++) {\n\
+        b[i].x += dt * b[i].vx;\n\
+        b[i].y += dt * b[i].vy;\n\
+        b[i].z += dt * b[i].vz;\n\
+    }\n\
+}\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let odd_dump = ssa_dump_for(ODD_STRIDE_SRC, "step_odd", target, true);
+        assert!(
+            !odd_dump.contains("kind=V128"),
+            "odd 56-byte stride must stay scalar on {target:?}:\n{odd_dump}"
+        );
     }
     // On AArch64, the accumulating `fmla` / `fmls` rows coalesce their
     // destination with the loaded `V128` accumulator, emitting zero `orr`
@@ -11669,11 +11684,13 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
                 "scale_bias_f64_may_alias",
                 "sdiv_pow2_i32",
                 "header_iv_extend",
+                "global_step4_i32",
             ],
             &[
                 "zext_iv_high_bits",
                 "i32_cast_cond_wrap",
                 "cmp32_long_bound",
+                "global_overlap_i32",
             ],
         ),
         (
@@ -11686,6 +11703,9 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
                 "blend_gt_s32",
                 "blend_hi_u32",
                 "iv_affine_i32",
+                "count_zero_u8",
+                "sum_u8_to_i64",
+                "horner_deg4_f64",
             ],
             &[],
         ),

@@ -136,6 +136,13 @@ pub(crate) enum Effect {
     Unknown,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SweepRel {
+    Disjoint,
+    SameObjectDiff(i128),
+    Unknown,
+}
+
 /// The `[start, end)` data image spans of the unit's defined file-scope
 /// objects, sorted: each lies whole in one section of every output.
 pub(crate) fn data_objects(program: &crate::c5::program::Program) -> Vec<(i64, i64)> {
@@ -568,6 +575,82 @@ impl<'o> Alias<'o> {
         let size = (end - start) as i128;
         sum_bounds(a.form.c, &span).is_some_and(|(lo, hi)| lo >= 0 && hi + a.width as i128 <= size)
     }
+
+    pub(crate) fn sweep_rel(
+        &self,
+        func: &FunctionSsa,
+        (ba, disp_a, block_a, write_a): (ValueId, i64, BlockId, bool),
+        (bb, disp_b, block_b, write_b): (ValueId, i64, BlockId, bool),
+    ) -> SweepRel {
+        let peel = |mut v: ValueId, mut off: i128| -> (ValueId, i128) {
+            for _ in 0..MAX_DEPTH {
+                match func.insts.get(v as usize) {
+                    Some(&Inst::Copy {
+                        value,
+                        is_fp: false,
+                    }) => v = value,
+                    Some(&Inst::BinopI {
+                        op: BinOp::Add,
+                        lhs,
+                        rhs_imm,
+                    }) => {
+                        off += i128::from(rhs_imm);
+                        v = lhs;
+                    }
+                    Some(&Inst::BinopI {
+                        op: BinOp::Sub,
+                        lhs,
+                        rhs_imm,
+                    }) => {
+                        off -= i128::from(rhs_imm);
+                        v = lhs;
+                    }
+                    _ => break,
+                }
+            }
+            (v, off)
+        };
+        let (ra, oa) = peel(ba, i128::from(disp_a));
+        let (rb, ob) = peel(bb, i128::from(disp_b));
+        if ra == rb {
+            return SweepRel::SameObjectDiff(ob - oa);
+        }
+        match (func.insts.get(ra as usize), func.insts.get(rb as usize)) {
+            (Some(&Inst::LocalAddr(sa)), Some(&Inst::LocalAddr(sb))) => {
+                return if sa == sb {
+                    SweepRel::SameObjectDiff(ob - oa)
+                } else {
+                    SweepRel::Disjoint
+                };
+            }
+            (Some(&Inst::LocalAddr(_)), Some(&Inst::ImmData(_)))
+            | (Some(&Inst::ImmData(_)), Some(&Inst::LocalAddr(_))) => {
+                return SweepRel::Disjoint;
+            }
+            (Some(&Inst::ImmData(ka)), Some(&Inst::ImmData(kb)))
+                if !self.bound.get(ra as usize).copied().unwrap_or(true)
+                    && !self.bound.get(rb as usize).copied().unwrap_or(true) =>
+            {
+                if let (Some(obj_a), Some(obj_b)) = (self.object_of(ka), self.object_of(kb)) {
+                    return if obj_a != obj_b {
+                        SweepRel::Disjoint
+                    } else {
+                        SweepRel::SameObjectDiff((i128::from(kb) + ob) - (i128::from(ka) + oa))
+                    };
+                }
+            }
+            _ => {}
+        }
+        if (write_a || write_b) && !self.restrict_sets.is_empty() {
+            let sa = self.slice(func, ba, disp_a, 1, block_a, write_a);
+            let sb = self.slice(func, bb, disp_b, 1, block_b, write_b);
+            if self.is_restrict_apart(func, &sa, &sb) || self.is_restrict_apart(func, &sb, &sa) {
+                return SweepRel::Disjoint;
+            }
+        }
+        SweepRel::Unknown
+    }
+
     /// Whether `r`'s base address lies in an address-only `restrict` parameter
     /// closure `S_p` (C17 6.7.3.1p3-4) while `other` has an independent base
     /// and no term in `S_p`.

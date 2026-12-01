@@ -107,6 +107,20 @@ __attribute__((noinline)) int restrict_phi_based_on(
     return q[d];
 }
 
+int g_overlap_buf[48];
+
+__attribute__((noinline)) void global_overlap_i32(void) {
+    for (int i = 0; i < 32; i++) {
+        g_overlap_buf[i + 2] = g_overlap_buf[i] + 1;
+    }
+}
+
+__attribute__((noinline)) void global_step4_i32(void) {
+    for (int i = 0; i < 32; i++) {
+        g_overlap_buf[i + 4] = g_overlap_buf[i] + 3;
+    }
+}
+
 int main(void) {
     float fa[40], fb[40], fc[40];
     for (int i = 0; i < 40; i++) {
@@ -198,6 +212,26 @@ int main(void) {
     int rbuf[4] = { 0, 0, 0, 0 };
     int side = 0;
     if (restrict_phi_based_on(&rbuf[2], &rbuf[0], &side) != 2 || side != 1) return 82;
+
+    int gref[48];
+    for (int i = 0; i < 48; i++) {
+        g_overlap_buf[i] = i * 5;
+        gref[i] = i * 5;
+    }
+    global_overlap_i32();
+    for (volatile int i = 0; i < 32; i++) {
+        gref[i + 2] = gref[i] + 1;
+    }
+    for (int i = 0; i < 48; i++) {
+        if (g_overlap_buf[i] != gref[i]) return 90;
+    }
+    global_step4_i32();
+    for (volatile int i = 0; i < 32; i++) {
+        gref[i + 4] = gref[i] + 3;
+    }
+    for (int i = 0; i < 48; i++) {
+        if (g_overlap_buf[i] != gref[i]) return 91;
+    }
 
     return 0;
 }

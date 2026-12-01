@@ -541,6 +541,10 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
                     i += 1;
                     continue;
                 }
+                if vf == 2 && has_unaligned_elem_stride(ctx.func, base, vec_bytes) {
+                    i += 1;
+                    continue;
+                }
                 let align = if a0 >= vec_bytes { 0 } else { a0 };
                 let stores: Vec<ValueId> = (0..vf).map(|k| list[i + k].id).collect();
                 let values: Vec<ValueId> = (0..vf).map(|k| list[i + k].value).collect();
@@ -567,6 +571,36 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
     }
     seeds.sort_by_key(|s| s.pos_store);
     seeds
+}
+
+fn has_unaligned_elem_stride(func: &FunctionSsa, addr: ValueId, vec_bytes: u8) -> bool {
+    let vb = i64::from(vec_bytes);
+    let check_mul = |term: ValueId| -> bool {
+        match func.insts.get(term as usize) {
+            Some(&Inst::Binop {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            }) => match (func.insts.get(lhs as usize), func.insts.get(rhs as usize)) {
+                (Some(&Inst::Imm(s)), _) | (_, Some(&Inst::Imm(s))) => s != 0 && s % vb != 0,
+                _ => false,
+            },
+            Some(&Inst::BinopI {
+                op: BinOp::Mul,
+                rhs_imm: s,
+                ..
+            }) => s != 0 && s % vb != 0,
+            _ => false,
+        }
+    };
+    match func.insts.get(addr as usize) {
+        Some(&Inst::Binop {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+        }) => check_mul(lhs) || check_mul(rhs),
+        _ => false,
+    }
 }
 
 fn all_distinct(lanes: &[ValueId]) -> bool {

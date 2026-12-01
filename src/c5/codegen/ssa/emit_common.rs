@@ -3811,6 +3811,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             let vec_opts = super::super::passes::vectorize::Options {
                 target,
                 x86_features,
+                fixed_regs: native.fixed_regs,
                 strict_align: native.strict_align,
                 no_fp_regs: native.no_fp_regs || program.no_fp_regs,
                 loops: native.vectorize_loops,

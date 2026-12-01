@@ -4,6 +4,7 @@ pub(crate) mod loop_vec;
 pub(crate) mod slp;
 pub(crate) mod target_ops;
 
+use crate::c5::codegen::FixedRegs;
 use crate::c5::ir::{FunctionSsa, Terminator};
 use crate::c5::{Target, X86Features};
 
@@ -11,6 +12,7 @@ use crate::c5::{Target, X86Features};
 pub(crate) struct Options {
     pub target: Target,
     pub x86_features: X86Features,
+    pub fixed_regs: FixedRegs,
     pub strict_align: bool,
     pub no_fp_regs: bool,
     pub loops: bool,

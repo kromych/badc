@@ -640,3 +640,48 @@ pub(crate) fn lower_horiz_int_reduce(
         byte_shift16,
     })
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ByteWidenAccPlan {
+    X86Sad {
+        psadbw: u32,
+        add_i64: BinPlan,
+    },
+    A64Uadalp {
+        uaddlp_8: u32,
+        uaddlp_16: u32,
+        uadalp_32: u32,
+    },
+}
+
+impl ByteWidenAccPlan {
+    pub(crate) fn cost(self) -> i32 {
+        match self {
+            ByteWidenAccPlan::X86Sad { .. } => 2,
+            ByteWidenAccPlan::A64Uadalp { .. } => 3,
+        }
+    }
+}
+
+pub(crate) fn lower_byte_widen_acc(
+    target: Target,
+    x86: X86Features,
+    bytes: u8,
+) -> Option<ByteWidenAccPlan> {
+    if target.is_x86_64() {
+        let psadbw = simd::find(target, x86, Sem::SadBytes, Form::Vv, bytes)?;
+        let add_i64 = lower_binop(target, x86, VecLane::I64, bytes, BinOp::Add)?;
+        return Some(ByteWidenAccPlan::X86Sad { psadbw, add_i64 });
+    }
+    if target.is_aarch64() && bytes == 16 {
+        let uaddlp_8 = simd::find(target, x86, Sem::PairAddLong(1, false), Form::V, 16)?;
+        let uaddlp_16 = simd::find(target, x86, Sem::PairAddLong(2, false), Form::V, 16)?;
+        let uadalp_32 = simd::find(target, x86, Sem::PairAddLongAcc(4, false), Form::Vv, 16)?;
+        return Some(ByteWidenAccPlan::A64Uadalp {
+            uaddlp_8,
+            uaddlp_16,
+            uadalp_32,
+        });
+    }
+    None
+}

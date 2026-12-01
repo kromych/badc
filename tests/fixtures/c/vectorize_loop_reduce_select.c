@@ -66,6 +66,45 @@ __attribute__((noinline)) void iv_affine_i32(int *restrict out, int lo, int hi) 
     }
 }
 
+__attribute__((noinline)) int count_zero_u8(const unsigned char *a, int n) {
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        if (!a[i]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+__attribute__((noinline)) long long sum_u8_to_i64(
+    const unsigned char *a,
+    int n,
+    long long init
+) {
+    long long s = init;
+    for (int i = 0; i < n; i++) {
+        s += a[i];
+    }
+    return s;
+}
+
+__attribute__((noinline)) double horner_deg4_f64(
+    const double *restrict xs,
+    const double *restrict c
+) {
+    double acc = 0.0;
+    for (int i = 0; i < 32; i++) {
+        double x = xs[i];
+        double r = c[4];
+        r = r * x + c[3];
+        r = r * x + c[2];
+        r = r * x + c[1];
+        r = r * x + c[0];
+        acc += r;
+    }
+    return acc;
+}
+
 int main(void) {
     int ia[68];
     unsigned int ua[68];
@@ -124,6 +163,40 @@ int main(void) {
         if (iv0[k] != k * 5 + 11) return 40;
         if (ivn[k] != (k - 9) * 5 + 11) return 41;
     }
+
+    unsigned char bytes[100];
+    for (int k = 0; k < 100; k++) {
+        bytes[k] = (k % 3 == 0 || k % 7 == 0) ? 0u : (unsigned char)(200 + (k & 55));
+    }
+    int blens[6] = { 0, 1, 15, 16, 32, 99 };
+    for (int t = 0; t < 6; t++) {
+        int n = blens[t];
+        int exp_c = 0;
+        long long exp_bs = 1000LL;
+        for (volatile int i = 0; i < n; i++) {
+            if (!bytes[i]) exp_c++;
+            exp_bs += bytes[i];
+        }
+        if (count_zero_u8(bytes, n) != exp_c) return 50;
+        if (sum_u8_to_i64(bytes, n, 1000LL) != exp_bs) return 51;
+    }
+
+    double hxs[32];
+    double hcoef[5] = { 1.25, -0.5, 0.75, -0.125, 0.0625 };
+    for (int i = 0; i < 32; i++) {
+        hxs[i] = -1.0 + (double)i * 0.0625;
+    }
+    double hexp = 0.0;
+    for (volatile int i = 0; i < 32; i++) {
+        double x = hxs[i];
+        double r = hcoef[4];
+        r = r * x + hcoef[3];
+        r = r * x + hcoef[2];
+        r = r * x + hcoef[1];
+        r = r * x + hcoef[0];
+        hexp += r;
+    }
+    if (horner_deg4_f64(hxs, hcoef) != hexp) return 60;
 
     return 0;
 }

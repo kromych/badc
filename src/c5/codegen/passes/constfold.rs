@@ -1166,6 +1166,14 @@ pub(crate) struct AddrFacts {
     weak_tls: Vec<(i64, i64)>,
 }
 
+impl AddrFacts {
+    /// Whether the function at `pc` is defined in this unit and not weak, so
+    /// its address compares unequal to a null pointer.
+    pub(crate) fn code_is_nonnull(&self, pc: usize) -> bool {
+        self.nonnull_code_pcs.contains(&pc)
+    }
+}
+
 pub(crate) fn addr_facts(program: &crate::c5::program::Program) -> AddrFacts {
     use crate::c5::token::Token;
     let mut facts = AddrFacts {

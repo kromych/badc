@@ -598,3 +598,127 @@ fn ipsccp_ctfe_does_not_fold_pointer_returning_helpers() {
     );
     assert_eq!(run_c23(src), 0);
 }
+
+/// A weak definition may be replaced at link time by a strong one in another
+/// object, so neither its result nor an evaluation that reaches it through a
+/// strong caller is a constant of this unit.
+#[test]
+fn ipsccp_keeps_the_calls_that_reach_a_weak_definition() {
+    let src = "\
+        __attribute__((weak, noinline)) int pick(int x) { return x + 1; }\n\
+        __attribute__((noinline)) static int twice(int x) { return 2 * pick(x); }\n\
+        int main(void) { return pick(41) + twice(41); }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let calls: Vec<&str> = main_fn
+        .insts
+        .iter()
+        .filter_map(|inst| match inst {
+            crate::c5::ir::Inst::Call { target_pc, .. } => funcs
+                .iter()
+                .find(|f| f.ent_pc == *target_pc)
+                .map(|f| f.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, ["pick", "twice"], "both calls stay");
+}
+
+/// The size of an `Inst::Mcpy` is its byte count: a copy of more bytes than
+/// the callee has values is evaluated, and the evaluation folds the call.
+#[test]
+fn ctfe_evaluates_a_copy_larger_than_the_frame() {
+    let src = "\
+        struct big { int a[1024]; };\n\
+        __attribute__((noinline)) static int f(int k) {\n\
+            struct big x = {{0}};\n\
+            x.a[k] = 7;\n\
+            struct big y = x;\n\
+            return y.a[k];\n\
+        }\n\
+        int main(void) { return f(3); }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let f = funcs.iter().find(|f| f.name == "f").expect("f");
+    assert!(
+        f.insts
+            .iter()
+            .any(|i| matches!(i, crate::c5::ir::Inst::Mcpy { size: 4096, .. })),
+        "the copy reaches the evaluation"
+    );
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    assert!(
+        !main_fn
+            .insts
+            .iter()
+            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+        "f(3) folds"
+    );
+}
+
+/// A zero-initialized object lies past the initialized bytes of the image;
+/// it is still a mutable object the evaluation does not read, so a call
+/// that reads one keeps its call.
+#[test]
+fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
+    let src = "\
+        static long table[180];\n\
+        __attribute__((noinline)) static long sum3(long a, int k) {\n\
+            long s = a + k;\n\
+            for (int i = 0; i < 3; i++) s += table[i];\n\
+            return s;\n\
+        }\n\
+        long ext(long p) { return sum3(p, 3); }\n\
+        int main(void) {\n\
+            for (int i = 0; i < 180; i++) table[i] = i + 1;\n\
+            return (int)ext(7);\n\
+        }\n";
+    let (_prog, funcs, _rewrites) = compile_and_ipsccp(src);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    assert!(
+        main_fn
+            .insts
+            .iter()
+            .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
+        "ext(7) reads `table` and stays a call"
+    );
+}
+
+/// A bit-field store into an uninitialized word leaves the word's other bits
+/// indeterminate and the field defined, so a branch on the field read back
+/// is no branch the solver may settle: the loop keeps its exit test.
+#[test]
+fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
+    let src = "\
+        struct bits { int s : 11; unsigned u : 13; };\n\
+        static long long nums[24];\n\
+        static void fill(void) {\n\
+            unsigned long long s = 0x9E3779B97F4A7C15ULL;\n\
+            for (int i = 0; i < 24; i++) {\n\
+                s = s * 6364136223846793005ULL + 1442695040888963407ULL;\n\
+                nums[i] = (long long)s;\n\
+            }\n\
+        }\n\
+        static int places(void) {\n\
+            struct bits b, vb;\n\
+            for (int i = 0; i < 24; i++) {\n\
+                volatile int vd = 3;\n\
+                b.s = vb.s = (int)nums[i];\n\
+                b.s /= 3;\n\
+                vb.s /= vd;\n\
+                if (b.s != vb.s) return 1;\n\
+            }\n\
+            return 0;\n\
+        }\n\
+        int main(void) { fill(); return places(); }\n";
+    let (body, _) = super::codegen::optimized_function_with(
+        src,
+        "main",
+        Target::LinuxAarch64,
+        CompileOptions::default(),
+    );
+    assert_eq!(
+        body.matches("op=lt").count(),
+        2,
+        "both loops keep their exit tests:\n{body}"
+    );
+}

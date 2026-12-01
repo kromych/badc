@@ -173,6 +173,8 @@ struct Memory {
     ctfe_arg_is_addr: Vec<bool>,
     /// CTFE mode: whether the most recently returned scalar carried address provenance.
     ctfe_ret_is_addr: bool,
+    /// CTFE mode: entry pcs of the definitions the link may replace.
+    ctfe_replaceable: alloc::collections::BTreeSet<usize>,
     /// CTFE mode: memory byte offsets currently holding a stored address so
     /// loads from stack slots preserve address provenance.
     ctfe_addr_slots: alloc::collections::BTreeSet<usize>,
@@ -252,6 +254,7 @@ impl Memory {
             ctfe_arg_is_addr: Vec::new(),
             ctfe_ret_is_addr: false,
             ctfe_addr_slots: alloc::collections::BTreeSet::new(),
+            ctfe_replaceable: alloc::collections::BTreeSet::new(),
         };
         let base = stdio;
         for i in 0..3 {
@@ -1204,6 +1207,41 @@ pub(crate) struct CtfeConfig<'a> {
     pub call_depth_limit: usize,
     pub mutable_data_ranges: &'a [(usize, usize)],
     pub arg_is_addr: &'a [bool],
+    /// Entry pcs of the definitions the link may replace: a weak one, or an
+    /// interposable one in a shared object. The body here need not be the
+    /// one that runs, so the evaluation stops at a call to one.
+    pub replaceable: &'a alloc::collections::BTreeSet<usize>,
+    /// The end of the static image: the zero-filled objects past the
+    /// initialized bytes read as zeros inside it, not from the stack.
+    pub static_end: usize,
+}
+
+/// The static objects in an image of `image_end` bytes an evaluation must
+/// not read, as `[lo, hi)` byte ranges. An object of static storage duration
+/// that is neither `const` nor `constexpr` can change at run time (a
+/// file-scope compound literal included, C17 6.5.2.5p5), so its
+/// translation-time bytes are no constant. An object not yet placed in the
+/// image lies past its end, where a read fails the evaluation.
+pub(crate) fn ctfe_mutable_objects(
+    symbols: &[crate::c5::symbol::Symbol],
+    image_end: usize,
+    size_of: impl Fn(&crate::c5::symbol::Symbol) -> usize,
+) -> Vec<(usize, usize)> {
+    use crate::c5::token::Token;
+    symbols
+        .iter()
+        .filter(|s| {
+            s.class == Token::Glo as i64
+                && s.defined_here
+                && !s.is_thread_local
+                && !s.is_alias
+                && !s.storage_is_const
+                && !s.is_constexpr
+        })
+        .map(|s| (s.val.max(0) as usize, size_of(s)))
+        .filter(|&(start, size)| size > 0 && start + size <= image_end)
+        .map(|(start, size)| (start, start + size))
+        .collect()
 }
 
 /// Pure, no-I/O host used during CTFE.
@@ -1260,10 +1298,12 @@ pub(crate) fn run_ctfe_call(
         ))
     })?;
     let mut img = data.to_vec();
+    img.resize(img.len().max(cfg.static_end), 0);
     let stdio = reserve_stdio(&mut img);
     let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_replaceable = cfg.replaceable.clone();
     mem.ctfe_steps_left = Some(cfg.step_limit);
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
     mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
@@ -1298,10 +1338,12 @@ pub(crate) fn run_ctfe_agg_call(
         ))
     })?;
     let mut img = data.to_vec();
+    img.resize(img.len().max(cfg.static_end), 0);
     let stdio = reserve_stdio(&mut img);
     let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
+    mem.ctfe_replaceable = cfg.replaceable.clone();
     mem.ctfe_steps_left = Some(cfg.step_limit);
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
     let mut host = CtfeHost;
@@ -1483,6 +1525,12 @@ fn run_func<H: Host>(
         Vec::new()
     };
     let func = &prog.funcs[link.func_idx];
+    if prog.ctfe && mem.ctfe_replaceable.contains(&func.ent_pc) {
+        return Err(C5Error::Runtime(format!(
+            "CTFE: `{}` is a definition the link may replace",
+            func.name
+        )));
+    }
     // Intra-VM CTFE memoization for transitively pure scalar functions (no
     // pointer memory ops in this function or any transitive callee).
     let can_memo = prog.ctfe

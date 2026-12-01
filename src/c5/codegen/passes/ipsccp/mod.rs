@@ -17,7 +17,6 @@ use crate::c5::ir::{
     BinOp, BlockId, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, Terminator, ValueId,
 };
 use crate::c5::program::Program;
-use crate::c5::token::Token;
 use crate::c5::vm::{self, CtfeConfig, eval};
 
 mod lattice;
@@ -111,13 +110,14 @@ struct FuncState {
     ctfe_folded: BTreeSet<ValueId>,
     raw_i64_params: u64,
     extern_data_vals: BTreeSet<ValueId>,
-    extern_code_vals: BTreeSet<ValueId>,
     closed_callers: bool,
-    non_interposable: bool,
+    /// The body here is the one every call reaches: the definition is
+    /// neither weak nor interposable.
+    binds_here: bool,
 }
 
 impl FuncState {
-    fn new(func: &FunctionSsa, closed_callers: bool, non_interposable: bool) -> Self {
+    fn new(func: &FunctionSsa, closed_callers: bool, binds_here: bool) -> Self {
         let n_insts = func.insts.len();
         let n_blocks = func.blocks.len();
         let mut inst_block = vec![0u32; n_insts];
@@ -160,8 +160,6 @@ impl FuncState {
         };
         let extern_data_vals: BTreeSet<ValueId> =
             func.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
-        let extern_code_vals: BTreeSet<ValueId> =
-            func.extern_imm_code_refs.iter().map(|&(v, _)| v).collect();
 
         Self {
             block_exec: vec![false; n_blocks],
@@ -180,9 +178,8 @@ impl FuncState {
             ctfe_folded: BTreeSet::new(),
             raw_i64_params,
             extern_data_vals,
-            extern_code_vals,
             closed_callers,
-            non_interposable,
+            binds_here,
         }
     }
 }
@@ -190,7 +187,9 @@ impl FuncState {
 struct Solver<'a> {
     funcs: &'a [FunctionSsa],
     ent_pc_to_idx: BTreeMap<usize, usize>,
-    weak_code_pcs: BTreeSet<usize>,
+    /// Which code addresses are not null: functions defined here, not weak.
+    addr_facts: super::constfold::AddrFacts,
+    replaceable: BTreeSet<usize>,
     states: Vec<FuncState>,
     cfg_worklist: Vec<(usize, BlockId)>,
     ssa_worklist: Vec<(usize, ValueId)>,
@@ -199,6 +198,7 @@ struct Solver<'a> {
     data: &'a [u8],
     const_data: ConstData<'a>,
     mutable_ranges: Vec<(usize, usize)>,
+    static_end: usize,
     target: Target,
 }
 
@@ -210,12 +210,6 @@ impl<'a> Solver<'a> {
             .map(|(i, f)| (f.ent_pc, i))
             .collect();
         let escaping = escaping_functions(funcs, program, target);
-        let weak_code_pcs: BTreeSet<usize> = program
-            .symbols
-            .iter()
-            .filter(|s| s.is_weak && s.is_fun_entity())
-            .map(|s| s.val as usize)
-            .collect();
         let interposable: BTreeSet<usize> = if program.interposable_refs {
             program
                 .symbols
@@ -226,25 +220,19 @@ impl<'a> Solver<'a> {
         } else {
             BTreeSet::new()
         };
+        let replaceable: BTreeSet<usize> = program
+            .symbols
+            .iter()
+            .filter(|s| s.is_weak_definition() && s.is_fun_entity())
+            .map(|s| s.val as usize)
+            .chain(interposable)
+            .collect();
 
-        // Mutable global data ranges + relocated slots for CTFE read protection.
-        let mut mutable_ranges = Vec::new();
-        for s in &program.symbols {
-            if s.class == Token::Glo as i64
-                && s.defined_here
-                && !s.storage_is_const
-                && !s.is_constexpr
-                && !s.is_compound_literal
-                && !s.is_thread_local
-                && !s.is_alias
-            {
-                let start = s.val.max(0) as usize;
-                let size = s.data_byte_size.max(s.reserved_data_bytes).max(0) as usize;
-                if size > 0 && start + size <= program.data.len() {
-                    mutable_ranges.push((start, start + size));
-                }
-            }
-        }
+        // Mutable static objects and relocated slots, which CTFE does not read.
+        let static_end = program.image_len();
+        let mut mutable_ranges = vm::ctfe_mutable_objects(&program.symbols, static_end, |s| {
+            s.data_byte_size.max(s.reserved_data_bytes).max(0) as usize
+        });
         for r in &program.data_relocs {
             let off = r.data_offset as usize;
             mutable_ranges.push((off, off + 8));
@@ -265,12 +253,10 @@ impl<'a> Solver<'a> {
         let mut states = Vec::with_capacity(funcs.len());
         let mut cfg_worklist = Vec::new();
         for (fi, f) in funcs.iter().enumerate() {
-            let closed = f.is_internal
-                && !f.is_variadic
-                && !f.is_naked
-                && !escaping.contains(&f.ent_pc);
-            let non_interposable = f.is_internal || !interposable.contains(&f.ent_pc);
-            states.push(FuncState::new(f, closed, non_interposable));
+            let closed =
+                f.is_internal && !f.is_variadic && !f.is_naked && !escaping.contains(&f.ent_pc);
+            let binds_here = !replaceable.contains(&f.ent_pc);
+            states.push(FuncState::new(f, closed, binds_here));
             if !closed && !f.blocks.is_empty() {
                 cfg_worklist.push((fi, 0));
             }
@@ -279,7 +265,8 @@ impl<'a> Solver<'a> {
         Self {
             funcs,
             ent_pc_to_idx,
-            weak_code_pcs,
+            addr_facts: super::constfold::addr_facts(program),
+            replaceable,
             states,
             cfg_worklist,
             ssa_worklist: Vec::new(),
@@ -288,6 +275,7 @@ impl<'a> Solver<'a> {
             data: &program.data,
             const_data: ConstData::build(program),
             mutable_ranges,
+            static_end,
             target,
         }
     }
@@ -394,7 +382,7 @@ impl<'a> Solver<'a> {
         if callee.fenv_access
             || callee.is_naked
             || callee.is_variadic
-            || !self.states[callee_idx].non_interposable
+            || !self.states[callee_idx].binds_here
         {
             return None;
         }
@@ -411,6 +399,8 @@ impl<'a> Solver<'a> {
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &self.mutable_ranges,
             arg_is_addr,
+            replaceable: &self.replaceable,
+            static_end: self.static_end,
         };
         let res = vm::run_ctfe_call(
             self.funcs,
@@ -526,7 +516,7 @@ impl<'a> Solver<'a> {
         if !self.states[callee_idx].ret_dependents.contains(&(fi, v)) {
             self.states[callee_idx].ret_dependents.push((fi, v));
         }
-        let val = if simple_int_call && self.states[callee_idx].non_interposable {
+        let val = if simple_int_call && self.states[callee_idx].binds_here {
             self.states[callee_idx].ret_val
         } else {
             LatVal::Bottom
@@ -559,12 +549,10 @@ impl<'a> Solver<'a> {
                 }
             }
             Inst::ImmCode(pc) => {
-                if self.states[fi].extern_code_vals.contains(&v)
-                    || self.weak_code_pcs.contains(pc)
-                {
-                    LatVal::Bottom
-                } else {
+                if self.addr_facts.code_is_nonnull(*pc) {
                     LatVal::Addr(AddrConst::Code(*pc))
+                } else {
+                    LatVal::Bottom
                 }
             }
             Inst::ImmExtCode(binding) => LatVal::Addr(AddrConst::Import(*binding)),

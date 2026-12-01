@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 
 use super::super::diag::Code;
 use super::super::error::C5Error;
-use super::super::token::{Token, Ty};
+use super::super::token::Ty;
 use super::Compiler;
 use super::const_expr::{ConstAddr, ConstRoot, ConstVal};
 use super::types::{
@@ -304,28 +304,16 @@ impl Compiler {
             raw_args.push(encoded);
         }
 
-        // Collect byte ranges of mutable globals/statics so CTFE cannot read them.
-        let mut mutable_ranges: Vec<(usize, usize)> = Vec::new();
-        for s in &self.symbols {
-            if s.class == Token::Glo as i64
-                && s.defined_here
-                && !s.storage_is_const
-                && !s.is_constexpr
-                && !s.is_compound_literal
-                && !s.is_thread_local
-                && !s.is_alias
-            {
-                let start = s.val.max(0) as usize;
-                let size = if s.data_byte_size > 0 {
+        // Mutable static objects and relocated slots, which CTFE does not read.
+        let static_end = self.data.len();
+        let mut mutable_ranges =
+            super::super::vm::ctfe_mutable_objects(&self.symbols, static_end, |s| {
+                if s.data_byte_size > 0 {
                     s.data_byte_size as usize
                 } else {
                     self.object_storage_bytes(s.type_, s.array_size).max(0) as usize
-                };
-                if size > 0 && start + size <= self.data.len() {
-                    mutable_ranges.push((start, start + size));
                 }
-            }
-        }
+            });
         // Reject reads of unrelocated pointer slots in `self.data`.
         for r in &self.data_relocs {
             let off = r.data_offset as usize;
@@ -387,11 +375,19 @@ impl Compiler {
             .flat_map(|g| g.iter().cloned())
             .collect();
 
+        let replaceable: alloc::collections::BTreeSet<usize> = self
+            .symbols
+            .iter()
+            .filter(|s| s.is_weak_definition() && s.is_fun_entity())
+            .map(|s| s.val as usize)
+            .collect();
         let cfg = super::super::vm::CtfeConfig {
             step_limit: CTFE_STEP_LIMIT,
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
             arg_is_addr: &[],
+            replaceable: &replaceable,
+            static_end,
         };
         if is_struct_value_ty(ret_ty) {
             let ret_size = self.size_of_type(ret_ty);

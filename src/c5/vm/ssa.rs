@@ -1183,7 +1183,7 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
         Inst::Mcpy { dst, src, size, .. } => {
             let d = frame.regs[*dst as usize] as usize;
             let s = frame.regs[*src as usize] as usize;
-            let sz = frame.regs[*size as usize].max(0) as usize;
+            let sz = (*size).max(0) as usize;
             let copied: Vec<usize> = mem
                 .ctfe_addr_slots
                 .range(s..s.saturating_add(sz))

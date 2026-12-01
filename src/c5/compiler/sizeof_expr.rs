@@ -653,14 +653,14 @@ impl Compiler {
     /// SSA folds; otherwise the conservative 0 stands.
     pub(super) fn parse_constant_p_builtin(&mut self) -> Result<(), C5Error> {
         // The call dispatch consumed `__builtin_constant_p (`.
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         if self.unevaluated(Self::eval_constant_p_operand)? == 1 {
             self.emit_imm(1);
             self.ty = Ty::Int as i64;
             self.ast_emit_int_lit(1, self.ty);
             return Ok(());
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
         if self.lex.tk != ')' {
             return Err(

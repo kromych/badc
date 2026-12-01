@@ -167,6 +167,10 @@ pub(crate) struct Limits {
     pub(crate) cap: u32,
     pub(crate) stack: StackGrowth,
     pub(crate) repacked: bool,
+    /// A callee marked `inline` stays a candidate past a caller's code
+    /// budget. Unset, only an `always_inline` one does: a later run takes
+    /// callees another pass shrank, which the source asked nothing of.
+    pub(crate) marked_past_budget: bool,
 }
 
 impl StackGrowth {
@@ -236,6 +240,9 @@ struct SlotPlacement<'a> {
     cycle_budget: &'a mut BTreeMap<usize, usize>,
     /// The widest vector one load or store moves: 32 bytes on x86-64.
     whole_vector: u32,
+    /// Instructions the caller's optional splices may still add, when a
+    /// run holds them to [`CALLER_INST_BUDGET`] splice by splice.
+    room: Option<usize>,
 }
 
 impl SlotPlacement<'_> {
@@ -3911,6 +3918,28 @@ fn inline_caller(
             }
         }
     }
+    // A site whose callee no longer fits the caller's room stays a call.
+    if let Some(room) = placement.room.as_mut() {
+        for block in &caller.blocks {
+            for pc in block.inst_range.clone() {
+                if let Inst::Call { target_pc, .. } = &caller.insts[pc as usize]
+                    && let Some(c) = callees.get(target_pc)
+                    && !c.is_always_inline
+                    && c.blocks.len() == 1
+                    && !facts[target_pc].needs_reloc
+                    && !over_budget.contains(&pc)
+                {
+                    let size = emitted_inst_count(c);
+                    match room.checked_sub(size) {
+                        Some(left) => *room = left,
+                        None => {
+                            over_budget.insert(pc);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let mut spliced_optional: Vec<usize> = Vec::new();
     let mut tape;
     // `remap[old_id]` is the new ValueId in the spliced caller. An
@@ -4352,6 +4381,14 @@ fn splice_multi_block(
                     // The region backing the callee's relocated slots,
                     // shared across call sites when sound (see
                     // `CallerRegions`).
+                    if !c.is_always_inline
+                        && let Some(room) = placement.room.as_mut()
+                    {
+                        match room.checked_sub(emitted_inst_count(c)) {
+                            Some(left) => *room = left,
+                            None => continue,
+                        }
+                    }
                     let region_base = if needed > 0 {
                         let key = splice_region_key(
                             caller.ent_pc,
@@ -4413,17 +4450,25 @@ fn splice_multi_block(
 /// each parser-symbol index defined here as a function to its ent_pc
 /// (see `devirtualize_indirect_calls`). `escaping` names the functions
 /// reachable other than through the `Inst::Call` sites in `funcs`.
+///
+/// `baseline` holds each function's emitted size before the lowering's
+/// first inline run, by entry pc; a function it lacks is entered at its
+/// size now. [`CALLER_INST_BUDGET`] counts from it, so a lowering that
+/// inlines again spends the same budget, not a fresh one.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     funcs: &mut [FunctionSsa],
     Limits {
         cap,
         stack,
         repacked,
+        marked_past_budget,
     }: Limits,
     abi: Abi,
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
     escaping: &BTreeSet<usize>,
+    baseline: &mut BTreeMap<usize, usize>,
     sink: &mut Sink,
 ) {
     #[cfg(feature = "codegen_test")]
@@ -4456,7 +4501,13 @@ pub(crate) fn run(
         .iter()
         .map(|f| lasting_cells(f, &live_inst_mask(f), true, 0))
         .collect();
-    let orig_insts: Vec<usize> = funcs.iter().map(emitted_inst_count).collect();
+    let orig_insts: Vec<usize> = (funcs.iter())
+        .map(|f| {
+            *baseline
+                .entry(f.ent_pc)
+                .or_insert_with(|| emitted_inst_count(f))
+        })
+        .collect();
     let sccs = call_graph_sccs(funcs);
     let cyclic = &sccs.cyclic;
     let mut regions: BTreeMap<usize, CallerRegions> = BTreeMap::new();
@@ -4567,7 +4618,8 @@ pub(crate) fn run(
             // The two caller gates below are predicates over the candidate
             // body alone, so each combination they select is one shared pool
             // rather than a per-caller copy of the candidate map.
-            let marked = |c: &FunctionSsa| c.is_inline;
+            let marked =
+                |c: &FunctionSsa| c.is_always_inline || (marked_past_budget && c.is_inline);
             let frame_free =
                 |c: &FunctionSsa| c.is_always_inline || facts[&c.ent_pc].frame_cost == 0;
             let pools = [
@@ -4674,6 +4726,10 @@ pub(crate) fn run(
                         } else {
                             16
                         },
+                        room: (!marked_past_budget).then(|| {
+                            (orig_insts[fi] + CALLER_INST_BUDGET)
+                                .saturating_sub(emitted_inst_count(caller))
+                        }),
                     },
                 );
                 if spliced {
@@ -4766,6 +4822,7 @@ pub(crate) fn inline_self(
         cap,
         stack,
         repacked,
+        ..
     }: Limits,
     abi: Abi,
     callee_saved: usize,
@@ -4872,6 +4929,7 @@ pub(crate) fn inline_self(
                     cycle_of: &cycle_of,
                     cycle_budget: &mut cycle_budget,
                     whole_vector,
+                    room: None,
                 },
             );
             if !spliced {
@@ -5182,6 +5240,34 @@ mod tests {
         FunctionSsa {
             ent_pc,
             locals,
+            inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
+            f32_values: alloc::vec![false; n as usize],
+            blocks: alloc::vec![Block {
+                start_pc: 0,
+                inst_range: 0..n,
+                terminator: Terminator::Return(Some(n - 1)),
+            }],
+            insts,
+            ..Default::default()
+        }
+    }
+
+    /// Caller returning the sum of `n_calls` calls to `target_pc`, so each
+    /// spliced body stays live.
+    fn summing_caller(ent_pc: usize, target_pc: usize, n_calls: usize) -> FunctionSsa {
+        let mut insts: Vec<Inst> = alloc::vec![call_to(target_pc)];
+        for _ in 1..n_calls {
+            let sum = insts.len() as u32 - 1;
+            insts.push(call_to(target_pc));
+            insts.push(Inst::Binop {
+                op: crate::c5::ir::BinOp::Add,
+                lhs: sum,
+                rhs: sum + 1,
+            });
+        }
+        let n = insts.len() as u32;
+        FunctionSsa {
+            ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
             f32_values: alloc::vec![false; n as usize],
             blocks: alloc::vec![Block {
@@ -5720,11 +5806,13 @@ mod tests {
                     cap: 32,
                     stack,
                     repacked: false,
+                    marked_past_budget: true,
                 },
                 abi,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
                 &BTreeSet::new(),
+                &mut BTreeMap::new(),
                 &mut Sink::default(),
             );
             assert_eq!(calls_to(&funcs[0], 500) == 0, spliced, "{}%", stack.growth);
@@ -7624,6 +7712,76 @@ mod tests {
         assert_eq!(marked(&f.div32), [at(|i| matches!(i, Inst::Imm(5)))]);
     }
 
+    /// A one-block callee of `n` instructions: a `volatile` load and the
+    /// sums chained on it, the last returned, which no splice folds.
+    fn chain(ent_pc: usize, n: usize) -> FunctionSsa {
+        let mut insts = alloc::vec![
+            Inst::ImmData(0),
+            Inst::Load {
+                addr: 0,
+                disp: 0,
+                kind: crate::c5::ir::LoadKind::I64,
+                volatile: true,
+                align: 0,
+                pc_rel: false,
+            },
+        ];
+        for v in 2..n as u32 {
+            insts.push(Inst::Binop {
+                op: crate::c5::ir::BinOp::Add,
+                lhs: v - 1,
+                rhs: 1,
+            });
+        }
+        FunctionSsa {
+            ent_pc,
+            inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
+            f32_values: alloc::vec![false; n],
+            blocks: alloc::vec![Block {
+                start_pc: 0,
+                inst_range: 0..n as u32,
+                terminator: Terminator::Return(Some(n as u32 - 1)),
+            }],
+            insts,
+            is_inline: true,
+            ..Default::default()
+        }
+    }
+
+    /// Without the exemption an `inline` callee's splices stop where the
+    /// caller's budget runs out, site by site; with it, every site splices.
+    #[test]
+    fn a_run_without_the_inline_exemption_stops_at_the_budget() {
+        let abi = Target::LinuxX64.abi();
+        for exempt in [true, false] {
+            let mut funcs = alloc::vec![summing_caller(1, 600, 200), chain(600, 40)];
+            let before = emitted_inst_count(&funcs[0]);
+            super::run(
+                &mut funcs,
+                Limits {
+                    cap: 64,
+                    stack: StackGrowth::DEFAULT,
+                    repacked: false,
+                    marked_past_budget: exempt,
+                },
+                abi,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                &mut BTreeMap::new(),
+                &mut Sink::default(),
+            );
+            let left = calls_to(&funcs[0], 600);
+            if exempt {
+                assert_eq!(left, 0);
+            } else {
+                assert!(left > 0, "some sites stay calls");
+                let grown = emitted_inst_count(&funcs[0]) - before;
+                assert!(grown <= CALLER_INST_BUDGET, "grew {grown}");
+            }
+        }
+    }
+
     fn leaf(ent_pc: usize) -> FunctionSsa {
         FunctionSsa {
             ent_pc,
@@ -7667,11 +7825,13 @@ mod tests {
                 cap,
                 stack: StackGrowth::DEFAULT,
                 repacked,
+                marked_past_budget: true,
             },
             abi,
             code_syms,
             &BTreeMap::new(),
             &BTreeSet::new(),
+            &mut BTreeMap::new(),
             &mut Sink::default(),
         );
     }

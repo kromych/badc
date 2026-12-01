@@ -3164,11 +3164,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     cap: 0,
                     stack: super::super::passes::inline::StackGrowth::DEFAULT,
                     repacked: false,
+                    marked_past_budget: true,
                 },
                 target.abi(),
                 &code_syms,
                 &extern_fns,
                 &alloc::collections::BTreeSet::new(),
+                &mut alloc::collections::BTreeMap::new(),
                 &mut sink,
             );
         });
@@ -3305,6 +3307,8 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         // map feeds the pass's indirect-call devirtualization.
         let code_syms = defined_fn_syms(program);
         let extern_fns = extern_fn_targets(program);
+        // The sizes before inlining, which both inline runs count growth from.
+        let mut inline_baseline = alloc::collections::BTreeMap::new();
         pipeline.run("passes::inline::run", &mut ssa_funcs, |funcs| {
             let escaping =
                 super::super::passes::ipa_const_param::escaping_functions(funcs, program, target);
@@ -3319,11 +3323,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     cap: native.inline_cap,
                     stack,
                     repacked: true,
+                    marked_past_budget: true,
                 },
                 target.abi(),
                 &code_syms,
                 &extern_fns,
                 &escaping,
+                &mut inline_baseline,
                 &mut sink,
             );
         });
@@ -3346,6 +3352,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                     cap: native.inline_cap,
                     stack,
                     repacked: true,
+                    marked_past_budget: true,
                 },
                 target.abi(),
                 super::reg_alloc::RegBanks::for_target(target)
@@ -3596,11 +3603,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
                             cap: native.inline_cap,
                             stack,
                             repacked: true,
+                            marked_past_budget: false,
                         },
                         target.abi(),
                         &code_syms,
                         &extern_fns,
                         &escaping,
+                        &mut inline_baseline,
                         &mut sink,
                     );
                     super::super::passes::constfold::run(funcs);

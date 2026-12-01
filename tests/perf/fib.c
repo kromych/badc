@@ -9,7 +9,8 @@
 // or use fast doubling, in O(n) additions: this one makes 126 491 971
 // calls for fib(38), and those calls are the measurement. It would
 // also bound its domain, since fib(93) overflows the `long` this
-// returns.
+// returns. N is read through a `volatile`, so no compiler evaluates the
+// calls while translating them.
 
 #include <stdio.h>
 #include "bench_clock.h"
@@ -22,8 +23,9 @@ static long fib(int n) {
 }
 
 int main(void) {
+    volatile int n = N;
     double t0 = bench_ms();
-    long r = fib(N);
+    long r = fib(n);
     double t1 = bench_ms();
 
     double ms = t1 - t0;

@@ -600,6 +600,13 @@ def run_one(out: Path, pin: int | None = None) -> tuple[float, float, int] | Non
             print(f"run: no timing line in output of {out.name}", file=sys.stderr)
             print(r.stdout, file=sys.stderr)
             return None
+        # A fixture whose work the compiler did while translating it times
+        # nothing; its zero is no measurement of the code it emitted.
+        if float(m.group(1)) <= 0.0:
+            print(f"run: {out.name} timed 0 ms: the work ran at compile time",
+                  file=sys.stderr)
+            print(r.stdout, file=sys.stderr)
+            return None
         times.append(float(m.group(1)))
     return statistics.median(times), spread(times), len(times)
 
@@ -1029,6 +1036,16 @@ def self_test() -> int:
         assert doc["results"][0]["run_spread"] == 0.0123, doc["results"]
         assert doc["results"][0]["runs"] == 4, doc["results"]
         assert doc["machine"]["clock"].startswith("CPU 2"), doc["machine"]
+        # A run that timed nothing is no measurement; one that timed its
+        # work is.
+        if os.name != "nt":
+            for ms, kept in (("0.00", False), ("12.50", True)):
+                prog = d / f"timed-{ms}"
+                prog.write_text(f"#!/bin/sh\necho 'fib(38) = 1 in {ms} ms'\n")
+                prog.chmod(0o755)
+                got = run_one(prog)
+                assert (got is not None) == kept, (ms, got)
+                assert not kept or got[0] == float(ms), got
     print("[perf run] self-test OK")
     return 0
 

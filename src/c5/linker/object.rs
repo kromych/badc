@@ -60,8 +60,6 @@ const SHN_UNDEF: u16 = 0;
 const SHN_ABS: u16 = 0xfff1;
 const SHN_COMMON: u16 = 0xfff2;
 
-const ELF64_EHDR_SIZE: usize = core::mem::size_of::<Elf64Ehdr>();
-const ELF64_SHDR_SIZE: usize = core::mem::size_of::<Elf64Shdr>();
 const ELF64_SYM_SIZE: usize = core::mem::size_of::<Elf64Sym>();
 const ELF64_RELA_SIZE: usize = core::mem::size_of::<Elf64Rela>();
 
@@ -1679,105 +1677,38 @@ pub fn parse_native_elf(bytes: &[u8]) -> Result<NativeObject, C5Error> {
 /// section name table. The reader is section-name driven, so header
 /// order does not matter past this point.
 fn read_elf_headers(bytes: &[u8]) -> Result<(NativeMachine, Vec<Elf64Shdr>, &[u8]), C5Error> {
-    if bytes.len() < 4 || &bytes[0..4] != b"\x7fELF" {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            "not an ELF object (missing 0x7F ELF magic)",
-        ));
+    // The native link takes the ELF64 little-endian objects it writes; the
+    // shared reader checks the rest.
+    if bytes.len() >= 6 && &bytes[0..4] == b"\x7fELF" {
+        if bytes[4] != ELF_CLASS_64 {
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                "ELF object is not 64-bit (ELFCLASS64 expected)",
+            ));
+        }
+        if bytes[5] != ELF_DATA_LSB {
+            return Err(link_err(
+                Code::MALFORMED_INPUT,
+                MODULE,
+                "ELF object is not little-endian (ELFDATA2LSB expected)",
+            ));
+        }
     }
-    if bytes.len() < ELF64_EHDR_SIZE {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!(
-                "ELF object truncated: have {} bytes, need at least {} for the header",
-                bytes.len(),
-                ELF64_EHDR_SIZE,
-            ),
-        ));
-    }
-    let ehdr: Elf64Ehdr = read_struct(bytes, 0)?;
-    if ehdr.e_ident[4] != ELF_CLASS_64 {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            "ELF object is not 64-bit (ELFCLASS64 expected)",
-        ));
-    }
-    if ehdr.e_ident[5] != ELF_DATA_LSB {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            "ELF object is not little-endian (ELFDATA2LSB expected)",
-        ));
-    }
-    if ehdr.e_type != ET_REL {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!(
-                "ELF object is not relocatable (e_type = {}, expected ET_REL = {ET_REL})",
-                ehdr.e_type,
-            ),
-        ));
-    }
-    let machine = elf_machine(ehdr.e_machine)?;
-    let e_shoff = ehdr.e_shoff as usize;
-    let e_shentsize = ehdr.e_shentsize as usize;
-    let e_shnum = ehdr.e_shnum as usize;
-    let e_shstrndx = ehdr.e_shstrndx as usize;
-    if e_shentsize != ELF64_SHDR_SIZE {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("section header entry size is {e_shentsize}, expected {ELF64_SHDR_SIZE}",),
-        ));
-    }
-    // e_shoff / e_shnum are attacker-controlled; compute the table end
-    // with checked arithmetic so a wrapping product cannot slip past the
-    // bound. The per-record reads below go through read_struct, which
-    // also bounds-checks.
-    if e_shnum
-        .checked_mul(e_shentsize)
-        .and_then(|tbl| e_shoff.checked_add(tbl))
-        .is_none_or(|end| end > bytes.len())
-    {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            "section header table runs past end of file",
-        ));
-    }
-    let mut shdrs: Vec<Elf64Shdr> = Vec::with_capacity(e_shnum);
-    for i in 0..e_shnum {
-        let off = e_shoff + i * ELF64_SHDR_SIZE;
-        let mut sh: Elf64Shdr = read_struct(bytes, off)?;
-        // The x86-64 psABI types unwind tables SHT_X86_64_UNWIND, which
-        // clang gives `.eh_frame`; the link reads it as SHT_PROGBITS.
-        if machine == NativeMachine::X86_64 && sh.sh_type == SHT_X86_64_UNWIND {
+    let o = super::elf_rel::read("", bytes)?;
+    let machine = elf_machine(o.machine)?;
+    let mut shdrs = o.headers;
+    // The x86-64 psABI types unwind tables SHT_X86_64_UNWIND, which clang
+    // gives `.eh_frame`; the link reads it as SHT_PROGBITS.
+    if machine == NativeMachine::X86_64 {
+        for sh in shdrs
+            .iter_mut()
+            .filter(|sh| sh.sh_type == SHT_X86_64_UNWIND)
+        {
             sh.sh_type = SHT_PROGBITS;
         }
-        if let Some((code, text)) = section_align_fault(i, sh.sh_addralign) {
-            return Err(link_err(code, MODULE, &text));
-        }
-        shdrs.push(sh);
     }
-    let shstrtab = shdrs.get(e_shstrndx).ok_or_else(|| {
-        link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("e_shstrndx ({e_shstrndx}) past end of section header table"),
-        )
-    })?;
-    if shstrtab.sh_type != SHT_STRTAB {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            ".shstrtab section is not SHT_STRTAB",
-        ));
-    }
-    let shstrtab_bytes = section_slice(bytes, shstrtab)?;
+    let shstrtab_bytes = section_slice(bytes, &shdrs[o.shstrndx as usize])?;
     Ok((machine, shdrs, shstrtab_bytes))
 }
 

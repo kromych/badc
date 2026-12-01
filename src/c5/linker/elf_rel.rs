@@ -12,8 +12,8 @@ use crate::c5::linker::object::{
     elf_reloc_desc, elf_reloc_field_width, implicit_addend, read_struct, section_align_fault,
 };
 use crate::c5::object::elf_class::{
-    Elf64Rela, Elf64Sym, R_NONE, SHN_XINDEX, SHT_GROUP, SHT_NOBITS, SHT_REL, SHT_RELA, SHT_SYMTAB,
-    SHT_SYMTAB_SHNDX,
+    Elf64Rela, Elf64Sym, R_NONE, SHN_XINDEX, SHT_GROUP, SHT_NOBITS, SHT_REL, SHT_RELA, SHT_STRTAB,
+    SHT_SYMTAB, SHT_SYMTAB_SHNDX,
 };
 use alloc::format;
 use alloc::string::String;
@@ -78,6 +78,8 @@ pub(crate) struct ElfRel {
     pub flags: u32,
     /// Every section header, index 0 the null one.
     pub sections: Vec<RelSection>,
+    /// The same headers as the file states them, in the ELF64 layout.
+    pub headers: Vec<Elf64Shdr>,
     pub shstrndx: u32,
     /// The `SHT_SYMTAB` section and the string table it names.
     pub symtab: Option<(u32, u32)>,
@@ -88,8 +90,17 @@ pub(crate) struct ElfRel {
     pub groups: Vec<RelGroup>,
 }
 
+/// `what`, after the input's name when there is one.
+fn at(source: &str, what: &str) -> String {
+    if source.is_empty() {
+        String::from(what)
+    } else {
+        format!("{source}: {what}")
+    }
+}
+
 fn malformed(source: &str, what: &str) -> C5Error {
-    link_err(Code::MALFORMED_INPUT, MODULE, &format!("{source}: {what}"))
+    link_err(Code::MALFORMED_INPUT, MODULE, &at(source, what))
 }
 
 impl ElfRel {
@@ -115,8 +126,21 @@ fn string_at(table: &[u8], off: usize, source: &str) -> Result<String, C5Error> 
 
 /// Read `bytes` as a little-endian ET_REL object.
 pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
-    if bytes.len() < 52 || &bytes[0..4] != b"\x7fELF" {
-        return Err(malformed(source, "not an ELF object"));
+    if bytes.len() < 4 || &bytes[0..4] != b"\x7fELF" {
+        return Err(malformed(
+            source,
+            "not an ELF object (missing 0x7F ELF magic)",
+        ));
+    }
+    let need = if bytes.get(4) == Some(&1) { 52 } else { 64 };
+    if bytes.len() < need {
+        return Err(malformed(
+            source,
+            &format!(
+                "ELF object truncated: have {} bytes, need at least {need} for the header",
+                bytes.len()
+            ),
+        ));
     }
     let Some(class) = ElfClass::from_ei_class(bytes[4]).filter(|_| bytes[5] == 1) else {
         return Err(malformed(source, "not a little-endian ELF object"));
@@ -166,7 +190,7 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
     for i in 0..shnum {
         let sh = read_shdr(shoff + i * shdr_size)?;
         if let Some((code, text)) = section_align_fault(i, sh.sh_addralign) {
-            return Err(link_err(code, MODULE, &format!("{source}: {text}")));
+            return Err(link_err(code, MODULE, &at(source, &text)));
         }
         let end = (sh.sh_offset as usize).checked_add(sh.sh_size as usize);
         if i > 0 && sh.sh_type != SHT_NOBITS && end.is_none_or(|e| e > bytes.len()) {
@@ -184,6 +208,12 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
     let Some(shstr_sh) = shdrs.get(shstrndx).filter(|_| shstrndx != 0) else {
         return Err(malformed(source, "e_shstrndx out of range"));
     };
+    if shstr_sh.sh_type != SHT_STRTAB {
+        return Err(malformed(
+            source,
+            "the section-name table is not SHT_STRTAB",
+        ));
+    }
     let slice = |sh: &Elf64Shdr| -> &[u8] {
         if sh.sh_type == SHT_NOBITS {
             &[]
@@ -380,6 +410,7 @@ pub(crate) fn read(source: &str, bytes: &[u8]) -> Result<ElfRel, C5Error> {
         abiversion: ehdr.e_ident[8],
         flags: ehdr.e_flags,
         sections,
+        headers: shdrs,
         shstrndx: shstrndx as u32,
         symtab,
         symbols,
@@ -406,9 +437,12 @@ fn rel_addend(
         return Err(link_err(
             Code::RELOCATION,
             MODULE,
-            &format!(
-                "{source}: {} in `{name}' has no implicit-addend field",
-                elf_reloc_desc(machine, rtype)
+            &at(
+                source,
+                &format!(
+                    "{} in `{name}' has no implicit-addend field",
+                    elf_reloc_desc(machine, rtype)
+                ),
             ),
         ));
     };
@@ -417,7 +451,10 @@ fn rel_addend(
         return Err(link_err(
             Code::RELOCATION,
             MODULE,
-            &format!("{source}: relocation offset 0x{offset:x} outside `{name}'"),
+            &at(
+                source,
+                &format!("relocation offset 0x{offset:x} outside `{name}'"),
+            ),
         ));
     }
     Ok(implicit_addend(

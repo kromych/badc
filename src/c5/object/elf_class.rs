@@ -105,6 +105,7 @@ impl ElfClass {
 
 /// Section types (gABI 4.1 `sh_type`) a relocatable object's reader consumes.
 pub(crate) const SHT_SYMTAB: u32 = 2;
+pub(crate) const SHT_STRTAB: u32 = 3;
 pub(crate) const SHT_RELA: u32 = 4;
 pub(crate) const SHT_NOBITS: u32 = 8;
 pub(crate) const SHT_REL: u32 = 9;

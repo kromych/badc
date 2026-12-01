@@ -92,21 +92,6 @@ __attribute__((noinline)) int restrict_canceled_term(
     return g[0];
 }
 
-__attribute__((noinline)) int restrict_phi_based_on(
-    int *restrict p,
-    int *q,
-    int *side
-) {
-    int d = 0;
-    if (q + 2 == p) {
-        *side = 1;
-        d = 2;
-    }
-    q[d] = 1;
-    *p = 2;
-    return q[d];
-}
-
 int g_overlap_buf[48];
 
 __attribute__((noinline)) void global_overlap_i32(void) {
@@ -217,10 +202,6 @@ int main(void) {
 
     int dummy = 0, gcell = 0;
     if (restrict_canceled_term(&dummy, &gcell, 0) != 2) return 81;
-
-    int rbuf[4] = { 0, 0, 0, 0 };
-    int side = 0;
-    if (restrict_phi_based_on(&rbuf[2], &rbuf[0], &side) != 2 || side != 1) return 82;
 
     int gref[48];
     for (int i = 0; i < 48; i++) {

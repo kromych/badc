@@ -11616,6 +11616,45 @@ int main(void) {
     assert_eq!(status, 0);
 }
 
+/// C17 6.7.3.1p3: `q + d`, with `d` chosen by `q + 2 == p`, is based on the
+/// restrict parameter `p`, so the store through `*p` may change `q[d]`. gcc
+/// and clang at -O2 forward the earlier store to `q[d]` instead.
+#[test]
+fn an_index_chosen_by_comparing_with_a_restrict_parameter_is_based_on_it() {
+    const SRC: &str = "\
+__attribute__((noinline)) int based_on(int *restrict p, int *q, int *side) {
+    int d = 0;
+    if (q + 2 == p) {
+        *side = 1;
+        d = 2;
+    }
+    q[d] = 1;
+    *p = 2;
+    return q[d];
+}
+int main(void) {
+    int buf[4] = { 0, 0, 0, 0 };
+    int side = 0;
+    return based_on(&buf[2], &buf[0], &side) != 2 || side != 1;
+}
+";
+    let program = crate::Compiler::with_options(
+        SRC.to_string(),
+        Target::host(),
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    let status = crate::jit_run_with_options(
+        &program,
+        &[],
+        crate::NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit_run_with_options");
+    assert_eq!(status, 0);
+}
+
 #[test]
 fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};

@@ -192,6 +192,32 @@ Disassembly of section .text:
                	mov	x0, #0x4                // =4
                	mov	x1, #0x3                // =3
                	bl	<addr>
+               	cmp	x0, #0x905
+               	b.eq	<addr>
+               	mov	x0, #0x1                // =1
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x4                // =4
+               	mov	x1, #0x3                // =3
+               	bl	<addr>
+               	mov	x17, #0x85f4            // =34292
+               	movk	x17, #0x3, lsl #16
+               	cmp	x0, x17
+               	b.eq	<addr>
+               	mov	x0, #0x2                // =2
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x4                // =4
+               	mov	x1, #0x3                // =3
+               	bl	<addr>
+               	cmp	x0, #0x905
+               	b.eq	<addr>
+               	mov	x0, #0x3                // =3
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+               	mov	x0, #0x4                // =4
+               	mov	x1, #0x3                // =3
+               	bl	<addr>
                	mov	x17, #0x8b75            // =35701
                	movk	x17, #0x3, lsl #16
                	cmp	x0, x17

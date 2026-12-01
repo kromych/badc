@@ -25,11 +25,19 @@ Disassembly of section .text:
                	int3
                	int3
 
-<main>:
+<held_ra>:
                	pushq	%rbp
                	movq	%rsp, %rbp
                	movq	0x8(%rbp), %rax
-               	testq	%rax, %rax
+               	popq	%rbp
+               	retq
+
+<main>:
+               	pushq	%rbp
+               	movq	%rsp, %rbp
+               	callq	<addr>
+               	movq	0x8(%rbp), %rcx
+               	cmpq	%rcx, %rax
                	jne	<addr>
                	movl	$0x1, %eax
                	popq	%rbp

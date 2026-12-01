@@ -222,6 +222,14 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	movl	$0x3, %esi
                	callq	<addr>
+               	cmpq	$0x905, %rax            # imm = 0x905
+               	je	<addr>
+               	movl	$0x3, %eax
+               	popq	%r11
+               	retq
+               	movl	$0x4, %edi
+               	movl	$0x3, %esi
+               	callq	<addr>
                	cmpq	$0x38b75, %rax          # imm = 0x38B75
                	je	<addr>
                	movl	$0x4, %eax
@@ -239,6 +247,7 @@ Disassembly of section .text:
                	popq	%r11
                	retq
                	addb	%al, (%rax)
+               	addb	%dh, (%rcx)
 
 <get_ms>:
                	xorl	%eax, %eax

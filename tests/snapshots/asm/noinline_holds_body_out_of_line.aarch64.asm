@@ -13,13 +13,24 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<main>:
+<held_ra>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	ldr	x30, [x29, #0x8]
                	xpaclri
                	mov	x0, x30
-               	cbnz	x0, <addr>
+               	ldp	x29, x30, [sp], #0x10
+               	ret
+
+<main>:
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	bl	<addr>
+               	ldr	x30, [x29, #0x8]
+               	xpaclri
+               	mov	x1, x30
+               	cmp	x0, x1
+               	b.ne	<addr>
                	mov	x0, #0x1                // =1
                	ldp	x29, x30, [sp], #0x10
                	ret

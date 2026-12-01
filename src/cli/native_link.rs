@@ -345,7 +345,13 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         translation_time: cli.front.translation_time,
         ..Default::default()
     };
-    front.compile_options(label)
+    // The target as the user's units see it: a runtime source tests the
+    // macros these settings predefine, and is emitted under them.
+    (front.compile_options(label))
+        .with_no_fp_regs(cli.codegen.no_fp_regs)
+        .with_x86_features(cli.codegen.x86_features)
+        .with_elf_class(cli.codegen.elf_class)
+        .with_code_model(cli.codegen.code_model)
 }
 
 /// The sources the driver compiles itself: the startup runtime, and the

@@ -4733,6 +4733,22 @@ mod tests {
         );
     }
 
+    /// The runtime sources a link compiles itself see the target the
+    /// user's units see: under `-mgeneral-regs-only` no FP macro is
+    /// defined, so a runtime source leaves out what needs those registers.
+    #[test]
+    fn the_runtime_sources_are_compiled_for_the_target_of_the_units() {
+        for target in [X64, A64] {
+            let cli = parse(&[target, "-mgeneral-regs-only", "-c", "a.c"]);
+            let opts = super::super::native_link::embedded_compile_options(&cli, "rt.c")
+                .with_no_entry_point(true);
+            let src = "#if defined __SSE2__ || defined __ARM_FP\n#error FP\n#endif\nint x;\n";
+            badc::Compiler::with_options(src.to_string(), cli.target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target}: {e:?}"));
+        }
+    }
+
     #[test]
     fn m_family_is_checked_against_the_target() {
         let cli = parse(&[X64, "-m32", "-mno-sse", "-mcmodel=kernel", "-c", "a.c"]);

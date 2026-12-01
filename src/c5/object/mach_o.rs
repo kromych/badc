@@ -3114,7 +3114,6 @@ mod tests {
                 prototyped: false,
                 fixed_args: 3,
                 return_type_tag: None,
-                param_types: Vec::new(),
             }],
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),
@@ -3611,7 +3610,6 @@ mod tests {
             prototyped: false,
             fixed_args: 0,
             return_type_tag: None,
-            param_types: Vec::new(),
         }
     }
 

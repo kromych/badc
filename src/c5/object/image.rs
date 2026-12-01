@@ -269,16 +269,7 @@ pub(crate) fn image_dwarf(
     start_stub_range: Option<(u64, u64)>,
     data: Option<&dyn Fn(u64) -> u64>,
 ) -> Result<dwarf::DwarfSections, C5Error> {
-    let fresh = || {
-        dwarf::emit(
-            program,
-            build,
-            target,
-            text_vmaddr,
-            &program.source_path,
-            start_stub_range,
-        )
-    };
+    let frame = || dwarf::frame_table(build, target, text_vmaddr, start_stub_range);
     if cfg!(feature = "debuginfo")
         && let Some(md) = &build.merged_dwarf
     {
@@ -312,7 +303,7 @@ pub(crate) fn image_dwarf(
             }
         }
         let mut debug_frame = relocated(&md.debug_frame)?;
-        dwarf::append_frame_table(&mut debug_frame, &fresh().debug_frame);
+        dwarf::append_frame_table(&mut debug_frame, &frame());
         return Ok(dwarf::DwarfSections {
             debug_info,
             debug_abbrev: md.debug_abbrev.clone(),
@@ -323,8 +314,66 @@ pub(crate) fn image_dwarf(
         });
     }
     Ok(if cfg!(feature = "debuginfo") && build.debug_info {
-        fresh()
+        dwarf::DwarfSections {
+            debug_frame: frame(),
+            ..unit_dwarf_at(program, build, target, text_vmaddr, data)
+        }
     } else {
         dwarf::DwarfSections::default()
     })
+}
+
+/// The unit's DWARF from the relocatable emitter, its address slots filled
+/// as a link of the unit alone fills them: the text at `text_vmaddr`, the
+/// unit's own sections at offset 0, an object at the address `data` gives
+/// its data offset, a thread-local one at its offset in the TLS block.
+fn unit_dwarf_at(
+    program: &Program,
+    build: &Build,
+    target: Target,
+    text_vmaddr: u64,
+    data: Option<&dyn Fn(u64) -> u64>,
+) -> dwarf::DwarfSections {
+    use super::dwarf_reloc::{DwarfReloc, DwarfRelocTarget};
+    let machine = match target {
+        Target::LinuxX64 | Target::WindowsX64 => super::Machine::X86_64,
+        _ => super::Machine::Aarch64,
+    };
+    let mut d = super::dwarf_reloc::emit(program, build, &program.source_path, machine, target);
+    let mut objects: alloc::collections::BTreeMap<&str, u64> = alloc::collections::BTreeMap::new();
+    for s in &program.symbols {
+        if s.class == crate::c5::token::Token::Glo as i64 && s.defined_here && !s.name.is_empty() {
+            objects.entry(s.link_name()).or_insert(s.val as u64);
+        }
+    }
+    let names = &d.reloc_symbols;
+    let value = |r: &DwarfReloc| -> Option<u64> {
+        let object = |i: u32| objects.get(names.get(i as usize)?.as_str()).copied();
+        let base = match r.target {
+            DwarfRelocTarget::Text => text_vmaddr,
+            DwarfRelocTarget::DebugLine
+            | DwarfRelocTarget::DebugAbbrev
+            | DwarfRelocTarget::DebugStr => 0,
+            DwarfRelocTarget::Symbol(i) => data?(object(i)?),
+            DwarfRelocTarget::ThreadLocalSymbol(i) => object(i)?,
+        };
+        Some(base.wrapping_add_signed(r.addend))
+    };
+    let fill = |bytes: &mut [u8], relocs: &[DwarfReloc]| {
+        for r in relocs {
+            let (at, n) = (r.offset as usize, r.width.bytes());
+            if let (Some(v), Some(slot)) = (value(r), bytes.get_mut(at..at + n)) {
+                slot.copy_from_slice(&v.to_le_bytes()[..n]);
+            }
+        }
+    };
+    fill(&mut d.debug_info, &d.info_relocs);
+    fill(&mut d.debug_line, &d.line_relocs);
+    dwarf::DwarfSections {
+        debug_info: d.debug_info,
+        debug_abbrev: d.debug_abbrev,
+        debug_line: d.debug_line,
+        debug_str: d.debug_str,
+        ..Default::default()
+    }
 }

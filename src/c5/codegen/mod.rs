@@ -1445,14 +1445,6 @@ pub(crate) struct ResolvedImport {
     /// undefined, and a downstream 64-bit comparison against a negative
     /// literal sees garbage.
     pub return_type_tag: Option<i64>,
-    /// Per-fixed-parameter type tags from the prototype. Carried
-    /// from `Binding::param_types`; the DWARF emitter
-    /// uses these to give every PLT trampoline a
-    /// `DW_TAG_subprogram` with `DW_TAG_formal_parameter`
-    /// children typed accurately so gdb / lldb show the
-    /// signature in `bt`. Empty when the parser hasn't seen the
-    /// prototype.
-    pub param_types: Vec<i64>,
 }
 
 impl ResolvedImport {
@@ -1637,7 +1629,6 @@ impl ResolvedImports {
             prototyped: false,
             fixed_args: 4,
             return_type_tag: None,
-            param_types: Vec::new(),
         });
     }
 
@@ -1718,7 +1709,6 @@ impl ResolvedImports {
             prototyped: b.prototyped,
             fixed_args: b.fixed_args,
             return_type_tag: b.return_type_tag,
-            param_types: b.param_types.clone(),
         });
         Ok(())
     }
@@ -1747,7 +1737,6 @@ impl ResolvedImports {
             prototyped: true,
             fixed_args: 1,
             return_type_tag: Some(crate::c5::compiler::types::void_ty()),
-            param_types: alloc::vec![super::token::Ty::Int as i64],
         });
     }
 
@@ -1889,7 +1878,6 @@ impl ResolvedImports {
                 prototyped: b.prototyped,
                 fixed_args: b.fixed_args,
                 return_type_tag: b.return_type_tag,
-                param_types: b.param_types.clone(),
             });
         }
 
@@ -4443,7 +4431,6 @@ impl DataImportSlots {
             prototyped: false,
             fixed_args: 0,
             return_type_tag: None,
-            param_types: Vec::new(),
         });
         self.slots.insert(name.into(), i);
         i

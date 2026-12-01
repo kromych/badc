@@ -4519,7 +4519,6 @@ mod tests {
                 prototyped: false,
                 fixed_args: 1,
                 return_type_tag: None,
-                param_types: Vec::new(),
             }],
             dylibs: vec![ResolvedDylib {
                 name: "libc".into(),

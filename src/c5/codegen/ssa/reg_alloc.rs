@@ -856,17 +856,36 @@ fn is_cl_shift_op(op: BinOp) -> bool {
     matches!(op, BinOp::Ror | BinOp::Ror32)
 }
 
-/// The accumulator operand of a three-source SIMD instruction, if any.
-fn simd_accum_operand(inst: &Inst) -> Option<ValueId> {
+/// The accumulator operand of an accumulating SIMD instruction, if any.
+fn simd_accum_operand(inst: &Inst, target: Target) -> Option<ValueId> {
     match inst {
-        Inst::SimdVal { op, args, .. }
-            if matches!(
-                crate::c5::simd::get(*op).form,
-                crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
-            ) =>
-        {
-            args.first().copied()
+        Inst::SimdVal { op, args, .. } => {
+            let row = crate::c5::simd::get(*op);
+            let is_acc = match row.sem {
+                crate::c5::simd::Sem::Eor3 | crate::c5::simd::Sem::Bcax => false,
+                crate::c5::simd::Sem::BlendVar(_) if target.is_x86_64() => false,
+                crate::c5::simd::Sem::PairAddLongAcc(..) => true,
+                _ => matches!(
+                    row.form,
+                    crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
+                ),
+            };
+            is_acc.then(|| args.first().copied()).flatten()
         }
+        _ => None,
+    }
+}
+
+/// The vector operand of a lane-0 floating-point extract, which shares its
+/// register number when the vector dies at the extract.
+fn low_fp_extract_operand(inst: &Inst) -> Option<ValueId> {
+    match *inst {
+        Inst::VecExtract {
+            vec,
+            off: 0,
+            kind: LoadKind::F32 | LoadKind::F64,
+            ..
+        } => Some(vec),
         _ => None,
     }
 }
@@ -882,7 +901,7 @@ fn x86_two_address(inst: &Inst) -> [Option<ValueId>; 3] {
         Inst::Select { a, b, kind, .. } if !matches!(kind, LoadKind::F32 | LoadKind::F64) => {
             return [Some(a), Some(b), None];
         }
-        Inst::SimdVal { .. } => return [simd_accum_operand(inst), None, None],
+        Inst::SimdVal { .. } => return [simd_accum_operand(inst, Target::LinuxX64), None, None],
         // The 132, 213 and 231 forms write any of the three operands.
         Inst::Fma { a, b, c, .. } => return [Some(c), Some(a), Some(b)],
         _ => return [None; 3],
@@ -955,6 +974,42 @@ fn atomic_apart(
         for o in [first, second] {
             let b = node_of[o as usize];
             if a != b && !apart[a as usize].contains(&b) {
+                apart[a as usize].push(b);
+                apart[b as usize].push(a);
+            }
+        }
+    }
+}
+
+/// Keep an accumulating SIMD instruction's result off its non-accumulator
+/// operands so neither backend bounces through a scratch vector register.
+fn simd_accum_apart(
+    func: &FunctionSsa,
+    target: Target,
+    node_of: &[ValueId],
+    apart: &mut Vec<Vec<ValueId>>,
+) {
+    let n = func.insts.len();
+    for (v, inst) in func.insts.iter().enumerate() {
+        let Inst::SimdVal { args, .. } = inst else {
+            continue;
+        };
+        let Some(acc) = simd_accum_operand(inst, target) else {
+            continue;
+        };
+        if (acc as usize) >= n || args.len() < 2 {
+            continue;
+        }
+        if apart.is_empty() {
+            apart.resize(n, Vec::new());
+        }
+        let (a, tied) = (node_of[v], node_of[acc as usize]);
+        for &arg in &args[1..] {
+            if (arg as usize) >= n {
+                continue;
+            }
+            let b = node_of[arg as usize];
+            if a != b && b != tied && !apart[a as usize].contains(&b) {
                 apart[a as usize].push(b);
                 apart[b as usize].push(a);
             }
@@ -2356,7 +2411,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let joined: Vec<(ValueId, ValueId)> = (func.insts.iter().enumerate())
         .filter_map(|(v, inst)| {
             let o = match *inst {
-                Inst::SimdVal { .. } => simd_accum_operand(inst).filter(|&o| dies(o, v))?,
+                Inst::SimdVal { .. } => simd_accum_operand(inst, target).filter(|&o| dies(o, v))?,
                 Inst::Binop { .. } | Inst::BinopI { .. } if target.is_x86_64() => {
                     x86_two_address(inst)
                         .into_iter()
@@ -2423,6 +2478,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         (Vec::new(), Vec::new(), Vec::new())
     };
     atomic_apart(func, target, &node_of, &mut apart);
+    simd_accum_apart(func, target, &node_of, &mut apart);
     if target.is_x86_64() {
         asm_rw_apart(func, target, fixed, &node_of, &mut apart);
     }
@@ -2510,10 +2566,12 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     // an unread operand, a constant read off its literal, holds no register.
     if target.is_x86_64() || target.is_aarch64() {
         for (v, inst) in func.insts.iter().enumerate() {
-            let candidates = if target.is_x86_64() {
+            let candidates = if let Some(vec) = low_fp_extract_operand(inst) {
+                [Some(vec), None, None]
+            } else if target.is_x86_64() {
                 x86_two_address(inst)
             } else {
-                [simd_accum_operand(inst), None, None]
+                [simd_accum_operand(inst, target), None, None]
             };
             for (k, operand) in candidates.into_iter().enumerate() {
                 let Some(o) = operand.filter(|&o| {

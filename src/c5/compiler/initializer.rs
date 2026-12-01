@@ -362,7 +362,7 @@ pub(super) struct ParseMark {
     reported: (usize, usize),
     next_ent_pc: usize,
     pub(super) data: usize,
-    data_object_starts: usize,
+    records: super::emit::DataRecordsMark,
     data_relocs: usize,
     code_relocs: usize,
     code_reloc_sym_idx: usize,
@@ -3536,7 +3536,7 @@ impl Compiler {
             reported: self.sink.mark(),
             next_ent_pc: self.next_ent_pc,
             data: self.data.len(),
-            data_object_starts: self.data_object_starts.len(),
+            records: self.mark_data_records(),
             data_relocs: self.data_relocs.len(),
             code_relocs: self.code_relocs.len(),
             code_reloc_sym_idx: self.code_reloc_sym_idx.len(),
@@ -3600,7 +3600,7 @@ impl Compiler {
         self.extern_data_relocs.truncate(cp.extern_data_relocs);
         self.pending_label_relocs.truncate(cp.pending_label_relocs);
         self.truncate_data(cp.data);
-        self.data_object_starts.truncate(cp.data_object_starts);
+        self.rewind_data_records(cp.records);
         let [tls, data_relocs, extern_relocs, code_relocs, code_syms] = cp.tls_lists;
         self.tls_data.truncate(tls);
         self.tls_data_relocs.truncate(data_relocs);
@@ -5464,5 +5464,29 @@ mod parse_mark_tests {
         assert!(c.data_relocs.is_empty());
         assert!(!c.init_reloc_slots.contains(&8));
         assert_eq!(c.next_ent_pc, entries);
+    }
+
+    /// The data records the parse pushed for storage below the mark's data
+    /// end -- a boundary inside an object reserved before it -- go by
+    /// length, as the truncation by offset keeps them; the empty literal
+    /// awaiting its bytes is the lexer's and returns with it.
+    #[test]
+    fn a_rewind_retires_records_below_its_data_end() {
+        let mut c = Compiler::new("int x;".into());
+        c.data.extend_from_slice(&[0; 32]);
+        c.data_align_marks.push((8, 16));
+        let mark = c.mark_parse();
+        let aligns = c.data_align_marks.clone();
+        c.data_align_marks.push((16, 16));
+        c.data_object_starts.push(24);
+        c.data_pad_ranges.push((20, 24));
+        c.const_data_ranges.push((24, 28));
+        c.pending_empty_literal = Some(30);
+        c.rewind_parse(mark);
+        assert_eq!(c.data_align_marks, aligns);
+        assert!(c.data_object_starts.is_empty());
+        assert!(c.data_pad_ranges.is_empty());
+        assert!(c.const_data_ranges.is_empty());
+        assert_eq!(c.pending_empty_literal, None);
     }
 }

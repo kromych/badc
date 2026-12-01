@@ -287,6 +287,34 @@ impl Compiler {
         );
     }
 
+    /// Where the push-ordered data records stand, for
+    /// [`Self::rewind_data_records`].
+    pub(super) fn mark_data_records(&self) -> DataRecordsMark {
+        DataRecordsMark {
+            lens: [
+                self.data_object_starts.len(),
+                self.data_pad_ranges.len(),
+                self.const_data_ranges.len(),
+                self.data_align_marks.len(),
+                self.func_name_objects.len(),
+            ],
+            pending_empty_literal: self.pending_empty_literal,
+        }
+    }
+
+    /// After [`Self::truncate_data`] to the mark's data end, drop the
+    /// records pushed since `m` that name storage below that end, which
+    /// the truncation by offset keeps.
+    pub(super) fn rewind_data_records(&mut self, m: DataRecordsMark) {
+        let [starts, pads, consts, aligns, names] = m.lens;
+        self.data_object_starts.truncate(starts);
+        self.data_pad_ranges.truncate(pads);
+        self.const_data_ranges.truncate(consts);
+        self.data_align_marks.truncate(aligns);
+        self.func_name_objects.truncate(names);
+        self.pending_empty_literal = m.pending_empty_literal;
+    }
+
     /// Advance to the first token `at` accepts. The input ending before
     /// one is an error: nothing closes `what`.
     pub(super) fn skip_to(
@@ -2271,6 +2299,14 @@ pub(super) fn label_display_name(key: &str) -> &str {
         Some(cut) => &key[..cut],
         None => key,
     }
+}
+
+/// The push-ordered data records' lengths at a parse mark, and the empty
+/// literal awaiting its bytes, which goes with the lexer.
+#[derive(Clone, Copy)]
+pub(super) struct DataRecordsMark {
+    lens: [usize; 5],
+    pending_empty_literal: Option<i64>,
 }
 
 #[cfg(test)]

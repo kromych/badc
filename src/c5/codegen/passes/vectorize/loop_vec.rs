@@ -2285,6 +2285,546 @@ fn build_vec_ops(
     dom: &DomOrder,
     holder: &[BlockId],
 ) -> Option<Vec<ScheduledOp>> {
+    let demanded_lane = demand_lanes(
+        func,
+        opts,
+        cand,
+        vf,
+        main_lane,
+        body_insts,
+        accesses,
+        mem_by_inst,
+        reductions,
+        loop_inv,
+        idom,
+        dom,
+        holder,
+    )?;
+
+    let mut ops: Vec<ScheduledOp> = Vec::new();
+    let mut cost = LoopCost::default();
+
+    // Emit `IvStep` for any demanded instruction in `cand.header` (both `iv_phi`
+    // and any CSE-shared `Extend(iv_phi)` sitting in the header).
+    for (&u, &iv_l) in &demanded_lane {
+        if holder.get(u as usize).copied() == Some(cand.header)
+            && matches_iv_step(func, u, iv_l, cand)
+        {
+            let iv_b = (vf * iv_l.bytes()).max(16);
+            ops.push(ScheduledOp {
+                pc: u,
+                lane: iv_l,
+                bytes: iv_b,
+                op: VecOp::IvStep,
+            });
+            if cost.seen_iv_steps.insert((iv_l, iv_b)) {
+                cost.vec_body_cost += 1;
+            }
+        }
+    }
+
+    let note_splat =
+        |u, l, b, pc: &mut _, ps: &mut _| splat_or_const(func, &demanded_lane, u, l, b, pc, ps);
+
+    for &pc in body_insts {
+        if let Some(&midx) = mem_by_inst.get(&pc) {
+            let acc = &accesses[midx];
+            if acc.is_store {
+                let val = match func.insts[pc as usize] {
+                    Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
+                    _ => return None,
+                };
+                note_splat(
+                    val,
+                    main_lane,
+                    main_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: main_lane,
+                    bytes: main_bytes,
+                    op: VecOp::Store { mem_idx: midx, val },
+                });
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += 1;
+            } else if demanded_lane.contains_key(&pc) {
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: main_lane,
+                    bytes: main_bytes,
+                    op: VecOp::Load { mem_idx: midx },
+                });
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += 1;
+            }
+            continue;
+        }
+
+        let Some(&l) = demanded_lane.get(&pc) else {
+            continue;
+        };
+        let b_bytes = (vf * l.bytes()).max(16);
+
+        if matches_iv_step(func, pc, l, cand) {
+            ops.push(ScheduledOp {
+                pc,
+                lane: l,
+                bytes: b_bytes,
+                op: VecOp::IvStep,
+            });
+            if cost.seen_iv_steps.insert((l, b_bytes)) {
+                cost.vec_body_cost += 1;
+            }
+            continue;
+        }
+
+        match func.insts[pc as usize] {
+            Inst::Imm(_) => {}
+            Inst::Copy { value, .. } => {
+                note_splat(
+                    value,
+                    l,
+                    b_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Forward { src: value },
+                });
+            }
+            Inst::Extend { value, kind, .. }
+                if !l.is_float() && l.is_narrow_int() && kind.bytes() >= l.bytes() =>
+            {
+                note_splat(
+                    value,
+                    l,
+                    b_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Forward { src: value },
+                });
+            }
+            Inst::FpCast {
+                kind: FpCastKind::IntToFp,
+                value,
+            } if l.is_float() => {
+                let cplan = lower_int32_to_fp(opts.target, opts.x86_features, l, b_bytes)?;
+                let src_bytes = (vf * 4).max(16);
+                note_splat(
+                    value,
+                    VecLane::I32,
+                    src_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                cost.scalar_cost += 2;
+                cost.vec_body_cost += cplan.cost();
+                cost.has_heavy_fp_feed = true;
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Int32ToFp {
+                        src_bytes,
+                        plan: cplan,
+                        src: value,
+                    },
+                });
+            }
+            Inst::Select {
+                cond,
+                a: vt,
+                b: vf_val,
+                ..
+            } => {
+                let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
+                note_splat(
+                    sp.lhs,
+                    sp.cmp_lane,
+                    b_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                if sp.rhs != NO_VALUE {
+                    note_splat(
+                        sp.rhs,
+                        sp.cmp_lane,
+                        b_bytes,
+                        &mut cost.pre_consts,
+                        &mut cost.pre_splats,
+                    );
+                } else if let Some(imm) = sp.rhs_imm {
+                    cost.pre_consts.insert((sp.cmp_lane, imm));
+                }
+                note_splat(
+                    sp.v_true,
+                    l,
+                    b_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                note_splat(
+                    sp.v_false,
+                    l,
+                    b_bytes,
+                    &mut cost.pre_consts,
+                    &mut cost.pre_splats,
+                );
+                cost.scalar_cost += 2;
+                cost.vec_body_cost += 2;
+                cost.fp_vec_arith_ops += 1;
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::SelectCmp {
+                        cmp_lane: sp.cmp_lane,
+                        cmp_plan: sp.cmp_plan,
+                        blend_plan: sp.blend_plan,
+                        cmp_lhs: sp.lhs,
+                        cmp_rhs: sp.rhs,
+                        cmp_rhs_imm: sp.rhs_imm,
+                        v_true: sp.v_true,
+                        v_false: sp.v_false,
+                    },
+                });
+            }
+            Inst::Neg(src) => {
+                let plan = lower_neg(opts.target, opts.x86_features, l, b_bytes, false)?;
+                note_splat(src, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += plan.cost(opts.target);
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Unary { plan, src },
+                });
+            }
+            Inst::Fneg(src) => {
+                let plan = lower_neg(opts.target, opts.x86_features, l, b_bytes, true)?;
+                note_splat(src, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += plan.cost(opts.target);
+                cost.fp_vec_arith_ops += 1;
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Unary { plan, src },
+                });
+            }
+            Inst::Binop { op, lhs, rhs } => binop_op(
+                func,
+                opts,
+                &demanded_lane,
+                (pc, l, b_bytes),
+                (op, lhs, rhs),
+                &mut cost,
+                &mut ops,
+            )?,
+            Inst::BinopI { op, lhs, rhs_imm } => {
+                if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
+                    if l == VecLane::I32
+                        && op == BinOp::Shru
+                        && (33..=62).contains(&rhs_imm)
+                        && is_signed_at_lane(func, lhs, VecLane::I32, cand)
+                    {
+                        let (sar31_row, _) = lower_proven_narrow_shift(
+                            opts.target,
+                            opts.x86_features,
+                            VecLane::I32,
+                            b_bytes,
+                            BinOp::Shr,
+                            31,
+                        )?;
+                        let (shr_row, shr_imm) = lower_proven_narrow_shift(
+                            opts.target,
+                            opts.x86_features,
+                            VecLane::I32,
+                            b_bytes,
+                            BinOp::Shru,
+                            rhs_imm - 32,
+                        )?;
+                        note_splat(lhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                        cost.scalar_cost += 1;
+                        cost.vec_body_cost += 2;
+                        ops.push(ScheduledOp {
+                            pc,
+                            lane: l,
+                            bytes: b_bytes,
+                            op: VecOp::SignBiasShr {
+                                sar31_row,
+                                shr_row,
+                                shr_imm,
+                                lhs,
+                            },
+                        });
+                        continue;
+                    }
+                    let shift_opt = if l == VecLane::I32
+                        && op == BinOp::Shru
+                        && rhs_imm == 63
+                        && is_signed_at_lane(func, lhs, VecLane::I32, cand)
+                    {
+                        lower_proven_narrow_shift(
+                            opts.target,
+                            opts.x86_features,
+                            VecLane::I32,
+                            b_bytes,
+                            BinOp::Shru,
+                            31,
+                        )
+                    } else if l == VecLane::I32
+                        && op == BinOp::Shr
+                        && (1..=31).contains(&rhs_imm)
+                        && is_proven_i32(func, lhs, cand)
+                    {
+                        lower_proven_narrow_shift(
+                            opts.target,
+                            opts.x86_features,
+                            VecLane::I32,
+                            b_bytes,
+                            BinOp::Shr,
+                            rhs_imm,
+                        )
+                    } else {
+                        lower_const_shift(opts.target, opts.x86_features, l, b_bytes, op, rhs_imm)
+                    };
+                    let (row, imm) = shift_opt?;
+                    note_splat(lhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                    cost.scalar_cost += 1;
+                    cost.vec_body_cost += 1;
+                    ops.push(ScheduledOp {
+                        pc,
+                        lane: l,
+                        bytes: b_bytes,
+                        op: VecOp::Simd {
+                            row,
+                            imm: Some(imm),
+                            vec_args: [lhs, NO_VALUE, NO_VALUE],
+                            n_vec: 1,
+                            scalar_arg: NO_VALUE,
+                        },
+                    });
+                } else {
+                    let plan = lower_binop(opts.target, opts.x86_features, l, b_bytes, op)?;
+                    note_splat(lhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                    cost.pre_consts.insert((l, rhs_imm));
+                    cost.scalar_cost += 1;
+                    cost.vec_body_cost += 1;
+                    ops.push(ScheduledOp {
+                        pc,
+                        lane: l,
+                        bytes: b_bytes,
+                        op: VecOp::Binary {
+                            plan,
+                            lhs,
+                            rhs: NO_VALUE,
+                        },
+                    });
+                }
+            }
+            Inst::Fma {
+                a,
+                b,
+                c,
+                neg_product,
+                neg_addend,
+            } => {
+                cost.fp_vec_arith_ops += 1;
+                if !neg_addend && b_bytes == 16 {
+                    let a_inv = !demanded_lane.contains_key(&a);
+                    let b_inv = !demanded_lane.contains_key(&b);
+                    if (b_inv ^ a_inv)
+                        && let Some(row) = find_fp_by_scalar_elem(
+                            opts.target,
+                            Sem::FloatFma(l.bytes(), neg_product, Addend::Plus),
+                            Form::VvvI,
+                            l,
+                            b_bytes,
+                        )
+                    {
+                        let (vec_op, scalar_op) = if b_inv { (a, b) } else { (b, a) };
+                        cost.pre_fp_scalars.insert(scalar_op);
+                        note_splat(c, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                        cost.scalar_cost += 1;
+                        cost.vec_body_cost += 1;
+                        ops.push(ScheduledOp {
+                            pc,
+                            lane: l,
+                            bytes: b_bytes,
+                            op: VecOp::Simd {
+                                row,
+                                imm: Some(0),
+                                vec_args: [c, vec_op, NO_VALUE],
+                                n_vec: 2,
+                                scalar_arg: scalar_op,
+                            },
+                        });
+                        continue;
+                    }
+                }
+                let row = lower_fma(
+                    opts.target,
+                    opts.x86_features,
+                    l,
+                    b_bytes,
+                    neg_product,
+                    neg_addend,
+                )?;
+                note_splat(c, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                note_splat(a, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                note_splat(b, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+                cost.scalar_cost += 1;
+                cost.vec_body_cost += 1;
+                ops.push(ScheduledOp {
+                    pc,
+                    lane: l,
+                    bytes: b_bytes,
+                    op: VecOp::Simd {
+                        row,
+                        imm: None,
+                        vec_args: [c, a, b],
+                        n_vec: 3,
+                        scalar_arg: NO_VALUE,
+                    },
+                });
+            }
+            _ => return None,
+        }
+    }
+
+    vector_loop_pays(
+        func,
+        opts,
+        cand,
+        vf,
+        accesses,
+        base_keys,
+        reductions,
+        n_runtime_checks,
+        &demanded_lane,
+        cost,
+    )
+    .then_some(ops)
+}
+
+/// The vector form of the body's `Binop` at `pc`, at lane `l` in `b_bytes`.
+fn binop_op(
+    func: &FunctionSsa,
+    opts: &Options,
+    demanded_lane: &BTreeMap<ValueId, VecLane>,
+    (pc, l, b_bytes): (ValueId, VecLane, u8),
+    (op, lhs, rhs): (BinOp, ValueId, ValueId),
+    cost: &mut LoopCost,
+    ops: &mut Vec<ScheduledOp>,
+) -> Option<()> {
+    let note_splat =
+        |u, l, b, pc: &mut _, ps: &mut _| splat_or_const(func, demanded_lane, u, l, b, pc, ps);
+    let cop = canonical_binop(op);
+    if cop == BinOp::Fdiv {
+        cost.has_heavy_fp_feed = true;
+    }
+    if l.is_float() {
+        cost.fp_vec_arith_ops += 1;
+    }
+    if matches!(cop, BinOp::Shl | BinOp::Shr | BinOp::Shru)
+        && let Inst::Imm(c) = func.insts[rhs as usize]
+        && let Some((row, imm)) =
+            lower_const_shift(opts.target, opts.x86_features, l, b_bytes, cop, c)
+    {
+        note_splat(lhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+        cost.scalar_cost += 1;
+        cost.vec_body_cost += 1;
+        ops.push(ScheduledOp {
+            pc,
+            lane: l,
+            bytes: b_bytes,
+            op: VecOp::Simd {
+                row,
+                imm: Some(imm),
+                vec_args: [lhs, NO_VALUE, NO_VALUE],
+                n_vec: 1,
+                scalar_arg: NO_VALUE,
+            },
+        });
+        return Some(());
+    }
+    if cop == BinOp::Fmul && b_bytes == 16 {
+        let lhs_inv = !demanded_lane.contains_key(&lhs);
+        let rhs_inv = !demanded_lane.contains_key(&rhs);
+        if (rhs_inv ^ lhs_inv)
+            && let Some(row) = find_fp_by_scalar_elem(
+                opts.target,
+                Sem::Float(FOp::Mul, l.bytes(), false),
+                Form::VvI,
+                l,
+                b_bytes,
+            )
+        {
+            let (vec_op, scalar_op) = if rhs_inv { (lhs, rhs) } else { (rhs, lhs) };
+            cost.pre_fp_scalars.insert(scalar_op);
+            cost.scalar_cost += 1;
+            cost.vec_body_cost += 1;
+            ops.push(ScheduledOp {
+                pc,
+                lane: l,
+                bytes: b_bytes,
+                op: VecOp::Simd {
+                    row,
+                    imm: Some(0),
+                    vec_args: [vec_op, NO_VALUE, NO_VALUE],
+                    n_vec: 1,
+                    scalar_arg: scalar_op,
+                },
+            });
+            return Some(());
+        }
+    }
+    let plan = lower_binop(opts.target, opts.x86_features, l, b_bytes, cop)?;
+    note_splat(lhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+    note_splat(rhs, l, b_bytes, &mut cost.pre_consts, &mut cost.pre_splats);
+    cost.scalar_cost += 1;
+    cost.vec_body_cost += 1;
+    ops.push(ScheduledOp {
+        pc,
+        lane: l,
+        bytes: b_bytes,
+        op: VecOp::Binary { plan, lhs, rhs },
+    });
+    Some(())
+}
+
+/// The lane each vector-bound value of the body takes, from the stores
+/// and reductions back: `None` when one is demanded at two lanes or is
+/// neither a body value, a load, an induction step nor invariant.
+#[allow(clippy::too_many_arguments)]
+fn demand_lanes(
+    func: &FunctionSsa,
+    opts: &Options,
+    cand: &LoopCandidate,
+    vf: u8,
+    main_lane: VecLane,
+    body_insts: &[ValueId],
+    accesses: &[MemAccess],
+    mem_by_inst: &BTreeMap<ValueId, usize>,
+    reductions: &[PlannedReduction],
+    loop_inv: &BTreeSet<ValueId>,
+    idom: &[BlockId],
+    dom: &DomOrder,
+    holder: &[BlockId],
+) -> Option<BTreeMap<ValueId, VecLane>> {
     let varying_body_set: BTreeSet<ValueId> = body_insts
         .iter()
         .copied()
@@ -2445,463 +2985,70 @@ fn build_vec_ops(
     if accesses.is_empty() && demanded_lane.is_empty() {
         return None;
     }
+    Some(demanded_lane)
+}
 
-    let mut ops: Vec<ScheduledOp> = Vec::new();
-    let mut scalar_cost = 0i32;
-    let mut vec_body_cost = 0i32;
-    let mut has_heavy_fp_feed = false;
-    let mut fp_vec_arith_ops = 0usize;
-    let mut pre_splats: BTreeSet<(ValueId, VecLane, u8)> = BTreeSet::new();
-    let mut pre_consts: BTreeSet<(VecLane, i64)> = BTreeSet::new();
-    let mut pre_fp_scalars: BTreeSet<ValueId> = BTreeSet::new();
-    let mut seen_iv_steps: BTreeSet<(VecLane, u8)> = BTreeSet::new();
-
-    // Emit `IvStep` for any demanded instruction in `cand.header` (both `iv_phi`
-    // and any CSE-shared `Extend(iv_phi)` sitting in the header).
-    for (&u, &iv_l) in &demanded_lane {
-        if holder.get(u as usize).copied() == Some(cand.header)
-            && matches_iv_step(func, u, iv_l, cand)
-        {
-            let iv_b = (vf * iv_l.bytes()).max(16);
-            ops.push(ScheduledOp {
-                pc: u,
-                lane: iv_l,
-                bytes: iv_b,
-                op: VecOp::IvStep,
-            });
-            if seen_iv_steps.insert((iv_l, iv_b)) {
-                vec_body_cost += 1;
-            }
+/// Note `u`, read at lane `l` from outside the vector body, as a splat
+/// of a constant or of the value.
+fn splat_or_const(
+    func: &FunctionSsa,
+    demanded_lane: &BTreeMap<ValueId, VecLane>,
+    u: ValueId,
+    l: VecLane,
+    b_bytes: u8,
+    pre_consts: &mut BTreeSet<(VecLane, i64)>,
+    pre_splats: &mut BTreeSet<(ValueId, VecLane, u8)>,
+) {
+    if u != NO_VALUE && !demanded_lane.contains_key(&u) {
+        if let Some((_, c)) = const_splat_imm(&func.insts[u as usize], l) {
+            pre_consts.insert((l, c));
+        } else {
+            pre_splats.insert((u, l, b_bytes));
         }
     }
+}
 
-    let note_splat = |u: ValueId,
-                      l: VecLane,
-                      b_bytes: u8,
-                      pre_consts: &mut BTreeSet<(VecLane, i64)>,
-                      pre_splats: &mut BTreeSet<(ValueId, VecLane, u8)>| {
-        if u != NO_VALUE && !demanded_lane.contains_key(&u) {
-            if let Some((_, c)) = const_splat_imm(&func.insts[u as usize], l) {
-                pre_consts.insert((l, c));
-            } else {
-                pre_splats.insert((u, l, b_bytes));
-            }
-        }
-    };
+/// The costs a vector body accrued; [`vector_loop_pays`] adds the
+/// reductions' and weighs them.
+#[derive(Default)]
+struct LoopCost {
+    scalar_cost: i32,
+    vec_body_cost: i32,
+    has_heavy_fp_feed: bool,
+    fp_vec_arith_ops: usize,
+    pre_splats: BTreeSet<(ValueId, VecLane, u8)>,
+    pre_consts: BTreeSet<(VecLane, i64)>,
+    pre_fp_scalars: BTreeSet<ValueId>,
+    seen_iv_steps: BTreeSet<(VecLane, u8)>,
+}
 
-    for &pc in body_insts {
-        if let Some(&midx) = mem_by_inst.get(&pc) {
-            let acc = &accesses[midx];
-            if acc.is_store {
-                let val = match func.insts[pc as usize] {
-                    Inst::Store { value, .. } | Inst::StoreIndexed { value, .. } => value,
-                    _ => return None,
-                };
-                note_splat(val, main_lane, main_bytes, &mut pre_consts, &mut pre_splats);
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: main_lane,
-                    bytes: main_bytes,
-                    op: VecOp::Store { mem_idx: midx, val },
-                });
-                scalar_cost += 1;
-                vec_body_cost += 1;
-            } else if demanded_lane.contains_key(&pc) {
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: main_lane,
-                    bytes: main_bytes,
-                    op: VecOp::Load { mem_idx: midx },
-                });
-                scalar_cost += 1;
-                vec_body_cost += 1;
-            }
-            continue;
-        }
-
-        let Some(&l) = demanded_lane.get(&pc) else {
-            continue;
-        };
-        let b_bytes = (vf * l.bytes()).max(16);
-
-        if matches_iv_step(func, pc, l, cand) {
-            ops.push(ScheduledOp {
-                pc,
-                lane: l,
-                bytes: b_bytes,
-                op: VecOp::IvStep,
-            });
-            if seen_iv_steps.insert((l, b_bytes)) {
-                vec_body_cost += 1;
-            }
-            continue;
-        }
-
-        match func.insts[pc as usize] {
-            Inst::Imm(_) => {}
-            Inst::Copy { value, .. } => {
-                note_splat(value, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Forward { src: value },
-                });
-            }
-            Inst::Extend { value, kind, .. }
-                if !l.is_float() && l.is_narrow_int() && kind.bytes() >= l.bytes() =>
-            {
-                note_splat(value, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Forward { src: value },
-                });
-            }
-            Inst::FpCast {
-                kind: FpCastKind::IntToFp,
-                value,
-            } if l.is_float() => {
-                let cplan = lower_int32_to_fp(opts.target, opts.x86_features, l, b_bytes)?;
-                let src_bytes = (vf * 4).max(16);
-                note_splat(
-                    value,
-                    VecLane::I32,
-                    src_bytes,
-                    &mut pre_consts,
-                    &mut pre_splats,
-                );
-                scalar_cost += 2;
-                vec_body_cost += cplan.cost();
-                has_heavy_fp_feed = true;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Int32ToFp {
-                        src_bytes,
-                        plan: cplan,
-                        src: value,
-                    },
-                });
-            }
-            Inst::Select {
-                cond,
-                a: vt,
-                b: vf_val,
-                ..
-            } => {
-                let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                note_splat(
-                    sp.lhs,
-                    sp.cmp_lane,
-                    b_bytes,
-                    &mut pre_consts,
-                    &mut pre_splats,
-                );
-                if sp.rhs != NO_VALUE {
-                    note_splat(
-                        sp.rhs,
-                        sp.cmp_lane,
-                        b_bytes,
-                        &mut pre_consts,
-                        &mut pre_splats,
-                    );
-                } else if let Some(imm) = sp.rhs_imm {
-                    pre_consts.insert((sp.cmp_lane, imm));
-                }
-                note_splat(sp.v_true, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                note_splat(sp.v_false, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 2;
-                vec_body_cost += 2;
-                fp_vec_arith_ops += 1;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::SelectCmp {
-                        cmp_lane: sp.cmp_lane,
-                        cmp_plan: sp.cmp_plan,
-                        blend_plan: sp.blend_plan,
-                        cmp_lhs: sp.lhs,
-                        cmp_rhs: sp.rhs,
-                        cmp_rhs_imm: sp.rhs_imm,
-                        v_true: sp.v_true,
-                        v_false: sp.v_false,
-                    },
-                });
-            }
-            Inst::Neg(src) => {
-                let plan = lower_neg(opts.target, opts.x86_features, l, b_bytes, false)?;
-                note_splat(src, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += plan.cost(opts.target);
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Unary { plan, src },
-                });
-            }
-            Inst::Fneg(src) => {
-                let plan = lower_neg(opts.target, opts.x86_features, l, b_bytes, true)?;
-                note_splat(src, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += plan.cost(opts.target);
-                fp_vec_arith_ops += 1;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Unary { plan, src },
-                });
-            }
-            Inst::Binop { op, lhs, rhs } => {
-                let cop = canonical_binop(op);
-                if cop == BinOp::Fdiv {
-                    has_heavy_fp_feed = true;
-                }
-                if l.is_float() {
-                    fp_vec_arith_ops += 1;
-                }
-                if matches!(cop, BinOp::Shl | BinOp::Shr | BinOp::Shru)
-                    && let Inst::Imm(c) = func.insts[rhs as usize]
-                    && let Some((row, imm)) =
-                        lower_const_shift(opts.target, opts.x86_features, l, b_bytes, cop, c)
-                {
-                    note_splat(lhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                    scalar_cost += 1;
-                    vec_body_cost += 1;
-                    ops.push(ScheduledOp {
-                        pc,
-                        lane: l,
-                        bytes: b_bytes,
-                        op: VecOp::Simd {
-                            row,
-                            imm: Some(imm),
-                            vec_args: [lhs, NO_VALUE, NO_VALUE],
-                            n_vec: 1,
-                            scalar_arg: NO_VALUE,
-                        },
-                    });
-                    continue;
-                }
-                if cop == BinOp::Fmul && b_bytes == 16 {
-                    let lhs_inv = !demanded_lane.contains_key(&lhs);
-                    let rhs_inv = !demanded_lane.contains_key(&rhs);
-                    if (rhs_inv ^ lhs_inv)
-                        && let Some(row) = find_fp_by_scalar_elem(
-                            opts.target,
-                            Sem::Float(FOp::Mul, l.bytes(), false),
-                            Form::VvI,
-                            l,
-                            b_bytes,
-                        )
-                    {
-                        let (vec_op, scalar_op) = if rhs_inv { (lhs, rhs) } else { (rhs, lhs) };
-                        pre_fp_scalars.insert(scalar_op);
-                        scalar_cost += 1;
-                        vec_body_cost += 1;
-                        ops.push(ScheduledOp {
-                            pc,
-                            lane: l,
-                            bytes: b_bytes,
-                            op: VecOp::Simd {
-                                row,
-                                imm: Some(0),
-                                vec_args: [vec_op, NO_VALUE, NO_VALUE],
-                                n_vec: 1,
-                                scalar_arg: scalar_op,
-                            },
-                        });
-                        continue;
-                    }
-                }
-                let plan = lower_binop(opts.target, opts.x86_features, l, b_bytes, cop)?;
-                note_splat(lhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                note_splat(rhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += 1;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Binary { plan, lhs, rhs },
-                });
-            }
-            Inst::BinopI { op, lhs, rhs_imm } => {
-                if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Shru) {
-                    if l == VecLane::I32
-                        && op == BinOp::Shru
-                        && (33..=62).contains(&rhs_imm)
-                        && is_signed_at_lane(func, lhs, VecLane::I32, cand)
-                    {
-                        let (sar31_row, _) = lower_proven_narrow_shift(
-                            opts.target,
-                            opts.x86_features,
-                            VecLane::I32,
-                            b_bytes,
-                            BinOp::Shr,
-                            31,
-                        )?;
-                        let (shr_row, shr_imm) = lower_proven_narrow_shift(
-                            opts.target,
-                            opts.x86_features,
-                            VecLane::I32,
-                            b_bytes,
-                            BinOp::Shru,
-                            rhs_imm - 32,
-                        )?;
-                        note_splat(lhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                        scalar_cost += 1;
-                        vec_body_cost += 2;
-                        ops.push(ScheduledOp {
-                            pc,
-                            lane: l,
-                            bytes: b_bytes,
-                            op: VecOp::SignBiasShr {
-                                sar31_row,
-                                shr_row,
-                                shr_imm,
-                                lhs,
-                            },
-                        });
-                        continue;
-                    }
-                    let shift_opt = if l == VecLane::I32
-                        && op == BinOp::Shru
-                        && rhs_imm == 63
-                        && is_signed_at_lane(func, lhs, VecLane::I32, cand)
-                    {
-                        lower_proven_narrow_shift(
-                            opts.target,
-                            opts.x86_features,
-                            VecLane::I32,
-                            b_bytes,
-                            BinOp::Shru,
-                            31,
-                        )
-                    } else if l == VecLane::I32
-                        && op == BinOp::Shr
-                        && (1..=31).contains(&rhs_imm)
-                        && is_proven_i32(func, lhs, cand)
-                    {
-                        lower_proven_narrow_shift(
-                            opts.target,
-                            opts.x86_features,
-                            VecLane::I32,
-                            b_bytes,
-                            BinOp::Shr,
-                            rhs_imm,
-                        )
-                    } else {
-                        lower_const_shift(opts.target, opts.x86_features, l, b_bytes, op, rhs_imm)
-                    };
-                    let (row, imm) = shift_opt?;
-                    note_splat(lhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                    scalar_cost += 1;
-                    vec_body_cost += 1;
-                    ops.push(ScheduledOp {
-                        pc,
-                        lane: l,
-                        bytes: b_bytes,
-                        op: VecOp::Simd {
-                            row,
-                            imm: Some(imm),
-                            vec_args: [lhs, NO_VALUE, NO_VALUE],
-                            n_vec: 1,
-                            scalar_arg: NO_VALUE,
-                        },
-                    });
-                } else {
-                    let plan = lower_binop(opts.target, opts.x86_features, l, b_bytes, op)?;
-                    note_splat(lhs, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                    pre_consts.insert((l, rhs_imm));
-                    scalar_cost += 1;
-                    vec_body_cost += 1;
-                    ops.push(ScheduledOp {
-                        pc,
-                        lane: l,
-                        bytes: b_bytes,
-                        op: VecOp::Binary {
-                            plan,
-                            lhs,
-                            rhs: NO_VALUE,
-                        },
-                    });
-                }
-            }
-            Inst::Fma {
-                a,
-                b,
-                c,
-                neg_product,
-                neg_addend,
-            } => {
-                fp_vec_arith_ops += 1;
-                if !neg_addend && b_bytes == 16 {
-                    let a_inv = !demanded_lane.contains_key(&a);
-                    let b_inv = !demanded_lane.contains_key(&b);
-                    if (b_inv ^ a_inv)
-                        && let Some(row) = find_fp_by_scalar_elem(
-                            opts.target,
-                            Sem::FloatFma(l.bytes(), neg_product, Addend::Plus),
-                            Form::VvvI,
-                            l,
-                            b_bytes,
-                        )
-                    {
-                        let (vec_op, scalar_op) = if b_inv { (a, b) } else { (b, a) };
-                        pre_fp_scalars.insert(scalar_op);
-                        note_splat(c, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                        scalar_cost += 1;
-                        vec_body_cost += 1;
-                        ops.push(ScheduledOp {
-                            pc,
-                            lane: l,
-                            bytes: b_bytes,
-                            op: VecOp::Simd {
-                                row,
-                                imm: Some(0),
-                                vec_args: [c, vec_op, NO_VALUE],
-                                n_vec: 2,
-                                scalar_arg: scalar_op,
-                            },
-                        });
-                        continue;
-                    }
-                }
-                let row = lower_fma(
-                    opts.target,
-                    opts.x86_features,
-                    l,
-                    b_bytes,
-                    neg_product,
-                    neg_addend,
-                )?;
-                note_splat(c, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                note_splat(a, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                note_splat(b, l, b_bytes, &mut pre_consts, &mut pre_splats);
-                scalar_cost += 1;
-                vec_body_cost += 1;
-                ops.push(ScheduledOp {
-                    pc,
-                    lane: l,
-                    bytes: b_bytes,
-                    op: VecOp::Simd {
-                        row,
-                        imm: None,
-                        vec_args: [c, a, b],
-                        n_vec: 3,
-                        scalar_arg: NO_VALUE,
-                    },
-                });
-            }
-            _ => return None,
-        }
-    }
-
+/// Whether the vector loop pays for itself: the reductions' costs, the
+/// FP registers the loop keeps live, and the trip count weighed.
+#[allow(clippy::too_many_arguments)]
+fn vector_loop_pays(
+    func: &FunctionSsa,
+    opts: &Options,
+    cand: &LoopCandidate,
+    vf: u8,
+    accesses: &[MemAccess],
+    base_keys: &[BaseKey],
+    reductions: &[PlannedReduction],
+    n_runtime_checks: usize,
+    demanded_lane: &BTreeMap<ValueId, VecLane>,
+    cost: LoopCost,
+) -> bool {
+    let LoopCost {
+        mut scalar_cost,
+        mut vec_body_cost,
+        has_heavy_fp_feed,
+        fp_vec_arith_ops,
+        mut pre_splats,
+        mut pre_consts,
+        pre_fp_scalars,
+        seen_iv_steps,
+    } = cost;
+    let note_splat =
+        |u, l, b, pc: &mut _, ps: &mut _| splat_or_const(func, demanded_lane, u, l, b, pc, ps);
     let mut has_ordered_fp = false;
     for red in reductions {
         match red.kind {
@@ -2966,7 +3113,7 @@ fn build_vec_ops(
         }
     }
     if has_ordered_fp && !has_heavy_fp_feed && fp_vec_arith_ops < 3 {
-        return None;
+        return false;
     }
 
     let fp_cap = super::super::super::ssa::reg_alloc::bank_capacity(opts.target, opts.fixed_regs)
@@ -2977,7 +3124,7 @@ fn build_vec_ops(
         + seen_iv_steps.len() * 2
         + reductions.len();
     if fp_loop_live + 4 > fp_cap {
-        return None;
+        return false;
     }
 
     let vf_i32 = i32::from(vf);
@@ -3007,13 +3154,13 @@ fn build_vec_ops(
         .len() as i32;
     if !has_heavy_fp_feed && accesses.is_empty() && vf <= 2 && vec_body_cost >= vf_i32 * scalar_cost
     {
-        return None;
+        return false;
     }
     if !has_heavy_fp_feed
         && vec_body_cost + n_bases >= vf_i32 * scalar_cost + vf_i32 - 1
         && pre_cost > 0
     {
-        return None;
+        return false;
     }
     if let Some(trip) = cand.const_trip
         && !has_heavy_fp_feed
@@ -3030,11 +3177,11 @@ fn build_vec_ops(
         let vec_total = 4 + pre_cost + vec_trips * (vec_body_cost + n_bases + 2) + rem_cost;
         let scalar_total = (trip as i32) * (scalar_cost + 2);
         if vec_total >= scalar_total {
-            return None;
+            return false;
         }
     }
 
-    Some(ops)
+    true
 }
 
 struct Builder<'a> {
@@ -3551,6 +3698,101 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
     let init_is_zero = matches!(ec.b.func.insts[plan.init as usize], Inst::Imm(0));
     let has_mem = !plan.accesses.is_empty();
 
+    let shape = VecLoopShape {
+        exact_const_trip,
+        guard_scalar,
+        alias_block,
+        vec_pre,
+        vec_body,
+        vec_latch,
+        vec_exit_tramp,
+        extract_256,
+        elem_shift,
+        vf_i64,
+        min_trip,
+        init_is_zero,
+        has_mem,
+    };
+    let pre = emit_vec_preheader(&mut ec, opts, plan, &shape);
+    let body = emit_vec_body_ops(&mut ec, opts, plan, &shape, pre);
+    let tail = emit_vec_body_tail(&mut ec, opts, plan, &shape, body);
+    finish_vec_loop(ec, opts, plan, &shape, tail)
+}
+
+/// The blocks and the trip shape of a vector loop [`apply_plan`] emits.
+#[derive(Clone, Copy)]
+struct VecLoopShape {
+    exact_const_trip: Option<u64>,
+    guard_scalar: Option<(BlockId, BlockId)>,
+    alias_block: Option<BlockId>,
+    vec_pre: BlockId,
+    vec_body: BlockId,
+    vec_latch: BlockId,
+    vec_exit_tramp: BlockId,
+    extract_256: Option<u32>,
+    elem_shift: i64,
+    vf_i64: i64,
+    min_trip: i64,
+    init_is_zero: bool,
+    has_mem: bool,
+}
+
+/// What the vector preheader leaves for the body.
+struct PreheaderOut {
+    acc_start_base: Vec<ValueId>,
+    byte_end: ValueId,
+    iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)>,
+    red_vec_inits: Vec<ValueId>,
+    vec_end: ValueId,
+    zero_iv: Option<ValueId>,
+}
+
+/// What the vector body's phis and operations leave for its tail.
+struct BodyOut {
+    byte_end: ValueId,
+    byte_iv_phi: Option<ValueId>,
+    elem_iv_phi: Option<ValueId>,
+    iv_step_inits: BTreeMap<(VecLane, u8), (ValueId, ValueId)>,
+    iv_vec_phis: BTreeMap<(VecLane, u8), ValueId>,
+    red_body_phis: Vec<ValueId>,
+    red_vec_inits: Vec<ValueId>,
+    vb_start: u32,
+    vec_end: ValueId,
+    vec_val: BTreeMap<ValueId, ValueId>,
+}
+
+/// What the vector body leaves for the latch and the exit.
+struct TailOut {
+    byte_end: ValueId,
+    byte_iv_next: Option<ValueId>,
+    byte_iv_phi: Option<ValueId>,
+    elem_iv_next: Option<ValueId>,
+    elem_iv_phi: Option<ValueId>,
+    iv_vec_nexts: Vec<(ValueId, ValueId)>,
+    red_body_nexts: Vec<ValueId>,
+    red_body_phis: Vec<ValueId>,
+    vec_end: ValueId,
+}
+
+fn emit_vec_preheader(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+) -> PreheaderOut {
+    let VecLoopShape {
+        exact_const_trip,
+        guard_scalar,
+        alias_block,
+        vec_pre,
+        vec_body,
+        elem_shift,
+        vf_i64,
+        min_trip,
+        init_is_zero,
+        has_mem,
+        ..
+    } = *shape;
     let n_iters = if let Some((guard_trip, scalar_pre_tramp)) = guard_scalar {
         let guard_start = ec.b.func.insts.len() as u32;
         let bound_val = match plan.bound {
@@ -3975,6 +4217,34 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
         ec.b.seal_block(scalar_pre_tramp, spt_pos, Terminator::Jmp(plan.header));
     }
 
+    PreheaderOut {
+        acc_start_base,
+        byte_end,
+        iv_step_inits,
+        red_vec_inits,
+        vec_end,
+        zero_iv,
+    }
+}
+
+fn emit_vec_body_ops(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: PreheaderOut,
+) -> BodyOut {
+    let VecLoopShape {
+        vec_pre, has_mem, ..
+    } = *shape;
+    let PreheaderOut {
+        acc_start_base,
+        byte_end,
+        iv_step_inits,
+        red_vec_inits,
+        vec_end,
+        zero_iv,
+    } = input;
     // Emit `vec_body`: phis come first.
     let vb_start = ec.b.func.insts.len() as u32;
     let byte_iv_phi = zero_iv.map(|ziv| {
@@ -4330,6 +4600,46 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
         }
     }
 
+    BodyOut {
+        byte_end,
+        byte_iv_phi,
+        elem_iv_phi,
+        iv_step_inits,
+        iv_vec_phis,
+        red_body_phis,
+        red_vec_inits,
+        vb_start,
+        vec_end,
+        vec_val,
+    }
+}
+
+fn emit_vec_body_tail(
+    ec: &mut EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: BodyOut,
+) -> TailOut {
+    let VecLoopShape {
+        vec_body,
+        vec_latch,
+        extract_256,
+        vf_i64,
+        ..
+    } = *shape;
+    let BodyOut {
+        byte_end,
+        byte_iv_phi,
+        elem_iv_phi,
+        iv_step_inits,
+        iv_vec_phis,
+        red_body_phis,
+        red_vec_inits,
+        vb_start,
+        vec_end,
+        vec_val,
+    } = input;
     let mut hi128_cache: BTreeMap<ValueId, ValueId> = BTreeMap::new();
     let mut red_body_nexts: Vec<ValueId> = Vec::with_capacity(plan.reductions.len());
     for (ri, red) in plan.reductions.iter().enumerate() {
@@ -4533,6 +4843,45 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
     });
     ec.b.seal_block(vec_body, vb_start, Terminator::Jmp(vec_latch));
 
+    TailOut {
+        byte_end,
+        byte_iv_next,
+        byte_iv_phi,
+        elem_iv_next,
+        elem_iv_phi,
+        iv_vec_nexts,
+        red_body_nexts,
+        red_body_phis,
+        vec_end,
+    }
+}
+
+fn finish_vec_loop(
+    mut ec: EmitCtx<'_>,
+    _opts: &Options,
+    plan: &LoopPlan,
+    shape: &VecLoopShape,
+    input: TailOut,
+) -> (BlockId, bool) {
+    let VecLoopShape {
+        guard_scalar,
+        vec_pre,
+        vec_body,
+        vec_latch,
+        vec_exit_tramp,
+        ..
+    } = *shape;
+    let TailOut {
+        byte_end,
+        byte_iv_next,
+        byte_iv_phi,
+        elem_iv_next,
+        elem_iv_phi,
+        iv_vec_nexts,
+        red_body_nexts,
+        red_body_phis,
+        vec_end,
+    } = input;
     let vl_start = ec.b.func.insts.len() as u32;
     let vec_cond = if let Some(bnext) = byte_iv_next {
         ec.b.push_inst(

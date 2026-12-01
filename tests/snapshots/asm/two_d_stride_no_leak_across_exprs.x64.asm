@@ -33,7 +33,22 @@ Disassembly of section .text:
                	cvtsi2ss	%rax, %xmm0
                	vmulss	<rip>, %xmm0, %xmm0
                	movss	%xmm0, (%rsp,%rax,4)
-               	incq	%rax
+               	leaq	0x1(%rax), %rdx
+               	xorps	%xmm0, %xmm0
+               	cvtsi2ss	%rdx, %xmm0
+               	vmulss	<rip>, %xmm0, %xmm0
+               	movss	%xmm0, 0x4(%rsp,%rax,4)
+               	leaq	0x2(%rax), %rdx
+               	xorps	%xmm0, %xmm0
+               	cvtsi2ss	%rdx, %xmm0
+               	vmulss	<rip>, %xmm0, %xmm0
+               	movss	%xmm0, 0x8(%rsp,%rax,4)
+               	leaq	0x3(%rax), %rdx
+               	xorps	%xmm0, %xmm0
+               	cvtsi2ss	%rdx, %xmm0
+               	vmulss	<rip>, %xmm0, %xmm0
+               	movss	%xmm0, 0xc(%rsp,%rax,4)
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	movss	0x20(%rsp), %xmm0

@@ -37,8 +37,16 @@ Disassembly of section .text:
                	movq	%rax, %rdx
                	andq	$0x7f, %rdx
                	movb	%dl, -0x2330(%rbp,%rax)
-               	incq	%rax
-               	nopl	(%rax)
+               	leaq	0x1(%rax), %rdx
+               	andq	$0x7f, %rdx
+               	movb	%dl, -0x232f(%rbp,%rax)
+               	leaq	0x2(%rax), %rdx
+               	andq	$0x7f, %rdx
+               	movb	%dl, -0x232e(%rbp,%rax)
+               	leaq	0x3(%rax), %rdx
+               	andq	$0x7f, %rdx
+               	movb	%dl, -0x232d(%rbp,%rax)
+               	addq	$0x4, %rax
                	cmpl	$0x2328, %eax           # imm = 0x2328
                	jl	<addr>
                	movl	$0x4d2, -0x8(%rbp)      # imm = 0x4D2

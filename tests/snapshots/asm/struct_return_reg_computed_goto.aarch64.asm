@@ -13,32 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<simple>:
-               	adr	x0, <addr>
-               	br	x0
-               	mov	x0, #0x0                // =0
-               	ret
-
-<ternary>:
-               	adr	x0, <addr>
-               	br	x0
-               	mov	x0, #0x0                // =0
-               	ret
-
 <main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	cbz	w0, <addr>
-               	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp], #0x10
                	ret

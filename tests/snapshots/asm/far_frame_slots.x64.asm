@@ -181,31 +181,24 @@ Disassembly of section .text:
                	movq	%rdx, %rdi
                	movq	%rdx, %rsi
                	shlq	$0x3, %rsi
-               	leaq	0x7(%rsi), %rax
-               	movzbq	(%rcx,%rax), %rax
+               	movzbq	0x7(%rcx,%rsi), %rax
                	shlq	$0x8, %rax
-               	leaq	0x6(%rsi), %r8
-               	movzbq	(%rcx,%r8), %r8
+               	movzbq	0x6(%rcx,%rsi), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	leaq	0x5(%rsi), %r8
-               	movzbq	(%rcx,%r8), %r8
+               	movzbq	0x5(%rcx,%rsi), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	leaq	0x4(%rsi), %r8
-               	movzbq	(%rcx,%r8), %r8
+               	movzbq	0x4(%rcx,%rsi), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	leaq	0x3(%rsi), %r8
-               	movzbq	(%rcx,%r8), %r8
+               	movzbq	0x3(%rcx,%rsi), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	leaq	0x2(%rsi), %r8
-               	movzbq	(%rcx,%r8), %r8
+               	movzbq	0x2(%rcx,%rsi), %r8
                	orq	%r8, %rax
                	shlq	$0x8, %rax
-               	incq	%rsi
-               	movzbq	(%rcx,%rsi), %rsi
+               	movzbq	0x1(%rcx,%rsi), %rsi
                	orq	%rsi, %rax
                	shlq	$0x8, %rax
                	movq	%rdx, %rsi
@@ -214,6 +207,7 @@ Disassembly of section .text:
                	orq	%rsi, %rax
                	addq	%rax, %rdi
                	incq	%rdx
+               	nopl	(%rax)
                	cmpl	$0x8, %edx
                	jl	<addr>
                	movq	-0x18(%rbp), %rax

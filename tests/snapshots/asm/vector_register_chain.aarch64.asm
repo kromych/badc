@@ -108,30 +108,51 @@ Disassembly of section .text:
                	stp	x22, x23, [sp, #0x10]
                	stp	x29, x30, [sp, #0xc0]
                	add	x29, sp, #0xc0
-               	mov	x6, #0x0                // =0
-               	mov	x7, #0xb                // =11
+               	mov	x7, #0x0                // =0
+               	mov	x8, #0xb                // =11
                	mov	x2, #0x25               // =37
-               	mov	x8, #0x30               // =48
-               	adrp	x9, <page>
-               	add	x9, x9, <lo12>
-               	sub	x10, x29, #0x80
-               	mul	x0, x6, x8
-               	add	x1, x9, x0
-               	str	x1, [x10, x6, lsl #3]
+               	mov	x9, #0x30               // =48
+               	adrp	x10, <page>
+               	add	x10, x10, <lo12>
+               	sub	x11, x29, #0x80
+               	mul	x0, x7, x9
+               	add	x1, x10, x0
+               	str	x1, [x11, x7, lsl #3]
                	mov	x0, #0x0                // =0
-               	add	x3, x6, #0x3
-               	mul	x4, x6, x7
+               	add	x3, x7, #0x3
+               	mul	x4, x7, x8
                	mul	x5, x0, x3
                	mul	x5, x5, x2
                	add	x5, x5, x4
                	add	x5, x5, #0x5
                	and	x5, x5, #0xff
                	strb	w5, [x1, x0]
-               	add	x0, x0, #0x1
+               	add	x5, x0, #0x1
+               	mul	x6, x5, x3
+               	mul	x6, x6, x2
+               	add	x6, x6, x4
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x1, x5]
+               	add	x5, x0, #0x2
+               	mul	x6, x5, x3
+               	mul	x6, x6, x2
+               	add	x6, x6, x4
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x1, x5]
+               	add	x5, x0, #0x3
+               	mul	x6, x5, x3
+               	mul	x6, x6, x2
+               	add	x6, x6, x4
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x1, x5]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x30
                	b.lt	<addr>
-               	add	x6, x6, #0x1
-               	cmp	w6, #0x4
+               	add	x7, x7, #0x1
+               	cmp	w7, #0x4
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
                	adrp	x3, <page>
@@ -183,16 +204,14 @@ Disassembly of section .text:
                	add	x20, x0, x1
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	add	x0, x0, #0x90
-               	add	x0, x0, #0x10
+               	add	x0, x0, #0xa0
                	bl	<addr>
                	ldurb	w1, [x29, #-0x20]
                	add	x0, x0, x1
                	add	x20, x20, x0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	add	x0, x0, #0x90
-               	add	x0, x0, #0x20
+               	add	x0, x0, #0xb0
                	bl	<addr>
                	sub	x22, x29, #0x30
                	ldurb	w1, [x29, #-0x10]

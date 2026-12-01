@@ -144,15 +144,23 @@ Disassembly of section .text:
                	cmp	w0, #0x10
                	b.lt	<addr>
                	mov	x1, #0x0                // =0
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
                	mov	x0, x1
-               	add	x2, x0, #0x1
-               	strb	w2, [x4, x0]
-               	strb	w1, [x3, x0]
-               	mov	x0, x2
+               	add	x4, x0, #0x1
+               	strb	w4, [x3, x0]
+               	strb	w1, [x2, x0]
+               	add	x5, x0, #0x2
+               	strb	w5, [x3, x4]
+               	strb	w1, [x2, x4]
+               	add	x4, x0, #0x3
+               	strb	w4, [x3, x5]
+               	strb	w1, [x2, x5]
+               	add	x0, x0, #0x4
+               	strb	w0, [x3, x4]
+               	strb	w1, [x2, x4]
                	cmp	w0, #0x40
                	b.lt	<addr>
                	adrp	x2, <page>

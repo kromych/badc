@@ -38,16 +38,41 @@ Disassembly of section .text:
                	mov	x0, #0x320              // =800
                	str	w0, [sp, #0x208]
                	mov	x0, #0x0                // =0
+               	sub	x4, x29, #0x420
                	add	x1, x3, #0x10
                	add	x2, x3, #0xb4
                	add	x3, x3, #0x158
+               	add	x5, x4, #0x10
+               	add	x6, x4, #0xb4
+               	add	x7, x4, #0x158
                	add	x4, x0, #0x3e8
                	str	w4, [x1, x0, lsl #2]
                	add	x4, x0, #0x7d0
                	str	w4, [x2, x0, lsl #2]
                	add	x4, x0, #0xbb8
                	str	w4, [x3, x0, lsl #2]
-               	add	x0, x0, #0x1
+               	add	x4, x0, #0x1
+               	add	x8, x0, #0x3e9
+               	str	w8, [x1, x4, lsl #2]
+               	add	x8, x0, #0x7d1
+               	str	w8, [x2, x4, lsl #2]
+               	add	x8, x0, #0xbb9
+               	str	w8, [x3, x4, lsl #2]
+               	add	x4, x0, #0x2
+               	add	x8, x0, #0x3ea
+               	str	w8, [x1, x4, lsl #2]
+               	add	x8, x0, #0x7d2
+               	str	w8, [x2, x4, lsl #2]
+               	add	x8, x0, #0xbba
+               	str	w8, [x3, x4, lsl #2]
+               	add	x4, x0, #0x3
+               	add	x8, x0, #0x3eb
+               	str	w8, [x5, x4, lsl #2]
+               	add	x8, x0, #0x7d3
+               	str	w8, [x6, x4, lsl #2]
+               	add	x8, x0, #0xbbb
+               	str	w8, [x7, x4, lsl #2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x28
                	b.lt	<addr>
                	sub	x0, x29, #0x210

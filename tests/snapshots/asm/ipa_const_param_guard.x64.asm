@@ -582,15 +582,34 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	movq	%rcx, %rax
                	movq	%rax, (%rdx,%rax,8)
-               	incq	%rax
+               	leaq	0x1(%rax), %rsi
+               	movq	%rsi, 0x8(%rdx,%rax,8)
+               	leaq	0x2(%rax), %rsi
+               	movq	%rsi, 0x10(%rdx,%rax,8)
+               	leaq	0x3(%rax), %rsi
+               	movq	%rsi, 0x18(%rdx,%rax,8)
+               	addq	$0x4, %rax
                	cmpl	$0xb4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	leaq	<rip>, %rsi # <addr>
-               	movq	(%rsi,%rax,8), %rdx
-               	incq	%rax
-               	imulq	%rax, %rdx
-               	addq	%rdx, %rcx
+               	leaq	<rip>, %rdx # <addr>
+               	movq	(%rdx,%rax,8), %rsi
+               	leaq	0x1(%rax), %rdi
+               	imulq	%rdi, %rsi
+               	addq	%rcx, %rsi
+               	movq	0x8(%rdx,%rax,8), %rcx
+               	leaq	0x2(%rax), %rdi
+               	imulq	%rdi, %rcx
+               	addq	%rcx, %rsi
+               	movq	0x10(%rdx,%rax,8), %rcx
+               	leaq	0x3(%rax), %rdi
+               	imulq	%rdi, %rcx
+               	addq	%rcx, %rsi
+               	movq	0x18(%rdx,%rax,8), %rcx
+               	addq	$0x4, %rax
+               	imulq	%rax, %rcx
+               	addq	%rsi, %rcx
+               	nop
                	cmpl	$0xb4, %eax
                	jl	<addr>
                	leaq	0xa(%rcx), %rbx

@@ -179,10 +179,10 @@ fn ent_pc=1 n_params=1 variadic=false locals=1
     v130 Extend { value=v67, kind=I32 }                   -> -
     v131 Binop { op=mul, lhs=v1, rhs=v67 }                -> x0
     v132 Extend { value=v131, kind=I32, nsw }             -> -
-    v133 BinopI { op=sub, lhs=v131, rhs_imm=1 }           -> x0
+    v133 BinopI { op=sub, lhs=v131, rhs_imm=1 }           -> -
     v134 Extend { value=v133, kind=I32, nsw }             -> -
     v135 Binop { op=add, lhs=v75, rhs=v133 }              -> -
-    v136 LoadIndexed { base=v75, index=v133, scale=1, kind=I8 } -> x0
+    v136 LoadIndexed { base=v75, index=v131, scale=1, disp=-1, kind=I8 } -> x0
     v137 Binop { op=ne, lhs=v136, rhs=v67 }               -> x0 [cmp32]
     v138 BinopI { op=ne, lhs=v137, rhs_imm=0 }            -> - [cmp32]
     v139 Imm(0)                                           -> -

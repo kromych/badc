@@ -188,26 +188,11 @@ Disassembly of section .text:
                	divq	%rdi
                	movq	%rsi, (%rcx,%rdx,8)
                	movq	(%rcx), %rax
-               	leaq	-0x1(%rdi), %rdx
-               	movq	(%rcx,%rdx,8), %rcx
+               	movq	-0x8(%rcx,%rdi,8), %rcx
                	addq	%rcx, %rax
                	leave
                	retq
 
 <main>:
-               	pushq	%rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	movl	$0x3, %edi
-               	callq	<addr>
-               	addq	%rax, %rbx
-               	movl	$0x64, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	addq	%rbx, %rax
-               	popq	%rbx
+               	xorl	%eax, %eax
                	retq

@@ -158,9 +158,7 @@ Disassembly of section .text:
                	retq
                	movl	<rip>, %edi # <addr>
                	callq	<addr>
-               	testl	%eax, %eax
-               	setne	%al
-               	movzbq	%al, %rax
+               	xorl	%eax, %eax
                	popq	%rbx
                	popq	%r12
                	addq	$0x18, %rsp

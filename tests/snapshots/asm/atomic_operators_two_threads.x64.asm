@@ -288,8 +288,10 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
                	leaq	(%rcx,%rcx,2), %rcx
-               	incq	%rax
-               	nopw	%cs:(%rax,%rax)
+               	leaq	(%rcx,%rcx,2), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	leaq	(%rcx,%rcx,2), %rcx
+               	addq	$0x4, %rax
                	cmpl	$0x9c40, %eax           # imm = 0x9C40
                	jl	<addr>
                	leaq	<rip>, %rax # <addr>

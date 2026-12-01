@@ -31,29 +31,21 @@ Disassembly of section .text:
                	ret
 
 <dir_length>:
-               	str	x20, [sp, #-0x60]!
-               	stp	x29, x30, [sp, #0x50]
-               	add	x29, sp, #0x50
-               	mov	x20, x0
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
+               	sub	sp, sp, #0x40
                	sub	x0, x29, #0x40
                	mov	x1, #0x3f               // =63
                	bl	<addr>
-               	mov	x1, x0
-               	cmp	x1, #0x0
-               	b.le	<addr>
                	sub	x0, x29, #0x40
-               	strb	wzr, [x0, x1]
+               	sturb	wzr, [x29, #-0x33]
                	cbz	x0, <addr>
                	bl	<addr>
                	bl	<addr>
-               	ldp	x29, x30, [sp, #0x50]
-               	ldr	x20, [sp], #0x60
+               	add	sp, sp, #0x40
+               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #-0x1               // =-1
-               	b	<addr>
-               	cbz	x20, <addr>
-               	mov	x0, x20
-               	bl	<addr>
                	b	<addr>
 
 <main>:

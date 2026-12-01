@@ -316,21 +316,6 @@ Disassembly of section .text:
                	movl	$0x4, %edi
                	movl	$0x3, %esi
                	callq	<addr>
-               	testl	%eax, %eax
-               	je	<addr>
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpq	$0x16897, %rax          # imm = 0x16897
-               	je	<addr>
-               	movl	$0xa, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
                	cmpq	$0x385ff, %rax          # imm = 0x385FF
                	je	<addr>
                	movl	$0xb, %eax
@@ -359,22 +344,6 @@ Disassembly of section .text:
                	cmpq	$0xdf, %rax
                	je	<addr>
                	movl	$0xe, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpq	$0x8af, %rax            # imm = 0x8AF
-               	je	<addr>
-               	movl	$0xf, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x4, %edi
-               	movl	$0x3, %esi
-               	callq	<addr>
-               	cmpq	$0x386c5, %rax          # imm = 0x386C5
-               	je	<addr>
-               	movl	$0x10, %eax
                	popq	%r11
                	retq
                	xorl	%eax, %eax

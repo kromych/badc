@@ -13,17 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<direct>:
-               	cbnz	w0, <addr>
-               	adr	x0, <addr>
-               	br	x0
-               	mov	x0, #0xa                // =10
-               	ret
-               	mov	x0, #0x14               // =20
-               	ret
-               	adr	x0, <addr>
-               	br	x0
-
 <interp>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -60,49 +49,10 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<loop_to>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x2, x0
-               	sub	x3, x29, #0x10
-               	mov	x1, #0x0                // =0
-               	adr	x0, <addr>
-               	stur	x0, [x29, #-0x10]
-               	adr	x0, <addr>
-               	stur	x0, [x29, #-0x8]
-               	mov	x0, x1
-               	add	x0, x0, #0x1
-               	cmp	w0, w2
-               	mov	x17, #0x1               // =1
-               	csel	x4, x1, x17, lt
-               	ldr	x4, [x3, x4, lsl #3]
-               	br	x4
-               	b	<addr>
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	sub	sp, sp, #0x20
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	cmp	w0, #0xa
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x14
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	sub	x0, x29, #0x20
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
@@ -116,22 +66,6 @@ Disassembly of section .text:
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x1
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -34,7 +34,13 @@ Disassembly of section .text:
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
                	str	w0, [x1, x0, lsl #2]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	str	w2, [x1, x2, lsl #2]
+               	add	x2, x0, #0x2
+               	str	w2, [x1, x2, lsl #2]
+               	add	x2, x0, #0x3
+               	str	w2, [x1, x2, lsl #2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
                	mov	x0, #0x5                // =5

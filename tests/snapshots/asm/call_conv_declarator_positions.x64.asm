@@ -109,7 +109,7 @@ Disassembly of section .text:
                	subq	$0x28, %rsp
                	pushq	%r12
                	pushq	%rbx
-               	subq	$0x30, %rsp
+               	subq	$0x20, %rsp
                	movq	%rdi, %rbx
                	movq	%rsi, %r12
                	movq	%rbx, %rcx
@@ -118,7 +118,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x1, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -129,7 +129,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x2, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -140,20 +140,20 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x3, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
                	retq
                	leaq	-<rip>, %rax # <addr>
-               	movq	%rax, 0x58(%rsp)
+               	movq	%rax, 0x48(%rsp)
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
                	callq	<addr>
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x4, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -164,7 +164,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x5, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -175,7 +175,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x6, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -186,7 +186,7 @@ Disassembly of section .text:
                	cmpq	$0x9, %rax
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -198,7 +198,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -209,7 +209,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x9, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -217,18 +217,18 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
-               	movq	%rax, 0x48(%rsp)
+               	movq	%rax, 0x38(%rsp)
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
                	imulq	$0x64, %rax, %rax
                	movq	%rax, %r10
-               	movq	0x48(%rsp), %rax
+               	movq	0x38(%rsp), %rax
                	addq	%r10, %rax
                	cmpq	$0x38d, %rax            # imm = 0x38D
                	je	<addr>
                	movl	$0xa, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -237,17 +237,17 @@ Disassembly of section .text:
                	movq	%r12, %rsi
                	callq	<addr>
                	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x48(%rsp)
+               	movq	%r10, 0x38(%rsp)
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
                	movq	%rax, %r10
-               	movq	0x48(%rsp), %rax
+               	movq	0x38(%rsp), %rax
                	addq	%r10, %rax
                	cmpq	$0x38f, %rax            # imm = 0x38F
                	je	<addr>
                	movl	$0xb, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -256,17 +256,17 @@ Disassembly of section .text:
                	movq	%r12, %rsi
                	callq	<addr>
                	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x48(%rsp)
+               	movq	%r10, 0x38(%rsp)
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
                	movq	%rax, %r10
-               	movq	0x48(%rsp), %rax
+               	movq	0x38(%rsp), %rax
                	addq	%r10, %rax
                	cmpq	$0x38f, %rax            # imm = 0x38F
                	je	<addr>
                	movl	$0xc, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -275,17 +275,17 @@ Disassembly of section .text:
                	movq	%r12, %rsi
                	callq	<addr>
                	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x48(%rsp)
+               	movq	%r10, 0x38(%rsp)
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
                	movq	%rax, %r10
-               	movq	0x48(%rsp), %rax
+               	movq	0x38(%rsp), %rax
                	addq	%r10, %rax
                	cmpq	$0x455, %rax            # imm = 0x455
                	je	<addr>
                	movl	$0xd, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -296,7 +296,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0xe, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -305,29 +305,29 @@ Disassembly of section .text:
                	movq	%r12, %rdx
                	callq	<addr>
                	imulq	$0x64, %rax, %r10
-               	movq	%r10, 0x48(%rsp)
+               	movq	%r10, 0x38(%rsp)
                	movq	%rbx, %rdi
                	movq	%r12, %rsi
                	callq	<addr>
                	movq	%rax, %r10
-               	movq	0x48(%rsp), %rax
+               	movq	0x38(%rsp), %rax
                	addq	%r10, %rax
                	cmpq	$0x905, %rax            # imm = 0x905
                	je	<addr>
                	movl	$0xf, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
                	retq
-               	movq	0x58(%rsp), %rax
+               	movq	0x48(%rsp), %rax
                	movq	%rbx, %rcx
                	movq	%r12, %rdx
                	callq	*%rax
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x10, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -338,37 +338,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x11, %eax
-               	addq	$0x30, %rsp
-               	popq	%rbx
-               	popq	%r12
-               	addq	$0x28, %rsp
-               	retq
-               	movq	$0x5, 0x20(%rsp)
-               	movq	$0x6, 0x28(%rsp)
-               	movl	$0x1, %ecx
-               	movl	$0x2, %edx
-               	movl	$0x3, %r8d
-               	movl	$0x4, %r9d
-               	callq	<addr>
-               	cmpq	$0x5b, %rax
-               	je	<addr>
-               	movl	$0x12, %eax
-               	addq	$0x30, %rsp
-               	popq	%rbx
-               	popq	%r12
-               	addq	$0x28, %rsp
-               	retq
-               	movl	$0x1, %edi
-               	movl	$0x2, %esi
-               	movl	$0x3, %edx
-               	movl	$0x4, %ecx
-               	movl	$0x5, %r8d
-               	movl	$0x6, %r9d
-               	callq	<addr>
-               	cmpq	$-0x15, %rax
-               	je	<addr>
-               	movl	$0x13, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -382,7 +352,7 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x14, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -396,7 +366,7 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x15, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -407,7 +377,7 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x16, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -418,7 +388,7 @@ Disassembly of section .text:
                	cmpq	$0x9, %rax
                	je	<addr>
                	movl	$0x17, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
@@ -429,13 +399,13 @@ Disassembly of section .text:
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x18, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp
                	retq
                	xorl	%eax, %eax
-               	addq	$0x30, %rsp
+               	addq	$0x20, %rsp
                	popq	%rbx
                	popq	%r12
                	addq	$0x28, %rsp

@@ -450,62 +450,6 @@ Disassembly of section .text:
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x80
                	ret
-               	mov	x0, #0xcdef             // =52719
-               	movk	x0, #0x89ab, lsl #16
-               	movk	x0, #0x4567, lsl #32
-               	movk	x0, #0x123, lsl #48
-               	bl	<addr>
-               	cmp	x0, #0xef
-               	b.eq	<addr>
-               	mov	x0, #0x16               // =22
-               	ldp	x29, x30, [sp, #0x70]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x80
-               	ret
-               	mov	x0, #0xcdef             // =52719
-               	movk	x0, #0x89ab, lsl #16
-               	movk	x0, #0x4567, lsl #32
-               	movk	x0, #0x123, lsl #48
-               	bl	<addr>
-               	mov	x17, #0xfdff            // =65023
-               	movk	x17, #0xf9fb, lsl #16
-               	movk	x17, #0xf5f7, lsl #32
-               	movk	x17, #0xf1f3, lsl #48
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x17               // =23
-               	ldp	x29, x30, [sp, #0x70]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x80
-               	ret
-               	mov	x0, #0xcdef             // =52719
-               	movk	x0, #0x89ab, lsl #16
-               	movk	x0, #0x4567, lsl #32
-               	movk	x0, #0x123, lsl #48
-               	bl	<addr>
-               	mov	x17, #0xcdef            // =52719
-               	movk	x17, #0x89ab, lsl #16
-               	movk	x17, #0x4567, lsl #32
-               	movk	x17, #0x8123, lsl #48
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x18               // =24
-               	ldp	x29, x30, [sp, #0x70]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x80
-               	ret
-               	mov	x0, #0xcdef             // =52719
-               	movk	x0, #0x89ab, lsl #16
-               	bl	<addr>
-               	mov	x17, #0xd0f             // =3343
-               	movk	x17, #0x90b, lsl #16
-               	cmp	w0, w17
-               	b.eq	<addr>
-               	mov	x0, #0x19               // =25
-               	ldp	x29, x30, [sp, #0x70]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x80
-               	ret
                	sub	x0, x29, #0x48
                	adrp	x1, <page>
                	add	x1, x1, <lo12>

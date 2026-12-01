@@ -16,36 +16,13 @@ Disassembly of section .text:
 <main>:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	add	x1, x0, #0x10
-               	sub	x2, x1, x0
-               	cmp	x2, #0x10
-               	b.eq	<addr>
-               	mov	x0, #0x1                // =1
-               	ret
-               	add	x3, x0, #0x8
-               	sub	x3, x3, x0
-               	cmp	x3, #0x8
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	ret
-               	cmp	x2, #0x10
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	ret
-               	ldrsw	x2, [x1]
-               	cmp	w2, #0x4
+               	ldrsw	x1, [x0, #0x10]
+               	cmp	w1, #0x4
                	b.ne	<addr>
-               	ldrsw	x1, [x1, #0x4]
+               	ldrsw	x1, [x0, #0x14]
                	cmp	w1, #0x5
                	b.eq	<addr>
                	mov	x0, #0x4                // =4
-               	ret
-               	asr	x1, x3, #63
-               	add	x1, x3, x1, lsr #61
-               	asr	x1, x1, #3
-               	cmp	x1, #0x1
-               	b.eq	<addr>
-               	mov	x0, #0x5                // =5
                	ret
                	ldrsw	x1, [x0, #0x4]
                	ldrsw	x2, [x0, #0xc]
@@ -54,13 +31,6 @@ Disassembly of section .text:
                	cmp	w2, #0x3
                	b.eq	<addr>
                	mov	x0, #0x6                // =6
-               	ret
-               	add	x1, x0, #0x20
-               	sub	x1, x1, #0x8
-               	sub	x0, x1, x0
-               	cmp	x0, #0x18
-               	b.eq	<addr>
-               	mov	x0, #0x7                // =7
                	ret
                	mov	x0, #0x0                // =0
                	ret

@@ -14,17 +14,9 @@ Disassembly of section .text:
                	brk	#0x1
 
 <steps>:
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	cmp	x0, #0x0
-               	mov	x16, #0x9               // =9
-               	csel	x0, x16, xzr, ne
+               	mov	x0, #0x9                // =9
                	ret
 
 <main>:
-               	adrp	x0, <page>
-               	add	x0, x0, <lo12>
-               	cmp	x0, #0x0
-               	mov	x17, #0x1               // =1
-               	csel	x0, xzr, x17, ne
+               	mov	x0, #0x0                // =0
                	ret

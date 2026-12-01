@@ -13,16 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<read_ro>:
-               	sxtw	x0, w0
-               	adrp	x1, <addr>
-               	add	x1, x1, <lo12>
-               	add	x1, x1, #0x9
-               	add	x0, x1, x0, lsl #3
-               	ldrsh	x0, [x0, #0x4]
-               	add	x0, x0, #0xb
-               	ret
-
 <write_rw>:
                	mov	x1, #0x28               // =40
                	adrp	x0, <page>
@@ -51,20 +41,6 @@ Disassembly of section .text:
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
-               	mov	x0, #0x0                // =0
-               	bl	<addr>
-               	cmp	w0, #0x10
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x1                // =1
-               	bl	<addr>
-               	cmp	w0, #0x12
-               	b.eq	<addr>
-               	mov	x0, #0x3                // =3
-               	ldp	x29, x30, [sp], #0x10
-               	ret
                	mov	x0, #0x28               // =40
                	bl	<addr>
                	adrp	x0, <page>

@@ -33,16 +33,16 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v23  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v24  Extend { value=v23, kind=I32, nsw }              -> -
     v25  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v27  Binop { op=add, lhs=v18, rhs=v26 }               -> x0
     v28  Extend { value=v27, kind=I32, nsw }              -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
     v30  ImmData(16)                                      -> -
     v31  Extend { value=v23, kind=I32 }                   -> -
-    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x1
+    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x8
     v33  Extend { value=v32, kind=I32, nsw }              -> -
     v34  Binop { op=add, lhs=v1, rhs=v23 }                -> -
-    v35  LoadIndexed { base=v1, index=v23, scale=1, kind=U8 } -> x2
+    v35  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v36  BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
     v37  Binop { op=add, lhs=v6, rhs=v36 }                -> -
     v38  LoadIndexed { base=v6, index=v35, scale=8, kind=I64 } -> x2
@@ -54,16 +54,16 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v42  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v43  Extend { value=v42, kind=I32, nsw }              -> -
     v44  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v46  Binop { op=sub, lhs=v18, rhs=v45 }               -> x0
     v47  Extend { value=v46, kind=I32, nsw }              -> -
     v48  Extend { value=v46, kind=I32 }                   -> -
     v49  ImmData(16)                                      -> -
     v50  Extend { value=v42, kind=I32 }                   -> -
-    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x1
+    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x8
     v52  Extend { value=v51, kind=I32, nsw }              -> -
     v53  Binop { op=add, lhs=v1, rhs=v42 }                -> -
-    v54  LoadIndexed { base=v1, index=v42, scale=1, kind=U8 } -> x2
+    v54  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v55  BinopI { op=shl, lhs=v54, rhs_imm=3 }            -> -
     v56  Binop { op=add, lhs=v6, rhs=v55 }                -> -
     v57  LoadIndexed { base=v6, index=v54, scale=8, kind=I64 } -> x2
@@ -123,16 +123,16 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v23  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v24  Extend { value=v23, kind=I32, nsw }              -> -
     v25  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v27  Binop { op=add, lhs=v18, rhs=v26 }               -> x0
     v28  Extend { value=v27, kind=I32, nsw }              -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
     v30  ImmData(48)                                      -> -
     v31  Extend { value=v23, kind=I32 }                   -> -
-    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x1
+    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x8
     v33  Extend { value=v32, kind=I32, nsw }              -> -
     v34  Binop { op=add, lhs=v1, rhs=v23 }                -> -
-    v35  LoadIndexed { base=v1, index=v23, scale=1, kind=U8 } -> x2
+    v35  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v36  BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
     v37  Binop { op=add, lhs=v6, rhs=v36 }                -> -
     v38  LoadIndexed { base=v6, index=v35, scale=8, kind=I64 } -> x2
@@ -144,16 +144,16 @@ fn ent_pc=1 n_params=1 variadic=false locals=0
     v42  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v43  Extend { value=v42, kind=I32, nsw }              -> -
     v44  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v46  Binop { op=sub, lhs=v18, rhs=v45 }               -> x0
     v47  Extend { value=v46, kind=I32, nsw }              -> -
     v48  Extend { value=v46, kind=I32 }                   -> -
     v49  ImmData(48)                                      -> -
     v50  Extend { value=v42, kind=I32 }                   -> -
-    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x1
+    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x8
     v52  Extend { value=v51, kind=I32, nsw }              -> -
     v53  Binop { op=add, lhs=v1, rhs=v42 }                -> -
-    v54  LoadIndexed { base=v1, index=v42, scale=1, kind=U8 } -> x2
+    v54  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v55  BinopI { op=shl, lhs=v54, rhs_imm=3 }            -> -
     v56  Binop { op=add, lhs=v6, rhs=v55 }                -> -
     v57  LoadIndexed { base=v6, index=v54, scale=8, kind=I64 } -> x2
@@ -213,16 +213,16 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v23  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v24  Extend { value=v23, kind=I32, nsw }              -> -
     v25  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v26  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v27  Binop { op=add, lhs=v18, rhs=v26 }               -> x0
     v28  Extend { value=v27, kind=I32, nsw }              -> -
     v29  Extend { value=v27, kind=I32 }                   -> -
     v30  ImmData(80)                                      -> -
     v31  Extend { value=v23, kind=I32 }                   -> -
-    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x1
+    v32  BinopI { op=add, lhs=v23, rhs_imm=1 }            -> x8
     v33  Extend { value=v32, kind=I32, nsw }              -> -
     v34  Binop { op=add, lhs=v1, rhs=v23 }                -> -
-    v35  LoadIndexed { base=v1, index=v23, scale=1, kind=U8 } -> x2
+    v35  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v36  BinopI { op=shl, lhs=v35, rhs_imm=3 }            -> -
     v37  Binop { op=add, lhs=v6, rhs=v36 }                -> -
     v38  LoadIndexed { base=v6, index=v35, scale=8, kind=I64 } -> x2
@@ -234,16 +234,16 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v42  BinopI { op=add, lhs=v17, rhs_imm=1 }            -> x2
     v43  Extend { value=v42, kind=I32, nsw }              -> -
     v44  Binop { op=add, lhs=v1, rhs=v17 }                -> -
-    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x1
+    v45  LoadIndexed { base=v1, index=v17, scale=1, kind=U8 } -> x8
     v46  Binop { op=sub, lhs=v18, rhs=v45 }               -> x0
     v47  Extend { value=v46, kind=I32, nsw }              -> -
     v48  Extend { value=v46, kind=I32 }                   -> -
     v49  ImmData(80)                                      -> -
     v50  Extend { value=v42, kind=I32 }                   -> -
-    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x1
+    v51  BinopI { op=add, lhs=v42, rhs_imm=1 }            -> x8
     v52  Extend { value=v51, kind=I32, nsw }              -> -
     v53  Binop { op=add, lhs=v1, rhs=v42 }                -> -
-    v54  LoadIndexed { base=v1, index=v42, scale=1, kind=U8 } -> x2
+    v54  LoadIndexed { base=v1, index=v17, scale=1, disp=1, kind=U8 } -> x1
     v55  BinopI { op=shl, lhs=v54, rhs_imm=3 }            -> -
     v56  Binop { op=add, lhs=v6, rhs=v55 }                -> -
     v57  LoadIndexed { base=v6, index=v54, scale=8, kind=I64 } -> x2

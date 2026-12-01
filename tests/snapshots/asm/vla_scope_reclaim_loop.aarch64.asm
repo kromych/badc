@@ -36,7 +36,13 @@ Disassembly of section .text:
                	mov	sp, x1
                	mov	x0, #0x0                // =0
                	str	w0, [x1, x0, lsl #2]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	str	w2, [x1, x2, lsl #2]
+               	add	x2, x0, #0x2
+               	str	w2, [x1, x2, lsl #2]
+               	add	x2, x0, #0x3
+               	str	w2, [x1, x2, lsl #2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
                	and	x0, x3, #0x3f
@@ -52,7 +58,16 @@ Disassembly of section .text:
                	mov	x1, x0
                	and	x3, x0, #0x3f
                	add	x1, x1, x3
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	and	x3, x3, #0x3f
+               	add	x1, x1, x3
+               	add	x3, x0, #0x2
+               	and	x3, x3, #0x3f
+               	add	x1, x1, x3
+               	add	x3, x0, #0x3
+               	and	x3, x3, #0x3f
+               	add	x1, x1, x3
+               	add	x0, x0, #0x4
                	cmp	w0, w2
                	b.lt	<addr>
                	cmp	x4, x1

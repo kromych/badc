@@ -26,15 +26,7 @@ Disassembly of section .text:
                	int3
 
 <core>:
-               	movl	(%rcx), %eax
-               	movl	0x4(%rcx), %edx
-               	movl	0x8(%rcx), %esi
-               	movl	0xc(%rcx), %ecx
-               	xorq	%rdx, %rax
-               	xorq	%rsi, %rax
-               	xorq	%rcx, %rax
-               	andq	$0xff, %rax
-               	movb	%al, (%rdi)
+               	movb	$0x4d, (%rdi)
                	retq
 
 <main>:
@@ -45,7 +37,13 @@ Disassembly of section .text:
                	movl	$0xf0e0d0c, 0x1c(%rsp)  # imm = 0xF0E0D0C
                	xorl	%eax, %eax
                	movb	%al, 0x20(%rsp,%rax)
-               	incq	%rax
+               	leaq	0x1(%rax), %rdx
+               	movb	%dl, 0x21(%rsp,%rax)
+               	leaq	0x2(%rax), %rdx
+               	movb	%dl, 0x22(%rsp,%rax)
+               	leaq	0x3(%rax), %rdx
+               	movb	%dl, 0x23(%rsp,%rax)
+               	addq	$0x4, %rax
                	cmpl	$0x20, %eax
                	jl	<addr>
                	leaq	0x8(%rsp), %rdi

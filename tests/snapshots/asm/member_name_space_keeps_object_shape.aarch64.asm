@@ -63,12 +63,12 @@ Disassembly of section .text:
                	ret
                	adrp	x1, <page>
                	add	x1, x1, <lo12>
-               	mov	x3, #0x0                // =0
+               	mov	x0, #0x0                // =0
                	mov	x2, #0x100000000        // =4294967296
                	str	x2, [x1]
                	mov	x2, #0x2                // =2
                	movk	x2, #0x3, lsl #32
-               	mov	x0, #0x3                // =3
+               	mov	x3, #0x3                // =3
                	str	x2, [x1, #0x8]
                	mov	x2, #0xa                // =10
                	movk	x2, #0xb, lsl #32
@@ -82,18 +82,9 @@ Disassembly of section .text:
                	mov	x2, #0x16               // =22
                	movk	x2, #0x17, lsl #32
                	str	x2, [x1, #0x28]
-               	ldrsw	x2, [x1, #0x4]
-               	cmp	w2, #0x1
+               	ldrsw	x1, [x1, #0x4]
+               	cmp	w1, #0x1
                	b.eq	<addr>
-               	ret
-               	add	x2, x1, #0x10
-               	sub	x1, x2, x1
-               	asr	x2, x1, #63
-               	add	x1, x1, x2, lsr #62
-               	asr	x1, x1, #2
-               	cmp	x1, #0x4
-               	b.ne	<addr>
                	mov	x0, x3
                	ret
-               	mov	x0, #0x6                // =6
                	ret

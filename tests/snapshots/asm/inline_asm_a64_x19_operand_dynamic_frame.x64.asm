@@ -51,15 +51,18 @@ Disassembly of section .text:
                	movq	%rcx, %rsp
                	xorl	%eax, %eax
                	movb	$0x3, (%rcx,%rax)
-               	incq	%rax
+               	movb	$0x3, 0x1(%rcx,%rax)
+               	movb	$0x3, 0x2(%rcx,%rax)
+               	movb	$0x3, 0x3(%rcx,%rax)
+               	addq	$0x4, %rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	-0x1020(%rbp), %rax
                	movq	-0x1018(%rbp), %rdx
                	movq	-0x1010(%rbp), %rsi
                	addq	%rsi, %rdx
-               	addq	$0x29, %rdx
-               	addq	$0x66, %rdx
+               	addq	$0x8f, %rdx
                	addq	%rdx, %rax
                	movq	%rax, -0x1020(%rbp)
                	movq	-0x1018(%rbp), %rax

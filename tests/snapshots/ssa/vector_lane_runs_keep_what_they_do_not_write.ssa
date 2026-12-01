@@ -1134,32 +1134,19 @@ fn ent_pc=8 n_params=0 variadic=false locals=7
     v554 Call { target_pc=4, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
     v555 ImmData(48)                                      -> -
     v556 Call { target_pc=5, args=[v555], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v557 BinopI { op=ne, lhs=v556, rhs_imm=0 }            -> -
-    terminator Bz { cond=v556, target=b45, fall=b44 }
-  block 44  start_pc=0
-    v558 Imm(7)                                           -> x0
-    v559 LifetimeEnd(-3)                                  -> -
-    v560 LifetimeEnd(-6)                                  -> -
-    v561 LifetimeEnd(0)                                   -> -
-    v562 LifetimeEnd(-5)                                  -> -
-    v563 LifetimeEnd(0)                                   -> -
+    v557 Imm(0)                                           -> -
+    v558 Imm(0)                                           -> -
+    v559 Imm(0)                                           -> x0
+    v560 LifetimeEnd(-3)                                  -> -
+    v561 LifetimeEnd(-6)                                  -> -
+    v562 LifetimeEnd(0)                                   -> -
+    v563 LifetimeEnd(-5)                                  -> -
     v564 LifetimeEnd(0)                                   -> -
-    v565 LifetimeEnd(-7)                                  -> -
-    v566 LifetimeEnd(0)                                   -> -
-    v567 LifetimeEnd(-51)                                 -> -
-    terminator Return(v558)
-  block 45  start_pc=0
-    v568 Imm(0)                                           -> x0
-    v569 LifetimeEnd(-3)                                  -> -
-    v570 LifetimeEnd(-6)                                  -> -
-    v571 LifetimeEnd(0)                                   -> -
-    v572 LifetimeEnd(-5)                                  -> -
-    v573 LifetimeEnd(0)                                   -> -
-    v574 LifetimeEnd(0)                                   -> -
-    v575 LifetimeEnd(-7)                                  -> -
-    v576 LifetimeEnd(0)                                   -> -
-    v577 LifetimeEnd(-51)                                 -> -
-    terminator Return(v568)
+    v565 LifetimeEnd(0)                                   -> -
+    v566 LifetimeEnd(-7)                                  -> -
+    v567 LifetimeEnd(0)                                   -> -
+    v568 LifetimeEnd(-51)                                 -> -
+    terminator Return(v559)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

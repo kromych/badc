@@ -2223,21 +2223,34 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0xe0]
                	add	x1, x1, #0x1
                	str	w1, [x0, #0xe0]
+               	adrp	x2, <page>
+               	add	x2, x2, <lo12>
                	sub	x1, x29, #0x88
                	mov	x0, #0x0                // =0
-               	ldr	x2, [x20, x0, lsl #3]
-               	str	w2, [x1, x0, lsl #2]
-               	add	x0, x0, #0x1
+               	ldr	x3, [x20, x0, lsl #3]
+               	str	w3, [x1, x0, lsl #2]
+               	add	x3, x0, #0x1
+               	ldr	x4, [x20, x3, lsl #3]
+               	str	w4, [x1, x3, lsl #2]
+               	add	x3, x0, #0x2
+               	ldr	x4, [x2, x3, lsl #3]
+               	str	w4, [x1, x3, lsl #2]
+               	add	x3, x0, #0x3
+               	ldr	x4, [x2, x3, lsl #3]
+               	str	w4, [x1, x3, lsl #2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x18
                	b.lt	<addr>
                	mov	x5, #-0x9               // =-9
                	mov	x4, #0x8e39             // =36409
                	movk	x4, #0x38e3, lsl #16
+               	adrp	x6, <page>
+               	add	x6, x6, <lo12>
                	sub	x2, x29, #0x88
                	mov	x0, #0x0                // =0
                	mov	x1, #-0x9               // =-9
                	stur	w1, [x29, #-0x10]
-               	ldr	x1, [x20, x0, lsl #3]
+               	ldr	x1, [x6, x0, lsl #3]
                	ldursw	x3, [x29, #-0x10]
                	sdiv	w1, w1, w3
                	sxtw	x3, w1
@@ -2251,9 +2264,9 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	w1, w3
                	b.ne	<addr>
-               	ldursw	x6, [x29, #-0x10]
-               	sdiv	x17, x3, x6
-               	msub	x6, x17, x6, x3
+               	ldursw	x7, [x29, #-0x10]
+               	sdiv	x17, x3, x7
+               	msub	x7, x17, x7, x3
                	mul	x3, x1, x4
                	asr	x3, x3, #33
                	add	x3, x3, x3, lsr #63
@@ -2261,7 +2274,7 @@ Disassembly of section .text:
                	mul	x3, x3, x5
                	sub	x1, x1, x3
                	str	w1, [x2, x0, lsl #2]
-               	cmp	w1, w6
+               	cmp	w1, w7
                	b.ne	<addr>
                	add	x0, x0, #0x1
                	cmp	w0, #0x18

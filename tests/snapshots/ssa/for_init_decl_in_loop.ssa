@@ -274,16 +274,11 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   Call { target_pc=0, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v2   Extend { value=v1, kind=I32 }                    -> -
-    v3   BinopI { op=ne, lhs=v1, rhs_imm=16480 }          -> x0 [cmp32]
-    terminator Bz { cond=v3, target=b2, fall=b1 }
-  block 1  start_pc=0
-    v4   Imm(1)                                           -> x0
+    v1   Imm(16480)                                       -> -
+    v2   Imm(16480)                                       -> -
+    v3   Imm(0)                                           -> -
+    v4   Imm(0)                                           -> x0
     terminator Return(v4)
-  block 2  start_pc=0
-    v5   Imm(0)                                           -> x0
-    terminator Return(v5)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

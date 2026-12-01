@@ -214,8 +214,7 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	ldrsw	x0, [x0, #0x28]
                	bl	<addr>
-               	cmp	w0, #0x0
-               	cset	x0, ne
+               	mov	x0, #0x0                // =0
                	ldp	x29, x30, [sp, #0x20]
                	ldr	x22, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30

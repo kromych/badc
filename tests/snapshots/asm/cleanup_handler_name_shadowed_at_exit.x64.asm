@@ -77,9 +77,6 @@ Disassembly of section .text:
                	movl	$0x0, <rip> # <addr>
                	movl	$0x1, %edi
                	callq	<addr>
-               	cmpl	$0xc, %eax
-               	movl	$0x1, %eax
-               	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x7, %eax
                	setne	%al
@@ -101,9 +98,6 @@ Disassembly of section .text:
                	orq	%rax, %rbx
                	movl	$0x0, <rip> # <addr>
                	callq	<addr>
-               	cmpl	$0x2, %eax
-               	movl	$0x1, %eax
-               	jne	<addr>
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x64, %eax
                	setne	%al

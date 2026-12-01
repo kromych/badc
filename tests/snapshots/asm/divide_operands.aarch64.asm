@@ -45,10 +45,6 @@ Disassembly of section .text:
                	udiv	w0, w0, w1
                	ret
 
-<urem32>:
-               	mov	x0, #0x5                // =5
-               	ret
-
 <reread>:
                	sdiv	x2, x0, x1
                	mov	x17, #0x3e8             // =1000
@@ -410,16 +406,6 @@ Disassembly of section .text:
                	movk	x17, #0x5555, lsl #16
                	cmp	w0, w17
                	b.ne	<addr>
-               	mov	x0, #0xffffffff         // =4294967295
-               	mov	x1, #0xa                // =10
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x9                // =9
-               	ldp	x29, x30, [sp, #0x20]
-               	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x30
-               	ret
                	mov	x0, x21
                	mov	x1, x20
                	bl	<addr>
@@ -539,6 +525,11 @@ Disassembly of section .text:
                	ldp	x20, x21, [sp], #0x30
                	ret
                	mov	x0, #0x0                // =0
+               	ldp	x29, x30, [sp, #0x20]
+               	ldp	x22, x23, [sp, #0x10]
+               	ldp	x20, x21, [sp], #0x30
+               	ret
+               	mov	x0, #0x9                // =9
                	ldp	x29, x30, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x30

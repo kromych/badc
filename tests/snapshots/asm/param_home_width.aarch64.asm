@@ -86,16 +86,6 @@ Disassembly of section .text:
                	b.lt	<addr>
                	ret
 
-<step_long>:
-               	mov	x2, #0x0                // =0
-               	cmp	w2, w1
-               	b.ge	<addr>
-               	sub	x0, x0, #0x3
-               	add	x2, x2, #0x1
-               	cmp	w2, w1
-               	b.lt	<addr>
-               	ret
-
 <flip>:
                	mov	x2, #0x0                // =0
                	cmp	w2, w1
@@ -325,22 +315,6 @@ Disassembly of section .text:
                	cmn	w0, #0xb
                	b.eq	<addr>
                	mov	x0, #0x8                // =8
-               	add	sp, sp, #0x50
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #-0x5               // =-5
-               	mov	x1, #0x2                // =2
-               	bl	<addr>
-               	cmn	x0, #0xb
-               	b.ne	<addr>
-               	mov	x0, #0x40000000         // =1073741824
-               	mov	x1, #0x1                // =1
-               	bl	<addr>
-               	mov	x17, #0xfffd            // =65533
-               	movk	x17, #0x3fff, lsl #16
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x9                // =9
                	add	sp, sp, #0x50
                	ldp	x29, x30, [sp], #0x10
                	ret

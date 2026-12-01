@@ -364,70 +364,65 @@ Disassembly of section .text:
                	movk	x17, #0x1, lsl #32
                	orr	x1, x1, x17
                	lsr	x3, x1, #32
-               	mov	w4, w1
-               	orr	x1, x4, x3, lsl #32
+               	mov	w1, w1
+               	orr	x4, x1, x3, lsl #32
                	mov	x5, #0xcba9             // =52137
                	movk	x5, #0xfed, lsl #16
-               	orr	x5, x5, x1, lsl #28
-               	mov	x1, #0x3210             // =12816
-               	movk	x1, #0x7654, lsl #16
-               	movk	x1, #0x8, lsl #32
-               	orr	x6, x1, x5, lsl #36
-               	add	x1, x6, #0x1
-               	cmp	x1, x6
-               	cset	x6, lo
-               	add	x5, x6, x5, asr #28
-               	and	x5, x5, #0xfffffffff
-               	orr	x3, x4, x3, lsl #32
-               	and	x3, x3, #0xfffffff000000000
-               	orr	x3, x3, x5
-               	stur	x1, [x0, #-0xd]
-               	stur	w3, [x0, #-0x5]
-               	lsr	x4, x3, #32
-               	sturb	w4, [x0, #-0x1]
-               	mov	w3, w3
-               	orr	x3, x3, x4, lsl #32
-               	lsl	x3, x3, #28
-               	orr	x3, x3, x1, lsr #36
+               	orr	x4, x5, x4, lsl #28
+               	mov	x5, #0x3211             // =12817
+               	movk	x5, #0x7654, lsl #16
+               	movk	x5, #0xba98, lsl #32
+               	movk	x5, #0xfedc, lsl #48
+               	lsr	x4, x4, #28
+               	orr	x1, x1, x3, lsl #32
+               	and	x1, x1, #0xfffffff000000000
+               	orr	x1, x1, x4
+               	stur	x5, [x0, #-0xd]
+               	stur	w1, [x0, #-0x5]
+               	lsr	x3, x1, #32
+               	sturb	w3, [x0, #-0x1]
+               	mov	w1, w1
+               	orr	x1, x1, x3, lsl #32
+               	mov	x4, #0xcba9             // =52137
+               	movk	x4, #0xfed, lsl #16
+               	orr	x1, x4, x1, lsl #28
                	mov	x4, #0x6789             // =26505
                	movk	x4, #0x2345, lsl #16
                	movk	x4, #0x1, lsl #32
-               	ubfx	x1, x1, #0, #36
-               	orr	x1, x1, x3, lsl #36
+               	mov	x5, #0x3211             // =12817
+               	movk	x5, #0x7654, lsl #16
+               	movk	x5, #0x8, lsl #32
+               	orr	x5, x5, x1, lsl #36
                	mov	x17, #0x3211            // =12817
                	movk	x17, #0x7654, lsl #16
                	movk	x17, #0xba98, lsl #32
                	movk	x17, #0xfedc, lsl #48
-               	eor	x1, x1, x17
-               	eor	x3, x4, x3, asr #28
-               	orr	x1, x1, x3
+               	eor	x5, x5, x17
+               	eor	x1, x4, x1, asr #28
+               	orr	x1, x5, x1
                	cbnz	x1, <addr>
-               	ldurb	w1, [x0, #-0x1]
-               	cmp	w1, #0xf1
+               	cmp	w3, #0xf1
                	b.eq	<addr>
                	mov	x0, #0xe                // =14
                	ldp	x29, x30, [sp, #0x10]
                	ldp	x20, x21, [sp], #0x20
                	ret
                	mov	x3, #-0x2               // =-2
-               	ldur	w4, [x0, #-0x5]
-               	orr	x1, x4, x1, lsl #32
+               	ldur	w1, [x0, #-0x5]
+               	ldurb	w4, [x0, #-0x1]
+               	orr	x1, x1, x4, lsl #32
                	and	x1, x1, #0xfffffff000000000
                	orr	x1, x1, #0xfffffffff
                	stur	x3, [x0, #-0xd]
                	stur	w1, [x0, #-0x5]
                	lsr	x1, x1, #32
                	sturb	w1, [x0, #-0x1]
-               	lsl	x4, x1, #32
-               	orr	x4, x4, #0xffffffff
-               	lsl	x4, x4, #28
-               	orr	x4, x4, #0xfffffff
-               	asr	x5, x4, #28
-               	lsl	x4, x4, #36
-               	orr	x4, x4, #0xffffffffe
-               	eor	x3, x4, x3
-               	mvn	x4, x5
-               	orr	x3, x3, x4
+               	lsl	x3, x1, #32
+               	orr	x3, x3, #0xffffffff
+               	lsl	x3, x3, #28
+               	orr	x3, x3, #0xfffffff
+               	asr	x3, x3, #28
+               	mvn	x3, x3
                	cbnz	x3, <addr>
                	cmp	w1, #0xff
                	b.eq	<addr>

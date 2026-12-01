@@ -248,7 +248,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v260 Imm(0)                                           -> -
     v261 Imm(0)                                           -> -
     v262 Imm(0)                                           -> -
-    v263 Copy { value=v1, fp=false }                      -> -
+    v263 Imm(0)                                           -> -
     v264 Imm(0)                                           -> -
     v265 Copy { value=v20, fp=false }                     -> -
     v266 Imm(0)                                           -> -
@@ -313,7 +313,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v315 Imm(68719476736)                                 -> -
     v316 Imm(12)                                          -> -
     v317 Imm(0)                                           -> -
-    v318 Copy { value=v1, fp=false }                      -> -
+    v318 Imm(0)                                           -> -
     v319 Imm(0)                                           -> -
     v320 Copy { value=v20, fp=false }                     -> -
     v321 Imm(0)                                           -> -
@@ -381,7 +381,7 @@ fn ent_pc=1 n_params=0 variadic=false locals=0
     v377 Imm(-68719476736)                                -> -
     v378 Imm(13)                                          -> -
     v379 Imm(0)                                           -> -
-    v380 Copy { value=v361, fp=false }                    -> -
+    v380 Imm(0)                                           -> -
     v381 Imm(0)                                           -> -
     v382 Copy { value=v98, fp=false }                     -> -
     v383 Imm(0)                                           -> -

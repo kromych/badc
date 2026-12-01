@@ -27,14 +27,8 @@ Disassembly of section .text:
                	movk	x17, #0xfedc, lsl #32
                	orr	x0, x0, x17
                	stur	x0, [x29, #-0x8]
-               	ldurb	w1, [x29, #-0x8]
-               	cmp	w1, #0x5
-               	b.ne	<addr>
-               	sbfx	x0, x0, #8, #40
-               	mov	x17, #-0x6789           // =-26505
-               	movk	x17, #0xdcba, lsl #16
-               	movk	x17, #0xfffe, lsl #32
-               	cmp	x0, x17
+               	ldurb	w0, [x29, #-0x8]
+               	cmp	w0, #0x5
                	b.ne	<addr>
                	ldurb	w0, [x29, #-0x2]
                	cmp	w0, #0x6

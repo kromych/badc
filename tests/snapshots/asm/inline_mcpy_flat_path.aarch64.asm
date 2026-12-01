@@ -45,10 +45,6 @@ Disassembly of section .text:
                	add	x0, x1, x0
                	ret
 
-<use_preset>:
-               	mov	x0, #0x475              // =1141
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -96,14 +92,6 @@ Disassembly of section .text:
                	cmp	x0, #0x6
                	b.eq	<addr>
                	mov	x0, #0x5                // =5
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0xb                // =11
-               	bl	<addr>
-               	cmp	x0, #0x475
-               	b.eq	<addr>
-               	mov	x0, #0x6                // =6
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -69,37 +69,6 @@ Disassembly of section .text:
                	leave
                	retq
 
-<int128_vla>:
-               	pushq	%rbp
-               	movq	%rsp, %rbp
-               	subq	$0x10, %rsp
-               	movl	$0x20, %eax
-               	movq	%rax, %r11
-               	addq	$0xf, %r11
-               	andq	$-0x10, %r11
-               	movq	%rsp, %rax
-               	subq	%r11, %rax
-               	shrq	$0xc, %r11
-               	testq	%r11, %r11
-               	je	<addr>
-               	subq	$0x1000, %rsp           # imm = 0x1000
-               	movq	$0x0, (%rsp)
-               	subq	$0x1, %r11
-               	jne	<addr>
-               	movq	%rax, %rsp
-               	testb	$0xf, %al
-               	je	<addr>
-               	movl	<rip>, %ecx # <addr>
-               	orq	$0x2, %rcx
-               	movl	%ecx, <rip> # <addr>
-               	movq	$0x2, (%rax)
-               	movq	$0x0, 0x8(%rax)
-               	movq	$0x6, 0x10(%rax)
-               	movq	$0x0, 0x18(%rax)
-               	movl	$0x8, %eax
-               	leave
-               	retq
-
 <main>:
                	pushq	%rax
                	movl	$0x3, %edi
@@ -107,13 +76,6 @@ Disassembly of section .text:
                	cmpq	$0xc, %rax
                	je	<addr>
                	movl	$0x10, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	cmpq	$0x8, %rax
-               	je	<addr>
-               	movl	$0x20, %eax
                	popq	%r11
                	retq
                	movl	<rip>, %eax # <addr>

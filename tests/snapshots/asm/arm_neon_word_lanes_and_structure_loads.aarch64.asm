@@ -24,7 +24,22 @@ Disassembly of section .text:
                	add	x3, x3, #0xb
                	and	x3, x3, #0xff
                	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	mul	x4, x3, x1
+               	add	x4, x4, #0xb
+               	and	x4, x4, #0xff
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x2
+               	mul	x4, x3, x1
+               	add	x4, x4, #0xb
+               	and	x4, x4, #0xff
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x3
+               	mul	x4, x3, x1
+               	add	x4, x4, #0xb
+               	and	x4, x4, #0xff
+               	strb	w4, [x2, x3]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
                	sub	x0, x29, #0x40

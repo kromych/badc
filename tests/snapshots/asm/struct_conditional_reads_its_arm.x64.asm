@@ -25,13 +25,6 @@ Disassembly of section .text:
                	int3
                	int3
 
-<pick>:
-               	movl	$0x8, %eax
-               	movl	$0x9, %ecx
-               	testl	%esi, %esi
-               	cmovneq	%rcx, %rax
-               	retq
-
 <sum>:
                	xorl	%eax, %eax
                	movq	%rax, %rdx
@@ -53,29 +46,12 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x28, %rsp
-               	leaq	(%rsp), %rax
-               	leaq	<rip>, %rcx
-               	movups	(%rcx), %xmm14
-               	movups	%xmm14, (%rax)
-               	movups	0x10(%rcx), %xmm14
-               	movups	%xmm14, 0x10(%rax)
-               	movl	$0x8, %edi
-               	movl	$0x1, %esi
-               	callq	<addr>
-               	cmpq	$0x9, %rax
-               	je	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x28, %rsp
-               	retq
-               	movl	$0x8, %edi
-               	xorl	%esi, %esi
-               	callq	<addr>
-               	cmpq	$0x8, %rax
-               	je	<addr>
-               	movl	$0x2, %eax
-               	addq	$0x28, %rsp
-               	retq
                	leaq	(%rsp), %rdi
+               	leaq	<rip>, %rax
+               	movups	(%rax), %xmm14
+               	movups	%xmm14, (%rdi)
+               	movups	0x10(%rax), %xmm14
+               	movups	%xmm14, 0x10(%rdi)
                	movl	$0x4, %esi
                	callq	<addr>
                	cmpq	$0xa2, %rax

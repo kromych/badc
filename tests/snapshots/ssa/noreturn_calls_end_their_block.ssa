@@ -30,21 +30,6 @@ fn ent_pc=2 n_params=1 variadic=false locals=0
     v8   Extend { value=v7, kind=I32, nsw }               -> -
     v9   Call { target_pc=0, args=[v7], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Unreachable
-; --- SSA dump (ok=true) ent_pc=4 ---
-; name=maybe_spin
-fn ent_pc=4 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   Imm(1)                                           -> -
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
-    v6   Imm(2)                                           -> -
-    v7   Imm(2)                                           -> -
-    v8   Imm(2)                                           -> x0
-    terminator Return(v8)
 ; --- SSA dump (ok=true) ent_pc=5 ---
 ; name=main
 fn ent_pc=5 n_params=0 variadic=false locals=0
@@ -54,47 +39,42 @@ fn ent_pc=5 n_params=0 variadic=false locals=0
     v1   Undef                                            -> -
     v2   Imm(0)                                           -> -
     v3   Imm(1)                                           -> -
-    v4   Call { target_pc=4, args=[v3], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v5   Extend { value=v4, kind=I32 }                    -> -
-    v6   BinopI { op=ne, lhs=v4, rhs_imm=2 }              -> x0 [cmp32]
-    terminator Bz { cond=v6, target=b2, fall=b1 }
+    v4   Imm(2)                                           -> -
+    v5   Imm(2)                                           -> -
+    v6   Imm(0)                                           -> -
+    v7   ImmData(16)                                      -> -
+    v8   CallExt { binding_idx=1, args=[v7], fp_arg_mask=0x0 } -> x0
+    v9   Imm(0)                                           -> -
+    v10  Extend { value=v8, kind=I32 }                    -> -
+    v11  BinopI { op=eq, lhs=v8, rhs_imm=0 }              -> - [cmp32]
+    terminator Bnz { cond=v8, target=b1, fall=b6 }   (low word)
   block 1  start_pc=0
-    v7   Imm(1)                                           -> x0
-    terminator Return(v7)
-  block 2  start_pc=0
-    v8   ImmData(16)                                      -> -
-    v9   CallExt { binding_idx=1, args=[v8], fp_arg_mask=0x0 } -> x0
-    v10  Imm(0)                                           -> -
-    v11  Extend { value=v9, kind=I32 }                    -> -
-    v12  BinopI { op=eq, lhs=v9, rhs_imm=0 }              -> - [cmp32]
-    terminator Bnz { cond=v9, target=b3, fall=b8 }   (low word)
-  block 3  start_pc=0
-    v16  Extend { value=v9, kind=I32 }                    -> -
-    v17  BinopI { op=eq, lhs=v9, rhs_imm=4 }              -> x0 [cmp32]
+    v16  Extend { value=v8, kind=I32 }                    -> -
+    v17  BinopI { op=eq, lhs=v8, rhs_imm=4 }              -> x0 [cmp32]
     v18  Imm(0)                                           -> -
-    terminator Bz { cond=v17, target=b7, fall=b4 }
-  block 4  start_pc=0
+    terminator Bz { cond=v17, target=b5, fall=b2 }
+  block 2  start_pc=0
     v19  ImmData(216)                                     -> -
     v20  Load { addr=v19, disp=0, kind=I32 pc_rel }       -> x0
     v21  BinopI { op=eq, lhs=v20, rhs_imm=1 }             -> x0 [cmp32]
     v22  Imm(0)                                           -> -
     v23  Imm(0)                                           -> -
     v24  Imm(0)                                           -> -
-    terminator Bz { cond=v21, target=b7, fall=b5 }
-  block 5  start_pc=0
+    terminator Bz { cond=v21, target=b5, fall=b3 }
+  block 3  start_pc=0
     v25  Imm(0)                                           -> x0
     v26  Imm(0)                                           -> -
-    terminator Jmp(b6)
-  block 6  start_pc=0
-    v29  Phi { incoming=[b5:v25, b7:v27], kind=I64 }      -> x0
+    terminator Jmp(b4)
+  block 4  start_pc=0
+    v29  Phi { incoming=[b3:v25, b5:v27], kind=I64 }      -> x0
     v30  Imm(0)                                           -> -
     v31  Extend { value=v29, kind=I32 }                   -> -
     terminator Return(v29)
-  block 7  start_pc=0
+  block 5  start_pc=0
     v27  Imm(2)                                           -> x0
     v28  Imm(0)                                           -> -
-    terminator Jmp(b6)
-  block 8  start_pc=0
+    terminator Jmp(b4)
+  block 6  start_pc=0
     v13  Imm(4)                                           -> -
     v14  Call { target_pc=2, args=[v13], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     terminator Unreachable

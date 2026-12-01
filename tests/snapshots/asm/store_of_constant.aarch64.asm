@@ -89,25 +89,6 @@ Disassembly of section .text:
                	str	x0, [x2]
                	ret
 
-<touch>:
-               	ldr	x1, [x0]
-               	add	x1, x1, #0x1
-               	str	x1, [x0]
-               	ret
-
-<slot>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	sub	sp, sp, #0x10
-               	mov	x0, #-0x5               // =-5
-               	stur	x0, [x29, #-0x8]
-               	sub	x0, x29, #0x8
-               	bl	<addr>
-               	ldur	x0, [x29, #-0x8]
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
 <read_then_clear>:
                	ldrb	w2, [x0]
                	mov	x0, #0x0                // =0
@@ -362,8 +343,6 @@ Disassembly of section .text:
                	sub	x0, x29, #0xd0
                	sub	x1, x29, #0xc8
                	bl	<addr>
-               	cmp	x0, #0x9
-               	b.ne	<addr>
                	ldur	x0, [x29, #-0xd0]
                	cmp	x0, #0x9
                	b.ne	<addr>
@@ -371,13 +350,6 @@ Disassembly of section .text:
                	cmp	x0, #0x9
                	b.eq	<addr>
                	mov	x0, #0xe                // =14
-               	add	sp, sp, #0xe0
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	cmn	x0, #0x4
-               	b.eq	<addr>
-               	mov	x0, #0xf                // =15
                	add	sp, sp, #0xe0
                	ldp	x29, x30, [sp], #0x10
                	ret

@@ -36,8 +36,7 @@ Disassembly of section .text:
                	mov	x0, #0x1                // =1
                	stur	w0, [x29, #-0x8]
                	bl	<addr>
-               	add	x0, x0, #0x3
-               	sub	x0, x0, #0x7
+               	mov	x0, #0x0                // =0
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

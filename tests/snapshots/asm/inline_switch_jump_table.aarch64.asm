@@ -157,11 +157,12 @@ Disassembly of section .text:
                	b	<addr>
 
 <main>:
-               	stp	x20, x21, [sp, #-0x40]!
+               	stp	x20, x21, [sp, #-0x50]!
                	stp	x22, x23, [sp, #0x10]
                	stp	x24, x25, [sp, #0x20]
-               	stp	x29, x30, [sp, #0x30]
-               	add	x29, sp, #0x30
+               	str	x26, [sp, #0x30]
+               	stp	x29, x30, [sp, #0x40]
+               	add	x29, sp, #0x40
                	mov	x21, #-0x2              // =-2
                	mov	x20, #-0x2              // =-2
                	add	x22, x21, #0x1
@@ -169,9 +170,11 @@ Disassembly of section .text:
                	mul	x0, x21, x17
                	add	x0, x0, #0x64
                	add	x23, x0, #0x1
+               	mov	x0, #0xc8               // =200
+               	sub	x24, x0, x21
                	mov	x17, #0x7               // =7
-               	mul	x25, x22, x17
-               	add	x24, x21, #0x64
+               	mul	x26, x22, x17
+               	add	x25, x21, #0x64
                	mov	x0, x21
                	mov	x1, x20
                	bl	<addr>
@@ -185,40 +188,39 @@ Disassembly of section .text:
                	b.lt	<addr>
                	cmp	w21, #0xc
                	b.ge	<addr>
-               	mov	x1, #0xc8               // =200
-               	sub	x1, x1, x21
+               	mov	x2, x24
                	mov	x5, x23
                	cmp	w22, #0x0
                	b.lt	<addr>
                	cmp	w22, #0xc
                	b.ge	<addr>
-               	add	x2, x5, x25
-               	add	x4, x2, #0x1
-               	sub	x2, x1, x22
+               	add	x1, x5, x26
+               	add	x4, x1, #0x1
+               	sub	x1, x2, x22
                	mov	x17, #0x3e8             // =1000
                	mul	x5, x5, x17
                	add	x3, x3, x5
-               	add	x1, x3, x1
+               	add	x2, x3, x2
                	mov	x17, #0xa               // =10
                	mul	x3, x4, x17
-               	add	x1, x1, x3
-               	add	x2, x1, x2
+               	add	x2, x2, x3
+               	add	x2, x2, x1
                	cmp	w21, #0x0
                	b.lt	<addr>
                	cmp	w21, #0xa
                	b.gt	<addr>
-               	mov	x1, x24
+               	mov	x1, x25
                	add	x1, x2, x1
                	cmp	x0, x1
                	b.eq	<addr>
                	b	<addr>
                	mov	x1, #-0x1               // =-1
                	b	<addr>
-               	mov	x2, #-0x1               // =-1
-               	mov	x4, x2
-               	b	<addr>
                	mov	x1, #-0x1               // =-1
-               	mov	x5, x1
+               	mov	x4, x1
+               	b	<addr>
+               	mov	x2, #-0x1               // =-1
+               	mov	x5, x2
                	b	<addr>
                	mov	x3, #0x3e8              // =1000
                	b	<addr>
@@ -229,14 +231,16 @@ Disassembly of section .text:
                	cmp	w21, #0xf
                	b.lt	<addr>
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp, #0x30]
+               	ldp	x29, x30, [sp, #0x40]
+               	ldr	x26, [sp, #0x30]
                	ldp	x24, x25, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x40
+               	ldp	x20, x21, [sp], #0x50
                	ret
                	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp, #0x30]
+               	ldp	x29, x30, [sp, #0x40]
+               	ldr	x26, [sp, #0x30]
                	ldp	x24, x25, [sp, #0x20]
                	ldp	x22, x23, [sp, #0x10]
-               	ldp	x20, x21, [sp], #0x40
+               	ldp	x20, x21, [sp], #0x50
                	ret

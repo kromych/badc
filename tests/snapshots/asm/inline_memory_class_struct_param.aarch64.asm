@@ -15,7 +15,8 @@ Disassembly of section .text:
 
 <weigh>:
                	ldr	x0, [x0, #0x8]
-               	mul	x0, x0, x1
+               	mov	x17, #0x7               // =7
+               	mul	x0, x0, x17
                	ret
 
 <use_sum>:

@@ -14,14 +14,7 @@ Disassembly of section .text:
                	brk	#0x1
 
 <core>:
-               	ldr	w1, [x3]
-               	ldr	w2, [x3, #0x4]
-               	ldr	w4, [x3, #0x8]
-               	ldr	w3, [x3, #0xc]
-               	eor	x1, x1, x2
-               	eor	x1, x1, x4
-               	eor	x1, x1, x3
-               	and	x1, x1, #0xff
+               	mov	x1, #0x4d               // =77
                	strb	w1, [x0]
                	ret
 
@@ -44,7 +37,13 @@ Disassembly of section .text:
                	stur	w1, [x29, #-0x24]
                	sub	x1, x29, #0x20
                	strb	w0, [x1, x0]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x2
+               	strb	w2, [x1, x2]
+               	add	x2, x0, #0x3
+               	strb	w2, [x1, x2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x20
                	b.lt	<addr>
                	sub	x0, x29, #0x38

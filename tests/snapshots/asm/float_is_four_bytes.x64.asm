@@ -28,15 +28,6 @@ Disassembly of section .text:
 <main>:
                	subq	$0x18, %rsp
                	xorl	%eax, %eax
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	0x4(%rcx), %rsi
-               	subq	%rcx, %rsi
-               	cmpq	$0x4, %rsi
-               	je	<addr>
-               	leaq	<rip>, %rdi
-               	movb	$0x0, %al
-               	callq	<addr>
-               	movl	$0x6, %eax
                	movss	<rip>, %xmm0 # <addr>
                	ucomiss	<rip>, %xmm0
                	jp	<addr>

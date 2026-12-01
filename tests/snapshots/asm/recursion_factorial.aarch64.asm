@@ -26,5 +26,5 @@ Disassembly of section .text:
                	ret
 
 <main>:
-               	mov	x0, #0x5                // =5
-               	b	<addr>
+               	mov	x0, #0x78               // =120
+               	ret

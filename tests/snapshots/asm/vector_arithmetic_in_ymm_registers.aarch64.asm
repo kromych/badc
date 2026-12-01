@@ -334,9 +334,30 @@ Disassembly of section .text:
                	strb	w5, [x4, x0]
                	mov	x5, #0x7f               // =127
                	mul	x6, x0, x1
-               	sub	x5, x5, x6
-               	strb	w5, [x3, x0]
-               	add	x0, x0, #0x1
+               	sub	x6, x5, x6
+               	strb	w6, [x3, x0]
+               	add	x6, x0, #0x1
+               	mul	x7, x6, x2
+               	sub	x7, x7, #0x64
+               	strb	w7, [x4, x6]
+               	mul	x7, x6, x1
+               	sub	x7, x5, x7
+               	strb	w7, [x3, x6]
+               	add	x6, x0, #0x2
+               	mul	x7, x6, x2
+               	sub	x7, x7, #0x64
+               	strb	w7, [x4, x6]
+               	mul	x7, x6, x1
+               	sub	x7, x5, x7
+               	strb	w7, [x3, x6]
+               	add	x6, x0, #0x3
+               	mul	x7, x6, x2
+               	sub	x7, x7, #0x64
+               	strb	w7, [x4, x6]
+               	mul	x7, x6, x1
+               	sub	x5, x5, x7
+               	strb	w5, [x3, x6]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x20
                	b.lt	<addr>
                	mov	x0, #0x8ad0             // =35536

@@ -13,37 +13,14 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<held_ra>:
+<main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
                	ldr	x30, [x29, #0x8]
                	xpaclri
                	mov	x0, x30
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-
-<add>:
-               	mov	x0, #0x5                // =5
-               	ret
-
-<main>:
-               	stp	x29, x30, [sp, #-0x10]!
-               	mov	x29, sp
-               	bl	<addr>
-               	ldr	x30, [x29, #0x8]
-               	xpaclri
-               	mov	x1, x30
-               	cmp	x0, x1
-               	b.ne	<addr>
+               	cbnz	x0, <addr>
                	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x2                // =2
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x0, #0x2                // =2
                	ldp	x29, x30, [sp], #0x10
                	ret
                	ldr	x30, [x29, #0x8]

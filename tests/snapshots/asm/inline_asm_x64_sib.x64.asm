@@ -34,7 +34,13 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	leaq	0x1000(%rax), %rdx
                	movq	%rdx, (%rcx,%rax,8)
-               	incq	%rax
+               	leaq	0x1001(%rax), %rdx
+               	movq	%rdx, 0x8(%rcx,%rax,8)
+               	leaq	0x1002(%rax), %rdx
+               	movq	%rdx, 0x10(%rcx,%rax,8)
+               	leaq	0x1003(%rax), %rdx
+               	movq	%rdx, 0x18(%rcx,%rax,8)
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	leaq	<rip>, %r10 # <addr>

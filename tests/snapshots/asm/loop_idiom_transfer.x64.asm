@@ -142,14 +142,24 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	$0x10, %eax
                	jl	<addr>
-               	xorl	%ecx, %ecx
-               	leaq	<rip>, %rsi # <addr>
-               	leaq	<rip>, %rdi # <addr>
-               	movq	%rcx, %rax
-               	leaq	0x1(%rax), %rdx
-               	movb	%dl, (%rdi,%rax)
-               	movb	%cl, (%rsi,%rax)
-               	movq	%rdx, %rax
+               	xorl	%esi, %esi
+               	leaq	<rip>, %rcx # <addr>
+               	leaq	<rip>, %rdx # <addr>
+               	movq	%rsi, %rax
+               	leaq	0x1(%rax), %rdi
+               	movb	%dil, (%rdx,%rax)
+               	movb	%sil, (%rcx,%rax)
+               	leaq	0x2(%rax), %rdi
+               	movb	%dil, 0x1(%rdx,%rax)
+               	movb	%sil, 0x1(%rcx,%rax)
+               	leaq	0x3(%rax), %rdi
+               	movb	%dil, 0x2(%rdx,%rax)
+               	movb	$0x0, 0x2(%rcx,%rax)
+               	leaq	0x4(%rax), %rdi
+               	movb	%dil, 0x3(%rdx,%rax)
+               	movb	$0x0, 0x3(%rcx,%rax)
+               	movq	%rdi, %rax
+               	nopl	(%rax)
                	cmpl	$0x40, %eax
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -165,10 +175,10 @@ Disassembly of section .text:
                	leaq	0x1(%rax), %rdi
                	cmpl	$0x28, %eax
                	cmovgeq	%rcx, %rdi
+               	nop
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x40, %eax
                	jl	<addr>
                	leaq	0x10(%rsp), %rdi
@@ -181,10 +191,10 @@ Disassembly of section .text:
                	callq	<addr>
                	xorl	%eax, %eax
                	movsbq	0x10(%rsp,%rax), %rdx
+               	nopl	(%rax)
                	cmpl	$0x1, %edx
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x9, %eax
                	jl	<addr>
                	cmpb	$0x0, 0x19(%rsp)

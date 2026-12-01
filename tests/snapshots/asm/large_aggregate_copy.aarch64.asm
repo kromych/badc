@@ -22,12 +22,21 @@ Disassembly of section .text:
                	str	xzr, [sp]
                	sub	sp, sp, #0x330
                	mov	x0, #0x0                // =0
-               	mov	x1, #0x2328             // =9000
-               	mov	x2, sp
-               	and	x3, x0, #0x7f
-               	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
-               	cmp	w0, w1
+               	mov	x3, #0x2328             // =9000
+               	mov	x1, sp
+               	and	x2, x0, #0x7f
+               	strb	w2, [x1, x0]
+               	add	x2, x0, #0x1
+               	and	x4, x2, #0x7f
+               	strb	w4, [x1, x2]
+               	add	x2, x0, #0x2
+               	and	x4, x2, #0x7f
+               	strb	w4, [x1, x2]
+               	add	x2, x0, #0x3
+               	and	x4, x2, #0x7f
+               	strb	w4, [x1, x2]
+               	add	x0, x0, #0x4
+               	cmp	w0, w3
                	b.lt	<addr>
                	mov	x0, #0x4d2              // =1234
                	stur	w0, [x29, #-0x8]

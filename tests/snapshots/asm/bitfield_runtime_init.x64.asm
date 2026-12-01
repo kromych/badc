@@ -107,59 +107,5 @@ Disassembly of section .text:
                	jmp	<addr>
 
 <main>:
-               	pushq	%rax
-               	movl	$0x5, %edi
-               	movl	$0xa, %esi
-               	movq	$-0x3, %rdx
-               	movl	$0x12345, %ecx          # imm = 0x12345
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	popq	%r11
-               	retq
-               	movl	$0xff, %edi
-               	movl	$0x1f, %esi
-               	movl	$0xf, %edx
-               	movl	$0xfffffff, %ecx        # imm = 0xFFFFFFF
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %eax
-               	popq	%r11
-               	retq
-               	xorl	%edi, %edi
-               	xorl	%esi, %esi
-               	movq	$-0x10, %rdx
-               	xorl	%ecx, %ecx
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
-               	movl	$0x1234, %edi           # imm = 0x1234
-               	movl	$0x6, %esi
-               	movl	$0x1f4, %edx            # imm = 0x1F4
-               	movl	$0x186a0, %ecx          # imm = 0x186A0
-               	movq	$-0x4d, %r8
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x4, %eax
-               	popq	%r11
-               	retq
-               	movl	$0xffff, %edi           # imm = 0xFFFF
-               	movl	$0x7, %esi
-               	movl	$0x3ff, %edx            # imm = 0x3FF
-               	movl	$0x7ffff, %ecx          # imm = 0x7FFFF
-               	movl	$0x7fffffff, %r8d       # imm = 0x7FFFFFFF
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x5, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

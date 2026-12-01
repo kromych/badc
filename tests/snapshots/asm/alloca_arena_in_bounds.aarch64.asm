@@ -37,7 +37,16 @@ Disassembly of section .text:
                	mov	x1, x0
                	ldrb	w3, [x20, x0]
                	add	x1, x1, x3
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	ldrb	w3, [x20, x3]
+               	add	x1, x1, x3
+               	add	x3, x0, #0x2
+               	ldrb	w3, [x20, x3]
+               	add	x1, x1, x3
+               	add	x3, x0, #0x3
+               	ldrb	w3, [x20, x3]
+               	add	x1, x1, x3
+               	add	x0, x0, #0x4
                	cmp	w0, w2
                	b.lt	<addr>
                	mov	x17, #0x5dc0            // =24000

@@ -21,7 +21,16 @@ Disassembly of section .text:
                	sub	x1, x29, #0x30
                	add	x2, x0, x0, lsl #1
                	strh	w2, [x1, x0, lsl #1]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	add	x3, x2, x2, lsl #1
+               	strh	w3, [x1, x2, lsl #1]
+               	add	x2, x0, #0x2
+               	add	x3, x2, x2, lsl #1
+               	strh	w3, [x1, x2, lsl #1]
+               	add	x2, x0, #0x3
+               	add	x3, x2, x2, lsl #1
+               	strh	w3, [x1, x2, lsl #1]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x18
                	b.lt	<addr>
                	sub	x0, x29, #0x30

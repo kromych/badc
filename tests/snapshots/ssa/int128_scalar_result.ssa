@@ -649,11 +649,11 @@ fn ent_pc=2 n_params=0 variadic=false locals=2
     v577 Binop { op=xor, lhs=v2, rhs=v28 }                -> x2
     v578 Binop { op=or, lhs=v576, rhs=v577 }              -> x1
     v579 BinopI { op=ne, lhs=v578, rhs_imm=0 }            -> x1
-    v580 BinopI { op=add, lhs=v579, rhs_imm=1 }           -> x1
+    v580 BinopI { op=add, lhs=v579, rhs_imm=1 }           -> -
     v581 Extend { value=v580, kind=I32, nsw }             -> -
     v582 BinopI { op=shl, lhs=v580, rhs_imm=2 }           -> -
     v583 Binop { op=add, lhs=v532, rhs=v582 }             -> -
-    v584 LoadIndexed { base=v532, index=v580, scale=4, kind=I32 } -> x0
+    v584 LoadIndexed { base=v532, index=v579, scale=4, disp=4, kind=I32 } -> x0
     v585 BinopI { op=ne, lhs=v584, rhs_imm=30 }           -> x0 [cmp32]
     v586 Imm(0)                                           -> -
     v587 Imm(0)                                           -> -

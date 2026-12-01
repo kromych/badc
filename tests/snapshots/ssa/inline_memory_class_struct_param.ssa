@@ -4,13 +4,13 @@ fn ent_pc=4 n_params=2 variadic=false locals=5
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(1, kind=I64)                            -> x7
+    v1   Imm(7)                                           -> -
     v2   Imm(0)                                           -> -
     v3   LocalAddr(-5)                                    -> -
     v4   BinopI { op=add, lhs=v3, rhs_imm=8 }             -> -
     v5   LoadLocal { off=-5, disp=8, kind=I64 }           -> x0
     v6   Imm(0)                                           -> -
-    v7   Binop { op=mul, lhs=v5, rhs=v1 }                 -> x0
+    v7   BinopI { op=mul, lhs=v5, rhs_imm=7 }             -> x0
     v8   LifetimeEnd(-5)                                  -> -
     terminator Return(v7)
 ; --- SSA dump (ok=true) ent_pc=6 ---

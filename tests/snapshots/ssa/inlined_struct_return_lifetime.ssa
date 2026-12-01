@@ -144,7 +144,7 @@ fn ent_pc=2 n_params=1 variadic=false locals=1
   block 2  start_pc=0
     v30  Phi { incoming=[b1:v7], kind=I64 }               -> -
     v31  Imm(0)                                           -> -
-    v32  Copy { value=v30, fp=false }                     -> -
+    v32  Imm(0)                                           -> -
     v33  Imm(0)                                           -> -
     v34  LifetimeEnd(0)                                   -> -
     v35  Imm(0)                                           -> -

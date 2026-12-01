@@ -134,11 +134,11 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     terminator Jmp(b18)
   block 16  start_pc=0
     v124 Extend { value=v116, kind=I32 }                  -> -
-    v125 BinopI { op=sub, lhs=v116, rhs_imm=1 }           -> x2
+    v125 BinopI { op=sub, lhs=v116, rhs_imm=1 }           -> -
     v126 Extend { value=v125, kind=I32, nsw }             -> -
     v127 BinopI { op=shl, lhs=v125, rhs_imm=3 }           -> -
     v128 Binop { op=add, lhs=v52, rhs=v127 }              -> -
-    v129 LoadIndexed { base=v52, index=v125, scale=8, kind=I64 } -> x2
+    v129 LoadIndexed { base=v52, index=v116, scale=8, disp=-8, kind=I64 } -> x2
     v130 BinopI { op=eq, lhs=v129, rhs_imm=0 }            -> -
     v131 Imm(0)                                           -> -
     terminator Bnz { cond=v129, target=b19, fall=b17 }
@@ -176,11 +176,11 @@ fn ent_pc=6 n_params=0 variadic=false locals=10
     terminator Return(v58)
   block 24  start_pc=0
     v133 Extend { value=v116, kind=I32 }                  -> -
-    v134 BinopI { op=sub, lhs=v116, rhs_imm=1 }           -> x0
+    v134 BinopI { op=sub, lhs=v116, rhs_imm=1 }           -> -
     v135 Extend { value=v134, kind=I32, nsw }             -> -
     v136 BinopI { op=shl, lhs=v134, rhs_imm=3 }           -> -
     v137 Binop { op=add, lhs=v52, rhs=v136 }              -> -
-    v138 LoadIndexed { base=v52, index=v134, scale=8, kind=I64 } -> x0
+    v138 LoadIndexed { base=v52, index=v116, scale=8, disp=-8, kind=I64 } -> x0
     v139 FpCast { kind=IntToFp, value=v138 }              -> d0
     terminator Jmp(b21)
 ; --- SSA dump (ok=true) ent_pc=0 ---

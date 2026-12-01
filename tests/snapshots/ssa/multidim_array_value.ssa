@@ -46,7 +46,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=3
     v24  Load { addr=v12, disp=20, kind=I32 pc_rel }      -> x0
     v25  BinopI { op=ne, lhs=v24, rhs_imm=6 }             -> x1 [cmp32]
     v26  Imm(0)                                           -> -
-    terminator Bnz { cond=v25, target=b33, fall=b1 }
+    terminator Bnz { cond=v25, target=b29, fall=b1 }
   block 1  start_pc=0
     v27  Imm(0)                                           -> -
     v28  Imm(12)                                          -> -
@@ -72,7 +72,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=3
     v48  BinopI { op=ne, lhs=v24, rhs_imm=6 }             -> x0 [cmp32]
     v49  Imm(1)                                           -> -
     v50  Imm(0)                                           -> -
-    terminator Bnz { cond=v48, target=b32, fall=b2 }
+    terminator Bnz { cond=v48, target=b28, fall=b2 }
   block 2  start_pc=0
     v54  LocalAddr(-3)                                    -> -
     v55  Imm(0)                                           -> -
@@ -247,7 +247,7 @@ fn ent_pc=9 n_params=2 variadic=false locals=3
     terminator Bnz { cond=v206, target=b13, fall=b12 }
   block 12  start_pc=0
     v212 Imm(12)                                          -> -
-    v213 ImmData(32)                                      -> x1
+    v213 ImmData(32)                                      -> -
     v214 BinopI { op=add, lhs=v213, rhs_imm=12 }          -> -
     v215 Imm(0)                                           -> -
     v216 Imm(4)                                           -> -
@@ -266,213 +266,190 @@ fn ent_pc=9 n_params=2 variadic=false locals=3
   block 14  start_pc=0
     v226 ImmData(32)                                      -> -
     v227 Imm(12)                                          -> -
-    v228 BinopI { op=add, lhs=v213, rhs_imm=12 }          -> x0
-    v229 Binop { op=sub, lhs=v228, rhs=v213 }             -> x0
-    v230 Imm(3074457345618258603)                         -> x6
-    v231 Binop { op=mulh, lhs=v229, rhs=v230 }            -> x2
-    v232 BinopI { op=shr, lhs=v231, rhs_imm=1 }           -> x2
-    v233 BinopI { op=shru, lhs=v232, rhs_imm=63 }         -> x0
-    v234 Binop { op=add, lhs=v232, rhs=v233 }             -> x0
-    v235 BinopI { op=ne, lhs=v234, rhs_imm=1 }            -> x0
-    v236 Imm(1)                                           -> -
-    v237 Imm(0)                                           -> -
-    terminator Bnz { cond=v235, target=b17, fall=b15 }
-  block 15  start_pc=0
-    v238 ImmData(32)                                      -> -
-    v239 Imm(24)                                          -> -
-    v240 BinopI { op=add, lhs=v213, rhs_imm=24 }          -> x0
-    v241 Binop { op=sub, lhs=v240, rhs=v213 }             -> x0
-    v242 Imm(12)                                          -> -
-    v243 Imm(3074457345618258603)                         -> -
-    v244 Binop { op=mulh, lhs=v241, rhs=v230 }            -> x2
-    v245 BinopI { op=shr, lhs=v244, rhs_imm=1 }           -> x2
-    v246 BinopI { op=shru, lhs=v245, rhs_imm=63 }         -> x0
-    v247 Binop { op=add, lhs=v245, rhs=v246 }             -> x0
-    v248 BinopI { op=ne, lhs=v247, rhs_imm=2 }            -> x0
-    v249 BinopI { op=ne, lhs=v248, rhs_imm=0 }            -> - [cmp32]
-    v250 Imm(0)                                           -> -
+    v228 BinopI { op=add, lhs=v226, rhs_imm=12 }          -> -
+    v229 Imm(12)                                          -> -
+    v230 Imm(1)                                           -> -
+    v231 Imm(0)                                           -> -
+    v232 Imm(1)                                           -> -
+    v233 Imm(0)                                           -> -
+    v234 ImmData(32)                                      -> -
+    v235 Imm(24)                                          -> -
+    v236 BinopI { op=add, lhs=v234, rhs_imm=24 }          -> -
+    v237 Imm(24)                                          -> -
+    v238 Imm(12)                                          -> -
+    v239 Imm(2)                                           -> -
+    v240 Imm(0)                                           -> -
+    v241 Imm(0)                                           -> -
+    v242 Imm(0)                                           -> -
+    v243 Imm(0)                                           -> -
+    v244 Imm(0)                                           -> -
+    v245 Imm(0)                                           -> -
+    v246 ImmData(96)                                      -> -
+    v247 Imm(48)                                          -> -
+    v248 BinopI { op=add, lhs=v246, rhs_imm=48 }          -> -
+    v249 Imm(48)                                          -> -
+    v250 Imm(1)                                           -> -
     v251 Imm(0)                                           -> -
     v252 Imm(0)                                           -> -
     v253 Imm(0)                                           -> -
-    terminator Bnz { cond=v248, target=b17, fall=b16 }
-  block 16  start_pc=0
-    v254 ImmData(96)                                      -> x1
-    v255 Imm(48)                                          -> -
-    v256 BinopI { op=add, lhs=v254, rhs_imm=48 }          -> x0
-    v257 Binop { op=sub, lhs=v256, rhs=v254 }             -> x0
-    v258 Imm(3074457345618258603)                         -> -
-    v259 Binop { op=mulh, lhs=v257, rhs=v230 }            -> x2
-    v260 BinopI { op=shr, lhs=v259, rhs_imm=3 }           -> x2
-    v261 BinopI { op=shru, lhs=v260, rhs_imm=63 }         -> x0
-    v262 Binop { op=add, lhs=v260, rhs=v261 }             -> x0
-    v263 BinopI { op=ne, lhs=v262, rhs_imm=1 }            -> x0
-    v264 Imm(0)                                           -> -
+    v254 Imm(0)                                           -> -
+    v255 LocalAddr(-3)                                    -> x1
+    v256 Imm(0)                                           -> -
+    v257 Imm(0)                                           -> -
+    v258 BinopI { op=add, lhs=v255, rhs_imm=12 }          -> x0
+    v259 Imm(0)                                           -> -
+    v260 Imm(0)                                           -> -
+    v261 Imm(0)                                           -> -
+    v262 Load { addr=v258, disp=0, kind=I32 }             -> x2
+    v263 BinopI { op=ne, lhs=v262, rhs_imm=10 }           -> x2 [cmp32]
+    v264 Imm(1)                                           -> -
     v265 Imm(0)                                           -> -
-    v266 Imm(0)                                           -> -
-    terminator Bz { cond=v263, target=b18, fall=b17 }
-  block 17  start_pc=0
-    v267 Imm(14)                                          -> x0
-    v268 LifetimeEnd(0)                                   -> -
-    v269 LifetimeEnd(-3)                                  -> -
-    terminator Return(v267)
-  block 18  start_pc=0
-    v270 LocalAddr(-3)                                    -> x1
-    v271 Imm(0)                                           -> -
-    v272 Imm(0)                                           -> -
-    v273 BinopI { op=add, lhs=v270, rhs_imm=12 }          -> x0
-    v274 Imm(0)                                           -> -
-    v275 Imm(0)                                           -> -
-    v276 Imm(0)                                           -> -
-    v277 Load { addr=v273, disp=0, kind=I32 }             -> x2
-    v278 BinopI { op=ne, lhs=v277, rhs_imm=10 }           -> x2 [cmp32]
-    v279 Imm(1)                                           -> -
+    terminator Bnz { cond=v263, target=b27, fall=b15 }
+  block 15  start_pc=0
+    v269 Imm(0)                                           -> -
+    v270 LocalAddr(-3)                                    -> -
+    v271 Binop { op=sub, lhs=v258, rhs=v255 }             -> x0
+    v272 Imm(12)                                          -> -
+    v273 Imm(3074457345618258603)                         -> x1
+    v274 Binop { op=mulh, lhs=v271, rhs=v273 }            -> x2
+    v275 BinopI { op=shr, lhs=v274, rhs_imm=1 }           -> x2
+    v276 BinopI { op=shru, lhs=v275, rhs_imm=63 }         -> x0
+    v277 Binop { op=add, lhs=v275, rhs=v276 }             -> x0
+    v278 BinopI { op=ne, lhs=v277, rhs_imm=1 }            -> x0
+    v279 BinopI { op=ne, lhs=v278, rhs_imm=0 }            -> - [cmp32]
     v280 Imm(0)                                           -> -
-    terminator Bnz { cond=v278, target=b31, fall=b19 }
-  block 19  start_pc=0
     v281 Imm(0)                                           -> -
-    v282 LocalAddr(-3)                                    -> -
-    v283 Binop { op=sub, lhs=v273, rhs=v270 }             -> x0
-    v284 Imm(12)                                          -> -
-    v285 Imm(3074457345618258603)                         -> -
-    v286 Binop { op=mulh, lhs=v283, rhs=v230 }            -> x2
-    v287 BinopI { op=shr, lhs=v286, rhs_imm=1 }           -> x2
-    v288 BinopI { op=shru, lhs=v287, rhs_imm=63 }         -> x0
-    v289 Binop { op=add, lhs=v287, rhs=v288 }             -> x0
-    v290 BinopI { op=ne, lhs=v289, rhs_imm=1 }            -> x0
-    v291 BinopI { op=ne, lhs=v290, rhs_imm=0 }            -> - [cmp32]
-    v292 Imm(0)                                           -> -
-    v293 Imm(0)                                           -> -
-    v294 Imm(0)                                           -> -
-    v295 Imm(0)                                           -> -
-    terminator Bnz { cond=v290, target=b31, fall=b20 }
-  block 20  start_pc=0
-    v296 Imm(0)                                           -> -
-    v297 LocalAddr(-3)                                    -> -
-    v298 Imm(12)                                          -> -
-    v299 BinopI { op=add, lhs=v270, rhs_imm=12 }          -> -
-    v300 Imm(0)                                           -> -
-    v301 Imm(0)                                           -> -
-    v302 Imm(0)                                           -> -
-    v303 Imm(0)                                           -> -
-    terminator Jmp(b21)
-  block 21  start_pc=0
-    v307 ImmData(64)                                      -> -
-    v308 Imm(16)                                          -> -
-    v309 BinopI { op=add, lhs=v307, rhs_imm=16 }          -> -
-    v310 Imm(0)                                           -> -
-    v311 Load { addr=v307, disp=16, kind=I64 pc_rel }     -> x0
-    v312 CallIndirect { target=v311, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v313 Extend { value=v312, kind=I32 }                  -> -
-    v314 BinopI { op=ne, lhs=v312, rhs_imm=2 }            -> x0 [cmp32]
-    v315 Imm(1)                                           -> -
+    v282 Imm(0)                                           -> -
+    v283 Imm(0)                                           -> -
+    terminator Bnz { cond=v278, target=b27, fall=b16 }
+  block 16  start_pc=0
+    v284 Imm(0)                                           -> -
+    v285 LocalAddr(-3)                                    -> -
+    v286 Imm(12)                                          -> -
+    v287 BinopI { op=add, lhs=v255, rhs_imm=12 }          -> -
+    v288 Imm(0)                                           -> -
+    v289 Imm(0)                                           -> -
+    v290 Imm(0)                                           -> -
+    v291 Imm(0)                                           -> -
+    terminator Jmp(b17)
+  block 17  start_pc=0
+    v295 ImmData(64)                                      -> -
+    v296 Imm(16)                                          -> -
+    v297 BinopI { op=add, lhs=v295, rhs_imm=16 }          -> -
+    v298 Imm(0)                                           -> -
+    v299 Load { addr=v295, disp=16, kind=I64 pc_rel }     -> x0
+    v300 CallIndirect { target=v299, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v301 Extend { value=v300, kind=I32 }                  -> -
+    v302 BinopI { op=ne, lhs=v300, rhs_imm=2 }            -> x0 [cmp32]
+    v303 Imm(1)                                           -> -
+    v304 Imm(0)                                           -> -
+    terminator Bnz { cond=v302, target=b20, fall=b18 }
+  block 18  start_pc=0
+    v305 ImmData(64)                                      -> -
+    v306 Imm(8)                                           -> -
+    v307 BinopI { op=add, lhs=v305, rhs_imm=8 }           -> -
+    v308 Load { addr=v305, disp=8, kind=I64 pc_rel }      -> x0
+    v309 CallIndirect { target=v308, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v310 Extend { value=v309, kind=I32 }                  -> -
+    v311 BinopI { op=ne, lhs=v309, rhs_imm=2 }            -> x0 [cmp32]
+    v312 BinopI { op=ne, lhs=v311, rhs_imm=0 }            -> - [cmp32]
+    v313 Imm(0)                                           -> -
+    v314 Imm(0)                                           -> -
+    v315 Imm(0)                                           -> -
     v316 Imm(0)                                           -> -
-    terminator Bnz { cond=v314, target=b24, fall=b22 }
-  block 22  start_pc=0
+    terminator Bnz { cond=v311, target=b20, fall=b19 }
+  block 19  start_pc=0
     v317 ImmData(64)                                      -> -
-    v318 Imm(8)                                           -> -
-    v319 BinopI { op=add, lhs=v317, rhs_imm=8 }           -> -
-    v320 Load { addr=v317, disp=8, kind=I64 pc_rel }      -> x0
-    v321 CallIndirect { target=v320, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v322 Extend { value=v321, kind=I32 }                  -> -
-    v323 BinopI { op=ne, lhs=v321, rhs_imm=2 }            -> x0 [cmp32]
-    v324 BinopI { op=ne, lhs=v323, rhs_imm=0 }            -> - [cmp32]
-    v325 Imm(0)                                           -> -
-    v326 Imm(0)                                           -> -
-    v327 Imm(0)                                           -> -
-    v328 Imm(0)                                           -> -
-    terminator Bnz { cond=v323, target=b24, fall=b23 }
-  block 23  start_pc=0
-    v329 ImmData(64)                                      -> -
-    v330 Load { addr=v329, disp=0, kind=I64 pc_rel }      -> x0
-    v331 CallIndirect { target=v330, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v332 Extend { value=v331, kind=I32 }                  -> -
-    v333 BinopI { op=ne, lhs=v331, rhs_imm=1 }            -> x0 [cmp32]
-    v334 Imm(0)                                           -> -
+    v318 Load { addr=v317, disp=0, kind=I64 pc_rel }      -> x0
+    v319 CallIndirect { target=v318, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v320 Extend { value=v319, kind=I32 }                  -> -
+    v321 BinopI { op=ne, lhs=v319, rhs_imm=1 }            -> x0 [cmp32]
+    v322 Imm(0)                                           -> -
+    v323 Imm(0)                                           -> -
+    v324 Imm(0)                                           -> -
+    terminator Bz { cond=v321, target=b21, fall=b20 }
+  block 20  start_pc=0
+    v325 Imm(16)                                          -> x0
+    v326 LifetimeEnd(0)                                   -> -
+    v327 LifetimeEnd(-3)                                  -> -
+    terminator Return(v325)
+  block 21  start_pc=0
+    v328 ImmData(64)                                      -> -
+    v329 Imm(1)                                           -> -
+    v330 Imm(0)                                           -> -
+    v331 Imm(1)                                           -> -
+    v332 Imm(0)                                           -> -
+    v333 Imm(16)                                          -> -
+    v334 BinopI { op=add, lhs=v328, rhs_imm=16 }          -> -
     v335 Imm(0)                                           -> -
-    v336 Imm(0)                                           -> -
-    terminator Bz { cond=v333, target=b25, fall=b24 }
+    v336 BinopI { op=add, lhs=v334, rhs_imm=0 }           -> -
+    v337 Load { addr=v328, disp=16, kind=I64 pc_rel }     -> x0
+    v338 CallIndirect { target=v337, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v339 Extend { value=v338, kind=I32 }                  -> -
+    v340 Extend { value=v338, kind=I32 }                  -> -
+    v341 Extend { value=v338, kind=I32 }                  -> -
+    v342 BinopI { op=ne, lhs=v338, rhs_imm=2 }            -> x0 [cmp32]
+    v343 Imm(0)                                           -> -
+    terminator Bnz { cond=v342, target=b23, fall=b22 }
+  block 22  start_pc=0
+    v344 ImmData(64)                                      -> -
+    v345 Imm(1)                                           -> -
+    v346 Imm(1)                                           -> -
+    v347 Imm(1)                                           -> -
+    v348 Imm(16)                                          -> -
+    v349 BinopI { op=add, lhs=v344, rhs_imm=16 }          -> -
+    v350 Imm(8)                                           -> -
+    v351 BinopI { op=add, lhs=v349, rhs_imm=8 }           -> -
+    v352 Load { addr=v344, disp=24, kind=I64 pc_rel }     -> x0
+    v353 CallIndirect { target=v352, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v354 Extend { value=v353, kind=I32 }                  -> -
+    v355 Extend { value=v353, kind=I32 }                  -> -
+    v356 Extend { value=v353, kind=I32 }                  -> -
+    v357 BinopI { op=ne, lhs=v353, rhs_imm=1 }            -> x0 [cmp32]
+    v358 Imm(0)                                           -> -
+    v359 Imm(0)                                           -> -
+    v360 Imm(0)                                           -> -
+    terminator Bz { cond=v357, target=b24, fall=b23 }
+  block 23  start_pc=0
+    v361 Imm(22)                                          -> x0
+    v362 LifetimeEnd(0)                                   -> -
+    v363 LifetimeEnd(-3)                                  -> -
+    terminator Return(v361)
   block 24  start_pc=0
-    v337 Imm(16)                                          -> x0
-    v338 LifetimeEnd(0)                                   -> -
-    v339 LifetimeEnd(-3)                                  -> -
-    terminator Return(v337)
+    v364 ImmData(32)                                      -> -
+    v365 LocalAddr(-3)                                    -> -
+    v366 BinopI { op=add, lhs=v364, rhs_imm=20 }          -> -
+    v367 Load { addr=v364, disp=20, kind=I32 pc_rel }     -> x0
+    v368 BinopI { op=add, lhs=v367, rhs_imm=2 }           -> x0
+    v369 Extend { value=v368, kind=I32, nsw }             -> -
+    v370 LoadLocal { off=-3, kind=I32 }                   -> x1
+    v371 Binop { op=add, lhs=v368, rhs=v370 }             -> x0
+    v372 Extend { value=v371, kind=I32, nsw }             -> -
+    v373 Extend { value=v371, kind=I32 }                  -> -
+    v374 Extend { value=v371, kind=I32 }                  -> -
+    v375 BinopI { op=ne, lhs=v371, rhs_imm=15 }           -> x0 [cmp32]
+    terminator Bz { cond=v375, target=b26, fall=b25 }
   block 25  start_pc=0
-    v340 ImmData(64)                                      -> -
-    v341 Imm(1)                                           -> -
-    v342 Imm(0)                                           -> -
-    v343 Imm(1)                                           -> -
-    v344 Imm(0)                                           -> -
-    v345 Imm(16)                                          -> -
-    v346 BinopI { op=add, lhs=v340, rhs_imm=16 }          -> -
-    v347 Imm(0)                                           -> -
-    v348 BinopI { op=add, lhs=v346, rhs_imm=0 }           -> -
-    v349 Load { addr=v340, disp=16, kind=I64 pc_rel }     -> x0
-    v350 CallIndirect { target=v349, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v351 Extend { value=v350, kind=I32 }                  -> -
-    v352 Extend { value=v350, kind=I32 }                  -> -
-    v353 Extend { value=v350, kind=I32 }                  -> -
-    v354 BinopI { op=ne, lhs=v350, rhs_imm=2 }            -> x0 [cmp32]
-    v355 Imm(0)                                           -> -
-    terminator Bnz { cond=v354, target=b27, fall=b26 }
+    v376 Imm(23)                                          -> x0
+    v377 LifetimeEnd(0)                                   -> -
+    v378 LifetimeEnd(-3)                                  -> -
+    terminator Return(v376)
   block 26  start_pc=0
-    v356 ImmData(64)                                      -> -
-    v357 Imm(1)                                           -> -
-    v358 Imm(1)                                           -> -
-    v359 Imm(1)                                           -> -
-    v360 Imm(16)                                          -> -
-    v361 BinopI { op=add, lhs=v356, rhs_imm=16 }          -> -
-    v362 Imm(8)                                           -> -
-    v363 BinopI { op=add, lhs=v361, rhs_imm=8 }           -> -
-    v364 Load { addr=v356, disp=24, kind=I64 pc_rel }     -> x0
-    v365 CallIndirect { target=v364, args=[], callee_variadic=false, fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v366 Extend { value=v365, kind=I32 }                  -> -
-    v367 Extend { value=v365, kind=I32 }                  -> -
-    v368 Extend { value=v365, kind=I32 }                  -> -
-    v369 BinopI { op=ne, lhs=v365, rhs_imm=1 }            -> x0 [cmp32]
-    v370 Imm(0)                                           -> -
-    v371 Imm(0)                                           -> -
-    v372 Imm(0)                                           -> -
-    terminator Bz { cond=v369, target=b28, fall=b27 }
+    v379 Imm(0)                                           -> x0
+    v380 LifetimeEnd(0)                                   -> -
+    v381 LifetimeEnd(-3)                                  -> -
+    terminator Return(v379)
   block 27  start_pc=0
-    v373 Imm(22)                                          -> x0
-    v374 LifetimeEnd(0)                                   -> -
-    v375 LifetimeEnd(-3)                                  -> -
-    terminator Return(v373)
+    v292 Imm(15)                                          -> x0
+    v293 LifetimeEnd(0)                                   -> -
+    v294 LifetimeEnd(-3)                                  -> -
+    terminator Return(v292)
   block 28  start_pc=0
-    v376 ImmData(32)                                      -> -
-    v377 LocalAddr(-3)                                    -> -
-    v378 BinopI { op=add, lhs=v376, rhs_imm=20 }          -> -
-    v379 Load { addr=v376, disp=20, kind=I32 pc_rel }     -> x0
-    v380 BinopI { op=add, lhs=v379, rhs_imm=2 }           -> x0
-    v381 Extend { value=v380, kind=I32, nsw }             -> -
-    v382 LoadLocal { off=-3, kind=I32 }                   -> x1
-    v383 Binop { op=add, lhs=v380, rhs=v382 }             -> x0
-    v384 Extend { value=v383, kind=I32, nsw }             -> -
-    v385 Extend { value=v383, kind=I32 }                  -> -
-    v386 Extend { value=v383, kind=I32 }                  -> -
-    v387 BinopI { op=ne, lhs=v383, rhs_imm=15 }           -> x0 [cmp32]
-    terminator Bz { cond=v387, target=b30, fall=b29 }
-  block 29  start_pc=0
-    v388 Imm(23)                                          -> x0
-    v389 LifetimeEnd(0)                                   -> -
-    v390 LifetimeEnd(-3)                                  -> -
-    terminator Return(v388)
-  block 30  start_pc=0
-    v391 Imm(0)                                           -> x0
-    v392 LifetimeEnd(0)                                   -> -
-    v393 LifetimeEnd(-3)                                  -> -
-    terminator Return(v391)
-  block 31  start_pc=0
-    v304 Imm(15)                                          -> x0
-    v305 LifetimeEnd(0)                                   -> -
-    v306 LifetimeEnd(-3)                                  -> -
-    terminator Return(v304)
-  block 32  start_pc=0
     v125 Imm(9)                                           -> x0
     v126 LifetimeEnd(0)                                   -> -
     v127 LifetimeEnd(-3)                                  -> -
     terminator Return(v125)
-  block 33  start_pc=0
+  block 29  start_pc=0
     v51  Imm(7)                                           -> x0
     v52  LifetimeEnd(0)                                   -> -
     v53  LifetimeEnd(-3)                                  -> -

@@ -1,1976 +1,3 @@
-; --- SSA dump (ok=true) ent_pc=403 ---
-; name=mmx
-fn ent_pc=403 n_params=0 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   Imm(0)                                           -> -
-    v2   Imm(0)                                           -> -
-    v3   Load { addr=v2, disp=0, kind=F64 }               -> -
-    v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> -
-    v6   Imm(0)                                           -> -
-    v7   Imm(131073)                                      -> -
-    v8   Imm(131073)                                      -> -
-    v9   Imm(131073)                                      -> -
-    v10  Imm(0)                                           -> -
-    v11  Imm(0)                                           -> -
-    v12  Imm(0)                                           -> -
-    v13  Load { addr=v12, disp=0, kind=F64 }              -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
-    v17  Imm(30064771077)                                 -> -
-    v18  Imm(0)                                           -> -
-    v19  Imm(0)                                           -> -
-    v20  Imm(0)                                           -> -
-    v21  Load { addr=v20, disp=0, kind=F64 }              -> -
-    v22  Imm(0)                                           -> -
-    v23  Imm(0)                                           -> -
-    v24  Imm(0)                                           -> -
-    v25  Imm(578437695752307201)                          -> -
-    v26  Imm(0)                                           -> -
-    v27  Imm(0)                                           -> -
-    v28  Imm(0)                                           -> -
-    v29  Load { addr=v28, disp=0, kind=F64 }              -> -
-    v30  Imm(0)                                           -> -
-    v31  Imm(0)                                           -> -
-    v32  Imm(0)                                           -> -
-    v33  Imm(0)                                           -> -
-    v34  Load { addr=v33, disp=0, kind=F64 }              -> -
-    v35  Imm(0)                                           -> -
-    v36  Imm(0)                                           -> -
-    v37  Imm(0)                                           -> -
-    v38  Imm(-1407349133410004)                           -> -
-    v39  Undef                                            -> -
-    v40  VecInsert { vec=v39, value=v38, off=0, kind=I64, bytes=16 } -> -
-    v41  Imm(0)                                           -> -
-    v42  Imm(-9223231299374808961)                        -> -
-    v43  VecInsert { vec=v40, value=v42, off=8, kind=I64, bytes=16 } -> -
-    v44  VecConst { imm=-9187483427651878785, kind=I64, bytes=16 } -> -
-    v45  Imm(-9187483427651878785)                        -> -
-    v46  Imm(0)                                           -> -
-    v47  Imm(0)                                           -> -
-    v48  Imm(0)                                           -> -
-    v49  Undef                                            -> -
-    v50  Imm(0)                                           -> -
-    v51  Imm(0)                                           -> -
-    v52  Imm(0)                                           -> -
-    v53  Load { addr=v52, disp=0, kind=F64 }              -> -
-    v54  Imm(0)                                           -> -
-    v55  Imm(0)                                           -> -
-    v56  Imm(0)                                           -> -
-    v57  Imm(0)                                           -> -
-    v58  Load { addr=v57, disp=0, kind=F64 }              -> -
-    v59  Imm(0)                                           -> -
-    v60  Imm(0)                                           -> -
-    v61  Imm(0)                                           -> -
-    v62  Imm(71776144811360556)                           -> -
-    v63  Undef                                            -> -
-    v64  VecInsert { vec=v63, value=v62, off=0, kind=I64, bytes=16 } -> -
-    v65  Imm(0)                                           -> -
-    v66  Imm(-280925220896512)                            -> -
-    v67  VecInsert { vec=v64, value=v66, off=8, kind=I64, bytes=16 } -> -
-    v68  VecConst { imm=36029896514142463, kind=I64, bytes=16 } -> -
-    v69  Imm(36029896514142463)                           -> -
-    v70  Imm(0)                                           -> -
-    v71  Imm(0)                                           -> -
-    v72  Imm(0)                                           -> -
-    v73  Undef                                            -> -
-    v74  Imm(0)                                           -> -
-    v75  Imm(0)                                           -> -
-    v76  Imm(0)                                           -> -
-    v77  Load { addr=v76, disp=0, kind=F64 }              -> -
-    v78  Imm(0)                                           -> -
-    v79  Imm(0)                                           -> -
-    v80  Imm(0)                                           -> -
-    v81  Imm(0)                                           -> -
-    v82  Load { addr=v81, disp=0, kind=F64 }              -> -
-    v83  Imm(0)                                           -> -
-    v84  Imm(0)                                           -> -
-    v85  Imm(0)                                           -> -
-    v86  Imm(-300647710650000)                            -> -
-    v87  Undef                                            -> -
-    v88  VecInsert { vec=v87, value=v86, off=0, kind=I64, bytes=16 } -> -
-    v89  Imm(0)                                           -> -
-    v90  Imm(-4294967295)                                 -> -
-    v91  VecInsert { vec=v88, value=v90, off=8, kind=I64, bytes=16 } -> -
-    v92  VecConst { imm=-281468534226945, kind=I64, bytes=16 } -> -
-    v93  Imm(-281468534226945)                            -> -
-    v94  Imm(0)                                           -> -
-    v95  Imm(0)                                           -> -
-    v96  Imm(0)                                           -> -
-    v97  Undef                                            -> -
-    v98  Imm(0)                                           -> -
-    v99  Imm(0)                                           -> -
-    v100 Imm(0)                                           -> -
-    v101 Load { addr=v100, disp=0, kind=F64 }             -> -
-    v102 Imm(0)                                           -> -
-    v103 Imm(0)                                           -> -
-    v104 Imm(0)                                           -> -
-    v105 Imm(0)                                           -> -
-    v106 Imm(0)                                           -> -
-    v107 Imm(0)                                           -> -
-    v108 Imm(0)                                           -> -
-    v109 Load { addr=v108, disp=0, kind=F64 }             -> -
-    v110 Imm(0)                                           -> -
-    v111 Imm(0)                                           -> -
-    v112 Imm(0)                                           -> -
-    v113 Imm(0)                                           -> -
-    v114 Imm(0)                                           -> -
-    v115 Imm(0)                                           -> -
-    v116 Imm(0)                                           -> -
-    v117 Imm(0)                                           -> -
-    v118 Imm(0)                                           -> -
-    v119 Imm(0)                                           -> -
-    v120 Imm(0)                                           -> -
-    v121 Imm(0)                                           -> -
-    v122 Imm(0)                                           -> -
-    v123 Imm(0)                                           -> -
-    v124 Imm(0)                                           -> -
-    v125 Imm(0)                                           -> -
-    v126 Imm(0)                                           -> -
-    v127 Imm(1)                                           -> -
-    v128 Imm(0)                                           -> -
-    v129 Undef                                            -> -
-    v130 VecConst { imm=1, kind=I64, bytes=8 }            -> -
-    v131 Imm(0)                                           -> -
-    v132 Imm(11)                                          -> -
-    v133 Imm(0)                                           -> -
-    v134 Imm(1)                                           -> -
-    v135 Imm(0)                                           -> -
-    v136 VecConst { imm=2817, kind=I64, bytes=8 }         -> -
-    v137 Imm(0)                                           -> -
-    v138 Imm(2)                                           -> -
-    v139 Imm(0)                                           -> -
-    v140 Imm(2)                                           -> -
-    v141 Imm(0)                                           -> -
-    v142 VecConst { imm=133889, kind=I64, bytes=8 }       -> -
-    v143 Imm(0)                                           -> -
-    v144 Imm(12)                                          -> -
-    v145 Imm(0)                                           -> -
-    v146 Imm(3)                                           -> -
-    v147 Imm(0)                                           -> -
-    v148 VecConst { imm=201460481, kind=I64, bytes=8 }    -> -
-    v149 Imm(0)                                           -> -
-    v150 Imm(3)                                           -> -
-    v151 Imm(0)                                           -> -
-    v152 Imm(4)                                           -> -
-    v153 Imm(0)                                           -> -
-    v154 VecConst { imm=13086362369, kind=I64, bytes=8 }  -> -
-    v155 Imm(0)                                           -> -
-    v156 Imm(13)                                          -> -
-    v157 Imm(0)                                           -> -
-    v158 Imm(5)                                           -> -
-    v159 Imm(0)                                           -> -
-    v160 VecConst { imm=14306737523457, kind=I64, bytes=8 } -> -
-    v161 Imm(0)                                           -> -
-    v162 Imm(4)                                           -> -
-    v163 Imm(0)                                           -> -
-    v164 Imm(6)                                           -> -
-    v165 Imm(0)                                           -> -
-    v166 VecConst { imm=1140206644366081, kind=I64, bytes=8 } -> -
-    v167 Imm(0)                                           -> -
-    v168 Imm(14)                                          -> -
-    v169 Imm(0)                                           -> -
-    v170 Imm(7)                                           -> -
-    v171 Imm(0)                                           -> -
-    v172 VecConst { imm=1009946523175357185, kind=I64, bytes=8 } -> -
-    v173 Imm(0)                                           -> -
-    v174 Imm(0)                                           -> -
-    v175 LifetimeEnd(0)                                   -> -
-    v176 LifetimeEnd(0)                                   -> -
-    v177 LifetimeEnd(0)                                   -> -
-    v178 LifetimeEnd(0)                                   -> -
-    v179 Imm(0)                                           -> -
-    v180 Imm(0)                                           -> -
-    v181 Imm(1009946523175357185)                         -> -
-    v182 Imm(0)                                           -> -
-    v183 LifetimeEnd(0)                                   -> -
-    v184 Imm(0)                                           -> -
-    v185 Undef                                            -> -
-    v186 Imm(0)                                           -> -
-    v187 Imm(0)                                           -> -
-    v188 Imm(0)                                           -> -
-    v189 Imm(0)                                           -> -
-    v190 Imm(0)                                           -> -
-    v191 Imm(0)                                           -> -
-    v192 Imm(0)                                           -> -
-    v193 Imm(0)                                           -> -
-    v194 Imm(0)                                           -> -
-    v195 Imm(0)                                           -> -
-    v196 Imm(0)                                           -> -
-    v197 Imm(0)                                           -> -
-    v198 Imm(0)                                           -> -
-    v199 Imm(0)                                           -> -
-    v200 Imm(5)                                           -> -
-    v201 Imm(0)                                           -> -
-    v202 Undef                                            -> -
-    v203 VecConst { imm=5, kind=I64, bytes=8 }            -> -
-    v204 Imm(0)                                           -> -
-    v205 Imm(15)                                          -> -
-    v206 Imm(0)                                           -> -
-    v207 Imm(1)                                           -> -
-    v208 Imm(0)                                           -> -
-    v209 VecConst { imm=3845, kind=I64, bytes=8 }         -> -
-    v210 Imm(0)                                           -> -
-    v211 Imm(6)                                           -> -
-    v212 Imm(0)                                           -> -
-    v213 Imm(2)                                           -> -
-    v214 Imm(0)                                           -> -
-    v215 VecConst { imm=397061, kind=I64, bytes=8 }       -> -
-    v216 Imm(0)                                           -> -
-    v217 Imm(16)                                          -> -
-    v218 Imm(0)                                           -> -
-    v219 Imm(3)                                           -> -
-    v220 Imm(0)                                           -> -
-    v221 VecConst { imm=268832517, kind=I64, bytes=8 }    -> -
-    v222 Imm(0)                                           -> -
-    v223 Imm(7)                                           -> -
-    v224 Imm(0)                                           -> -
-    v225 Imm(4)                                           -> -
-    v226 Imm(0)                                           -> -
-    v227 VecConst { imm=30333603589, kind=I64, bytes=8 }  -> -
-    v228 Imm(0)                                           -> -
-    v229 Imm(17)                                          -> -
-    v230 Imm(0)                                           -> -
-    v231 Imm(5)                                           -> -
-    v232 Imm(0)                                           -> -
-    v233 VecConst { imm=18722031275781, kind=I64, bytes=8 } -> -
-    v234 Imm(0)                                           -> -
-    v235 Imm(8)                                           -> -
-    v236 Imm(0)                                           -> -
-    v237 Imm(6)                                           -> -
-    v238 Imm(0)                                           -> -
-    v239 VecConst { imm=2270521844961029, kind=I64, bytes=8 } -> -
-    v240 Imm(0)                                           -> -
-    v241 Imm(18)                                          -> -
-    v242 Imm(0)                                           -> -
-    v243 Imm(7)                                           -> -
-    v244 Imm(0)                                           -> -
-    v245 VecConst { imm=1299307214527663877, kind=I64, bytes=8 } -> -
-    v246 Imm(0)                                           -> -
-    v247 Imm(0)                                           -> -
-    v248 LifetimeEnd(0)                                   -> -
-    v249 LifetimeEnd(0)                                   -> -
-    v250 LifetimeEnd(0)                                   -> -
-    v251 LifetimeEnd(0)                                   -> -
-    v252 Imm(0)                                           -> -
-    v253 Imm(0)                                           -> -
-    v254 Imm(1299307214527663877)                         -> -
-    v255 Imm(0)                                           -> -
-    v256 LifetimeEnd(0)                                   -> -
-    v257 Imm(0)                                           -> -
-    v258 Undef                                            -> -
-    v259 Imm(0)                                           -> -
-    v260 Imm(0)                                           -> -
-    v261 Imm(0)                                           -> -
-    v262 Imm(0)                                           -> -
-    v263 Imm(0)                                           -> -
-    v264 Imm(0)                                           -> -
-    v265 Load { addr=v264, disp=0, kind=F64 }             -> -
-    v266 Imm(0)                                           -> -
-    v267 Imm(0)                                           -> -
-    v268 Imm(0)                                           -> -
-    v269 Imm(0)                                           -> -
-    v270 Load { addr=v269, disp=0, kind=F64 }             -> -
-    v271 Imm(0)                                           -> -
-    v272 Imm(0)                                           -> -
-    v273 Imm(0)                                           -> -
-    v274 Imm(0)                                           -> -
-    v275 Imm(0)                                           -> -
-    v276 Imm(0)                                           -> -
-    v277 Imm(0)                                           -> -
-    v278 Imm(0)                                           -> -
-    v279 Imm(0)                                           -> -
-    v280 Imm(0)                                           -> -
-    v281 Imm(0)                                           -> -
-    v282 Imm(0)                                           -> -
-    v283 Imm(3)                                           -> -
-    v284 Imm(0)                                           -> -
-    v285 Undef                                            -> -
-    v286 VecConst { imm=3, kind=I64, bytes=8 }            -> -
-    v287 Imm(0)                                           -> -
-    v288 Imm(7)                                           -> -
-    v289 Imm(0)                                           -> -
-    v290 Imm(2)                                           -> -
-    v291 Imm(0)                                           -> -
-    v292 VecConst { imm=458755, kind=I64, bytes=8 }       -> -
-    v293 Imm(0)                                           -> -
-    v294 Imm(4)                                           -> -
-    v295 Imm(0)                                           -> -
-    v296 Imm(4)                                           -> -
-    v297 Imm(0)                                           -> -
-    v298 VecConst { imm=17180327939, kind=I64, bytes=8 }  -> -
-    v299 Imm(0)                                           -> -
-    v300 Imm(8)                                           -> -
-    v301 Imm(0)                                           -> -
-    v302 Imm(6)                                           -> -
-    v303 Imm(0)                                           -> -
-    v304 VecConst { imm=2251816994013187, kind=I64, bytes=8 } -> -
-    v305 Imm(0)                                           -> -
-    v306 Imm(0)                                           -> -
-    v307 LifetimeEnd(0)                                   -> -
-    v308 LifetimeEnd(0)                                   -> -
-    v309 LifetimeEnd(0)                                   -> -
-    v310 LifetimeEnd(0)                                   -> -
-    v311 Imm(0)                                           -> -
-    v312 Imm(0)                                           -> -
-    v313 Imm(2251816994013187)                            -> -
-    v314 Imm(0)                                           -> -
-    v315 LifetimeEnd(0)                                   -> -
-    v316 Imm(0)                                           -> -
-    v317 Undef                                            -> -
-    v318 Imm(0)                                           -> -
-    v319 Imm(0)                                           -> -
-    v320 Imm(0)                                           -> -
-    v321 Load { addr=v320, disp=0, kind=F64 }             -> -
-    v322 Imm(0)                                           -> -
-    v323 Imm(0)                                           -> -
-    v324 Imm(0)                                           -> -
-    v325 Imm(0)                                           -> -
-    v326 Load { addr=v325, disp=0, kind=F64 }             -> -
-    v327 Imm(0)                                           -> -
-    v328 Imm(0)                                           -> -
-    v329 Imm(0)                                           -> -
-    v330 Imm(0)                                           -> -
-    v331 Imm(0)                                           -> -
-    v332 Imm(0)                                           -> -
-    v333 Imm(0)                                           -> -
-    v334 Imm(0)                                           -> -
-    v335 Imm(0)                                           -> -
-    v336 Imm(0)                                           -> -
-    v337 Imm(1)                                           -> -
-    v338 Imm(0)                                           -> -
-    v339 Undef                                            -> -
-    v340 VecConst { imm=1, kind=I64, bytes=8 }            -> -
-    v341 Imm(0)                                           -> -
-    v342 Imm(0)                                           -> -
-    v343 Imm(0)                                           -> -
-    v344 Imm(3)                                           -> -
-    v345 Imm(0)                                           -> -
-    v346 Imm(4)                                           -> -
-    v347 Imm(0)                                           -> -
-    v348 VecConst { imm=12884901889, kind=I64, bytes=8 }  -> -
-    v349 Imm(0)                                           -> -
-    v350 Imm(0)                                           -> -
-    v351 LifetimeEnd(0)                                   -> -
-    v352 LifetimeEnd(0)                                   -> -
-    v353 Imm(0)                                           -> -
-    v354 Imm(0)                                           -> -
-    v355 Imm(12884901889)                                 -> -
-    v356 Imm(0)                                           -> -
-    v357 LifetimeEnd(0)                                   -> -
-    v358 Imm(0)                                           -> -
-    v359 Undef                                            -> -
-    v360 Imm(0)                                           -> -
-    v361 Imm(0)                                           -> -
-    v362 Imm(0)                                           -> -
-    v363 Imm(0)                                           -> -
-    v364 Load { addr=v363, disp=0, kind=F64 }             -> -
-    v365 Imm(0)                                           -> -
-    v366 Imm(0)                                           -> -
-    v367 Imm(0)                                           -> -
-    v368 Imm(0)                                           -> -
-    v369 Load { addr=v368, disp=0, kind=F64 }             -> -
-    v370 Imm(0)                                           -> -
-    v371 Imm(0)                                           -> -
-    v372 Imm(0)                                           -> -
-    v373 Imm(0)                                           -> -
-    v374 Imm(0)                                           -> -
-    v375 Imm(0)                                           -> -
-    v376 Imm(0)                                           -> -
-    v377 Imm(0)                                           -> -
-    v378 Imm(0)                                           -> -
-    v379 Imm(4)                                           -> -
-    v380 Imm(0)                                           -> -
-    v381 Imm(2)                                           -> -
-    v382 Imm(0)                                           -> -
-    v383 Undef                                            -> -
-    v384 VecConst { imm=2, kind=I64, bytes=8 }            -> -
-    v385 Imm(0)                                           -> -
-    v386 Imm(0)                                           -> -
-    v387 Imm(4)                                           -> -
-    v388 Imm(0)                                           -> -
-    v389 Imm(4)                                           -> -
-    v390 Imm(0)                                           -> -
-    v391 Imm(4)                                           -> -
-    v392 Imm(0)                                           -> -
-    v393 VecConst { imm=17179869186, kind=I64, bytes=8 }  -> -
-    v394 Imm(0)                                           -> -
-    v395 Imm(0)                                           -> -
-    v396 LifetimeEnd(0)                                   -> -
-    v397 LifetimeEnd(0)                                   -> -
-    v398 Imm(0)                                           -> -
-    v399 Imm(0)                                           -> -
-    v400 Imm(17179869186)                                 -> -
-    v401 Imm(0)                                           -> -
-    v402 LifetimeEnd(0)                                   -> -
-    v403 Imm(0)                                           -> -
-    v404 Undef                                            -> -
-    v405 Imm(0)                                           -> -
-    v406 Imm(0)                                           -> -
-    v407 Imm(0)                                           -> -
-    v408 Imm(0)                                           -> -
-    v409 Imm(100)                                         -> -
-    v410 Imm(100)                                         -> -
-    v411 Imm(0)                                           -> -
-    v412 Undef                                            -> -
-    v413 Undef                                            -> -
-    v414 Imm(0)                                           -> -
-    v415 Imm(0)                                           -> -
-    v416 Imm(1)                                           -> -
-    v417 Imm(0)                                           -> -
-    v418 Undef                                            -> -
-    v419 Imm(0)                                           -> -
-    v420 Imm(0)                                           -> -
-    v421 Imm(2)                                           -> -
-    v422 Imm(0)                                           -> -
-    v423 Undef                                            -> -
-    v424 Imm(0)                                           -> -
-    v425 Imm(0)                                           -> -
-    v426 Imm(3)                                           -> -
-    v427 Imm(0)                                           -> -
-    v428 Undef                                            -> -
-    v429 Imm(0)                                           -> -
-    v430 Imm(0)                                           -> -
-    v431 Imm(4)                                           -> -
-    v432 Imm(0)                                           -> -
-    v433 Undef                                            -> -
-    v434 Imm(0)                                           -> -
-    v435 Imm(0)                                           -> -
-    v436 Imm(5)                                           -> -
-    v437 Imm(0)                                           -> -
-    v438 Undef                                            -> -
-    v439 Imm(0)                                           -> -
-    v440 Imm(0)                                           -> -
-    v441 Imm(6)                                           -> -
-    v442 Imm(0)                                           -> -
-    v443 Undef                                            -> -
-    v444 Imm(0)                                           -> -
-    v445 Imm(0)                                           -> -
-    v446 Imm(7)                                           -> -
-    v447 Imm(0)                                           -> -
-    v448 VecConst { imm=100, kind=I8, bytes=8 }           -> d0
-    v449 Imm(0)                                           -> -
-    v450 Imm(0)                                           -> -
-    v451 Imm(0)                                           -> -
-    v452 Imm(100)                                         -> -
-    v453 Imm(100)                                         -> -
-    v454 Imm(0)                                           -> -
-    v455 Undef                                            -> -
-    v456 Undef                                            -> -
-    v457 Imm(0)                                           -> -
-    v458 Imm(0)                                           -> -
-    v459 Imm(1)                                           -> -
-    v460 Imm(0)                                           -> -
-    v461 Undef                                            -> -
-    v462 Imm(0)                                           -> -
-    v463 Imm(0)                                           -> -
-    v464 Imm(2)                                           -> -
-    v465 Imm(0)                                           -> -
-    v466 Undef                                            -> -
-    v467 Imm(0)                                           -> -
-    v468 Imm(0)                                           -> -
-    v469 Imm(3)                                           -> -
-    v470 Imm(0)                                           -> -
-    v471 Undef                                            -> -
-    v472 Imm(0)                                           -> -
-    v473 Imm(0)                                           -> -
-    v474 Imm(4)                                           -> -
-    v475 Imm(0)                                           -> -
-    v476 Undef                                            -> -
-    v477 Imm(0)                                           -> -
-    v478 Imm(0)                                           -> -
-    v479 Imm(5)                                           -> -
-    v480 Imm(0)                                           -> -
-    v481 Undef                                            -> -
-    v482 Imm(0)                                           -> -
-    v483 Imm(0)                                           -> -
-    v484 Imm(6)                                           -> -
-    v485 Imm(0)                                           -> -
-    v486 Undef                                            -> -
-    v487 Imm(0)                                           -> -
-    v488 Imm(0)                                           -> -
-    v489 Imm(7)                                           -> -
-    v490 Imm(0)                                           -> -
-    v491 VecConst { imm=100, kind=I8, bytes=8 }           -> -
-    v492 Imm(0)                                           -> -
-    v493 Imm(0)                                           -> -
-    v494 Imm(0)                                           -> -
-    v495 Imm(0)                                           -> -
-    v496 Imm(0)                                           -> -
-    v497 VecBinop { op=Add, lane=I8, bytes=8, lhs=v448, rhs=v448 } -> d1
-    v498 Imm(0)                                           -> -
-    v499 Imm(0)                                           -> -
-    v500 Imm(0)                                           -> -
-    v501 Imm(0)                                           -> -
-    v502 VecExtract { vec=v497, off=0, kind=I64, bytes=8 } -> x0
-    v503 BinopI { op=ne, lhs=v502, rhs_imm=-3978709506094217016 } -> x0
-    v504 Imm(1)                                           -> -
-    v505 Imm(0)                                           -> -
-    terminator Bnz { cond=v503, target=b3, fall=b1 }
-  block 1  start_pc=0
-    v551 Imm(100)                                         -> -
-    v552 Imm(100)                                         -> -
-    v553 Imm(0)                                           -> -
-    v554 Undef                                            -> -
-    v555 Undef                                            -> -
-    v556 Imm(0)                                           -> -
-    v557 Imm(0)                                           -> -
-    v558 Imm(1)                                           -> -
-    v559 Imm(0)                                           -> -
-    v560 Undef                                            -> -
-    v561 Imm(0)                                           -> -
-    v562 Imm(0)                                           -> -
-    v563 Imm(2)                                           -> -
-    v564 Imm(0)                                           -> -
-    v565 Undef                                            -> -
-    v566 Imm(0)                                           -> -
-    v567 Imm(0)                                           -> -
-    v568 Imm(3)                                           -> -
-    v569 Imm(0)                                           -> -
-    v570 Undef                                            -> -
-    v571 Imm(0)                                           -> -
-    v572 Imm(0)                                           -> -
-    v573 Imm(4)                                           -> -
-    v574 Imm(0)                                           -> -
-    v575 Undef                                            -> -
-    v576 Imm(0)                                           -> -
-    v577 Imm(0)                                           -> -
-    v578 Imm(5)                                           -> -
-    v579 Imm(0)                                           -> -
-    v580 Undef                                            -> -
-    v581 Imm(0)                                           -> -
-    v582 Imm(0)                                           -> -
-    v583 Imm(6)                                           -> -
-    v584 Imm(0)                                           -> -
-    v585 Undef                                            -> -
-    v586 Imm(0)                                           -> -
-    v587 Imm(0)                                           -> -
-    v588 Imm(7)                                           -> -
-    v589 Imm(0)                                           -> -
-    v590 VecConst { imm=100, kind=I8, bytes=8 }           -> -
-    v591 Imm(0)                                           -> -
-    v592 Imm(0)                                           -> -
-    v593 Imm(0)                                           -> -
-    v594 Imm(100)                                         -> -
-    v595 Imm(100)                                         -> -
-    v596 Imm(0)                                           -> -
-    v597 Undef                                            -> -
-    v598 Undef                                            -> -
-    v599 Imm(0)                                           -> -
-    v600 Imm(0)                                           -> -
-    v601 Imm(1)                                           -> -
-    v602 Imm(0)                                           -> -
-    v603 Undef                                            -> -
-    v604 Imm(0)                                           -> -
-    v605 Imm(0)                                           -> -
-    v606 Imm(2)                                           -> -
-    v607 Imm(0)                                           -> -
-    v608 Undef                                            -> -
-    v609 Imm(0)                                           -> -
-    v610 Imm(0)                                           -> -
-    v611 Imm(3)                                           -> -
-    v612 Imm(0)                                           -> -
-    v613 Undef                                            -> -
-    v614 Imm(0)                                           -> -
-    v615 Imm(0)                                           -> -
-    v616 Imm(4)                                           -> -
-    v617 Imm(0)                                           -> -
-    v618 Undef                                            -> -
-    v619 Imm(0)                                           -> -
-    v620 Imm(0)                                           -> -
-    v621 Imm(5)                                           -> -
-    v622 Imm(0)                                           -> -
-    v623 Undef                                            -> -
-    v624 Imm(0)                                           -> -
-    v625 Imm(0)                                           -> -
-    v626 Imm(6)                                           -> -
-    v627 Imm(0)                                           -> -
-    v628 Undef                                            -> -
-    v629 Imm(0)                                           -> -
-    v630 Imm(0)                                           -> -
-    v631 Imm(7)                                           -> -
-    v632 Imm(0)                                           -> -
-    v633 VecConst { imm=100, kind=I8, bytes=8 }           -> -
-    v634 Imm(0)                                           -> -
-    v635 Imm(0)                                           -> -
-    v636 Imm(0)                                           -> -
-    v637 Imm(0)                                           -> -
-    v638 Imm(0)                                           -> -
-    v639 Imm(0)                                           -> -
-    v640 SimdVal { op=__builtin_ia32_paddsb, imm=None, args=[v448, v448] } -> d1
-    v641 Imm(0)                                           -> -
-    v642 Imm(0)                                           -> -
-    v643 Imm(0)                                           -> -
-    v644 VecExtract { vec=v640, off=0, kind=I64, bytes=8 } -> x0
-    v645 BinopI { op=ne, lhs=v644, rhs_imm=9187201950435737471 } -> x0
-    v646 BinopI { op=ne, lhs=v645, rhs_imm=0 }            -> - [cmp32]
-    v647 Imm(0)                                           -> -
-    v648 Imm(0)                                           -> -
-    v649 Imm(0)                                           -> -
-    v650 Imm(0)                                           -> -
-    terminator Bnz { cond=v645, target=b3, fall=b2 }
-  block 2  start_pc=0
-    v651 Imm(200)                                         -> -
-    v652 Imm(-56)                                         -> -
-    v653 Imm(-56)                                         -> -
-    v654 Imm(0)                                           -> -
-    v655 Undef                                            -> -
-    v656 Undef                                            -> -
-    v657 Imm(0)                                           -> -
-    v658 Imm(0)                                           -> -
-    v659 Imm(1)                                           -> -
-    v660 Imm(0)                                           -> -
-    v661 Undef                                            -> -
-    v662 Imm(0)                                           -> -
-    v663 Imm(0)                                           -> -
-    v664 Imm(2)                                           -> -
-    v665 Imm(0)                                           -> -
-    v666 Undef                                            -> -
-    v667 Imm(0)                                           -> -
-    v668 Imm(0)                                           -> -
-    v669 Imm(3)                                           -> -
-    v670 Imm(0)                                           -> -
-    v671 Undef                                            -> -
-    v672 Imm(0)                                           -> -
-    v673 Imm(0)                                           -> -
-    v674 Imm(4)                                           -> -
-    v675 Imm(0)                                           -> -
-    v676 Undef                                            -> -
-    v677 Imm(0)                                           -> -
-    v678 Imm(0)                                           -> -
-    v679 Imm(5)                                           -> -
-    v680 Imm(0)                                           -> -
-    v681 Undef                                            -> -
-    v682 Imm(0)                                           -> -
-    v683 Imm(0)                                           -> -
-    v684 Imm(6)                                           -> -
-    v685 Imm(0)                                           -> -
-    v686 Undef                                            -> -
-    v687 Imm(0)                                           -> -
-    v688 Imm(0)                                           -> -
-    v689 Imm(7)                                           -> -
-    v690 Imm(0)                                           -> -
-    v691 VecConst { imm=-56, kind=I8, bytes=8 }           -> d1
-    v692 Imm(0)                                           -> -
-    v693 Imm(0)                                           -> -
-    v694 Imm(0)                                           -> -
-    v695 Imm(100)                                         -> -
-    v696 Imm(100)                                         -> -
-    v697 Imm(0)                                           -> -
-    v698 Undef                                            -> -
-    v699 Undef                                            -> -
-    v700 Imm(0)                                           -> -
-    v701 Imm(0)                                           -> -
-    v702 Imm(1)                                           -> -
-    v703 Imm(0)                                           -> -
-    v704 Undef                                            -> -
-    v705 Imm(0)                                           -> -
-    v706 Imm(0)                                           -> -
-    v707 Imm(2)                                           -> -
-    v708 Imm(0)                                           -> -
-    v709 Undef                                            -> -
-    v710 Imm(0)                                           -> -
-    v711 Imm(0)                                           -> -
-    v712 Imm(3)                                           -> -
-    v713 Imm(0)                                           -> -
-    v714 Undef                                            -> -
-    v715 Imm(0)                                           -> -
-    v716 Imm(0)                                           -> -
-    v717 Imm(4)                                           -> -
-    v718 Imm(0)                                           -> -
-    v719 Undef                                            -> -
-    v720 Imm(0)                                           -> -
-    v721 Imm(0)                                           -> -
-    v722 Imm(5)                                           -> -
-    v723 Imm(0)                                           -> -
-    v724 Undef                                            -> -
-    v725 Imm(0)                                           -> -
-    v726 Imm(0)                                           -> -
-    v727 Imm(6)                                           -> -
-    v728 Imm(0)                                           -> -
-    v729 Undef                                            -> -
-    v730 Imm(0)                                           -> -
-    v731 Imm(0)                                           -> -
-    v732 Imm(7)                                           -> -
-    v733 Imm(0)                                           -> -
-    v734 VecConst { imm=100, kind=I8, bytes=8 }           -> -
-    v735 Imm(0)                                           -> -
-    v736 Imm(0)                                           -> -
-    v737 Imm(0)                                           -> -
-    v738 Imm(0)                                           -> -
-    v739 Imm(0)                                           -> -
-    v740 Imm(0)                                           -> -
-    v741 SimdVal { op=__builtin_ia32_paddusb, imm=None, args=[v691, v448] } -> d1
-    v742 Imm(0)                                           -> -
-    v743 Imm(0)                                           -> -
-    v744 Imm(0)                                           -> -
-    v745 VecExtract { vec=v741, off=0, kind=I64, bytes=8 } -> x0
-    v746 BinopI { op=ne, lhs=v745, rhs_imm=-1 }           -> x0
-    v747 Imm(0)                                           -> -
-    v748 Imm(0)                                           -> -
-    v749 Imm(0)                                           -> -
-    terminator Bz { cond=v746, target=b4, fall=b3 }
-  block 3  start_pc=0
-    v750 Imm(10)                                          -> x0
-    v751 LifetimeEnd(0)                                   -> -
-    v752 LifetimeEnd(0)                                   -> -
-    v753 LifetimeEnd(0)                                   -> -
-    v754 LifetimeEnd(0)                                   -> -
-    terminator Return(v750)
-  block 4  start_pc=0
-    v755 Imm(5)                                           -> -
-    v756 Imm(5)                                           -> -
-    v757 Imm(0)                                           -> -
-    v758 Undef                                            -> -
-    v759 Undef                                            -> -
-    v760 Imm(0)                                           -> -
-    v761 Imm(0)                                           -> -
-    v762 Imm(2)                                           -> -
-    v763 Imm(0)                                           -> -
-    v764 Undef                                            -> -
-    v765 Imm(0)                                           -> -
-    v766 Imm(0)                                           -> -
-    v767 Imm(4)                                           -> -
-    v768 Imm(0)                                           -> -
-    v769 Undef                                            -> -
-    v770 Imm(0)                                           -> -
-    v771 Imm(0)                                           -> -
-    v772 Imm(6)                                           -> -
-    v773 Imm(0)                                           -> -
-    v774 VecConst { imm=5, kind=I16, bytes=8 }            -> d1
-    v775 Imm(0)                                           -> -
-    v776 Imm(0)                                           -> -
-    v777 Imm(0)                                           -> -
-    v778 Imm(7)                                           -> -
-    v779 Imm(7)                                           -> -
-    v780 Imm(0)                                           -> -
-    v781 Undef                                            -> -
-    v782 Undef                                            -> -
-    v783 Imm(0)                                           -> -
-    v784 Imm(0)                                           -> -
-    v785 Imm(2)                                           -> -
-    v786 Imm(0)                                           -> -
-    v787 Undef                                            -> -
-    v788 Imm(0)                                           -> -
-    v789 Imm(0)                                           -> -
-    v790 Imm(4)                                           -> -
-    v791 Imm(0)                                           -> -
-    v792 Undef                                            -> -
-    v793 Imm(0)                                           -> -
-    v794 Imm(0)                                           -> -
-    v795 Imm(6)                                           -> -
-    v796 Imm(0)                                           -> -
-    v797 VecConst { imm=7, kind=I16, bytes=8 }            -> d2
-    v798 Imm(0)                                           -> -
-    v799 Imm(0)                                           -> -
-    v800 Imm(0)                                           -> -
-    v801 Imm(0)                                           -> -
-    v802 Imm(0)                                           -> -
-    v803 Imm(0)                                           -> -
-    v804 SimdVal { op=__builtin_ia32_psubusw, imm=None, args=[v774, v797] } -> d1
-    v805 Imm(0)                                           -> -
-    v806 Imm(0)                                           -> -
-    v807 Imm(0)                                           -> -
-    v808 VecExtract { vec=v804, off=0, kind=I64, bytes=8 } -> x0
-    v809 BinopI { op=ne, lhs=v808, rhs_imm=0 }            -> -
-    v810 Imm(1)                                           -> -
-    v811 Imm(0)                                           -> -
-    terminator Bnz { cond=v808, target=b8, fall=b5 }
-  block 5  start_pc=0
-    v812 Imm(-32000)                                      -> -
-    v813 Imm(-32000)                                      -> -
-    v814 Imm(0)                                           -> -
-    v815 Undef                                            -> -
-    v816 Undef                                            -> -
-    v817 Imm(0)                                           -> -
-    v818 Imm(0)                                           -> -
-    v819 Imm(2)                                           -> -
-    v820 Imm(0)                                           -> -
-    v821 Undef                                            -> -
-    v822 Imm(0)                                           -> -
-    v823 Imm(0)                                           -> -
-    v824 Imm(4)                                           -> -
-    v825 Imm(0)                                           -> -
-    v826 Undef                                            -> -
-    v827 Imm(0)                                           -> -
-    v828 Imm(0)                                           -> -
-    v829 Imm(6)                                           -> -
-    v830 Imm(0)                                           -> -
-    v831 VecConst { imm=-32000, kind=I16, bytes=8 }       -> d1
-    v832 Imm(0)                                           -> -
-    v833 Imm(0)                                           -> -
-    v834 Imm(0)                                           -> -
-    v835 Imm(1000)                                        -> -
-    v836 Imm(1000)                                        -> -
-    v837 Imm(0)                                           -> -
-    v838 Undef                                            -> -
-    v839 Undef                                            -> -
-    v840 Imm(0)                                           -> -
-    v841 Imm(0)                                           -> -
-    v842 Imm(2)                                           -> -
-    v843 Imm(0)                                           -> -
-    v844 Undef                                            -> -
-    v845 Imm(0)                                           -> -
-    v846 Imm(0)                                           -> -
-    v847 Imm(4)                                           -> -
-    v848 Imm(0)                                           -> -
-    v849 Undef                                            -> -
-    v850 Imm(0)                                           -> -
-    v851 Imm(0)                                           -> -
-    v852 Imm(6)                                           -> -
-    v853 Imm(0)                                           -> -
-    v854 VecConst { imm=1000, kind=I16, bytes=8 }         -> d2
-    v855 Imm(0)                                           -> -
-    v856 Imm(0)                                           -> -
-    v857 Imm(0)                                           -> -
-    v858 Imm(0)                                           -> -
-    v859 Imm(0)                                           -> -
-    v860 Imm(0)                                           -> -
-    v861 SimdVal { op=__builtin_ia32_psubsw, imm=None, args=[v831, v854] } -> d1
-    v862 Imm(0)                                           -> -
-    v863 Imm(0)                                           -> -
-    v864 Imm(0)                                           -> -
-    v865 VecExtract { vec=v861, off=0, kind=I64, bytes=8 } -> x0
-    v866 BinopI { op=ne, lhs=v865, rhs_imm=-9223231297218904064 } -> x0
-    v867 BinopI { op=ne, lhs=v866, rhs_imm=0 }            -> - [cmp32]
-    v868 Imm(0)                                           -> -
-    v869 Imm(0)                                           -> -
-    v870 Imm(0)                                           -> -
-    v871 Imm(1)                                           -> -
-    v872 Imm(0)                                           -> -
-    terminator Bnz { cond=v866, target=b8, fall=b6 }
-  block 6  start_pc=0
-    v873 Imm(-1)                                          -> -
-    v874 Imm(-1)                                          -> -
-    v875 Imm(0)                                           -> -
-    v876 Undef                                            -> -
-    v877 Undef                                            -> -
-    v878 Imm(0)                                           -> -
-    v879 Imm(0)                                           -> -
-    v880 Imm(2)                                           -> -
-    v881 Imm(0)                                           -> -
-    v882 Undef                                            -> -
-    v883 Imm(0)                                           -> -
-    v884 Imm(0)                                           -> -
-    v885 Imm(4)                                           -> -
-    v886 Imm(0)                                           -> -
-    v887 Undef                                            -> -
-    v888 Imm(0)                                           -> -
-    v889 Imm(0)                                           -> -
-    v890 Imm(6)                                           -> -
-    v891 Imm(0)                                           -> -
-    v892 VecConst { imm=-1, kind=I16, bytes=8 }           -> d2
-    v893 Imm(0)                                           -> -
-    v894 Imm(0)                                           -> -
-    v895 Imm(0)                                           -> -
-    v896 Imm(1)                                           -> -
-    v897 Imm(1)                                           -> -
-    v898 Imm(0)                                           -> -
-    v899 Undef                                            -> -
-    v900 Undef                                            -> -
-    v901 Imm(0)                                           -> -
-    v902 Imm(0)                                           -> -
-    v903 Imm(2)                                           -> -
-    v904 Imm(0)                                           -> -
-    v905 Undef                                            -> -
-    v906 Imm(0)                                           -> -
-    v907 Imm(0)                                           -> -
-    v908 Imm(4)                                           -> -
-    v909 Imm(0)                                           -> -
-    v910 Undef                                            -> -
-    v911 Imm(0)                                           -> -
-    v912 Imm(0)                                           -> -
-    v913 Imm(6)                                           -> -
-    v914 Imm(0)                                           -> -
-    v915 VecConst { imm=1, kind=I16, bytes=8 }            -> d1
-    v916 Imm(0)                                           -> -
-    v917 Imm(0)                                           -> -
-    v918 Imm(0)                                           -> -
-    v919 Imm(0)                                           -> -
-    v920 Imm(0)                                           -> -
-    v921 Imm(0)                                           -> -
-    v922 SimdVal { op=__builtin_ia32_paddusw, imm=None, args=[v892, v915] } -> d2
-    v923 Imm(0)                                           -> -
-    v924 Imm(0)                                           -> -
-    v925 Imm(0)                                           -> -
-    v926 VecExtract { vec=v922, off=0, kind=I64, bytes=8 } -> x0
-    v927 BinopI { op=ne, lhs=v926, rhs_imm=-1 }           -> x0
-    v928 BinopI { op=ne, lhs=v927, rhs_imm=0 }            -> - [cmp32]
-    v929 Imm(0)                                           -> -
-    v930 Imm(0)                                           -> -
-    v931 Imm(0)                                           -> -
-    v932 Imm(0)                                           -> -
-    terminator Bnz { cond=v927, target=b8, fall=b7 }
-  block 7  start_pc=0
-    v933 Imm(-100)                                        -> -
-    v934 Imm(-100)                                        -> -
-    v935 Imm(0)                                           -> -
-    v936 Undef                                            -> -
-    v937 Undef                                            -> -
-    v938 Imm(0)                                           -> -
-    v939 Imm(0)                                           -> -
-    v940 Imm(1)                                           -> -
-    v941 Imm(0)                                           -> -
-    v942 Undef                                            -> -
-    v943 Imm(0)                                           -> -
-    v944 Imm(0)                                           -> -
-    v945 Imm(2)                                           -> -
-    v946 Imm(0)                                           -> -
-    v947 Undef                                            -> -
-    v948 Imm(0)                                           -> -
-    v949 Imm(0)                                           -> -
-    v950 Imm(3)                                           -> -
-    v951 Imm(0)                                           -> -
-    v952 Undef                                            -> -
-    v953 Imm(0)                                           -> -
-    v954 Imm(0)                                           -> -
-    v955 Imm(4)                                           -> -
-    v956 Imm(0)                                           -> -
-    v957 Undef                                            -> -
-    v958 Imm(0)                                           -> -
-    v959 Imm(0)                                           -> -
-    v960 Imm(5)                                           -> -
-    v961 Imm(0)                                           -> -
-    v962 Undef                                            -> -
-    v963 Imm(0)                                           -> -
-    v964 Imm(0)                                           -> -
-    v965 Imm(6)                                           -> -
-    v966 Imm(0)                                           -> -
-    v967 Undef                                            -> -
-    v968 Imm(0)                                           -> -
-    v969 Imm(0)                                           -> -
-    v970 Imm(7)                                           -> -
-    v971 Imm(0)                                           -> -
-    v972 VecConst { imm=-100, kind=I8, bytes=8 }          -> d2
-    v973 Imm(0)                                           -> -
-    v974 Imm(0)                                           -> -
-    v975 Imm(0)                                           -> -
-    v976 Imm(100)                                         -> -
-    v977 Imm(100)                                         -> -
-    v978 Imm(0)                                           -> -
-    v979 Undef                                            -> -
-    v980 Undef                                            -> -
-    v981 Imm(0)                                           -> -
-    v982 Imm(0)                                           -> -
-    v983 Imm(1)                                           -> -
-    v984 Imm(0)                                           -> -
-    v985 Undef                                            -> -
-    v986 Imm(0)                                           -> -
-    v987 Imm(0)                                           -> -
-    v988 Imm(2)                                           -> -
-    v989 Imm(0)                                           -> -
-    v990 Undef                                            -> -
-    v991 Imm(0)                                           -> -
-    v992 Imm(0)                                           -> -
-    v993 Imm(3)                                           -> -
-    v994 Imm(0)                                           -> -
-    v995 Undef                                            -> -
-    v996 Imm(0)                                           -> -
-    v997 Imm(0)                                           -> -
-    v998 Imm(4)                                           -> -
-    v999 Imm(0)                                           -> -
-    v1000 Undef                                            -> -
-    v1001 Imm(0)                                           -> -
-    v1002 Imm(0)                                           -> -
-    v1003 Imm(5)                                           -> -
-    v1004 Imm(0)                                           -> -
-    v1005 Undef                                            -> -
-    v1006 Imm(0)                                           -> -
-    v1007 Imm(0)                                           -> -
-    v1008 Imm(6)                                           -> -
-    v1009 Imm(0)                                           -> -
-    v1010 Undef                                            -> -
-    v1011 Imm(0)                                           -> -
-    v1012 Imm(0)                                           -> -
-    v1013 Imm(7)                                           -> -
-    v1014 Imm(0)                                           -> -
-    v1015 VecConst { imm=100, kind=I8, bytes=8 }           -> -
-    v1016 Imm(0)                                           -> -
-    v1017 Imm(0)                                           -> -
-    v1018 Imm(0)                                           -> -
-    v1019 Imm(0)                                           -> -
-    v1020 Imm(0)                                           -> -
-    v1021 Imm(0)                                           -> -
-    v1022 SimdVal { op=__builtin_ia32_psubsb, imm=None, args=[v972, v448] } -> d0
-    v1023 Imm(0)                                           -> -
-    v1024 Imm(0)                                           -> -
-    v1025 Imm(0)                                           -> -
-    v1026 VecExtract { vec=v1022, off=0, kind=I64, bytes=8 } -> x0
-    v1027 BinopI { op=ne, lhs=v1026, rhs_imm=-9187201950435737472 } -> x0
-    v1028 Imm(0)                                           -> -
-    v1029 Imm(0)                                           -> -
-    v1030 Imm(0)                                           -> -
-    terminator Bz { cond=v1027, target=b9, fall=b8 }
-  block 8  start_pc=0
-    v1031 Imm(11)                                          -> x0
-    v1032 LifetimeEnd(0)                                   -> -
-    v1033 LifetimeEnd(0)                                   -> -
-    v1034 LifetimeEnd(0)                                   -> -
-    v1035 LifetimeEnd(0)                                   -> -
-    terminator Return(v1031)
-  block 9  start_pc=0
-    v1036 Imm(0)                                           -> -
-    v1037 ImmData(8)                                       -> -
-    v1038 Load { addr=v1037, disp=0, kind=F64 pc_rel }     -> d0
-    v1039 Imm(0)                                           -> -
-    v1040 Imm(0)                                           -> -
-    v1041 Imm(0)                                           -> -
-    v1042 ImmData(16)                                      -> -
-    v1043 Load { addr=v1042, disp=0, kind=F64 pc_rel }     -> d2
-    v1044 Imm(0)                                           -> -
-    v1045 Imm(0)                                           -> -
-    v1046 Imm(0)                                           -> -
-    v1047 Imm(0)                                           -> -
-    v1048 Imm(0)                                           -> -
-    v1049 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v1038, v1043] } -> d0
-    v1050 Imm(0)                                           -> -
-    v1051 Imm(0)                                           -> -
-    v1052 Imm(0)                                           -> -
-    v1053 VecExtract { vec=v1049, off=0, kind=I64, bytes=8 } -> x0
-    v1054 BinopI { op=ne, lhs=v1053, rhs_imm=227633266705 } -> x0
-    v1055 Imm(0)                                           -> -
-    terminator Bnz { cond=v1054, target=b11, fall=b10 }
-  block 10  start_pc=0
-    v1056 Imm(-32768)                                      -> -
-    v1057 Imm(-32768)                                      -> -
-    v1058 Imm(0)                                           -> -
-    v1059 Undef                                            -> -
-    v1060 Undef                                            -> -
-    v1061 Imm(0)                                           -> -
-    v1062 Imm(0)                                           -> -
-    v1063 Imm(2)                                           -> -
-    v1064 Imm(0)                                           -> -
-    v1065 Undef                                            -> -
-    v1066 Imm(0)                                           -> -
-    v1067 Imm(0)                                           -> -
-    v1068 Imm(4)                                           -> -
-    v1069 Imm(0)                                           -> -
-    v1070 Undef                                            -> -
-    v1071 Imm(0)                                           -> -
-    v1072 Imm(0)                                           -> -
-    v1073 Imm(6)                                           -> -
-    v1074 Imm(0)                                           -> -
-    v1075 VecConst { imm=-32768, kind=I16, bytes=8 }       -> d0
-    v1076 Imm(0)                                           -> -
-    v1077 Imm(0)                                           -> -
-    v1078 Imm(0)                                           -> -
-    v1079 Imm(-32768)                                      -> -
-    v1080 Imm(-32768)                                      -> -
-    v1081 Imm(0)                                           -> -
-    v1082 Undef                                            -> -
-    v1083 Undef                                            -> -
-    v1084 Imm(0)                                           -> -
-    v1085 Imm(0)                                           -> -
-    v1086 Imm(2)                                           -> -
-    v1087 Imm(0)                                           -> -
-    v1088 Undef                                            -> -
-    v1089 Imm(0)                                           -> -
-    v1090 Imm(0)                                           -> -
-    v1091 Imm(4)                                           -> -
-    v1092 Imm(0)                                           -> -
-    v1093 Undef                                            -> -
-    v1094 Imm(0)                                           -> -
-    v1095 Imm(0)                                           -> -
-    v1096 Imm(6)                                           -> -
-    v1097 Imm(0)                                           -> -
-    v1098 VecConst { imm=-32768, kind=I16, bytes=8 }       -> -
-    v1099 Imm(0)                                           -> -
-    v1100 Imm(0)                                           -> -
-    v1101 Imm(0)                                           -> -
-    v1102 Imm(0)                                           -> -
-    v1103 Imm(0)                                           -> -
-    v1104 Imm(0)                                           -> -
-    v1105 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v1075, v1075] } -> d0
-    v1106 Imm(0)                                           -> -
-    v1107 Imm(0)                                           -> -
-    v1108 Imm(0)                                           -> -
-    v1109 VecExtract { vec=v1105, off=0, kind=I64, bytes=8 } -> x0
-    v1110 BinopI { op=ne, lhs=v1109, rhs_imm=-9223372034707292160 } -> x0
-    v1111 Imm(0)                                           -> -
-    v1112 Imm(0)                                           -> -
-    v1113 Imm(0)                                           -> -
-    terminator Bz { cond=v1110, target=b12, fall=b11 }
-  block 11  start_pc=0
-    v1114 Imm(12)                                          -> x0
-    v1115 LifetimeEnd(0)                                   -> -
-    v1116 LifetimeEnd(0)                                   -> -
-    v1117 LifetimeEnd(0)                                   -> -
-    v1118 LifetimeEnd(0)                                   -> -
-    terminator Return(v1114)
-  block 12  start_pc=0
-    v1119 Imm(-2)                                          -> -
-    v1120 Imm(-2)                                          -> -
-    v1121 Imm(0)                                           -> -
-    v1122 Undef                                            -> -
-    v1123 Undef                                            -> -
-    v1124 Imm(0)                                           -> -
-    v1125 Imm(0)                                           -> -
-    v1126 Imm(2)                                           -> -
-    v1127 Imm(0)                                           -> -
-    v1128 Undef                                            -> -
-    v1129 Imm(0)                                           -> -
-    v1130 Imm(0)                                           -> -
-    v1131 Imm(4)                                           -> -
-    v1132 Imm(0)                                           -> -
-    v1133 Undef                                            -> -
-    v1134 Imm(0)                                           -> -
-    v1135 Imm(0)                                           -> -
-    v1136 Imm(6)                                           -> -
-    v1137 Imm(0)                                           -> -
-    v1138 VecConst { imm=-2, kind=I16, bytes=8 }           -> d0
-    v1139 Imm(0)                                           -> -
-    v1140 Imm(0)                                           -> -
-    v1141 Imm(0)                                           -> -
-    v1142 Imm(16384)                                       -> -
-    v1143 Imm(16384)                                       -> -
-    v1144 Imm(0)                                           -> -
-    v1145 Undef                                            -> -
-    v1146 Undef                                            -> -
-    v1147 Imm(0)                                           -> -
-    v1148 Imm(0)                                           -> -
-    v1149 Imm(2)                                           -> -
-    v1150 Imm(0)                                           -> -
-    v1151 Undef                                            -> -
-    v1152 Imm(0)                                           -> -
-    v1153 Imm(0)                                           -> -
-    v1154 Imm(4)                                           -> -
-    v1155 Imm(0)                                           -> -
-    v1156 Undef                                            -> -
-    v1157 Imm(0)                                           -> -
-    v1158 Imm(0)                                           -> -
-    v1159 Imm(6)                                           -> -
-    v1160 Imm(0)                                           -> -
-    v1161 VecConst { imm=16384, kind=I16, bytes=8 }        -> d2
-    v1162 Imm(0)                                           -> -
-    v1163 Imm(0)                                           -> -
-    v1164 Imm(0)                                           -> -
-    v1165 Imm(0)                                           -> -
-    v1166 Imm(0)                                           -> -
-    v1167 Imm(0)                                           -> -
-    v1168 SimdVal { op=__builtin_ia32_pmulhw, imm=None, args=[v1138, v1161] } -> d0
-    v1169 Imm(0)                                           -> -
-    v1170 Imm(0)                                           -> -
-    v1171 Imm(0)                                           -> -
-    v1172 VecExtract { vec=v1168, off=0, kind=I64, bytes=8 } -> x0
-    v1173 BinopI { op=ne, lhs=v1172, rhs_imm=-1 }          -> x0
-    v1174 Imm(0)                                           -> -
-    terminator Bnz { cond=v1173, target=b14, fall=b13 }
-  block 13  start_pc=0
-    v1175 Imm(300)                                         -> -
-    v1176 Imm(300)                                         -> -
-    v1177 Imm(0)                                           -> -
-    v1178 Undef                                            -> -
-    v1179 Undef                                            -> -
-    v1180 Imm(0)                                           -> -
-    v1181 Imm(0)                                           -> -
-    v1182 Imm(2)                                           -> -
-    v1183 Imm(0)                                           -> -
-    v1184 Undef                                            -> -
-    v1185 Imm(0)                                           -> -
-    v1186 Imm(0)                                           -> -
-    v1187 Imm(4)                                           -> -
-    v1188 Imm(0)                                           -> -
-    v1189 Undef                                            -> -
-    v1190 Imm(0)                                           -> -
-    v1191 Imm(0)                                           -> -
-    v1192 Imm(6)                                           -> -
-    v1193 Imm(0)                                           -> -
-    v1194 VecConst { imm=300, kind=I16, bytes=8 }          -> d0
-    v1195 Imm(0)                                           -> -
-    v1196 Imm(0)                                           -> -
-    v1197 Imm(0)                                           -> -
-    v1198 Imm(300)                                         -> -
-    v1199 Imm(300)                                         -> -
-    v1200 Imm(0)                                           -> -
-    v1201 Undef                                            -> -
-    v1202 Undef                                            -> -
-    v1203 Imm(0)                                           -> -
-    v1204 Imm(0)                                           -> -
-    v1205 Imm(2)                                           -> -
-    v1206 Imm(0)                                           -> -
-    v1207 Undef                                            -> -
-    v1208 Imm(0)                                           -> -
-    v1209 Imm(0)                                           -> -
-    v1210 Imm(4)                                           -> -
-    v1211 Imm(0)                                           -> -
-    v1212 Undef                                            -> -
-    v1213 Imm(0)                                           -> -
-    v1214 Imm(0)                                           -> -
-    v1215 Imm(6)                                           -> -
-    v1216 Imm(0)                                           -> -
-    v1217 VecConst { imm=300, kind=I16, bytes=8 }          -> -
-    v1218 Imm(0)                                           -> -
-    v1219 Imm(0)                                           -> -
-    v1220 Imm(0)                                           -> -
-    v1221 Imm(0)                                           -> -
-    v1222 Imm(0)                                           -> -
-    v1223 Imm(0)                                           -> -
-    v1224 SimdVal { op=__builtin_ia32_pmullw, imm=None, args=[v1194, v1194] } -> d0
-    v1225 Imm(0)                                           -> -
-    v1226 Imm(0)                                           -> -
-    v1227 Imm(0)                                           -> -
-    v1228 VecExtract { vec=v1224, off=0, kind=I64, bytes=8 } -> x0
-    v1229 BinopI { op=ne, lhs=v1228, rhs_imm=6886108903932714896 } -> x0
-    v1230 Imm(0)                                           -> -
-    v1231 Imm(0)                                           -> -
-    v1232 Imm(0)                                           -> -
-    terminator Bz { cond=v1229, target=b15, fall=b14 }
-  block 14  start_pc=0
-    v1233 Imm(13)                                          -> x0
-    v1234 LifetimeEnd(0)                                   -> -
-    v1235 LifetimeEnd(0)                                   -> -
-    v1236 LifetimeEnd(0)                                   -> -
-    v1237 LifetimeEnd(0)                                   -> -
-    terminator Return(v1233)
-  block 15  start_pc=0
-    v1238 Imm(1)                                           -> -
-    v1239 Imm(1)                                           -> -
-    v1240 Imm(0)                                           -> -
-    v1241 Imm(0)                                           -> -
-    v1242 Imm(0)                                           -> -
-    v1243 Imm(2)                                           -> -
-    v1244 Imm(0)                                           -> -
-    v1245 Imm(0)                                           -> -
-    v1246 Imm(4)                                           -> -
-    v1247 Imm(0)                                           -> -
-    v1248 Imm(0)                                           -> -
-    v1249 Imm(6)                                           -> -
-    v1250 Imm(0)                                           -> -
-    v1251 Imm(0)                                           -> -
-    v1252 Imm(0)                                           -> -
-    v1253 Imm(15)                                          -> -
-    v1254 Imm(0)                                           -> -
-    v1255 Imm(0)                                           -> -
-    v1256 Imm(15)                                          -> -
-    v1257 Imm(0)                                           -> -
-    v1258 Imm(15)                                          -> -
-    v1259 Imm(0)                                           -> -
-    v1260 Imm(0)                                           -> -
-    v1261 Imm(0)                                           -> -
-    v1262 Imm(0)                                           -> -
-    v1263 Imm(0)                                           -> -
-    v1264 Imm(0)                                           -> -
-    v1265 Imm(0)                                           -> -
-    v1266 Undef                                            -> -
-    v1267 Imm(0)                                           -> -
-    v1268 Imm(0)                                           -> -
-    v1269 Imm(15)                                          -> -
-    v1270 Imm(15)                                          -> -
-    v1271 Imm(0)                                           -> -
-    v1272 Imm(1)                                           -> -
-    v1273 Imm(32768)                                       -> -
-    v1274 Undef                                            -> -
-    v1275 Imm(0)                                           -> -
-    v1276 Imm(32768)                                       -> -
-    v1277 Imm(32768)                                       -> -
-    v1278 Imm(0)                                           -> -
-    v1279 Imm(2)                                           -> -
-    v1280 Imm(1)                                           -> -
-    v1281 Imm(32768)                                       -> -
-    v1282 Imm(0)                                           -> -
-    v1283 Imm(0)                                           -> -
-    v1284 Imm(32768)                                       -> -
-    v1285 Imm(32768)                                       -> -
-    v1286 Imm(2147483648)                                  -> -
-    v1287 Imm(2147516416)                                  -> -
-    v1288 Imm(0)                                           -> -
-    v1289 Imm(4)                                           -> -
-    v1290 Imm(1)                                           -> -
-    v1291 Imm(32768)                                       -> -
-    v1292 Imm(0)                                           -> -
-    v1293 Imm(0)                                           -> -
-    v1294 Imm(2147516416)                                  -> -
-    v1295 Imm(32768)                                       -> -
-    v1296 Imm(140737488355328)                             -> -
-    v1297 Imm(140739635871744)                             -> -
-    v1298 Imm(0)                                           -> -
-    v1299 Imm(6)                                           -> -
-    v1300 Imm(1)                                           -> -
-    v1301 Imm(32768)                                       -> -
-    v1302 Imm(0)                                           -> -
-    v1303 Imm(0)                                           -> -
-    v1304 Imm(140739635871744)                             -> -
-    v1305 Imm(32768)                                       -> -
-    v1306 Imm(-9223372036854775808)                        -> -
-    v1307 Imm(-9223231297218904064)                        -> -
-    v1308 Imm(0)                                           -> -
-    v1309 Imm(0)                                           -> -
-    v1310 Imm(0)                                           -> -
-    v1311 Imm(0)                                           -> -
-    v1312 LifetimeEnd(0)                                   -> -
-    v1313 LifetimeEnd(0)                                   -> -
-    v1314 Imm(0)                                           -> -
-    v1315 Copy { value=v1307, fp=false }                   -> -
-    v1316 Imm(0)                                           -> -
-    v1317 LifetimeEnd(0)                                   -> -
-    v1318 LifetimeEnd(0)                                   -> -
-    v1319 Imm(0)                                           -> -
-    v1320 LifetimeEnd(0)                                   -> -
-    v1321 Imm(0)                                           -> -
-    v1322 Undef                                            -> -
-    v1323 Imm(0)                                           -> -
-    v1324 LifetimeEnd(0)                                   -> -
-    v1325 LifetimeEnd(0)                                   -> -
-    v1326 Imm(0)                                           -> -
-    v1327 Undef                                            -> -
-    v1328 Imm(0)                                           -> -
-    v1329 Imm(1)                                           -> -
-    v1330 Imm(0)                                           -> -
-    v1331 Imm(1)                                           -> -
-    v1332 Imm(1)                                           -> -
-    v1333 Imm(0)                                           -> -
-    v1334 Imm(0)                                           -> -
-    v1335 Imm(0)                                           -> -
-    v1336 Imm(2)                                           -> -
-    v1337 Imm(0)                                           -> -
-    v1338 Imm(0)                                           -> -
-    v1339 Imm(4)                                           -> -
-    v1340 Imm(0)                                           -> -
-    v1341 Imm(0)                                           -> -
-    v1342 Imm(6)                                           -> -
-    v1343 Imm(0)                                           -> -
-    v1344 Imm(0)                                           -> -
-    v1345 Imm(0)                                           -> -
-    v1346 Imm(16)                                          -> -
-    v1347 Imm(0)                                           -> -
-    v1348 Imm(0)                                           -> -
-    v1349 Imm(16)                                          -> -
-    v1350 Imm(0)                                           -> -
-    v1351 Imm(16)                                          -> -
-    v1352 Imm(0)                                           -> -
-    v1353 Imm(0)                                           -> -
-    v1354 Imm(0)                                           -> -
-    v1355 Imm(0)                                           -> -
-    v1356 Imm(0)                                           -> -
-    v1357 Imm(0)                                           -> -
-    v1358 Imm(0)                                           -> -
-    v1359 Undef                                            -> -
-    v1360 Imm(1)                                           -> -
-    v1361 Imm(0)                                           -> -
-    v1362 Imm(0)                                           -> -
-    v1363 Imm(0)                                           -> -
-    v1364 Imm(0)                                           -> -
-    v1365 Imm(0)                                           -> -
-    v1366 Imm(0)                                           -> -
-    v1367 Imm(0)                                           -> -
-    v1368 LifetimeEnd(0)                                   -> -
-    v1369 LifetimeEnd(0)                                   -> -
-    v1370 Imm(0)                                           -> -
-    v1371 Copy { value=v1361, fp=false }                   -> -
-    v1372 Imm(0)                                           -> -
-    v1373 LifetimeEnd(0)                                   -> -
-    v1374 LifetimeEnd(0)                                   -> -
-    v1375 Imm(0)                                           -> -
-    v1376 LifetimeEnd(0)                                   -> -
-    v1377 Imm(0)                                           -> -
-    v1378 Undef                                            -> -
-    v1379 Imm(0)                                           -> -
-    v1380 LifetimeEnd(0)                                   -> -
-    v1381 LifetimeEnd(0)                                   -> -
-    v1382 Imm(0)                                           -> -
-    v1383 Undef                                            -> -
-    v1384 Imm(0)                                           -> -
-    v1385 Imm(0)                                           -> -
-    v1386 Imm(0)                                           -> -
-    v1387 Imm(0)                                           -> -
-    v1388 Imm(0)                                           -> -
-    v1389 Imm(1)                                           -> -
-    v1390 Imm(0)                                           -> -
-    v1391 Imm(-32768)                                      -> -
-    v1392 Imm(-32768)                                      -> -
-    v1393 Imm(0)                                           -> -
-    v1394 Imm(0)                                           -> -
-    v1395 Imm(0)                                           -> -
-    v1396 Imm(2)                                           -> -
-    v1397 Imm(0)                                           -> -
-    v1398 Imm(0)                                           -> -
-    v1399 Imm(4)                                           -> -
-    v1400 Imm(0)                                           -> -
-    v1401 Imm(0)                                           -> -
-    v1402 Imm(6)                                           -> -
-    v1403 Imm(0)                                           -> -
-    v1404 Imm(0)                                           -> -
-    v1405 Imm(0)                                           -> -
-    v1406 Imm(20)                                          -> -
-    v1407 Imm(0)                                           -> -
-    v1408 Imm(0)                                           -> -
-    v1409 Imm(20)                                          -> -
-    v1410 Imm(0)                                           -> -
-    v1411 Imm(20)                                          -> -
-    v1412 Imm(0)                                           -> -
-    v1413 Imm(0)                                           -> -
-    v1414 Imm(0)                                           -> -
-    v1415 Imm(0)                                           -> -
-    v1416 Imm(0)                                           -> -
-    v1417 Imm(0)                                           -> -
-    v1418 Imm(0)                                           -> -
-    v1419 Undef                                            -> -
-    v1420 Imm(0)                                           -> -
-    v1421 Imm(1)                                           -> -
-    v1422 Imm(15)                                          -> -
-    v1423 Imm(0)                                           -> -
-    v1424 Imm(15)                                          -> -
-    v1425 Imm(15)                                          -> -
-    v1426 Imm(0)                                           -> -
-    v1427 Imm(-32768)                                      -> -
-    v1428 Imm(-1)                                          -> -
-    v1429 Undef                                            -> -
-    v1430 Imm(0)                                           -> -
-    v1431 Imm(65535)                                       -> -
-    v1432 Imm(65535)                                       -> -
-    v1433 Imm(0)                                           -> -
-    v1434 Imm(2)                                           -> -
-    v1435 Imm(-32768)                                      -> -
-    v1436 Imm(-1)                                          -> -
-    v1437 Imm(0)                                           -> -
-    v1438 Imm(0)                                           -> -
-    v1439 Imm(65535)                                       -> -
-    v1440 Imm(65535)                                       -> -
-    v1441 Imm(4294901760)                                  -> -
-    v1442 Imm(4294967295)                                  -> -
-    v1443 Imm(0)                                           -> -
-    v1444 Imm(4)                                           -> -
-    v1445 Imm(-32768)                                      -> -
-    v1446 Imm(-1)                                          -> -
-    v1447 Imm(0)                                           -> -
-    v1448 Imm(0)                                           -> -
-    v1449 Imm(4294967295)                                  -> -
-    v1450 Imm(65535)                                       -> -
-    v1451 Imm(281470681743360)                             -> -
-    v1452 Imm(281474976710655)                             -> -
-    v1453 Imm(0)                                           -> -
-    v1454 Imm(6)                                           -> -
-    v1455 Imm(-32768)                                      -> -
-    v1456 Imm(-1)                                          -> -
-    v1457 Imm(0)                                           -> -
-    v1458 Imm(0)                                           -> -
-    v1459 Imm(281474976710655)                             -> -
-    v1460 Imm(65535)                                       -> -
-    v1461 Imm(-281474976710656)                            -> -
-    v1462 Imm(-1)                                          -> -
-    v1463 Imm(0)                                           -> -
-    v1464 LifetimeEnd(0)                                   -> -
-    v1465 LifetimeEnd(0)                                   -> -
-    v1466 Imm(0)                                           -> -
-    v1467 Imm(0)                                           -> -
-    v1468 Imm(0)                                           -> -
-    v1469 LifetimeEnd(0)                                   -> -
-    v1470 Imm(0)                                           -> -
-    v1471 LifetimeEnd(0)                                   -> -
-    v1472 Imm(0)                                           -> -
-    v1473 Undef                                            -> -
-    v1474 Imm(0)                                           -> -
-    v1475 LifetimeEnd(0)                                   -> -
-    v1476 LifetimeEnd(0)                                   -> -
-    v1477 Imm(0)                                           -> -
-    v1478 Undef                                            -> -
-    v1479 Imm(0)                                           -> -
-    v1480 Imm(0)                                           -> -
-    v1481 Imm(0)                                           -> -
-    v1482 Imm(0)                                           -> -
-    v1483 Imm(0)                                           -> -
-    v1484 Imm(0)                                           -> -
-    v1485 Imm(-1)                                          -> -
-    v1486 Imm(-1)                                          -> -
-    v1487 Imm(0)                                           -> -
-    v1488 Imm(0)                                           -> -
-    v1489 Imm(0)                                           -> -
-    v1490 Imm(4)                                           -> -
-    v1491 Imm(0)                                           -> -
-    v1492 Imm(0)                                           -> -
-    v1493 Imm(0)                                           -> -
-    v1494 Imm(28)                                          -> -
-    v1495 Imm(0)                                           -> -
-    v1496 Imm(0)                                           -> -
-    v1497 Imm(28)                                          -> -
-    v1498 Imm(0)                                           -> -
-    v1499 Imm(28)                                          -> -
-    v1500 Imm(0)                                           -> -
-    v1501 Imm(0)                                           -> -
-    v1502 Imm(0)                                           -> -
-    v1503 Imm(0)                                           -> -
-    v1504 Imm(0)                                           -> -
-    v1505 Imm(0)                                           -> -
-    v1506 Imm(0)                                           -> -
-    v1507 Undef                                            -> -
-    v1508 Imm(0)                                           -> -
-    v1509 Imm(0)                                           -> -
-    v1510 Imm(28)                                          -> -
-    v1511 Imm(28)                                          -> -
-    v1512 Imm(0)                                           -> -
-    v1513 Imm(4294967295)                                  -> -
-    v1514 Imm(15)                                          -> -
-    v1515 Undef                                            -> -
-    v1516 Imm(0)                                           -> -
-    v1517 Imm(15)                                          -> -
-    v1518 Imm(15)                                          -> -
-    v1519 Imm(0)                                           -> -
-    v1520 Imm(4)                                           -> -
-    v1521 Imm(4294967295)                                  -> -
-    v1522 Imm(15)                                          -> -
-    v1523 Imm(0)                                           -> -
-    v1524 Imm(0)                                           -> -
-    v1525 Imm(15)                                          -> -
-    v1526 Imm(15)                                          -> -
-    v1527 Imm(64424509440)                                 -> -
-    v1528 Imm(64424509455)                                 -> -
-    v1529 Imm(0)                                           -> -
-    v1530 Imm(0)                                           -> -
-    v1531 Imm(0)                                           -> -
-    v1532 Imm(0)                                           -> -
-    v1533 LifetimeEnd(0)                                   -> -
-    v1534 LifetimeEnd(0)                                   -> -
-    v1535 Imm(0)                                           -> -
-    v1536 Copy { value=v1528, fp=false }                   -> -
-    v1537 Imm(0)                                           -> -
-    v1538 LifetimeEnd(0)                                   -> -
-    v1539 LifetimeEnd(0)                                   -> -
-    v1540 Imm(0)                                           -> -
-    v1541 LifetimeEnd(0)                                   -> -
-    v1542 Imm(0)                                           -> -
-    v1543 Undef                                            -> -
-    v1544 Imm(0)                                           -> -
-    v1545 LifetimeEnd(0)                                   -> -
-    v1546 LifetimeEnd(0)                                   -> -
-    v1547 Imm(0)                                           -> -
-    v1548 Undef                                            -> -
-    v1549 Imm(0)                                           -> -
-    v1550 Imm(0)                                           -> -
-    v1551 Imm(0)                                           -> -
-    v1552 Imm(0)                                           -> -
-    v1553 Imm(1)                                           -> -
-    v1554 Imm(0)                                           -> -
-    v1555 Imm(0)                                           -> -
-    v1556 Imm(0)                                           -> -
-    v1557 Imm(63)                                          -> -
-    v1558 Imm(0)                                           -> -
-    v1559 Imm(0)                                           -> -
-    v1560 Imm(0)                                           -> -
-    v1561 Imm(0)                                           -> -
-    v1562 Imm(0)                                           -> -
-    v1563 Imm(0)                                           -> -
-    v1564 Imm(0)                                           -> -
-    v1565 Imm(0)                                           -> -
-    v1566 Undef                                            -> -
-    v1567 Imm(0)                                           -> -
-    v1568 Imm(0)                                           -> -
-    v1569 Undef                                            -> -
-    v1570 Imm(-9223372036854775808)                        -> -
-    v1571 Imm(0)                                           -> -
-    v1572 Imm(0)                                           -> -
-    v1573 Imm(0)                                           -> -
-    v1574 Imm(0)                                           -> -
-    v1575 Imm(0)                                           -> -
-    v1576 LifetimeEnd(0)                                   -> -
-    v1577 LifetimeEnd(0)                                   -> -
-    v1578 Imm(0)                                           -> -
-    v1579 Copy { value=v1570, fp=false }                   -> -
-    v1580 Imm(0)                                           -> -
-    v1581 LifetimeEnd(0)                                   -> -
-    v1582 LifetimeEnd(0)                                   -> -
-    v1583 Imm(0)                                           -> -
-    v1584 Undef                                            -> -
-    v1585 Imm(0)                                           -> -
-    v1586 Imm(1)                                           -> -
-    v1587 Imm(0)                                           -> -
-    v1588 Imm(1)                                           -> -
-    v1589 Imm(0)                                           -> -
-    v1590 Imm(0)                                           -> -
-    v1591 Imm(0)                                           -> -
-    v1592 Imm(64)                                          -> -
-    v1593 Imm(0)                                           -> -
-    v1594 Imm(0)                                           -> -
-    v1595 Imm(0)                                           -> -
-    v1596 Imm(0)                                           -> -
-    v1597 Imm(0)                                           -> -
-    v1598 Imm(0)                                           -> -
-    v1599 Imm(0)                                           -> -
-    v1600 Imm(0)                                           -> -
-    v1601 Undef                                            -> -
-    v1602 Imm(1)                                           -> -
-    v1603 Imm(0)                                           -> -
-    v1604 Imm(0)                                           -> -
-    v1605 Imm(0)                                           -> -
-    v1606 Imm(0)                                           -> -
-    v1607 Imm(0)                                           -> -
-    v1608 Imm(0)                                           -> -
-    v1609 Imm(0)                                           -> -
-    v1610 LifetimeEnd(0)                                   -> -
-    v1611 LifetimeEnd(0)                                   -> -
-    v1612 Imm(0)                                           -> -
-    v1613 Copy { value=v1603, fp=false }                   -> -
-    v1614 Imm(0)                                           -> -
-    v1615 LifetimeEnd(0)                                   -> -
-    v1616 LifetimeEnd(0)                                   -> -
-    v1617 Imm(0)                                           -> -
-    v1618 Undef                                            -> -
-    v1619 Imm(0)                                           -> -
-    v1620 Imm(0)                                           -> -
-    v1621 Imm(0)                                           -> -
-    v1622 Imm(0)                                           -> -
-    v1623 Imm(0)                                           -> -
-    v1624 Imm(1)                                           -> -
-    v1625 Imm(0)                                           -> -
-    v1626 Imm(-1)                                          -> -
-    v1627 Imm(0)                                           -> -
-    v1628 Imm(0)                                           -> -
-    v1629 Imm(0)                                           -> -
-    v1630 Imm(4)                                           -> -
-    v1631 Imm(0)                                           -> -
-    v1632 Imm(0)                                           -> -
-    v1633 Imm(0)                                           -> -
-    v1634 Imm(0)                                           -> -
-    v1635 Imm(0)                                           -> -
-    v1636 Imm(0)                                           -> -
-    v1637 Imm(0)                                           -> -
-    v1638 Imm(0)                                           -> -
-    v1639 Undef                                            -> -
-    v1640 Imm(0)                                           -> -
-    v1641 Imm(0)                                           -> -
-    v1642 Undef                                            -> -
-    v1643 Imm(1152921504606846975)                         -> -
-    v1644 Imm(0)                                           -> -
-    v1645 Imm(0)                                           -> -
-    v1646 Imm(0)                                           -> -
-    v1647 Imm(0)                                           -> -
-    v1648 Imm(0)                                           -> -
-    v1649 LifetimeEnd(0)                                   -> -
-    v1650 LifetimeEnd(0)                                   -> -
-    v1651 Imm(0)                                           -> -
-    v1652 Copy { value=v1643, fp=false }                   -> -
-    v1653 Imm(0)                                           -> -
-    v1654 LifetimeEnd(0)                                   -> -
-    v1655 LifetimeEnd(0)                                   -> -
-    v1656 Imm(0)                                           -> -
-    v1657 Undef                                            -> -
-    v1658 Imm(0)                                           -> -
-    v1659 Imm(0)                                           -> -
-    v1660 Imm(0)                                           -> -
-    v1661 Imm(0)                                           -> -
-    v1662 Imm(0)                                           -> -
-    v1663 Imm(0)                                           -> -
-    v1664 Imm(-8)                                          -> -
-    v1665 Imm(-8)                                          -> -
-    v1666 Imm(0)                                           -> -
-    v1667 Imm(0)                                           -> -
-    v1668 Imm(0)                                           -> -
-    v1669 Imm(4)                                           -> -
-    v1670 Imm(0)                                           -> -
-    v1671 Imm(0)                                           -> -
-    v1672 Imm(0)                                           -> -
-    v1673 Imm(1)                                           -> -
-    v1674 Imm(0)                                           -> -
-    v1675 Imm(0)                                           -> -
-    v1676 Imm(0)                                           -> -
-    v1677 Imm(0)                                           -> -
-    v1678 Imm(0)                                           -> -
-    v1679 Imm(0)                                           -> -
-    v1680 Imm(0)                                           -> -
-    v1681 Imm(0)                                           -> -
-    v1682 Undef                                            -> -
-    v1683 Imm(0)                                           -> -
-    v1684 Imm(0)                                           -> -
-    v1685 Imm(-1085102592571150096)                        -> -
-    v1686 Imm(0)                                           -> -
-    v1687 Imm(0)                                           -> -
-    v1688 Imm(0)                                           -> -
-    v1689 Imm(0)                                           -> -
-    v1690 Undef                                            -> -
-    v1691 VecConst { imm=-1085102592571150096, kind=I64, bytes=8 } -> -
-    v1692 Imm(0)                                           -> -
-    v1693 LifetimeEnd(0)                                   -> -
-    v1694 Imm(-71777214294589696)                          -> -
-    v1695 Imm(0)                                           -> -
-    v1696 Imm(0)                                           -> -
-    v1697 Imm(0)                                           -> -
-    v1698 Imm(0)                                           -> -
-    v1699 Imm(0)                                           -> -
-    v1700 LifetimeEnd(0)                                   -> -
-    v1701 Imm(0)                                           -> -
-    v1702 Imm(0)                                           -> -
-    v1703 Imm(0)                                           -> -
-    v1704 Imm(0)                                           -> -
-    v1705 Undef                                            -> -
-    v1706 Imm(-1152657617789587456)                        -> -
-    v1707 Imm(0)                                           -> -
-    v1708 Imm(0)                                           -> -
-    v1709 Undef                                            -> -
-    v1710 Imm(0)                                           -> -
-    v1711 Imm(1)                                           -> -
-    v1712 Imm(0)                                           -> -
-    v1713 Imm(0)                                           -> -
-    v1714 Imm(0)                                           -> -
-    v1715 Imm(0)                                           -> -
-    v1716 Imm(0)                                           -> -
-    v1717 Imm(0)                                           -> -
-    v1718 Imm(0)                                           -> -
-    v1719 Imm(0)                                           -> -
-    v1720 Imm(0)                                           -> -
-    v1721 Imm(0)                                           -> -
-    v1722 Imm(0)                                           -> -
-    v1723 Imm(4042322160)                                  -> -
-    v1724 Imm(-4042322161)                                 -> -
-    v1725 Undef                                            -> -
-    v1726 Imm(0)                                           -> -
-    v1727 Imm(252645135)                                   -> -
-    v1728 Imm(252645135)                                   -> -
-    v1729 Imm(0)                                           -> -
-    v1730 Imm(4)                                           -> -
-    v1731 Imm(0)                                           -> -
-    v1732 Imm(4042322160)                                  -> -
-    v1733 Imm(-4042322161)                                 -> -
-    v1734 Imm(0)                                           -> -
-    v1735 Imm(0)                                           -> -
-    v1736 Imm(252645135)                                   -> -
-    v1737 Imm(252645135)                                   -> -
-    v1738 Imm(1085102592318504960)                         -> -
-    v1739 Imm(1085102592571150095)                         -> -
-    v1740 Imm(0)                                           -> -
-    v1741 Imm(0)                                           -> -
-    v1742 Imm(0)                                           -> -
-    v1743 Imm(0)                                           -> -
-    v1744 Undef                                            -> -
-    v1745 Imm(1080880403494997760)                         -> -
-    v1746 Imm(0)                                           -> -
-    v1747 LifetimeEnd(0)                                   -> -
-    v1748 LifetimeEnd(0)                                   -> -
-    v1749 Imm(0)                                           -> -
-    v1750 Imm(0)                                           -> -
-    v1751 Imm(0)                                           -> -
-    v1752 LifetimeEnd(0)                                   -> -
-    v1753 LifetimeEnd(0)                                   -> -
-    v1754 Imm(0)                                           -> -
-    v1755 Undef                                            -> -
-    v1756 Imm(0)                                           -> -
-    v1757 Imm(0)                                           -> -
-    v1758 Imm(0)                                           -> -
-    v1759 Imm(0)                                           -> -
-    v1760 Imm(0)                                           -> -
-    v1761 Imm(1)                                           -> -
-    v1762 Imm(0)                                           -> -
-    v1763 Imm(0)                                           -> -
-    v1764 Imm(0)                                           -> -
-    v1765 Imm(0)                                           -> -
-    v1766 Imm(0)                                           -> -
-    v1767 Undef                                            -> -
-    v1768 Imm(-4222189076152336)                           -> -
-    v1769 Imm(0)                                           -> -
-    v1770 Imm(0)                                           -> -
-    v1771 Undef                                            -> -
-    v1772 Imm(0)                                           -> -
-    v1773 Imm(0)                                           -> -
-    v1774 Imm(0)                                           -> -
-    v1775 Imm(0)                                           -> -
-    v1776 Imm(0)                                           -> -
-    v1777 Imm(0)                                           -> -
-    v1778 Imm(0)                                           -> -
-    v1779 Imm(0)                                           -> -
-    v1780 Imm(0)                                           -> -
-    v1781 Imm(0)                                           -> -
-    v1782 Undef                                            -> -
-    v1783 Imm(1148435428713435120)                         -> -
-    v1784 Imm(0)                                           -> -
-    v1785 Imm(0)                                           -> -
-    v1786 Undef                                            -> -
-    v1787 Imm(0)                                           -> -
-    v1788 Imm(0)                                           -> -
-    v1789 Imm(0)                                           -> -
-    v1790 Imm(0)                                           -> -
-    v1791 Imm(0)                                           -> -
-    v1792 ImmData(24)                                      -> -
-    v1793 Load { addr=v1792, disp=0, kind=F64 pc_rel }     -> d0
-    v1794 Imm(0)                                           -> -
-    v1795 Imm(0)                                           -> -
-    v1796 Imm(0)                                           -> -
-    v1797 ImmData(32)                                      -> -
-    v1798 Load { addr=v1797, disp=0, kind=F64 pc_rel }     -> d2
-    v1799 Imm(0)                                           -> -
-    v1800 Imm(0)                                           -> -
-    v1801 Imm(0)                                           -> -
-    v1802 Imm(0)                                           -> -
-    v1803 Imm(0)                                           -> -
-    v1804 SimdVal { op=__builtin_ia32_pcmpeqw, imm=None, args=[v1793, v1798] } -> d0
-    v1805 Imm(0)                                           -> -
-    v1806 Imm(0)                                           -> -
-    v1807 Imm(0)                                           -> -
-    v1808 VecExtract { vec=v1804, off=0, kind=I64, bytes=8 } -> x0
-    v1809 BinopI { op=ne, lhs=v1808, rhs_imm=281470681808895 } -> x0
-    v1810 Imm(1)                                           -> -
-    v1811 Imm(0)                                           -> -
-    terminator Bnz { cond=v1809, target=b18, fall=b16 }
-  block 16  start_pc=0
-    v1827 Imm(0)                                           -> -
-    v1828 ImmData(40)                                      -> -
-    v1829 Load { addr=v1828, disp=0, kind=F64 pc_rel }     -> d0
-    v1830 Imm(0)                                           -> -
-    v1831 Imm(0)                                           -> -
-    v1832 Imm(0)                                           -> -
-    v1833 ImmData(48)                                      -> -
-    v1834 Load { addr=v1833, disp=0, kind=F64 pc_rel }     -> d2
-    v1835 Imm(0)                                           -> -
-    v1836 Imm(0)                                           -> -
-    v1837 Imm(0)                                           -> -
-    v1838 Imm(0)                                           -> -
-    v1839 Imm(0)                                           -> -
-    v1840 SimdVal { op=__builtin_ia32_pcmpgtd, imm=None, args=[v1829, v1834] } -> d0
-    v1841 Imm(0)                                           -> -
-    v1842 Imm(0)                                           -> -
-    v1843 Imm(0)                                           -> -
-    v1844 VecExtract { vec=v1840, off=0, kind=I64, bytes=8 } -> x0
-    v1845 BinopI { op=ne, lhs=v1844, rhs_imm=4294967295 }  -> x0
-    v1846 BinopI { op=ne, lhs=v1845, rhs_imm=0 }           -> - [cmp32]
-    v1847 Imm(0)                                           -> -
-    v1848 Imm(0)                                           -> -
-    v1849 Imm(0)                                           -> -
-    v1850 Imm(0)                                           -> -
-    terminator Bnz { cond=v1845, target=b18, fall=b17 }
-  block 17  start_pc=0
-    v1851 Imm(-1)                                          -> -
-    v1852 Imm(-1)                                          -> -
-    v1853 Imm(0)                                           -> -
-    v1854 Undef                                            -> -
-    v1855 Undef                                            -> -
-    v1856 Imm(0)                                           -> -
-    v1857 Imm(0)                                           -> -
-    v1858 Imm(1)                                           -> -
-    v1859 Imm(0)                                           -> -
-    v1860 Undef                                            -> -
-    v1861 Imm(0)                                           -> -
-    v1862 Imm(0)                                           -> -
-    v1863 Imm(2)                                           -> -
-    v1864 Imm(0)                                           -> -
-    v1865 Undef                                            -> -
-    v1866 Imm(0)                                           -> -
-    v1867 Imm(0)                                           -> -
-    v1868 Imm(3)                                           -> -
-    v1869 Imm(0)                                           -> -
-    v1870 Undef                                            -> -
-    v1871 Imm(0)                                           -> -
-    v1872 Imm(0)                                           -> -
-    v1873 Imm(4)                                           -> -
-    v1874 Imm(0)                                           -> -
-    v1875 Undef                                            -> -
-    v1876 Imm(0)                                           -> -
-    v1877 Imm(0)                                           -> -
-    v1878 Imm(5)                                           -> -
-    v1879 Imm(0)                                           -> -
-    v1880 Undef                                            -> -
-    v1881 Imm(0)                                           -> -
-    v1882 Imm(0)                                           -> -
-    v1883 Imm(6)                                           -> -
-    v1884 Imm(0)                                           -> -
-    v1885 Undef                                            -> -
-    v1886 Imm(0)                                           -> -
-    v1887 Imm(0)                                           -> -
-    v1888 Imm(7)                                           -> -
-    v1889 Imm(0)                                           -> -
-    v1890 VecConst { imm=-1, kind=I8, bytes=8 }            -> d0
-    v1891 Imm(0)                                           -> -
-    v1892 Imm(0)                                           -> -
-    v1893 Imm(0)                                           -> -
-    v1894 Imm(0)                                           -> -
-    v1895 Imm(0)                                           -> -
-    v1896 Undef                                            -> -
-    v1897 VecConst { imm=0, kind=I64, bytes=8 }            -> d2
-    v1898 Imm(0)                                           -> -
-    v1899 Imm(0)                                           -> -
-    v1900 Imm(0)                                           -> -
-    v1901 Imm(0)                                           -> -
-    v1902 Imm(0)                                           -> -
-    v1903 SimdVal { op=__builtin_ia32_pcmpgtb, imm=None, args=[v1890, v1897] } -> d0
-    v1904 Imm(0)                                           -> -
-    v1905 Imm(0)                                           -> -
-    v1906 Imm(0)                                           -> -
-    v1907 VecExtract { vec=v1903, off=0, kind=I64, bytes=8 } -> x0
-    v1908 BinopI { op=ne, lhs=v1907, rhs_imm=0 }           -> -
-    v1909 Imm(0)                                           -> -
-    v1910 Imm(0)                                           -> -
-    v1911 Imm(0)                                           -> -
-    terminator Bz { cond=v1907, target=b19, fall=b18 }
-  block 18  start_pc=0
-    v1912 Imm(17)                                          -> x0
-    v1913 LifetimeEnd(0)                                   -> -
-    v1914 LifetimeEnd(0)                                   -> -
-    v1915 LifetimeEnd(0)                                   -> -
-    v1916 LifetimeEnd(0)                                   -> -
-    terminator Return(v1912)
-  block 19  start_pc=0
-    v1917 Imm(-1)                                          -> -
-    v1918 Imm(0)                                           -> -
-    v1919 Imm(0)                                           -> -
-    v1920 Imm(0)                                           -> -
-    v1921 Imm(2)                                           -> -
-    v1922 Imm(0)                                           -> -
-    v1923 Imm(0)                                           -> -
-    v1924 Imm(0)                                           -> -
-    v1925 Undef                                            -> -
-    v1926 Undef                                            -> -
-    v1927 Imm(1)                                           -> -
-    v1928 Imm(0)                                           -> -
-    v1929 Imm(0)                                           -> -
-    v1930 Imm(0)                                           -> -
-    v1931 Undef                                            -> -
-    v1932 Imm(0)                                           -> -
-    v1933 Imm(0)                                           -> -
-    v1934 Imm(0)                                           -> -
-    v1935 ImmData(56)                                      -> -
-    v1936 Load { addr=v1935, disp=0, kind=F64 pc_rel }     -> d0
-    v1937 Imm(0)                                           -> -
-    v1938 Imm(0)                                           -> -
-    v1939 Imm(1)                                           -> -
-    v1940 Imm(1)                                           -> -
-    v1941 Imm(0)                                           -> -
-    v1942 Undef                                            -> -
-    v1943 Undef                                            -> -
-    v1944 Imm(0)                                           -> -
-    v1945 Imm(0)                                           -> -
-    v1946 Imm(2)                                           -> -
-    v1947 Imm(0)                                           -> -
-    v1948 Undef                                            -> -
-    v1949 Imm(0)                                           -> -
-    v1950 Imm(0)                                           -> -
-    v1951 Imm(4)                                           -> -
-    v1952 Imm(0)                                           -> -
-    v1953 Undef                                            -> -
-    v1954 Imm(0)                                           -> -
-    v1955 Imm(0)                                           -> -
-    v1956 Imm(6)                                           -> -
-    v1957 Imm(0)                                           -> -
-    v1958 VecConst { imm=1, kind=I16, bytes=8 }            -> -
-    v1959 Imm(0)                                           -> -
-    v1960 Imm(0)                                           -> -
-    v1961 Imm(0)                                           -> -
-    v1962 Imm(0)                                           -> -
-    v1963 Imm(0)                                           -> -
-    v1964 VecBinop { op=Add, lane=I16, bytes=8, lhs=v1936, rhs=v915 } -> d0
-    v1965 Imm(0)                                           -> -
-    v1966 Imm(0)                                           -> -
-    v1967 Imm(0)                                           -> -
-    v1968 Imm(0)                                           -> -
-    v1969 VecExtract { vec=v1964, off=0, kind=I64, bytes=8 } -> x0
-    v1970 BinopI { op=ne, lhs=v1969, rhs_imm=1407392063619074 } -> x0
-    v1971 Imm(0)                                           -> -
-    v1972 Imm(0)                                           -> -
-    v1973 Imm(0)                                           -> -
-    terminator Bz { cond=v1970, target=b21, fall=b20 }
-  block 20  start_pc=0
-    v1974 Imm(18)                                          -> x0
-    v1975 LifetimeEnd(0)                                   -> -
-    v1976 LifetimeEnd(0)                                   -> -
-    v1977 LifetimeEnd(0)                                   -> -
-    v1978 LifetimeEnd(0)                                   -> -
-    terminator Return(v1974)
-  block 21  start_pc=0
-    v2032 InlineAsm { template="emms", ops=0, args=[] }    -> -
-    v2033 Imm(0)                                           -> x0
-    v2034 LifetimeEnd(0)                                   -> -
-    v2035 LifetimeEnd(0)                                   -> -
-    v2036 LifetimeEnd(0)                                   -> -
-    v2037 LifetimeEnd(0)                                   -> -
-    terminator Return(v2033)
 ; --- SSA dump (ok=true) ent_pc=404 ---
 ; name=sse3
 fn ent_pc=404 n_params=0 variadic=false locals=3
@@ -3111,121 +1138,370 @@ fn ent_pc=407 n_params=0 variadic=false locals=1
     v3   ImmData(224)                                     -> -
     v4   ImmCode(ent_pc=405)                              -> x0
     v5   Store { addr=v3, disp=0, value=v4, kind=I64, volatile pc_rel } -> -
-    v6   Call { target_pc=403, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v7   Extend { value=v6, kind=I32 }                    -> x0
-    v8   Imm(0)                                           -> -
-    v9   Imm(0)                                           -> -
-    terminator Bnz { cond=v7, target=b19, fall=b1 }
+    v6   LifetimeEnd(0)                                   -> -
+    v7   LifetimeEnd(0)                                   -> -
+    v8   LifetimeEnd(0)                                   -> -
+    v9   LifetimeEnd(0)                                   -> -
+    v10  LifetimeEnd(0)                                   -> -
+    v11  LifetimeEnd(0)                                   -> -
+    v12  LifetimeEnd(0)                                   -> -
+    v13  LifetimeEnd(0)                                   -> -
+    v14  LifetimeEnd(0)                                   -> -
+    v15  LifetimeEnd(0)                                   -> -
+    v16  LifetimeEnd(0)                                   -> -
+    v17  LifetimeEnd(0)                                   -> -
+    v18  LifetimeEnd(0)                                   -> -
+    v19  LifetimeEnd(0)                                   -> -
+    v20  LifetimeEnd(0)                                   -> -
+    v21  LifetimeEnd(0)                                   -> -
+    v22  LifetimeEnd(0)                                   -> -
+    v23  LifetimeEnd(0)                                   -> -
+    v24  LifetimeEnd(0)                                   -> -
+    v25  LifetimeEnd(0)                                   -> -
+    v26  LifetimeEnd(0)                                   -> -
+    v27  VecConst { imm=100, kind=I8, bytes=8 }           -> d0
+    v28  VecConst { imm=100, kind=I8, bytes=8 }           -> -
+    v29  VecBinop { op=Add, lane=I8, bytes=8, lhs=v27, rhs=v27 } -> d1
+    v30  VecExtract { vec=v29, off=0, kind=I64, bytes=8 } -> x0
+    v31  BinopI { op=ne, lhs=v30, rhs_imm=-3978709506094217016 } -> x0
+    terminator Bnz { cond=v31, target=b3, fall=b1 }
   block 1  start_pc=0
-    v10  Call { target_pc=404, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v11  Extend { value=v10, kind=I32 }                   -> x0
-    v12  Imm(0)                                           -> -
-    v13  Imm(0)                                           -> -
-    v14  Imm(0)                                           -> -
-    v15  Imm(0)                                           -> -
-    v16  Imm(0)                                           -> -
-    terminator Bz { cond=v11, target=b4, fall=b2 }
+    v125 VecConst { imm=100, kind=I8, bytes=8 }           -> -
+    v126 VecConst { imm=100, kind=I8, bytes=8 }           -> -
+    v127 SimdVal { op=__builtin_ia32_paddsb, imm=None, args=[v27, v27] } -> d1
+    v128 VecExtract { vec=v127, off=0, kind=I64, bytes=8 } -> x0
+    v129 BinopI { op=ne, lhs=v128, rhs_imm=9187201950435737471 } -> x0
+    terminator Bnz { cond=v129, target=b3, fall=b2 }
   block 2  start_pc=0
-    terminator Jmp(b3)
+    v130 VecConst { imm=-56, kind=I8, bytes=8 }           -> d1
+    v131 VecConst { imm=100, kind=I8, bytes=8 }           -> -
+    v132 SimdVal { op=__builtin_ia32_paddusb, imm=None, args=[v130, v27] } -> d1
+    v133 VecExtract { vec=v132, off=0, kind=I64, bytes=8 } -> x0
+    v134 BinopI { op=ne, lhs=v133, rhs_imm=-1 }           -> x0
+    terminator Bz { cond=v134, target=b24, fall=b3 }
   block 3  start_pc=0
-    v17  Phi { incoming=[b19:v7, b2:v11], kind=I64 }      -> x0
-    v18  Extend { value=v17, kind=I32 }                   -> -
-    v19  Extend { value=v17, kind=I32 }                   -> -
-    terminator Return(v17)
+    v135 Imm(10)                                          -> x0
+    v136 LifetimeEnd(0)                                   -> -
+    v137 LifetimeEnd(0)                                   -> -
+    v138 LifetimeEnd(0)                                   -> -
+    v139 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
   block 4  start_pc=0
-    v20  Imm(100)                                         -> -
-    v21  Imm(64)                                          -> -
-    v22  Imm(63)                                          -> -
-    v23  Imm(0)                                           -> -
-    v24  Imm(0)                                           -> -
-    v25  Imm(0)                                           -> -
-    v26  LocalAddr(-1)                                    -> -
-    v27  CallExt { binding_idx=17, args=[v26, v21, v20], fp_arg_mask=0x0 } -> x0
-    terminator Bz { cond=v27, target=b8, fall=b5 }
+    v283 Phi { incoming=[b3:v135, b28:v160, b31:v177, b34:v192, b38:v261, b40:v272, b41:v278], kind=I64 } -> x0
+    v284 Extend { value=v283, kind=I32 }                  -> -
+    v285 Imm(0)                                           -> -
+    v286 Imm(0)                                           -> -
+    terminator Bnz { cond=v283, target=b23, fall=b5 }
   block 5  start_pc=0
-    v69  Imm(0)                                           -> -
-    terminator Jmp(b6)
+    v32  Call { target_pc=404, args=[], fixed_args=0, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v33  Extend { value=v32, kind=I32 }                   -> x0
+    v34  Imm(0)                                           -> -
+    v35  Imm(0)                                           -> -
+    v36  Imm(0)                                           -> -
+    v37  Imm(0)                                           -> -
+    v38  Imm(0)                                           -> -
+    terminator Bz { cond=v33, target=b8, fall=b6 }
   block 6  start_pc=0
-    v30  Imm(41)                                          -> x0
     terminator Jmp(b7)
   block 7  start_pc=0
-    v93  Phi { incoming=[b6:v30, b15:v54, b18:v64], kind=I64 } -> x0
-    v94  Extend { value=v93, kind=I32 }                   -> -
-    v95  Imm(0)                                           -> -
-    v96  Imm(0)                                           -> -
-    v97  Extend { value=v93, kind=I32 }                   -> -
-    terminator Return(v93)
+    v39  Phi { incoming=[b23:v283, b6:v33], kind=I64 }    -> x0
+    v40  Extend { value=v39, kind=I32 }                   -> -
+    v41  Extend { value=v39, kind=I32 }                   -> -
+    terminator Return(v39)
   block 8  start_pc=0
-    v70  LoadLocal { off=-1, kind=I64 }                   -> x1
-    v71  Imm(0)                                           -> -
-    v72  LifetimeEnd(-1)                                  -> -
-    v73  Imm(0)                                           -> -
-    v74  BinopI { op=eq, lhs=v70, rhs_imm=0 }             -> -
-    terminator Bz { cond=v70, target=b6, fall=b9 }
-  block 9  start_pc=0
-    v28  BinopI { op=and, lhs=v70, rhs_imm=63 }           -> x0
-    v29  Imm(0)                                           -> -
-    terminator Bz { cond=v28, target=b10, fall=b6 }
-  block 10  start_pc=0
-    v31  Imm(0)                                           -> x0
-    terminator Jmp(b12)
-  block 11  start_pc=0
-    v35  Extend { value=v32, kind=I32 }                   -> -
-    v36  Binop { op=add, lhs=v70, rhs=v32 }               -> -
-    v37  BinopI { op=and, lhs=v32, rhs_imm=255 }          -> -
-    v38  StoreIndexed { base=v70, index=v32, scale=1, value=v32, kind=I8 } -> -
-    v39  Extend { value=v32, kind=I32 }                   -> -
-    v40  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x0
-    v41  Extend { value=v40, kind=I32, nsw }              -> -
-    terminator Jmp(b12)
-  block 12  start_pc=0
-    v32  Phi { incoming=[b10:v31, b11:v40], kind=I64 }    -> x0
-    v33  Extend { value=v32, kind=I32 }                   -> -
-    v34  BinopI { op=lt, lhs=v32, rhs_imm=100 }           -> x2 [cmp32]
-    terminator Bz { cond=v34, target=b13, fall=b11 }
-  block 13  start_pc=0
-    v42  CallExt { binding_idx=16, args=[v70], fp_arg_mask=0x0 } -> x0
-    v43  Imm(16)                                          -> -
-    v44  Imm(1)                                           -> -
+    v42  Imm(100)                                         -> -
+    v43  Imm(64)                                          -> -
+    v44  Imm(63)                                          -> -
     v45  Imm(0)                                           -> -
     v46  Imm(0)                                           -> -
-    v47  Imm(1)                                           -> -
-    v48  Imm(8)                                           -> -
-    v49  Imm(0)                                           -> -
-    v50  LocalAddr(-1)                                    -> -
-    v51  CallExt { binding_idx=17, args=[v50, v48, v43], fp_arg_mask=0x0 } -> x0
-    terminator Bz { cond=v51, target=b16, fall=b14 }
+    v47  Imm(0)                                           -> -
+    v48  LocalAddr(-1)                                    -> -
+    v49  CallExt { binding_idx=17, args=[v48, v43, v42], fp_arg_mask=0x0 } -> x0
+    terminator Bz { cond=v49, target=b12, fall=b9 }
+  block 9  start_pc=0
+    v108 Imm(0)                                           -> -
+    terminator Jmp(b10)
+  block 10  start_pc=0
+    v52  Imm(41)                                          -> x0
+    terminator Jmp(b11)
+  block 11  start_pc=0
+    v120 Phi { incoming=[b10:v52, b19:v97, b22:v107], kind=I64 } -> x0
+    v121 Extend { value=v120, kind=I32 }                  -> -
+    v122 Imm(0)                                           -> -
+    v123 Imm(0)                                           -> -
+    v124 Extend { value=v120, kind=I32 }                  -> -
+    terminator Return(v120)
+  block 12  start_pc=0
+    v109 LoadLocal { off=-1, kind=I64 }                   -> x1
+    v110 Imm(0)                                           -> -
+    v111 LifetimeEnd(-1)                                  -> -
+    v112 Imm(0)                                           -> -
+    v113 BinopI { op=eq, lhs=v109, rhs_imm=0 }            -> -
+    terminator Bz { cond=v109, target=b10, fall=b13 }
+  block 13  start_pc=0
+    v50  BinopI { op=and, lhs=v109, rhs_imm=63 }          -> x0
+    v51  Imm(0)                                           -> -
+    terminator Bz { cond=v50, target=b14, fall=b10 }
   block 14  start_pc=0
-    v77  Imm(0)                                           -> -
-    terminator Jmp(b15)
+    v53  Imm(0)                                           -> x0
+    terminator Jmp(b16)
   block 15  start_pc=0
-    v54  Imm(42)                                          -> x0
-    terminator Jmp(b7)
+    v57  Extend { value=v54, kind=I32 }                   -> -
+    v58  Binop { op=add, lhs=v109, rhs=v54 }              -> -
+    v59  BinopI { op=and, lhs=v54, rhs_imm=255 }          -> -
+    v60  StoreIndexed { base=v109, index=v54, scale=1, value=v54, kind=I8 } -> -
+    v61  Extend { value=v54, kind=I32 }                   -> -
+    v62  BinopI { op=add, lhs=v54, rhs_imm=1 }            -> x2
+    v63  Extend { value=v62, kind=I32, nsw }              -> -
+    v64  Extend { value=v62, kind=I32 }                   -> -
+    v65  Binop { op=add, lhs=v109, rhs=v62 }              -> -
+    v66  BinopI { op=and, lhs=v62, rhs_imm=255 }          -> -
+    v67  StoreIndexed { base=v109, index=v54, scale=1, disp=1, value=v62, kind=I8 } -> -
+    v68  Extend { value=v62, kind=I32 }                   -> -
+    v69  BinopI { op=add, lhs=v54, rhs_imm=2 }            -> x2
+    v70  Extend { value=v69, kind=I32, nsw }              -> -
+    v71  Extend { value=v69, kind=I32 }                   -> -
+    v72  Binop { op=add, lhs=v109, rhs=v69 }              -> -
+    v73  BinopI { op=and, lhs=v69, rhs_imm=255 }          -> -
+    v74  StoreIndexed { base=v109, index=v54, scale=1, disp=2, value=v69, kind=I8 } -> -
+    v75  Extend { value=v69, kind=I32 }                   -> -
+    v76  BinopI { op=add, lhs=v54, rhs_imm=3 }            -> x2
+    v77  Extend { value=v76, kind=I32, nsw }              -> -
+    v78  Extend { value=v76, kind=I32 }                   -> -
+    v79  Binop { op=add, lhs=v109, rhs=v76 }              -> -
+    v80  BinopI { op=and, lhs=v76, rhs_imm=255 }          -> -
+    v81  StoreIndexed { base=v109, index=v54, scale=1, disp=3, value=v76, kind=I8 } -> -
+    v82  Extend { value=v76, kind=I32 }                   -> -
+    v83  BinopI { op=add, lhs=v54, rhs_imm=4 }            -> x0
+    v84  Extend { value=v83, kind=I32, nsw }              -> -
+    terminator Jmp(b16)
   block 16  start_pc=0
-    v78  LoadLocal { off=-1, kind=I64 }                   -> x0
-    v79  Imm(0)                                           -> -
-    v80  LifetimeEnd(-1)                                  -> -
-    v81  Imm(0)                                           -> -
-    v82  BinopI { op=eq, lhs=v78, rhs_imm=0 }             -> -
-    terminator Bz { cond=v78, target=b15, fall=b17 }
+    v54  Phi { incoming=[b14:v53, b15:v83], kind=I64 }    -> x0
+    v55  Extend { value=v54, kind=I32 }                   -> -
+    v56  BinopI { op=lt, lhs=v54, rhs_imm=100 }           -> x2 [cmp32]
+    terminator Bz { cond=v56, target=b17, fall=b15 }
   block 17  start_pc=0
-    v52  BinopI { op=and, lhs=v78, rhs_imm=7 }            -> x1
-    v53  Imm(0)                                           -> -
-    terminator Bz { cond=v52, target=b18, fall=b15 }
+    v85  CallExt { binding_idx=16, args=[v109], fp_arg_mask=0x0 } -> x0
+    v86  Imm(16)                                          -> -
+    v87  Imm(1)                                           -> -
+    v88  Imm(0)                                           -> -
+    v89  Imm(0)                                           -> -
+    v90  Imm(1)                                           -> -
+    v91  Imm(8)                                           -> -
+    v92  Imm(0)                                           -> -
+    v93  LocalAddr(-1)                                    -> -
+    v94  CallExt { binding_idx=17, args=[v93, v91, v86], fp_arg_mask=0x0 } -> x0
+    terminator Bz { cond=v94, target=b20, fall=b18 }
   block 18  start_pc=0
-    v55  CallExt { binding_idx=16, args=[v78], fp_arg_mask=0x0 } -> x0
-    v56  Imm(16)                                          -> -
-    v57  Imm(24)                                          -> -
-    v58  Imm(23)                                          -> -
-    v59  Imm(16)                                          -> -
-    v60  Imm(0)                                           -> -
-    v61  LifetimeEnd(0)                                   -> -
-    v62  Imm(0)                                           -> -
-    v63  Imm(0)                                           -> -
-    v64  Imm(0)                                           -> x0
-    terminator Jmp(b7)
+    v114 Imm(0)                                           -> -
+    terminator Jmp(b19)
   block 19  start_pc=0
-    terminator Jmp(b3)
+    v97  Imm(42)                                          -> x0
+    terminator Jmp(b11)
+  block 20  start_pc=0
+    v115 LoadLocal { off=-1, kind=I64 }                   -> x0
+    v116 Imm(0)                                           -> -
+    v117 LifetimeEnd(-1)                                  -> -
+    v118 Imm(0)                                           -> -
+    v119 BinopI { op=eq, lhs=v115, rhs_imm=0 }            -> -
+    terminator Bz { cond=v115, target=b19, fall=b21 }
+  block 21  start_pc=0
+    v95  BinopI { op=and, lhs=v115, rhs_imm=7 }           -> x1
+    v96  Imm(0)                                           -> -
+    terminator Bz { cond=v95, target=b22, fall=b19 }
+  block 22  start_pc=0
+    v98  CallExt { binding_idx=16, args=[v115], fp_arg_mask=0x0 } -> x0
+    v99  Imm(16)                                          -> -
+    v100 Imm(24)                                          -> -
+    v101 Imm(23)                                          -> -
+    v102 Imm(16)                                          -> -
+    v103 Imm(0)                                           -> -
+    v104 LifetimeEnd(0)                                   -> -
+    v105 Imm(0)                                           -> -
+    v106 Imm(0)                                           -> -
+    v107 Imm(0)                                           -> x0
+    terminator Jmp(b11)
+  block 23  start_pc=0
+    terminator Jmp(b7)
+  block 24  start_pc=0
+    v140 VecConst { imm=5, kind=I16, bytes=8 }            -> d1
+    v141 VecConst { imm=7, kind=I16, bytes=8 }            -> d2
+    v142 SimdVal { op=__builtin_ia32_psubusw, imm=None, args=[v140, v141] } -> d1
+    v143 VecExtract { vec=v142, off=0, kind=I64, bytes=8 } -> x0
+    v144 BinopI { op=ne, lhs=v143, rhs_imm=0 }            -> -
+    terminator Bnz { cond=v143, target=b28, fall=b25 }
+  block 25  start_pc=0
+    v145 VecConst { imm=-32000, kind=I16, bytes=8 }       -> d1
+    v146 VecConst { imm=1000, kind=I16, bytes=8 }         -> d2
+    v147 SimdVal { op=__builtin_ia32_psubsw, imm=None, args=[v145, v146] } -> d1
+    v148 VecExtract { vec=v147, off=0, kind=I64, bytes=8 } -> x0
+    v149 BinopI { op=ne, lhs=v148, rhs_imm=-9223231297218904064 } -> x0
+    terminator Bnz { cond=v149, target=b28, fall=b26 }
+  block 26  start_pc=0
+    v150 VecConst { imm=-1, kind=I16, bytes=8 }           -> d2
+    v151 VecConst { imm=1, kind=I16, bytes=8 }            -> d1
+    v152 SimdVal { op=__builtin_ia32_paddusw, imm=None, args=[v150, v151] } -> d2
+    v153 VecExtract { vec=v152, off=0, kind=I64, bytes=8 } -> x0
+    v154 BinopI { op=ne, lhs=v153, rhs_imm=-1 }           -> x0
+    terminator Bnz { cond=v154, target=b28, fall=b27 }
+  block 27  start_pc=0
+    v155 VecConst { imm=-100, kind=I8, bytes=8 }          -> d2
+    v156 VecConst { imm=100, kind=I8, bytes=8 }           -> -
+    v157 SimdVal { op=__builtin_ia32_psubsb, imm=None, args=[v155, v27] } -> d0
+    v158 VecExtract { vec=v157, off=0, kind=I64, bytes=8 } -> x0
+    v159 BinopI { op=ne, lhs=v158, rhs_imm=-9187201950435737472 } -> x0
+    terminator Bz { cond=v159, target=b29, fall=b28 }
+  block 28  start_pc=0
+    v160 Imm(11)                                          -> x0
+    v161 LifetimeEnd(0)                                   -> -
+    v162 LifetimeEnd(0)                                   -> -
+    v163 LifetimeEnd(0)                                   -> -
+    v164 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
+  block 29  start_pc=0
+    v165 ImmData(8)                                       -> -
+    v166 Load { addr=v165, disp=0, kind=F64 pc_rel }      -> d0
+    v167 ImmData(16)                                      -> -
+    v168 Load { addr=v167, disp=0, kind=F64 pc_rel }      -> d2
+    v169 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v166, v168] } -> d0
+    v170 VecExtract { vec=v169, off=0, kind=I64, bytes=8 } -> x0
+    v171 BinopI { op=ne, lhs=v170, rhs_imm=227633266705 } -> x0
+    terminator Bnz { cond=v171, target=b31, fall=b30 }
+  block 30  start_pc=0
+    v172 VecConst { imm=-32768, kind=I16, bytes=8 }       -> d0
+    v173 VecConst { imm=-32768, kind=I16, bytes=8 }       -> -
+    v174 SimdVal { op=__builtin_ia32_pmaddwd, imm=None, args=[v172, v172] } -> d0
+    v175 VecExtract { vec=v174, off=0, kind=I64, bytes=8 } -> x0
+    v176 BinopI { op=ne, lhs=v175, rhs_imm=-9223372034707292160 } -> x0
+    terminator Bz { cond=v176, target=b32, fall=b31 }
+  block 31  start_pc=0
+    v177 Imm(12)                                          -> x0
+    v178 LifetimeEnd(0)                                   -> -
+    v179 LifetimeEnd(0)                                   -> -
+    v180 LifetimeEnd(0)                                   -> -
+    v181 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
+  block 32  start_pc=0
+    v182 VecConst { imm=-2, kind=I16, bytes=8 }           -> d0
+    v183 VecConst { imm=16384, kind=I16, bytes=8 }        -> d2
+    v184 SimdVal { op=__builtin_ia32_pmulhw, imm=None, args=[v182, v183] } -> d0
+    v185 VecExtract { vec=v184, off=0, kind=I64, bytes=8 } -> x0
+    v186 BinopI { op=ne, lhs=v185, rhs_imm=-1 }           -> x0
+    terminator Bnz { cond=v186, target=b34, fall=b33 }
+  block 33  start_pc=0
+    v187 VecConst { imm=300, kind=I16, bytes=8 }          -> d0
+    v188 VecConst { imm=300, kind=I16, bytes=8 }          -> -
+    v189 SimdVal { op=__builtin_ia32_pmullw, imm=None, args=[v187, v187] } -> d0
+    v190 VecExtract { vec=v189, off=0, kind=I64, bytes=8 } -> x0
+    v191 BinopI { op=ne, lhs=v190, rhs_imm=6886108903932714896 } -> x0
+    terminator Bz { cond=v191, target=b35, fall=b34 }
+  block 34  start_pc=0
+    v192 Imm(13)                                          -> x0
+    v193 LifetimeEnd(0)                                   -> -
+    v194 LifetimeEnd(0)                                   -> -
+    v195 LifetimeEnd(0)                                   -> -
+    v196 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
+  block 35  start_pc=0
+    v197 LifetimeEnd(0)                                   -> -
+    v198 LifetimeEnd(0)                                   -> -
+    v199 LifetimeEnd(0)                                   -> -
+    v200 LifetimeEnd(0)                                   -> -
+    v201 LifetimeEnd(0)                                   -> -
+    v202 LifetimeEnd(0)                                   -> -
+    v203 LifetimeEnd(0)                                   -> -
+    v204 LifetimeEnd(0)                                   -> -
+    v205 LifetimeEnd(0)                                   -> -
+    v206 LifetimeEnd(0)                                   -> -
+    v207 LifetimeEnd(0)                                   -> -
+    v208 LifetimeEnd(0)                                   -> -
+    v209 LifetimeEnd(0)                                   -> -
+    v210 LifetimeEnd(0)                                   -> -
+    v211 LifetimeEnd(0)                                   -> -
+    v212 LifetimeEnd(0)                                   -> -
+    v213 LifetimeEnd(0)                                   -> -
+    v214 LifetimeEnd(0)                                   -> -
+    v215 LifetimeEnd(0)                                   -> -
+    v216 LifetimeEnd(0)                                   -> -
+    v217 LifetimeEnd(0)                                   -> -
+    v218 LifetimeEnd(0)                                   -> -
+    v219 LifetimeEnd(0)                                   -> -
+    v220 LifetimeEnd(0)                                   -> -
+    v221 LifetimeEnd(0)                                   -> -
+    v222 LifetimeEnd(0)                                   -> -
+    v223 LifetimeEnd(0)                                   -> -
+    v224 LifetimeEnd(0)                                   -> -
+    v225 LifetimeEnd(0)                                   -> -
+    v226 LifetimeEnd(0)                                   -> -
+    v227 LifetimeEnd(0)                                   -> -
+    v228 LifetimeEnd(0)                                   -> -
+    v229 LifetimeEnd(0)                                   -> -
+    v230 LifetimeEnd(0)                                   -> -
+    v231 LifetimeEnd(0)                                   -> -
+    v232 LifetimeEnd(0)                                   -> -
+    v233 LifetimeEnd(0)                                   -> -
+    v234 LifetimeEnd(0)                                   -> -
+    v235 LifetimeEnd(0)                                   -> -
+    v236 LifetimeEnd(0)                                   -> -
+    v237 LifetimeEnd(0)                                   -> -
+    v238 LifetimeEnd(0)                                   -> -
+    v239 LifetimeEnd(0)                                   -> -
+    v240 LifetimeEnd(0)                                   -> -
+    v241 LifetimeEnd(0)                                   -> -
+    v242 ImmData(24)                                      -> -
+    v243 Load { addr=v242, disp=0, kind=F64 pc_rel }      -> d0
+    v244 ImmData(32)                                      -> -
+    v245 Load { addr=v244, disp=0, kind=F64 pc_rel }      -> d2
+    v246 SimdVal { op=__builtin_ia32_pcmpeqw, imm=None, args=[v243, v245] } -> d0
+    v247 VecExtract { vec=v246, off=0, kind=I64, bytes=8 } -> x0
+    v248 BinopI { op=ne, lhs=v247, rhs_imm=281470681808895 } -> x0
+    terminator Bnz { cond=v248, target=b38, fall=b36 }
+  block 36  start_pc=0
+    v249 ImmData(40)                                      -> -
+    v250 Load { addr=v249, disp=0, kind=F64 pc_rel }      -> d0
+    v251 ImmData(48)                                      -> -
+    v252 Load { addr=v251, disp=0, kind=F64 pc_rel }      -> d2
+    v253 SimdVal { op=__builtin_ia32_pcmpgtd, imm=None, args=[v250, v252] } -> d0
+    v254 VecExtract { vec=v253, off=0, kind=I64, bytes=8 } -> x0
+    v255 BinopI { op=ne, lhs=v254, rhs_imm=4294967295 }   -> x0
+    terminator Bnz { cond=v255, target=b38, fall=b37 }
+  block 37  start_pc=0
+    v256 VecConst { imm=-1, kind=I8, bytes=8 }            -> d0
+    v257 VecConst { imm=0, kind=I64, bytes=8 }            -> d2
+    v258 SimdVal { op=__builtin_ia32_pcmpgtb, imm=None, args=[v256, v257] } -> d0
+    v259 VecExtract { vec=v258, off=0, kind=I64, bytes=8 } -> x0
+    v260 BinopI { op=ne, lhs=v259, rhs_imm=0 }            -> -
+    terminator Bz { cond=v259, target=b39, fall=b38 }
+  block 38  start_pc=0
+    v261 Imm(17)                                          -> x0
+    v262 LifetimeEnd(0)                                   -> -
+    v263 LifetimeEnd(0)                                   -> -
+    v264 LifetimeEnd(0)                                   -> -
+    v265 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
+  block 39  start_pc=0
+    v266 ImmData(56)                                      -> -
+    v267 Load { addr=v266, disp=0, kind=F64 pc_rel }      -> d0
+    v268 VecConst { imm=1, kind=I16, bytes=8 }            -> -
+    v269 VecBinop { op=Add, lane=I16, bytes=8, lhs=v267, rhs=v151 } -> d0
+    v270 VecExtract { vec=v269, off=0, kind=I64, bytes=8 } -> x0
+    v271 BinopI { op=ne, lhs=v270, rhs_imm=1407392063619074 } -> x0
+    terminator Bz { cond=v271, target=b41, fall=b40 }
+  block 40  start_pc=0
+    v272 Imm(18)                                          -> x0
+    v273 LifetimeEnd(0)                                   -> -
+    v274 LifetimeEnd(0)                                   -> -
+    v275 LifetimeEnd(0)                                   -> -
+    v276 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
+  block 41  start_pc=0
+    v277 InlineAsm { template="emms", ops=0, args=[] }    -> -
+    v278 Imm(0)                                           -> x0
+    v279 LifetimeEnd(0)                                   -> -
+    v280 LifetimeEnd(0)                                   -> -
+    v281 LifetimeEnd(0)                                   -> -
+    v282 LifetimeEnd(0)                                   -> -
+    terminator Jmp(b4)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

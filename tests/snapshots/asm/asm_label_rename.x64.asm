@@ -45,12 +45,6 @@ Disassembly of section .text:
                	movl	$0x3, %eax
                	popq	%r11
                	retq
-               	callq	<addr>
-               	cmpl	$0x58, %eax
-               	je	<addr>
-               	movl	$0xc, %eax
-               	popq	%r11
-               	retq
                	movl	<rip>, %eax # <addr>
                	cmpl	$0x2c, %eax
                	je	<addr>

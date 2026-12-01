@@ -286,32 +286,6 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp, #0x30]
                	ldp	x20, x21, [sp], #0x40
                	ret
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	mov	x2, #0x3                // =3
-               	mov	x3, #0x4                // =4
-               	mov	x4, #0x5                // =5
-               	mov	x5, #0x6                // =6
-               	bl	<addr>
-               	cmp	x0, #0x5b
-               	b.eq	<addr>
-               	mov	x0, #0x12               // =18
-               	ldp	x29, x30, [sp, #0x30]
-               	ldp	x20, x21, [sp], #0x40
-               	ret
-               	mov	x0, #0x1                // =1
-               	mov	x1, #0x2                // =2
-               	mov	x2, #0x3                // =3
-               	mov	x3, #0x4                // =4
-               	mov	x4, #0x5                // =5
-               	mov	x5, #0x6                // =6
-               	bl	<addr>
-               	cmn	x0, #0x15
-               	b.eq	<addr>
-               	mov	x0, #0x13               // =19
-               	ldp	x29, x30, [sp, #0x30]
-               	ldp	x20, x21, [sp], #0x40
-               	ret
                	fmov	d0, #2.50000000
                	fmov	d1, #4.50000000
                	mov	x0, #0x1                // =1

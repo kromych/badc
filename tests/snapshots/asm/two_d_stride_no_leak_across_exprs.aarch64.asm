@@ -23,7 +23,19 @@ Disassembly of section .text:
                	scvtf	s1, x0
                	fmul	s1, s1, s0
                	str	s1, [x1, x0, lsl #2]
-               	add	x0, x0, #0x1
+               	add	x2, x0, #0x1
+               	scvtf	s1, x2
+               	fmul	s1, s1, s0
+               	str	s1, [x1, x2, lsl #2]
+               	add	x2, x0, #0x2
+               	scvtf	s1, x2
+               	fmul	s1, s1, s0
+               	str	s1, [x1, x2, lsl #2]
+               	add	x2, x0, #0x3
+               	scvtf	s1, x2
+               	fmul	s1, s1, s0
+               	str	s1, [x1, x2, lsl #2]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lt	<addr>
                	ldur	s0, [x29, #-0xe0]

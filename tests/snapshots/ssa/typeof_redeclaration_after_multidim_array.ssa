@@ -28,7 +28,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v22  BinopI { op=add, lhs=v20, rhs_imm=16 }           -> -
     v23  Imm(6)                                           -> x1
     v24  Store { addr=v20, disp=16, value=v23, kind=I32 pc_rel } -> -
-    v25  ImmData(2400)                                    -> x6
+    v25  ImmData(2400)                                    -> -
     v26  BinopI { op=add, lhs=v25, rhs_imm=16 }           -> -
     v27  Store { addr=v25, disp=16, value=v10, kind=I32 pc_rel } -> -
     v28  Load { addr=v1, disp=2040, kind=I64 pc_rel }     -> x2
@@ -90,25 +90,20 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
   block 6  start_pc=0
     v73  ImmData(2400)                                    -> -
     v74  Imm(16)                                          -> -
-    v75  BinopI { op=add, lhs=v25, rhs_imm=16 }           -> x0
+    v75  BinopI { op=add, lhs=v73, rhs_imm=16 }           -> -
     v76  Imm(0)                                           -> -
-    v77  Binop { op=sub, lhs=v75, rhs=v25 }               -> x0
+    v77  Imm(16)                                          -> -
     v78  Imm(4)                                           -> -
-    v79  BinopI { op=shr, lhs=v77, rhs_imm=63 }           -> x2
-    v80  BinopI { op=shru, lhs=v79, rhs_imm=62 }          -> x2
-    v81  Binop { op=add, lhs=v77, rhs=v80 }               -> x0
-    v82  BinopI { op=shr, lhs=v81, rhs_imm=2 }            -> x0
-    v83  BinopI { op=ne, lhs=v82, rhs_imm=4 }             -> x0
-    v84  Imm(0)                                           -> -
-    v85  Imm(0)                                           -> -
-    v86  Imm(0)                                           -> -
-    terminator Bz { cond=v83, target=b8, fall=b7 }
+    v79  Imm(4)                                           -> -
+    v80  Imm(0)                                           -> -
+    v81  Imm(0)                                           -> -
+    v82  Imm(0)                                           -> -
+    v83  Imm(0)                                           -> -
+    v84  Imm(0)                                           -> x0
+    terminator Return(v84)
   block 7  start_pc=0
-    v87  Imm(6)                                           -> -
+    v85  Imm(6)                                           -> -
     terminator Return(v23)
-  block 8  start_pc=0
-    v88  Imm(0)                                           -> x0
-    terminator Return(v88)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

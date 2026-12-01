@@ -1054,14 +1054,6 @@ Disassembly of section .text:
                	retq
                	vzeroupper
                	callq	<addr>
-               	cmpl	$0x155df3, %eax         # imm = 0x155DF3
-               	je	<addr>
-               	movl	$0x22, %eax
-               	leaq	-0x80(%rbp), %rsp
-               	popq	%rbx
-               	vzeroupper
-               	leave
-               	retq
                	xorl	%eax, %eax
                	leaq	-0x80(%rbp), %rsp
                	popq	%rbx

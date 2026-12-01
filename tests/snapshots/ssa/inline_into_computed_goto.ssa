@@ -46,25 +46,25 @@ fn ent_pc=2 n_params=2 variadic=false locals=3
     v36  Imm(0)                                           -> -
     v37  Imm(0)                                           -> -
     v38  Extend { value=v32, kind=I32 }                   -> -
-    v39  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x2
+    v39  BinopI { op=add, lhs=v32, rhs_imm=1 }            -> x8
     v40  Extend { value=v39, kind=I32, nsw }              -> -
     v41  BinopI { op=shl, lhs=v32, rhs_imm=2 }            -> -
     v42  Binop { op=add, lhs=v1, rhs=v41 }                -> -
-    v43  LoadIndexed { base=v1, index=v32, scale=4, kind=I32 } -> x1
+    v43  LoadIndexed { base=v1, index=v32, scale=4, kind=I32 } -> x2
     v44  BinopI { op=shl, lhs=v43, rhs_imm=3 }            -> -
     v45  Binop { op=add, lhs=v3, rhs=v44 }                -> -
-    v46  LoadIndexed { base=v3, index=v43, scale=8, kind=I64 } -> x1
-    v47  BinopI { op=and, lhs=v46, rhs_imm=-4 }           -> x1
+    v46  LoadIndexed { base=v3, index=v43, scale=8, kind=I64 } -> x2
+    v47  BinopI { op=and, lhs=v46, rhs_imm=-4 }           -> x2
     v48  Binop { op=add, lhs=v33, rhs=v47 }               -> x0
     v49  Imm(0)                                           -> -
-    v50  LocalAddr(-3)                                    -> x8
+    v50  LocalAddr(-3)                                    -> x2
     v51  Imm(0)                                           -> -
     v52  Extend { value=v39, kind=I32 }                   -> -
-    v53  BinopI { op=add, lhs=v39, rhs_imm=1 }            -> x1
+    v53  BinopI { op=add, lhs=v39, rhs_imm=1 }            -> x8
     v54  Extend { value=v53, kind=I32, nsw }              -> -
     v55  BinopI { op=shl, lhs=v39, rhs_imm=2 }            -> -
     v56  Binop { op=add, lhs=v1, rhs=v55 }                -> -
-    v57  LoadIndexed { base=v1, index=v39, scale=4, kind=I32 } -> x2
+    v57  LoadIndexed { base=v1, index=v32, scale=4, disp=4, kind=I32 } -> x1
     v58  BinopI { op=shl, lhs=v57, rhs_imm=3 }            -> -
     v59  Binop { op=add, lhs=v50, rhs=v58 }               -> -
     v60  LoadIndexed { base=v50, index=v57, scale=8, kind=I64 } -> x2

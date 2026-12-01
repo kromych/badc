@@ -25,7 +25,7 @@ Disassembly of section .text:
                	int3
                	int3
 
-<accumulate>:
+<main>:
                	movl	$0x64, %eax
                	movq	<rip>, %rcx # <addr>
                	addq	%rax, %rcx
@@ -34,16 +34,9 @@ Disassembly of section .text:
                	nopl	(%rax)
                	testl	%eax, %eax
                	jne	<addr>
-               	retq
-
-<main>:
-               	pushq	%rax
-               	movl	$0x64, %edi
-               	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x1, %ecx
                	movq	<rip>, %rdx # <addr>
                	cmpq	$0x13ba, %rdx           # imm = 0x13BA
                	cmovneq	%rcx, %rax
-               	popq	%r11
                	retq

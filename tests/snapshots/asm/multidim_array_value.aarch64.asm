@@ -39,10 +39,10 @@ Disassembly of section .text:
                	b.ne	<addr>
                	cmp	w1, #0x6
                	b.ne	<addr>
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	mov	x1, #0x2a               // =42
-               	str	w1, [x3, #0x5c]
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	mov	x3, #0x2a               // =42
+               	str	w3, [x1, #0x5c]
                	ldrsw	x1, [x0, #0xc]
                	cmp	w1, #0x4
                	b.ne	<addr>
@@ -59,17 +59,17 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0x10]
                	cmp	w1, #0x5
                	b.ne	<addr>
-               	ldrsw	x4, [x0, #0x4]
-               	cmp	w4, #0x2
+               	ldrsw	x3, [x0, #0x4]
+               	cmp	w3, #0x2
                	b.eq	<addr>
                	mov	x0, #0xc                // =12
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	ldrsw	x4, [x0, #0x14]
-               	cmp	w4, #0x6
+               	ldrsw	x0, [x0, #0x14]
+               	cmp	w0, #0x6
                	b.ne	<addr>
-               	cmp	w4, #0x6
+               	cmp	w0, #0x6
                	b.ne	<addr>
                	cmp	w1, #0x5
                	b.eq	<addr>
@@ -77,40 +77,15 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	add	x1, x0, #0xc
-               	sub	x4, x1, x0
+               	add	x0, x2, #0xc
+               	ldrsw	x1, [x0]
+               	cmp	w1, #0xa
+               	b.ne	<addr>
+               	sub	x0, x0, x2
                	mov	x1, #0xaaab             // =43691
                	movk	x1, #0xaaaa, lsl #16
                	movk	x1, #0xaaaa, lsl #32
                	movk	x1, #0x2aaa, lsl #48
-               	smulh	x4, x4, x1
-               	asr	x4, x4, #1
-               	add	x4, x4, x4, lsr #63
-               	cmp	x4, #0x1
-               	b.ne	<addr>
-               	add	x4, x0, #0x18
-               	sub	x0, x4, x0
-               	smulh	x0, x0, x1
-               	asr	x0, x0, #1
-               	add	x0, x0, x0, lsr #63
-               	cmp	x0, #0x2
-               	b.ne	<addr>
-               	add	x0, x3, #0x30
-               	sub	x0, x0, x3
-               	smulh	x0, x0, x1
-               	asr	x0, x0, #3
-               	add	x0, x0, x0, lsr #63
-               	cmp	x0, #0x1
-               	b.eq	<addr>
-               	mov	x0, #0xe                // =14
-               	add	sp, sp, #0x20
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	add	x0, x2, #0xc
-               	ldrsw	x3, [x0]
-               	cmp	w3, #0xa
-               	b.ne	<addr>
-               	sub	x0, x0, x2
                	smulh	x0, x0, x1
                	asr	x0, x0, #1
                	add	x0, x0, x0, lsr #63

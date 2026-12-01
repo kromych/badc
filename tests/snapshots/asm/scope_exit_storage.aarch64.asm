@@ -20,7 +20,19 @@ Disassembly of section .text:
                	add	x4, x3, x2
                	and	x4, x4, #0xff
                	strb	w4, [x0, x2]
-               	add	x2, x2, #0x1
+               	add	x4, x2, #0x1
+               	add	x5, x3, x4
+               	and	x5, x5, #0xff
+               	strb	w5, [x0, x4]
+               	add	x4, x2, #0x2
+               	add	x5, x3, x4
+               	and	x5, x5, #0xff
+               	strb	w5, [x0, x4]
+               	add	x4, x2, #0x3
+               	add	x5, x3, x4
+               	and	x5, x5, #0xff
+               	strb	w5, [x0, x4]
+               	add	x2, x2, #0x4
                	cmp	w2, #0x200
                	b.lt	<addr>
                	str	w1, [x0, #0x200]

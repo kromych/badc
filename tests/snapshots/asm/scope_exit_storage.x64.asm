@@ -27,12 +27,23 @@ Disassembly of section .text:
 
 <fill>:
                	xorl	%eax, %eax
-               	imulq	$0x1f, %rsi, %rdx
-               	leaq	(%rdx,%rax), %rcx
-               	andq	$0xff, %rcx
-               	movb	%cl, (%rdi,%rax)
-               	incq	%rax
-               	nopw	(%rax,%rax)
+               	imulq	$0x1f, %rsi, %rcx
+               	leaq	(%rcx,%rax), %rdx
+               	andq	$0xff, %rdx
+               	movb	%dl, (%rdi,%rax)
+               	leaq	0x1(%rax), %rdx
+               	addq	%rcx, %rdx
+               	andq	$0xff, %rdx
+               	movb	%dl, 0x1(%rdi,%rax)
+               	leaq	0x2(%rax), %rdx
+               	addq	%rcx, %rdx
+               	andq	$0xff, %rdx
+               	movb	%dl, 0x2(%rdi,%rax)
+               	leaq	0x3(%rax), %rdx
+               	addq	%rcx, %rdx
+               	andq	$0xff, %rdx
+               	movb	%dl, 0x3(%rdi,%rax)
+               	addq	$0x4, %rax
                	cmpl	$0x200, %eax            # imm = 0x200
                	jl	<addr>
                	movl	%esi, 0x200(%rdi)

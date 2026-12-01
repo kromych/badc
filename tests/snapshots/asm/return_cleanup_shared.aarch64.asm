@@ -178,10 +178,10 @@ Disassembly of section .text:
                	b	<addr>
 
 <looped>:
-               	mov	x1, #0x4                // =4
                	cmp	w0, #0x4
-               	b.ne	<addr>
-               	add	x0, x1, x1, lsl #1
+               	mov	x16, #0xc               // =12
+               	mov	x17, #0x63              // =99
+               	csel	x0, x16, x17, eq
                	adrp	x3, <page>
                	add	x3, x3, <lo12>
                	adrp	x1, <page>
@@ -191,20 +191,6 @@ Disassembly of section .text:
                	mov	x1, #0x63               // =99
                	strb	w1, [x3, x2]
                	ret
-               	mov	x1, #0x5                // =5
-               	cmp	w0, #0x5
-               	b.eq	<addr>
-               	mov	x1, #0x6                // =6
-               	cmp	w0, #0x6
-               	b.eq	<addr>
-               	mov	x1, #0x7                // =7
-               	cmp	w0, #0x7
-               	b.eq	<addr>
-               	mov	x1, #0x8                // =8
-               	cmp	w0, #0x8
-               	b.eq	<addr>
-               	mov	x0, #0x63               // =99
-               	b	<addr>
 
 <main>:
                	str	x20, [sp, #-0x40]!

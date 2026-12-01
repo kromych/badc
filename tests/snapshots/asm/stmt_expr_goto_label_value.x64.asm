@@ -26,85 +26,66 @@ Disassembly of section .text:
                	int3
 
 <main>:
-               	subq	$0x18, %rsp
-               	leaq	(%rsp), %rax
+               	subq	$0x28, %rsp
+               	leaq	0x10(%rsp), %rax
                	leaq	<rip>, %rcx
                	movups	(%rcx), %xmm14
                	movups	%xmm14, (%rax)
                	xorl	%edx, %edx
-               	movq	%rdx, %rdi
+               	movq	%rdx, %r8
                	movq	%rdx, %r9
                	movq	%rdx, %r10
                	jmp	<addr>
-               	incq	%rdi
+               	incq	%r8
                	cmpl	$0x64, %edx
                	jae	<addr>
-               	cmpl	$0xc8, %edi
+               	cmpl	$0xc8, %r8d
                	jae	<addr>
                	incq	%r9
                	addq	%rdx, %r10
-               	leaq	0x1(%rdx), %r8
+               	leaq	0x1(%rdx), %rsi
                	movl	$0x64, %edx
-               	cmpl	$0x64, %r8d
+               	cmpl	$0x64, %esi
                	jae	<addr>
-               	movq	%r8, %rax
-               	shrq	$0x6, %rax
-               	movq	(%rsp,%rax,8), %rcx
+               	movq	%rsi, %rcx
+               	shrq	$0x6, %rcx
+               	movq	0x10(%rsp,%rcx,8), %rax
                	movq	$-0x1, %r11
-               	andq	$0x3f, %r8
-               	shlxq	%r8, %r11, %r8
-               	andq	%r8, %rcx
-               	testq	%rcx, %rcx
+               	andq	$0x3f, %rsi
+               	shlxq	%rsi, %r11, %rsi
+               	andq	%rsi, %rax
+               	testq	%rax, %rax
                	jne	<addr>
-               	incq	%rax
-               	movq	%rax, %rcx
-               	shlq	$0x6, %rcx
-               	nop
-               	cmpq	$0x64, %rcx
-               	jae	<addr>
-               	movq	(%rsp,%rax,8), %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
+               	leaq	0x1(%rcx), %rsi
+               	movq	%rsi, %rax
                	shlq	$0x6, %rax
-               	movl	$0x40, %r8d
-               	bsfq	%rcx, %rcx
-               	cmovel	%r8d, %ecx
+               	cmpq	$0x64, %rax
+               	jae	<addr>
+               	movq	0x18(%rsp,%rcx,8), %rax
+               	movq	%rsi, %rcx
+               	testq	%rax, %rax
+               	je	<addr>
+               	shlq	$0x6, %rcx
+               	movq	%r10, (%rsp)
+               	movl	$0x40, %r10d
+               	bsfq	%rax, %rax
+               	cmovel	%r10d, %eax
                	addq	%rcx, %rax
                	cmpq	$0x64, %rax
                	cmovbeq	%rax, %rdx
+               	movq	(%rsp), %r10
+               	nopl	(%rax)
                	jmp	<addr>
                	cmpq	$0x5, %r9
                	je	<addr>
                	movl	$0x7, %eax
-               	addq	$0x18, %rsp
+               	addq	$0x28, %rsp
                	retq
                	cmpq	$0xcb, %r10
                	je	<addr>
                	movl	$0x8, %eax
-               	addq	$0x18, %rsp
+               	addq	$0x28, %rsp
                	retq
-               	movl	$0x1, %eax
-               	xorl	%ecx, %ecx
-               	incq	%rax
-               	movq	%rax, %rcx
-               	shlq	$0x6, %rcx
-               	cmpq	$0x64, %rcx
-               	jae	<addr>
-               	movq	(%rsp,%rax,8), %rcx
-               	testq	%rcx, %rcx
-               	je	<addr>
-               	shlq	$0x6, %rax
-               	movl	$0x40, %r11d
-               	bsfq	%rcx, %rcx
-               	cmovel	%r11d, %ecx
-               	addq	%rcx, %rax
-               	cmpq	$0x64, %rax
-               	jbe	<addr>
                	xorl	%eax, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	cmpl	$0x64, %eax
-               	je	<addr>
-               	movl	$0xb, %eax
-               	addq	$0x18, %rsp
+               	addq	$0x28, %rsp
                	retq

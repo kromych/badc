@@ -29,8 +29,14 @@ Disassembly of section .text:
                	subq	$0x208, %rsp            # imm = 0x208
                	xorl	%eax, %eax
                	movq	%rax, %rdi
-               	addq	%rax, %rdi
-               	incq	%rax
+               	leaq	(%rdi,%rax), %rcx
+               	leaq	0x1(%rax), %rdx
+               	addq	%rdx, %rcx
+               	leaq	0x2(%rax), %rdx
+               	addq	%rdx, %rcx
+               	leaq	0x3(%rax), %rdx
+               	leaq	(%rcx,%rdx), %rdi
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	leaq	(%rsp), %rcx
@@ -140,7 +146,6 @@ Disassembly of section .text:
                	movq	0x78(%rdx), %rdx
                	addq	%r9, %rdx
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	cmpq	%rdi, %rdx

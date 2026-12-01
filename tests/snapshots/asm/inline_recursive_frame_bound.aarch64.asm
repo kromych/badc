@@ -34,11 +34,20 @@ Disassembly of section .text:
                	cmp	w20, #0x40
                	b.lt	<addr>
                	mov	x2, #0x0                // =0
-               	sub	x1, x29, #0x100
+               	sub	x3, x29, #0x100
                	mov	x20, x2
-               	ldrsw	x3, [x1, x2, lsl #2]
-               	add	x20, x20, x3
-               	add	x2, x2, #0x1
+               	ldrsw	x1, [x3, x2, lsl #2]
+               	add	x1, x20, x1
+               	add	x4, x2, #0x1
+               	ldrsw	x4, [x3, x4, lsl #2]
+               	add	x1, x1, x4
+               	add	x4, x2, #0x2
+               	ldrsw	x4, [x3, x4, lsl #2]
+               	add	x1, x1, x4
+               	add	x4, x2, #0x3
+               	ldrsw	x4, [x3, x4, lsl #2]
+               	add	x20, x1, x4
+               	add	x2, x2, #0x4
                	cmp	w2, #0x40
                	b.lt	<addr>
                	str	w20, [x23]

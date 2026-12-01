@@ -13,23 +13,6 @@ Disassembly of section .text:
                	brk	#0x1
                	brk	#0x1
 
-<count_down>:
-               	mov	x2, x0
-               	sxtw	x1, w1
-               	mov	x0, #0x0                // =0
-               	cmp	w1, #0x0
-               	b.lt	<addr>
-               	ldrsw	x3, [x2, x1, lsl #2]
-               	add	x0, x0, x3
-               	sub	x1, x1, #0x1
-               	cmp	w1, #0x0
-               	b.ge	<addr>
-               	ret
-
-<guard_then_join>:
-               	mov	x0, #0x7                // =7
-               	ret
-
 <guarded>:
                	sxtw	x0, w0
                	add	x1, x0, #0x1
@@ -149,38 +132,6 @@ Disassembly of section .text:
                	stur	w0, [x29, #-0x10]
                	mov	x0, #0x80000000         // =2147483648
                	stur	w0, [x29, #-0x8]
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
-               	mov	x17, #0x10e1            // =4321
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x8                // =8
-               	add	sp, sp, #0x30
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	adrp	x0, <addr>
-               	add	x0, x0, <lo12>
-               	mov	x1, #-0x1               // =-1
-               	bl	<addr>
-               	cbz	x0, <addr>
-               	mov	x0, #0x9                // =9
-               	add	sp, sp, #0x30
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x5                // =5
-               	bl	<addr>
-               	cmp	x0, #0x7
-               	b.eq	<addr>
-               	mov	x0, #0xe                // =14
-               	add	sp, sp, #0x30
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x63               // =99
-               	bl	<addr>
-               	cmp	x0, #0x64
-               	b.ne	<addr>
                	ldursw	x0, [x29, #-0x18]
                	bl	<addr>
                	mov	x17, #-0x7fffffff       // =-2147483647

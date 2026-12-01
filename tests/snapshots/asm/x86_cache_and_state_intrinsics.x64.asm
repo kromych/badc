@@ -56,10 +56,10 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
                	shlq	$0x8, %rcx
-               	leaq	0x18(%rax), %rsi
-               	movzbq	(%rdx,%rsi), %rsi
+               	movzbq	0x18(%rdx,%rax), %rsi
                	orq	%rsi, %rcx
                	decq	%rax
+               	nop
                	testl	%eax, %eax
                	jge	<addr>
                	andq	$0xffc0, %rcx           # imm = 0xFFC0
@@ -69,11 +69,9 @@ Disassembly of section .text:
                	leaq	<rip>, %rdx # <addr>
                	movl	$0x3, %eax
                	shlq	$0x8, %rcx
-               	leaq	0x1c(%rax), %rsi
-               	movzbq	(%rdx,%rsi), %rsi
+               	movzbq	0x1c(%rdx,%rax), %rsi
                	orq	%rsi, %rcx
                	decq	%rax
-               	nopw	(%rax,%rax)
                	testl	%eax, %eax
                	jge	<addr>
                	testl	%ecx, %ecx

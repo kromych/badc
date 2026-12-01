@@ -42,14 +42,43 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	leaq	0x10(%rsi), %rcx
                	leaq	0xb4(%rsi), %rdx
+               	leaq	0x158(%rsi), %rdi
+               	leaq	0x3e8(%rax), %rsi
+               	movl	%esi, (%rcx,%rax,4)
+               	leaq	0x7d0(%rax), %rsi
+               	movl	%esi, (%rdx,%rax,4)
+               	leaq	0xbb8(%rax), %rsi
+               	movl	%esi, (%rdi,%rax,4)
+               	leaq	0x3e9(%rax), %rsi
+               	movl	%esi, 0x4(%rcx,%rax,4)
+               	leaq	0x7d1(%rax), %rsi
+               	movl	%esi, 0x4(%rdx,%rax,4)
+               	leaq	(%rsp), %rsi
+               	leaq	0x158(%rsi), %r8
+               	leaq	0xbb9(%rax), %r9
+               	movl	%r9d, 0x4(%r8,%rax,4)
+               	addq	$0x10, %rsi
+               	leaq	0x3ea(%rax), %r8
+               	movl	%r8d, 0x8(%rsi,%rax,4)
+               	leaq	(%rsp), %rsi
+               	leaq	0xb4(%rsi), %r8
+               	leaq	0x7d2(%rax), %r9
+               	movl	%r9d, 0x8(%r8,%rax,4)
                	addq	$0x158, %rsi            # imm = 0x158
-               	leaq	0x3e8(%rax), %rdi
-               	movl	%edi, (%rcx,%rax,4)
-               	leaq	0x7d0(%rax), %rdi
-               	movl	%edi, (%rdx,%rax,4)
-               	leaq	0xbb8(%rax), %rdi
-               	movl	%edi, (%rsi,%rax,4)
-               	incq	%rax
+               	leaq	0xbba(%rax), %r8
+               	movl	%r8d, 0x8(%rsi,%rax,4)
+               	leaq	(%rsp), %rsi
+               	leaq	0x10(%rsi), %r8
+               	leaq	0x3eb(%rax), %r9
+               	movl	%r9d, 0xc(%r8,%rax,4)
+               	addq	$0xb4, %rsi
+               	leaq	0x7d3(%rax), %r8
+               	movl	%r8d, 0xc(%rsi,%rax,4)
+               	leaq	(%rsp), %rsi
+               	addq	$0x158, %rsi            # imm = 0x158
+               	leaq	0xbbb(%rax), %r8
+               	movl	%r8d, 0xc(%rsi,%rax,4)
+               	addq	$0x4, %rax
                	cmpl	$0x28, %eax
                	jl	<addr>
                	leaq	0x210(%rsp), %rdi
@@ -128,14 +157,15 @@ Disassembly of section .text:
                	jne	<addr>
                	movl	(%rsi,%rax,4), %edi
                	leaq	0x7d0(%rax), %r8
+               	nopl	(%rax)
                	cmpl	%r8d, %edi
                	jne	<addr>
                	movl	(%rcx,%rax,4), %edi
                	leaq	0xbb8(%rax), %r8
-               	nop
                	cmpl	%r8d, %edi
                	jne	<addr>
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpl	$0x28, %eax
                	jl	<addr>
                	leaq	<rip>, %rdi

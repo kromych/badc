@@ -26,15 +26,7 @@ Disassembly of section .text:
                	int3
 
 <core>:
-               	movl	(%rcx), %eax
-               	movl	0x4(%rcx), %edx
-               	movl	0x8(%rcx), %esi
-               	movl	0xc(%rcx), %ecx
-               	xorq	%rdx, %rax
-               	xorq	%rsi, %rax
-               	xorq	%rcx, %rax
-               	andq	$0xff, %rax
-               	movb	%al, (%rdi)
+               	movb	$0x4d, (%rdi)
                	retq
 
 <stream_xor>:
@@ -68,10 +60,16 @@ Disassembly of section .text:
                	leaq	<rip>, %rcx # <addr>
                	callq	<addr>
                	xorl	%eax, %eax
-               	movzbq	0x20(%rsp,%rax), %rcx
-               	movb	%cl, (%rbx,%rax)
-               	incq	%rax
-               	nopw	(%rax,%rax)
+               	movzbq	0x20(%rsp,%rax), %rdx
+               	movb	%dl, (%rbx,%rax)
+               	movzbq	0x21(%rsp,%rax), %rdx
+               	movb	%dl, 0x1(%rbx,%rax)
+               	movzbq	0x22(%rsp,%rax), %rdx
+               	movb	%dl, 0x2(%rbx,%rax)
+               	movzbq	0x23(%rsp,%rax), %rcx
+               	movb	%cl, 0x3(%rbx,%rax)
+               	addq	$0x4, %rax
+               	nopl	(%rax)
                	cmpl	$0x40, %eax
                	jb	<addr>
                	xorl	%eax, %eax
@@ -92,8 +90,14 @@ Disassembly of section .text:
                	movq	%r10, (%rax)
                	xorl	%eax, %eax
                	movb	%al, 0x10(%rsp,%rax)
-               	incq	%rax
-               	nop
+               	leaq	0x1(%rax), %rdx
+               	movb	%dl, 0x11(%rsp,%rax)
+               	leaq	0x2(%rax), %rdx
+               	movb	%dl, 0x12(%rsp,%rax)
+               	leaq	0x3(%rax), %rdx
+               	movb	%dl, 0x13(%rsp,%rax)
+               	addq	$0x4, %rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	leaq	0x30(%rsp), %rdi

@@ -636,18 +636,6 @@ Disassembly of section .text:
 
 <main>:
                	subq	$0x38, %rsp
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x1, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x2, %eax
-               	addq	$0x38, %rsp
-               	retq
                	leaq	0x10(%rsp), %rdi
                	callq	<addr>
                	testl	%eax, %eax
@@ -659,12 +647,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	jne	<addr>
                	movl	$0x4, %eax
-               	addq	$0x38, %rsp
-               	retq
-               	callq	<addr>
-               	testl	%eax, %eax
-               	jne	<addr>
-               	movl	$0x5, %eax
                	addq	$0x38, %rsp
                	retq
                	callq	<addr>

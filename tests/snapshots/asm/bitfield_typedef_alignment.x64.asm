@@ -35,14 +35,8 @@ Disassembly of section .text:
                	movabsq	$0xfedcba987700, %r11   # imm = 0xFEDCBA987700
                	orq	%r11, %rax
                	movq	%rax, 0x8(%rsp)
-               	movsbq	0x8(%rsp), %rcx
-               	cmpl	$0x5, %ecx
-               	jne	<addr>
-               	sarq	$0x8, %rax
-               	shlq	$0x18, %rax
-               	sarq	$0x18, %rax
-               	movabsq	$-0x123456789, %r11     # imm = 0xFFFFFFFEDCBA9877
-               	cmpq	%r11, %rax
+               	movsbq	0x8(%rsp), %rax
+               	cmpl	$0x5, %eax
                	jne	<addr>
                	movsbq	0xe(%rsp), %rax
                	cmpl	$0x6, %eax

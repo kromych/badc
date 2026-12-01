@@ -6,7 +6,7 @@ fn ent_pc=0 n_params=1 variadic=false locals=0
     v0   AllocaInit(0)                                    -> -
     v1   ParamRef(0, kind=I32)                            -> x0
     v2   Imm(0)                                           -> -
-    v3   ImmData(64)                                      -> -
+    v3   ImmData(32)                                      -> -
     v4   Load { addr=v3, disp=0, kind=I32, volatile pc_rel } -> x1
     v5   Imm(0)                                           -> -
     v6   Binop { op=add, lhs=v4, rhs=v1 }                 -> x1
@@ -184,24 +184,24 @@ fn ent_pc=8 n_params=1 variadic=false locals=0
   spill_count=0 gpr_used=[] fp_used=[]
   block 0  start_pc=0
     v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I32)                            -> x7
+    v1   Imm(1000)                                        -> -
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> x6
     v4   Imm(0)                                           -> -
     v5   Imm(0)                                           -> -
     terminator Jmp(b2)
   block 1  start_pc=0
-    v19  Phi { incoming=[b9:v7, b8:v17, b10:v7], kind=I64 } -> x9
+    v19  Phi { incoming=[b9:v7, b8:v17, b10:v7], kind=I64 } -> x8
     v20  Extend { value=v6, kind=I32 }                    -> -
     v21  BinopI { op=add, lhs=v6, rhs_imm=1 }             -> x6
     v22  Extend { value=v21, kind=I32, nsw }              -> -
     terminator Jmp(b2)
   block 2  start_pc=0
     v6   Phi { incoming=[b0:v3, b1:v21], kind=I64 }       -> x6
-    v7   Phi { incoming=[b0:v3, b1:v19], kind=I64 }       -> x9
+    v7   Phi { incoming=[b0:v3, b1:v19], kind=I64 }       -> x8
     v8   Extend { value=v6, kind=I32 }                    -> -
     v9   Imm(0)                                           -> -
-    v10  Binop { op=lt, lhs=v6, rhs=v1 }                  -> x0 [cmp32]
+    v10  BinopI { op=lt, lhs=v6, rhs_imm=1000 }           -> x0 [cmp32]
     terminator Bz { cond=v10, target=b11, fall=b3 }
   block 3  start_pc=0
     v11  Extend { value=v6, kind=I32 }                    -> -
@@ -214,13 +214,13 @@ fn ent_pc=8 n_params=1 variadic=false locals=0
     v28  Extend { value=v24, kind=I32 }                   -> -
     v29  BinopI { op=mul, lhs=v24, rhs_imm=429496730 }    -> x2
     v30  BinopI { op=shru, lhs=v29, rhs_imm=32 }          -> x2
-    v31  BinopI { op=mul, lhs=v30, rhs_imm=10 }           -> x8
+    v31  BinopI { op=mul, lhs=v30, rhs_imm=10 }           -> x7
     v32  Binop { op=sub, lhs=v24, rhs=v31 }               -> x0
     v33  Extend { value=v32, kind=I32, nsw }              -> -
     v34  Binop { op=add, lhs=v23, rhs=v32 }               -> x1
     v35  Extend { value=v34, kind=I32, nsw }              -> -
     v36  Extend { value=v34, kind=I32 }                   -> -
-    v37  Binop { op=gt, lhs=v34, rhs=v6 }                 -> x8 [cmp32]
+    v37  Binop { op=gt, lhs=v34, rhs=v6 }                 -> x7 [cmp32]
     terminator Bz { cond=v37, target=b5, fall=b10 }
   block 5  start_pc=0
     v43  Extend { value=v24, kind=I32 }                   -> -
@@ -242,7 +242,7 @@ fn ent_pc=8 n_params=1 variadic=false locals=0
     terminator Bz { cond=v39, target=b9, fall=b8 }
   block 8  start_pc=0
     v16  Imm(0)                                           -> -
-    v17  BinopI { op=add, lhs=v7, rhs_imm=1 }             -> x9
+    v17  BinopI { op=add, lhs=v7, rhs_imm=1 }             -> x8
     v18  Imm(0)                                           -> -
     terminator Jmp(b1)
   block 9  start_pc=0
@@ -253,65 +253,6 @@ fn ent_pc=8 n_params=1 variadic=false locals=0
   block 11  start_pc=0
     v15  Imm(0)                                           -> -
     terminator Return(v7)
-; --- SSA dump (ok=true) ent_pc=12 ---
-; name=count_wanted
-fn ent_pc=12 n_params=2 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I32)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   ParamRef(1, kind=I32)                            -> x6
-    v4   Imm(0)                                           -> -
-    v5   Imm(0)                                           -> x0
-    v6   Imm(0)                                           -> -
-    v7   Imm(0)                                           -> -
-    v8   Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    v26  Phi { incoming=[b7:v10, b6:v24], kind=I64 }      -> x0
-    v27  Extend { value=v9, kind=I32 }                    -> -
-    v28  BinopI { op=add, lhs=v9, rhs_imm=1 }             -> x7
-    v29  Extend { value=v28, kind=I32, nsw }              -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v9   Phi { incoming=[b0:v1, b1:v28], kind=I64 }       -> x7
-    v10  Phi { incoming=[b0:v5, b1:v26], kind=I64 }       -> x0
-    v11  Extend { value=v9, kind=I32 }                    -> -
-    v12  Imm(0)                                           -> -
-    v13  Binop { op=lt, lhs=v9, rhs=v3 }                  -> x1 [cmp32]
-    terminator Bz { cond=v13, target=b8, fall=b3 }
-  block 3  start_pc=0
-    v14  Extend { value=v9, kind=I32 }                    -> -
-    v15  Extend { value=v9, kind=I32 }                    -> -
-    v16  Extend { value=v9, kind=I32 }                    -> -
-    v17  Extend { value=v9, kind=I32 }                    -> -
-    v18  BinopI { op=gt, lhs=v9, rhs_imm=1 }              -> x1 [cmp32]
-    v19  BinopI { op=and, lhs=v18, rhs_imm=255 }          -> -
-    v20  Imm(0)                                           -> -
-    terminator Bz { cond=v18, target=b5, fall=b4 }
-  block 4  start_pc=0
-    v33  BinopI { op=lt, lhs=v9, rhs_imm=9 }              -> x1 [cmp32]
-    v34  Imm(0)                                           -> -
-    v35  BinopI { op=and, lhs=v33, rhs_imm=255 }          -> -
-    v36  Imm(1)                                           -> -
-    terminator Bnz { cond=v33, target=b6, fall=b5 }
-  block 5  start_pc=0
-    v30  BinopI { op=eq, lhs=v9, rhs_imm=100 }            -> x1 [cmp32]
-    v31  Imm(0)                                           -> -
-    v32  BinopI { op=and, lhs=v30, rhs_imm=255 }          -> -
-    terminator Bz { cond=v30, target=b7, fall=b6 }
-  block 6  start_pc=0
-    v23  Extend { value=v10, kind=I32 }                   -> -
-    v24  BinopI { op=add, lhs=v10, rhs_imm=1 }            -> x0
-    v25  Extend { value=v24, kind=I32, nsw }              -> -
-    terminator Jmp(b1)
-  block 7  start_pc=0
-    terminator Jmp(b1)
-  block 8  start_pc=0
-    v21  Extend { value=v10, kind=I32 }                   -> -
-    v22  Extend { value=v10, kind=I32 }                   -> -
-    terminator Return(v10)
 ; --- SSA dump (ok=true) ent_pc=13 ---
 ; name=route
 fn ent_pc=13 n_params=3 variadic=false locals=0
@@ -404,125 +345,6 @@ fn ent_pc=13 n_params=3 variadic=false locals=0
     terminator Jmp(b8)
   block 19  start_pc=0
     terminator Jmp(b8)
-; --- SSA dump (ok=true) ent_pc=14 ---
-; name=spin
-fn ent_pc=14 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I32)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> x0
-    v4   Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v5   Phi { incoming=[b0:v3, b1:v9], kind=I64 }        -> x0
-    v6   Phi { incoming=[b0:v1, b1:v13], kind=I64 }       -> x7
-    v7   Extend { value=v5, kind=I32 }                    -> -
-    v8   Extend { value=v6, kind=I32 }                    -> -
-    v9   Binop { op=add, lhs=v5, rhs=v6 }                 -> x0
-    v10  Extend { value=v9, kind=I32, nsw }               -> -
-    v11  Extend { value=v9, kind=I32 }                    -> -
-    v12  Extend { value=v6, kind=I32 }                    -> -
-    v13  BinopI { op=add, lhs=v6, rhs_imm=-1 }            -> x7
-    v14  Extend { value=v13, kind=I32, nsw }              -> -
-    v15  Extend { value=v13, kind=I32 }                   -> -
-    v16  BinopI { op=gt, lhs=v13, rhs_imm=0 }             -> x1 [cmp32]
-    terminator Bnz { cond=v16, target=b1, fall=b3 }
-  block 3  start_pc=0
-    v17  Extend { value=v9, kind=I32 }                    -> -
-    v18  Extend { value=v9, kind=I32 }                    -> -
-    terminator Return(v9)
-; --- SSA dump (ok=true) ent_pc=15 ---
-; name=scan
-fn ent_pc=15 n_params=4 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I64)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   ParamRef(1, kind=I32)                            -> x6
-    v4   Imm(0)                                           -> -
-    v5   ParamRef(2, kind=I32)                            -> x2
-    v6   Imm(0)                                           -> -
-    v7   ParamRef(3, kind=I32)                            -> x1
-    v8   Imm(0)                                           -> -
-    v9   Imm(0)                                           -> x0
-    v10  Imm(0)                                           -> -
-    v11  Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 1  start_pc=0
-    v17  Phi { incoming=[b5:v42, b8:v61], kind=I64 }      -> x8
-    v18  Extend { value=v12, kind=I32 }                   -> -
-    v19  BinopI { op=add, lhs=v12, rhs_imm=1 }            -> x0
-    v20  Extend { value=v19, kind=I32, nsw }              -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v12  Phi { incoming=[b0:v9, b1:v19], kind=I64 }       -> x0
-    v13  Phi { incoming=[b0:v9, b1:v17], kind=I64 }       -> x8
-    v14  Extend { value=v12, kind=I32 }                   -> -
-    v15  Imm(0)                                           -> -
-    v16  Binop { op=lt, lhs=v12, rhs=v3 }                 -> x9 [cmp32]
-    terminator Bz { cond=v16, target=b9, fall=b3 }
-  block 3  start_pc=0
-    v21  Imm(0)                                           -> -
-    v22  Extend { value=v12, kind=I32 }                   -> -
-    v23  BinopI { op=shl, lhs=v12, rhs_imm=2 }            -> -
-    v24  Binop { op=add, lhs=v1, rhs=v23 }                -> -
-    v25  LoadIndexed { base=v1, index=v12, scale=4, kind=I32 } -> x9
-    v26  Imm(0)                                           -> -
-    v27  Binop { op=ge, lhs=v25, rhs=v5 }                 -> x10 [cmp32]
-    v28  Imm(0)                                           -> -
-    terminator Bz { cond=v27, target=b6, fall=b4 }
-  block 4  start_pc=0
-    v31  Imm(0)                                           -> -
-    v32  Extend { value=v12, kind=I32 }                   -> -
-    v33  BinopI { op=shl, lhs=v12, rhs_imm=2 }            -> -
-    v34  Binop { op=add, lhs=v1, rhs=v33 }                -> -
-    v35  LoadIndexed { base=v1, index=v12, scale=4, kind=I32 } -> -
-    v36  Imm(0)                                           -> -
-    v37  Binop { op=le, lhs=v25, rhs=v7 }                 -> x9 [cmp32]
-    v38  Imm(0)                                           -> -
-    v39  Imm(0)                                           -> -
-    v40  Imm(0)                                           -> -
-    terminator Bz { cond=v37, target=b6, fall=b5 }
-  block 5  start_pc=0
-    v41  Extend { value=v13, kind=I32 }                   -> -
-    v42  BinopI { op=add, lhs=v13, rhs_imm=1 }            -> x8
-    v43  Extend { value=v42, kind=I32, nsw }              -> -
-    terminator Jmp(b1)
-  block 6  start_pc=0
-    v44  Imm(0)                                           -> -
-    v45  Extend { value=v12, kind=I32 }                   -> -
-    v46  BinopI { op=shl, lhs=v12, rhs_imm=2 }            -> -
-    v47  Binop { op=add, lhs=v1, rhs=v46 }                -> -
-    v48  LoadIndexed { base=v1, index=v12, scale=4, kind=I32 } -> x9
-    v49  BinopI { op=eq, lhs=v48, rhs_imm=-1 }            -> x10 [cmp32]
-    v50  Imm(0)                                           -> -
-    terminator Bnz { cond=v49, target=b9, fall=b7 }
-  block 7  start_pc=0
-    v51  Imm(0)                                           -> -
-    v52  Extend { value=v12, kind=I32 }                   -> -
-    v53  BinopI { op=shl, lhs=v12, rhs_imm=2 }            -> -
-    v54  Binop { op=add, lhs=v1, rhs=v53 }                -> -
-    v55  LoadIndexed { base=v1, index=v12, scale=4, kind=I32 } -> -
-    v56  BinopI { op=eq, lhs=v48, rhs_imm=99 }            -> x9 [cmp32]
-    v57  Imm(0)                                           -> -
-    v58  Imm(0)                                           -> -
-    v59  Imm(0)                                           -> -
-    terminator Bz { cond=v56, target=b8, fall=b9 }
-  block 8  start_pc=0
-    v60  Extend { value=v13, kind=I32 }                   -> -
-    v61  BinopI { op=add, lhs=v13, rhs_imm=100 }          -> x8
-    v62  Extend { value=v61, kind=I32, nsw }              -> -
-    v63  Extend { value=v61, kind=I32 }                   -> -
-    terminator Jmp(b1)
-  block 9  start_pc=0
-    v29  Extend { value=v13, kind=I32 }                   -> -
-    v30  Extend { value=v13, kind=I32 }                   -> -
-    terminator Return(v13)
 ; --- SSA dump (ok=true) ent_pc=16 ---
 ; name=ladder
 fn ent_pc=16 n_params=1 variadic=false locals=0
@@ -533,7 +355,7 @@ fn ent_pc=16 n_params=1 variadic=false locals=0
     v2   Imm(0)                                           -> -
     v3   Imm(0)                                           -> x0
     v4   Imm(0)                                           -> -
-    v5   ImmData(32)                                      -> x1
+    v5   ImmData(8)                                       -> x1
     v6   Imm(0)                                           -> -
     v7   BinopI { op=shl, lhs=v1, rhs_imm=3 }             -> -
     v8   Binop { op=add, lhs=v5, rhs=v7 }                 -> -
@@ -564,48 +386,6 @@ fn ent_pc=16 n_params=1 variadic=false locals=0
     terminator Jmp(b2)
   block 5  start_pc=0
     terminator Jmp(b3)
-; --- SSA dump (ok=true) ent_pc=17 ---
-; name=fork_at
-fn ent_pc=17 n_params=1 variadic=false locals=0
-  spill_count=0 gpr_used=[] fp_used=[]
-  block 0  start_pc=0
-    v0   AllocaInit(0)                                    -> -
-    v1   ParamRef(0, kind=I32)                            -> x7
-    v2   Imm(0)                                           -> -
-    v3   Imm(0)                                           -> -
-    terminator Bz { cond=v1, target=b6, fall=b1 }   (low word)
-  block 1  start_pc=0
-    v4   BlockAddr(block=3)                               -> x0
-    v5   Imm(0)                                           -> -
-    terminator Jmp(b2)
-  block 2  start_pc=0
-    v8   Phi { incoming=[b1:v4, b6:v6], kind=I64 }        -> x0
-    v9   Imm(0)                                           -> -
-    v10  Imm(0)                                           -> -
-    v11  Imm(5)                                           -> x1
-    v12  Imm(0)                                           -> -
-    v13  Imm(0)                                           -> -
-    terminator GotoIndirect(v8)
-  block 3  start_pc=0
-    v14  Imm(0)                                           -> -
-    v15  Imm(15)                                          -> -
-    v16  Imm(15)                                          -> x1
-    v17  Imm(15)                                          -> -
-    terminator Jmp(b4)
-  block 4  start_pc=0
-    v18  Phi { incoming=[b5:v11, b3:v16], kind=I64 }      -> x1
-    v19  Extend { value=v18, kind=I32 }                   -> -
-    v20  BinopI { op=add, lhs=v18, rhs_imm=1 }            -> x0
-    v21  Extend { value=v20, kind=I32, nsw }              -> -
-    v22  Extend { value=v20, kind=I32 }                   -> -
-    v23  Extend { value=v20, kind=I32 }                   -> -
-    terminator Return(v20)
-  block 5  start_pc=0
-    terminator Jmp(b4)
-  block 6  start_pc=0
-    v6   BlockAddr(block=5)                               -> x0
-    v7   Imm(0)                                           -> -
-    terminator Jmp(b2)
 ; --- SSA dump (ok=true) ent_pc=20 ---
 ; name=lift
 fn ent_pc=20 n_params=1 variadic=false locals=0
@@ -881,30 +661,22 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v191 Extend { value=v5, kind=I32 }                    -> -
     v192 BinopI { op=eq, lhs=v5, rhs_imm=0 }              -> - [cmp32]
     v193 Imm(0)                                           -> -
-    terminator Bnz { cond=v5, target=b147, fall=b22 }   (low word)
-  block 22  start_pc=0
     v194 Imm(7)                                           -> -
     v195 Imm(12)                                          -> -
-    v196 Call { target_pc=6, args=[v194, v195], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v197 Extend { value=v196, kind=I32 }                  -> -
+    v196 Imm(10)                                          -> -
+    v197 Imm(10)                                          -> -
     v198 Imm(10)                                          -> -
-    v199 BinopI { op=eq, lhs=v196, rhs_imm=10 }           -> x0 [cmp32]
-    v200 BinopI { op=eq, lhs=v199, rhs_imm=0 }            -> - [cmp32]
+    v199 Imm(1)                                           -> -
+    v200 Imm(0)                                           -> -
     v201 Imm(0)                                           -> -
     v202 Imm(0)                                           -> -
     v203 Imm(0)                                           -> -
-    terminator Bnz { cond=v199, target=b146, fall=b23 }   (low word)
-  block 23  start_pc=0
-    v204 Imm(4)                                           -> x3
+    v204 Imm(0)                                           -> -
     v205 Imm(0)                                           -> -
-    terminator Jmp(b24)
-  block 24  start_pc=0
-    v206 Phi { incoming=[b146:v5, b23:v204, b147:v5], kind=I64 } -> x3
+    v206 Imm(0)                                           -> x15
     v207 Imm(0)                                           -> -
-    v208 Imm(0)                                           -> x15
-    v209 Imm(0)                                           -> -
-    terminator Jmp(b39)
-  block 25  start_pc=0
+    terminator Jmp(b36)
+  block 22  start_pc=0
     v217 Extend { value=v210, kind=I32 }                  -> -
     v218 BinopI { op=and, lhs=v210, rhs_imm=4 }           -> x13
     v219 Imm(0)                                           -> -
@@ -915,8 +687,8 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v224 Extend { value=v211, kind=I32 }                  -> -
     v225 BinopI { op=eq, lhs=v211, rhs_imm=0 }            -> - [cmp32]
     v226 Imm(0)                                           -> -
-    terminator Bnz { cond=v211, target=b37, fall=b26 }   (low word)
-  block 26  start_pc=0
+    terminator Bnz { cond=v211, target=b34, fall=b23 }   (low word)
+  block 23  start_pc=0
     v227 Extend { value=v218, kind=I32 }                  -> -
     v228 Extend { value=v220, kind=I32 }                  -> -
     v229 Extend { value=v222, kind=I32 }                  -> -
@@ -997,31 +769,31 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v304 Imm(0)                                           -> -
     v305 Imm(0)                                           -> -
     v306 Imm(0)                                           -> -
-    terminator Bnz { cond=v302, target=b36, fall=b27 }   (low word)
-  block 27  start_pc=0
+    terminator Bnz { cond=v302, target=b33, fall=b24 }   (low word)
+  block 24  start_pc=0
     v307 Imm(5)                                           -> x3
     v308 Imm(0)                                           -> -
-    terminator Jmp(b28)
-  block 28  start_pc=0
-    v309 Phi { incoming=[b36:v211, b27:v307, b37:v211], kind=I64 } -> x3
+    terminator Jmp(b25)
+  block 25  start_pc=0
+    v309 Phi { incoming=[b33:v211, b24:v307, b34:v211], kind=I64 } -> x3
     v310 Imm(0)                                           -> -
     v311 Imm(-1)                                          -> x12
     v312 Imm(0)                                           -> -
-    terminator Jmp(b30)
-  block 29  start_pc=0
-    v393 Phi { incoming=[b34:v314, b33:v391, b35:v314], kind=I64 } -> x3
+    terminator Jmp(b27)
+  block 26  start_pc=0
+    v393 Phi { incoming=[b31:v314, b30:v391, b32:v314], kind=I64 } -> x3
     v394 Imm(0)                                           -> -
     v395 Extend { value=v313, kind=I32 }                  -> -
     v396 BinopI { op=add, lhs=v313, rhs_imm=1 }           -> x12
     v397 Extend { value=v396, kind=I32, nsw }             -> -
-    terminator Jmp(b30)
-  block 30  start_pc=0
-    v313 Phi { incoming=[b28:v311, b29:v396], kind=I64 }  -> x12
-    v314 Phi { incoming=[b28:v309, b29:v393], kind=I64 }  -> x3
+    terminator Jmp(b27)
+  block 27  start_pc=0
+    v313 Phi { incoming=[b25:v311, b26:v396], kind=I64 }  -> x12
+    v314 Phi { incoming=[b25:v309, b26:v393], kind=I64 }  -> x3
     v315 Extend { value=v313, kind=I32 }                  -> -
     v316 BinopI { op=lt, lhs=v313, rhs_imm=8 }            -> x0 [cmp32]
-    terminator Bz { cond=v316, target=b38, fall=b31 }
-  block 31  start_pc=0
+    terminator Bz { cond=v316, target=b35, fall=b28 }
+  block 28  start_pc=0
     v317 Extend { value=v313, kind=I32 }                  -> -
     v318 BinopI { op=ge, lhs=v313, rhs_imm=0 }            -> x0 [cmp32]
     v319 BinopI { op=le, lhs=v313, rhs_imm=5 }            -> x1 [cmp32]
@@ -1055,8 +827,8 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v347 Extend { value=v314, kind=I32 }                  -> -
     v348 BinopI { op=eq, lhs=v314, rhs_imm=0 }            -> - [cmp32]
     v349 Imm(0)                                           -> -
-    terminator Bnz { cond=v314, target=b35, fall=b32 }   (low word)
-  block 32  start_pc=0
+    terminator Bnz { cond=v314, target=b32, fall=b29 }   (low word)
+  block 29  start_pc=0
     v350 Extend { value=v218, kind=I32 }                  -> -
     v351 Extend { value=v220, kind=I32 }                  -> -
     v352 Extend { value=v313, kind=I32 }                  -> -
@@ -1098,56 +870,80 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v388 Imm(0)                                           -> -
     v389 Imm(0)                                           -> -
     v390 Imm(0)                                           -> -
-    terminator Bnz { cond=v386, target=b34, fall=b33 }   (low word)
-  block 33  start_pc=0
+    terminator Bnz { cond=v386, target=b31, fall=b30 }   (low word)
+  block 30  start_pc=0
     v391 Imm(6)                                           -> x3
     v392 Imm(0)                                           -> -
-    terminator Jmp(b29)
+    terminator Jmp(b26)
+  block 31  start_pc=0
+    terminator Jmp(b26)
+  block 32  start_pc=0
+    terminator Jmp(b26)
+  block 33  start_pc=0
+    terminator Jmp(b25)
   block 34  start_pc=0
-    terminator Jmp(b29)
+    terminator Jmp(b25)
   block 35  start_pc=0
-    terminator Jmp(b29)
-  block 36  start_pc=0
-    terminator Jmp(b28)
-  block 37  start_pc=0
-    terminator Jmp(b28)
-  block 38  start_pc=0
     v214 Extend { value=v210, kind=I32 }                  -> -
     v215 BinopI { op=add, lhs=v210, rhs_imm=1 }           -> x15
     v216 Extend { value=v215, kind=I32, nsw }             -> -
-    terminator Jmp(b39)
-  block 39  start_pc=0
-    v210 Phi { incoming=[b24:v208, b38:v215], kind=I64 }  -> x15
-    v211 Phi { incoming=[b24:v206, b38:v314], kind=I64 }  -> x3
+    terminator Jmp(b36)
+  block 36  start_pc=0
+    v210 Phi { incoming=[b21:v206, b35:v215], kind=I64 }  -> x15
+    v211 Phi { incoming=[b21:v5, b35:v314], kind=I64 }    -> x3
     v212 Extend { value=v210, kind=I32 }                  -> -
     v213 BinopI { op=lt, lhs=v210, rhs_imm=8 }            -> x0 [cmp32]
-    terminator Bz { cond=v213, target=b40, fall=b25 }
-  block 40  start_pc=0
+    terminator Bz { cond=v213, target=b37, fall=b22 }
+  block 37  start_pc=0
     v398 Extend { value=v211, kind=I32 }                  -> -
     v399 BinopI { op=eq, lhs=v211, rhs_imm=0 }            -> - [cmp32]
     v400 Imm(0)                                           -> -
-    terminator Bnz { cond=v211, target=b145, fall=b41 }   (low word)
-  block 41  start_pc=0
     v401 Imm(0)                                           -> -
-    v402 Call { target_pc=8, args=[v401], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v403 BinopI { op=eq, lhs=v402, rhs_imm=0 }            -> -
-    v404 BinopI { op=eq, lhs=v403, rhs_imm=0 }            -> - [cmp32]
+    v402 Imm(0)                                           -> -
+    v403 Imm(1)                                           -> -
+    v404 Imm(0)                                           -> -
     v405 Imm(0)                                           -> -
     v406 Imm(0)                                           -> -
     v407 Imm(0)                                           -> -
-    terminator Bz { cond=v402, target=b52, fall=b42 }
-  block 42  start_pc=0
-    v408 Imm(7)                                           -> x3
+    v408 Imm(0)                                           -> -
     v409 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 43  start_pc=0
-    v685 Phi { incoming=[b127:v670, b126:v683, b128:v670, b122:v668, b118:v653, b113:v628, b107:v593, b103:v576, b99:v558, b95:v541, b89:v506, b85:v490, b81:v474, b77:v458, b59:v436, b55:v422, b42:v408], kind=I64 } -> x3
+    v410 Extend { value=v211, kind=I32 }                  -> -
+    v411 BinopI { op=eq, lhs=v211, rhs_imm=0 }            -> - [cmp32]
+    v412 Imm(0)                                           -> -
+    v413 Imm(5)                                           -> -
+    v414 Imm(5)                                           -> -
+    v415 Imm(1)                                           -> -
+    v416 Imm(0)                                           -> -
+    v417 Imm(0)                                           -> -
+    v418 Imm(0)                                           -> -
+    v419 Imm(0)                                           -> -
+    v420 Imm(0)                                           -> -
+    v421 Imm(0)                                           -> -
+    v422 Extend { value=v211, kind=I32 }                  -> -
+    v423 BinopI { op=eq, lhs=v211, rhs_imm=0 }            -> - [cmp32]
+    v424 Imm(0)                                           -> -
+    terminator Bnz { cond=v211, target=b89, fall=b38 }   (low word)
+  block 38  start_pc=0
+    v429 Imm(1000)                                        -> -
+    v430 Call { target_pc=8, args=[v429], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
+    v431 BinopI { op=eq, lhs=v430, rhs_imm=10 }           -> x0
+    v432 BinopI { op=eq, lhs=v431, rhs_imm=0 }            -> - [cmp32]
+    v433 Imm(0)                                           -> -
+    v434 Imm(0)                                           -> -
+    v435 Imm(0)                                           -> -
+    terminator Bnz { cond=v431, target=b49, fall=b39 }   (low word)
+  block 39  start_pc=0
+    v436 Imm(9)                                           -> x3
+    v437 Imm(0)                                           -> -
+    terminator Jmp(b40)
+  block 40  start_pc=0
+    v685 Phi { incoming=[b81:v670, b80:v683, b82:v670, b76:v668, b72:v628, b66:v458, b39:v436], kind=I64 } -> x3
     v686 Imm(0)                                           -> -
     v687 Imm(0)                                           -> x0
     v688 Imm(0)                                           -> -
     v689 Imm(0)                                           -> -
-    terminator Jmp(b45)
-  block 44  start_pc=0
+    terminator Jmp(b42)
+  block 41  start_pc=0
     v694 Imm(4)                                           -> -
     v695 Imm(0)                                           -> -
     v696 Imm(4)                                           -> -
@@ -1563,20 +1359,20 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1106 Extend { value=v690, kind=I32 }                  -> -
     v1107 BinopI { op=add, lhs=v690, rhs_imm=1 }           -> x0
     v1108 Extend { value=v1107, kind=I32, nsw }            -> -
-    terminator Jmp(b45)
-  block 45  start_pc=0
-    v690 Phi { incoming=[b43:v687, b44:v1107], kind=I64 } -> x0
-    v691 Phi { incoming=[b43:v687, b44:v1098], kind=I64 } -> x2
+    terminator Jmp(b42)
+  block 42  start_pc=0
+    v690 Phi { incoming=[b40:v687, b41:v1107], kind=I64 } -> x0
+    v691 Phi { incoming=[b40:v687, b41:v1098], kind=I64 } -> x2
     v692 Extend { value=v690, kind=I32 }                  -> -
     v693 BinopI { op=lt, lhs=v690, rhs_imm=6 }            -> x1 [cmp32]
-    terminator Bz { cond=v693, target=b46, fall=b44 }
-  block 46  start_pc=0
+    terminator Bz { cond=v693, target=b43, fall=b41 }
+  block 43  start_pc=0
     v1109 Extend { value=v685, kind=I32 }                  -> -
     v1110 BinopI { op=eq, lhs=v685, rhs_imm=0 }            -> - [cmp32]
     v1111 Imm(0)                                           -> -
-    terminator Bnz { cond=v685, target=b51, fall=b47 }   (low word)
-  block 47  start_pc=0
-    v1112 ImmData(64)                                      -> -
+    terminator Bnz { cond=v685, target=b48, fall=b44 }   (low word)
+  block 44  start_pc=0
+    v1112 ImmData(32)                                      -> -
     v1113 Load { addr=v1112, disp=0, kind=I32, volatile pc_rel } -> x0
     v1114 Extend { value=v691, kind=I32 }                  -> -
     v1115 Binop { op=eq, lhs=v1113, rhs=v691 }             -> x0 [cmp32]
@@ -1584,82 +1380,38 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1117 Imm(0)                                           -> -
     v1118 Imm(0)                                           -> -
     v1119 Imm(0)                                           -> -
-    terminator Bnz { cond=v1115, target=b50, fall=b48 }   (low word)
-  block 48  start_pc=0
+    terminator Bnz { cond=v1115, target=b47, fall=b45 }   (low word)
+  block 45  start_pc=0
     v1120 Imm(22)                                          -> x3
     v1121 Imm(0)                                           -> -
-    terminator Jmp(b49)
-  block 49  start_pc=0
-    v1122 Phi { incoming=[b50:v685, b48:v1120, b51:v685], kind=I64 } -> x3
+    terminator Jmp(b46)
+  block 46  start_pc=0
+    v1122 Phi { incoming=[b47:v685, b45:v1120, b48:v685], kind=I64 } -> x3
     v1123 Imm(0)                                           -> -
     v1124 Extend { value=v1122, kind=I32 }                 -> -
     v1125 Extend { value=v1122, kind=I32 }                 -> -
     terminator Return(v1122)
+  block 47  start_pc=0
+    terminator Jmp(b46)
+  block 48  start_pc=0
+    terminator Jmp(b46)
+  block 49  start_pc=0
+    terminator Jmp(b50)
   block 50  start_pc=0
-    terminator Jmp(b49)
-  block 51  start_pc=0
-    terminator Jmp(b49)
-  block 52  start_pc=0
-    terminator Jmp(b53)
-  block 53  start_pc=0
-    v410 Phi { incoming=[b52:v211, b145:v211], kind=I64 } -> x3
-    v411 Imm(0)                                           -> -
-    v412 Extend { value=v410, kind=I32 }                  -> -
-    v413 BinopI { op=eq, lhs=v410, rhs_imm=0 }            -> - [cmp32]
-    v414 Imm(0)                                           -> -
-    terminator Bnz { cond=v410, target=b144, fall=b54 }   (low word)
-  block 54  start_pc=0
-    v415 Imm(5)                                           -> -
-    v416 Call { target_pc=8, args=[v415], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v417 BinopI { op=eq, lhs=v416, rhs_imm=5 }            -> x0
-    v418 BinopI { op=eq, lhs=v417, rhs_imm=0 }            -> - [cmp32]
-    v419 Imm(0)                                           -> -
-    v420 Imm(0)                                           -> -
-    v421 Imm(0)                                           -> -
-    terminator Bnz { cond=v417, target=b56, fall=b55 }   (low word)
-  block 55  start_pc=0
-    v422 Imm(8)                                           -> x3
-    v423 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 56  start_pc=0
-    terminator Jmp(b57)
-  block 57  start_pc=0
-    v424 Phi { incoming=[b56:v410, b144:v410], kind=I64 } -> x3
-    v425 Imm(0)                                           -> -
-    v426 Extend { value=v424, kind=I32 }                  -> -
-    v427 BinopI { op=eq, lhs=v424, rhs_imm=0 }            -> - [cmp32]
-    v428 Imm(0)                                           -> -
-    terminator Bnz { cond=v424, target=b143, fall=b58 }   (low word)
-  block 58  start_pc=0
-    v429 Imm(1000)                                        -> -
-    v430 Call { target_pc=8, args=[v429], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v431 BinopI { op=eq, lhs=v430, rhs_imm=10 }           -> x0
-    v432 BinopI { op=eq, lhs=v431, rhs_imm=0 }            -> - [cmp32]
-    v433 Imm(0)                                           -> -
-    v434 Imm(0)                                           -> -
-    v435 Imm(0)                                           -> -
-    terminator Bnz { cond=v431, target=b60, fall=b59 }   (low word)
-  block 59  start_pc=0
-    v436 Imm(9)                                           -> x3
-    v437 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 60  start_pc=0
-    terminator Jmp(b61)
-  block 61  start_pc=0
-    v438 Phi { incoming=[b60:v424, b143:v424], kind=I64 } -> x3
+    v438 Phi { incoming=[b49:v211, b89:v211], kind=I64 }  -> x3
     v439 Imm(0)                                           -> -
     v440 Extend { value=v438, kind=I32 }                  -> -
     v441 BinopI { op=eq, lhs=v438, rhs_imm=0 }            -> - [cmp32]
     v442 Imm(0)                                           -> -
-    terminator Bnz { cond=v438, target=b142, fall=b62 }   (low word)
-  block 62  start_pc=0
+    terminator Bnz { cond=v438, target=b88, fall=b51 }   (low word)
+  block 51  start_pc=0
     v443 Imm(19)                                          -> -
     v444 Imm(10)                                          -> -
     v445 Imm(19)                                          -> x0
     v446 Imm(10)                                          -> -
     v447 Imm(0)                                           -> x1
-    terminator Jmp(b65)
-  block 63  start_pc=0
+    terminator Jmp(b54)
+  block 52  start_pc=0
     v1130 Extend { value=v1126, kind=I32 }                 -> -
     v1131 Extend { value=v1127, kind=I32 }                 -> -
     v1132 BinopI { op=mul, lhs=v1127, rhs_imm=429496730 }  -> x2
@@ -1671,20 +1423,20 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1138 Extend { value=v1137, kind=I32, nsw }            -> -
     v1139 Extend { value=v1137, kind=I32 }                 -> -
     v1140 BinopI { op=gt, lhs=v1137, rhs_imm=10 }          -> x0 [cmp32]
-    terminator Bz { cond=v1140, target=b64, fall=b141 }
-  block 64  start_pc=0
+    terminator Bz { cond=v1140, target=b53, fall=b87 }
+  block 53  start_pc=0
     v1149 Extend { value=v1127, kind=I32 }                 -> -
     v1150 BinopI { op=mul, lhs=v1127, rhs_imm=429496730 }  -> -
     v1151 BinopI { op=shru, lhs=v1132, rhs_imm=32 }        -> -
     v1152 Extend { value=v1133, kind=I32, nsw }            -> -
-    terminator Jmp(b65)
-  block 65  start_pc=0
-    v1126 Phi { incoming=[b62:v447, b64:v1137], kind=I64 } -> x1
-    v1127 Phi { incoming=[b62:v445, b64:v1133], kind=I64 } -> x0
+    terminator Jmp(b54)
+  block 54  start_pc=0
+    v1126 Phi { incoming=[b51:v447, b53:v1137], kind=I64 } -> x1
+    v1127 Phi { incoming=[b51:v445, b53:v1133], kind=I64 } -> x0
     v1128 Extend { value=v1127, kind=I32 }                 -> -
     v1129 BinopI { op=gt, lhs=v1127, rhs_imm=0 }           -> x2 [cmp32]
-    terminator Bz { cond=v1129, target=b66, fall=b63 }
-  block 66  start_pc=0
+    terminator Bz { cond=v1129, target=b55, fall=b52 }
+  block 55  start_pc=0
     v1141 Extend { value=v1126, kind=I32 }                 -> -
     v1142 BinopI { op=eq, lhs=v1126, rhs_imm=10 }          -> x0 [cmp32]
     v1143 Imm(0)                                           -> -
@@ -1692,15 +1444,15 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1145 BinopI { op=eq, lhs=v1142, rhs_imm=1 }           -> x0 [cmp32]
     v1146 Imm(0)                                           -> -
     v1147 Imm(0)                                           -> -
-    terminator Bz { cond=v1145, target=b77, fall=b67 }
-  block 67  start_pc=0
+    terminator Bz { cond=v1145, target=b66, fall=b56 }
+  block 56  start_pc=0
     v448 Imm(19)                                          -> -
     v449 Imm(9)                                           -> -
     v450 Imm(19)                                          -> x0
     v451 Imm(9)                                           -> -
     v452 Imm(0)                                           -> x1
-    terminator Jmp(b70)
-  block 68  start_pc=0
+    terminator Jmp(b59)
+  block 57  start_pc=0
     v1157 Extend { value=v1153, kind=I32 }                 -> -
     v1158 Extend { value=v1154, kind=I32 }                 -> -
     v1159 BinopI { op=mul, lhs=v1154, rhs_imm=429496730 }  -> x2
@@ -1712,20 +1464,20 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1165 Extend { value=v1164, kind=I32, nsw }            -> -
     v1166 Extend { value=v1164, kind=I32 }                 -> -
     v1167 BinopI { op=gt, lhs=v1164, rhs_imm=9 }           -> x0 [cmp32]
-    terminator Bz { cond=v1167, target=b69, fall=b140 }
-  block 69  start_pc=0
+    terminator Bz { cond=v1167, target=b58, fall=b86 }
+  block 58  start_pc=0
     v1180 Extend { value=v1154, kind=I32 }                 -> -
     v1181 BinopI { op=mul, lhs=v1154, rhs_imm=429496730 }  -> -
     v1182 BinopI { op=shru, lhs=v1159, rhs_imm=32 }        -> -
     v1183 Extend { value=v1160, kind=I32, nsw }            -> -
-    terminator Jmp(b70)
-  block 70  start_pc=0
-    v1153 Phi { incoming=[b67:v452, b69:v1164], kind=I64 } -> x1
-    v1154 Phi { incoming=[b67:v450, b69:v1160], kind=I64 } -> x0
+    terminator Jmp(b59)
+  block 59  start_pc=0
+    v1153 Phi { incoming=[b56:v452, b58:v1164], kind=I64 } -> x1
+    v1154 Phi { incoming=[b56:v450, b58:v1160], kind=I64 } -> x0
     v1155 Extend { value=v1154, kind=I32 }                 -> -
     v1156 BinopI { op=gt, lhs=v1154, rhs_imm=0 }           -> x2 [cmp32]
-    terminator Bz { cond=v1156, target=b71, fall=b68 }
-  block 71  start_pc=0
+    terminator Bz { cond=v1156, target=b60, fall=b57 }
+  block 60  start_pc=0
     v1168 Extend { value=v1153, kind=I32 }                 -> -
     v1169 BinopI { op=eq, lhs=v1153, rhs_imm=9 }           -> x0 [cmp32]
     v1170 Imm(0)                                           -> -
@@ -1737,15 +1489,15 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1176 Imm(0)                                           -> -
     v1177 Imm(0)                                           -> -
     v1178 Imm(0)                                           -> -
-    terminator Bnz { cond=v1169, target=b77, fall=b72 }   (low word)
-  block 72  start_pc=0
+    terminator Bnz { cond=v1169, target=b66, fall=b61 }   (low word)
+  block 61  start_pc=0
     v453 Imm(91)                                          -> -
     v454 Imm(1)                                           -> -
     v455 Imm(91)                                          -> x0
     v456 Imm(1)                                           -> -
     v457 Imm(0)                                           -> x1
-    terminator Jmp(b75)
-  block 73  start_pc=0
+    terminator Jmp(b64)
+  block 62  start_pc=0
     v1188 Extend { value=v1184, kind=I32 }                 -> -
     v1189 Extend { value=v1185, kind=I32 }                 -> -
     v1190 BinopI { op=mul, lhs=v1185, rhs_imm=429496730 }  -> x2
@@ -1757,20 +1509,20 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1196 Extend { value=v1195, kind=I32, nsw }            -> -
     v1197 Extend { value=v1195, kind=I32 }                 -> -
     v1198 BinopI { op=gt, lhs=v1195, rhs_imm=1 }           -> x0 [cmp32]
-    terminator Bz { cond=v1198, target=b74, fall=b139 }
-  block 74  start_pc=0
+    terminator Bz { cond=v1198, target=b63, fall=b85 }
+  block 63  start_pc=0
     v1213 Extend { value=v1185, kind=I32 }                 -> -
     v1214 BinopI { op=mul, lhs=v1185, rhs_imm=429496730 }  -> -
     v1215 BinopI { op=shru, lhs=v1190, rhs_imm=32 }        -> -
     v1216 Extend { value=v1191, kind=I32, nsw }            -> -
-    terminator Jmp(b75)
-  block 75  start_pc=0
-    v1184 Phi { incoming=[b72:v457, b74:v1195], kind=I64 } -> x1
-    v1185 Phi { incoming=[b72:v455, b74:v1191], kind=I64 } -> x0
+    terminator Jmp(b64)
+  block 64  start_pc=0
+    v1184 Phi { incoming=[b61:v457, b63:v1195], kind=I64 } -> x1
+    v1185 Phi { incoming=[b61:v455, b63:v1191], kind=I64 } -> x0
     v1186 Extend { value=v1185, kind=I32 }                 -> -
     v1187 BinopI { op=gt, lhs=v1185, rhs_imm=0 }           -> x2 [cmp32]
-    terminator Bz { cond=v1187, target=b76, fall=b73 }
-  block 76  start_pc=0
+    terminator Bz { cond=v1187, target=b65, fall=b62 }
+  block 65  start_pc=0
     v1199 Extend { value=v1184, kind=I32 }                 -> -
     v1200 BinopI { op=eq, lhs=v1184, rhs_imm=1 }           -> x0 [cmp32]
     v1201 Imm(0)                                           -> -
@@ -1784,224 +1536,150 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v1209 Imm(0)                                           -> -
     v1210 Imm(0)                                           -> -
     v1211 Imm(0)                                           -> -
-    terminator Bz { cond=v1200, target=b78, fall=b77 }   (low word)
-  block 77  start_pc=0
+    terminator Bz { cond=v1200, target=b67, fall=b66 }   (low word)
+  block 66  start_pc=0
     v458 Imm(10)                                          -> x3
     v459 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 78  start_pc=0
-    terminator Jmp(b79)
-  block 79  start_pc=0
-    v460 Phi { incoming=[b78:v438, b142:v438, b139:v438], kind=I64 } -> x3
+    terminator Jmp(b40)
+  block 67  start_pc=0
+    terminator Jmp(b68)
+  block 68  start_pc=0
+    v460 Phi { incoming=[b67:v438, b88:v438, b85:v438], kind=I64 } -> x3
     v461 Imm(0)                                           -> -
     v462 Extend { value=v460, kind=I32 }                  -> -
     v463 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
     v464 Imm(0)                                           -> -
-    terminator Bnz { cond=v460, target=b138, fall=b80 }   (low word)
-  block 80  start_pc=0
     v465 Imm(-5)                                          -> -
     v466 Imm(200)                                         -> -
-    v467 Call { target_pc=12, args=[v465, v466], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v468 Extend { value=v467, kind=I32 }                  -> -
-    v469 BinopI { op=eq, lhs=v467, rhs_imm=8 }            -> x0 [cmp32]
-    v470 BinopI { op=eq, lhs=v469, rhs_imm=0 }            -> - [cmp32]
+    v467 Imm(8)                                           -> -
+    v468 Imm(8)                                           -> -
+    v469 Imm(1)                                           -> -
+    v470 Imm(0)                                           -> -
     v471 Imm(0)                                           -> -
     v472 Imm(0)                                           -> -
     v473 Imm(0)                                           -> -
-    terminator Bnz { cond=v469, target=b82, fall=b81 }   (low word)
-  block 81  start_pc=0
-    v474 Imm(11)                                          -> x3
+    v474 Imm(0)                                           -> -
     v475 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 82  start_pc=0
-    terminator Jmp(b83)
-  block 83  start_pc=0
-    v476 Phi { incoming=[b82:v460, b138:v460], kind=I64 } -> x3
-    v477 Imm(0)                                           -> -
-    v478 Extend { value=v476, kind=I32 }                  -> -
-    v479 BinopI { op=eq, lhs=v476, rhs_imm=0 }            -> - [cmp32]
-    v480 Imm(0)                                           -> -
-    terminator Bnz { cond=v476, target=b137, fall=b84 }   (low word)
-  block 84  start_pc=0
-    v481 Imm(9)                                           -> -
-    v482 Imm(100)                                         -> -
-    v483 Call { target_pc=12, args=[v481, v482], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v484 Extend { value=v483, kind=I32 }                  -> -
-    v485 BinopI { op=eq, lhs=v483, rhs_imm=0 }            -> - [cmp32]
-    v486 BinopI { op=eq, lhs=v485, rhs_imm=0 }            -> - [cmp32]
+    v476 Extend { value=v460, kind=I32 }                  -> -
+    v477 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v478 Imm(0)                                           -> -
+    v479 Imm(9)                                           -> -
+    v480 Imm(100)                                         -> -
+    v481 Imm(0)                                           -> -
+    v482 Imm(0)                                           -> -
+    v483 Imm(1)                                           -> -
+    v484 Imm(0)                                           -> -
+    v485 Imm(0)                                           -> -
+    v486 Imm(0)                                           -> -
     v487 Imm(0)                                           -> -
     v488 Imm(0)                                           -> -
     v489 Imm(0)                                           -> -
-    terminator Bz { cond=v483, target=b86, fall=b85 }   (low word)
-  block 85  start_pc=0
-    v490 Imm(12)                                          -> x3
-    v491 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 86  start_pc=0
-    terminator Jmp(b87)
-  block 87  start_pc=0
-    v492 Phi { incoming=[b86:v476, b137:v476], kind=I64 } -> x3
-    v493 Imm(0)                                           -> -
-    v494 Extend { value=v492, kind=I32 }                  -> -
-    v495 BinopI { op=eq, lhs=v492, rhs_imm=0 }            -> - [cmp32]
-    v496 Imm(0)                                           -> -
-    terminator Bnz { cond=v492, target=b136, fall=b88 }   (low word)
-  block 88  start_pc=0
-    v497 Imm(100)                                         -> -
-    v498 Imm(101)                                         -> -
-    v499 Call { target_pc=12, args=[v497, v498], fixed_args=2, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v500 Extend { value=v499, kind=I32 }                  -> -
-    v501 BinopI { op=eq, lhs=v499, rhs_imm=1 }            -> x0 [cmp32]
-    v502 BinopI { op=eq, lhs=v501, rhs_imm=0 }            -> - [cmp32]
+    v490 Extend { value=v460, kind=I32 }                  -> -
+    v491 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v492 Imm(0)                                           -> -
+    v493 Imm(100)                                         -> -
+    v494 Imm(101)                                         -> -
+    v495 Imm(1)                                           -> -
+    v496 Imm(1)                                           -> -
+    v497 Imm(1)                                           -> -
+    v498 Imm(0)                                           -> -
+    v499 Imm(0)                                           -> -
+    v500 Imm(0)                                           -> -
+    v501 Imm(0)                                           -> -
+    v502 Imm(0)                                           -> -
     v503 Imm(0)                                           -> -
-    v504 Imm(0)                                           -> -
-    v505 Imm(0)                                           -> -
-    terminator Bnz { cond=v501, target=b90, fall=b89 }   (low word)
-  block 89  start_pc=0
-    v506 Imm(13)                                          -> x3
-    v507 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 90  start_pc=0
-    terminator Jmp(b91)
-  block 91  start_pc=0
-    v508 Phi { incoming=[b90:v492, b136:v492], kind=I64 } -> x3
-    v509 Imm(0)                                           -> -
-    v510 Extend { value=v508, kind=I32 }                  -> -
-    v511 BinopI { op=eq, lhs=v508, rhs_imm=0 }            -> - [cmp32]
+    v504 Extend { value=v460, kind=I32 }                  -> -
+    v505 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v506 Imm(0)                                           -> -
+    v507 Imm(1)                                           -> -
+    v508 Imm(1)                                           -> -
+    v509 Imm(1)                                           -> -
+    v510 Imm(1)                                           -> -
+    v511 Imm(0)                                           -> -
     v512 Imm(0)                                           -> -
-    terminator Bnz { cond=v508, target=b135, fall=b92 }   (low word)
-  block 92  start_pc=0
-    v513 Imm(1)                                           -> -
-    v514 Call { target_pc=14, args=[v513], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v515 Extend { value=v514, kind=I32 }                  -> -
-    v516 BinopI { op=eq, lhs=v514, rhs_imm=1 }            -> x0 [cmp32]
-    v517 Imm(0)                                           -> -
+    v513 Imm(4)                                           -> -
+    v514 Imm(10)                                          -> -
+    v515 Imm(10)                                          -> -
+    v516 Imm(1)                                           -> -
+    v517 Imm(1)                                           -> -
     v518 Imm(0)                                           -> -
-    terminator Bz { cond=v516, target=b95, fall=b93 }
-  block 93  start_pc=0
-    v519 Imm(4)                                           -> -
-    v520 Call { target_pc=14, args=[v519], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v521 Extend { value=v520, kind=I32 }                  -> -
-    v522 BinopI { op=eq, lhs=v520, rhs_imm=10 }           -> x0 [cmp32]
-    v523 BinopI { op=ne, lhs=v522, rhs_imm=0 }            -> - [cmp32]
-    v524 Imm(0)                                           -> -
-    v525 Imm(0)                                           -> -
-    v526 Imm(0)                                           -> -
-    v527 Imm(0)                                           -> -
+    v519 Imm(0)                                           -> -
+    v520 Imm(0)                                           -> -
+    v521 Imm(0)                                           -> -
+    v522 Imm(0)                                           -> -
+    v523 Imm(-3)                                          -> -
+    v524 Imm(-3)                                          -> -
+    v525 Imm(-3)                                          -> -
+    v526 Imm(1)                                           -> -
+    v527 Imm(1)                                           -> -
     v528 Imm(0)                                           -> -
-    terminator Bz { cond=v522, target=b95, fall=b94 }
-  block 94  start_pc=0
-    v529 Imm(-3)                                          -> -
-    v530 Call { target_pc=14, args=[v529], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v531 Extend { value=v530, kind=I32 }                  -> -
-    v532 BinopI { op=eq, lhs=v530, rhs_imm=-3 }           -> x0 [cmp32]
-    v533 BinopI { op=ne, lhs=v532, rhs_imm=0 }            -> - [cmp32]
+    v529 Imm(0)                                           -> -
+    v530 Imm(0)                                           -> -
+    v531 Imm(0)                                           -> -
+    v532 Imm(0)                                           -> -
+    v533 Imm(0)                                           -> -
     v534 Imm(0)                                           -> -
     v535 Imm(0)                                           -> -
     v536 Imm(0)                                           -> -
-    v537 BinopI { op=eq, lhs=v532, rhs_imm=0 }            -> - [cmp32]
-    v538 Imm(0)                                           -> -
+    v537 Extend { value=v460, kind=I32 }                  -> -
+    v538 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
     v539 Imm(0)                                           -> -
     v540 Imm(0)                                           -> -
-    terminator Bnz { cond=v532, target=b96, fall=b95 }   (low word)
-  block 95  start_pc=0
-    v541 Imm(14)                                          -> x3
-    v542 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 96  start_pc=0
-    terminator Jmp(b97)
-  block 97  start_pc=0
-    v543 Phi { incoming=[b96:v508, b135:v508], kind=I64 } -> x3
-    v544 Imm(0)                                           -> -
-    v545 Extend { value=v543, kind=I32 }                  -> -
-    v546 BinopI { op=eq, lhs=v543, rhs_imm=0 }            -> - [cmp32]
+    v541 Imm(7)                                           -> -
+    v542 Imm(3)                                           -> -
+    v543 Imm(203)                                         -> -
+    v544 Imm(203)                                         -> -
+    v545 Imm(1)                                           -> -
+    v546 Imm(0)                                           -> -
     v547 Imm(0)                                           -> -
-    terminator Bnz { cond=v543, target=b134, fall=b98 }   (low word)
-  block 98  start_pc=0
-    v548 ImmData(4)                                       -> -
-    v549 Imm(7)                                           -> -
-    v550 Imm(3)                                           -> -
-    v551 Call { target_pc=15, args=[v548, v549, v550, v549], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v552 Extend { value=v551, kind=I32 }                  -> -
-    v553 BinopI { op=eq, lhs=v551, rhs_imm=203 }          -> x0 [cmp32]
-    v554 BinopI { op=eq, lhs=v553, rhs_imm=0 }            -> - [cmp32]
+    v548 Imm(0)                                           -> -
+    v549 Imm(0)                                           -> -
+    v550 Imm(0)                                           -> -
+    v551 Imm(0)                                           -> -
+    v552 Extend { value=v460, kind=I32 }                  -> -
+    v553 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v554 Imm(0)                                           -> -
     v555 Imm(0)                                           -> -
-    v556 Imm(0)                                           -> -
+    v556 Imm(7)                                           -> -
     v557 Imm(0)                                           -> -
-    terminator Bnz { cond=v553, target=b100, fall=b99 }   (low word)
-  block 99  start_pc=0
-    v558 Imm(15)                                          -> x3
-    v559 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 100  start_pc=0
-    terminator Jmp(b101)
-  block 101  start_pc=0
-    v560 Phi { incoming=[b100:v543, b134:v543], kind=I64 } -> x3
-    v561 Imm(0)                                           -> -
-    v562 Extend { value=v560, kind=I32 }                  -> -
-    v563 BinopI { op=eq, lhs=v560, rhs_imm=0 }            -> - [cmp32]
+    v558 Imm(100)                                         -> -
+    v559 Imm(7)                                           -> -
+    v560 Imm(7)                                           -> -
+    v561 Imm(1)                                           -> -
+    v562 Imm(0)                                           -> -
+    v563 Imm(0)                                           -> -
     v564 Imm(0)                                           -> -
-    terminator Bnz { cond=v560, target=b133, fall=b102 }   (low word)
-  block 102  start_pc=0
-    v565 ImmData(4)                                       -> -
-    v566 Imm(7)                                           -> -
+    v565 Imm(0)                                           -> -
+    v566 Imm(0)                                           -> -
     v567 Imm(0)                                           -> -
-    v568 Imm(100)                                         -> -
-    v569 Call { target_pc=15, args=[v565, v566, v567, v568], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v570 Extend { value=v569, kind=I32 }                  -> -
-    v571 BinopI { op=eq, lhs=v569, rhs_imm=7 }            -> x0 [cmp32]
-    v572 BinopI { op=eq, lhs=v571, rhs_imm=0 }            -> - [cmp32]
-    v573 Imm(0)                                           -> -
+    v568 Extend { value=v460, kind=I32 }                  -> -
+    v569 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v570 Imm(0)                                           -> -
+    v571 Imm(0)                                           -> -
+    v572 Imm(0)                                           -> -
+    v573 Imm(100)                                         -> -
     v574 Imm(0)                                           -> -
     v575 Imm(0)                                           -> -
-    terminator Bnz { cond=v571, target=b104, fall=b103 }   (low word)
-  block 103  start_pc=0
-    v576 Imm(16)                                          -> x3
+    v576 Imm(1)                                           -> -
     v577 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 104  start_pc=0
-    terminator Jmp(b105)
-  block 105  start_pc=0
-    v578 Phi { incoming=[b104:v560, b133:v560], kind=I64 } -> x3
+    v578 Imm(0)                                           -> -
     v579 Imm(0)                                           -> -
-    v580 Extend { value=v578, kind=I32 }                  -> -
-    v581 BinopI { op=eq, lhs=v578, rhs_imm=0 }            -> - [cmp32]
+    v580 Imm(0)                                           -> -
+    v581 Imm(0)                                           -> -
     v582 Imm(0)                                           -> -
-    terminator Bnz { cond=v578, target=b132, fall=b106 }   (low word)
-  block 106  start_pc=0
-    v583 ImmData(4)                                       -> -
-    v584 Imm(0)                                           -> -
-    v585 Imm(100)                                         -> -
-    v586 Call { target_pc=15, args=[v583, v584, v584, v585], fixed_args=4, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v587 Extend { value=v586, kind=I32 }                  -> -
-    v588 BinopI { op=eq, lhs=v586, rhs_imm=0 }            -> - [cmp32]
-    v589 BinopI { op=eq, lhs=v588, rhs_imm=0 }            -> - [cmp32]
-    v590 Imm(0)                                           -> -
-    v591 Imm(0)                                           -> -
-    v592 Imm(0)                                           -> -
-    terminator Bz { cond=v586, target=b108, fall=b107 }   (low word)
-  block 107  start_pc=0
-    v593 Imm(17)                                          -> x3
-    v594 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 108  start_pc=0
-    terminator Jmp(b109)
-  block 109  start_pc=0
-    v595 Phi { incoming=[b108:v578, b132:v578], kind=I64 } -> x3
-    v596 Imm(0)                                           -> -
-    v597 Extend { value=v595, kind=I32 }                  -> -
-    v598 BinopI { op=eq, lhs=v595, rhs_imm=0 }            -> - [cmp32]
-    v599 Imm(0)                                           -> -
-    terminator Bnz { cond=v595, target=b131, fall=b110 }   (low word)
-  block 110  start_pc=0
+    v583 Extend { value=v460, kind=I32 }                  -> -
+    v584 BinopI { op=eq, lhs=v460, rhs_imm=0 }            -> - [cmp32]
+    v585 Imm(0)                                           -> -
+    terminator Bnz { cond=v460, target=b84, fall=b69 }   (low word)
+  block 69  start_pc=0
     v600 Imm(0)                                           -> -
     v601 Call { target_pc=16, args=[v600], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v602 Extend { value=v601, kind=I32 }                  -> -
     v603 BinopI { op=eq, lhs=v601, rhs_imm=7 }            -> x0 [cmp32]
     v604 Imm(0)                                           -> -
     v605 Imm(0)                                           -> -
-    terminator Bz { cond=v603, target=b113, fall=b111 }
-  block 111  start_pc=0
+    terminator Bz { cond=v603, target=b72, fall=b70 }
+  block 70  start_pc=0
     v606 Imm(1)                                           -> -
     v607 Call { target_pc=16, args=[v606], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v608 Extend { value=v607, kind=I32 }                  -> -
@@ -2012,8 +1690,8 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v613 Imm(0)                                           -> -
     v614 Imm(0)                                           -> -
     v615 Imm(0)                                           -> -
-    terminator Bz { cond=v609, target=b113, fall=b112 }
-  block 112  start_pc=0
+    terminator Bz { cond=v609, target=b72, fall=b71 }
+  block 71  start_pc=0
     v616 Imm(2)                                           -> -
     v617 Call { target_pc=16, args=[v616], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
     v618 Extend { value=v617, kind=I32 }                  -> -
@@ -2026,56 +1704,44 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v625 Imm(0)                                           -> -
     v626 Imm(0)                                           -> -
     v627 Imm(0)                                           -> -
-    terminator Bnz { cond=v619, target=b114, fall=b113 }   (low word)
-  block 113  start_pc=0
+    terminator Bnz { cond=v619, target=b73, fall=b72 }   (low word)
+  block 72  start_pc=0
     v628 Imm(18)                                          -> x3
     v629 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 114  start_pc=0
-    terminator Jmp(b115)
-  block 115  start_pc=0
-    v630 Phi { incoming=[b114:v595, b131:v595], kind=I64 } -> x3
+    terminator Jmp(b40)
+  block 73  start_pc=0
+    terminator Jmp(b74)
+  block 74  start_pc=0
+    v630 Phi { incoming=[b73:v460, b84:v460], kind=I64 }  -> x3
     v631 Imm(0)                                           -> -
     v632 Extend { value=v630, kind=I32 }                  -> -
     v633 BinopI { op=eq, lhs=v630, rhs_imm=0 }            -> - [cmp32]
     v634 Imm(0)                                           -> -
-    terminator Bnz { cond=v630, target=b130, fall=b116 }   (low word)
-  block 116  start_pc=0
     v635 Imm(1)                                           -> -
-    v636 Call { target_pc=17, args=[v635], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v637 Extend { value=v636, kind=I32 }                  -> -
-    v638 BinopI { op=eq, lhs=v636, rhs_imm=16 }           -> x0 [cmp32]
+    v636 Imm(16)                                          -> -
+    v637 Imm(16)                                          -> -
+    v638 Imm(1)                                           -> -
     v639 Imm(0)                                           -> -
     v640 Imm(0)                                           -> -
-    terminator Bz { cond=v638, target=b118, fall=b117 }
-  block 117  start_pc=0
     v641 Imm(0)                                           -> -
-    v642 Call { target_pc=17, args=[v641], fixed_args=1, fp_return=false, fp_arg_mask=0x0 } -> x0
-    v643 Extend { value=v642, kind=I32 }                  -> -
-    v644 BinopI { op=eq, lhs=v642, rhs_imm=6 }            -> x0 [cmp32]
-    v645 BinopI { op=ne, lhs=v644, rhs_imm=0 }            -> - [cmp32]
+    v642 Imm(6)                                           -> -
+    v643 Imm(6)                                           -> -
+    v644 Imm(1)                                           -> -
+    v645 Imm(1)                                           -> -
     v646 Imm(0)                                           -> -
     v647 Imm(0)                                           -> -
     v648 Imm(0)                                           -> -
-    v649 BinopI { op=eq, lhs=v644, rhs_imm=0 }            -> - [cmp32]
+    v649 Imm(0)                                           -> -
     v650 Imm(0)                                           -> -
     v651 Imm(0)                                           -> -
     v652 Imm(0)                                           -> -
-    terminator Bnz { cond=v644, target=b119, fall=b118 }   (low word)
-  block 118  start_pc=0
-    v653 Imm(19)                                          -> x3
+    v653 Imm(0)                                           -> -
     v654 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 119  start_pc=0
-    terminator Jmp(b120)
-  block 120  start_pc=0
-    v655 Phi { incoming=[b119:v630, b130:v630], kind=I64 } -> x3
-    v656 Imm(0)                                           -> -
-    v657 Extend { value=v655, kind=I32 }                  -> -
-    v658 BinopI { op=eq, lhs=v655, rhs_imm=0 }            -> - [cmp32]
-    v659 Imm(0)                                           -> -
-    terminator Bnz { cond=v655, target=b129, fall=b121 }   (low word)
-  block 121  start_pc=0
+    v655 Extend { value=v630, kind=I32 }                  -> -
+    v656 BinopI { op=eq, lhs=v630, rhs_imm=0 }            -> - [cmp32]
+    v657 Imm(0)                                           -> -
+    terminator Bnz { cond=v630, target=b83, fall=b75 }   (low word)
+  block 75  start_pc=0
     v660 Imm(4598175219545276416)                         -> d0
     v661 Call { target_pc=20, args=[v660], fixed_args=1, fp_return=true, fp_arg_mask=0x1 } -> d0
     v662 Imm(4610560118520545280)                         -> -
@@ -2084,21 +1750,21 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v665 Imm(0)                                           -> -
     v666 Imm(0)                                           -> -
     v667 Imm(0)                                           -> -
-    terminator Bnz { cond=v663, target=b123, fall=b122 }
-  block 122  start_pc=0
+    terminator Bnz { cond=v663, target=b77, fall=b76 }
+  block 76  start_pc=0
     v668 Imm(20)                                          -> x3
     v669 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 123  start_pc=0
-    terminator Jmp(b124)
-  block 124  start_pc=0
-    v670 Phi { incoming=[b123:v655, b129:v655], kind=I64 } -> x3
+    terminator Jmp(b40)
+  block 77  start_pc=0
+    terminator Jmp(b78)
+  block 78  start_pc=0
+    v670 Phi { incoming=[b77:v630, b83:v630], kind=I64 }  -> x3
     v671 Imm(0)                                           -> -
     v672 Extend { value=v670, kind=I32 }                  -> -
     v673 BinopI { op=eq, lhs=v670, rhs_imm=0 }            -> - [cmp32]
     v674 Imm(0)                                           -> -
-    terminator Bnz { cond=v670, target=b128, fall=b125 }   (low word)
-  block 125  start_pc=0
+    terminator Bnz { cond=v670, target=b82, fall=b79 }   (low word)
+  block 79  start_pc=0
     v675 Imm(1056964608)                                  -> d0 [f32]
     v676 Call { target_pc=21, args=[v675], fixed_args=1, fp_return=true, fp_arg_mask=0x1 } -> d0 [f32]
     v677 Imm(1067450368)                                  -> - [f32]
@@ -2107,56 +1773,32 @@ fn ent_pc=22 n_params=0 variadic=false locals=0
     v680 Imm(0)                                           -> -
     v681 Imm(0)                                           -> -
     v682 Imm(0)                                           -> -
-    terminator Bnz { cond=v678, target=b127, fall=b126 }
-  block 126  start_pc=0
+    terminator Bnz { cond=v678, target=b81, fall=b80 }
+  block 80  start_pc=0
     v683 Imm(21)                                          -> x3
     v684 Imm(0)                                           -> -
-    terminator Jmp(b43)
-  block 127  start_pc=0
-    terminator Jmp(b43)
-  block 128  start_pc=0
-    terminator Jmp(b43)
-  block 129  start_pc=0
-    terminator Jmp(b124)
-  block 130  start_pc=0
-    terminator Jmp(b120)
-  block 131  start_pc=0
-    terminator Jmp(b115)
-  block 132  start_pc=0
-    terminator Jmp(b109)
-  block 133  start_pc=0
-    terminator Jmp(b105)
-  block 134  start_pc=0
-    terminator Jmp(b101)
-  block 135  start_pc=0
-    terminator Jmp(b97)
-  block 136  start_pc=0
-    terminator Jmp(b91)
-  block 137  start_pc=0
-    terminator Jmp(b87)
-  block 138  start_pc=0
-    terminator Jmp(b83)
-  block 139  start_pc=0
+    terminator Jmp(b40)
+  block 81  start_pc=0
+    terminator Jmp(b40)
+  block 82  start_pc=0
+    terminator Jmp(b40)
+  block 83  start_pc=0
+    terminator Jmp(b78)
+  block 84  start_pc=0
+    terminator Jmp(b74)
+  block 85  start_pc=0
     v1212 Imm(0)                                           -> -
-    terminator Jmp(b79)
-  block 140  start_pc=0
+    terminator Jmp(b68)
+  block 86  start_pc=0
     v1179 Imm(0)                                           -> -
-    terminator Jmp(b72)
-  block 141  start_pc=0
-    v1148 Imm(0)                                           -> -
-    terminator Jmp(b77)
-  block 142  start_pc=0
-    terminator Jmp(b79)
-  block 143  start_pc=0
     terminator Jmp(b61)
-  block 144  start_pc=0
-    terminator Jmp(b57)
-  block 145  start_pc=0
-    terminator Jmp(b53)
-  block 146  start_pc=0
-    terminator Jmp(b24)
-  block 147  start_pc=0
-    terminator Jmp(b24)
+  block 87  start_pc=0
+    v1148 Imm(0)                                           -> -
+    terminator Jmp(b66)
+  block 88  start_pc=0
+    terminator Jmp(b68)
+  block 89  start_pc=0
+    terminator Jmp(b50)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

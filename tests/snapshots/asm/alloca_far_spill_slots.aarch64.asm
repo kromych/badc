@@ -137,86 +137,26 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
 
-<expect>:
-               	add	x1, x0, x0, lsl #1
-               	add	x2, x0, x0, lsl #2
-               	add	x4, x1, x2
-               	mov	x17, #0x7               // =7
-               	mul	x3, x0, x17
-               	add	x5, x4, x3
-               	mov	x17, #0xb               // =11
-               	mul	x4, x0, x17
-               	add	x6, x5, x4
-               	mov	x17, #0xd               // =13
-               	mul	x5, x0, x17
-               	add	x7, x6, x5
-               	add	x6, x0, x0, lsl #4
-               	add	x8, x7, x6
-               	mov	x17, #0x13              // =19
-               	mul	x7, x0, x17
-               	add	x9, x8, x7
-               	mov	x17, #0x17              // =23
-               	mul	x8, x0, x17
-               	add	x10, x9, x8
-               	mov	x17, #0x1d              // =29
-               	mul	x9, x0, x17
-               	add	x11, x10, x9
-               	mov	x17, #0x1f              // =31
-               	mul	x10, x0, x17
-               	add	x12, x11, x10
-               	mov	x17, #0x25              // =37
-               	mul	x11, x0, x17
-               	add	x13, x12, x11
-               	mov	x17, #0x29              // =41
-               	mul	x12, x0, x17
-               	add	x14, x13, x12
-               	mov	x17, #0x2b              // =43
-               	mul	x13, x0, x17
-               	add	x15, x14, x13
-               	mov	x17, #0x2f              // =47
-               	mul	x14, x0, x17
-               	add	x15, x15, x14
-               	mov	x17, #0x35              // =53
-               	mul	x0, x0, x17
-               	add	x15, x15, x0
-               	madd	x1, x1, x2, x15
-               	madd	x1, x3, x4, x1
-               	madd	x1, x5, x6, x1
-               	madd	x1, x7, x8, x1
-               	madd	x1, x9, x10, x1
-               	madd	x1, x11, x12, x1
-               	madd	x1, x13, x14, x1
-               	add	x0, x1, x0
-               	add	x0, x0, #0x3
-               	ret
-
 <main>:
-               	str	x20, [sp, #-0x20]!
-               	stp	x29, x30, [sp, #0x10]
-               	add	x29, sp, #0x10
+               	stp	x29, x30, [sp, #-0x10]!
+               	mov	x29, sp
                	mov	x0, #0x2                // =2
                	bl	<addr>
-               	mov	x20, x0
-               	mov	x0, #0x2                // =2
-               	bl	<addr>
-               	cmp	x20, x0
+               	mov	x17, #0x546f            // =21615
+               	cmp	x0, x17
                	b.eq	<addr>
                	mov	x0, #0x1                // =1
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
+               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x9                // =9
                	bl	<addr>
-               	mov	x20, x0
-               	mov	x0, #0x9                // =9
-               	bl	<addr>
-               	cmp	x20, x0
+               	mov	x17, #0x7866            // =30822
+               	movk	x17, #0x6, lsl #16
+               	cmp	x0, x17
                	b.eq	<addr>
                	mov	x0, #0x2                // =2
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
+               	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	x0, #0x0                // =0
-               	ldp	x29, x30, [sp, #0x10]
-               	ldr	x20, [sp], #0x20
+               	ldp	x29, x30, [sp], #0x10
                	ret

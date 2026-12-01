@@ -6062,10 +6062,35 @@ Disassembly of section .text:
                	mov	w3, w1
                	ubfx	x3, x3, #7, #8
                	strb	w3, [x2, x0]
-               	add	x0, x0, #0x1
+               	add	x3, x0, #0x1
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #7, #8
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x2
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #7, #8
+               	strb	w4, [x2, x3]
+               	add	x3, x0, #0x3
+               	eor	x1, x1, x1, lsl #13
+               	mov	w1, w1
+               	eor	x1, x1, x1, lsr #17
+               	eor	x1, x1, x1, lsl #5
+               	mov	w4, w1
+               	ubfx	x4, x4, #7, #8
+               	strb	w4, [x2, x3]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lo	<addr>
                	mov	x28, #0x0               // =0
+               	sub	x24, x29, #0x20
                	mov	x22, x28
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
@@ -6075,37 +6100,36 @@ Disassembly of section .text:
                	mov	x23, #0x0               // =0
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	add	x24, x0, x23, lsl #4
+               	add	x25, x0, x23, lsl #4
                	add	x1, x23, #0x1
                	and	x1, x1, #0x3
-               	add	x25, x0, x1, lsl #4
+               	add	x26, x0, x1, lsl #4
                	add	x1, x23, #0x2
                	and	x1, x1, #0x3
-               	add	x26, x0, x1, lsl #4
+               	add	x27, x0, x1, lsl #4
                	sub	x0, x29, #0x40
                	stp	xzr, xzr, [x0]
                	stp	xzr, xzr, [x0, #0x10]
                	ldr	x4, [x21]
-               	mov	x1, x24
-               	mov	x3, x26
-               	mov	x2, x25
+               	mov	x1, x25
+               	mov	x3, x27
+               	mov	x2, x26
                	blr	x4
                	ldrsw	x0, [x21, #0x1c]
                	ldrsw	x1, [x21, #0x20]
                	mul	x0, x0, x1
                	sxtw	x2, w0
-               	mov	x1, x24
-               	sub	x0, x29, #0x20
+               	mov	x0, x24
+               	mov	x1, x25
                	bl	<addr>
-               	sub	x0, x29, #0x20
                	ldrsw	x1, [x21, #0x1c]
                	ldrsw	x2, [x21, #0x20]
-               	mul	x3, x1, x2
-               	sxtw	x3, w3
-               	add	x0, x0, x3
+               	mul	x0, x1, x2
+               	sxtw	x0, w0
+               	add	x0, x24, x0
                	mul	x1, x1, x2
                	sxtw	x2, w1
-               	mov	x1, x25
+               	mov	x1, x26
                	bl	<addr>
                	mov	x20, #0x0               // =0
                	b	<addr>
@@ -6117,7 +6141,6 @@ Disassembly of section .text:
                	b.ge	<addr>
                	ldr	x3, [x21, #0x8]
                	cbz	x3, <addr>
-               	sub	x27, x29, #0x20
                	sdiv	w0, w20, w0
                	ldrsw	x1, [x21, #0x1c]
                	ldrsw	x2, [x21, #0x14]
@@ -6126,7 +6149,7 @@ Disassembly of section .text:
                	sdiv	w17, w20, w1
                	msub	w2, w17, w1, w20
                	madd	x0, x0, x1, x2
-               	ldrb	w0, [x27, w0, sxtw]
+               	ldrb	w0, [x24, w0, sxtw]
                	sub	x1, x29, #0x40
                	ldrb	w1, [x1, x20]
                	cmp	w1, w0
@@ -6134,11 +6157,11 @@ Disassembly of section .text:
                	ldrsw	x0, [x21, #0x10]
                	orr	x22, x22, x0
                	b	<addr>
-               	ldrb	w0, [x24, x20]
-               	ldrb	w1, [x25, x20]
+               	ldrb	w0, [x25, x20]
+               	ldrb	w1, [x26, x20]
                	and	x1, x0, x1
                	mvn	x0, x0
-               	ldrb	w2, [x26, x20]
+               	ldrb	w2, [x27, x20]
                	and	x0, x0, x2
                	orr	x0, x1, x0
                	b	<addr>

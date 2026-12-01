@@ -320,29 +320,6 @@ Disassembly of section .text:
                	bl	<addr>
                	cmp	x0, #0xc35
                	b.eq	<addr>
-               	mov	x0, #0x7                // =7
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	bl	<addr>
-               	mov	x17, #0x15b3            // =5555
-               	cmp	x0, x17
-               	b.eq	<addr>
-               	mov	x0, #0x8                // =8
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x4                // =4
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
-               	cmp	x0, #0xc35
-               	b.eq	<addr>
-               	mov	x0, #0x9                // =9
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0x4                // =4
-               	mov	x1, #0x3                // =3
-               	bl	<addr>
-               	cmp	x0, #0xc35
-               	b.eq	<addr>
                	mov	x0, #0xa                // =10
                	ldp	x29, x30, [sp], #0x10
                	ret

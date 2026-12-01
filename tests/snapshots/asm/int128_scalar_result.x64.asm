@@ -278,8 +278,7 @@ Disassembly of section .text:
                	testq	%rcx, %rcx
                	setne	%cl
                	movzbq	%cl, %rcx
-               	incq	%rcx
-               	movl	0x20(%rsp,%rcx,4), %eax
+               	movl	0x24(%rsp,%rcx,4), %eax
                	cmpl	$0x1e, %eax
                	je	<addr>
                	movl	$0xb, %eax
@@ -306,7 +305,7 @@ Disassembly of section .text:
                	setb	%dil
                	movzbq	%dil, %rdi
                	andq	%rdi, %rsi
-               	nop
+               	nopl	(%rax)
                	testq	%rsi, %rsi
                	jne	<addr>
                	cmpl	$0x5, %edx

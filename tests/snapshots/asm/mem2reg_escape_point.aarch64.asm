@@ -19,10 +19,6 @@ Disassembly of section .text:
                	str	w1, [x0]
                	ret
 
-<noise>:
-               	mov	x0, #0x1e               // =30
-               	ret
-
 <main>:
                	stp	x29, x30, [sp, #-0x10]!
                	mov	x29, sp
@@ -60,15 +56,6 @@ Disassembly of section .text:
                	cmp	w0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x3                // =3
-               	add	sp, sp, #0x10
-               	ldp	x29, x30, [sp], #0x10
-               	ret
-               	mov	x0, #0xa                // =10
-               	bl	<addr>
-               	sub	x0, x0, #0xa
-               	cmp	w0, #0x14
-               	b.eq	<addr>
-               	mov	x0, #0x4                // =4
                	add	sp, sp, #0x10
                	ldp	x29, x30, [sp], #0x10
                	ret

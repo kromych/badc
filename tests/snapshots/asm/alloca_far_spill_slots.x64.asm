@@ -137,89 +137,22 @@ Disassembly of section .text:
                	leave
                	retq
 
-<expect>:
-               	pushq	%r14
-               	pushq	%r13
-               	pushq	%r12
-               	pushq	%rbx
-               	leaq	(%rdi,%rdi,2), %rax
-               	leaq	(%rdi,%rdi,4), %r9
-               	leaq	(%rax,%r9), %rdx
-               	imulq	$0x7, %rdi, %rcx
-               	addq	%rcx, %rdx
-               	imulq	$0xb, %rdi, %r10
-               	leaq	(%rdx,%r10), %rsi
-               	imulq	$0xd, %rdi, %rdx
-               	addq	%rdx, %rsi
-               	imulq	$0x11, %rdi, %r11
-               	leaq	(%rsi,%r11), %r8
-               	imulq	$0x13, %rdi, %rsi
-               	addq	%rsi, %r8
-               	imulq	$0x17, %rdi, %rbx
-               	leaq	(%r8,%rbx), %r12
-               	imulq	$0x1d, %rdi, %r8
-               	leaq	(%r12,%r8), %r13
-               	imulq	$0x1f, %rdi, %r12
-               	addq	%r12, %r13
-               	imulq	$0x25, %rdi, %r14
-               	addq	%r14, %r13
-               	imulq	$0x29, %rdi, %r14
-               	addq	%r14, %r13
-               	imulq	$0x2b, %rdi, %r14
-               	addq	%r14, %r13
-               	imulq	$0x2f, %rdi, %r14
-               	addq	%r14, %r13
-               	imulq	$0x35, %rdi, %r14
-               	addq	%r14, %r13
-               	imulq	%r9, %rax
-               	addq	%r13, %rax
-               	imulq	%r10, %rcx
-               	addq	%rcx, %rax
-               	imulq	%r11, %rdx
-               	addq	%rdx, %rax
-               	imulq	%rbx, %rsi
-               	addq	%rsi, %rax
-               	imulq	%r12, %r8
-               	leaq	(%rax,%r8), %rcx
-               	imulq	$0x25, %rdi, %rax
-               	imulq	$0x29, %rdi, %rdx
-               	imulq	%rdx, %rax
-               	addq	%rax, %rcx
-               	imulq	$0x2b, %rdi, %rax
-               	imulq	$0x2f, %rdi, %rdx
-               	imulq	%rdx, %rax
-               	addq	%rcx, %rax
-               	imulq	$0x35, %rdi, %rcx
-               	addq	%rcx, %rax
-               	addq	$0x3, %rax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	popq	%r14
-               	retq
-
 <main>:
-               	pushq	%rbx
+               	pushq	%rax
                	movl	$0x2, %edi
                	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x2, %edi
-               	callq	<addr>
-               	cmpq	%rax, %rbx
+               	cmpq	$0x546f, %rax           # imm = 0x546F
                	je	<addr>
                	movl	$0x1, %eax
-               	popq	%rbx
+               	popq	%r11
                	retq
                	movl	$0x9, %edi
                	callq	<addr>
-               	movq	%rax, %rbx
-               	movl	$0x9, %edi
-               	callq	<addr>
-               	cmpq	%rax, %rbx
+               	cmpq	$0x67866, %rax          # imm = 0x67866
                	je	<addr>
                	movl	$0x2, %eax
-               	popq	%rbx
+               	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	popq	%rbx
+               	popq	%r11
                	retq

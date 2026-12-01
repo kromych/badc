@@ -21,7 +21,6 @@ Disassembly of section .text:
 
 <main>:
                	paciasp
-               	mov	x0, #0x14               // =20
-               	mov	x1, #0x2                // =2
+               	mov	x0, #0x2a               // =42
                	autiasp
-               	b	<addr>
+               	ret

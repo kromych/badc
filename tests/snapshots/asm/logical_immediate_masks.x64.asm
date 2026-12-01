@@ -482,48 +482,6 @@ Disassembly of section .text:
                	popq	%r13
                	addq	$0x60, %rsp
                	retq
-               	movabsq	$0x123456789abcdef, %rdi # imm = 0x123456789ABCDEF
-               	callq	<addr>
-               	cmpq	$0xef, %rax
-               	je	<addr>
-               	movl	$0x16, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	addq	$0x60, %rsp
-               	retq
-               	movabsq	$0x123456789abcdef, %rdi # imm = 0x123456789ABCDEF
-               	callq	<addr>
-               	movabsq	$-0xe0c0a0806040201, %r11 # imm = 0xF1F3F5F7F9FBFDFF
-               	cmpq	%r11, %rax
-               	je	<addr>
-               	movl	$0x17, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	addq	$0x60, %rsp
-               	retq
-               	movabsq	$0x123456789abcdef, %rdi # imm = 0x123456789ABCDEF
-               	callq	<addr>
-               	movabsq	$-0x7edcba9876543211, %r11 # imm = 0x8123456789ABCDEF
-               	cmpq	%r11, %rax
-               	je	<addr>
-               	movl	$0x18, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	addq	$0x60, %rsp
-               	retq
-               	movl	$0x89abcdef, %edi       # imm = 0x89ABCDEF
-               	callq	<addr>
-               	cmpl	$0x90b0d0f, %eax        # imm = 0x90B0D0F
-               	je	<addr>
-               	movl	$0x19, %eax
-               	popq	%rbx
-               	popq	%r12
-               	popq	%r13
-               	addq	$0x60, %rsp
-               	retq
                	leaq	0x28(%rsp), %rdi
                	leaq	<rip>, %rax
                	movl	(%rax), %r10d

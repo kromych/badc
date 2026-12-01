@@ -31,9 +31,25 @@ Disassembly of section .text:
                	leaq	(%rsp), %rcx
                	movq	%rax, %rdx
                	shlq	$0x2, %rdx
+               	addq	%rcx, %rdx
+               	movl	$0x0, (%rdx)
+               	leaq	0x1(%rax), %rdx
+               	shlq	$0x2, %rdx
                	addq	%rdx, %rcx
                	movl	$0x0, (%rcx)
-               	incq	%rax
+               	leaq	0x2(%rax), %rcx
+               	leaq	(%rsp), %rdx
+               	shlq	$0x2, %rcx
+               	addq	%rdx, %rcx
+               	movl	$0x0, (%rcx)
+               	leaq	0x3(%rax), %rcx
+               	shlq	$0x2, %rcx
+               	addq	%rcx, %rdx
+               	movw	$0x0, (%rdx)
+               	leaq	(%rsp), %rdx
+               	addq	%rdx, %rcx
+               	movw	$0x0, 0x2(%rcx)
+               	addq	$0x4, %rax
                	cmpl	$0x100, %eax            # imm = 0x100
                	jl	<addr>
                	movl	$0x101234, 0x14(%rsp)   # imm = 0x101234
@@ -48,7 +64,6 @@ Disassembly of section .text:
                	addq	$0x2, %rdx
                	movl	%edx, 0x8(%rcx)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0xa, %eax
                	jl	<addr>
                	movl	0x3dc(%rsp), %eax
@@ -62,22 +77,19 @@ Disassembly of section .text:
                	addq	$0x408, %rsp            # imm = 0x408
                	retq
                	xorl	%eax, %eax
-               	leaq	0x3e0(%rsp), %rsi
+               	leaq	0x3e0(%rsp), %rcx
                	movq	%rax, %rdx
                	shlq	$0x2, %rdx
-               	leaq	0x41(%rax), %rcx
-               	movb	%cl, 0x3e0(%rsp,%rdx)
-               	addq	%rdx, %rsi
-               	leaq	0x1(%rcx), %rdi
-               	movb	%dil, 0x1(%rsi)
-               	leaq	0x2(%rcx), %rdi
-               	movb	%dil, 0x2(%rsi)
-               	leaq	0x3e0(%rsp), %rsi
-               	addq	%rsi, %rdx
-               	addq	$0x3, %rcx
-               	movb	%cl, 0x3(%rdx)
+               	leaq	0x41(%rax), %rsi
+               	movb	%sil, 0x3e0(%rsp,%rdx)
+               	addq	%rdx, %rcx
+               	leaq	0x42(%rax), %rdx
+               	movb	%dl, 0x1(%rcx)
+               	leaq	0x43(%rax), %rdx
+               	movb	%dl, 0x2(%rcx)
+               	leaq	0x44(%rax), %rdx
+               	movb	%dl, 0x3(%rcx)
                	incq	%rax
-               	nopl	(%rax)
                	cmpl	$0x8, %eax
                	jl	<addr>
                	movsbq	0x3ec(%rsp), %rax

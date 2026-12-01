@@ -513,11 +513,11 @@ fn ent_pc=4 n_params=2 variadic=false locals=14
     v412 LoadIndexed { base=v200, index=v397, scale=8, kind=I64 } -> x1
     v413 LocalAddr(-14)                                   -> -
     v414 Extend { value=v397, kind=I32 }                  -> -
-    v415 BinopI { op=sub, lhs=v397, rhs_imm=1 }           -> x7
+    v415 BinopI { op=sub, lhs=v397, rhs_imm=1 }           -> -
     v416 Extend { value=v415, kind=I32, nsw }             -> -
     v417 BinopI { op=shl, lhs=v415, rhs_imm=3 }           -> -
     v418 Binop { op=add, lhs=v200, rhs=v417 }             -> -
-    v419 LoadIndexed { base=v200, index=v415, scale=8, kind=I64 } -> x7
+    v419 LoadIndexed { base=v200, index=v397, scale=8, disp=-8, kind=I64 } -> x7
     v420 Binop { op=xor, lhs=v412, rhs=v419 }             -> x1
     v421 Imm(0)                                           -> -
     terminator Jmp(b4)
@@ -529,11 +529,11 @@ fn ent_pc=4 n_params=2 variadic=false locals=14
     v426 LoadIndexed { base=v422, index=v397, scale=8, kind=I64 } -> x7
     v427 LocalAddr(-14)                                   -> -
     v428 Extend { value=v397, kind=I32 }                  -> -
-    v429 BinopI { op=sub, lhs=v397, rhs_imm=1 }           -> x8
+    v429 BinopI { op=sub, lhs=v397, rhs_imm=1 }           -> -
     v430 Extend { value=v429, kind=I32, nsw }             -> -
     v431 BinopI { op=shl, lhs=v429, rhs_imm=3 }           -> -
     v432 Binop { op=add, lhs=v422, rhs=v431 }             -> -
-    v433 LoadIndexed { base=v422, index=v429, scale=8, kind=I64 } -> x1
+    v433 LoadIndexed { base=v422, index=v397, scale=8, disp=-8, kind=I64 } -> x1
     v434 Binop { op=add, lhs=v426, rhs=v433 }             -> x1
     v435 Imm(0)                                           -> -
     terminator Jmp(b4)

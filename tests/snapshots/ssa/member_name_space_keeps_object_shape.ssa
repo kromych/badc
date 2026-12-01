@@ -509,7 +509,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v492 Imm(1)                                           -> -
     v493 Imm(1)                                           -> -
     v494 Imm(1)                                           -> -
-    v495 ImmData(112)                                     -> x1
+    v495 ImmData(112)                                     -> -
     v496 Imm(2)                                           -> -
     v497 Imm(32)                                          -> -
     v498 BinopI { op=add, lhs=v495, rhs_imm=32 }          -> -
@@ -537,7 +537,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v520 Imm(20)                                          -> -
     v521 Imm(22)                                          -> -
     v522 Imm(22)                                          -> -
-    v523 Imm(98784247830)                                 -> x2
+    v523 Imm(98784247830)                                 -> x1
     v524 Imm(2)                                           -> -
     v525 Imm(3)                                           -> -
     v526 Imm(3)                                           -> -
@@ -579,8 +579,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
     v560 Imm(0)                                           -> -
     v561 Imm(4)                                           -> -
     v562 BinopI { op=add, lhs=v495, rhs_imm=4 }           -> -
-    v563 Load { addr=v495, disp=4, kind=I32 pc_rel }      -> x2
-    v564 BinopI { op=ne, lhs=v563, rhs_imm=1 }            -> x2 [cmp32]
+    v563 Load { addr=v495, disp=4, kind=I32 pc_rel }      -> x1
+    v564 BinopI { op=ne, lhs=v563, rhs_imm=1 }            -> x1 [cmp32]
     v565 Imm(0)                                           -> -
     v566 Imm(0)                                           -> -
     v567 Imm(0)                                           -> -
@@ -591,26 +591,18 @@ fn ent_pc=0 n_params=0 variadic=false locals=0
   block 9  start_pc=0
     v569 ImmData(112)                                     -> -
     v570 Imm(16)                                          -> -
-    v571 BinopI { op=add, lhs=v495, rhs_imm=16 }          -> x0
+    v571 BinopI { op=add, lhs=v569, rhs_imm=16 }          -> -
     v572 Imm(0)                                           -> -
-    v573 Binop { op=sub, lhs=v571, rhs=v495 }             -> x0
+    v573 Imm(16)                                          -> -
     v574 Imm(4)                                           -> -
-    v575 BinopI { op=shr, lhs=v573, rhs_imm=63 }          -> x1
-    v576 BinopI { op=shru, lhs=v575, rhs_imm=62 }         -> x1
-    v577 Binop { op=add, lhs=v573, rhs=v576 }             -> x0
-    v578 BinopI { op=shr, lhs=v577, rhs_imm=2 }           -> x0
-    v579 BinopI { op=ne, lhs=v578, rhs_imm=4 }            -> x0
+    v575 Imm(4)                                           -> -
+    v576 Imm(0)                                           -> -
+    v577 Imm(0)                                           -> -
+    v578 Imm(16)                                          -> -
+    v579 Imm(0)                                           -> -
     v580 Imm(0)                                           -> -
-    terminator Bnz { cond=v579, target=b11, fall=b10 }
-  block 10  start_pc=0
-    v581 Imm(16)                                          -> -
-    v582 Imm(0)                                           -> -
-    v583 Imm(0)                                           -> -
-    v584 Imm(0)                                           -> x0
-    terminator Return(v584)
-  block 11  start_pc=0
-    v585 Imm(6)                                           -> x0
-    terminator Return(v585)
+    v581 Imm(0)                                           -> x0
+    terminator Return(v581)
 ; --- SSA dump (ok=true) ent_pc=0 ---
 ; name=__c5_exit
 fn ent_pc=0 n_params=1 variadic=false locals=0

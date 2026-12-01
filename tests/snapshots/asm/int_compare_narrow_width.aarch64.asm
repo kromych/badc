@@ -133,7 +133,16 @@ Disassembly of section .text:
                	add	x3, x3, <lo12>
                	add	x4, x2, x2, lsl #1
                	str	w4, [x3, x2, lsl #2]
-               	add	x2, x2, #0x1
+               	add	x4, x2, #0x1
+               	add	x6, x4, x4, lsl #1
+               	str	w6, [x3, x4, lsl #2]
+               	add	x4, x2, #0x2
+               	add	x6, x4, x4, lsl #1
+               	str	w6, [x3, x4, lsl #2]
+               	add	x4, x2, #0x3
+               	add	x6, x4, x4, lsl #1
+               	str	w6, [x3, x4, lsl #2]
+               	add	x2, x2, #0x4
                	cmp	w2, #0x14
                	b.lt	<addr>
                	adrp	x2, <page>

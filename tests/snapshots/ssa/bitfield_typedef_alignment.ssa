@@ -198,26 +198,24 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v192 StoreLocal { off=-1, value=v191, kind=I64 }      -> -
     v193 Imm(-81985529205227520)                          -> -
     v194 LocalAddr(-1)                                    -> -
-    v195 LoadLocal { off=-1, kind=I8 }                    -> x1
-    v196 BinopI { op=ne, lhs=v195, rhs_imm=5 }            -> x1 [cmp32]
+    v195 LoadLocal { off=-1, kind=I8 }                    -> x0
+    v196 BinopI { op=ne, lhs=v195, rhs_imm=5 }            -> x0 [cmp32]
     v197 Imm(1)                                           -> -
     v198 Imm(0)                                           -> -
-    terminator Bnz { cond=v196, target=b3, fall=b1 }
+    terminator Bnz { cond=v196, target=b2, fall=b1 }
   block 1  start_pc=0
     v223 LocalAddr(-1)                                    -> -
     v224 LoadLocal { off=-1, kind=I64 }                   -> -
-    v225 BinopI { op=shr, lhs=v191, rhs_imm=8 }           -> x0
-    v226 BinopI { op=and, lhs=v225, rhs_imm=1099511627775 } -> -
-    v227 BinopI { op=shl, lhs=v225, rhs_imm=24 }          -> x0
-    v228 BinopI { op=shr, lhs=v227, rhs_imm=24 }          -> x0
-    v229 BinopI { op=ne, lhs=v228, rhs_imm=-4886718345 }  -> x0
-    v230 BinopI { op=ne, lhs=v229, rhs_imm=0 }            -> - [cmp32]
+    v225 BinopI { op=shr, lhs=v191, rhs_imm=8 }           -> -
+    v226 Imm(1094624909431)                               -> -
+    v227 Imm(-81985529205227520)                          -> -
+    v228 Imm(-4886718345)                                 -> -
+    v229 Imm(0)                                           -> -
+    v230 Imm(0)                                           -> -
     v231 Imm(0)                                           -> -
     v232 Imm(0)                                           -> -
     v233 Imm(0)                                           -> -
     v234 Imm(0)                                           -> -
-    terminator Bnz { cond=v229, target=b3, fall=b2 }
-  block 2  start_pc=0
     v235 LocalAddr(-1)                                    -> -
     v236 BinopI { op=add, lhs=v168, rhs_imm=6 }           -> -
     v237 LoadLocal { off=-1, disp=6, kind=I8 }            -> x0
@@ -225,8 +223,8 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v239 Imm(0)                                           -> -
     v240 Imm(0)                                           -> -
     v241 Imm(0)                                           -> -
-    terminator Bz { cond=v238, target=b4, fall=b3 }
-  block 3  start_pc=0
+    terminator Bz { cond=v238, target=b3, fall=b2 }
+  block 2  start_pc=0
     v242 Imm(13)                                          -> x0
     v243 LifetimeEnd(0)                                   -> -
     v244 LifetimeEnd(0)                                   -> -
@@ -236,7 +234,7 @@ fn ent_pc=0 n_params=0 variadic=false locals=1
     v248 LifetimeEnd(0)                                   -> -
     v249 LifetimeEnd(0)                                   -> -
     terminator Return(v242)
-  block 4  start_pc=0
+  block 3  start_pc=0
     v250 Imm(0)                                           -> -
     v251 Imm(0)                                           -> -
     v252 Imm(0)                                           -> -

@@ -30,7 +30,34 @@ Disassembly of section .text:
                	add	x5, x5, #0x5
                	and	x5, x5, #0xff
                	strb	w5, [x4, x0]
-               	add	x0, x0, #0x1
+               	add	x5, x0, #0x1
+               	mul	x6, x5, x1
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
+               	mul	x6, x5, x2
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x4, x5]
+               	add	x5, x0, #0x2
+               	mul	x6, x5, x1
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
+               	mul	x6, x5, x2
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x4, x5]
+               	add	x5, x0, #0x3
+               	mul	x6, x5, x1
+               	add	x6, x6, #0x1
+               	and	x6, x6, #0xff
+               	strb	w6, [x3, x5]
+               	mul	x6, x5, x2
+               	add	x6, x6, #0x5
+               	and	x6, x6, #0xff
+               	strb	w6, [x4, x5]
+               	add	x0, x0, #0x4
                	cmp	w0, #0x40
                	b.lo	<addr>
                	sub	x3, x29, #0x40

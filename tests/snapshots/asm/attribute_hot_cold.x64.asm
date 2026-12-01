@@ -39,13 +39,5 @@ Disassembly of section .text:
                	retq
 
 <main>:
-               	pushq	%rax
-               	callq	<addr>
-               	cmpl	$0x29, %eax
-               	je	<addr>
-               	movl	$0x3, %eax
-               	popq	%r11
-               	retq
                	xorl	%eax, %eax
-               	popq	%r11
                	retq

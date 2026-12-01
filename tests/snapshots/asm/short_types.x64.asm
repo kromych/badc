@@ -67,28 +67,15 @@ Disassembly of section .text:
                	retq
                	movl	$0x1, %edi
                	callq	<addr>
-               	movswq	%ax, %rcx
-               	movq	%rcx, %rax
-               	shlq	$0xe, %rax
                	movswq	%ax, %rax
-               	cmpl	$0x4000, %eax           # imm = 0x4000
+               	movq	%rax, %rcx
+               	shlq	$0xe, %rcx
+               	movswq	%cx, %rcx
+               	cmpl	$0x4000, %ecx           # imm = 0x4000
                	je	<addr>
                	movl	$0x8, %eax
                	addq	$0x18, %rsp
                	retq
-               	movq	%rcx, %rax
-               	shlq	$0x10, %rax
-               	andq	$0xffff, %rax           # imm = 0xFFFF
-               	leaq	-0x10000(%rax), %rdx
-               	testl	$0x8000, %eax           # imm = 0x8000
-               	cmovneq	%rdx, %rax
-               	movswq	%ax, %rax
-               	testl	%eax, %eax
-               	je	<addr>
-               	movl	$0x9, %eax
-               	addq	$0x18, %rsp
-               	retq
-               	movq	%rcx, %rax
                	shlq	$0xf, %rax
                	andq	$0xffff, %rax           # imm = 0xFFFF
                	leaq	-0x10000(%rax), %rcx

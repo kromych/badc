@@ -141,7 +141,16 @@ Disassembly of section .text:
                	leaq	<rip>, %rsi # <addr>
                	leaq	(%rdx,%rdx,2), %r8
                	movl	%r8d, (%rsi,%rdx,4)
-               	incq	%rdx
+               	leaq	0x1(%rdx), %r8
+               	leaq	(%r8,%r8,2), %r8
+               	movl	%r8d, 0x4(%rsi,%rdx,4)
+               	leaq	0x2(%rdx), %r8
+               	leaq	(%r8,%r8,2), %r8
+               	movl	%r8d, 0x8(%rsi,%rdx,4)
+               	leaq	0x3(%rdx), %r8
+               	leaq	(%r8,%r8,2), %r8
+               	movl	%r8d, 0xc(%rsi,%rdx,4)
+               	addq	$0x4, %rdx
                	cmpl	$0x14, %edx
                	jl	<addr>
                	leaq	<rip>, %rdx # <addr>

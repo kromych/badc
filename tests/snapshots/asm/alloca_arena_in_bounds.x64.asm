@@ -51,7 +51,13 @@ Disassembly of section .text:
                	movq	%rax, %rcx
                	movzbq	(%rbx,%rax), %rdx
                	addq	%rdx, %rcx
-               	incq	%rax
+               	movzbq	0x1(%rbx,%rax), %rdx
+               	addq	%rdx, %rcx
+               	movzbq	0x2(%rbx,%rax), %rdx
+               	addq	%rdx, %rcx
+               	movzbq	0x3(%rbx,%rax), %rdx
+               	addq	%rdx, %rcx
+               	addq	$0x4, %rax
                	cmpl	$0x1f40, %eax           # imm = 0x1F40
                	jl	<addr>
                	xorl	%eax, %eax

@@ -251,6 +251,8 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	sub	x1, x29, #0xb0
                	bl	<addr>
+               	mov	x20, #0x86a0            // =34464
+               	movk	x20, #0x1, lsl #16
                	mov	x0, #0x1                // =1
                	sub	x1, x29, #0x80
                	bl	<addr>
@@ -259,9 +261,7 @@ Disassembly of section .text:
                	add	x1, x1, #0x1
                	stur	w1, [x29, #-0x8]
                	add	x0, x0, #0x1
-               	mov	x17, #0x86a0            // =34464
-               	movk	x17, #0x1, lsl #16
-               	cmp	w0, w17
+               	cmp	w0, w20
                	b.lt	<addr>
                	mov	x0, #0x2                // =2
                	sub	x1, x29, #0xa0

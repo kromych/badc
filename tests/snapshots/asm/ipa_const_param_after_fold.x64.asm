@@ -44,7 +44,13 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	leaq	<rip>, %rcx # <addr>
                	movl	%eax, (%rcx,%rax,4)
-               	incq	%rax
+               	leaq	0x1(%rax), %rdx
+               	movl	%edx, 0x4(%rcx,%rax,4)
+               	leaq	0x2(%rax), %rdx
+               	movl	%edx, 0x8(%rcx,%rax,4)
+               	leaq	0x3(%rax), %rdx
+               	movl	%edx, 0xc(%rcx,%rax,4)
+               	addq	$0x4, %rax
                	cmpl	$0x40, %eax
                	jl	<addr>
                	movl	$0x5, %edi

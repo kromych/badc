@@ -694,9 +694,9 @@ impl<'o> Alias<'o> {
             )
         };
         let in_other_restrict = |v: ValueId| {
-            self.restrict_sets
-                .iter()
-                .any(|&(q_idx, ref sq)| q_idx != p_idx && sq.get(v as usize).copied().unwrap_or(false))
+            self.restrict_sets.iter().any(|&(q_idx, ref sq)| {
+                q_idx != p_idx && sq.get(v as usize).copied().unwrap_or(false)
+            })
         };
         let mut has_other_base = false;
         for &(t, k) in &other.form.terms {
@@ -1368,7 +1368,7 @@ mod tests {
                 lhs: 1,
                 rhs: 0,
             }, // 2: g - p
-            add(0, 2),                   // 3: p + (g - p)
+            add(0, 2), // 3: p + (g - p)
             store(1, 0, StoreKind::I64), // 4: *g = ...
             store(3, 0, StoreKind::I64), // 5: *(p + (g - p)) = ...
         ]);

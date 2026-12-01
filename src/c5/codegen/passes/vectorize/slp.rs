@@ -1255,7 +1255,11 @@ fn emit_forest(
                         false,
                     )
                 });
-                push_ins(at, uplan.emit(node.lane, node.bytes, node_val[src], aux), false)
+                push_ins(
+                    at,
+                    uplan.emit(node.lane, node.bytes, node_val[src], aux),
+                    false,
+                )
             }
             NodeKind::Simd {
                 op,

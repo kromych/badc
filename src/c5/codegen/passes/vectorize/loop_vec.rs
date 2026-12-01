@@ -9,11 +9,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::Options;
-use super::super::layout::{natural_loops, rpo_numbers};
-use super::super::narrow::is_cmp32;
 use super::super::super::ssa::alias::{Alias, SweepRel};
 use super::super::super::ssa::mem2reg::{DomOrder, dominators, predecessors};
+use super::super::layout::{natural_loops, rpo_numbers};
+use super::super::narrow::is_cmp32;
+use super::Options;
 use super::target_ops::{
     BinPlan, BlendPlan, ByteWidenAccPlan, CmpMaskPlan, HorizIntRedPlan, Int32ToFpPlan, UnaryPlan,
     canonical_binop, const_splat_imm, find_fp_by_scalar_elem, lower_binop, lower_blend,
@@ -295,13 +295,21 @@ fn find_best_loop(
         if !is_innermost {
             continue;
         }
-        let Some(cand) = analyze_loop_shape(func, lp.header, &lp.body, &preds, &idom, &dom, &holder)
+        let Some(cand) =
+            analyze_loop_shape(func, lp.header, &lp.body, &preds, &idom, &dom, &holder)
         else {
             continue;
         };
-        if let Some(plan) =
-            plan_loop(func, opts, &cand, &idom, &dom, &holder, &use_blocks, &mut alias)
-        {
+        if let Some(plan) = plan_loop(
+            func,
+            opts,
+            &cand,
+            &idom,
+            &dom,
+            &holder,
+            &use_blocks,
+            &mut alias,
+        ) {
             return Some(plan);
         }
     }
@@ -800,9 +808,7 @@ fn match_header_bound(
                 kind: LoadKind::U32,
                 ..
             }) if strip_copy_nsw(func, value) == iv_phi => {
-                step_width != StepWidth::I64
-                    && fits_u32(func, init)
-                    && bound_fits_u32(func, bound)
+                step_width != StepWidth::I64 && fits_u32(func, init) && bound_fits_u32(func, bound)
             }
             _ => false,
         }
@@ -1025,7 +1031,8 @@ fn extract_unit_stride_access(
     holder: &[BlockId],
     loop_inv: &BTreeSet<ValueId>,
 ) -> Option<MemAccess> {
-    let dec = |x: ValueId| decompose_addr(func, x, cand, idom, dom, holder, loop_inv, MAX_ADDR_DEPTH);
+    let dec =
+        |x: ValueId| decompose_addr(func, x, cand, idom, dom, holder, loop_inv, MAX_ADDR_DEPTH);
     let (is_store, lane, aff, raw_align, checked_val) = match *func.insts.get(pc as usize)? {
         Inst::Load {
             addr,
@@ -1058,7 +1065,8 @@ fn extract_unit_stride_access(
             base,
             index,
             index_ext,
-            scale, disp,
+            scale,
+            disp,
             kind,
             abs_base: false,
         } => {
@@ -1075,7 +1083,8 @@ fn extract_unit_stride_access(
             base,
             index,
             index_ext,
-            scale, disp,
+            scale,
+            disp,
             value,
             kind,
             abs_base: false,
@@ -1540,14 +1549,18 @@ fn analyze_reduction(
                 let want_w = target_lane.bytes();
                 if let Some(k) = back_ext.filter(|k| k.bytes() == want_w) {
                     k
-                } else if let Some(k) = body_insts.iter().find_map(|&pc| match func.insts[pc as usize] {
-                    Inst::Extend {
-                        value,
-                        kind,
-                        nsw: true,
-                    } if value == core && kind.bytes() == want_w => Some(kind),
-                    _ => None,
-                }) {
+                } else if let Some(k) =
+                    body_insts
+                        .iter()
+                        .find_map(|&pc| match func.insts[pc as usize] {
+                            Inst::Extend {
+                                value,
+                                kind,
+                                nsw: true,
+                            } if value == core && kind.bytes() == want_w => Some(kind),
+                            _ => None,
+                        })
+                {
                     k
                 } else if external_readers_truncate_to(func, hr.phi, cand, use_blocks, want_w) {
                     target_lane.load_kind()
@@ -1555,10 +1568,7 @@ fn analyze_reduction(
                     return None;
                 }
             };
-            Some((
-                target_lane,
-                ReductionKind::IntAssoc { op, feed, ext_kind },
-            ))
+            Some((target_lane, ReductionKind::IntAssoc { op, feed, ext_kind }))
         }
         _ => None,
     }
@@ -1597,9 +1607,9 @@ fn external_readers_truncate_to(
                     lhs,
                     rhs_imm,
                 } => lhs == phi && rhs_imm >= 0 && (rhs_imm as u64) <= max_mask,
-                Inst::Store { value, kind, addr, .. } => {
-                    value == phi && addr != phi && kind.bytes() <= bytes
-                }
+                Inst::Store {
+                    value, kind, addr, ..
+                } => value == phi && addr != phi && kind.bytes() <= bytes,
                 Inst::StoreLocal { value, kind, .. } => value == phi && kind.bytes() <= bytes,
                 Inst::StoreIndexed {
                     value,
@@ -1977,9 +1987,13 @@ fn check_memory_deps(
     Some(checks)
 }
 
-fn sweep_bases_rel(func: &FunctionSsa, a: &MemAccess, b: &MemAccess, alias: &Alias<'_>) -> SweepRel {
-    if let ([(ba, 0, false)], [(bb, 0, false)]) =
-        (a.base.terms.as_slice(), b.base.terms.as_slice())
+fn sweep_bases_rel(
+    func: &FunctionSsa,
+    a: &MemAccess,
+    b: &MemAccess,
+    alias: &Alias<'_>,
+) -> SweepRel {
+    if let ([(ba, 0, false)], [(bb, 0, false)]) = (a.base.terms.as_slice(), b.base.terms.as_slice())
     {
         return alias.sweep_rel(
             func,
@@ -2005,12 +2019,7 @@ fn is_invariant_scalar(
         )
 }
 
-fn is_signed_at_lane(
-    func: &FunctionSsa,
-    v: ValueId,
-    lane: VecLane,
-    cand: &LoopCandidate,
-) -> bool {
+fn is_signed_at_lane(func: &FunctionSsa, v: ValueId, lane: VecLane, cand: &LoopCandidate) -> bool {
     if lane == VecLane::I64 {
         return true;
     }
@@ -2144,7 +2153,8 @@ fn parse_cmp_mask(
     let cmp_is_32 = is_cmp32(&func.cmp32, cur_c);
     let cmp_lane = if is_fp_comparison_op(cmp_op) {
         let is_f32 = func.f32_values.get(lhs as usize).copied().unwrap_or(false);
-        if rhs != NO_VALUE && func.f32_values.get(rhs as usize).copied().unwrap_or(false) != is_f32 {
+        if rhs != NO_VALUE && func.f32_values.get(rhs as usize).copied().unwrap_or(false) != is_f32
+        {
             return None;
         }
         if is_f32 { VecLane::F32 } else { VecLane::F64 }
@@ -2161,7 +2171,8 @@ fn parse_cmp_mask(
     }
 
     let mut unsigned_narrow = false;
-    if !cmp_lane.is_float() && cmp_lane.is_narrow_int() && !(cmp_is_32 && cmp_lane == VecLane::I32) {
+    if !cmp_lane.is_float() && cmp_lane.is_narrow_int() && !(cmp_is_32 && cmp_lane == VecLane::I32)
+    {
         let shift = 64 - 8 * u32::from(cmp_lane.bytes());
         let mask = u64::MAX >> shift;
         let rhs_signed = match rhs_imm {
@@ -2394,9 +2405,7 @@ fn build_vec_ops(
                 }
             }
             Inst::Fma { a, b, c, .. } => {
-                if !demand(a, l, &mut work)
-                    || !demand(b, l, &mut work)
-                    || !demand(c, l, &mut work)
+                if !demand(a, l, &mut work) || !demand(b, l, &mut work) || !demand(c, l, &mut work)
                 {
                     return None;
                 }
@@ -2555,9 +2564,21 @@ fn build_vec_ops(
                 ..
             } => {
                 let sp = parse_select_cmp(func, opts, cand, cond, vt, vf_val, l, vf)?;
-                note_splat(sp.lhs, sp.cmp_lane, b_bytes, &mut pre_consts, &mut pre_splats);
+                note_splat(
+                    sp.lhs,
+                    sp.cmp_lane,
+                    b_bytes,
+                    &mut pre_consts,
+                    &mut pre_splats,
+                );
                 if sp.rhs != NO_VALUE {
-                    note_splat(sp.rhs, sp.cmp_lane, b_bytes, &mut pre_consts, &mut pre_splats);
+                    note_splat(
+                        sp.rhs,
+                        sp.cmp_lane,
+                        b_bytes,
+                        &mut pre_consts,
+                        &mut pre_splats,
+                    );
                 } else if let Some(imm) = sp.rhs_imm {
                     pre_consts.insert((sp.cmp_lane, imm));
                 }
@@ -2864,13 +2885,25 @@ fn build_vec_ops(
                 let bwp = red.byte_widen_plan.expect("byte_widen_plan present");
                 match src {
                     ByteWidenSource::UnsignedVal(feed) => {
-                        note_splat(feed, VecLane::I8, red.bytes, &mut pre_consts, &mut pre_splats);
+                        note_splat(
+                            feed,
+                            VecLane::I8,
+                            red.bytes,
+                            &mut pre_consts,
+                            &mut pre_splats,
+                        );
                         scalar_cost += 1;
                         vec_body_cost += bwp.cost();
                     }
                     ByteWidenSource::CondCount { .. } => {
                         let (_, clhs, crhs, cimm) = red.cond_cmp.expect("cond_cmp present");
-                        note_splat(clhs, VecLane::I8, red.bytes, &mut pre_consts, &mut pre_splats);
+                        note_splat(
+                            clhs,
+                            VecLane::I8,
+                            red.bytes,
+                            &mut pre_consts,
+                            &mut pre_splats,
+                        );
                         if crhs != NO_VALUE {
                             note_splat(
                                 crhs,
@@ -2943,10 +2976,7 @@ fn build_vec_ops(
         .map(|(i, a)| (&base_keys[i], a.disp))
         .collect::<BTreeSet<_>>()
         .len() as i32;
-    if !has_heavy_fp_feed
-        && accesses.is_empty()
-        && vf <= 2
-        && vec_body_cost >= vf_i32 * scalar_cost
+    if !has_heavy_fp_feed && accesses.is_empty() && vf <= 2 && vec_body_cost >= vf_i32 * scalar_cost
     {
         return None;
     }
@@ -3072,7 +3102,10 @@ impl<'a> EmitCtx<'a> {
             .find(|&&(id, _)| id == v)
         {
             self.b.func.extern_imm_data_refs.push((new_id, sym));
-            self.b.func.extern_imm_data_refs.sort_unstable_by_key(|&(id, _)| id);
+            self.b
+                .func
+                .extern_imm_data_refs
+                .sort_unstable_by_key(|&(id, _)| id);
         }
         self.dom_scalar_cache.insert(v, new_id);
         new_id
@@ -3083,7 +3116,14 @@ impl<'a> EmitCtx<'a> {
         if let Some(&cv) = self.const_cache.get(&key) {
             return cv;
         }
-        let cv = self.b.push_inst(Inst::VecConst { imm, kind: sk, bytes }, false);
+        let cv = self.b.push_inst(
+            Inst::VecConst {
+                imm,
+                kind: sk,
+                bytes,
+            },
+            false,
+        );
         self.const_cache.insert(key, cv);
         cv
     }
@@ -3374,7 +3414,11 @@ fn emit_horiz_int_reduction(
     if let Some((shift_row, is_a64_ext)) = hplan.byte_shift16 {
         let mut step = 8u8;
         while step >= acc_lane.bytes() {
-            let args = if is_a64_ext { vec![v16, v16] } else { vec![v16] };
+            let args = if is_a64_ext {
+                vec![v16, v16]
+            } else {
+                vec![v16]
+            };
             let shifted = b.push_inst(
                 Inst::SimdVal {
                     op: shift_row,
@@ -3415,7 +3459,14 @@ fn emit_horiz_int_reduction(
         },
         false,
     );
-    b.push_inst(Inst::Binop { op, lhs: e0, rhs: e1 }, false)
+    b.push_inst(
+        Inst::Binop {
+            op,
+            lhs: e0,
+            rhs: e1,
+        },
+        false,
+    )
 }
 
 fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (BlockId, bool) {
@@ -4300,10 +4351,7 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
                             },
                             false,
                         );
-                        ec.b.push_inst(
-                            add_i64.emit(VecLane::I64, red.bytes, cur_acc, sad),
-                            false,
-                        )
+                        ec.b.push_inst(add_i64.emit(VecLane::I64, red.bytes, cur_acc, sad), false)
                     }
                     ByteWidenAccPlan::A64Uadalp {
                         uaddlp_8,
@@ -4493,14 +4541,7 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
         match red.kind {
             ReductionKind::IntAssoc { op, ext_kind, .. } => {
                 let hplan = red.horiz_plan.expect("horiz_plan present");
-                let h = emit_horiz_int_reduction(
-                    &mut ec.b,
-                    hplan,
-                    red.lane,
-                    op,
-                    next_v,
-                    ext_kind,
-                );
+                let h = emit_horiz_int_reduction(&mut ec.b, hplan, red.lane, op, next_v, ext_kind);
                 let ident = if op == BinOp::And { -1 } else { 0 };
                 let init_is_ident =
                     matches!(ec.b.func.insts[red.init as usize], Inst::Imm(c) if c == ident);
@@ -4540,8 +4581,7 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
                     next_v,
                     LoadKind::I64,
                 );
-                let init_is_zero_r =
-                    matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
+                let init_is_zero_r = matches!(ec.b.func.insts[red.init as usize], Inst::Imm(0));
                 let sum = if init_is_zero_r {
                     h
                 } else {

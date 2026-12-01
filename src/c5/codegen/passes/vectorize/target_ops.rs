@@ -250,13 +250,7 @@ impl UnaryPlan {
         }
     }
 
-    pub(crate) fn emit(
-        self,
-        lane: VecLane,
-        bytes: u8,
-        src: ValueId,
-        aux: Option<ValueId>,
-    ) -> Inst {
+    pub(crate) fn emit(self, lane: VecLane, bytes: u8, src: ValueId, aux: Option<ValueId>) -> Inst {
         match self {
             UnaryPlan::SimdRow(op) => Inst::SimdVal {
                 op,
@@ -406,8 +400,7 @@ pub(crate) fn lower_int32_to_fp(
             })
         }
         (VecLane::F64, 16) if target.is_aarch64() => {
-            let sshll_2s =
-                simd::find(target, x86, Sem::Extend(4, 8, true, false), Form::Shift, 8)?;
+            let sshll_2s = simd::find(target, x86, Sem::Extend(4, 8, true, false), Form::Shift, 8)?;
             let scvtf_2d = simd::find(
                 target,
                 x86,

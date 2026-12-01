@@ -670,8 +670,9 @@ pub(super) fn emit_x86_simd_val(
                 let a = vector(code, 0, src_x)?;
                 let mut probe = code.probe();
                 let ok = match imm {
-                    Some(_) => encode_named(&mut probe, row.mnem, true, m, &[imm8, xmm(a), xmm(w)])
-                        .is_ok(),
+                    Some(_) => {
+                        encode_named(&mut probe, row.mnem, true, m, &[imm8, xmm(a), xmm(w)]).is_ok()
+                    }
                     None => {
                         let c_opt = materialize_int(&mut probe, place(1), S0, frame);
                         if let Some(c) = c_opt {

@@ -11829,7 +11829,10 @@ void write_ext(const int *restrict src, int n) {
                 name == ".data" || name == "unrelated_local_global"
             })
             .count();
-        assert_eq!(bad_data_relocs, 0, "{target:?}: unexpected local .data relocation");
+        assert_eq!(
+            bad_data_relocs, 0,
+            "{target:?}: unexpected local .data relocation"
+        );
     }
 
     // 3. `-march=x86-64-v4` 64-byte all-ones `VecConst` (`-1` / inverted `Select` mask)
@@ -11900,7 +11903,10 @@ void eval_a(const double *restrict u, double *restrict au, int n) {
             if b.is_jcc() && b.target() <= b.at {
                 let top = insns.iter().position(|i| i.at == b.target())?;
                 let slice = &insns[top..=k];
-                slice.iter().any(|i| i.vex && i.op == 0x0F5E).then_some(slice)
+                slice
+                    .iter()
+                    .any(|i| i.vex && i.op == 0x0F5E)
+                    .then_some(slice)
             } else {
                 None
             }

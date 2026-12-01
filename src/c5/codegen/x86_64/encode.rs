@@ -1149,8 +1149,8 @@ pub(crate) fn emit_fp_mov_sib(
             );
             emit_byte(code, (0xF << 3) | pp);
         } else {
-        let b = if base.high() { Reg(8) } else { Reg(0) };
-        emit_vex_0f(code, xmm, Reg(0), b, pp, false);
+            let b = if base.high() { Reg(8) } else { Reg(0) };
+            emit_vex_0f(code, xmm, Reg(0), b, pp, false);
         }
     } else {
         emit_byte(code, if single { 0xF3 } else { 0xF2 });
@@ -3282,7 +3282,14 @@ mod tests {
     fn sse_scalar_moves_take_any_sib_operand() {
         let enc = |single, store, x: u8, b: u8, i: u8, s: u8, d: i32| {
             let mut code = CodeBuf::default();
-            emit_fp_mov_sib(&mut code, single, store, Reg(x), (Reg(b), Reg(i), s, d), false);
+            emit_fp_mov_sib(
+                &mut code,
+                single,
+                store,
+                Reg(x),
+                (Reg(b), Reg(i), s, d),
+                false,
+            );
             code.into_bytes()
         };
         assert_eq!(

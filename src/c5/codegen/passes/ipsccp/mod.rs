@@ -556,7 +556,10 @@ impl<'a> Solver<'a> {
                 }
             }
             Inst::ImmExtCode(binding) => LatVal::Addr(AddrConst::Import(*binding)),
-            Inst::Undef => LatVal::Top,
+            // An indeterminate value is any value, and a use may see the bits
+            // around it defined (a bit-field store into an uninitialized
+            // word), so it is no constant the solver may pick.
+            Inst::Undef => LatVal::Bottom,
             Inst::Load {
                 addr,
                 disp,

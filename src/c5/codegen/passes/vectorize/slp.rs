@@ -1,10 +1,8 @@
-//! Bottom-up Straight-Line (SLP) Vectorizer.
+//! Bottom-up straight-line (SLP) vectorizer.
 //!
 //! Pairs isomorphic scalar operations rooted at adjacent non-volatile stores
-//! within a basic block into target-native whole-vector SSA instructions
-//! (`V128` / `V256` / `V512`). Multiple store groups in the same block share
-//! a memoized SLP forest so common sub-trees (such as `[dx, dy]` feeding both
-//! `bi->vxy` and `bj->vxy` in `nbody`) are computed once.
+//! within a basic block into whole-vector SSA instructions (`V128` / `V256` /
+//! `V512`), sharing a memoized forest across store groups in the same block.
 
 use alloc::collections::BTreeMap;
 use alloc::vec;
@@ -12,21 +10,18 @@ use alloc::vec::Vec;
 
 use super::Options;
 use super::target_ops::{
-    BinPlan, Lane, UnaryPlan, canonical_binop, find_fp_by_scalar_elem, is_commutative, lower_binop,
-    lower_const_shift, lower_fma, lower_neg, slp_widths, splat_cost, vec_const_cost, vec_load_kind,
-    vec_store_kind,
+    BinPlan, UnaryPlan, canonical_binop, const_splat_imm, find_fp_by_scalar_elem, is_commutative,
+    lower_binop, lower_const_shift, lower_fma, lower_neg, slp_widths, splat_cost, vec_const_cost,
+    vec_load_kind, vec_store_kind,
 };
 use crate::c5::codegen::passes::byteload::resolve_base_offset;
 use crate::c5::codegen::ssa::alias::{Alias, Effect};
 use crate::c5::codegen::ssa::operands::compute_use_counts;
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
-use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, StoreKind, ValueId};
+use crate::c5::ir::{BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId, VecLane};
 use crate::c5::simd::{Addend, FOp, Form, Sem};
 
-/// Maximum tape distance between the earliest and latest scalar stores of a
-/// seed bundle.
-const MAX_STORE_SPAN: u32 = 64;
-/// Maximum recursion depth when building an SLP operand tree.
+const MAX_STORE_SPAN: u32 = 160;
 const MAX_TREE_DEPTH: usize = 12;
 
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
@@ -38,14 +33,12 @@ pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i
     vectorized_groups
 }
 
-/// One candidate store-bundle seed `[s_0, ..., s_{k-1}]` writing `bytes`
-/// contiguous bytes at `base + disp`.
 struct StoreSeed {
     stores: Vec<ValueId>,
     values: Vec<ValueId>,
     base: ValueId,
     disp: i32,
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     align: u8,
     pos_store: ValueId,
@@ -55,58 +48,39 @@ type NodeId = usize;
 
 #[derive(Clone, Debug)]
 enum NodeKind {
-    /// Contiguous vector load `[l_0, ..., l_{k-1}]` from `base + disp`.
     Load {
         base: ValueId,
         disp: i32,
         align: u8,
         elem_load_kind: LoadKind,
     },
-    /// Broadcast of a single scalar `value`, or `VecConst` for an integer `Imm`.
-    Splat { value: ValueId },
-    /// Lane-by-lane `VecInsert` pack of arbitrary scalars.
+    Splat {
+        value: ValueId,
+    },
     Gather,
-    /// Binary vector op (`VecBinop` or `SimdVal`).
     Binary {
         plan: BinPlan,
         lhs: NodeId,
         rhs: NodeId,
     },
-    /// AArch64 `fmul` by scalar element `.d[0]` / `.s[0]` (`Form::VvI`).
-    MulByScalar {
-        op: u32,
-        vec_arg: NodeId,
-        scalar: ValueId,
+    Unary {
+        plan: UnaryPlan,
+        src: NodeId,
     },
-    /// Shift by uniform immediate count (`Form::Shift`).
-    ShiftImm { op: u32, src: NodeId, count: u8 },
-    /// Unary `Neg` / `Fneg`.
-    Unary { plan: UnaryPlan, src: NodeId },
-    /// Ternary floating-point FMA (`Form::Vvv`), `args = [acc, a, b]`.
-    Fma {
+    Simd {
         op: u32,
-        acc: NodeId,
-        a: NodeId,
-        b: NodeId,
-    },
-    /// AArch64 `fmla` / `fmls` by scalar element `.d[0]` / `.s[0]` (`Form::VvvI`).
-    FmaByScalar {
-        op: u32,
-        acc: NodeId,
-        vec_arg: NodeId,
-        scalar: ValueId,
+        imm: Option<u8>,
+        vec_args: Vec<NodeId>,
+        scalar_arg: Option<ValueId>,
     },
 }
 
 #[derive(Clone, Debug)]
 struct SlpNode {
-    /// Original scalar `ValueId`s (after any narrow `Extend` peel on integer lanes).
     lanes: Vec<ValueId>,
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     kind: NodeKind,
-    /// Old tape index `pc` inside block `b` ahead of which (`At::Before(pos)`)
-    /// this node is scheduled.
     pos: ValueId,
 }
 
@@ -120,6 +94,14 @@ struct AcceptedSeed {
     root: NodeId,
 }
 
+struct ForestPlan {
+    live_node: Vec<bool>,
+    producer: Vec<Option<(NodeId, usize)>>,
+    eliminated: Vec<bool>,
+    needs_extract: Vec<bool>,
+    net_gain: i32,
+}
+
 struct BlockCtx<'a> {
     func: &'a FunctionSsa,
     block: BlockId,
@@ -128,10 +110,63 @@ struct BlockCtx<'a> {
     opts: &'a Options,
     uses: Vec<u32>,
     block_of: Vec<BlockId>,
+    users: Vec<Vec<ValueId>>,
+    term_or_exit_used: Vec<bool>,
     alias: Alias<'a>,
 }
 
 impl<'a> BlockCtx<'a> {
+    fn new(
+        func: &'a FunctionSsa,
+        block: BlockId,
+        first_non_phi: ValueId,
+        end: ValueId,
+        opts: &'a Options,
+        objects: &'a [(i64, i64)],
+    ) -> Self {
+        let n = func.insts.len();
+        let uses = compute_use_counts(func);
+        let mut block_of = vec![BlockId::MAX; n];
+        let mut users: Vec<Vec<ValueId>> = vec![Vec::new(); n];
+        let mut term_or_exit_used = vec![false; n];
+        for (b_i, blk) in func.blocks.iter().enumerate() {
+            for pc in blk.inst_range.clone() {
+                let u = pc as usize;
+                block_of[u] = b_i as BlockId;
+                if uses[u] == 0 && func.is_pure(&func.insts[u]) {
+                    continue;
+                }
+                func.insts[u].for_each_operand(|op| {
+                    if op != NO_VALUE
+                        && let Some(list) = users.get_mut(op as usize)
+                        && !list.contains(&pc)
+                    {
+                        list.push(pc);
+                    }
+                });
+            }
+            blk.terminator.for_each_operand(|op| {
+                if op != NO_VALUE
+                    && let Some(slot) = term_or_exit_used.get_mut(op as usize)
+                {
+                    *slot = true;
+                }
+            });
+        }
+        Self {
+            func,
+            block,
+            first_non_phi,
+            end,
+            opts,
+            uses,
+            block_of,
+            users,
+            term_or_exit_used,
+            alias: Alias::new(func, objects),
+        }
+    }
+
     fn is_f32(&self, v: ValueId) -> bool {
         self.func
             .f32_values
@@ -145,8 +180,6 @@ impl<'a> BlockCtx<'a> {
             && self.func.is_pure(&self.func.insts[v as usize])
     }
 
-    /// Earliest old-tape `At::Before(pc)` position in `self.block` at which
-    /// scalar `v` is already defined.
     fn avail_pos(&self, v: ValueId) -> ValueId {
         if self.block_of.get(v as usize).copied() == Some(self.block) {
             (v + 1).max(self.first_non_phi)
@@ -155,24 +188,20 @@ impl<'a> BlockCtx<'a> {
         }
     }
 
-    /// Whether scalar `v` is an instruction defined inside `self.block` (past phis)
-    /// that matches `lane`'s FP precision.
-    fn in_block_def(&self, v: ValueId, lane: Lane) -> bool {
+    fn in_block_def(&self, v: ValueId, lane: VecLane) -> bool {
         if self.block_of.get(v as usize).copied() != Some(self.block) || v < self.first_non_phi {
             return false;
         }
-        if lane == Lane::F32 && !self.is_f32(v) {
+        if lane == VecLane::F32 && !self.is_f32(v) {
             return false;
         }
-        if lane == Lane::F64 && self.is_f32(v) {
+        if lane == VecLane::F64 && self.is_f32(v) {
             return false;
         }
         true
     }
 
-    /// Peel no-op `Extend`s whose width is at least `lane.bytes()` on narrow
-    /// integer lanes.
-    fn peel_for_lane(&self, mut v: ValueId, lane: Lane) -> ValueId {
+    fn peel_for_lane(&self, mut v: ValueId, lane: VecLane) -> ValueId {
         if !lane.is_narrow_int() {
             return v;
         }
@@ -186,8 +215,6 @@ impl<'a> BlockCtx<'a> {
         v
     }
 
-    /// Verify that sinking each `s_i < pos_store` in `stores` forward to
-    /// `pos_store` crosses no aliasing read or write.
     fn can_sink_stores(&mut self, stores: &[ValueId], pos_store: ValueId) -> bool {
         for &s_i in stores {
             if s_i >= pos_store {
@@ -230,8 +257,6 @@ impl<'a> BlockCtx<'a> {
         true
     }
 
-    /// Verify that hoisting each `l_j > pos_load` in `loads` backward to
-    /// `pos_load` crosses no aliasing write.
     fn can_hoist_loads(&mut self, loads: &[ValueId], pos_load: ValueId) -> bool {
         for &l_j in loads {
             if l_j <= pos_load {
@@ -259,6 +284,26 @@ impl<'a> BlockCtx<'a> {
     }
 }
 
+fn has_two_scalar_stores(func: &FunctionSsa, start: ValueId, end: ValueId) -> bool {
+    let mut count = 0usize;
+    for pc in start..end {
+        if let Inst::Store {
+            kind,
+            volatile: false,
+            pc_rel: false,
+            ..
+        } = func.insts[pc as usize]
+            && VecLane::from_store_kind(kind).is_some()
+        {
+            count += 1;
+            if count >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn run_block(
     func: &mut FunctionSsa,
     block: BlockId,
@@ -275,45 +320,27 @@ fn run_block(
     {
         first_non_phi += 1;
     }
-    if range.end - first_non_phi < 4 {
+    if range.end - first_non_phi < 4 || !has_two_scalar_stores(func, first_non_phi, range.end) {
         return 0;
     }
 
-    let uses = compute_use_counts(func);
-    let mut block_of = vec![BlockId::MAX; func.insts.len()];
-    for (b_i, blk) in func.blocks.iter().enumerate() {
-        for pc in blk.inst_range.clone() {
-            block_of[pc as usize] = b_i as BlockId;
-        }
-    }
-    let alias = Alias::new(func, objects);
-    let mut ctx = BlockCtx {
-        func,
-        block,
-        first_non_phi,
-        end: range.end,
-        opts,
-        uses,
-        block_of,
-        alias,
-    };
-
+    let mut ctx = BlockCtx::new(func, block, first_non_phi, range.end, opts, objects);
     let seeds = collect_store_seeds(&mut ctx);
     if seeds.is_empty() {
         return 0;
     }
 
     let mut nodes: Vec<SlpNode> = Vec::new();
-    let mut memo: BTreeMap<(Lane, u8, Vec<ValueId>), NodeId> = BTreeMap::new();
+    let mut memo: BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId> = BTreeMap::new();
     let mut accepted: Vec<AcceptedSeed> = Vec::new();
     let mut claimed_stores = vec![false; func.insts.len()];
+    let mut best_plan: Option<ForestPlan> = None;
 
     for seed in seeds {
         if seed.stores.iter().any(|&s| claimed_stores[s as usize]) {
             continue;
         }
         let mark_nodes = nodes.len();
-        let mark_memo = memo.clone();
         let root = build_tree(
             &mut ctx,
             &seed.values,
@@ -323,13 +350,12 @@ fn run_block(
             &mut nodes,
             &mut memo,
         );
-        // Every node feeding this store must schedule at or before `pos_store`.
         if nodes[root].pos > seed.pos_store {
             nodes.truncate(mark_nodes);
-            memo = mark_memo;
+            memo.retain(|_, &mut id| id < mark_nodes);
             continue;
         }
-        let candidate = AcceptedSeed {
+        accepted.push(AcceptedSeed {
             stores: seed.stores.clone(),
             base: seed.base,
             disp: seed.disp,
@@ -337,28 +363,94 @@ fn run_block(
             align: seed.align,
             pos_store: seed.pos_store,
             root,
-        };
-        let gain_before = evaluate_forest(&ctx, &nodes[..mark_nodes], &accepted);
-        accepted.push(candidate);
-        let gain_after = evaluate_forest(&ctx, &nodes, &accepted);
-        if gain_after > gain_before {
+        });
+        let prev_gain = best_plan.as_ref().map_or(0, |p| p.net_gain);
+        let next_plan = analyze_forest(&ctx, &nodes, &accepted);
+        if next_plan.net_gain > prev_gain
+            && cross_seed_motion_ok(&mut ctx, &nodes, &accepted, &next_plan.live_node)
+        {
             for &s in &seed.stores {
                 claimed_stores[s as usize] = true;
             }
+            best_plan = Some(next_plan);
         } else {
             accepted.pop();
             nodes.truncate(mark_nodes);
-            memo = mark_memo;
+            memo.retain(|_, &mut id| id < mark_nodes);
         }
     }
 
-    if accepted.is_empty() {
+    let Some(plan) = best_plan else {
         return 0;
+    };
+    let count = accepted.len();
+    drop(ctx);
+    emit_forest(func, &nodes, &accepted, &plan);
+    count
+}
+
+/// Check that moving multiple store groups and hoisted vector loads within the
+/// same block preserves relative order for every potentially aliasing scalar pair.
+fn cross_seed_motion_ok(
+    ctx: &mut BlockCtx<'_>,
+    nodes: &[SlpNode],
+    accepted: &[AcceptedSeed],
+    live_node: &[bool],
+) -> bool {
+    for i in 0..accepted.len() {
+        for j in (i + 1)..accepted.len() {
+            let (sa, sb) = (&accepted[i], &accepted[j]);
+            let sa_before_sb = sa.pos_store < sb.pos_store;
+            for &a in &sa.stores {
+                for &b in &sb.stores {
+                    let reversed = if sa.pos_store == sb.pos_store {
+                        true
+                    } else if sa_before_sb {
+                        a > b
+                    } else {
+                        a < b
+                    };
+                    if reversed {
+                        let Some(acc_a) = ctx.alias.access(ctx.func, a, ctx.block) else {
+                            return false;
+                        };
+                        let Some(acc_b) = ctx.alias.access(ctx.func, b, ctx.block) else {
+                            return false;
+                        };
+                        if !ctx.alias.disjoint(ctx.func, &acc_a, &acc_b) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    let count = accepted.len();
-    emit_forest(func, block, opts, &nodes, &accepted);
-    count
+    for (nid, node) in nodes.iter().enumerate() {
+        if !live_node[nid] || !matches!(node.kind, NodeKind::Load { .. }) {
+            continue;
+        }
+        for seed in accepted {
+            let load_before_store = node.pos <= seed.pos_store;
+            for &l in &node.lanes {
+                for &s in &seed.stores {
+                    let reversed = if load_before_store { l >= s } else { l <= s };
+                    if reversed {
+                        let Some(acc_l) = ctx.alias.access(ctx.func, l, ctx.block) else {
+                            return false;
+                        };
+                        let Some(acc_s) = ctx.alias.access(ctx.func, s, ctx.block) else {
+                            return false;
+                        };
+                        if !ctx.alias.disjoint(ctx.func, &acc_l, &acc_s) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
@@ -370,17 +462,7 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
         align: u8,
     }
 
-    let mut groups: BTreeMap<(ValueId, u8), (StoreKind, Vec<ScalarStore>)> = BTreeMap::new();
-    let disc = |k: StoreKind| match k {
-        StoreKind::I8 => 1,
-        StoreKind::I16 => 2,
-        StoreKind::I32 => 3,
-        StoreKind::I64 => 4,
-        StoreKind::F32 => 5,
-        StoreKind::F64 => 6,
-        _ => 0,
-    };
-
+    let mut groups: BTreeMap<(ValueId, VecLane), Vec<ScalarStore>> = BTreeMap::new();
     for pc in ctx.first_non_phi..ctx.end {
         if ctx.uses[pc as usize] != 0 {
             continue;
@@ -397,25 +479,17 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
         else {
             continue;
         };
-        let d = disc(kind);
-        if d == 0 {
+        let Some(lane) = VecLane::from_store_kind(kind) else {
+            continue;
+        };
+        if lane == VecLane::F32 && !ctx.is_f32(value) {
             continue;
         }
-        // Check FP width consistency on stored value.
-        if kind == StoreKind::F32 && !ctx.is_f32(value) {
-            continue;
-        }
-        if kind == StoreKind::F64 && ctx.is_f32(value) {
+        if lane == VecLane::F64 && ctx.is_f32(value) {
             continue;
         }
         let (base, off) = resolve_base_offset(ctx.func, addr, disp);
-        let entry = groups
-            .entry((base, d))
-            .or_insert_with(|| (kind, Vec::new()));
-        // If multiple stores in the block write the exact same offset, split
-        // groups cleanly by keeping only the latest or skipping duplicates:
-        // only pair distinct offsets within one run.
-        entry.1.push(ScalarStore {
+        groups.entry((base, lane)).or_default().push(ScalarStore {
             id: pc,
             off,
             value,
@@ -424,16 +498,11 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
     }
 
     let mut seeds = Vec::new();
-    for ((base, _), (sk, mut list)) in groups {
-        let Some(lane) = Lane::from_store_kind(sk) else {
-            continue;
-        };
+    for ((base, lane), mut list) in groups {
         let elem_w = i64::from(lane.bytes());
         if list.len() < 2 {
             continue;
         }
-        // Sort by offset, breaking ties by program order; reject duplicate offsets
-        // within a candidate window below.
         list.sort_by_key(|s| (s.off, s.id));
         let widths = slp_widths(ctx.opts.target, ctx.opts.x86_features, lane);
         let mut used = vec![false; list.len()];
@@ -453,12 +522,10 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
                     i += 1;
                     continue;
                 };
-                let contiguous = (0..vf).all(|k| list[i + k].off == base_off + (k as i64) * elem_w);
-                if !contiguous {
+                if !(0..vf).all(|k| list[i + k].off == base_off + (k as i64) * elem_w) {
                     i += 1;
                     continue;
                 }
-                // Check no duplicate store to any of these offsets lies nearby.
                 let min_id = (0..vf).map(|k| list[i + k].id).min().unwrap();
                 let max_id = (0..vf).map(|k| list[i + k].id).max().unwrap();
                 if max_id - min_id > MAX_STORE_SPAN {
@@ -477,17 +544,12 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
                 let align = if a0 >= vec_bytes { 0 } else { a0 };
                 let stores: Vec<ValueId> = (0..vf).map(|k| list[i + k].id).collect();
                 let values: Vec<ValueId> = (0..vf).map(|k| list[i + k].value).collect();
-                // Base address must already be defined before `max_id`.
-                if ctx.avail_pos(base) > max_id {
+                if ctx.avail_pos(base) > max_id || !ctx.can_sink_stores(&stores, max_id) {
                     i += 1;
                     continue;
                 }
-                if !ctx.can_sink_stores(&stores, max_id) {
-                    i += 1;
-                    continue;
-                }
-                for k in 0..vf {
-                    used[i + k] = true;
+                for u in &mut used[i..i + vf] {
+                    *u = true;
                 }
                 seeds.push(StoreSeed {
                     stores,
@@ -503,19 +565,22 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
             }
         }
     }
-    // Order seeds by store position in the block so shared subtrees are built naturally.
     seeds.sort_by_key(|s| s.pos_store);
     seeds
+}
+
+fn all_distinct(lanes: &[ValueId]) -> bool {
+    (0..lanes.len()).all(|i| !lanes[i + 1..].contains(&lanes[i]))
 }
 
 fn build_tree(
     ctx: &mut BlockCtx<'_>,
     raw_lanes: &[ValueId],
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     depth: usize,
     nodes: &mut Vec<SlpNode>,
-    memo: &mut BTreeMap<(Lane, u8, Vec<ValueId>), NodeId>,
+    memo: &mut BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId>,
 ) -> NodeId {
     let lanes: Vec<ValueId> = raw_lanes
         .iter()
@@ -526,79 +591,33 @@ fn build_tree(
         return existing;
     }
 
-    // 1. All-equal splat (`[v, v, ...]`).
-    if lanes.iter().all(|&v| v == lanes[0]) {
+    let (kind, pos) = if lanes.iter().all(|&v| v == lanes[0]) {
         let v = lanes[0];
-        let pos = ctx.avail_pos(v);
-        let id = nodes.len();
-        nodes.push(SlpNode {
-            lanes,
-            lane,
-            bytes,
-            kind: NodeKind::Splat { value: v },
-            pos,
-        });
-        memo.insert(key, id);
-        return id;
-    }
+        (NodeKind::Splat { value: v }, ctx.avail_pos(v))
+    } else if depth < MAX_TREE_DEPTH
+        && all_distinct(&lanes)
+        && lanes.iter().all(|&v| ctx.in_block_def(v, lane))
+        && let Some(matched) = try_match_loads(ctx, &lanes, lane, bytes)
+            .or_else(|| try_match_fma(ctx, &lanes, lane, bytes, depth, nodes, memo))
+            .or_else(|| try_match_unary(ctx, &lanes, lane, bytes, depth, nodes, memo))
+            .or_else(|| try_match_binary(ctx, &lanes, lane, bytes, depth, nodes, memo))
+    {
+        matched
+    } else {
+        let pos = lanes
+            .iter()
+            .map(|&v| ctx.avail_pos(v))
+            .max()
+            .unwrap_or(ctx.first_non_phi);
+        (NodeKind::Gather, pos)
+    };
 
-    if depth < MAX_TREE_DEPTH && lanes.iter().all(|&v| ctx.in_block_def(v, lane)) {
-        // 2. Contiguous non-volatile Loads.
-        if let Some((base, disp, align, lk, pos_load)) = try_match_loads(ctx, &lanes, lane, bytes) {
-            let id = nodes.len();
-            nodes.push(SlpNode {
-                lanes,
-                lane,
-                bytes,
-                kind: NodeKind::Load {
-                    base,
-                    disp,
-                    align,
-                    elem_load_kind: lk,
-                },
-                pos: pos_load,
-            });
-            memo.insert(key, id);
-            return id;
-        }
-
-        // 3. Ternary FMA (`Inst::Fma`).
-        if let Some(node) = try_match_fma(ctx, &lanes, lane, bytes, depth, nodes, memo) {
-            let id = nodes.len();
-            nodes.push(node);
-            memo.insert(key, id);
-            return id;
-        }
-
-        // 4. Unary `Neg` / `Fneg`.
-        if let Some(node) = try_match_unary(ctx, &lanes, lane, bytes, depth, nodes, memo) {
-            let id = nodes.len();
-            nodes.push(node);
-            memo.insert(key, id);
-            return id;
-        }
-
-        // 5. Binary `Binop` / `BinopI`.
-        if let Some(node) = try_match_binary(ctx, &lanes, lane, bytes, depth, nodes, memo) {
-            let id = nodes.len();
-            nodes.push(node);
-            memo.insert(key, id);
-            return id;
-        }
-    }
-
-    // Fallback: lane-wise Gather (`VecInsert`).
-    let pos = lanes
-        .iter()
-        .map(|&v| ctx.avail_pos(v))
-        .max()
-        .unwrap_or(ctx.first_non_phi);
     let id = nodes.len();
     nodes.push(SlpNode {
         lanes,
         lane,
         bytes,
-        kind: NodeKind::Gather,
+        kind,
         pos,
     });
     memo.insert(key, id);
@@ -608,15 +627,9 @@ fn build_tree(
 fn try_match_loads(
     ctx: &mut BlockCtx<'_>,
     lanes: &[ValueId],
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
-) -> Option<(ValueId, i32, u8, LoadKind, ValueId)> {
-    // Distinct load instructions only (equal ValueIds were already caught by Splat).
-    for i in 0..lanes.len() {
-        if lanes[i + 1..].contains(&lanes[i]) {
-            return None;
-        }
-    }
+) -> Option<(NodeKind, ValueId)> {
     let Inst::Load {
         addr: a0,
         disp: d0,
@@ -660,29 +673,29 @@ fn try_match_loads(
     }
     let align = if a_proven >= bytes { 0 } else { a_proven };
     let pos_load = *lanes.iter().min()?;
-    if ctx.avail_pos(base) > pos_load {
+    if ctx.avail_pos(base) > pos_load || !ctx.can_hoist_loads(lanes, pos_load) {
         return None;
     }
-    if !ctx.can_hoist_loads(lanes, pos_load) {
-        return None;
-    }
-    Some((base, disp, align, lk0, pos_load))
+    Some((
+        NodeKind::Load {
+            base,
+            disp,
+            align,
+            elem_load_kind: lk0,
+        },
+        pos_load,
+    ))
 }
 
 fn try_match_fma(
     ctx: &mut BlockCtx<'_>,
     lanes: &[ValueId],
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     depth: usize,
     nodes: &mut Vec<SlpNode>,
-    memo: &mut BTreeMap<(Lane, u8, Vec<ValueId>), NodeId>,
-) -> Option<SlpNode> {
-    for i in 0..lanes.len() {
-        if lanes[i + 1..].contains(&lanes[i]) {
-            return None;
-        }
-    }
+    memo: &mut BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId>,
+) -> Option<(NodeKind, ValueId)> {
     let Inst::Fma {
         a: a0,
         b: b0,
@@ -714,7 +727,6 @@ fn try_match_fma(
         if np != neg_product || na != neg_addend {
             return None;
         }
-        // Align a shared scalar factor into the same operand slot (`b` or `a`).
         if a0 != b0 && ((b == a0 && a != a0) || (a == b0 && b != b0)) {
             a_lanes.push(b);
             b_lanes.push(a);
@@ -725,8 +737,6 @@ fn try_match_fma(
         c_lanes.push(c);
     }
 
-    // On AArch64 (`neg_addend == false`), check for `fmla` / `fmls` by scalar
-    // element `.d[0]` / `.s[0]` first when either `a` or `b` is a uniform scalar!
     if !neg_addend {
         let base_sem = Sem::FloatFma(lane.bytes(), neg_product, Addend::Plus);
         if let Some(elem_op) =
@@ -746,18 +756,15 @@ fn try_match_fma(
                     .pos
                     .max(nodes[vec_arg].pos)
                     .max(ctx.avail_pos(scalar));
-                return Some(SlpNode {
-                    lanes: lanes.to_vec(),
-                    lane,
-                    bytes,
-                    kind: NodeKind::FmaByScalar {
+                return Some((
+                    NodeKind::Simd {
                         op: elem_op,
-                        acc,
-                        vec_arg,
-                        scalar,
+                        imm: Some(0),
+                        vec_args: vec![acc, vec_arg],
+                        scalar_arg: Some(scalar),
                     },
                     pos,
-                });
+                ));
             }
         }
     }
@@ -774,29 +781,26 @@ fn try_match_fma(
     let a = build_tree(ctx, &a_lanes, lane, bytes, depth + 1, nodes, memo);
     let b = build_tree(ctx, &b_lanes, lane, bytes, depth + 1, nodes, memo);
     let pos = nodes[acc].pos.max(nodes[a].pos).max(nodes[b].pos);
-    Some(SlpNode {
-        lanes: lanes.to_vec(),
-        lane,
-        bytes,
-        kind: NodeKind::Fma { op, acc, a, b },
+    Some((
+        NodeKind::Simd {
+            op,
+            imm: None,
+            vec_args: vec![acc, a, b],
+            scalar_arg: None,
+        },
         pos,
-    })
+    ))
 }
 
 fn try_match_unary(
     ctx: &mut BlockCtx<'_>,
     lanes: &[ValueId],
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     depth: usize,
     nodes: &mut Vec<SlpNode>,
-    memo: &mut BTreeMap<(Lane, u8, Vec<ValueId>), NodeId>,
-) -> Option<SlpNode> {
-    for i in 0..lanes.len() {
-        if lanes[i + 1..].contains(&lanes[i]) {
-            return None;
-        }
-    }
+    memo: &mut BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId>,
+) -> Option<(NodeKind, ValueId)> {
     let (is_float, s0) = match ctx.func.insts[lanes[0] as usize] {
         Inst::Fneg(x) => (true, x),
         Inst::Neg(x) => (false, x),
@@ -819,30 +823,18 @@ fn try_match_unary(
     }
     let src = build_tree(ctx, &src_lanes, lane, bytes, depth + 1, nodes, memo);
     let pos = nodes[src].pos;
-    Some(SlpNode {
-        lanes: lanes.to_vec(),
-        lane,
-        bytes,
-        kind: NodeKind::Unary { plan, src },
-        pos,
-    })
+    Some((NodeKind::Unary { plan, src }, pos))
 }
 
 fn try_match_binary(
     ctx: &mut BlockCtx<'_>,
     lanes: &[ValueId],
-    lane: Lane,
+    lane: VecLane,
     bytes: u8,
     depth: usize,
     nodes: &mut Vec<SlpNode>,
-    memo: &mut BTreeMap<(Lane, u8, Vec<ValueId>), NodeId>,
-) -> Option<SlpNode> {
-    for i in 0..lanes.len() {
-        if lanes[i + 1..].contains(&lanes[i]) {
-            return None;
-        }
-    }
-    // Check uniform constant shift `BinopI` first.
+    memo: &mut BTreeMap<(VecLane, u8, Vec<ValueId>), NodeId>,
+) -> Option<(NodeKind, ValueId)> {
     if let Inst::BinopI {
         op,
         lhs: l0,
@@ -867,137 +859,91 @@ fn try_match_binary(
         }
         let src = build_tree(ctx, &src_lanes, lane, bytes, depth + 1, nodes, memo);
         let pos = nodes[src].pos;
-        return Some(SlpNode {
-            lanes: lanes.to_vec(),
-            lane,
-            bytes,
-            kind: NodeKind::ShiftImm {
+        return Some((
+            NodeKind::Simd {
                 op: row,
-                src,
-                count,
+                imm: Some(count),
+                vec_args: vec![src],
+                scalar_arg: None,
             },
             pos,
-        });
+        ));
     }
 
-    // General `Binop` (and uniform-immediate integer `BinopI`).
-    match ctx.func.insts[lanes[0] as usize] {
-        Inst::Binop {
-            op: op0,
-            lhs: l0,
-            rhs: r0,
-        } => {
-            let op = canonical_binop(op0);
-            let comm = is_commutative(op);
-            let mut l_lanes = Vec::with_capacity(lanes.len());
-            let mut r_lanes = Vec::with_capacity(lanes.len());
-            l_lanes.push(l0);
-            r_lanes.push(r0);
-            for &v in &lanes[1..] {
-                let Inst::Binop {
-                    op: op_k,
-                    lhs: l,
-                    rhs: r,
-                } = ctx.func.insts[v as usize]
-                else {
-                    return None;
-                };
-                if canonical_binop(op_k) != op {
-                    return None;
-                }
-                if comm && l0 != r0 && ((l == r0 && r != r0) || (r == l0 && l != l0)) {
-                    l_lanes.push(r);
-                    r_lanes.push(l);
+    let Inst::Binop {
+        op: op0,
+        lhs: l0,
+        rhs: r0,
+    } = ctx.func.insts[lanes[0] as usize]
+    else {
+        return None;
+    };
+    let op = canonical_binop(op0);
+    let comm = is_commutative(op);
+    let mut l_lanes = Vec::with_capacity(lanes.len());
+    let mut r_lanes = Vec::with_capacity(lanes.len());
+    l_lanes.push(l0);
+    r_lanes.push(r0);
+    for &v in &lanes[1..] {
+        let Inst::Binop {
+            op: op_k,
+            lhs: l,
+            rhs: r,
+        } = ctx.func.insts[v as usize]
+        else {
+            return None;
+        };
+        if canonical_binop(op_k) != op {
+            return None;
+        }
+        if comm && l0 != r0 && ((l == r0 && r != r0) || (r == l0 && l != l0)) {
+            l_lanes.push(r);
+            r_lanes.push(l);
+        } else {
+            l_lanes.push(l);
+            r_lanes.push(r);
+        }
+    }
+
+    if op == BinOp::Fmul {
+        let base_sem = Sem::Float(FOp::Mul, lane.bytes(), false);
+        if let Some(elem_op) =
+            find_fp_by_scalar_elem(ctx.opts.target, base_sem, Form::VvI, lane, bytes)
+        {
+            let l_same = l_lanes.iter().all(|&x| x == l_lanes[0]);
+            let r_same = r_lanes.iter().all(|&x| x == r_lanes[0]);
+            if r_same || l_same {
+                let (vec_slice, scalar) = if r_same {
+                    (&l_lanes[..], r_lanes[0])
                 } else {
-                    l_lanes.push(l);
-                    r_lanes.push(r);
-                }
-            }
-
-            // AArch64 `fmul` by scalar element `.d[0]` / `.s[0]`!
-            if op == BinOp::Fmul {
-                let base_sem = Sem::Float(FOp::Mul, lane.bytes(), false);
-                if let Some(elem_op) =
-                    find_fp_by_scalar_elem(ctx.opts.target, base_sem, Form::VvI, lane, bytes)
-                {
-                    let l_same = l_lanes.iter().all(|&x| x == l_lanes[0]);
-                    let r_same = r_lanes.iter().all(|&x| x == r_lanes[0]);
-                    if r_same || l_same {
-                        let (vec_slice, scalar) = if r_same {
-                            (&l_lanes[..], r_lanes[0])
-                        } else {
-                            (&r_lanes[..], l_lanes[0])
-                        };
-                        let vec_arg =
-                            build_tree(ctx, vec_slice, lane, bytes, depth + 1, nodes, memo);
-                        let pos = nodes[vec_arg].pos.max(ctx.avail_pos(scalar));
-                        return Some(SlpNode {
-                            lanes: lanes.to_vec(),
-                            lane,
-                            bytes,
-                            kind: NodeKind::MulByScalar {
-                                op: elem_op,
-                                vec_arg,
-                                scalar,
-                            },
-                            pos,
-                        });
-                    }
-                }
-            }
-
-            let plan = lower_binop(ctx.opts.target, ctx.opts.x86_features, lane, bytes, op)?;
-            let lhs = build_tree(ctx, &l_lanes, lane, bytes, depth + 1, nodes, memo);
-            let rhs = build_tree(ctx, &r_lanes, lane, bytes, depth + 1, nodes, memo);
-            let pos = nodes[lhs].pos.max(nodes[rhs].pos);
-            Some(SlpNode {
-                lanes: lanes.to_vec(),
-                lane,
-                bytes,
-                kind: NodeKind::Binary { plan, lhs, rhs },
-                pos,
-            })
-        }
-        Inst::BinopI {
-            op,
-            lhs: l0,
-            rhs_imm: c0,
-        } if !lane.is_float() => {
-            let plan = lower_binop(ctx.opts.target, ctx.opts.x86_features, lane, bytes, op)?;
-            let mut l_lanes = Vec::with_capacity(lanes.len());
-            l_lanes.push(l0);
-            for &v in &lanes[1..] {
-                let Inst::BinopI {
-                    op: op_k,
-                    lhs,
-                    rhs_imm,
-                } = ctx.func.insts[v as usize]
-                else {
-                    return None;
+                    (&r_lanes[..], l_lanes[0])
                 };
-                if op_k != op || rhs_imm != c0 {
-                    return None;
-                }
-                l_lanes.push(lhs);
+                let vec_arg = build_tree(ctx, vec_slice, lane, bytes, depth + 1, nodes, memo);
+                let pos = nodes[vec_arg].pos.max(ctx.avail_pos(scalar));
+                return Some((
+                    NodeKind::Simd {
+                        op: elem_op,
+                        imm: Some(0),
+                        vec_args: vec![vec_arg],
+                        scalar_arg: Some(scalar),
+                    },
+                    pos,
+                ));
             }
-            let lhs = build_tree(ctx, &l_lanes, lane, bytes, depth + 1, nodes, memo);
-            let rhs_id = nodes.len();
-            // Represent the uniform immediate as a `VecConst` splat using a synthetic
-            // Splat marker? Simpler: only match `Imm` if one exists, or skip `BinopI`
-            // until Loop Vectorizer except shifts above.
-            let _ = (plan, lhs, rhs_id);
-            None
         }
-        _ => None,
     }
+
+    let plan = lower_binop(ctx.opts.target, ctx.opts.x86_features, lane, bytes, op)?;
+    let lhs = build_tree(ctx, &l_lanes, lane, bytes, depth + 1, nodes, memo);
+    let rhs = build_tree(ctx, &r_lanes, lane, bytes, depth + 1, nodes, memo);
+    let pos = nodes[lhs].pos.max(nodes[rhs].pos);
+    Some((NodeKind::Binary { plan, lhs, rhs }, pos))
 }
 
-/// Compute Which nodes are reachable from `accepted` and the net instruction
-/// savings (`saved - added`) of the entire forest.
-fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSeed]) -> i32 {
-    if accepted.is_empty() {
-        return 0;
-    }
+/// Compute reachable forest nodes, scalar elimination / lane-extract sets, and
+/// net instruction savings (`saved - added`).
+fn analyze_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSeed]) -> ForestPlan {
+    let n_insts = ctx.func.insts.len();
     let mut live_node = vec![false; nodes.len()];
     let mut stack: Vec<NodeId> = accepted.iter().map(|s| s.root).collect();
     while let Some(id) = stack.pop() {
@@ -1008,20 +954,6 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
         for_each_child(&nodes[id].kind, |c| stack.push(c));
     }
 
-    // Count how many scalar operand reads inside the replaced scalar instructions
-    // + replaced stores are eliminated, vs still live as scalar reads!
-    // Wait: we must compute exact external uses of every scalar `v`!
-    // Which scalar instructions are candidates to be eliminated?
-    // Every lane `v` of a non-Splat, non-Gather `live_node`!
-    // Start by assuming every candidate scalar instruction `v` IS eliminated
-    // unless:
-    //   - `v` is read as a scalar by a live Splat / Gather / ByScalar node, OR
-    //   - `v` has an external reader outside the eliminated set AND either
-    //     cannot be `VecExtract`ed (narrow un-extended int, or `pos[node] > earliest_ext_user(v)`).
-    // Iterate to a fixed point (at most depth <= 12 rounds) because keeping `v`
-    // alive keeps `v`'s scalar operands alive too!
-    let n_insts = ctx.func.insts.len();
-    // Map each scalar `v` to the best `(node_id, lane_idx)` that computes `v`.
     let mut producer: Vec<Option<(NodeId, usize)>> = vec![None; n_insts];
     for (nid, node) in nodes.iter().enumerate() {
         if !live_node[nid] || matches!(node.kind, NodeKind::Splat { .. } | NodeKind::Gather) {
@@ -1035,25 +967,24 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
     }
 
     let mut store_replaced = vec![false; n_insts];
+    let mut vec_scalar_reads = vec![0u32; n_insts];
     for seed in accepted {
+        vec_scalar_reads[seed.base as usize] += 1;
         for &s in &seed.stores {
             store_replaced[s as usize] = true;
         }
     }
 
-    // Scalars directly read by vector leaf/by-element nodes: these MUST remain as scalars
-    // (or `VecExtract` if produced by another vector node, though keeping scalar or extracting is handled below).
-    let mut vec_scalar_reads = vec![0u32; n_insts];
     for (nid, node) in nodes.iter().enumerate() {
         if !live_node[nid] {
             continue;
         }
         match node.kind {
+            NodeKind::Load { base, .. } => {
+                vec_scalar_reads[base as usize] += 1;
+            }
             NodeKind::Splat { value } => {
-                // Integer `Imm` turns into `VecConst` and does not read `value`!
-                let is_int_imm =
-                    !node.lane.is_float() && matches!(ctx.func.insts[value as usize], Inst::Imm(_));
-                if !is_int_imm {
+                if const_splat_imm(&ctx.func.insts[value as usize], node.lane).is_none() {
                     vec_scalar_reads[value as usize] += 1;
                 }
             }
@@ -1062,14 +993,16 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
                     vec_scalar_reads[v as usize] += 1;
                 }
             }
-            NodeKind::MulByScalar { scalar, .. } | NodeKind::FmaByScalar { scalar, .. } => {
+            NodeKind::Simd {
+                scalar_arg: Some(scalar),
+                ..
+            } => {
                 vec_scalar_reads[scalar as usize] += 1;
             }
             _ => {}
         }
     }
 
-    // Determine which candidate scalars are eliminated (either dead or redirected to `VecExtract`).
     let mut eliminated: Vec<bool> = (0..n_insts).map(|v| producer[v].is_some()).collect();
     let mut needs_extract = vec![false; n_insts];
 
@@ -1079,24 +1012,20 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
             if !eliminated[v] {
                 continue;
             }
-            let (nid, _lane_idx) = producer[v].unwrap();
+            let (nid, _) = producer[v].unwrap();
             let node = &nodes[nid];
-            let (has_ext_use, earliest_ext) =
-                external_use_info(ctx, v as ValueId, &eliminated, &store_replaced);
-            let read_by_vec_scalar = vec_scalar_reads[v] > 0;
-
-            if read_by_vec_scalar {
+            if vec_scalar_reads[v] > 0 {
                 eliminated[v] = false;
                 needs_extract[v] = false;
                 changed = true;
                 continue;
             }
+            let (has_ext_use, earliest_ext) =
+                external_use_info(ctx, v as ValueId, &eliminated, &store_replaced);
             if !has_ext_use {
                 needs_extract[v] = false;
                 continue;
             }
-
-            // Can we satisfy external scalar uses via `VecExtract`?
             let can_extract_type =
                 !node.lane.is_narrow_int() || matches!(node.kind, NodeKind::Load { .. });
             if can_extract_type && node.pos <= earliest_ext {
@@ -1116,22 +1045,16 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
     let saved_insts: i32 = eliminated.iter().filter(|&&e| e).count() as i32;
     let saved = saved_stores + saved_insts;
 
-    let mut added: i32 = accepted.len() as i32; // 1 vector Store per accepted seed
+    let mut added: i32 = accepted.len() as i32;
     for (nid, node) in nodes.iter().enumerate() {
         if !live_node[nid] {
             continue;
         }
         added += match node.kind {
-            NodeKind::Load { .. }
-            | NodeKind::Binary { .. }
-            | NodeKind::MulByScalar { .. }
-            | NodeKind::ShiftImm { .. }
-            | NodeKind::Fma { .. }
-            | NodeKind::FmaByScalar { .. } => 1,
+            NodeKind::Load { .. } | NodeKind::Binary { .. } | NodeKind::Simd { .. } => 1,
             NodeKind::Unary { plan, .. } => plan.cost(ctx.opts.target),
             NodeKind::Splat { value } => {
-                if !node.lane.is_float()
-                    && let Inst::Imm(imm) = ctx.func.insts[value as usize]
+                if let Some((_, imm)) = const_splat_imm(&ctx.func.insts[value as usize], node.lane)
                 {
                     vec_const_cost(ctx.opts.target, node.lane, imm)
                 } else {
@@ -1141,203 +1064,64 @@ fn evaluate_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSe
             NodeKind::Gather => node.lanes.len() as i32,
         };
     }
-    let extract_cost: i32 = needs_extract.iter().filter(|&&e| e).count() as i32;
-    added += extract_cost;
+    added += needs_extract.iter().filter(|&&e| e).count() as i32;
 
-    saved - added
+    ForestPlan {
+        live_node,
+        producer,
+        eliminated,
+        needs_extract,
+        net_gain: saved - added,
+    }
 }
 
-/// Find whether `v` has any active scalar reader outside `eliminated` and
-/// `store_replaced`, and return the earliest old-tape `pc` in `ctx.block` of
-/// such a reader (`ctx.end` if read only in terminator / `exit_acc` / other blocks).
 fn external_use_info(
     ctx: &BlockCtx<'_>,
     target_v: ValueId,
     eliminated: &[bool],
     store_replaced: &[bool],
 ) -> (bool, ValueId) {
-    let mut found = false;
+    let idx = target_v as usize;
+    let mut found = ctx.term_or_exit_used.get(idx).copied().unwrap_or(false);
     let mut earliest = ctx.end;
-
-    // Fast path: scan `ctx.block` first for exact earliest pc, and other blocks if needed.
-    for (b_i, blk) in ctx.func.blocks.iter().enumerate() {
-        let in_this_block = b_i as BlockId == ctx.block;
-        for pc in blk.inst_range.clone() {
+    if let Some(list) = ctx.users.get(idx) {
+        for &pc in list {
             let u = pc as usize;
-            if eliminated[u] || store_replaced[u] || ctx.is_dead_pure(pc) {
+            if eliminated[u] || store_replaced[u] {
                 continue;
             }
-            let mut reads_target = false;
-            ctx.func.insts[u].for_each_operand(|op| {
-                if op == target_v {
-                    reads_target = true;
-                }
-            });
-            if reads_target {
-                found = true;
-                if in_this_block && pc < earliest {
-                    earliest = pc;
-                }
+            found = true;
+            if ctx.block_of[u] == ctx.block && pc < earliest {
+                earliest = pc;
             }
         }
-        blk.terminator.for_each_operand(|op| {
-            if op == target_v {
-                found = true;
-            }
-        });
     }
     (found, earliest)
 }
 
 fn for_each_child(kind: &NodeKind, mut f: impl FnMut(NodeId)) {
-    match *kind {
+    match kind {
         NodeKind::Load { .. } | NodeKind::Splat { .. } | NodeKind::Gather => {}
         NodeKind::Binary { lhs, rhs, .. } => {
-            f(lhs);
-            f(rhs);
+            f(*lhs);
+            f(*rhs);
         }
-        NodeKind::MulByScalar { vec_arg, .. }
-        | NodeKind::ShiftImm { src: vec_arg, .. }
-        | NodeKind::Unary { src: vec_arg, .. } => f(vec_arg),
-        NodeKind::Fma { acc, a, b, .. } => {
-            f(acc);
-            f(a);
-            f(b);
-        }
-        NodeKind::FmaByScalar { acc, vec_arg, .. } => {
-            f(acc);
-            f(vec_arg);
+        NodeKind::Unary { src, .. } => f(*src),
+        NodeKind::Simd { vec_args, .. } => {
+            for &c in vec_args {
+                f(c);
+            }
         }
     }
 }
 
 fn emit_forest(
     func: &mut FunctionSsa,
-    block: BlockId,
-    opts: &Options,
     nodes: &[SlpNode],
     accepted: &[AcceptedSeed],
+    plan: &ForestPlan,
 ) {
-    let range = func.blocks[block as usize].inst_range.clone();
-    let mut first_non_phi = range.start;
-    while first_non_phi < range.end
-        && matches!(func.insts[first_non_phi as usize], Inst::Phi { .. })
-    {
-        first_non_phi += 1;
-    }
-    let uses = compute_use_counts(func);
-    let mut block_of = vec![BlockId::MAX; func.insts.len()];
-    for (b_i, blk) in func.blocks.iter().enumerate() {
-        for pc in blk.inst_range.clone() {
-            block_of[pc as usize] = b_i as BlockId;
-        }
-    }
-    let ctx = BlockCtx {
-        func,
-        block,
-        first_non_phi,
-        end: range.end,
-        opts,
-        uses,
-        block_of,
-        alias: Alias::new(func, &[]),
-    };
-
-    let mut live_node = vec![false; nodes.len()];
-    let mut stack: Vec<NodeId> = accepted.iter().map(|s| s.root).collect();
-    while let Some(id) = stack.pop() {
-        if live_node[id] {
-            continue;
-        }
-        live_node[id] = true;
-        for_each_child(&nodes[id].kind, |c| stack.push(c));
-    }
-
     let n_old = func.insts.len();
-    let mut producer: Vec<Option<(NodeId, usize)>> = vec![None; n_old];
-    for (nid, node) in nodes.iter().enumerate() {
-        if !live_node[nid] || matches!(node.kind, NodeKind::Splat { .. } | NodeKind::Gather) {
-            continue;
-        }
-        for (idx, &v) in node.lanes.iter().enumerate() {
-            if producer[v as usize].is_none() {
-                producer[v as usize] = Some((nid, idx));
-            }
-        }
-    }
-
-    let mut store_replaced = vec![false; n_old];
-    for seed in accepted {
-        for &s in &seed.stores {
-            store_replaced[s as usize] = true;
-        }
-    }
-
-    let mut vec_scalar_reads = vec![0u32; n_old];
-    for (nid, node) in nodes.iter().enumerate() {
-        if !live_node[nid] {
-            continue;
-        }
-        match node.kind {
-            NodeKind::Splat { value } => {
-                let is_int_imm =
-                    !node.lane.is_float() && matches!(func.insts[value as usize], Inst::Imm(_));
-                if !is_int_imm {
-                    vec_scalar_reads[value as usize] += 1;
-                }
-            }
-            NodeKind::Gather => {
-                for &v in &node.lanes {
-                    vec_scalar_reads[v as usize] += 1;
-                }
-            }
-            NodeKind::MulByScalar { scalar, .. } | NodeKind::FmaByScalar { scalar, .. } => {
-                vec_scalar_reads[scalar as usize] += 1;
-            }
-            _ => {}
-        }
-    }
-
-    let mut eliminated: Vec<bool> = (0..n_old).map(|v| producer[v].is_some()).collect();
-    let mut needs_extract = vec![false; n_old];
-    loop {
-        let mut changed = false;
-        for v in 0..n_old {
-            if !eliminated[v] {
-                continue;
-            }
-            let (nid, _) = producer[v].unwrap();
-            let node = &nodes[nid];
-            let (has_ext_use, earliest_ext) =
-                external_use_info(&ctx, v as ValueId, &eliminated, &store_replaced);
-            let read_by_vec_scalar = vec_scalar_reads[v] > 0;
-            if read_by_vec_scalar {
-                eliminated[v] = false;
-                needs_extract[v] = false;
-                changed = true;
-                continue;
-            }
-            if !has_ext_use {
-                needs_extract[v] = false;
-                continue;
-            }
-            let can_extract_type =
-                !node.lane.is_narrow_int() || matches!(node.kind, NodeKind::Load { .. });
-            if can_extract_type && node.pos <= earliest_ext {
-                needs_extract[v] = true;
-            } else {
-                eliminated[v] = false;
-                needs_extract[v] = false;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    // Build `ins: Vec<Insertion>` in postorder (`0..nodes.len()`), where every
-    // child `c < nid` is pushed BEFORE `nid` and `nodes[c].pos <= nodes[nid].pos`.
     let mut ins: Vec<Insertion> = Vec::new();
     let mut push_ins = |at: At, inst: Inst, is_f32: bool| -> ValueId {
         let idx = ins.len();
@@ -1351,9 +1135,8 @@ fn emit_forest(
     };
 
     let mut node_val: Vec<ValueId> = vec![NO_VALUE; nodes.len()];
-    // Shared `Undef` per insertion point for Gather chains if needed.
     for (nid, node) in nodes.iter().enumerate() {
-        if !live_node[nid] {
+        if !plan.live_node[nid] {
             continue;
         }
         let at = At::Before(node.pos);
@@ -1376,14 +1159,12 @@ fn emit_forest(
                 )
             }
             NodeKind::Splat { value } => {
-                if !node.lane.is_float()
-                    && let Inst::Imm(imm) = func.insts[value as usize]
-                {
+                if let Some((kind, imm)) = const_splat_imm(&func.insts[value as usize], node.lane) {
                     push_ins(
                         at,
                         Inst::VecConst {
                             imm,
-                            kind: node.lane.store_kind(),
+                            kind,
                             bytes: node.bytes,
                         },
                         false,
@@ -1419,152 +1200,55 @@ fn emit_forest(
                 }
                 cur
             }
-            NodeKind::Binary { plan, lhs, rhs } => {
-                let lv = node_val[lhs];
-                let rv = node_val[rhs];
-                push_ins(at, plan.emit(node.lane, node.bytes, lv, rv), false)
-            }
-            NodeKind::MulByScalar {
-                op,
-                vec_arg,
-                scalar,
-            } => {
-                let vv = node_val[vec_arg];
-                push_ins(
-                    at,
-                    Inst::SimdVal {
-                        op,
-                        imm: Some(0),
-                        args: vec![vv, scalar],
-                    },
-                    false,
-                )
-            }
-            NodeKind::ShiftImm { op, src, count } => {
-                let sv = node_val[src];
-                push_ins(
-                    at,
-                    Inst::SimdVal {
-                        op,
-                        imm: Some(count),
-                        args: vec![sv],
-                    },
-                    false,
-                )
-            }
-            NodeKind::Unary { plan, src } => {
-                let sv = node_val[src];
-                match plan {
-                    UnaryPlan::SimdRow(op) => push_ins(
+            NodeKind::Binary {
+                plan: bplan,
+                lhs,
+                rhs,
+            } => push_ins(
+                at,
+                bplan.emit(node.lane, node.bytes, node_val[lhs], node_val[rhs]),
+                false,
+            ),
+            NodeKind::Unary { plan: uplan, src } => {
+                let aux = uplan.aux_const(node.lane).map(|(kind, imm)| {
+                    push_ins(
                         at,
-                        Inst::SimdVal {
-                            op,
-                            imm: None,
-                            args: vec![sv],
+                        Inst::VecConst {
+                            imm,
+                            kind,
+                            bytes: node.bytes,
                         },
                         false,
-                    ),
-                    UnaryPlan::ZeroSub => {
-                        let zero = push_ins(
-                            at,
-                            Inst::VecConst {
-                                imm: 0,
-                                kind: node.lane.store_kind(),
-                                bytes: node.bytes,
-                            },
-                            false,
-                        );
-                        push_ins(
-                            at,
-                            Inst::VecBinop {
-                                op: BinOp::Sub,
-                                lane: node.lane.vec_lane(),
-                                bytes: node.bytes,
-                                lhs: zero,
-                                rhs: sv,
-                            },
-                            false,
-                        )
-                    }
-                    UnaryPlan::SignXor(imm, sk, vl) => {
-                        let mask = push_ins(
-                            at,
-                            Inst::VecConst {
-                                imm,
-                                kind: sk,
-                                bytes: node.bytes,
-                            },
-                            false,
-                        );
-                        push_ins(
-                            at,
-                            Inst::VecBinop {
-                                op: BinOp::Xor,
-                                lane: vl,
-                                bytes: node.bytes,
-                                lhs: sv,
-                                rhs: mask,
-                            },
-                            false,
-                        )
-                    }
-                }
+                    )
+                });
+                push_ins(at, uplan.emit(node.lane, node.bytes, node_val[src], aux), false)
             }
-            NodeKind::Fma { op, acc, a, b } => {
-                let cv = node_val[acc];
-                let av = node_val[a];
-                let bv = node_val[b];
-                push_ins(
-                    at,
-                    Inst::SimdVal {
-                        op,
-                        imm: None,
-                        args: vec![cv, av, bv],
-                    },
-                    false,
-                )
-            }
-            NodeKind::FmaByScalar {
+            NodeKind::Simd {
                 op,
-                acc,
-                vec_arg,
-                scalar,
+                imm,
+                ref vec_args,
+                scalar_arg,
             } => {
-                let cv = node_val[acc];
-                let vv = node_val[vec_arg];
-                push_ins(
-                    at,
-                    Inst::SimdVal {
-                        op,
-                        imm: Some(0),
-                        args: vec![cv, vv, scalar],
-                    },
-                    false,
-                )
+                let mut args: Vec<ValueId> = vec_args.iter().map(|&c| node_val[c]).collect();
+                if let Some(s) = scalar_arg {
+                    args.push(s);
+                }
+                push_ins(at, Inst::SimdVal { op, imm, args }, false)
             }
         };
         node_val[nid] = val;
     }
 
-    // Emit `VecExtract` right after the producing vector node (`At::Before(node.pos)`)
-    // for any eliminated scalar with external readers.
     let mut extract_ins_idx: Vec<Option<usize>> = vec![None; n_old];
     for v in 0..n_old {
-        if !needs_extract[v] {
+        if !plan.needs_extract[v] {
             continue;
         }
-        let (nid, lane_idx) = producer[v].unwrap();
+        let (nid, lane_idx) = plan.producer[v].unwrap();
         let node = &nodes[nid];
         let extract_kind = match node.kind {
             NodeKind::Load { elem_load_kind, .. } => elem_load_kind,
-            _ => match node.lane {
-                Lane::F64 => LoadKind::F64,
-                Lane::F32 => LoadKind::F32,
-                Lane::I64 => LoadKind::I64,
-                Lane::I32 => LoadKind::I32,
-                Lane::I16 => LoadKind::I16,
-                Lane::I8 => LoadKind::I8,
-            },
+            _ => node.lane.load_kind(),
         };
         let off = (lane_idx as u8) * node.lane.bytes();
         let idx = ins.len();
@@ -1584,8 +1268,6 @@ fn emit_forest(
 
     let rewrite = tape::insert(func, &ins);
 
-    // Rewrite each accepted store seed: earlier stores become `Undef`, and the
-    // store at `pos_store` becomes the merged vector `Store`!
     for seed in accepted {
         let vec_sk = vec_store_kind(seed.bytes).expect("valid vector store width");
         let vec_v = rewrite.ids[(node_val[seed.root] as usize) - n_old];
@@ -1608,14 +1290,10 @@ fn emit_forest(
         };
     }
 
-    // Redirect external readers of extracted scalars to their `VecExtract` value,
-    // and clear eliminated scalar instructions to `Undef` so their operands' use
-    // counts drop cleanly for downstream passes (`licm`, `reg_alloc`).
     let mut redirect = vec![NO_VALUE; func.insts.len()];
     for v in 0..n_old {
         if let Some(ins_i) = extract_ins_idx[v] {
-            let new_v = rewrite.remap[v];
-            redirect[new_v as usize] = rewrite.ids[ins_i];
+            redirect[rewrite.remap[v] as usize] = rewrite.ids[ins_i];
         }
     }
     if redirect.iter().any(|&r| r != NO_VALUE) {
@@ -1641,10 +1319,8 @@ fn emit_forest(
         }
     }
 
-    // Turn eliminated scalar instructions into `Undef` (all their readers were
-    // either other eliminated instructions, replaced stores, or redirected above).
     for v in 0..n_old {
-        if eliminated[v] {
+        if plan.eliminated[v] {
             let new_v = rewrite.remap[v] as usize;
             func.insts[new_v] = Inst::Undef;
             if let Some(f32_slot) = func.f32_values.get_mut(new_v) {
@@ -1652,10 +1328,9 @@ fn emit_forest(
             }
         }
     }
-    // Clean any relocation entries that pointed at eliminated instructions.
     let mut erased = vec![false; func.insts.len()];
     for v in 0..n_old {
-        if eliminated[v] {
+        if plan.eliminated[v] {
             erased[rewrite.remap[v] as usize] = true;
         }
     }

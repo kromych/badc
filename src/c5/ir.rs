@@ -1217,7 +1217,7 @@ impl Inst {
 
 /// The element type of a 16-byte vector operation: its width and whether it
 /// is a floating type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum VecLane {
     I8,
     I16,
@@ -1239,6 +1239,61 @@ impl VecLane {
 
     pub(crate) fn is_float(self) -> bool {
         matches!(self, VecLane::F32 | VecLane::F64)
+    }
+
+    /// Narrower than the 64-bit scalar register width SSA integer ops run at.
+    pub(crate) fn is_narrow_int(self) -> bool {
+        matches!(self, VecLane::I8 | VecLane::I16 | VecLane::I32)
+    }
+
+    pub(crate) fn matches_load_kind(self, kind: LoadKind) -> bool {
+        Self::from_load_kind(kind) == Some(self)
+    }
+
+    pub(crate) fn from_store_kind(kind: StoreKind) -> Option<Self> {
+        match kind {
+            StoreKind::I8 => Some(VecLane::I8),
+            StoreKind::I16 => Some(VecLane::I16),
+            StoreKind::I32 => Some(VecLane::I32),
+            StoreKind::I64 => Some(VecLane::I64),
+            StoreKind::F32 => Some(VecLane::F32),
+            StoreKind::F64 => Some(VecLane::F64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_load_kind(kind: LoadKind) -> Option<Self> {
+        match kind {
+            LoadKind::I8 | LoadKind::U8 => Some(VecLane::I8),
+            LoadKind::I16 | LoadKind::U16 => Some(VecLane::I16),
+            LoadKind::I32 | LoadKind::U32 => Some(VecLane::I32),
+            LoadKind::I64 => Some(VecLane::I64),
+            LoadKind::F32 => Some(VecLane::F32),
+            LoadKind::F64 => Some(VecLane::F64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn store_kind(self) -> StoreKind {
+        match self {
+            VecLane::I8 => StoreKind::I8,
+            VecLane::I16 => StoreKind::I16,
+            VecLane::I32 => StoreKind::I32,
+            VecLane::I64 => StoreKind::I64,
+            VecLane::F32 => StoreKind::F32,
+            VecLane::F64 => StoreKind::F64,
+        }
+    }
+
+    pub(crate) fn load_kind(self) -> LoadKind {
+        match self {
+            VecLane::I8 => LoadKind::I8,
+            VecLane::I16 => LoadKind::I16,
+            VecLane::I32 => LoadKind::I32,
+            VecLane::I64 => LoadKind::I64,
+            VecLane::F32 => LoadKind::F32,
+            VecLane::F64 => LoadKind::F64,
+        }
     }
 
     /// Whether the target has one instruction for the element-wise `op` on

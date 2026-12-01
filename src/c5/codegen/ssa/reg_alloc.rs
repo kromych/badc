@@ -795,7 +795,14 @@ fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bo
             f(*a, fp);
             f(*b, fp);
         }
-        Inst::VecSplat { value, kind, .. } => f(*value, fp_store(*kind, *value)),
+        Inst::VecSplat { value, kind, .. } => {
+            let fp = match *kind {
+                StoreKind::F32 => single(*value),
+                StoreKind::F64 => !single(*value),
+                _ => false,
+            };
+            f(*value, fp);
+        }
         Inst::SimdVal { op, args, .. } => match crate::c5::simd::get(*op).sem {
             crate::c5::simd::Sem::ByElement(
                 crate::c5::simd::Sem::Float(_, w, _) | crate::c5::simd::Sem::FloatFma(w, ..),
@@ -849,6 +856,21 @@ fn is_cl_shift_op(op: BinOp) -> bool {
     matches!(op, BinOp::Ror | BinOp::Ror32)
 }
 
+/// The accumulator operand of a three-source SIMD instruction, if any.
+fn simd_accum_operand(inst: &Inst) -> Option<ValueId> {
+    match inst {
+        Inst::SimdVal { op, args, .. }
+            if matches!(
+                crate::c5::simd::get(*op).form,
+                crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
+            ) =>
+        {
+            args.first().copied()
+        }
+        _ => None,
+    }
+}
+
 /// The operands x86-64 may write the result of `inst` over, in its two-address
 /// forms; an `add` takes `lea`, a shift by a register BMI2's `shlx` family.
 fn x86_two_address(inst: &Inst) -> [Option<ValueId>; 3] {
@@ -860,15 +882,7 @@ fn x86_two_address(inst: &Inst) -> [Option<ValueId>; 3] {
         Inst::Select { a, b, kind, .. } if !matches!(kind, LoadKind::F32 | LoadKind::F64) => {
             return [Some(a), Some(b), None];
         }
-        // A three-source SIMD form accumulates into its first operand.
-        Inst::SimdVal { op, ref args, .. }
-            if matches!(
-                crate::c5::simd::get(op).form,
-                crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
-            ) =>
-        {
-            return [args.first().copied(), None, None];
-        }
+        Inst::SimdVal { .. } => return [simd_accum_operand(inst), None, None],
         // The 132, 213 and 231 forms write any of the three operands.
         Inst::Fma { a, b, c, .. } => return [Some(c), Some(a), Some(b)],
         _ => return [None; 3],
@@ -2342,14 +2356,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let joined: Vec<(ValueId, ValueId)> = (func.insts.iter().enumerate())
         .filter_map(|(v, inst)| {
             let o = match *inst {
-                Inst::SimdVal { op, ref args, .. }
-                    if matches!(
-                        crate::c5::simd::get(op).form,
-                        crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
-                    ) =>
-                {
-                    args.first().copied().filter(|&o| dies(o, v))?
-                }
+                Inst::SimdVal { .. } => simd_accum_operand(inst).filter(|&o| dies(o, v))?,
                 Inst::Binop { .. } | Inst::BinopI { .. } if target.is_x86_64() => {
                     x86_two_address(inst)
                         .into_iter()
@@ -2505,15 +2512,8 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         for (v, inst) in func.insts.iter().enumerate() {
             let candidates = if target.is_x86_64() {
                 x86_two_address(inst)
-            } else if let Inst::SimdVal { op, args, .. } = inst
-                && matches!(
-                    crate::c5::simd::get(*op).form,
-                    crate::c5::simd::Form::Vvv | crate::c5::simd::Form::VvvI
-                )
-            {
-                [args.first().copied(), None, None]
             } else {
-                [None; 3]
+                [simd_accum_operand(inst), None, None]
             };
             for (k, operand) in candidates.into_iter().enumerate() {
                 let Some(o) = operand.filter(|&o| {

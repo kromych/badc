@@ -263,6 +263,7 @@ impl Compiler {
         let outer_taken = p.base_array_taken;
         let outer_own = core::mem::take(&mut p.fn_own_sig);
         let outer_base = p.fn_decl_base.take();
+        let outer_restrict = core::mem::take(&mut p.declarator_outer_restrict);
         // The shape the enclosing declarator's name had before it, which
         // that name's binding restores; the parameters record their own.
         let outer_prior = p.declarator_prior_shape.take();
@@ -326,6 +327,7 @@ impl Compiler {
         p.base_array_taken = outer_taken;
         p.fn_own_sig = outer_own;
         p.fn_decl_base = outer_base;
+        p.declarator_outer_restrict = outer_restrict;
         r
     }
 

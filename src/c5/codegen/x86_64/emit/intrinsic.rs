@@ -2914,7 +2914,11 @@ pub(super) fn emit_vec_const(
         encode_wide(code, "vpxor", &[r, r, r])?;
     } else if lane == mask {
         let w = wide_reg(full, rd);
-        encode_wide(code, "vpcmpeqd", &[w, w, w])?;
+        if full == 64 || super::evex::reg_needs_evex(rd) {
+            encode_wide(code, "vpternlogd", &[Concrete::Imm(0xFF), w, w, w])?;
+        } else {
+            encode_wide(code, "vpcmpeqd", &[w, w, w])?;
+        }
     } else if bytes == 8 && bits == 64 {
         // One lane fills the vector: `vmovq` clears the bits above it.
         super::encode::emit_mov_r_imm64(code, s1, lane as i64);

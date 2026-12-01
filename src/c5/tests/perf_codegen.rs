@@ -11004,7 +11004,7 @@ double one(const double *x) { double t = x[0]; return reals(1, 2, 3, 4, 5, 6, 7,
 }
 
 /// Straight-line (SLP) vectorization pairs `nbody`'s adjacent `x`/`y` and
-/// `vx`/`vy` double lanes into `V128` loads, FMAs and stores on both targets,
+/// `vx`/`vy` double lanes into `V128` loads, FMAs, and stores on both targets,
 /// sharing `[dx, dy]` between `bi` and `bj` and coalescing the accumulator
 /// on AArch64 without extra `mov.16b` copies.
 #[test]
@@ -11060,7 +11060,7 @@ void advance(struct body *b, int n, double dt) {\n\
     assert_eq!(mov_v16b, 0, "unexpected mov.16b in advance: {words:08x?}");
 
     // On x86-64 (AVX2 baseline), four adjacent `double` lanes pair into one
-    // 32-byte `V256` load, add and store.
+    // 32-byte `V256` load, add, and store.
     const QUAD_F64: &str = "struct d4 { double a, b, c, d; };\n\
 void add4(struct d4 *restrict r, const struct d4 *restrict x, const struct d4 *restrict y) {\n\
     r->a = x->a + y->a; r->b = x->b + y->b;\n\
@@ -11599,4 +11599,127 @@ int main(void) {
     )
     .expect("jit_run_with_options");
     assert_eq!(status, 0);
+}
+
+#[test]
+fn vectorize_adversarial_edge_cases_preserve_relocations_avx512_and_semantics() {
+    use crate::c5::linker::relocatable::parse_et_rel;
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, X86Features};
+
+    // 1. Nested `restrict` inside a `sizeof(function-pointer)` array bound does not leak
+    //    `declarator_outer_restrict` onto an enclosing non-pointer parameter/local.
+    const RESTRICT_SCOPE_SRC: &str = "\
+int nested_restrict_bound(int a[sizeof(void (*)(int *restrict p))], int *b, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] + 1;
+    return a[0];
+}
+int main(void) {
+    int buf[20];
+    for (int i = 0; i < 20; i++) buf[i] = i * 2;
+    nested_restrict_bound(buf + 1, buf, 16);
+    int ref[20];
+    for (int i = 0; i < 20; i++) ref[i] = i * 2;
+    for (int i = 0; i < 16; i++) ref[i + 1] = ref[i] + 1;
+    for (int i = 0; i < 20; i++) if (buf[i] != ref[i]) return i + 1;
+    return 0;
+}
+";
+    let scope_prog = Compiler::with_options(
+        RESTRICT_SCOPE_SRC.to_string(),
+        Target::host(),
+        CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile restrict scope");
+    let scope_rc = crate::jit_run_with_options(
+        &scope_prog,
+        &[],
+        NativeOptions::new().with_optimize(),
+        &mut |_| {},
+    )
+    .expect("jit restrict scope");
+    assert_eq!(scope_rc, 0);
+
+    // 2. Cloned `ImmData(0)` for an external array in `vec_pre` preserves its
+    //    external symbol relocation rather than resolving to local `.data + 0`.
+    const EXT_SRC: &str = "\
+int unrelated_local_global = 99;
+extern int ext_arr[64];
+void write_ext(const int *restrict src, int n) {
+    for (int i = 0; i < n; i++) ext_arr[i] = src[i] + 1;
+}
+";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let obj = parse_et_rel(&object_at(EXT_SRC, target, true), "ext.o").expect("parse ext.o");
+        let ext_relocs = obj
+            .sections
+            .iter()
+            .filter(|s| s.name == ".text")
+            .flat_map(|s| &s.relocs)
+            .filter(|r| obj.symbols[r.sym as usize].name == "ext_arr")
+            .count();
+        // Both the vectorized loop preheader and the scalar remainder reference `ext_arr`.
+        assert!(
+            ext_relocs >= 2,
+            "{target:?}: expected >=2 relocations against ext_arr, got {ext_relocs}"
+        );
+        let bad_data_relocs = obj
+            .sections
+            .iter()
+            .filter(|s| s.name == ".text")
+            .flat_map(|s| &s.relocs)
+            .filter(|r| {
+                let name = &obj.symbols[r.sym as usize].name;
+                name == ".data" || name == "unrelated_local_global"
+            })
+            .count();
+        assert_eq!(bad_data_relocs, 0, "{target:?}: unexpected local .data relocation");
+    }
+
+    // 3. `-march=x86-64-v4` 64-byte all-ones `VecConst` (`-1` / inverted `Select` mask)
+    //    emits EVEX `vpternlogd` cleanly without failing emission, and extreme opposing
+    //    `i64` displacements do not overflow `check_memory_deps`.
+    const AVX512_AND_DISP_SRC: &str = "\
+void sub_one_avx512(int *restrict a, const int *restrict b, int n) {
+    for (int i = 0; i < n; i++) a[i] = b[i] - 1;
+}
+void sel_ne_avx512(
+    int *restrict out,
+    const int *restrict a,
+    const int *restrict b,
+    const int *restrict x,
+    const int *restrict y,
+    int n
+) {
+    for (int i = 0; i < n; i++) {
+        int xv = x[i], yv = y[i];
+        out[i] = a[i] != b[i] ? xv : yv;
+    }
+}
+void huge_disp_diff(char *p, int n) {
+    for (int i = 0; i < n; i++) {
+        *(p + 0x5000000000000000LL + i) = *(p - 0x5000000000000000LL + i) + 1;
+    }
+}
+";
+    let program = Compiler::with_options(
+        AVX512_AND_DISP_SRC.to_string(),
+        Target::LinuxX64,
+        CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_optimize(true),
+    )
+    .compile()
+    .expect("compile avx512");
+    let mut v4_features = X86Features::NONE;
+    v4_features.enable("avx512bw");
+    v4_features.enable("avx512vl");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        x86_features: v4_features,
+        ..NativeOptions::new().with_optimize()
+    };
+    let bytes = crate::emit_native_with_options(&program, Target::LinuxX64, opts)
+        .expect("emit x86-64-v4 object");
+    assert!(!bytes.is_empty());
 }

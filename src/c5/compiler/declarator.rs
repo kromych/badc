@@ -1178,12 +1178,10 @@ impl Compiler {
             // (`const` / `volatile` / `restrict`) in a parameter
             // declarator, where the outermost array derivation decays to
             // a qualified pointer (`T p[restrict]`).
-            if param_ctx {
-                self.pending.declarator_outer_restrict = false;
-            }
+            let mut outer_restrict = false;
             while self.lex.tk == Token::Static || self.lex.tk == Token::TypeQual {
                 if param_ctx && self.lex.tk == Token::TypeQual {
-                    self.pending.declarator_outer_restrict |= self.lex_is_restrict_qual();
+                    outer_restrict |= self.lex_is_restrict_qual();
                 }
                 self.next()?;
             }
@@ -1409,6 +1407,9 @@ impl Compiler {
                 } else {
                     alloc::vec::Vec::new()
                 };
+            }
+            if param_ctx {
+                self.pending.declarator_outer_restrict = outer_restrict;
             }
         } else if idx != usize::MAX {
             // No `[` suffix at all -- the declarator is a scalar or

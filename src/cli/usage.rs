@@ -517,8 +517,8 @@ Compile knobs:
                            loops. -funroll-loops restores the default.
   -fno-tree-vectorize      Disable -O loop and straight-line (SLP)
                            auto-vectorization; -ftree-vectorize,
-                           -ftree-(no-)loop-vectorize and
-                           -ftree-(no-)slp-vectorize toggle each part.
+                           -f(no-)tree-loop-vectorize, and
+                           -f(no-)tree-slp-vectorize toggle each part.
   -fPIC, -fpic             Emit a position-independent `-c` object: a
   -fPIE, -fpie             switch table takes the label-difference form,
                            so no absolute relocation reaches the object.

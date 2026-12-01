@@ -11878,4 +11878,43 @@ void huge_disp_diff(char *p, int n) {
     let bytes = crate::emit_native_with_options(&program, Target::LinuxX64, opts)
         .expect("emit x86-64-v4 object");
     assert!(!bytes.is_empty());
+
+    // 4. A vectorized `V256` loop mixing 128-bit `i32` index shifts/converts/shuffles
+    //    with 256-bit `f64` vectors emits VEX forms throughout the vectorized loop
+    //    and outer-loop preheader/store (`!i.vex` legacy SSE would stall on upper-YMM
+    //    state transitions).
+    const MIXED_V256_SRC: &str = "\
+void eval_a(const double *restrict u, double *restrict au, int n) {
+    for (int i = 0; i < n; i++) {
+        double s = 0.0;
+        for (int j = 0; j < n; j++) {
+            s += u[j] / (double)(((i + j) * (i + j + 1)) / 2 + i + 1);
+        }
+        au[i] = s;
+    }
+}
+";
+    let insns = x64(MIXED_V256_SRC, "eval_a");
+    let vec_loop = (insns.iter().enumerate())
+        .find_map(|(k, b)| {
+            if b.is_jcc() && b.target() <= b.at {
+                let top = insns.iter().position(|i| i.at == b.target())?;
+                let slice = &insns[top..=k];
+                slice.iter().any(|i| i.vex && i.op == 0x0F5E).then_some(slice)
+            } else {
+                None
+            }
+        })
+        .expect("vectorized vdivpd loop");
+    let legacy_sse_in_vec = vec_loop.iter().any(|i| {
+        !i.vex
+            && matches!(
+                i.op,
+                0x0F10 | 0x0F11 | 0x0F28 | 0x0F29 | 0x0F57 | 0x0F70 | 0x0F72 | 0x0F73 | 0x0FE6
+            )
+    });
+    assert!(
+        !legacy_sse_in_vec,
+        "legacy non-VEX SSE inside V256 loop: {vec_loop:x?}"
+    );
 }

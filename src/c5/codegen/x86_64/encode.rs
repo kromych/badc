@@ -265,20 +265,37 @@ pub(crate) fn emit_mi_disp32(
 }
 
 /// `movss` (`F3`) or `movsd` (`F2`) between `xmm` and `disp32(%rip)`:
-/// `0F 10` loads, `0F 11` stores. Returns the offset of the displacement.
-pub(crate) fn emit_sse_mov_rip(code: &mut CodeBuf, prefix: u8, store: bool, xmm: Reg) -> usize {
+/// `0F 10` loads, `0F 11` stores; with `vex`, `vmovss` / `vmovsd`. Returns
+/// the offset of the displacement.
+pub(crate) fn emit_fp_mov_rip(
+    code: &mut CodeBuf,
+    prefix: u8,
+    store: bool,
+    xmm: Reg,
+    vex: bool,
+) -> usize {
     let at = code.len();
-    emit_byte(code, prefix);
-    if xmm.high() {
-        emit_byte(code, rex(false, true, false, false));
+    if vex {
+        let pp = if prefix == 0xF3 { 0b10 } else { 0b11 };
+        emit_vex_0f(code, xmm, Reg(0), Reg(0), pp, false);
+    } else {
+        emit_byte(code, prefix);
+        if xmm.high() {
+            emit_byte(code, rex(false, true, false, false));
+        }
+        emit_byte(code, 0x0F);
     }
-    emit_byte(code, 0x0F);
     emit_byte(code, if store { 0x11 } else { 0x10 });
     emit_byte(code, modrm(0b00, xmm.lo(), 0b101));
     let field = code.len();
     emit_i32(code, 0);
     code.describe(at, || {
-        let m = if prefix == 0xF3 { "movss" } else { "movsd" };
+        let m = match (vex, prefix == 0xF3) {
+            (true, true) => "vmovss",
+            (true, false) => "vmovsd",
+            (false, true) => "movss",
+            (false, false) => "movsd",
+        };
         if store {
             t::Text::with(
                 &format!("{m} {}, ", t::xmm(xmm.0)),
@@ -1111,24 +1128,42 @@ pub(crate) fn emit_movsd_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: 
 
 /// `MOVSS` / `MOVSD` between `xmm` and `[base + index * scale + disp]`:
 /// `F3` (single) / `F2` (double) `0F 10 /r` loading, `0F 11 /r` storing.
-/// A load clears the register above the element. `index` is not rsp.
-pub(crate) fn emit_sse_mov_sib(
+/// A load clears the register above the element. `index` is not rsp. With
+/// `vex`, `vmovss` / `vmovsd`.
+pub(crate) fn emit_fp_mov_sib(
     code: &mut CodeBuf,
     single: bool,
     store: bool,
     xmm: Reg,
     (base, index, scale, disp): (Reg, Reg, u8, i32),
+    vex: bool,
 ) {
     let at = code.len();
-    emit_byte(code, if single { 0xF3 } else { 0xF2 });
-    if xmm.high() || index.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), index.high(), base.high()));
+    if vex {
+        let pp = if single { 0b10 } else { 0b11 };
+        if index.high() {
+            emit_byte(code, 0xC4);
+            emit_byte(
+                code,
+                (u8::from(!xmm.high()) << 7) | (u8::from(!base.high()) << 5) | 0b00001,
+            );
+            emit_byte(code, (0xF << 3) | pp);
+        } else {
+        let b = if base.high() { Reg(8) } else { Reg(0) };
+        emit_vex_0f(code, xmm, Reg(0), b, pp, false);
+        }
+    } else {
+        emit_byte(code, if single { 0xF3 } else { 0xF2 });
+        if xmm.high() || index.high() || base.high() {
+            emit_byte(code, rex(false, xmm.high(), index.high(), base.high()));
+        }
+        emit_byte(code, 0x0F);
     }
-    emit_byte(code, 0x0F);
     emit_byte(code, if store { 0x11 } else { 0x10 });
     emit_modrm_sib(code, xmm, (base, index, scale, disp));
     code.describe(at, || {
-        let m = format!("movs{}", if single { "s" } else { "d" });
+        let v = if vex { "v" } else { "" };
+        let m = format!("{v}movs{}", if single { "s" } else { "d" });
         let mem = t::mem(Some(base.0), Some(index.0), scale, disp);
         if store {
             format!("{m} {}, {mem}", t::xmm(xmm.0))
@@ -3247,7 +3282,7 @@ mod tests {
     fn sse_scalar_moves_take_any_sib_operand() {
         let enc = |single, store, x: u8, b: u8, i: u8, s: u8, d: i32| {
             let mut code = CodeBuf::default();
-            emit_sse_mov_sib(&mut code, single, store, Reg(x), (Reg(b), Reg(i), s, d));
+            emit_fp_mov_sib(&mut code, single, store, Reg(x), (Reg(b), Reg(i), s, d), false);
             code.into_bytes()
         };
         assert_eq!(

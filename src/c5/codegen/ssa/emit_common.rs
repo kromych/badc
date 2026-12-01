@@ -892,7 +892,9 @@ pub(crate) trait EmitBackend {
 /// Stateless backend selectors. The per-target leaf implementations live in the
 /// respective emitter modules; the shared generic helpers dispatch through one
 /// of these.
-pub(crate) struct X64Backend;
+pub(crate) struct X64Backend {
+    pub(crate) wide_regs: bool,
+}
 /// The aarch64 one collects the `(site, bits, single)` literal loads it emits.
 #[derive(Default)]
 pub(crate) struct Aarch64Backend {

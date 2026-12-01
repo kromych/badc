@@ -634,6 +634,22 @@ pub(super) fn emit_x86_simd_val(
         Form::V | Form::VI => {
             let a = vector(code, 0, src_x)?;
             let w = work(None);
+            if frame.wide_regs
+                && !matches!(row.sem, simd::Sem::Float(_, _, true))
+                && let Some(m) = super::asm::vex_mnemonic(row.mnem)
+            {
+                let ops: &[Concrete] = if row.form == Form::V {
+                    &[xmm(a), xmm(w)]
+                } else {
+                    &[imm8, xmm(a), xmm(w)]
+                };
+                let mut probe = code.probe();
+                if encode_named(&mut probe, row.mnem, true, m, ops).is_ok() {
+                    code.append(probe);
+                    mirror_v128_dst(code, dst, Reg(w), frame);
+                    return Ok(());
+                }
+            }
             // A scalar form keeps the operand's other lanes.
             if matches!(row.sem, simd::Sem::Float(_, _, true)) {
                 into(code, 0, w)?;
@@ -646,6 +662,40 @@ pub(super) fn emit_x86_simd_val(
             w
         }
         Form::Shift => {
+            let a_peek = place(0);
+            let w = work(None);
+            if (frame.wide_regs || a_peek != Place::FpReg(w))
+                && let Some(m) = super::asm::vex_mnemonic(row.mnem)
+            {
+                let a = vector(code, 0, src_x)?;
+                let mut probe = code.probe();
+                let ok = match imm {
+                    Some(_) => encode_named(&mut probe, row.mnem, true, m, &[imm8, xmm(a), xmm(w)])
+                        .is_ok(),
+                    None => {
+                        let c_opt = materialize_int(&mut probe, place(1), S0, frame);
+                        if let Some(c) = c_opt {
+                            let cnt_x = if a == src_x { dst_x } else { src_x };
+                            emit_vmovq_xmm_r(&mut probe, Reg(cnt_x), c);
+                            encode_named(
+                                &mut probe,
+                                row.mnem,
+                                true,
+                                m,
+                                &[xmm(cnt_x), xmm(a), xmm(w)],
+                            )
+                            .is_ok()
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if ok {
+                    code.append(probe);
+                    mirror_v128_dst(code, dst, Reg(w), frame);
+                    return Ok(());
+                }
+            }
             let w = work(None);
             into(code, 0, w)?;
             match imm {
@@ -1736,7 +1786,9 @@ pub(super) fn emit_mcpy(
 /// spill slot's rsp offset is the unshifted one.
 fn write_atomic_result(code: &mut CodeBuf, dst: Place, src: Reg, frame: Frame) {
     super::ssa::emit_common::write_atomic_result(
-        &super::ssa::emit_common::X64Backend,
+        &super::ssa::emit_common::X64Backend {
+            wide_regs: frame.wide_regs,
+        },
         code,
         dst,
         src.0,
@@ -3206,6 +3258,9 @@ fn emit_vec_insert_gpr(
         };
         match got {
             Some(r) if r.0 == rd => {}
+            Some(r) if (w == VecWidth::V128 || bytes == 8) && frame.wide_regs => {
+                encode_wide(code, "vmovdqa", &[wide_reg(16, r.0), wide_reg(16, rd)])?;
+            }
             Some(r) if w == VecWidth::V128 || bytes == 8 => emit_movapd_xmm_xmm(code, Reg(rd), r),
             Some(r) => emit_wide_mov(code, w, Reg(rd), r),
             None => return fail("VecInsert: vector has no place"),

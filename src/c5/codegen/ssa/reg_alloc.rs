@@ -3963,9 +3963,12 @@ fn check_allocation(
         blk.terminator.for_each_operand(|v| read(&term, v));
     }
 
-    // Register class: a value's place must match its register file.
+    // Register class: a value's place must match its register file. A value
+    // the emit does not issue -- a constant its readers take as an immediate
+    // -- leaves its place unread, and the coloring sets it no class.
+    let emitted = operands_read(func, use_counts);
     for (v, inst) in func.insts.iter().enumerate() {
-        if !covered(v) || !produces_value(inst) {
+        if !covered(v) || !produces_value(inst) || !emitted[v] {
             continue;
         }
         let is_fp = produces_fp_result(inst) || fp_const[v];
@@ -7362,6 +7365,69 @@ mod tests {
             }
         }
         assert!(pairs_checked > 2_000, "{pairs_checked} pairs compared");
+    }
+
+    /// A constant the emit does not issue, its readers taking it as an
+    /// immediate, leaves its place unread: the class check passes it in
+    /// whatever register its node took, and still reports an issued FP
+    /// value in an integer register.
+    #[cfg(any(feature = "codegen_test", debug_assertions))]
+    #[test]
+    fn the_class_check_reads_only_what_the_emit_issues() {
+        let target = Target::LinuxX64;
+        let src = "double f(double *p, double d) { p[0] = 0.0; return d * 2.0; }\n\
+                   int main(void) { double x; return (int)f(&x, 2.0); }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            false,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = super::allocate(func, target, FixedRegs::NONE);
+        let reads = operands_read(func, &alloc.use_counts);
+        let fp_const = fp_constants(func, target, &reads);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads.clone());
+        let banks = RegBanks::new(target, FixedRegs::NONE);
+        let check = |places: &[Place]| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check_allocation(
+                    func,
+                    places,
+                    (target, &banks),
+                    &liveness,
+                    &fp_const,
+                    &alloc.use_counts,
+                    (&|_, _| false, &alloc.call_saves),
+                )
+            }))
+        };
+        let folded = (0..func.insts.len())
+            .find(|&v| matches!(func.insts[v], Inst::Imm(_)) && fp_const[v] && !reads[v])
+            .expect("a constant read only as an immediate");
+        // A register no other value holds, so only the class is in question.
+        let free = (banks.caller_gprs.iter())
+            .copied()
+            .find(|&r| !alloc.places.contains(&Place::IntReg(r)))
+            .expect("a free register");
+        let mut placed = alloc.places.clone();
+        placed[folded] = Place::IntReg(free);
+        assert!(
+            check(&placed).is_ok(),
+            "an unissued constant's place is unread"
+        );
+        let issued = (0..func.insts.len())
+            .find(|&v| reads[v] && matches!(alloc.places[v], Place::FpReg(_)))
+            .expect("an issued FP value");
+        let mut broken = alloc.places.clone();
+        broken[issued] = Place::IntReg(banks.caller_gprs[0]);
+        assert!(
+            check(&broken).is_err(),
+            "an issued FP value in an integer register"
+        );
     }
 
     /// The allocation check passes what the allocator places and stops

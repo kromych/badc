@@ -5424,6 +5424,41 @@ fn no_sse_drops_the_sse_feature_macros() {
     }
 }
 
+/// A UEFI image built general-registers-only that needs a bundled routine
+/// (the SEH language handler) links: the bundled sources that compute in
+/// the FP registers it withholds are left out rather than failing it.
+#[test]
+fn general_regs_only_links_the_bundled_runtime_it_needs() {
+    let badc = env!("CARGO_BIN_EXE_badc");
+    let dir = TempDir::new("badc-general-regs-runtime");
+    let src = dir.join("e.c");
+    std::fs::write(
+        &src,
+        "#pragma subsystem(efi_application)\n\
+         #pragma entrypoint(efi_main)\n\
+         unsigned long long efi_main(void *image, void *table) {\n\
+             int steps = 0;\n\
+             __try { steps = 1; } __finally { steps += 2; }\n\
+             return steps;\n\
+         }\n",
+    )
+    .expect("write source");
+    for target in ["--target=windows-x64", "--target=windows-arm64"] {
+        let out = Command::new(badc)
+            .args([target, "-mgeneral-regs-only"])
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join("e.efi"))
+            .output()
+            .expect("run badc");
+        assert!(
+            out.status.success(),
+            "{target}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 /// Under `-mno-sse` / `-mgeneral-regs-only` a `float` or `double` copied
 /// from memory to memory moves through a general register, and a value
 /// the function computes is refused.

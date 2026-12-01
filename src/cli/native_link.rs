@@ -354,6 +354,16 @@ pub(crate) fn embedded_compile_options(cli: &Cli, label: &str) -> badc::CompileO
         .with_code_model(cli.codegen.code_model)
 }
 
+/// Whether `e` failed a compile only for computing with the FP registers
+/// `-mno-sse` / `-mgeneral-regs-only` withhold.
+fn needs_withheld_fp(e: &badc::C5Error) -> bool {
+    let badc::C5Error::Compile(diags) = e else {
+        return false;
+    };
+    let mut errors = diags.iter().filter(|d| d.level == badc::diag::Level::Error);
+    errors.clone().next().is_some() && errors.all(|d| d.code == badc::diag::Code::GENERAL_REGS_ONLY)
+}
+
 /// The sources the driver compiles itself: the startup runtime, and the
 /// compiler-runtime + libc pool a link pulls only when its own inputs
 /// leave symbols undefined.
@@ -530,10 +540,17 @@ impl EmbeddedSources<'_> {
         });
         let mut members = Vec::new();
         for ((label, _), bytes) in sources.into_iter().zip(compiled) {
-            let bytes = bytes.unwrap_or_else(|e| {
-                eprint_error("", &e);
-                std::process::exit(1);
-            });
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
+                // A source that needs the FP registers the image withholds
+                // is no member: an image needing one of its symbols finds
+                // that symbol undefined.
+                Err(e) if needs_withheld_fp(&e) => continue,
+                Err(e) => {
+                    eprint_error("", &e);
+                    std::process::exit(1);
+                }
+            };
             match badc::parse_native_elf(&bytes) {
                 Ok(mut o) => {
                     o.source = label;

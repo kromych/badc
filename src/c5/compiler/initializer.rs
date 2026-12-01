@@ -368,6 +368,19 @@ pub(super) struct ParseMark {
     code_reloc_sym_idx: usize,
     extern_data_relocs: usize,
     pending_label_relocs: usize,
+    /// `tls_data` and its relocation lists, as `data`'s above.
+    tls_lists: [usize; 5],
+    tls_init_size: usize,
+    tls_align: usize,
+    zero: crate::c5::layout::ZeroMark,
+    tls_zero: crate::c5::layout::ZeroMark,
+    /// The block-scope statics' records, and the id the next one's name takes.
+    block_statics: usize,
+    next_block_static_id: usize,
+    next_compound_literal_id: usize,
+    /// The literals warned as longer than their arrays, which go with the
+    /// diagnostics: a parse that follows warns again.
+    warned_string_overruns: alloc::collections::BTreeSet<usize>,
 }
 
 impl ParseMark {
@@ -3528,6 +3541,21 @@ impl Compiler {
             code_reloc_sym_idx: self.code_reloc_sym_idx.len(),
             extern_data_relocs: self.extern_data_relocs.len(),
             pending_label_relocs: self.pending_label_relocs.len(),
+            tls_lists: [
+                self.tls_data.len(),
+                self.tls_data_relocs.len(),
+                self.tls_extern_data_relocs.len(),
+                self.tls_code_relocs.len(),
+                self.tls_code_reloc_sym_idx.len(),
+            ],
+            tls_init_size: self.tls_init_size,
+            tls_align: self.tls_align,
+            zero: self.zero_region.mark(),
+            tls_zero: self.tls_zero_region.mark(),
+            block_statics: self.pending_block_static_syms.len(),
+            next_block_static_id: self.next_block_static_id,
+            next_compound_literal_id: self.next_compound_literal_id,
+            warned_string_overruns: self.warned_string_overruns.clone(),
         }
     }
 
@@ -3571,6 +3599,24 @@ impl Compiler {
         self.pending_label_relocs.truncate(cp.pending_label_relocs);
         self.truncate_data(cp.data);
         self.data_object_starts.truncate(cp.data_object_starts);
+        let [tls, data_relocs, extern_relocs, code_relocs, code_syms] = cp.tls_lists;
+        self.tls_data.truncate(tls);
+        self.tls_data_relocs.truncate(data_relocs);
+        self.tls_extern_data_relocs.truncate(extern_relocs);
+        self.tls_code_relocs.truncate(code_relocs);
+        self.tls_code_reloc_sym_idx.truncate(code_syms);
+        (self.tls_init_size, self.tls_align) = (cp.tls_init_size, cp.tls_align);
+        self.zero_region.rewind(cp.zero);
+        self.tls_zero_region.rewind(cp.tls_zero);
+        // A block-scope static the parse defined is no object: its storage
+        // went with the truncation, and a parse that follows names its own.
+        for i in self.pending_block_static_syms.split_off(cp.block_statics) {
+            self.symbols[i].defined_here = false;
+            self.symbols[i].has_initializer = false;
+        }
+        self.next_block_static_id = cp.next_block_static_id;
+        self.next_compound_literal_id = cp.next_compound_literal_id;
+        self.warned_string_overruns = cp.warned_string_overruns;
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which
         // has to land on the truncated list, above none of the stale ones

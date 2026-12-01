@@ -1057,7 +1057,7 @@ impl Compiler {
                 "`__auto_type` requires a plain identifier declarator",
             ));
         }
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // identifier
         // A declarator may carry attributes before its initializer
         // (`__auto_type p __attribute__((cleanup(f))) = q;`). Step over
@@ -1091,7 +1091,7 @@ impl Compiler {
         // variable is that pointer, never an array.
         self.pending.typeof_operand_was_array = false;
         self.pending.auto_type_single_declarator = true;
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(ty)
     }
 

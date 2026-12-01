@@ -2145,10 +2145,6 @@ impl Compiler {
         let bound = self.designated_array_count(items, 1, None)?.max(items);
         let span = inner_dims.iter().product::<i64>().max(1);
         let cp = self.mark_parse();
-        let (literals, overruns) = (
-            self.next_compound_literal_id,
-            self.warned_string_overruns.clone(),
-        );
         let measuring = core::mem::replace(&mut self.measuring_init, true);
         let scratch = self.data.len();
         let bytes = (bound * span) as usize * self.size_of_type(elem_ty);
@@ -2160,7 +2156,6 @@ impl Compiler {
             .and_then(|()| self.collect_struct_array_entries(elem_ty, scratch as i64, &dims));
         self.measuring_init = measuring;
         self.rewind_parse(cp);
-        (self.next_compound_literal_id, self.warned_string_overruns) = (literals, overruns);
         Ok(reached.map_or(bound, |high| (high + span - 1) / span))
     }
 

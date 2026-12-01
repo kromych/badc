@@ -329,7 +329,32 @@ pub(crate) struct ZeroRegion {
     pub marks: alloc::vec::Vec<(i64, i64)>,
 }
 
+/// Where a [`ZeroRegion`] stands, for [`ZeroRegion::rewind`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ZeroMark {
+    len: usize,
+    align: usize,
+    lists: [usize; 3],
+}
+
 impl ZeroRegion {
+    /// Where the region stands.
+    pub(crate) fn mark(&self) -> ZeroMark {
+        ZeroMark {
+            len: self.len,
+            align: self.align,
+            lists: [self.starts.len(), self.pads.len(), self.marks.len()],
+        }
+    }
+
+    /// Retire the objects placed since `m`.
+    pub(crate) fn rewind(&mut self, m: ZeroMark) {
+        (self.len, self.align) = (m.len, m.align);
+        self.starts.truncate(m.lists[0]);
+        self.pads.truncate(m.lists[1]);
+        self.marks.truncate(m.lists[2]);
+    }
+
     /// A provisional offset for `bytes` on `align`.
     pub(crate) fn reserve(&mut self, align: usize, bytes: usize) -> i64 {
         let at = self.len.next_multiple_of(align.max(1));

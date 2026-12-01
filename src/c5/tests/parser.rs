@@ -867,6 +867,26 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
     assert_eq!(count(b"constant-p-lit"), 1);
 }
 
+/// The `__auto_type` pre-scan parses the initializer to learn its type
+/// and rewinds: a `static _Thread_local` object its statement expression
+/// defines is the real parse's alone, once in the template, named as if
+/// the pre-scan had not run.
+#[test]
+fn an_auto_type_pre_scan_leaves_no_object_behind() {
+    let src = "int main(void) {\n\
+                   __auto_type n = ({ static _Thread_local int t = 7; t; });\n\
+                   int a[] = { 1, ({ static _Thread_local int u = 9; u; }) };\n\
+                   return n + a[1];\n\
+               }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(program.tls_data, [7, 0, 0, 0, 9, 0, 0, 0]);
+    let records: Vec<&str> = (program.symbols.iter())
+        .filter(|s| s.defined_here && s.is_thread_local)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(records, ["t.0", "u.1"]);
+}
+
 #[test]
 fn sizeof_rejects_undeclared_identifier() {
     // C99 6.5.3.4 admits two operand shapes: a parenthesized

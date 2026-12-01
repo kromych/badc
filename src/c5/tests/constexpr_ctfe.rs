@@ -735,3 +735,21 @@ fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
         "both loops keep their exit tests:\n{body}"
     );
 }
+
+/// A function with a `__try` region does not run under the interpreter; an
+/// evaluation at translation time that reaches one gives up and leaves the
+/// call, where it had stopped the compiler.
+#[cfg(feature = "linker")]
+#[test]
+fn ctfe_gives_up_at_a_try_region() {
+    let src = super::load_fixture("seh_finally.c");
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let (body, _) = super::codegen::optimized_function_with(
+            &src,
+            "main",
+            target,
+            CompileOptions::default(),
+        );
+        assert!(!body.is_empty(), "{target:?}");
+    }
+}

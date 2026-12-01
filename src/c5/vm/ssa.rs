@@ -2126,8 +2126,12 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = *off;
             return Ok(());
         }
+        // `--interp` refuses a program with one up front; an evaluation at
+        // translation time meets it here.
         Inst::ExceptionCode | Inst::ParentLocalAddr { .. } => {
-            unreachable!("the interpreter refuses a `__try` region")
+            return Err(C5Error::Runtime(
+                "vm_ssa: a `__try` region does not run under the interpreter".to_string(),
+            ));
         }
         Inst::ImmCode(target_pc) => {
             // Code pointers don't map to bytes; tag with
@@ -5559,7 +5563,9 @@ fn run_intrinsic(
             frame.regs[v as usize] = 0;
             Ok(())
         }
-        Intrinsic::FuncletFrame => unreachable!("the interpreter refuses a `__try` region"),
+        Intrinsic::FuncletFrame => Err(C5Error::Runtime(
+            "vm_ssa: a `__try` region does not run under the interpreter".to_string(),
+        )),
         // The OS's value in x18 (the Windows TEB) has no interpreter
         // counterpart.
         Intrinsic::PlatformRegister => Err(C5Error::Runtime(

@@ -2050,9 +2050,9 @@ impl Compiler {
     /// The caller rejects a redefinition through `label_is_defined`.
     pub(super) fn define_label(&mut self, name: &str) -> super::super::ast::LabelId {
         let id = self.ast_label_by_name(name);
-        if let Some(st) = self.labels.get_mut(name) {
-            st.defined = true;
-        }
+        let defined = super::LabelState { id, defined: true };
+        self.labels
+            .insert(alloc::string::String::from(name), defined);
         id
     }
 

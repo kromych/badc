@@ -41,6 +41,7 @@ mod run_compile;
 pub(crate) mod sanitize;
 mod seh;
 mod sizeof_expr;
+mod staged;
 pub(crate) use sizeof_expr::object_size_fallback;
 mod stmt;
 mod type_layout;
@@ -2050,6 +2051,7 @@ impl Default for Pending {
 }
 
 /// Per-function state of one label name, held in `Compiler::labels`.
+#[derive(Clone, Copy)]
 pub(super) struct LabelState {
     /// AST slot shared by the label's references and its labeled
     /// statement, allocated on the first mention either way.
@@ -2456,7 +2458,7 @@ pub struct Compiler {
     /// so a `goto` resolves regardless of source order;
     /// `Compiler::run_compile` validates every `goto` target against
     /// it at function end. Cleared at every function start.
-    labels: hashbrown::HashMap<String, LabelState>,
+    labels: staged::LoggedMap<String, LabelState>,
     /// Names of `goto label` statements whose target wasn't yet
     /// defined when the goto was parsed. Each name is rechecked
     /// against `labels` at function end; an unresolved entry is
@@ -3597,7 +3599,7 @@ impl Compiler {
             nest_depth: 0,
             ptr_levels_past: core::cell::Cell::new(false),
             size_past: core::cell::Cell::new(false),
-            labels: hashbrown::HashMap::new(),
+            labels: staged::LoggedMap::default(),
             unresolved_gotos: Vec::new(),
             local_label_scopes: LocalLabelScopes::default(),
             switch_cases: Vec::new(),

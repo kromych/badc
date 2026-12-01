@@ -867,6 +867,23 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
     assert_eq!(count(b"constant-p-lit"), 1);
 }
 
+/// A label and a jump in a statement expression that a pre-scan parses and
+/// rewinds -- the `__auto_type` type probe, the unsized array's element
+/// count -- are the real parse's alone: C99 6.8.1p3 sees each label
+/// defined once, and the computed `goto` reaches only its own labels.
+#[test]
+fn a_pre_scan_leaves_no_label_behind() {
+    let src = "int f(int x) {\n\
+                   __auto_type v = ({ int r = x; if (r) goto out; r = 2; out: r; });\n\
+                   int a[] = { 1, ({ int s = x; if (s) goto done; s = 5; done: s; }) };\n\
+                   __auto_type w = ({ void *p = x ? &&yes : &&no; goto *p; yes: 7; no: 8; });\n\
+                   return v * 100 + a[1] * 10 + w;\n\
+               }\n\
+               int main(void) { return f(3) == 338 && f(0) == 258 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
 /// The `__auto_type` pre-scan parses the initializer to learn its type
 /// and rewinds: a `static _Thread_local` object its statement expression
 /// defines is the real parse's alone, once in the template, named as if

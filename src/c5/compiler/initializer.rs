@@ -379,6 +379,10 @@ pub(super) struct ParseMark {
     next_block_static_id: usize,
     next_compound_literal_id: usize,
     frame: super::diag::FrameMark,
+    /// The label names, the gotos waiting for one, and the jump records.
+    labels: usize,
+    unresolved_gotos: usize,
+    jumps: super::jumps::JumpsMark,
     /// The literals warned as longer than their arrays, which go with the
     /// diagnostics: a parse that follows warns again.
     warned_string_overruns: alloc::collections::BTreeSet<usize>,
@@ -3557,6 +3561,9 @@ impl Compiler {
             next_block_static_id: self.next_block_static_id,
             next_compound_literal_id: self.next_compound_literal_id,
             frame: self.frame_mark(),
+            labels: self.labels.mark(),
+            unresolved_gotos: self.unresolved_gotos.len(),
+            jumps: self.mark_jumps(),
             warned_string_overruns: self.warned_string_overruns.clone(),
         }
     }
@@ -3619,6 +3626,9 @@ impl Compiler {
         self.next_block_static_id = cp.next_block_static_id;
         self.next_compound_literal_id = cp.next_compound_literal_id;
         self.frame_rewind(cp.frame);
+        self.labels.rewind(cp.labels);
+        self.unresolved_gotos.truncate(cp.unresolved_gotos);
+        self.rewind_jumps(cp.jumps);
         self.warned_string_overruns = cp.warned_string_overruns;
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which

@@ -144,10 +144,9 @@ Disassembly of section .text:
                	vmovaps	%xmm0, %xmm3
                	vfmaddsub231ps	%xmm2, %xmm1, %xmm3 # xmm3 = (xmm1 * xmm2) +/- xmm3
                	movups	%xmm3, 0x40(%rsp)
-               	vmovaps	%xmm0, %xmm14
-               	vfmsubadd231ps	%xmm2, %xmm1, %xmm14 # xmm14 = (xmm1 * xmm2) -/+ xmm14
-               	vmovaps	%xmm14, %xmm1
-               	movups	%xmm1, 0x50(%rsp)
+               	vmovaps	%xmm0, %xmm3
+               	vfmsubadd231ps	%xmm2, %xmm1, %xmm3 # xmm3 = (xmm1 * xmm2) -/+ xmm3
+               	movups	%xmm3, 0x50(%rsp)
                	xorl	%ebx, %ebx
                	movups	%xmm0, -0x30(%rbp)
                	leaq	(%rsp), %rax
@@ -157,7 +156,6 @@ Disassembly of section .text:
                	movss	(%rax), %xmm0
                	vzeroupper
                	callq	<addr>
-               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -165,7 +163,6 @@ Disassembly of section .text:
                	movss	0x4(%rax), %xmm0
                	vzeroupper
                	callq	<addr>
-               	nop
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -175,6 +172,7 @@ Disassembly of section .text:
                	movss	0x8(%rax), %xmm0
                	vzeroupper
                	callq	<addr>
+               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -182,6 +180,7 @@ Disassembly of section .text:
                	movss	0xc(%rax), %xmm0
                	vzeroupper
                	callq	<addr>
+               	nop
                	cmpl	$0x7fc00001, %eax       # imm = 0x7FC00001
                	jne	<addr>
                	incq	%rbx
@@ -189,21 +188,21 @@ Disassembly of section .text:
                	jl	<addr>
                	movups	-0x10(%rbp), %xmm0
                	vmovdqa	%xmm0, %xmm1
-               	vinserti128	$0x1, %xmm0, %ymm1, %ymm0
-               	movups	-0x20(%rbp), %xmm1
-               	vmovdqa	%xmm1, %xmm2
-               	vinserti128	$0x1, %xmm1, %ymm2, %ymm1
-               	movups	-0x30(%rbp), %xmm2
-               	vmovdqa	%xmm2, %xmm3
-               	vinserti128	$0x1, %xmm2, %ymm3, %ymm2
-               	vmovaps	%ymm2, %ymm3
-               	vfnmadd231ps	%ymm1, %ymm0, %ymm3 # ymm3 = -(ymm0 * ymm1) + ymm3
+               	vinserti128	$0x1, %xmm0, %ymm1, %ymm1
+               	movups	-0x20(%rbp), %xmm0
+               	vmovdqa	%xmm0, %xmm2
+               	vinserti128	$0x1, %xmm0, %ymm2, %ymm2
+               	movups	-0x30(%rbp), %xmm0
+               	vmovdqa	%xmm0, %xmm3
+               	vinserti128	$0x1, %xmm0, %ymm3, %ymm0
+               	vmovaps	%ymm0, %ymm3
+               	vfnmadd231ps	%ymm2, %ymm1, %ymm3 # ymm3 = -(ymm1 * ymm2) + ymm3
                	vmovups	%ymm3, (%rsp)
-               	vmovaps	%ymm2, %ymm3
-               	vfmsub231ps	%ymm1, %ymm0, %ymm3 # ymm3 = (ymm0 * ymm1) - ymm3
+               	vmovaps	%ymm0, %ymm3
+               	vfmsub231ps	%ymm2, %ymm1, %ymm3 # ymm3 = (ymm1 * ymm2) - ymm3
                	vmovups	%ymm3, 0x20(%rsp)
-               	vfmsubadd231ps	%ymm1, %ymm0, %ymm2 # ymm2 = (ymm0 * ymm1) -/+ ymm2
-               	vmovups	%ymm2, 0x40(%rsp)
+               	vfmsubadd231ps	%ymm2, %ymm1, %ymm0 # ymm0 = (ymm1 * ymm2) -/+ ymm0
+               	vmovups	%ymm0, 0x40(%rsp)
                	xorl	%ebx, %ebx
                	leaq	(%rsp), %rax
                	movq	%rbx, %r12
@@ -218,6 +217,7 @@ Disassembly of section .text:
                	addq	%r12, %rax
                	movss	0x4(%rax), %xmm0
                	vzeroupper
+               	nop
                	callq	<addr>
                	cmpl	$0xffc00002, %eax       # imm = 0xFFC00002
                	jne	<addr>
@@ -260,7 +260,7 @@ Disassembly of section .text:
                	movss	0x18(%rax), %xmm0
                	vzeroupper
                	callq	<addr>
-               	nopl	(%rax)
+               	nopw	%cs:(%rax,%rax)
                	cmpl	$0x7fc00003, %eax       # imm = 0x7FC00003
                	jne	<addr>
                	leaq	(%rsp), %rax
@@ -357,15 +357,12 @@ Disassembly of section .text:
                	cmpq	%rcx, %rdx
                	jne	<addr>
                	incq	%rax
+               	nopl	(%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
-               	vmovdqa	%xmm1, %xmm0
-               	vmovdqa	%xmm2, %xmm1
-               	vmovdqa	%xmm3, %xmm2
-               	vmovaps	%xmm2, %xmm14
-               	vfnmadd231pd	%xmm1, %xmm0, %xmm14 # xmm14 = -(xmm0 * xmm1) + xmm14
-               	vmovaps	%xmm14, %xmm0
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovdqa	%xmm3, %xmm0
+               	vfnmadd231pd	%xmm2, %xmm1, %xmm0 # xmm0 = -(xmm1 * xmm2) + xmm0
+               	vmovapd	%xmm0, %xmm1
                	movq	%xmm1, %rax
                	cmpq	%rsi, %rax
                	jne	<addr>

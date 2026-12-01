@@ -884,7 +884,7 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x8
                	b.lo	<addr>
-               	mov	s2, v1.s[0]
+               	fmov	s2, s1
                	mov	x0, #0x0                // =0
                	fmov	s2, s2
                	frintn	v2.2s, v2.2s

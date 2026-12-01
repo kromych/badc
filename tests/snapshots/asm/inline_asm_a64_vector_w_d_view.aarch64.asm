@@ -27,7 +27,7 @@ Disassembly of section .text:
                	ldr	d1, [sp, #0x10]
                	ldr	d0, [sp, #0x18]
                	fmul	v0.2s, v0.2s, v1.2s
-               	mov	s3, v2.s[0]
+               	fmov	s3, s2
                	fmov	s1, #2.00000000
                	fcmp	s3, s1
                	b.ne	<addr>
@@ -38,7 +38,7 @@ Disassembly of section .text:
                	add	sp, sp, #0x30
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	fmov	s2, #0.75000000
                	fcmp	s1, s2
                	b.ne	<addr>

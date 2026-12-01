@@ -37,22 +37,50 @@ Disassembly of section .text:
                	retq
 
 <compare_in_a_loop>:
+               	movslq	%edx, %rdx
                	xorl	%eax, %eax
-               	leaq	<rip>, %rcx # <addr>
-               	leaq	<rip>, %r8 # <addr>
+               	cmpq	$0x10, %rdx
+               	jl	<addr>
+               	movq	%rdx, %rax
+               	andq	$-0x8, %rax
+               	movq	%rax, %r8
+               	shlq	$0x2, %r8
+               	leaq	<rip>, %r9 # <addr>
+               	leaq	<rip>, %r10 # <addr>
+               	xorl	%ecx, %ecx
+               	cmpq	%rsi, %rdi
+               	setl	%r11b
+               	movzbq	%r11b, %r11
+               	vmovd	%r11d, %xmm0
+               	vpbroadcastd	%xmm0, %ymm0
+               	cmpq	%rsi, %rdi
+               	setl	%r11b
+               	movzbq	%r11b, %r11
+               	vmovd	%r11d, %xmm1
+               	vpbroadcastd	%xmm1, %ymm1
+               	leaq	(%r9,%rcx), %r11
+               	vmovups	%ymm0, (%r11)
+               	leaq	(%r10,%rcx), %r11
+               	vmovups	%ymm1, (%r11)
+               	addq	$0x20, %rcx
+               	cmpq	%r8, %rcx
+               	jne	<addr>
                	cmpl	%edx, %eax
                	jge	<addr>
+               	leaq	<rip>, %rcx # <addr>
                	cmpq	%rsi, %rdi
-               	setl	%r9b
-               	movzbq	%r9b, %r9
-               	movl	%r9d, (%r8,%rax,4)
+               	setl	%r8b
+               	movzbq	%r8b, %r8
+               	movl	%r8d, (%rcx,%rax,4)
+               	leaq	<rip>, %rcx # <addr>
                	cmpl	%esi, %edi
-               	setl	%r9b
-               	movzbq	%r9b, %r9
-               	movl	%r9d, (%rcx,%rax,4)
+               	setl	%r8b
+               	movzbq	%r8b, %r8
+               	movl	%r8d, (%rcx,%rax,4)
                	incq	%rax
                	cmpl	%edx, %eax
                	jl	<addr>
+               	vzeroupper
                	retq
 
 <convert_narrow_first>:

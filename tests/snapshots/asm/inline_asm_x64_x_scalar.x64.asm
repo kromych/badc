@@ -182,7 +182,7 @@ Disassembly of section .text:
                	orq	%r10, %rax
                	leaq	(%rbx,%rax), %rcx
                	movups	0x30(%rsp), %xmm0
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	movl	$0x1, %eax
                	jp	<addr>

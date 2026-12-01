@@ -86,7 +86,7 @@ Disassembly of section .text:
 
 <put_f>:
                	fmov	s2, #2.00000000
-               	mov	s3, v0.s[0]
+               	fmov	s3, s0
                	fmul	s3, s3, s2
                	fmul	s1, s1, s2
                	mov	v16.16b, v3.16b
@@ -513,7 +513,7 @@ Disassembly of section .text:
                	fmov	s1, #10.00000000
                	ldr	q0, [x7]
                	bl	<addr>
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	fmov	s2, #3.00000000
                	fcmp	s1, s2
                	b.ne	<addr>
@@ -552,7 +552,7 @@ Disassembly of section .text:
                	ldr	d1, [x16, #0x70]
                	ldr	q0, [x7]
                	bl	<addr>
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	fmov	d2, #2.50000000
                	fcmp	d1, d2
                	b.ne	<addr>

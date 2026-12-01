@@ -120,7 +120,7 @@ Disassembly of section .text:
                	ldr	q1, [x0]
                	ldr	q2, [x1]
                	bl	<addr>
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	fmov	s2, #2.50000000
                	fcmp	s1, s2
                	b.ne	<addr>

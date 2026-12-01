@@ -243,7 +243,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v206 Imm(0)                                           -> -
     v207 Imm(0)                                           -> -
     v208 Imm(0)                                           -> -
-    v209 SimdVal { op=__builtin_ia32_vfmsubadd231ps, imm=None, args=[v109, v138, v139] } -> d1
+    v209 SimdVal { op=__builtin_ia32_vfmsubadd231ps, imm=None, args=[v109, v138, v139] } -> d3
     v210 Imm(0)                                           -> -
     v211 Imm(0)                                           -> -
     v212 LocalAddr(-384)                                  -> -
@@ -394,7 +394,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v272 Imm(0)                                           -> -
     v273 Imm(0)                                           -> -
     v274 Imm(0)                                           -> -
-    v275 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v268, v267] } -> d0
+    v275 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v268, v267] } -> d1
     v276 Imm(0)                                           -> -
     v277 LifetimeEnd(0)                                   -> -
     v278 LifetimeEnd(0)                                   -> -
@@ -434,7 +434,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v312 Imm(0)                                           -> -
     v313 Imm(0)                                           -> -
     v314 Imm(0)                                           -> -
-    v315 Copy { value=v74, fp=true }                      -> d1
+    v315 Copy { value=v74, fp=true }                      -> d0
     v316 SimdVal { op=__builtin_ia32_si256_si, imm=None, args=[v315] } -> d2
     v317 Imm(0)                                           -> -
     v318 Imm(0)                                           -> -
@@ -442,7 +442,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v320 Imm(0)                                           -> -
     v321 Imm(0)                                           -> -
     v322 Imm(0)                                           -> -
-    v323 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v316, v315] } -> d1
+    v323 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v316, v315] } -> d2
     v324 Imm(0)                                           -> -
     v325 LifetimeEnd(0)                                   -> -
     v326 LifetimeEnd(0)                                   -> -
@@ -482,7 +482,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v360 Imm(0)                                           -> -
     v361 Imm(0)                                           -> -
     v362 Imm(0)                                           -> -
-    v363 Copy { value=v223, fp=true }                     -> d2
+    v363 Copy { value=v223, fp=true }                     -> d0
     v364 SimdVal { op=__builtin_ia32_si256_si, imm=None, args=[v363] } -> d3
     v365 Imm(0)                                           -> -
     v366 Imm(0)                                           -> -
@@ -490,7 +490,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v368 Imm(0)                                           -> -
     v369 Imm(0)                                           -> -
     v370 Imm(0)                                           -> -
-    v371 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v364, v363] } -> d2
+    v371 SimdVal { op=__builtin_ia32_insert128i256, imm=Some(1), args=[v364, v363] } -> d0
     v372 Imm(0)                                           -> -
     v373 LifetimeEnd(0)                                   -> -
     v374 LifetimeEnd(0)                                   -> -
@@ -545,7 +545,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v423 Imm(0)                                           -> -
     v424 Imm(0)                                           -> -
     v425 Imm(0)                                           -> -
-    v426 SimdVal { op=__builtin_ia32_vfmsubadd231ps256, imm=None, args=[v371, v275, v323] } -> d2
+    v426 SimdVal { op=__builtin_ia32_vfmsubadd231ps256, imm=None, args=[v371, v275, v323] } -> d0
     v427 Imm(0)                                           -> -
     v428 Imm(0)                                           -> -
     v429 LocalAddr(-382)                                  -> -
@@ -1084,7 +1084,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v969 Imm(0)                                           -> -
     v970 Imm(0)                                           -> -
     v971 Imm(0)                                           -> -
-    v972 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v589] } -> d0
+    v972 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v589] } -> d1
     v973 Imm(0)                                           -> -
     v974 Imm(0)                                           -> -
     v975 LifetimeEnd(0)                                   -> -
@@ -1110,7 +1110,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v995 Imm(0)                                           -> -
     v996 Imm(0)                                           -> -
     v997 Imm(0)                                           -> -
-    v998 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v624] } -> d1
+    v998 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v624] } -> d2
     v999 Imm(0)                                           -> -
     v1000 Imm(0)                                           -> -
     v1001 LifetimeEnd(0)                                   -> -
@@ -1136,7 +1136,7 @@ fn ent_pc=1341 n_params=0 variadic=false locals=0
     v1021 Imm(0)                                           -> -
     v1022 Imm(0)                                           -> -
     v1023 Imm(0)                                           -> -
-    v1024 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v661] } -> d2
+    v1024 SimdVal { op=__builtin_ia32_extract128i256, imm=Some(0), args=[v661] } -> d0
     v1025 Imm(0)                                           -> -
     v1026 Imm(0)                                           -> -
     v1027 LifetimeEnd(0)                                   -> -

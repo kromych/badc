@@ -410,8 +410,8 @@ Disassembly of section .text:
                	stur	s0, [x29, #-0x48]
                	fminnmp	v0.2s, v8.2s, v8.2s
                	stur	s0, [x29, #-0x40]
-               	mov	s0, v2.s[0]
-               	mov	s5, v4.s[0]
+               	fmov	s0, s2
+               	fmov	s5, s4
                	mov	x0, #0x0                // =0
                	fmov	s0, s0
                	fmov	s5, s5
@@ -429,8 +429,8 @@ Disassembly of section .text:
                	stur	d0, [x29, #-0x20]
                	fminnmp	v0.2d, v3.2d, v3.2d
                	stur	d0, [x29, #-0x18]
-               	mov	d0, v1.d[0]
-               	mov	d2, v3.d[0]
+               	fmov	d0, d1
+               	fmov	d2, d3
                	fabd	d0, d0, d2
                	stur	d0, [x29, #-0x10]
                	mov	d0, v1.d[1]

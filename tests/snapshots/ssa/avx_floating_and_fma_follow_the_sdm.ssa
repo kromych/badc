@@ -16286,7 +16286,7 @@ fn ent_pc=1343 n_params=6 variadic=false locals=1
     v729 VecExtract { vec=v60, off=0, kind=F32, bytes=16 } -> d1 [f32]
     v730 Imm(0)                                           -> -
     v731 Imm(0)                                           -> -
-    v732 VecExtract { vec=v90, off=0, kind=F32, bytes=16 } -> d2 [f32]
+    v732 VecExtract { vec=v90, off=0, kind=F32, bytes=16 } -> d6 [f32]
     v733 Fneg(v732)                                       -> d2 [f32]
     v734 Fma { a=v726, b=v729, c=v733, neg_product=false, neg_addend=false } -> d0 [f32]
     v735 Imm(0)                                           -> -

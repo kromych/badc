@@ -60,9 +60,9 @@ Disassembly of section .text:
                	ldr	q0, [x0]
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q2, [x0]
-               	mov	d1, v0.d[0]
-               	mov	d3, v0.d[1]
+               	ldr	q3, [x0]
+               	fmov	d1, d0
+               	mov	d2, v0.d[1]
                	mov	w0, v1.s[0]
                	mov	x17, #0xffffffff        // =4294967295
                	cmp	x0, x17
@@ -70,11 +70,11 @@ Disassembly of section .text:
                	mov	w0, v1.s[1]
                	cmp	x0, #0x3
                	b.ne	<addr>
-               	mov	w0, v3.s[0]
+               	mov	w0, v2.s[0]
                	mov	x17, #0x10000           // =65536
                	cmp	x0, x17
                	b.ne	<addr>
-               	mov	w0, v3.s[1]
+               	mov	w0, v2.s[1]
                	cmp	x0, #0x7
                	b.eq	<addr>
                	mov	x0, #0x26               // =38
@@ -83,17 +83,16 @@ Disassembly of section .text:
                	ret
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
-               	ldr	q3, [x0]
-               	mov	d4, v2.d[0]
-               	mov	v16.16b, v3.16b
-               	umlal	v16.2d, v1.2s, v4.2s
-               	mov	v1.16b, v16.16b
-               	mov	x0, v1.d[0]
+               	ldr	q2, [x0]
+               	fmov	d5, d3
+               	mov	v4.16b, v2.16b
+               	umlal	v4.2d, v1.2s, v5.2s
+               	mov	x0, v4.d[0]
                	mov	x17, #0x3               // =3
                	movk	x17, #0x2, lsl #32
                	cmp	x0, x17
                	b.ne	<addr>
-               	mov	x0, v1.d[1]
+               	mov	x0, v4.d[1]
                	mov	x17, #0x6               // =6
                	movk	x17, #0x8000, lsl #16
                	movk	x17, #0x1, lsl #32
@@ -103,14 +102,13 @@ Disassembly of section .text:
                	add	sp, sp, #0x120
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	v1.16b, v3.16b
-               	umlal2	v1.2d, v0.4s, v2.4s
-               	mov	x0, v1.d[0]
+               	umlal2	v2.2d, v0.4s, v3.4s
+               	mov	x0, v2.d[0]
                	mov	x17, #0x5               // =5
                	movk	x17, #0x1, lsl #32
                	cmp	x0, x17
                	b.ne	<addr>
-               	mov	x0, v1.d[1]
+               	mov	x0, v2.d[1]
                	cmp	x0, #0x45
                	b.eq	<addr>
                	mov	x0, #0x2c               // =44
@@ -120,13 +118,13 @@ Disassembly of section .text:
                	adrp	x0, <page>
                	add	x0, x0, <lo12>
                	ldr	q1, [x0]
-               	xtn	v3.2s, v1.2d
-               	mov	w0, v3.s[0]
+               	xtn	v2.2s, v1.2d
+               	mov	w0, v2.s[0]
                	mov	x17, #0x7788            // =30600
                	movk	x17, #0x5566, lsl #16
                	cmp	x0, x17
                	b.ne	<addr>
-               	mov	w0, v3.s[1]
+               	mov	w0, v2.s[1]
                	mov	x17, #0xff00            // =65280
                	movk	x17, #0xddee, lsl #16
                	cmp	x0, x17
@@ -161,8 +159,8 @@ Disassembly of section .text:
                	ldr	x16, [x0]
                	str	x16, [x2]
                	ldur	d1, [x29, #-0x70]
-               	ldr	d3, [x0]
-               	sli	v1.8b, v3.8b, #0x4
+               	ldr	d2, [x0]
+               	sli	v1.8b, v2.8b, #0x4
                	sub	x3, x29, #0x48
                	stur	d1, [x29, #-0x48]
                	mov	x0, #0x0                // =0
@@ -183,8 +181,8 @@ Disassembly of section .text:
                	ldur	q1, [x29, #-0x30]
                	sub	x2, x29, #0x100
                	stur	q1, [x29, #-0x100]
-               	ldr	q3, [sp]
-               	mov	v16.16b, v3.16b
+               	ldr	q2, [sp]
+               	mov	v16.16b, v2.16b
                	sri	v16.16b, v1.16b, #0x3
                	mov	v1.16b, v16.16b
                	sub	x3, x29, #0xc0
@@ -200,9 +198,9 @@ Disassembly of section .text:
                	add	x0, x0, #0x1
                	cmp	w0, #0x10
                	b.lt	<addr>
-               	uzp1	v1.4s, v0.4s, v2.4s
+               	uzp1	v1.4s, v0.4s, v3.4s
                	stur	q1, [x29, #-0xc0]
-               	uzp2	v0.4s, v0.4s, v2.4s
+               	uzp2	v0.4s, v0.4s, v3.4s
                	stur	q0, [x29, #-0xb0]
                	stur	q1, [x29, #-0x100]
                	stur	q0, [x29, #-0xf0]

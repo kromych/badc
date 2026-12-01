@@ -38,10 +38,41 @@ Disassembly of section .text:
                	mov	x0, #0x2                // =2
                	mov	x2, #0x86a0             // =34464
                	movk	x2, #0x1, lsl #16
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	ldrb	w5, [x3, x0]
-               	cmp	w5, #0x0
+               	cmp	x0, x2
+               	cset	x4, lt
+               	sub	x3, x2, x0
+               	cmp	x3, #0x20
+               	cset	x6, hs
+               	adrp	x5, <page>
+               	add	x5, x5, <lo12>
+               	and	x4, x4, x6
+               	cbz	x4, <addr>
+               	and	x3, x3, #0xfffffffffffffff0
+               	adrp	x1, <page>
+               	add	x1, x1, <lo12>
+               	add	x4, x1, x0
+               	add	x0, x0, x3
+               	mov	x1, #0x0                // =0
+               	movi	v1.2d, #0000000000000000
+               	movi	v2.16b, #0x1
+               	movi	v0.2d, #0000000000000000
+               	add	x6, x4, x1
+               	ldr	q3, [x6]
+               	cmeq	v3.16b, v3.16b, v1.16b
+               	and	v3.16b, v3.16b, v2.16b
+               	uaddlp	v3.8h, v3.16b
+               	uaddlp	v3.4s, v3.8h
+               	uadalp	v0.2d, v3.4s
+               	add	x1, x1, #0x10
+               	cmp	x1, x3
+               	b.ne	<addr>
+               	ext	v1.16b, v0.16b, v0.16b, #0x8
+               	add	v0.2d, v0.2d, v1.2d
+               	mov	x1, v0.d[0]
+               	cmp	w0, w2
+               	b.ge	<addr>
+               	ldrb	w4, [x5, x0]
+               	cmp	w4, #0x0
                	cinc	x1, x1, eq
                	add	x0, x0, #0x1
                	cmp	w0, w2

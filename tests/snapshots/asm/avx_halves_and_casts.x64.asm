@@ -64,7 +64,7 @@ Disassembly of section .text:
                	vpaddd	%xmm0, %xmm1, %xmm0
                	vpunpckhqdq	%xmm0, %xmm0, %xmm1 # xmm1 = xmm0[1,1]
                	vpaddd	%xmm1, %xmm0, %xmm0
-               	pshufd	$0xb1, %xmm0, %xmm1     # xmm1 = xmm0[1,0,3,2]
+               	vpshufd	$0xb1, %xmm0, %xmm1     # xmm1 = xmm0[1,0,3,2]
                	vpaddd	%xmm1, %xmm0, %xmm0
                	vmovd	%xmm0, %eax
                	movslq	%eax, %rax
@@ -377,7 +377,7 @@ Disassembly of section .text:
                	vmovdqa	%xmm1, %xmm1
                	vinserti128	$0x1, %xmm2, %ymm1, %ymm1
                	vmovups	%ymm1, -0x90(%rbp)
-               	vpermilps	$0x0, %xmm1, %xmm3 # xmm3 = xmm1[0,0,0,0]
+               	vmovaps	%xmm1, %xmm3
                	movss	-0x30(%rbp), %xmm2
                	addss	%xmm2, %xmm2
                	ucomiss	%xmm2, %xmm3
@@ -446,7 +446,7 @@ Disassembly of section .text:
                	vmovups	(%rax), %ymm1
                	vextracti128	$0x1, %ymm1, %xmm0
                	movups	%xmm0, -0x70(%rbp)
-               	vpermilpd	$0x0, %xmm0, %xmm2 # xmm2 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm2
                	ucomisd	<rip>, %xmm2
                	jp	<addr>
                	jne	<addr>
@@ -461,7 +461,7 @@ Disassembly of section .text:
                	vmovdqa	%xmm1, %xmm0
                	vmovdqa	%xmm0, %xmm0
                	vmovups	%ymm0, -0x70(%rbp)
-               	vpermilpd	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm1
                	ucomisd	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -470,7 +470,7 @@ Disassembly of section .text:
                	jp	<addr>
                	jne	<addr>
                	vextracti128	$0x1, %ymm0, %xmm15
-               	vpermilpd	$0x0, %xmm15, %xmm1 # xmm1 = xmm15[0,0]
+               	vmovapd	%xmm15, %xmm1
                	xorl	%eax, %eax
                	movq	%rax, %xmm15
                	ucomisd	%xmm15, %xmm1

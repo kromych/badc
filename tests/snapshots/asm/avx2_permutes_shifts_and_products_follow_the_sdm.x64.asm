@@ -1162,16 +1162,36 @@ Disassembly of section .text:
 <main>:
                	pushq	%rbx
                	xorl	%eax, %eax
-               	leaq	<rip>, %rcx # <addr>
-               	movabsq	$-0x340d631b7bdddcdb, %rdx # imm = 0xCBF29CE484222325
-               	movq	%rdx, (%rcx,%rax,8)
+               	movl	$0x15, %ecx
+               	leaq	<rip>, %rdx # <addr>
+               	cmpq	$0x8, %rcx
+               	jl	<addr>
+               	movq	%rcx, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rsi
+               	shlq	$0x3, %rsi
+               	leaq	<rip>, %rdi # <addr>
+               	xorl	%ecx, %ecx
+               	movabsq	$-0x340d631b7bdddcdb, %r11 # imm = 0xCBF29CE484222325
+               	vmovq	%r11, %xmm0
+               	vpbroadcastq	%xmm0, %ymm0
+               	leaq	(%rdi,%rcx), %r8
+               	vmovups	%ymm0, (%r8)
+               	addq	$0x20, %rcx
+               	cmpq	%rsi, %rcx
+               	jne	<addr>
+               	cmpl	$0x15, %eax
+               	jge	<addr>
+               	movabsq	$-0x340d631b7bdddcdb, %rcx # imm = 0xCBF29CE484222325
+               	movq	%rcx, (%rdx,%rax,8)
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
+               	vzeroupper
                	callq	<addr>
                	incq	%rbx
+               	nopw	(%rax,%rax)
                	cmpl	$0x190, %ebx            # imm = 0x190
                	jl	<addr>
                	xorl	%eax, %eax
@@ -1182,12 +1202,13 @@ Disassembly of section .text:
                	cmpq	%rdi, %rsi
                	jne	<addr>
                	incq	%rax
-               	nopw	(%rax,%rax)
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
+               	vzeroupper
                	retq
                	incq	%rax
                	popq	%rbx
+               	vzeroupper
                	retq

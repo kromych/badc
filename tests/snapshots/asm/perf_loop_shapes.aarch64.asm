@@ -15,8 +15,28 @@ Disassembly of section .text:
 
 <count_zero>:
                	mov	x3, x0
+               	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	mov	x2, x0
+               	cmp	x1, #0x20
+               	b.lt	<addr>
+               	and	x0, x1, #0xfffffffffffffff0
+               	mov	x2, #0x0                // =0
+               	movi	v1.2d, #0000000000000000
+               	movi	v2.16b, #0x1
+               	movi	v0.2d, #0000000000000000
+               	add	x4, x3, x2
+               	ldr	q3, [x4]
+               	cmeq	v3.16b, v3.16b, v1.16b
+               	and	v3.16b, v3.16b, v2.16b
+               	uaddlp	v3.8h, v3.16b
+               	uaddlp	v3.4s, v3.8h
+               	uadalp	v0.2d, v3.4s
+               	add	x2, x2, #0x10
+               	cmp	x2, x0
+               	b.ne	<addr>
+               	ext	v1.16b, v0.16b, v0.16b, #0x8
+               	add	v0.2d, v0.2d, v1.2d
+               	mov	x2, v0.d[0]
                	cmp	w0, w1
                	b.ge	<addr>
                	ldrb	w5, [x3, x0]
@@ -27,6 +47,8 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x0, x2
                	ret
+               	mov	x2, x0
+               	b	<addr>
 
 <partition>:
                	mov	x1, #0x0                // =0

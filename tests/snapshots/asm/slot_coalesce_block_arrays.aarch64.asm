@@ -15,8 +15,23 @@ Disassembly of section .text:
 
 <tally>:
                	mov	x3, x0
+               	sxtw	x1, w1
                	mov	x0, #0x0                // =0
-               	mov	x2, x0
+               	cmp	x1, #0x4
+               	b.lt	<addr>
+               	and	x0, x1, #0xfffffffffffffffe
+               	lsl	x4, x0, #3
+               	mov	x2, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	add	x5, x3, x2
+               	ldr	q1, [x5]
+               	add	v0.2d, v0.2d, v1.2d
+               	add	x2, x2, #0x10
+               	cmp	x2, x4
+               	b.ne	<addr>
+               	ext	v1.16b, v0.16b, v0.16b, #0x8
+               	add	v0.2d, v0.2d, v1.2d
+               	mov	x2, v0.d[0]
                	cmp	w0, w1
                	b.ge	<addr>
                	ldr	x4, [x3, x0, lsl #3]
@@ -26,6 +41,8 @@ Disassembly of section .text:
                	b.lt	<addr>
                	mov	x0, x2
                	ret
+               	mov	x2, x0
+               	b	<addr>
 
 <dispatch>:
                	stp	x29, x30, [sp, #-0x10]!

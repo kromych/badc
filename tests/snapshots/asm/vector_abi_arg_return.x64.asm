@@ -230,7 +230,7 @@ Disassembly of section .text:
                	leaq	<rip>, %rax
                	movups	(%rax), %xmm1
                	vaddps	%xmm1, %xmm0, %xmm0
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>
@@ -324,7 +324,6 @@ Disassembly of section .text:
                	leaq	(%rax,%rax,8), %rsi
                	cmpl	%esi, %edx
                	jne	<addr>
-               	nopl	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movl	$0x32, %edi

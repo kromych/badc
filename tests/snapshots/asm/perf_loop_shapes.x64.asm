@@ -26,19 +26,47 @@ Disassembly of section .text:
                	int3
 
 <count_zero>:
+               	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	movq	%rax, %rcx
+               	cmpq	$0x40, %rsi
+               	jl	<addr>
+               	movq	%rsi, %rax
+               	andq	$-0x20, %rax
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm2, %xmm2, %xmm2
+               	movl	$0x1, %r11d
+               	vmovd	%r11d, %xmm3
+               	vpbroadcastb	%xmm3, %ymm3
+               	vpxor	%xmm1, %xmm1, %xmm1
+               	vmovaps	%ymm1, %ymm0
+               	leaq	(%rdi,%rcx), %rdx
+               	vmovups	(%rdx), %ymm4
+               	vpcmpeqb	%ymm2, %ymm4, %ymm4
+               	vpand	%ymm3, %ymm4, %ymm4
+               	vpsadbw	%ymm1, %ymm4, %ymm4
+               	vpaddq	%ymm4, %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	%rax, %rcx
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddq	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vmovq	%xmm0, %rcx
                	cmpl	%esi, %eax
                	jge	<addr>
                	leaq	0x1(%rcx), %rdx
                	cmpb	$0x0, (%rdi,%rax)
                	cmoveq	%rdx, %rcx
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
+               	vzeroupper
                	retq
+               	movq	%rax, %rcx
+               	jmp	<addr>
 
 <partition>:
                	xorl	%eax, %eax

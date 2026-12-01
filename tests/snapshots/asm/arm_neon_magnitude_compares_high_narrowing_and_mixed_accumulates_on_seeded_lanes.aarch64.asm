@@ -355,11 +355,9 @@ Disassembly of section .text:
                	stur	d0, [x29, #-0xc0]
                	facgt	d0, d11, d9
                	stur	d0, [x29, #-0xb8]
-               	mov	s0, v1.s[0]
-               	mov	s1, v2.s[0]
                	mov	x0, #0x0                // =0
-               	fmov	s0, s0
-               	fmov	s1, s1
+               	fmov	s0, s1
+               	fmov	s1, s2
                	facge	v0.2s, v0.2s, v1.2s
                	mov	w1, v0.s[0]
                	stur	w1, [x29, #-0xb0]
@@ -753,8 +751,8 @@ Disassembly of section .text:
                	suqadd	v6.16b, v5.16b
                	sub	x2, x29, #0x210
                	str	q6, [sp, #0x90]
-               	mov	d6, v1.d[0]
-               	mov	d7, v2.d[0]
+               	fmov	d6, d1
+               	fmov	d7, d2
                	usqadd	v6.4h, v7.4h
                	stur	d6, [x29, #-0x48]
                	ldr	q16, [sp, #0x1a0]
@@ -889,7 +887,7 @@ Disassembly of section .text:
                	rbit	v4.16b, v4.16b
                	sub	x2, x29, #0x1e0
                	str	q4, [sp, #0xc0]
-               	mov	d4, v5.d[0]
+               	fmov	d4, d5
                	rbit	v4.8b, v4.8b
                	stur	d4, [x29, #-0x78]
                	ldr	q4, [sp, #0x1c0]

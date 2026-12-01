@@ -22,19 +22,42 @@ Disassembly of section .text:
                	ret
 
 <compare_in_a_loop>:
+               	sxtw	x2, w2
                	mov	x3, #0x0                // =0
-               	adrp	x4, <page>
-               	add	x4, x4, <lo12>
                	adrp	x5, <page>
                	add	x5, x5, <lo12>
+               	adrp	x6, <page>
+               	add	x6, x6, <lo12>
+               	cmp	x2, #0x8
+               	b.lt	<addr>
+               	and	x3, x2, #0xfffffffffffffffc
+               	lsl	x7, x3, #2
+               	adrp	x8, <page>
+               	add	x8, x8, <lo12>
+               	adrp	x9, <page>
+               	add	x9, x9, <lo12>
+               	mov	x4, #0x0                // =0
+               	cmp	x0, x1
+               	cset	x10, lt
+               	dup	v0.4s, w10
+               	cmp	x0, x1
+               	cset	x10, lt
+               	dup	v1.4s, w10
+               	add	x10, x8, x4
+               	str	q0, [x10]
+               	add	x10, x9, x4
+               	str	q1, [x10]
+               	add	x4, x4, #0x10
+               	cmp	x4, x7
+               	b.ne	<addr>
                	cmp	w3, w2
                	b.ge	<addr>
                	cmp	x0, x1
-               	cset	x6, lt
-               	str	w6, [x5, x3, lsl #2]
+               	cset	x4, lt
+               	str	w4, [x6, x3, lsl #2]
                	cmp	w0, w1
-               	cset	x6, lt
-               	str	w6, [x4, x3, lsl #2]
+               	cset	x4, lt
+               	str	w4, [x5, x3, lsl #2]
                	add	x3, x3, #0x1
                	cmp	w3, w2
                	b.lt	<addr>

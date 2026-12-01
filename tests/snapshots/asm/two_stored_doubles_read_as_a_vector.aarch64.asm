@@ -569,7 +569,7 @@ Disassembly of section .text:
                	sub	x0, x29, #0x468
                	bl	<addr>
                	mov	x0, #0x0                // =0
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	ldr	d2, [sp, #0x18]
                	fmov	d3, #1.00000000
                	fadd	d2, d2, d3

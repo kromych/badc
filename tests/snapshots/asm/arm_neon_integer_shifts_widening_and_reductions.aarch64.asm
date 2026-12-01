@@ -3863,242 +3863,194 @@ Disassembly of section .text:
                	ret
 
 <w_vmlal_s8>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal	v16.8h, v0.8b, v1.8b
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlal	v0.8h, v1.8b, v2.8b
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_s8>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal2	v16.8h, v0.16b, v1.16b
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlal2	v0.8h, v1.16b, v2.16b
                	str	q0, [x0]
                	ret
 
 <w_vmlal_u8>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal	v16.8h, v0.8b, v1.8b
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlal	v0.8h, v1.8b, v2.8b
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_u8>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal2	v16.8h, v0.16b, v1.16b
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlal2	v0.8h, v1.16b, v2.16b
                	str	q0, [x0]
                	ret
 
 <w_vmlal_s16>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal	v16.4s, v0.4h, v1.4h
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlal	v0.4s, v1.4h, v2.4h
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_s16>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal2	v16.4s, v0.8h, v1.8h
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlal2	v0.4s, v1.8h, v2.8h
                	str	q0, [x0]
                	ret
 
 <w_vmlal_u16>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal	v16.4s, v0.4h, v1.4h
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlal	v0.4s, v1.4h, v2.4h
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_u16>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal2	v16.4s, v0.8h, v1.8h
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlal2	v0.4s, v1.8h, v2.8h
                	str	q0, [x0]
                	ret
 
 <w_vmlal_s32>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal	v16.2d, v0.2s, v1.2s
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlal	v0.2d, v1.2s, v2.2s
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_s32>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlal2	v16.2d, v0.4s, v1.4s
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlal2	v0.2d, v1.4s, v2.4s
                	str	q0, [x0]
                	ret
 
 <w_vmlal_u32>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal	v16.2d, v0.2s, v1.2s
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlal	v0.2d, v1.2s, v2.2s
                	str	q0, [x0]
                	ret
 
 <w_vmlal_high_u32>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlal2	v16.2d, v0.4s, v1.4s
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlal2	v0.2d, v1.4s, v2.4s
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_s8>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl	v16.8h, v0.8b, v1.8b
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlsl	v0.8h, v1.8b, v2.8b
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_s8>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl2	v16.8h, v0.16b, v1.16b
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlsl2	v0.8h, v1.16b, v2.16b
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_u8>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl	v16.8h, v0.8b, v1.8b
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlsl	v0.8h, v1.8b, v2.8b
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_u8>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl2	v16.8h, v0.16b, v1.16b
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlsl2	v0.8h, v1.16b, v2.16b
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_s16>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl	v16.4s, v0.4h, v1.4h
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlsl	v0.4s, v1.4h, v2.4h
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_s16>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl2	v16.4s, v0.8h, v1.8h
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlsl2	v0.4s, v1.8h, v2.8h
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_u16>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl	v16.4s, v0.4h, v1.4h
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlsl	v0.4s, v1.4h, v2.4h
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_u16>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl2	v16.4s, v0.8h, v1.8h
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlsl2	v0.4s, v1.8h, v2.8h
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_s32>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl	v16.2d, v0.2s, v1.2s
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	smlsl	v0.2d, v1.2s, v2.2s
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_s32>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	smlsl2	v16.2d, v0.4s, v1.4s
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	smlsl2	v0.2d, v1.4s, v2.4s
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_u32>:
-               	ldr	d0, [x1]
-               	ldr	d1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl	v16.2d, v0.2s, v1.2s
-               	mov	v0.16b, v16.16b
+               	ldr	d1, [x1]
+               	ldr	d2, [x2]
+               	ldr	q0, [x3]
+               	umlsl	v0.2d, v1.2s, v2.2s
                	str	q0, [x0]
                	ret
 
 <w_vmlsl_high_u32>:
-               	ldr	q0, [x1]
-               	ldr	q1, [x2]
-               	ldr	q2, [x3]
-               	mov	v16.16b, v2.16b
-               	umlsl2	v16.2d, v0.4s, v1.4s
-               	mov	v0.16b, v16.16b
+               	ldr	q1, [x1]
+               	ldr	q2, [x2]
+               	ldr	q0, [x3]
+               	umlsl2	v0.2d, v1.4s, v2.4s
                	str	q0, [x0]
                	ret
 

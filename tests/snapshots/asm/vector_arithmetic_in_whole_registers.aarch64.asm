@@ -396,7 +396,7 @@ Disassembly of section .text:
                	ldur	s2, [x29, #-0x80]
                	fmul	s3, s1, s2
                	fadd	s3, s3, s1
-               	mov	s4, v0.s[0]
+               	fmov	s4, s0
                	fsub	s1, s2, s1
                	fdiv	s1, s3, s1
                	fcmp	s4, s1
@@ -442,7 +442,7 @@ Disassembly of section .text:
                	fsub	d3, d2, d1
                	fadd	d2, d2, d1
                	fmul	d2, d3, d2
-               	mov	d3, v0.d[0]
+               	fmov	d3, d0
                	fdiv	d1, d2, d1
                	fcmp	d3, d1
                	b.eq	<addr>
@@ -668,7 +668,7 @@ Disassembly of section .text:
                	ldur	s2, [x29, #-0x10]
                	ldur	s1, [x29, #-0x8]
                	fsub	s2, s2, s1
-               	mov	s3, v0.s[0]
+               	fmov	s3, s0
                	fdiv	s1, s2, s1
                	fcmp	s3, s1
                	b.eq	<addr>

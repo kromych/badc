@@ -48,6 +48,21 @@ Disassembly of section .text:
                	jne	<addr>
                	movq	%rsi, %rsp
                	xorl	%eax, %eax
+               	cmpq	$0x10, %rcx
+               	jl	<addr>
+               	movq	%rcx, %rax
+               	andq	$-0x8, %rax
+               	movq	%rax, %rdi
+               	shlq	$0x2, %rdi
+               	xorl	%edx, %edx
+               	movl	$0x1, %r11d
+               	vmovd	%r11d, %xmm0
+               	vpbroadcastd	%xmm0, %ymm0
+               	leaq	(%rsi,%rdx), %r8
+               	vmovups	%ymm0, (%r8)
+               	addq	$0x20, %rdx
+               	cmpq	%rdi, %rdx
+               	jne	<addr>
                	cmpq	%rcx, %rax
                	jge	<addr>
                	movl	$0x1, (%rsi,%rax,4)
@@ -61,11 +76,13 @@ Disassembly of section .text:
                	movslq	(%rsi,%rax,4), %rdi
                	addq	%rdi, %rdx
                	incq	%rax
+               	nopw	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jl	<addr>
                	movl	$0x2a, %eax
                	movl	$0x1, %esi
                	cmpq	%rcx, %rdx
                	cmovneq	%rsi, %rax
+               	vzeroupper
                	leave
                	retq

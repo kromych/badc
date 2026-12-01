@@ -93,8 +93,8 @@ Disassembly of section .text:
                	mov	v4.16b, v2.16b
                	udot	v4.4s, v0.16b, v1.16b
                	stur	q4, [x29, #-0xa0]
-               	mov	d4, v3.d[0]
-               	mov	d5, v0.d[0]
+               	fmov	d4, d3
+               	fmov	d5, d0
                	mov	d6, v1.d[1]
                	udot	v4.2s, v5.8b, v6.8b
                	stur	d4, [x29, #-0x20]
@@ -102,33 +102,30 @@ Disassembly of section .text:
                	sdot	v4.4s, v0.16b, v1.16b
                	stur	q4, [x29, #-0x90]
                	mov	d4, v2.d[1]
-               	mov	d5, v0.d[0]
-               	mov	d6, v1.d[0]
+               	fmov	d5, d0
+               	fmov	d6, d1
                	sdot	v4.2s, v5.8b, v6.8b
                	stur	d4, [x29, #-0x18]
                	mov	v4.16b, v2.16b
                	udot	v4.4s, v0.16b, v1.4b[3]
                	stur	q4, [x29, #-0x80]
-               	mov	d4, v3.d[0]
-               	mov	d5, v0.d[0]
-               	mov	d6, v1.d[0]
+               	fmov	d4, d3
+               	fmov	d5, d0
+               	fmov	d6, d1
                	udot	v4.2s, v5.8b, v6.4b[1]
                	stur	d4, [x29, #-0x10]
                	mov	d4, v1.d[1]
-               	mov	v16.16b, v2.16b
-               	sdot	v16.4s, v0.16b, v4.4b[0]
-               	mov	v4.16b, v16.16b
-               	stur	q4, [x29, #-0x70]
+               	mov	v5.16b, v2.16b
+               	sdot	v5.4s, v0.16b, v4.4b[0]
+               	stur	q5, [x29, #-0x70]
                	mov	d4, v0.d[1]
                	sdot	v3.2s, v4.8b, v1.4b[2]
                	stur	d3, [x29, #-0x8]
                	mov	v3.16b, v2.16b
                	udot	v3.4s, v0.16b, v1.4b[0]
                	stur	q3, [x29, #-0x60]
-               	mov	v16.16b, v2.16b
-               	sdot	v16.4s, v0.16b, v1.4b[1]
-               	mov	v0.16b, v16.16b
-               	stur	q0, [x29, #-0x50]
+               	sdot	v2.4s, v0.16b, v1.4b[1]
+               	stur	q2, [x29, #-0x50]
                	sub	x4, x29, #0xa0
                	mov	x2, #0x0                // =0
                	ldr	x5, [x0, #0x18]

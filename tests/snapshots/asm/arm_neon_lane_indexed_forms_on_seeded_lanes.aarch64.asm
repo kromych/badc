@@ -360,15 +360,15 @@ Disassembly of section .text:
                	mov	v16.d[1], x0
                	str	q16, [sp, #0x790]
                	ldr	q16, [sp, #0x810]
-               	mov	d8, v16.d[0]
+               	fmov	d8, d16
                	ldr	q16, [sp, #0x800]
-               	mov	d9, v16.d[0]
+               	fmov	d9, d16
                	ldr	q16, [sp, #0x7b0]
-               	mov	d14, v16.d[0]
+               	fmov	d14, d16
                	ldr	q16, [sp, #0x7f0]
-               	mov	d13, v16.d[0]
+               	fmov	d13, d16
                	ldr	q16, [sp, #0x7e0]
-               	mov	d10, v16.d[0]
+               	fmov	d10, d16
                	bl	<addr>
                	sub	x1, x29, #0x2c0
                	str	q0, [sp, #0x6e0]
@@ -420,10 +420,10 @@ Disassembly of section .text:
                	b	<addr>
                	ldr	q0, [sp, #0x700]
                	ldr	q16, [sp, #0x7d0]
-               	mov	d12, v16.d[0]
+               	fmov	d12, d16
                	ldr	q16, [sp, #0x7c0]
                	mov	d11, v16.d[1]
-               	mov	d15, v0.d[0]
+               	fmov	d15, d0
                	str	q0, [sp, #0x780]
                	bl	<addr>
                	sub	x1, x29, #0x290
@@ -476,8 +476,8 @@ Disassembly of section .text:
                	b	<addr>
                	ldr	q6, [sp, #0x730]
                	ldr	q7, [sp, #0x770]
-               	mov	d19, v7.d[0]
-               	mov	d21, v6.d[1]
+               	fmov	d19, d7
+               	mov	d22, v6.d[1]
                	mul	v0.4h, v8.4h, v9.h[0]
                	str	d0, [sp, #0x820]
                	ldr	q2, [sp, #0x810]
@@ -485,7 +485,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[0]
                	str	q0, [sp, #0x50]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[0]
                	str	q4, [sp, #0x60]
@@ -498,19 +498,19 @@ Disassembly of section .text:
                	fmul	v5.2s, v12.2s, v11.s[0]
                	str	d5, [sp, #0x830]
                	ldr	q5, [sp, #0x760]
-               	fmul	v22.2d, v7.2d, v5.d[0]
-               	str	q22, [sp, #0x80]
-               	fmul	d22, d19, v5.d[0]
-               	str	d22, [sp, #0x838]
+               	fmul	v21.2d, v7.2d, v5.d[0]
+               	str	q21, [sp, #0x80]
+               	fmul	d21, d19, v5.d[0]
+               	str	d21, [sp, #0x838]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v22.16b, v16.16b
-               	mla	v22.8h, v2.8h, v9.h[0]
-               	str	q22, [sp, #0x90]
-               	mov	v22.16b, v14.16b
-               	mls	v22.4h, v8.4h, v1.h[0]
-               	str	d22, [sp, #0x840]
-               	ldr	q22, [sp, #0x7a0]
-               	mov	v23.16b, v22.16b
+               	mov	v21.16b, v16.16b
+               	mla	v21.8h, v2.8h, v9.h[0]
+               	str	q21, [sp, #0x90]
+               	mov	v21.16b, v14.16b
+               	mls	v21.4h, v8.4h, v1.h[0]
+               	str	d21, [sp, #0x840]
+               	ldr	q21, [sp, #0x7a0]
+               	mov	v23.16b, v21.16b
                	mls	v23.4s, v0.4s, v3.s[0]
                	str	q23, [sp, #0xa0]
                	ldr	q23, [sp, #0x780]
@@ -520,14 +520,12 @@ Disassembly of section .text:
                	mov	v24.16b, v15.16b
                	fmls	v24.2s, v12.2s, v11.s[0]
                	str	d24, [sp, #0x848]
-               	mov	v16.16b, v6.16b
-               	fmls	v16.2d, v7.2d, v5.d[0]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0xc0]
-               	mov	v16.16b, v21.16b
-               	fmla	d16, d19, v5.d[0]
-               	mov	v5.16b, v16.16b
-               	str	d5, [sp, #0x850]
+               	mov	v24.16b, v6.16b
+               	fmls	v24.2d, v7.2d, v5.d[0]
+               	str	q24, [sp, #0xc0]
+               	mov	v7.16b, v22.16b
+               	fmla	d7, d19, v5.d[0]
+               	str	d7, [sp, #0x850]
                	fmulx	v5.4s, v4.4s, v11.s[0]
                	str	q5, [sp, #0xd0]
                	fmul	v4.4s, v4.4s, v20.s[0]
@@ -540,7 +538,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0xf0]
                	smull2	v4.4s, v2.8h, v1.h[0]
                	str	q4, [sp, #0x100]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[0]
                	str	q4, [sp, #0x110]
                	ldr	q4, [sp, #0x790]
@@ -560,25 +558,21 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[0]
                	str	d2, [sp, #0x868]
-               	mov	v2.16b, v22.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[0]
-               	str	q2, [sp, #0x160]
+               	sqrdmlsh	v21.4s, v0.4s, v10.s[0]
+               	str	q21, [sp, #0x160]
                	sqdmull	v2.4s, v8.4h, v9.h[0]
                	str	q2, [sp, #0x170]
                	sqdmull2	v2.2d, v0.4s, v3.s[0]
                	str	q2, [sp, #0x180]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[0]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x190]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[0]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x1a0]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[0]
+               	str	q2, [sp, #0x190]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[0]
+               	str	q4, [sp, #0x1a0]
                	sub	x2, x29, #0x180
                	str	q6, [sp, #0x750]
                	str	d19, [sp, #0x748]
-               	str	d21, [sp, #0x740]
+               	str	d22, [sp, #0x740]
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
                	ldr	x3, [x1, #0x18]
@@ -1001,7 +995,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[1]
                	str	q0, [sp, #0x1b0]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[1]
                	str	q4, [sp, #0x1c0]
@@ -1013,22 +1007,22 @@ Disassembly of section .text:
                	str	q5, [sp, #0x1d0]
                	fmul	v5.2s, v12.2s, v11.s[1]
                	str	d5, [sp, #0x880]
-               	ldr	q7, [sp, #0x770]
+               	ldr	q19, [sp, #0x770]
                	ldr	q5, [sp, #0x760]
-               	fmul	v19.2d, v7.2d, v5.d[1]
-               	str	q19, [sp, #0x1e0]
-               	ldr	d19, [sp, #0x748]
-               	fmul	d20, d19, v5.d[1]
-               	str	d20, [sp, #0x888]
+               	fmul	v7.2d, v19.2d, v5.d[1]
+               	str	q7, [sp, #0x1e0]
+               	ldr	d20, [sp, #0x748]
+               	fmul	d7, d20, v5.d[1]
+               	str	d7, [sp, #0x888]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v20.16b, v16.16b
-               	mla	v20.8h, v2.8h, v9.h[1]
-               	str	q20, [sp, #0x1f0]
-               	mov	v20.16b, v14.16b
-               	mls	v20.4h, v8.4h, v1.h[1]
-               	str	d20, [sp, #0x890]
-               	ldr	q20, [sp, #0x7a0]
-               	mov	v21.16b, v20.16b
+               	mov	v7.16b, v16.16b
+               	mla	v7.8h, v2.8h, v9.h[1]
+               	str	q7, [sp, #0x1f0]
+               	mov	v7.16b, v14.16b
+               	mls	v7.4h, v8.4h, v1.h[1]
+               	str	d7, [sp, #0x890]
+               	ldr	q7, [sp, #0x7a0]
+               	mov	v21.16b, v7.16b
                	mls	v21.4s, v0.4s, v3.s[1]
                	str	q21, [sp, #0x200]
                	ldr	q21, [sp, #0x780]
@@ -1039,13 +1033,13 @@ Disassembly of section .text:
                	fmls	v22.2s, v12.2s, v11.s[1]
                	str	d22, [sp, #0x898]
                	ldr	q16, [sp, #0x750]
-               	fmls	v16.2d, v7.2d, v5.d[1]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x220]
+               	mov	v22.16b, v16.16b
+               	fmls	v22.2d, v19.2d, v5.d[1]
+               	str	q22, [sp, #0x220]
                	ldr	d16, [sp, #0x740]
-               	fmla	d16, d19, v5.d[1]
-               	mov	v5.16b, v16.16b
-               	stur	d5, [x29, #-0x100]
+               	mov	v19.16b, v16.16b
+               	fmla	d19, d20, v5.d[1]
+               	stur	d19, [x29, #-0x100]
                	fmulx	v5.4s, v4.4s, v11.s[1]
                	str	q5, [sp, #0x230]
                	fmul	v4.4s, v4.4s, v6.s[1]
@@ -1058,7 +1052,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0x250]
                	smull2	v4.4s, v2.8h, v1.h[1]
                	str	q4, [sp, #0x260]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[1]
                	str	q4, [sp, #0x270]
                	ldr	q4, [sp, #0x790]
@@ -1078,21 +1072,17 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[1]
                	stur	d2, [x29, #-0xe8]
-               	mov	v2.16b, v20.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[1]
-               	str	q2, [sp, #0x2c0]
+               	sqrdmlsh	v7.4s, v0.4s, v10.s[1]
+               	str	q7, [sp, #0x2c0]
                	sqdmull	v2.4s, v8.4h, v9.h[1]
                	str	q2, [sp, #0x2d0]
                	sqdmull2	v2.2d, v0.4s, v3.s[1]
                	str	q2, [sp, #0x2e0]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[1]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x2f0]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[1]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x300]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[1]
+               	str	q2, [sp, #0x2f0]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[1]
+               	str	q4, [sp, #0x300]
                	sub	x2, x29, #0x130
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
@@ -1516,7 +1506,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[2]
                	str	q0, [sp, #0x310]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[0]
                	str	q4, [sp, #0x320]
@@ -1528,22 +1518,22 @@ Disassembly of section .text:
                	str	q5, [sp, #0x330]
                	fmul	v5.2s, v12.2s, v11.s[0]
                	stur	d5, [x29, #-0xd0]
-               	ldr	q7, [sp, #0x770]
+               	ldr	q19, [sp, #0x770]
                	ldr	q5, [sp, #0x760]
-               	fmul	v19.2d, v7.2d, v5.d[0]
-               	str	q19, [sp, #0x340]
-               	ldr	d19, [sp, #0x748]
-               	fmul	d20, d19, v5.d[0]
-               	stur	d20, [x29, #-0xc8]
+               	fmul	v7.2d, v19.2d, v5.d[0]
+               	str	q7, [sp, #0x340]
+               	ldr	d20, [sp, #0x748]
+               	fmul	d7, d20, v5.d[0]
+               	stur	d7, [x29, #-0xc8]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v20.16b, v16.16b
-               	mla	v20.8h, v2.8h, v9.h[2]
-               	str	q20, [sp, #0x350]
-               	mov	v20.16b, v14.16b
-               	mls	v20.4h, v8.4h, v1.h[2]
-               	stur	d20, [x29, #-0xc0]
-               	ldr	q20, [sp, #0x7a0]
-               	mov	v21.16b, v20.16b
+               	mov	v7.16b, v16.16b
+               	mla	v7.8h, v2.8h, v9.h[2]
+               	str	q7, [sp, #0x350]
+               	mov	v7.16b, v14.16b
+               	mls	v7.4h, v8.4h, v1.h[2]
+               	stur	d7, [x29, #-0xc0]
+               	ldr	q7, [sp, #0x7a0]
+               	mov	v21.16b, v7.16b
                	mls	v21.4s, v0.4s, v3.s[2]
                	str	q21, [sp, #0x360]
                	ldr	q21, [sp, #0x780]
@@ -1554,13 +1544,13 @@ Disassembly of section .text:
                	fmls	v22.2s, v12.2s, v11.s[0]
                	stur	d22, [x29, #-0xb8]
                	ldr	q16, [sp, #0x750]
-               	fmls	v16.2d, v7.2d, v5.d[0]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x380]
+               	mov	v22.16b, v16.16b
+               	fmls	v22.2d, v19.2d, v5.d[0]
+               	str	q22, [sp, #0x380]
                	ldr	d16, [sp, #0x740]
-               	fmla	d16, d19, v5.d[0]
-               	mov	v5.16b, v16.16b
-               	stur	d5, [x29, #-0xb0]
+               	mov	v19.16b, v16.16b
+               	fmla	d19, d20, v5.d[0]
+               	stur	d19, [x29, #-0xb0]
                	fmulx	v5.4s, v4.4s, v11.s[0]
                	str	q5, [sp, #0x390]
                	fmul	v4.4s, v4.4s, v6.s[2]
@@ -1573,7 +1563,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0x3b0]
                	smull2	v4.4s, v2.8h, v1.h[2]
                	str	q4, [sp, #0x3c0]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[2]
                	str	q4, [sp, #0x3d0]
                	ldr	q4, [sp, #0x790]
@@ -1593,21 +1583,17 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[2]
                	stur	d2, [x29, #-0x98]
-               	mov	v2.16b, v20.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[0]
-               	str	q2, [sp, #0x420]
+               	sqrdmlsh	v7.4s, v0.4s, v10.s[0]
+               	str	q7, [sp, #0x420]
                	sqdmull	v2.4s, v8.4h, v9.h[2]
                	str	q2, [sp, #0x430]
                	sqdmull2	v2.2d, v0.4s, v3.s[2]
                	str	q2, [sp, #0x440]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[2]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x450]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[0]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x460]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[2]
+               	str	q2, [sp, #0x450]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[0]
+               	str	q4, [sp, #0x460]
                	sub	x2, x29, #0xe0
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
@@ -2031,7 +2017,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[3]
                	str	q0, [sp, #0x470]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[1]
                	str	q4, [sp, #0x480]
@@ -2043,22 +2029,22 @@ Disassembly of section .text:
                	str	q5, [sp, #0x490]
                	fmul	v5.2s, v12.2s, v11.s[1]
                	stur	d5, [x29, #-0x80]
-               	ldr	q7, [sp, #0x770]
+               	ldr	q19, [sp, #0x770]
                	ldr	q5, [sp, #0x760]
-               	fmul	v19.2d, v7.2d, v5.d[1]
-               	str	q19, [sp, #0x4a0]
-               	ldr	d19, [sp, #0x748]
-               	fmul	d20, d19, v5.d[1]
-               	stur	d20, [x29, #-0x78]
+               	fmul	v7.2d, v19.2d, v5.d[1]
+               	str	q7, [sp, #0x4a0]
+               	ldr	d20, [sp, #0x748]
+               	fmul	d7, d20, v5.d[1]
+               	stur	d7, [x29, #-0x78]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v20.16b, v16.16b
-               	mla	v20.8h, v2.8h, v9.h[3]
-               	str	q20, [sp, #0x4b0]
-               	mov	v20.16b, v14.16b
-               	mls	v20.4h, v8.4h, v1.h[3]
-               	stur	d20, [x29, #-0x70]
-               	ldr	q20, [sp, #0x7a0]
-               	mov	v21.16b, v20.16b
+               	mov	v7.16b, v16.16b
+               	mla	v7.8h, v2.8h, v9.h[3]
+               	str	q7, [sp, #0x4b0]
+               	mov	v7.16b, v14.16b
+               	mls	v7.4h, v8.4h, v1.h[3]
+               	stur	d7, [x29, #-0x70]
+               	ldr	q7, [sp, #0x7a0]
+               	mov	v21.16b, v7.16b
                	mls	v21.4s, v0.4s, v3.s[3]
                	str	q21, [sp, #0x4c0]
                	ldr	q21, [sp, #0x780]
@@ -2069,13 +2055,13 @@ Disassembly of section .text:
                	fmls	v22.2s, v12.2s, v11.s[1]
                	stur	d22, [x29, #-0x68]
                	ldr	q16, [sp, #0x750]
-               	fmls	v16.2d, v7.2d, v5.d[1]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x4e0]
+               	mov	v22.16b, v16.16b
+               	fmls	v22.2d, v19.2d, v5.d[1]
+               	str	q22, [sp, #0x4e0]
                	ldr	d16, [sp, #0x740]
-               	fmla	d16, d19, v5.d[1]
-               	mov	v5.16b, v16.16b
-               	stur	d5, [x29, #-0x60]
+               	mov	v19.16b, v16.16b
+               	fmla	d19, d20, v5.d[1]
+               	stur	d19, [x29, #-0x60]
                	fmulx	v5.4s, v4.4s, v11.s[1]
                	str	q5, [sp, #0x4f0]
                	fmul	v4.4s, v4.4s, v6.s[3]
@@ -2088,7 +2074,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0x510]
                	smull2	v4.4s, v2.8h, v1.h[3]
                	str	q4, [sp, #0x520]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[3]
                	str	q4, [sp, #0x530]
                	ldr	q4, [sp, #0x790]
@@ -2108,21 +2094,17 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[3]
                	stur	d2, [x29, #-0x8]
-               	mov	v2.16b, v20.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[1]
-               	str	q2, [sp, #0x580]
+               	sqrdmlsh	v7.4s, v0.4s, v10.s[1]
+               	str	q7, [sp, #0x580]
                	sqdmull	v2.4s, v8.4h, v9.h[3]
                	str	q2, [sp, #0x590]
                	sqdmull2	v2.2d, v0.4s, v3.s[3]
                	str	q2, [sp, #0x5a0]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[3]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x5b0]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[1]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x5c0]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[3]
+               	str	q2, [sp, #0x5b0]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[1]
+               	str	q4, [sp, #0x5c0]
                	sub	x2, x29, #0x90
                	mov	x0, #0x0                // =0
                	adrp	x1, <page>
@@ -2416,7 +2398,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[5]
                	str	q0, [sp, #0x5d0]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[1]
                	str	q4, [sp, #0x5e0]
@@ -2428,22 +2410,22 @@ Disassembly of section .text:
                	str	q5, [sp, #0x5f0]
                	fmul	v5.2s, v12.2s, v11.s[1]
                	stur	d5, [x29, #-0x40]
-               	ldr	q7, [sp, #0x770]
+               	ldr	q19, [sp, #0x770]
                	ldr	q5, [sp, #0x760]
-               	fmul	v19.2d, v7.2d, v5.d[1]
-               	str	q19, [sp, #0x600]
-               	ldr	d19, [sp, #0x748]
-               	fmul	d20, d19, v5.d[1]
-               	stur	d20, [x29, #-0x38]
+               	fmul	v7.2d, v19.2d, v5.d[1]
+               	str	q7, [sp, #0x600]
+               	ldr	d20, [sp, #0x748]
+               	fmul	d7, d20, v5.d[1]
+               	stur	d7, [x29, #-0x38]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v20.16b, v16.16b
-               	mla	v20.8h, v2.8h, v9.h[1]
-               	str	q20, [sp, #0x610]
-               	mov	v20.16b, v14.16b
-               	mls	v20.4h, v8.4h, v1.h[5]
-               	stur	d20, [x29, #-0x30]
-               	ldr	q20, [sp, #0x7a0]
-               	mov	v21.16b, v20.16b
+               	mov	v7.16b, v16.16b
+               	mla	v7.8h, v2.8h, v9.h[1]
+               	str	q7, [sp, #0x610]
+               	mov	v7.16b, v14.16b
+               	mls	v7.4h, v8.4h, v1.h[5]
+               	stur	d7, [x29, #-0x30]
+               	ldr	q7, [sp, #0x7a0]
+               	mov	v21.16b, v7.16b
                	mls	v21.4s, v0.4s, v3.s[1]
                	str	q21, [sp, #0x620]
                	ldr	q21, [sp, #0x780]
@@ -2454,13 +2436,13 @@ Disassembly of section .text:
                	fmls	v22.2s, v12.2s, v11.s[1]
                	stur	d22, [x29, #-0x28]
                	ldr	q16, [sp, #0x750]
-               	fmls	v16.2d, v7.2d, v5.d[1]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x640]
+               	mov	v22.16b, v16.16b
+               	fmls	v22.2d, v19.2d, v5.d[1]
+               	str	q22, [sp, #0x640]
                	ldr	d16, [sp, #0x740]
-               	fmla	d16, d19, v5.d[1]
-               	mov	v5.16b, v16.16b
-               	stur	d5, [x29, #-0x20]
+               	mov	v19.16b, v16.16b
+               	fmla	d19, d20, v5.d[1]
+               	stur	d19, [x29, #-0x20]
                	fmulx	v5.4s, v4.4s, v11.s[1]
                	str	q5, [sp, #0x650]
                	fmul	v4.4s, v4.4s, v6.s[1]
@@ -2473,7 +2455,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0x670]
                	smull2	v4.4s, v2.8h, v1.h[5]
                	str	q4, [sp, #0x520]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[1]
                	str	q4, [sp, #0x530]
                	ldr	q4, [sp, #0x790]
@@ -2493,21 +2475,17 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[5]
                	stur	d2, [x29, #-0x8]
-               	mov	v2.16b, v20.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[1]
-               	str	q2, [sp, #0x580]
+               	sqrdmlsh	v7.4s, v0.4s, v10.s[1]
+               	str	q7, [sp, #0x580]
                	sqdmull	v2.4s, v8.4h, v9.h[1]
                	str	q2, [sp, #0x590]
                	sqdmull2	v2.2d, v0.4s, v3.s[1]
                	str	q2, [sp, #0x5a0]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[5]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x5b0]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[1]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x5c0]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[5]
+               	str	q2, [sp, #0x5b0]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[1]
+               	str	q4, [sp, #0x5c0]
                	sub	x0, x29, #0x50
                	mov	x1, #0x8                // =8
                	bl	<addr>
@@ -2611,7 +2589,7 @@ Disassembly of section .text:
                	mul	v0.8h, v2.8h, v1.h[7]
                	str	q0, [sp, #0x5d0]
                	ldr	q3, [sp, #0x7e0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	ldr	q0, [sp, #0x7f0]
                	mul	v4.4s, v0.4s, v4.s[1]
                	str	q4, [sp, #0x5e0]
@@ -2623,22 +2601,22 @@ Disassembly of section .text:
                	str	q5, [sp, #0x5f0]
                	fmul	v5.2s, v12.2s, v11.s[1]
                	stur	d5, [x29, #-0x40]
-               	ldr	q7, [sp, #0x770]
+               	ldr	q19, [sp, #0x770]
                	ldr	q5, [sp, #0x760]
-               	fmul	v19.2d, v7.2d, v5.d[1]
-               	str	q19, [sp, #0x600]
-               	ldr	d19, [sp, #0x748]
-               	fmul	d20, d19, v5.d[1]
-               	stur	d20, [x29, #-0x38]
+               	fmul	v7.2d, v19.2d, v5.d[1]
+               	str	q7, [sp, #0x600]
+               	ldr	d20, [sp, #0x748]
+               	fmul	d7, d20, v5.d[1]
+               	stur	d7, [x29, #-0x38]
                	ldr	q16, [sp, #0x7b0]
-               	mov	v20.16b, v16.16b
-               	mla	v20.8h, v2.8h, v9.h[3]
-               	str	q20, [sp, #0x610]
-               	mov	v20.16b, v14.16b
-               	mls	v20.4h, v8.4h, v1.h[7]
-               	stur	d20, [x29, #-0x30]
-               	ldr	q20, [sp, #0x7a0]
-               	mov	v21.16b, v20.16b
+               	mov	v7.16b, v16.16b
+               	mla	v7.8h, v2.8h, v9.h[3]
+               	str	q7, [sp, #0x610]
+               	mov	v7.16b, v14.16b
+               	mls	v7.4h, v8.4h, v1.h[7]
+               	stur	d7, [x29, #-0x30]
+               	ldr	q7, [sp, #0x7a0]
+               	mov	v21.16b, v7.16b
                	mls	v21.4s, v0.4s, v3.s[3]
                	str	q21, [sp, #0x620]
                	ldr	q21, [sp, #0x780]
@@ -2649,13 +2627,13 @@ Disassembly of section .text:
                	fmls	v22.2s, v12.2s, v11.s[1]
                	stur	d22, [x29, #-0x28]
                	ldr	q16, [sp, #0x750]
-               	fmls	v16.2d, v7.2d, v5.d[1]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x640]
+               	mov	v22.16b, v16.16b
+               	fmls	v22.2d, v19.2d, v5.d[1]
+               	str	q22, [sp, #0x640]
                	ldr	d16, [sp, #0x740]
-               	fmla	d16, d19, v5.d[1]
-               	mov	v5.16b, v16.16b
-               	stur	d5, [x29, #-0x20]
+               	mov	v19.16b, v16.16b
+               	fmla	d19, d20, v5.d[1]
+               	stur	d19, [x29, #-0x20]
                	fmulx	v5.4s, v4.4s, v11.s[1]
                	str	q5, [sp, #0x650]
                	fmul	v4.4s, v4.4s, v6.s[3]
@@ -2668,7 +2646,7 @@ Disassembly of section .text:
                	str	q4, [sp, #0x670]
                	smull2	v4.4s, v2.8h, v1.h[7]
                	str	q4, [sp, #0x520]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	umull	v4.2d, v4.2s, v3.s[3]
                	str	q4, [sp, #0x530]
                	ldr	q4, [sp, #0x790]
@@ -2688,21 +2666,17 @@ Disassembly of section .text:
                	mov	v2.16b, v14.16b
                	sqrdmlah	v2.4h, v8.4h, v1.h[7]
                	stur	d2, [x29, #-0x8]
-               	mov	v2.16b, v20.16b
-               	sqrdmlsh	v2.4s, v0.4s, v10.s[1]
-               	str	q2, [sp, #0x580]
+               	sqrdmlsh	v7.4s, v0.4s, v10.s[1]
+               	str	q7, [sp, #0x580]
                	sqdmull	v2.4s, v8.4h, v9.h[3]
                	str	q2, [sp, #0x590]
                	sqdmull2	v2.2d, v0.4s, v3.s[3]
                	str	q2, [sp, #0x5a0]
-               	mov	v16.16b, v0.16b
-               	sqdmlal	v16.4s, v8.4h, v1.h[7]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x5b0]
-               	mov	v16.16b, v4.16b
-               	sqdmlsl2	v16.2d, v0.4s, v10.s[1]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x5c0]
+               	mov	v2.16b, v0.16b
+               	sqdmlal	v2.4s, v8.4h, v1.h[7]
+               	str	q2, [sp, #0x5b0]
+               	sqdmlsl2	v4.2d, v0.4s, v10.s[1]
+               	str	q4, [sp, #0x5c0]
                	sub	x0, x29, #0x50
                	mov	x1, #0x8                // =8
                	bl	<addr>
@@ -2807,7 +2781,7 @@ Disassembly of section .text:
                	mul	v1.8h, v4.8h, v1.h[0]
                	str	q1, [sp, #0x660]
                	ldr	q2, [sp, #0x7f0]
-               	mov	d3, v2.d[0]
+               	fmov	d3, d2
                	ldr	q1, [sp, #0x7e0]
                	mov	w0, v1.s[1]
                	dup	v5.2s, w0
@@ -2819,47 +2793,45 @@ Disassembly of section .text:
                	ldr	q5, [sp, #0x7d0]
                	fmul	v6.4s, v5.4s, v6.s[0]
                	str	q6, [sp, #0x670]
-               	ldr	q6, [sp, #0x760]
-               	mov	d7, v6.d[1]
+               	ldr	q7, [sp, #0x760]
+               	mov	d6, v7.d[1]
                	ldr	d16, [sp, #0x748]
-               	fmul	d7, d16, v7.d[0]
-               	stur	d7, [x29, #-0x20]
+               	fmul	d6, d16, v6.d[0]
+               	stur	d6, [x29, #-0x20]
                	smov	x0, v1.s[0]
-               	dup	v7.2s, w0
+               	dup	v6.2s, w0
                	ldr	q16, [sp, #0x7a0]
-               	mla	v16.4s, v2.4s, v7.s[0]
-               	mov	v7.16b, v16.16b
-               	str	q7, [sp, #0x520]
+               	mov	v19.16b, v16.16b
+               	mla	v19.4s, v2.4s, v6.s[0]
+               	str	q19, [sp, #0x520]
                	smov	x0, v0.h[5]
                	and	x0, x0, #0xffff
-               	dup	v7.4h, w0
-               	mov	v16.16b, v14.16b
-               	mls	v16.4h, v8.4h, v7.h[0]
-               	mov	v7.16b, v16.16b
-               	stur	d7, [x29, #-0x18]
+               	dup	v6.4h, w0
+               	mov	v19.16b, v14.16b
+               	mls	v19.4h, v8.4h, v6.h[0]
+               	stur	d19, [x29, #-0x18]
                	smov	x0, v0.h[1]
                	sxth	x0, w0
-               	dup	v7.4h, w0
-               	smull	v7.4s, v8.4h, v7.h[0]
-               	str	q7, [sp, #0x530]
+               	dup	v6.4h, w0
+               	smull	v6.4s, v8.4h, v6.h[0]
+               	str	q6, [sp, #0x530]
                	mov	w0, v1.s[3]
-               	dup	v7.2s, w0
-               	umull2	v7.2d, v2.4s, v7.s[0]
-               	str	q7, [sp, #0x540]
+               	dup	v6.2s, w0
+               	umull2	v6.2d, v2.4s, v6.s[0]
+               	str	q6, [sp, #0x540]
                	smov	x0, v1.s[2]
                	dup	v19.2s, w0
-               	ldr	q7, [sp, #0x790]
-               	mov	v16.16b, v7.16b
-               	smlal	v16.2d, v13.2s, v19.s[0]
-               	mov	v19.16b, v16.16b
-               	str	q19, [sp, #0x550]
+               	ldr	q6, [sp, #0x790]
+               	mov	v20.16b, v6.16b
+               	smlal	v20.2d, v13.2s, v19.s[0]
+               	str	q20, [sp, #0x550]
                	smov	x0, v0.h[6]
                	sxth	x0, w0
                	dup	v19.4h, w0
                	dup	v18.8h, v19.h[0]
-               	mov	v19.16b, v2.16b
-               	smlsl2	v19.4s, v4.8h, v18.8h
-               	str	q19, [sp, #0x560]
+               	mov	v20.16b, v2.16b
+               	smlsl2	v20.4s, v4.8h, v18.8h
+               	str	q20, [sp, #0x560]
                	smov	x0, v0.h[0]
                	sxth	x0, w0
                	dup	v19.4h, w0
@@ -2877,22 +2849,18 @@ Disassembly of section .text:
                	str	q0, [sp, #0x580]
                	smov	x0, v1.s[1]
                	dup	v0.2s, w0
-               	mov	v16.16b, v7.16b
-               	sqdmlal2	v16.2d, v2.4s, v0.s[0]
-               	mov	v0.16b, v16.16b
-               	str	q0, [sp, #0x590]
+               	sqdmlal2	v6.2d, v2.4s, v0.s[0]
+               	str	q6, [sp, #0x590]
                	mov	s0, v3.s[1]
                	dup	v1.2s, v0.s[0]
                	ldr	q0, [sp, #0x780]
-               	mov	v16.16b, v0.16b
-               	fmla	v16.4s, v5.4s, v1.s[0]
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x5a0]
-               	mov	d1, v6.d[0]
+               	mov	v2.16b, v0.16b
+               	fmla	v2.4s, v5.4s, v1.s[0]
+               	str	q2, [sp, #0x5a0]
                	ldr	q16, [sp, #0x750]
                	ldr	q17, [sp, #0x770]
-               	fmls	v16.2d, v17.2d, v1.d[0]
                	mov	v1.16b, v16.16b
+               	fmls	v1.2d, v17.2d, v7.d[0]
                	str	q1, [sp, #0x5b0]
                	mov	s1, v3.s[3]
                	dup	v1.2s, v1.s[0]
@@ -2900,8 +2868,7 @@ Disassembly of section .text:
                	fadd	v1.2s, v15.2s, v1.2s
                	mov	x0, v1.d[0]
                	stur	x0, [x29, #-0x8]
-               	mov	s1, v3.s[0]
-               	dup	v1.2s, v1.s[0]
+               	dup	v1.2s, v3.s[0]
                	fmul	v1.4s, v5.4s, v1.s[0]
                	fsub	v0.4s, v0.4s, v1.4s
                	str	q0, [sp, #0x5c0]

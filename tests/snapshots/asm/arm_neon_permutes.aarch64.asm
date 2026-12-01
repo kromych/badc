@@ -1490,10 +1490,10 @@ Disassembly of section .text:
                	sturh	w1, [x29, #-0x2]
                	ldur	q0, [x29, #-0x20]
                	ldur	q1, [x29, #-0x10]
-               	mov	d2, v0.d[0]
-               	mov	d3, v1.d[0]
-               	mov	d4, v0.d[0]
-               	mov	d5, v1.d[0]
+               	fmov	d2, d0
+               	fmov	d3, d1
+               	fmov	d4, d0
+               	fmov	d5, d1
                	ext	v0.16b, v0.16b, v1.16b, #0x5
                	sub	x2, x29, #0x50
                	stur	q0, [x29, #-0x50]
@@ -1567,7 +1567,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	ldr	q1, [x0]
                	ext	v0.16b, v0.16b, v1.16b, #0x8
-               	mov	d1, v0.d[0]
+               	fmov	d1, d0
                	fmov	d2, #2.50000000
                	fcmp	d1, d2
                	mov	x0, #0x1                // =1
@@ -1747,23 +1747,20 @@ Disassembly of section .text:
                	ldur	q0, [x29, #-0x30]
                	ldur	q1, [x29, #-0x20]
                	ldur	q3, [x29, #-0x10]
-               	mov	d2, v1.d[0]
-               	mov	d4, v3.d[0]
+               	fmov	d2, d1
+               	fmov	d4, d3
                	tbl	v5.16b, { v0.16b }, v1.16b
                	sub	x5, x29, #0x70
                	stur	q5, [x29, #-0x70]
-               	mov	v16.16b, v3.16b
-               	tbx	v16.16b, { v0.16b }, v1.16b
-               	mov	v1.16b, v16.16b
+               	tbx	v3.16b, { v0.16b }, v1.16b
                	sub	x6, x29, #0x60
-               	stur	q1, [x29, #-0x60]
+               	stur	q3, [x29, #-0x60]
                	tbl	v1.8b, { v0.16b }, v2.8b
                	sub	x10, x29, #0x48
                	stur	d1, [x29, #-0x48]
-               	mov	v1.16b, v4.16b
-               	tbx	v1.8b, { v0.16b }, v2.8b
+               	tbx	v4.8b, { v0.16b }, v2.8b
                	sub	x11, x29, #0x40
-               	stur	d1, [x29, #-0x40]
+               	stur	d4, [x29, #-0x40]
                	tbl	v0.8b, { v0.16b }, v2.8b
                	sub	x12, x29, #0x38
                	stur	d0, [x29, #-0x38]

@@ -49,22 +49,8 @@ Disassembly of section .text:
                	movk	x1, #0x1122, lsl #16
                	stur	w1, [x0, #0x1d]
                	ldrb	w1, [sp, #0x1c]
-               	strb	w1, [x0]
-               	strb	w1, [x0, #0x1]
-               	strb	w1, [x0, #0x2]
-               	strb	w1, [x0, #0x3]
-               	strb	w1, [x0, #0x4]
-               	strb	w1, [x0, #0x5]
-               	strb	w1, [x0, #0x6]
-               	strb	w1, [x0, #0x7]
-               	strb	w1, [x0, #0x8]
-               	strb	w1, [x0, #0x9]
-               	strb	w1, [x0, #0xa]
-               	strb	w1, [x0, #0xb]
-               	strb	w1, [x0, #0xc]
-               	strb	w1, [x0, #0xd]
-               	strb	w1, [x0, #0xe]
-               	strb	w1, [x0, #0xf]
+               	dup	v0.16b, w1
+               	str	q0, [x0]
                	cmp	w1, #0x5a
                	b.eq	<addr>
                	mov	x0, #0x4                // =4

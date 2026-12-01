@@ -83,14 +83,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	smlsl2	v6.8h, v3.16b, v1.16b
                	stur	q6, [x29, #-0xc0]
-               	mov	v16.16b, v4.16b
-               	sabal	v16.8h, v0.8b, v2.8b
-               	mov	v2.16b, v16.16b
-               	stur	q2, [x29, #-0xb0]
-               	mov	v16.16b, v4.16b
-               	sabal2	v16.8h, v3.16b, v1.16b
-               	mov	v1.16b, v16.16b
-               	stur	q1, [x29, #-0xa0]
+               	mov	v6.16b, v4.16b
+               	sabal	v6.8h, v0.8b, v2.8b
+               	stur	q6, [x29, #-0xb0]
+               	sabal2	v4.8h, v3.16b, v1.16b
+               	stur	q4, [x29, #-0xa0]
                	sshll	v0.8h, v0.8b, #0x0
                	stur	q0, [x29, #-0x90]
                	mov	x1, #0x0                // =0
@@ -357,14 +354,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	umlsl2	v6.8h, v3.16b, v1.16b
                	stur	q6, [x29, #-0xc0]
-               	mov	v16.16b, v4.16b
-               	uabal	v16.8h, v0.8b, v2.8b
-               	mov	v2.16b, v16.16b
-               	stur	q2, [x29, #-0xb0]
-               	mov	v16.16b, v4.16b
-               	uabal2	v16.8h, v3.16b, v1.16b
-               	mov	v1.16b, v16.16b
-               	stur	q1, [x29, #-0xa0]
+               	mov	v6.16b, v4.16b
+               	uabal	v6.8h, v0.8b, v2.8b
+               	stur	q6, [x29, #-0xb0]
+               	uabal2	v4.8h, v3.16b, v1.16b
+               	stur	q4, [x29, #-0xa0]
                	ushll	v0.8h, v0.8b, #0x0
                	stur	q0, [x29, #-0x90]
                	mov	x1, #0x0                // =0
@@ -571,14 +565,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	smlsl2	v6.4s, v3.8h, v1.8h
                	stur	q6, [x29, #-0xf0]
-               	mov	v16.16b, v4.16b
-               	sabal	v16.4s, v0.4h, v2.4h
-               	mov	v2.16b, v16.16b
-               	stur	q2, [x29, #-0xe0]
-               	mov	v16.16b, v4.16b
-               	sabal2	v16.4s, v3.8h, v1.8h
-               	mov	v1.16b, v16.16b
-               	stur	q1, [x29, #-0xd0]
+               	mov	v6.16b, v4.16b
+               	sabal	v6.4s, v0.4h, v2.4h
+               	stur	q6, [x29, #-0xe0]
+               	sabal2	v4.4s, v3.8h, v1.8h
+               	stur	q4, [x29, #-0xd0]
                	sshll	v0.4s, v0.4h, #0x0
                	stur	q0, [x29, #-0xc0]
                	mov	x1, #0x0                // =0
@@ -816,14 +807,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	umlsl2	v6.4s, v3.8h, v1.8h
                	stur	q6, [x29, #-0xf0]
-               	mov	v16.16b, v4.16b
-               	uabal	v16.4s, v0.4h, v2.4h
-               	mov	v2.16b, v16.16b
-               	stur	q2, [x29, #-0xe0]
-               	mov	v16.16b, v4.16b
-               	uabal2	v16.4s, v3.8h, v1.8h
-               	mov	v1.16b, v16.16b
-               	stur	q1, [x29, #-0xd0]
+               	mov	v6.16b, v4.16b
+               	uabal	v6.4s, v0.4h, v2.4h
+               	stur	q6, [x29, #-0xe0]
+               	uabal2	v4.4s, v3.8h, v1.8h
+               	stur	q4, [x29, #-0xd0]
                	ushll	v0.4s, v0.4h, #0x0
                	stur	q0, [x29, #-0xc0]
                	mov	x1, #0x0                // =0
@@ -1027,14 +1015,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	smlsl2	v6.2d, v3.4s, v1.4s
                	str	q6, [sp, #0xf0]
-               	mov	v16.16b, v4.16b
-               	sabal	v16.2d, v0.2s, v2.2s
-               	mov	v2.16b, v16.16b
-               	str	q2, [sp, #0x100]
-               	mov	v16.16b, v4.16b
-               	sabal2	v16.2d, v3.4s, v1.4s
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x110]
+               	mov	v6.16b, v4.16b
+               	sabal	v6.2d, v0.2s, v2.2s
+               	str	q6, [sp, #0x100]
+               	sabal2	v4.2d, v3.4s, v1.4s
+               	str	q4, [sp, #0x110]
                	sshll	v0.2d, v0.2s, #0x0
                	stur	q0, [x29, #-0x100]
                	mov	x1, #0x0                // =0
@@ -1271,14 +1256,11 @@ Disassembly of section .text:
                	mov	v6.16b, v4.16b
                	umlsl2	v6.2d, v3.4s, v1.4s
                	str	q6, [sp, #0xf0]
-               	mov	v16.16b, v4.16b
-               	uabal	v16.2d, v0.2s, v2.2s
-               	mov	v2.16b, v16.16b
-               	str	q2, [sp, #0x100]
-               	mov	v16.16b, v4.16b
-               	uabal2	v16.2d, v3.4s, v1.4s
-               	mov	v1.16b, v16.16b
-               	str	q1, [sp, #0x110]
+               	mov	v6.16b, v4.16b
+               	uabal	v6.2d, v0.2s, v2.2s
+               	str	q6, [sp, #0x100]
+               	uabal2	v4.2d, v3.4s, v1.4s
+               	str	q4, [sp, #0x110]
                	ushll	v0.2d, v0.2s, #0x0
                	stur	q0, [x29, #-0x100]
                	mov	x1, #0x0                // =0

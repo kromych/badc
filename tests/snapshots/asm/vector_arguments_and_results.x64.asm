@@ -149,7 +149,7 @@ Disassembly of section .text:
                	movq	%rcx, %r10
                	movups	(%r10), %xmm2
                	callq	<addr>
-               	vpermilps	$0x0, %xmm0, %xmm1 # xmm1 = xmm0[0,0,0,0]
+               	vmovaps	%xmm0, %xmm1
                	ucomiss	<rip>, %xmm1
                	jp	<addr>
                	jne	<addr>

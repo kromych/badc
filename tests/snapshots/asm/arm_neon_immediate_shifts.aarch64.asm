@@ -222,8 +222,8 @@ Disassembly of section .text:
                	stur	q1, [x29, #-0x10]
                	ldr	q3, [x2]
                	ldr	d4, [x2]
-               	mov	d5, v2.d[0]
-               	mov	d6, v2.d[0]
+               	fmov	d5, d2
+               	fmov	d6, d2
                	mov	v7.16b, v0.16b
                	ssra	v7.16b, v1.16b, #0x3
                	sub	x6, x29, #0xc0

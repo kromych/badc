@@ -2919,29 +2919,23 @@ Disassembly of section .text:
                	str	q0, [x0, #0x60]
                	str	q1, [x0, #0x70]
                	ldur	s0, [x29, #-0x40]
-               	fneg	s0, s0
                	ldur	s1, [x29, #-0x3c]
-               	fneg	s1, s1
                	ldur	s2, [x29, #-0x38]
-               	fneg	s2, s2
                	ldur	s3, [x29, #-0x34]
-               	fneg	s3, s3
-               	ldur	s4, [x29, #-0x30]
-               	fneg	s4, s4
-               	ldur	s5, [x29, #-0x2c]
-               	fneg	s5, s5
-               	ldur	s6, [x29, #-0x28]
-               	fneg	s6, s6
-               	ldur	s7, [x29, #-0x24]
-               	fneg	s7, s7
-               	str	s0, [x0, #0x80]
-               	str	s1, [x0, #0x84]
-               	str	s2, [x0, #0x88]
-               	str	s3, [x0, #0x8c]
-               	str	s4, [x0, #0x90]
-               	str	s5, [x0, #0x94]
-               	str	s6, [x0, #0x98]
-               	str	s7, [x0, #0x9c]
+               	mov	v0.s[1], v1.s[0]
+               	mov	v0.s[2], v2.s[0]
+               	mov	v0.s[3], v3.s[0]
+               	fneg	v0.4s, v0.4s
+               	ldur	s1, [x29, #-0x30]
+               	ldur	s2, [x29, #-0x2c]
+               	ldur	s3, [x29, #-0x28]
+               	ldur	s4, [x29, #-0x24]
+               	mov	v1.s[1], v2.s[0]
+               	mov	v1.s[2], v3.s[0]
+               	mov	v1.s[3], v4.s[0]
+               	fneg	v1.4s, v1.4s
+               	str	q0, [x0, #0x80]
+               	str	q1, [x0, #0x90]
                	add	sp, sp, #0x40
                	ldp	x29, x30, [sp], #0x10
                	ret

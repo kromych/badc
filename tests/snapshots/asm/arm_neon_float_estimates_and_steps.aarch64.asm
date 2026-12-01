@@ -431,7 +431,7 @@ Disassembly of section .text:
                	frecpe	v1.4s, v0.4s
                	frsqrte	v16.4s, v0.4s
                	str	q16, [sp, #0xb0]
-               	mov	s0, v1.s[0]
+               	fmov	s0, s1
                	str	q1, [sp, #0xa0]
                	bl	<addr>
                	mov	x17, #0x7f800000        // =2139095040
@@ -479,7 +479,7 @@ Disassembly of section .text:
                	orr	x1, x1, #0x1
                	str	w1, [x0, #0x20]
                	ldr	q16, [sp, #0xb0]
-               	mov	s0, v16.s[0]
+               	fmov	s0, s16
                	bl	<addr>
                	mov	x17, #0x7f800000        // =2139095040
                	cmp	w0, w17
@@ -539,8 +539,8 @@ Disassembly of section .text:
                	frsqrts	v2.4s, v0.4s, v1.4s
                	sub	x5, x29, #0x60
                	stur	q2, [x29, #-0x60]
-               	mov	d2, v0.d[0]
-               	mov	d3, v1.d[0]
+               	fmov	d2, d0
+               	fmov	d3, d1
                	frecps	v2.2s, v2.2s, v3.2s
                	sub	x6, x29, #0x18
                	stur	d2, [x29, #-0x18]
@@ -692,12 +692,11 @@ Disassembly of section .text:
                	ldrsw	x1, [x0, #0x20]
                	orr	x1, x1, #0x8
                	str	w1, [x0, #0x20]
-               	mov	x0, #0x7f800000         // =2139095040
-               	fmov	d17, x0
-               	dup	v0.4s, v17.s[0]
-               	mov	x0, #0x0                // =0
-               	fmov	d17, x0
-               	dup	v1.4s, v17.s[0]
+               	mov	x16, #0x7f800000        // =2139095040
+               	fmov	s0, w16
+               	dup	v0.4s, v0.s[0]
+               	movi	d1, #0000000000000000
+               	dup	v1.4s, v1.s[0]
                	frecps	v2.4s, v0.4s, v1.4s
                	mov	s4, v2.s[1]
                	fmov	s2, #2.00000000

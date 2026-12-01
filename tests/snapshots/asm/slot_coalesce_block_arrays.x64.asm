@@ -26,17 +26,41 @@ Disassembly of section .text:
                	int3
 
 <tally>:
+               	movslq	%esi, %rsi
                	xorl	%eax, %eax
-               	movq	%rax, %rcx
+               	cmpq	$0x8, %rsi
+               	jl	<addr>
+               	movq	%rsi, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rdx
+               	shlq	$0x3, %rdx
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	leaq	(%rdi,%rcx), %r8
+               	vmovups	(%r8), %ymm1
+               	vpaddq	%ymm1, %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	%rdx, %rcx
+               	jne	<addr>
+               	vmovdqa	%xmm0, %xmm1
+               	vextracti128	$0x1, %ymm0, %xmm0
+               	vpaddq	%xmm0, %xmm1, %xmm0
+               	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
+               	vpaddq	%xmm1, %xmm0, %xmm0
+               	vmovq	%xmm0, %rcx
                	cmpl	%esi, %eax
                	jge	<addr>
                	movq	(%rdi,%rax,8), %rdx
                	addq	%rdx, %rcx
                	incq	%rax
+               	nop
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
+               	vzeroupper
                	retq
+               	movq	%rax, %rcx
+               	jmp	<addr>
 
 <dispatch>:
                	subq	$0x208, %rsp            # imm = 0x208

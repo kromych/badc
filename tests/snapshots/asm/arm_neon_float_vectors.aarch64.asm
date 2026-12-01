@@ -37,7 +37,7 @@ Disassembly of section .text:
                	fmov	s6, #2.00000000
                	fmov	s22, #2.25000000
                	fmov	s23, #10.00000000
-               	mov	s21, v2.s[0]
+               	fmov	s21, s2
                	fcmp	s21, s6
                	b.ne	<addr>
                	mov	s21, v2.s[1]
@@ -58,7 +58,7 @@ Disassembly of section .text:
                	fmov	s25, #6.00000000
                	fmov	s23, #-6.00000000
                	fmov	s24, #4.25000000
-               	mov	s22, v2.s[0]
+               	fmov	s22, s2
                	fcmp	s22, s21
                	b.ne	<addr>
                	mov	s21, v2.s[1]
@@ -79,7 +79,7 @@ Disassembly of section .text:
                	fmov	s23, #-8.00000000
                	fmov	s21, #-3.25000000
                	fmov	s24, #16.00000000
-               	mov	s25, v2.s[0]
+               	fmov	s25, s2
                	fcmp	s25, s22
                	b.ne	<addr>
                	mov	s22, v2.s[1]
@@ -99,7 +99,7 @@ Disassembly of section .text:
                	fmov	s24, #3.00000000
                	fmov	s25, #-0.50000000
                	fmov	s22, #4.00000000
-               	mov	s26, v2.s[0]
+               	fmov	s26, s2
                	fcmp	s26, s24
                	b.ne	<addr>
                	mov	s24, v2.s[1]
@@ -119,7 +119,7 @@ Disassembly of section .text:
                	fmov	s24, #1.50000000
                	fmov	s25, #3.25000000
                	fmov	s26, #8.00000000
-               	mov	s27, v2.s[0]
+               	fmov	s27, s2
                	fcmp	s27, s24
                	b.ne	<addr>
                	mov	s27, v2.s[1]
@@ -139,7 +139,7 @@ Disassembly of section .text:
                	fmov	s27, #0.50000000
                	fmov	s28, #-2.00000000
                	fmov	s29, #-1.00000000
-               	mov	s30, v2.s[0]
+               	fmov	s30, s2
                	fcmp	s30, s27
                	b.ne	<addr>
                	mov	s30, v2.s[1]
@@ -156,7 +156,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fabs	v2.4s, v0.4s
-               	mov	s28, v2.s[0]
+               	fmov	s28, s2
                	fcmp	s28, s24
                	b.ne	<addr>
                	mov	s24, v2.s[1]
@@ -175,7 +175,7 @@ Disassembly of section .text:
                	fneg	v6.4s, v0.4s
                	fmov	s24, #-1.50000000
                	fmov	s2, #2.00000000
-               	mov	s25, v6.s[0]
+               	fmov	s25, s6
                	fcmp	s25, s24
                	b.ne	<addr>
                	mov	s24, v6.s[1]
@@ -194,7 +194,7 @@ Disassembly of section .text:
                	fmul	v6.4s, v1.4s, v1.4s
                	fsqrt	v6.4s, v6.4s
                	fmov	s21, #1.00000000
-               	mov	s23, v6.s[0]
+               	fmov	s23, s6
                	fcmp	s23, s27
                	b.ne	<addr>
                	mov	s23, v6.s[1]
@@ -216,7 +216,7 @@ Disassembly of section .text:
                	fmov	s22, #14.00000000
                	fmov	s23, #4.25000000
                	fmov	s24, #12.00000000
-               	mov	s25, v6.s[0]
+               	fmov	s25, s6
                	fcmp	s25, s21
                	b.ne	<addr>
                	mov	s25, v6.s[1]
@@ -238,7 +238,7 @@ Disassembly of section .text:
                	fmov	s24, #-18.00000000
                	fmov	s25, #2.25000000
                	fmov	s26, #4.00000000
-               	mov	s27, v6.s[0]
+               	fmov	s27, s6
                	fcmp	s27, s23
                	b.ne	<addr>
                	mov	s23, v6.s[1]
@@ -255,7 +255,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fadd	v6.2s, v19.2s, v20.2s
-               	mov	s23, v6.s[0]
+               	fmov	s23, s6
                	fcmp	s23, s2
                	b.ne	<addr>
                	mov	s6, v6.s[1]
@@ -267,7 +267,7 @@ Disassembly of section .text:
                	ret
                	mov	v6.16b, v19.16b
                	fmla	v6.2s, v20.2s, v20.2s
-               	mov	s23, v6.s[0]
+               	fmov	s23, s6
                	fcmp	s23, s21
                	b.ne	<addr>
                	mov	s6, v6.s[1]
@@ -292,7 +292,7 @@ Disassembly of section .text:
                	ret
                	mov	v2.16b, v7.16b
                	fmla	v2.2d, v3.2d, v3.2d
-               	mov	d21, v2.d[0]
+               	fmov	d21, d2
                	fmov	d6, #14.50000000
                	fcmp	d21, d6
                	b.ne	<addr>
@@ -514,7 +514,7 @@ Disassembly of section .text:
                	fmov	s5, #4.00000000
                	fmov	s20, #3.25000000
                	fmov	s21, #8.00000000
-               	mov	s22, v2.s[0]
+               	fmov	s22, s2
                	fcmp	s22, s6
                	b.ne	<addr>
                	mov	s6, v2.s[1]
@@ -532,7 +532,7 @@ Disassembly of section .text:
                	ret
                	fcmgt	v2.2d, v3.2d, v7.2d
                	bsl	v2.16b, v7.16b, v3.16b
-               	mov	d5, v2.d[0]
+               	fmov	d5, d2
                	fmov	d6, #2.00000000
                	fcmp	d5, d6
                	b.ne	<addr>
@@ -592,7 +592,7 @@ Disassembly of section .text:
                	fmov	s20, #7.00000000
                	mov	x16, #0x4b800000        // =1266679808
                	fmov	s21, w16
-               	mov	s22, v2.s[0]
+               	fmov	s22, s2
                	fcmp	s22, s5
                	b.ne	<addr>
                	mov	s5, v2.s[1]
@@ -617,7 +617,7 @@ Disassembly of section .text:
                	fmov	s20, #1.00000000
                	fmov	s5, #2.00000000
                	fmov	s21, #3.00000000
-               	mov	s22, v2.s[0]
+               	fmov	s22, s2
                	fcmp	s22, s6
                	b.ne	<addr>
                	mov	s6, v2.s[1]
@@ -668,7 +668,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	ldr	q2, [x0]
                	ucvtf	v2.2d, v2.2d
-               	mov	d19, v2.d[0]
+               	fmov	d19, d2
                	mov	x16, #0x43f0000000000000 // =4895412794951729152
                	fmov	d20, x16
                	fcmp	d19, d20
@@ -686,7 +686,7 @@ Disassembly of section .text:
                	b.ne	<addr>
                	mov	d2, v0.d[1]
                	fcvtl	v2.2d, v2.2s
-               	mov	d19, v2.d[0]
+               	fmov	d19, d2
                	fmov	d20, #3.25000000
                	fcmp	d19, d20
                	b.ne	<addr>
@@ -707,7 +707,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	fcvtn	v2.2s, v7.2d
-               	mov	s19, v2.s[0]
+               	fmov	s19, s2
                	fmov	s20, #10.50000000
                	fcmp	s19, s20
                	b.ne	<addr>
@@ -719,13 +719,13 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	d2, v0.d[0]
+               	fmov	d2, d0
                	fcvtn	v19.2s, v3.2d
                	fmov	d2, d2
                	zip1	v19.2d, v2.2d, v19.2d
                	fmov	s21, #1.50000000
                	fmov	s20, #4.00000000
-               	mov	s22, v2.s[0]
+               	fmov	s22, s2
                	fcmp	s22, s21
                	b.ne	<addr>
                	mov	s2, v2.s[1]
@@ -747,7 +747,7 @@ Disassembly of section .text:
                	fmov	s2, #3.25000000
                	fmov	s5, #8.00000000
                	fmov	s6, #0.50000000
-               	mov	s19, v0.s[0]
+               	fmov	s19, s0
                	fcmp	s19, s2
                	b.ne	<addr>
                	mov	s0, v0.s[1]
@@ -764,7 +764,7 @@ Disassembly of section .text:
                	ldp	x29, x30, [sp], #0x10
                	ret
                	mov	d0, v7.d[1]
-               	mov	d1, v3.d[0]
+               	fmov	d1, d3
                	fmov	d2, #-0.25000000
                	fcmp	d0, d2
                	b.ne	<addr>
@@ -797,18 +797,15 @@ Disassembly of section .text:
                	fmov	d2, d0
                	fcmp	d2, d0
                	b.ne	<addr>
-               	mov	x0, #0x41100000         // =1091567616
-               	fmov	d17, x0
-               	dup	v0.2s, v17.s[0]
-               	stur	d0, [x29, #-0x20]
+               	fmov	s0, #9.00000000
+               	dup	v2.2s, v0.s[0]
+               	stur	d2, [x29, #-0x20]
                	stur	q3, [x29, #-0x18]
-               	ldur	s0, [x29, #-0x20]
-               	fmov	s17, w0
-               	fcmp	s0, s17
+               	ldur	s2, [x29, #-0x20]
+               	fcmp	s2, s0
                	b.ne	<addr>
-               	ldur	s0, [x29, #-0x1c]
-               	fmov	s17, w0
-               	fcmp	s0, s17
+               	ldur	s2, [x29, #-0x1c]
+               	fcmp	s2, s0
                	b.ne	<addr>
                	fmov	d0, #10.50000000
                	fcmp	d4, d0
@@ -821,9 +818,8 @@ Disassembly of section .text:
                	add	sp, sp, #0x20
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	mov	x0, #0x3f800000         // =1065353216
-               	fmov	d17, x0
-               	dup	v0.4s, v17.s[0]
+               	fmov	s0, #1.00000000
+               	dup	v0.4s, v0.s[0]
                	mov	w0, v0.s[3]
                	mov	x17, #0x3f800000        // =1065353216
                	cmp	x0, x17

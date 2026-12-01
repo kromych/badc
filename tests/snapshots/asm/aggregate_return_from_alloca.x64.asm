@@ -156,14 +156,14 @@ Disassembly of section .text:
                	pushq	%r13
                	pushq	%r12
                	pushq	%rbx
-               	movq	%rdi, %rbx
-               	movq	%rbx, %rax
+               	movq	%rdi, %r12
+               	movq	%r12, %rax
                	shlq	$0x3, %rax
                	movq	%rax, %r11
                	addq	$0xf, %r11
                	andq	$-0x10, %r11
-               	movq	%rsp, %r12
-               	subq	%r11, %r12
+               	movq	%rsp, %rbx
+               	subq	%r11, %rbx
                	shrq	$0xc, %r11
                	testq	%r11, %r11
                	je	<addr>
@@ -171,26 +171,61 @@ Disassembly of section .text:
                	movq	$0x0, (%rsp)
                	subq	$0x1, %r11
                	jne	<addr>
-               	movq	%r12, %rsp
-               	leaq	(%rbx,%rbx,2), %r13
+               	movq	%rbx, %rsp
+               	leaq	(%r12,%r12,2), %r13
                	xorl	%eax, %eax
-               	cmpq	%rbx, %rax
+               	cmpq	$0x8, %r12
+               	jl	<addr>
+               	movq	%r12, %rax
+               	andq	$-0x4, %rax
+               	movq	%rax, %rdx
+               	shlq	$0x3, %rdx
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %esi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x2, %esi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x0, %rsi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x3, %esi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrq	$0x1, %rsi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x4, %r11d
+               	vmovq	%r11, %xmm1
+               	vpbroadcastq	%xmm1, %ymm1
+               	vmovq	%r13, %xmm2
+               	vpbroadcastq	%xmm2, %ymm2
+               	vpaddq	%ymm2, %ymm0, %ymm3
+               	leaq	(%rbx,%rcx), %rsi
+               	vmovups	%ymm3, (%rsi)
+               	vpaddq	%ymm1, %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	%rdx, %rcx
+               	jne	<addr>
+               	cmpq	%r12, %rax
                	jge	<addr>
                	leaq	(%rax,%r13), %rcx
-               	movq	%rcx, (%r12,%rax,8)
+               	movq	%rcx, (%rbx,%rax,8)
                	incq	%rax
-               	cmpq	%rbx, %rax
+               	nopl	(%rax)
+               	cmpq	%r12, %rax
                	jl	<addr>
-               	movq	%r12, %rdi
+               	movq	%rbx, %rdi
+               	vzeroupper
                	callq	<addr>
-               	leaq	(%r13,%rbx), %rax
-               	movq	(%r12), %rcx
+               	leaq	(%r13,%r12), %rax
+               	movq	(%rbx), %rcx
                	addq	%rcx, %rax
-               	movq	%rax, (%r12)
+               	movq	%rax, (%rbx)
                	leaq	-0x30(%rbp), %rsp
                	popq	%rbx
                	popq	%r12
                	popq	%r13
+               	vzeroupper
                	leave
                	retq
 

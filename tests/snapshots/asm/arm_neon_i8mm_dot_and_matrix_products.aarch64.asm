@@ -100,15 +100,15 @@ Disassembly of section .text:
                	usdot	v4.4s, v0.16b, v1.16b
                	sub	x4, x29, #0xa0
                	stur	q4, [x29, #-0xa0]
-               	mov	d4, v3.d[0]
+               	fmov	d4, d3
                	mov	d5, v0.d[1]
-               	mov	d6, v1.d[0]
+               	fmov	d6, d1
                	usdot	v4.2s, v5.8b, v6.8b
                	stur	d4, [x29, #-0x18]
                	mov	v4.16b, v2.16b
                	usdot	v4.4s, v0.16b, v1.4b[2]
                	stur	q4, [x29, #-0x90]
-               	mov	d4, v0.d[0]
+               	fmov	d4, d0
                	mov	d5, v1.d[1]
                	usdot	v3.2s, v4.8b, v5.4b[1]
                	stur	d3, [x29, #-0x10]
@@ -116,8 +116,8 @@ Disassembly of section .text:
                	sudot	v3.4s, v0.16b, v1.4b[3]
                	stur	q3, [x29, #-0x80]
                	mov	d3, v2.d[1]
-               	mov	d4, v0.d[0]
-               	mov	d5, v1.d[0]
+               	fmov	d4, d0
+               	fmov	d5, d1
                	sudot	v3.2s, v4.8b, v5.4b[0]
                	stur	d3, [x29, #-0x8]
                	mov	v3.16b, v2.16b
@@ -126,10 +126,8 @@ Disassembly of section .text:
                	mov	v3.16b, v2.16b
                	ummla	v3.4s, v0.16b, v1.16b
                	stur	q3, [x29, #-0x60]
-               	mov	v16.16b, v2.16b
-               	usmmla	v16.4s, v0.16b, v1.16b
-               	mov	v0.16b, v16.16b
-               	stur	q0, [x29, #-0x50]
+               	usmmla	v2.4s, v0.16b, v1.16b
+               	stur	q2, [x29, #-0x50]
                	mov	x2, #0x0                // =0
                	ldr	x5, [x0, #0x18]
                	ldrb	w11, [x4, x2]

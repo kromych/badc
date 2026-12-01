@@ -244,7 +244,7 @@ Disassembly of section .text:
                	add	x0, x0, <lo12>
                	ldr	q1, [x0]
                	fadd	v0.4s, v0.4s, v1.4s
-               	mov	s1, v0.s[0]
+               	fmov	s1, s0
                	fmov	s2, #11.00000000
                	fcmp	s1, s2
                	b.ne	<addr>

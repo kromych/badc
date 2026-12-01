@@ -475,7 +475,7 @@ Disassembly of section .text:
                	callq	<addr>
                	movsd	0x8(%rsp), %xmm1
                	xorl	%eax, %eax
-               	vpermilpd	$0x0, %xmm0, %xmm2 # xmm2 = xmm0[0,0]
+               	vmovapd	%xmm0, %xmm2
                	movsd	0x18(%rsp), %xmm3
                	vaddsd	<rip>, %xmm3, %xmm3
                	ucomisd	%xmm3, %xmm2

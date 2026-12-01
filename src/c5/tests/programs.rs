@@ -5535,6 +5535,19 @@ fn tailrec_narrow_param() {
     assert_eq!(run_fixture("tailrec_narrow_param.c"), 0);
 }
 
+/// A guest call holds the call's frame and the callee's, not the whole
+/// instruction dispatch's: two hundred nested calls run on a test thread's
+/// stack in an unoptimized build.
+#[test]
+fn nested_guest_calls_fit_a_test_thread() {
+    let src = "long sum_to(int n) { return n <= 0 ? 0 : n + sum_to(n - 1); }\n\
+               int main(void) {\n\
+                   volatile int depth = 200;\n\
+                   return sum_to(depth) == 20100 ? 0 : 1;\n\
+               }\n";
+    assert_eq!(run_str(src), 0);
+}
+
 #[test]
 fn tailrec_void_accumulate() {
     // A void helper's same-block tail call lowers to a loop; the

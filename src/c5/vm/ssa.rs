@@ -1681,7 +1681,13 @@ fn run_func<H: Host>(
                 let inst = &frame.func.insts[v as usize];
                 std::eprintln!("{} b{} v{v} {inst:?}", frame.func.name, frame.block_idx);
             }
-            if let Err(e) = run_inst(prog, mem, host, &mut frame, v) {
+            let ran = match frame.func.insts[v as usize] {
+                Inst::Call { .. } | Inst::CallIndirect { .. } => {
+                    run_call(prog, mem, host, &mut frame, v)
+                }
+                _ => run_inst(prog, mem, host, &mut frame, v),
+            };
+            if let Err(e) = ran {
                 step_err = Some(e);
                 break;
             }
@@ -1971,6 +1977,94 @@ fn collect_call_args(
         out.push(val);
     }
     Ok(out)
+}
+
+/// A call to a function of the program. The callee runs from here, not from
+/// [`run_inst`], so each guest call level holds this frame and
+/// [`run_func`]'s, not the instruction dispatch's, which an unoptimized
+/// build makes as large as all its arms together.
+#[inline(never)]
+fn run_call<H: Host>(
+    prog: &Program<'_>,
+    mem: &mut Memory,
+    host: &mut H,
+    frame: &mut Frame<'_>,
+    v: ValueId,
+) -> Result<(), C5Error> {
+    let func = frame.func;
+    match &func.insts[v as usize] {
+        Inst::Call {
+            target_pc, call, ..
+        } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            let callee = prog.lookup(*target_pc).ok_or_else(|| {
+                C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}",))
+            })?;
+            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
+            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
+            let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
+            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
+            mem.release_frame(copies);
+            let ret = ret?;
+            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
+            return Ok(());
+        }
+        Inst::CallIndirect { target, call, .. } => {
+            let CallOperands {
+                arg_aggs,
+                args,
+                fixed_args,
+                ret_agg,
+                ret_slot_local,
+                ..
+            } = &**call;
+            let raw = frame.regs[*target as usize];
+            // A call through the address of an imported function
+            // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
+            // binding index under `IMPORT_ADDR_TAG`; dispatch it the
+            // same way `Inst::CallExt` resolves a libc binding.
+            if raw & IMPORT_ADDR_TAG != 0 {
+                let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
+                let (agg, slot) = (*ret_agg, *ret_slot_local);
+                let call = LibraryCall {
+                    name,
+                    ret_agg: agg,
+                    ret_slot_local: slot,
+                };
+                frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
+                return Ok(());
+            }
+            let callee = function_at(prog, raw)?;
+            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
+            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
+            let link = frame.link_to(callee, v);
+            if mem.ctfe_readonly_data {
+                mem.ctfe_arg_is_addr = args
+                    .iter()
+                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
+                    .collect();
+            }
+            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
+            mem.release_frame(copies);
+            let ret = ret?;
+            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
+            return Ok(());
+        }
+        _ => unreachable!("run_call takes a call"),
+    }
 }
 
 fn run_inst<H: Host>(
@@ -2434,75 +2528,8 @@ fn run_inst<H: Host>(
             };
             return Ok(());
         }
-        Inst::Call {
-            target_pc, call, ..
-        } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fixed_args,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } = &**call;
-            let callee = prog.lookup(*target_pc).ok_or_else(|| {
-                C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}",))
-            })?;
-            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
-            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
-            let link = frame.link_to(callee, v);
-            if mem.ctfe_readonly_data {
-                mem.ctfe_arg_is_addr = args
-                    .iter()
-                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
-                    .collect();
-            }
-            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
-            mem.release_frame(copies);
-            let ret = ret?;
-            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
-        }
-        Inst::CallIndirect { target, call, .. } => {
-            let CallOperands {
-                arg_aggs,
-                args,
-                fixed_args,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } = &**call;
-            let raw = frame.regs[*target as usize];
-            // A call through the address of an imported function
-            // (`Inst::ImmExtCode`, `fp = strcmp; fp(...)`) carries the
-            // binding index under `IMPORT_ADDR_TAG`; dispatch it the
-            // same way `Inst::CallExt` resolves a libc binding.
-            if raw & IMPORT_ADDR_TAG != 0 {
-                let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
-                let (agg, slot) = (*ret_agg, *ret_slot_local);
-                let call = LibraryCall {
-                    name,
-                    ret_agg: agg,
-                    ret_slot_local: slot,
-                };
-                frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
-                return Ok(());
-            }
-            let callee = function_at(prog, raw)?;
-            let mut arg_vals = collect_call_args(frame, mem, args, arg_aggs, *fixed_args)?;
-            let copies = pass_sve_args(frame, mem, args, &mut arg_vals)?;
-            let link = frame.link_to(callee, v);
-            if mem.ctfe_readonly_data {
-                mem.ctfe_arg_is_addr = args
-                    .iter()
-                    .map(|&a| a != super::super::ir::NO_VALUE && frame.is_addr[a as usize])
-                    .collect();
-            }
-            let ret = run_func(prog, mem, host, link, &arg_vals, arg_aggs);
-            mem.release_frame(copies);
-            let ret = ret?;
-            frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
+        Inst::Call { .. } | Inst::CallIndirect { .. } => {
+            return run_call(prog, mem, host, frame, v);
         }
         Inst::CallExt {
             binding_idx, call, ..

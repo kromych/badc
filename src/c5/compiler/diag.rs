@@ -1492,6 +1492,30 @@ impl Compiler {
         r
     }
 
+    /// Parse an operand no code evaluates with `parse`, and drop the code
+    /// it emitted and the nodes it left on the value stack. `read` sees its
+    /// node and type first; then the accumulator and the type are as before.
+    pub(super) fn discard_operand<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<(), C5Error>,
+        read: impl FnOnce(&mut Self) -> T,
+    ) -> Result<T, C5Error> {
+        let (pc, acc, depth, ty) = (
+            self.next_ent_pc,
+            self.ast_acc,
+            self.ast_vstack.len(),
+            self.ty,
+        );
+        let parsed = self.unevaluated(parse);
+        let out = parsed.map(|()| read(self));
+        self.next_ent_pc = pc;
+        self.clear_recent_emits();
+        self.ast_acc = acc;
+        self.ast_vstack.truncate(depth);
+        self.ty = ty;
+        out
+    }
+
     /// Run `f` over an arm a constant does not select (C99 6.5.13p4,
     /// 6.5.14p4, 6.5.15p4). Its node stays in the tree and the lowering
     /// decides whether to emit it, so its frame slots stay.

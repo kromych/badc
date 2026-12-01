@@ -623,9 +623,6 @@ impl Compiler {
     }
 
     fn parse_unevaluated_expr_ty(&mut self, comma_operands: bool) -> Result<(i64, bool), C5Error> {
-        let saved_text_len = self.next_ent_pc;
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
         // Array-decay hints record that the operand's value came
         // from an array: `last_array_decay_size` (element count) for
         // a bare array, `last_array_decay_bytes` (byte width) for a
@@ -645,13 +642,40 @@ impl Compiler {
         let saved_callee_ret = core::mem::take(&mut self.pending.indirect_callee_ret_fn_ptr);
         // Parse at assignment precedence so binary, conditional, and
         // assignment operators are consumed.
-        self.unevaluated(|c| {
+        let parse = |c: &mut Self| {
             c.expr_or_void(Token::Assign as i64)?;
             if comma_operands {
                 c.parse_comma_operators()?;
             }
             Ok(())
-        })?;
+        };
+        let (expr_ty, designator) = self.discard_operand(parse, Self::typeof_operand_type)?;
+        // Any marker firing means the operand decayed from an array, so
+        // `typeof(x)` is an array type and
+        // `__builtin_types_compatible_p(typeof(x), typeof(&(x)[0]))`
+        // must report it as distinct from a pointer.
+        let vla = core::mem::replace(&mut self.pending.last_array_decay_vla, saved_decay_vla);
+        self.pending.typeof_operand_was_array = self.pending.last_array_decay_size != 0
+            || self.pending.last_array_decay_bytes > 0
+            || !self.pending.last_array_decay_dims.is_empty()
+            || vla.is_some();
+        self.pending.typeof_operand_array_size = if vla.is_some() {
+            super::VLA_ARRAY_SIZE
+        } else {
+            self.pending.last_array_decay_size
+        };
+        self.pending.typeof_operand_array_bytes = self.pending.last_array_decay_bytes;
+        self.pending.typeof_operand_array_dims =
+            core::mem::replace(&mut self.pending.last_array_decay_dims, saved_decay_dims);
+        self.pending.last_array_decay_size = saved_decay;
+        self.pending.last_array_decay_bytes = saved_decay_bytes;
+        self.pending.indirect_callee_ret_fn_ptr = saved_callee_ret;
+        Ok((expr_ty, designator))
+    }
+
+    /// The type a `typeof` operand just parsed names, and whether it
+    /// designates a function.
+    fn typeof_operand_type(&mut self) -> (i64, bool) {
         // A `register` array operand is read for its type, not converted.
         self.take_register_decay(self.ast_acc);
         let designator = self.value_is_fn_designator();
@@ -660,7 +684,7 @@ impl Compiler {
         // function-typedef and `typeof(f)` bases use, so the prototype
         // reaches a type-name reader; without them the specifier keeps
         // only the return type and an opaque pointer level.
-        let expr_ty = match self.addressed_function_symbol() {
+        let ty = match self.addressed_function_symbol() {
             Some(idx) => {
                 self.pending.fn_ptr_indirection = Some(1);
                 self.pending.fn_ptr_ret_indirection = 0;
@@ -682,31 +706,7 @@ impl Compiler {
                 self.ty
             }
         };
-        // Any marker firing means the operand decayed from an array, so
-        // `typeof(x)` is an array type and
-        // `__builtin_types_compatible_p(typeof(x), typeof(&(x)[0]))`
-        // must report it as distinct from a pointer.
-        let vla = core::mem::replace(&mut self.pending.last_array_decay_vla, saved_decay_vla);
-        self.pending.typeof_operand_was_array = self.pending.last_array_decay_size != 0
-            || self.pending.last_array_decay_bytes > 0
-            || !self.pending.last_array_decay_dims.is_empty()
-            || vla.is_some();
-        self.pending.typeof_operand_array_size = if vla.is_some() {
-            super::VLA_ARRAY_SIZE
-        } else {
-            self.pending.last_array_decay_size
-        };
-        self.pending.typeof_operand_array_bytes = self.pending.last_array_decay_bytes;
-        self.pending.typeof_operand_array_dims =
-            core::mem::replace(&mut self.pending.last_array_decay_dims, saved_decay_dims);
-        self.pending.last_array_decay_size = saved_decay;
-        self.pending.last_array_decay_bytes = saved_decay_bytes;
-        self.pending.indirect_callee_ret_fn_ptr = saved_callee_ret;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
-        Ok((expr_ty, designator))
+        (ty, designator)
     }
 
     /// `asm ( "reg" )` after a block-scope declarator: a GNU

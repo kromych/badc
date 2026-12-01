@@ -6720,20 +6720,14 @@ impl Compiler {
         // Controlling expression: recover its type as lvalue conversion
         // leaves it (6.5.1.1p2), discard everything the parse pushed
         // (unevaluated per the same paragraph).
-        let saved_text_len = self.next_ent_pc;
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        self.unevaluated(|c| c.expr_or_void(Token::Assign as i64))?;
-        let ctrl_ty = unqualified_version_ty(self.ty);
         // A function designator converts to a pointer to the function.
-        let ctrl_fn = self
-            .ast_acc
-            .and_then(|id| self.expr_fn(id))
-            .map(|(f, d)| (f, d.max(1)));
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
+        let (ctrl_ty, ctrl_fn) = self.discard_operand(
+            |c| c.expr_or_void(Token::Assign as i64),
+            |c| {
+                let f = c.ast_acc.and_then(|id| c.expr_fn(id));
+                (unqualified_version_ty(c.ty), f.map(|(f, d)| (f, d.max(1))))
+            },
+        )?;
         self.consume(b',', "`,` expected after `_Generic` controlling expression")?;
 
         // A type match wins over `default` in any order (6.5.1.1p3). The
@@ -6848,18 +6842,10 @@ impl Compiler {
     pub(super) fn discard_unevaluated_typed(
         &mut self,
     ) -> Result<(Option<super::super::ast::ExprId>, i64), C5Error> {
-        let saved_text_len = self.next_ent_pc;
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        let saved_ty = self.ty;
-        let result = self.unevaluated(|c| c.expr_or_void(Token::Assign as i64));
-        let (node, ty) = (self.ast_acc, self.ty);
-        self.ty = saved_ty;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
-        result.map(|_| (node, ty))
+        self.discard_operand(
+            |c| c.expr_or_void(Token::Assign as i64),
+            |c| (c.ast_acc, c.ty),
+        )
     }
 
     /// Parse one assignment-expression for its type only. The lexer
@@ -6868,19 +6854,9 @@ impl Compiler {
     /// 6.5.1.1p2 unevaluated semantics).
     pub(super) fn peek_expr_type(&mut self) -> Result<i64, C5Error> {
         let snap = self.mark_parse();
-        let saved_text_len = self.next_ent_pc;
-        let saved_ast_acc = self.ast_acc;
-        let saved_vstack = self.ast_vstack.len();
-        let saved_ty = self.ty;
-        let result = self.unevaluated(|c| c.expr_or_void(Token::Assign as i64));
-        let ty = self.ty;
-        self.ty = saved_ty;
-        self.next_ent_pc = saved_text_len;
-        self.clear_recent_emits();
-        self.ast_acc = saved_ast_acc;
-        self.ast_vstack.truncate(saved_vstack);
-        self.rewind_parse(snap.clone());
-        result.map(|_| ty)
+        let ty = self.discard_operand(|c| c.expr_or_void(Token::Assign as i64), |c| c.ty);
+        self.rewind_parse(snap);
+        ty
     }
 
     /// Parse `__builtin_types_compatible_p ( type-name , type-name )`

@@ -2484,6 +2484,11 @@ pub struct Compiler {
 
     /// Tag types and synthesized aggregates, indexed by struct id.
     pub(super) structs: Vec<StructDef>,
+    /// The tag definitions read so far, by the offset of their `{`: the
+    /// entry and the lexer past the `}`. A parse that reaches such a `{`
+    /// again after a rewind -- a type probe, a pre-scan -- reads the entry
+    /// the first reading made, so the type both readings name is one.
+    tag_bodies: hashbrown::HashMap<usize, (usize, crate::c5::lexer::LexerSnapshot)>,
     /// Struct, union and enum tags share one name space (C99 6.2.3) and
     /// have block scope (6.2.1): the file scope first, a scope per open
     /// block. `self.structs` keeps a popped scope's tags reachable by id.
@@ -3607,6 +3612,7 @@ impl Compiler {
             param_nonnull: Vec::new(),
             switch_defaults: Vec::new(),
             structs: Vec::new(),
+            tag_bodies: hashbrown::HashMap::new(),
             tag_scopes: type_layout::TagScopes::file_scope(),
             enums: Vec::new(),
             enum_placeholder_tags: Vec::new(),

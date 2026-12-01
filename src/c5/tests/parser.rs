@@ -867,6 +867,29 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
     assert_eq!(count(b"constant-p-lit"), 1);
 }
 
+/// A tag an initializer defines -- in a compound literal's or a cast's type
+/// name, or in a statement expression -- is read twice when a pre-scan
+/// rewinds: the second reading is the entity the first made (C99 6.7.2.3),
+/// so the definition is not a redefinition and the `__auto_type` object
+/// and its initializer have one type.
+#[test]
+fn a_tag_a_pre_scan_defined_is_one_entity() {
+    let src = "int f(int x) {\n\
+                   __auto_type t = (struct P { int a; }){ x }.a;\n\
+                   __auto_type s = (struct P2 { int a; }){ x };\n\
+                   struct P2 q = s;\n\
+                   __auto_type e = (enum Q { QA = 3, QB }) x + QB;\n\
+                   int a[] = { 1, (enum S { SA = 7 }) SA };\n\
+                   __auto_type v = ({ struct T { struct U { int b; } u; enum { TA = 5 } k; } \
+                                      w = { { x }, TA }; w; });\n\
+                   __auto_type an = (struct { int z; }){ 2 };\n\
+                   return t + q.a + e + a[1] + SA + v.u.b + v.k + an.z;\n\
+               }\n\
+               int main(void) { return f(1) == 29 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
 /// A label and a jump in a statement expression that a pre-scan parses and
 /// rewinds -- the `__auto_type` type probe, the unsized array's element
 /// count -- are the real parse's alone: C99 6.8.1p3 sees each label

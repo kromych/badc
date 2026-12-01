@@ -173,7 +173,21 @@ impl Compiler {
         is_union: bool,
         packed: bool,
     ) -> Result<(usize, Option<usize>), C5Error> {
-        let (struct_id, prior) = self.register_aggregate_tag(name, is_union)?;
+        let at = self.lex.tok_start();
+        let (struct_id, prior) = match self.reread_tag_body() {
+            Some((id, true)) => {
+                self.skip_reread_tag_body();
+                return Ok((id, None));
+            }
+            // The first reading's scope closed: the entry is laid out again,
+            // and what the body declares is declared in this scope.
+            Some((id, false)) => {
+                self.tag_scopes.bind(name, id);
+                self.structs[id] = super::StructDef::incomplete_tag(name, is_union, false);
+                (id, None)
+            }
+            None => self.register_aggregate_tag(name, is_union)?,
+        };
         self.next()?; // consume `{`
 
         let mut layout = AggregateLayout::default();
@@ -210,6 +224,9 @@ impl Compiler {
             self.next()?;
         }
         self.next()?; // consume `}`
+        if prior.is_none() {
+            self.record_tag_body(at, struct_id);
+        }
         self.finish_aggregate_layout(struct_id, &layout, packed);
         Ok((struct_id, prior))
     }

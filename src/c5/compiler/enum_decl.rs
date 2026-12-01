@@ -138,6 +138,17 @@ impl Compiler {
         };
         packed = self.skip_attribute_specifiers()? || packed;
         if self.lex.tk == '{' {
+            // Read again after a rewind in the scope that holds its
+            // enumerators: the type the first reading made.
+            if let Some((id, true)) = self.reread_tag_body()
+                && let Some(underlying) = self.structs[id].enum_underlying
+                && (tag_name.is_some() || self.enumerators_visible(id))
+            {
+                self.skip_reread_tag_body();
+                self.skip_attribute_specifiers()?;
+                return Ok((enum_ty(underlying, id), None));
+            }
+            let at = self.lex.tok_start();
             if let Some(name) = &tag_name
                 && let Some(id) = self.find_tag_in_current_scope(name)
                 && self.structs[id].enum_underlying.is_some()
@@ -158,6 +169,7 @@ impl Compiler {
                 }
             };
             let (min, max, captured, constants) = self.parse_enum_body(id)?;
+            self.record_tag_body(at, id);
             // An attribute after the closing brace binds to the enum type
             // (`enum E { ... } __attribute__((packed))`).
             packed = self.skip_attribute_specifiers()? || packed;
@@ -308,6 +320,12 @@ impl Compiler {
             return Err(conflict(self));
         }
         Ok((enum_ty(underlying, id), None))
+    }
+
+    /// Whether an enumerator of the enumeration `id` is in scope.
+    fn enumerators_visible(&self, id: usize) -> bool {
+        (self.symbols.iter())
+            .any(|s| s.class == Token::Num as i64 && s.enumeration == Some(id as u32))
     }
 
     /// The tag entry an enum definition completes: a declaration of the tag

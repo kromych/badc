@@ -125,6 +125,28 @@ impl Compiler {
     }
 
     /// A fresh incomplete tag declared in the current scope.
+    /// The entry of the tag definition at the current `{` when a rewound
+    /// parse read it first, and whether the current scope still binds it.
+    pub(super) fn reread_tag_body(&self) -> Option<(usize, bool)> {
+        let &(id, _) = self.tag_bodies.get(&self.lex.tok_start())?;
+        let name = &self.structs[id].name;
+        let bound = name.is_empty() || self.find_tag_in_current_scope(name) == Some(id);
+        Some((id, bound))
+    }
+
+    /// Move the lexer past the `}` of the definition at the current `{`,
+    /// which a rewound parse read into the entry the current scope binds.
+    pub(super) fn skip_reread_tag_body(&mut self) {
+        let past = self.tag_bodies[&self.lex.tok_start()].1.clone();
+        self.restore_lex(past);
+    }
+
+    /// Record the definition whose `{` was at `at` and whose `}` the lexer
+    /// has just passed.
+    pub(super) fn record_tag_body(&mut self, at: usize, id: usize) {
+        self.tag_bodies.insert(at, (id, self.lex.snapshot()));
+    }
+
     pub(super) fn declare_tag(&mut self, name: &str, is_union: bool, is_enum: bool) -> usize {
         self.structs
             .push(StructDef::incomplete_tag(name, is_union, is_enum));

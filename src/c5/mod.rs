@@ -88,6 +88,7 @@ pub use output_file::write_output_file;
 
 #[cfg(feature = "linker")]
 pub use codegen::jit_run_with_sources;
+pub use codegen::{AllocationStats, allocation_stats};
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]
 pub use linker::{

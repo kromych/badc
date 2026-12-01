@@ -33,7 +33,7 @@ mod output;
 mod paths;
 mod preprocess;
 mod script_link;
-mod stats;
+pub(crate) mod stats;
 mod usage;
 mod vm;
 

@@ -2151,6 +2151,29 @@ const PRECISE_SCRATCH_ROUNDS: usize = 8;
 /// site is still starved: one more then keeps every value off the pair.
 const SCRATCH_ROUNDS: usize = PRECISE_SCRATCH_ROUNDS + 3;
 
+/// The allocations this process ran, the colorings over them, and the most
+/// colorings one took: at most [`SCRATCH_ROUNDS`] and the every-value one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AllocationStats {
+    pub allocations: usize,
+    pub rounds: usize,
+    pub most_rounds: usize,
+}
+
+static ALLOCATIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static MOST_ROUNDS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// [`AllocationStats`] so far.
+pub fn allocation_stats() -> AllocationStats {
+    use core::sync::atomic::Ordering::Relaxed;
+    AllocationStats {
+        allocations: ALLOCATIONS.load(Relaxed),
+        rounds: ROUNDS.load(Relaxed),
+        most_rounds: MOST_ROUNDS.load(Relaxed),
+    }
+}
+
 /// [`allocate`]: what no round changes, from liveness to each node's costs,
 /// is found once, and each round of [`scratch_rounds`] colors over it.
 fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allocation {
@@ -3335,7 +3358,16 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             scratch_sites,
         }
     };
-    scratch_rounds(func, target, keeping)
+    let rounds = core::cell::Cell::new(0usize);
+    let alloc = scratch_rounds(func, target, |off: &[bool]| {
+        rounds.set(rounds.get() + 1);
+        keeping(off)
+    });
+    use core::sync::atomic::Ordering::Relaxed;
+    ALLOCATIONS.fetch_add(1, Relaxed);
+    ROUNDS.fetch_add(rounds.get(), Relaxed);
+    MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
+    alloc
 }
 
 /// The block whose end stores each node the coloring saved around calls,
@@ -8749,7 +8781,6 @@ int main(void) { return 0; }
 
     /// Function `f` of `src` lifted for `target`, its vector and scalar
     /// locals promoted.
-    #[cfg(not(debug_assertions))]
     fn promoted(src: &str, target: Target) -> FunctionSsa {
         let program =
             Compiler::with_target(format!("{src}int main(void) {{ return 0; }}\n"), target)
@@ -8892,7 +8923,6 @@ int main(void) { return 0; }
     /// `n` values live across a loop whose body defines `n` more from them
     /// and folds both into a sum, in an order that keeps them live together,
     /// so the loop stages its spills through scratch on every iteration.
-    #[cfg(not(debug_assertions))]
     fn values_live_across_a_loop(n: usize) -> String {
         let mut s = String::from("unsigned long f(const unsigned long *p, int n) {\n");
         for k in 0..n {
@@ -8938,6 +8968,29 @@ int main(void) { return 0; }
         }
         let ratio = tx.as_secs_f64() / ta.as_secs_f64();
         assert!(ratio < 24.0, "x86-64 {tx:?}, AArch64 {ta:?} ({ratio:.1}x)");
+    }
+
+    /// The statistics count an allocation's colorings: more than one on
+    /// x86-64 for values living across a loop through sites starved of
+    /// scratch, one on AArch64, where no site is.
+    #[test]
+    fn the_statistics_count_each_coloring() {
+        let src = values_live_across_a_loop(200);
+        let colorings = |f: &FunctionSsa, target: Target| {
+            let before = ROUND_WORK.with(|c| c.get().1);
+            with_default_registers(|| super::allocate(f, target, FixedRegs::NONE));
+            ROUND_WORK.with(|c| c.get().1) - before
+        };
+        let before = super::allocation_stats();
+        let x86 = colorings(&promoted(&src, Target::LinuxX64), Target::LinuxX64);
+        let a64 = colorings(&promoted(&src, Target::LinuxAarch64), Target::LinuxAarch64);
+        let after = super::allocation_stats();
+        assert!(x86 > 1 && a64 == 1, "x86-64 {x86}, AArch64 {a64}");
+        assert!(x86 as usize <= SCRATCH_ROUNDS + 1);
+        // Other tests allocate meanwhile, so the totals grow by at least as much.
+        assert!(after.allocations >= before.allocations + 2);
+        assert!(after.rounds >= before.rounds + (x86 + a64) as usize);
+        assert!(after.most_rounds >= x86 as usize);
     }
 
     /// Allocate every function in c4.c. Exercises the cross-block

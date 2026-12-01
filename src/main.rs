@@ -21,6 +21,7 @@ fn main() {
     if let Err(e) = driver.join() {
         std::panic::resume_unwind(e);
     }
+    cli::stats::report_allocations();
 }
 
 /// A write to a closed pipe ends the process by `SIGPIPE`, as it ends a C

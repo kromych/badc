@@ -49,6 +49,7 @@ pub(crate) mod magic;
 pub(crate) mod map_syms;
 pub(crate) mod passes;
 pub(crate) mod ssa;
+pub use ssa::reg_alloc::{AllocationStats, allocation_stats};
 pub(crate) mod x86_64;
 
 /// The link tests check the emitter's recorded unwind steps against it.

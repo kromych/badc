@@ -142,18 +142,18 @@ pub use c5::diag;
 
 #[allow(unused_imports)]
 pub use c5::{
-    AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AutoInclude, AutoVarInit,
-    BinaryFormat, BuildId, C5Error, CStd, CodeModel, CompileOptions, Compiler,
+    AUTO_VAR_INIT_PATTERN_BYTE, Aarch64ExtError, Aarch64Features, AllocationStats, AutoInclude,
+    AutoVarInit, BinaryFormat, BuildId, C5Error, CStd, CodeModel, CompileOptions, Compiler,
     DEFAULT_SSP_BUFFER_SIZE, DWARF_FORMAT_BITS, DWARF_VERSION, ElfClass, ElfImageOptions, ExecForm,
     FixedReg, FixedRegs, FpContract, GuardSeg, GuardSymbol, Hardening, Host, IncludeOrigin,
     IncludeRecord, IncludeStatus, IndirectBranch, InlineStringOps, JitModule, LaxVectors,
     MachOImageOptions, NativeOptions, OutputKind, Overwrite, PatchableEntry, PeImageOptions,
     PredefinedKind, PredefinedSymbol, Preprocessed, Profiling, Program, SYSV_TLS_GUARD_OFFSET,
     Sanitize, SanitizerCheck, StackGuard, StackProtect, StackProtector, StructDef, SymVisibility,
-    Target, TargetSet, Trace, VariableInfo, Vm, X86ExtOption, X86Features, dep_escape,
-    dep_prerequisites, dep_render, embedded_headers, fit_expr_depth_to_stack, fixed_register,
-    jit_load, jit_run, jit_run_with_options, mach_o_symbol_name, predefined_symbols,
-    stack_guard_sysreg,
+    Target, TargetSet, Trace, VariableInfo, Vm, X86ExtOption, X86Features, allocation_stats,
+    dep_escape, dep_prerequisites, dep_render, embedded_headers, fit_expr_depth_to_stack,
+    fixed_register, jit_load, jit_run, jit_run_with_options, mach_o_symbol_name,
+    predefined_symbols, stack_guard_sysreg,
 };
 #[cfg(feature = "native-emit")]
 pub use c5::{

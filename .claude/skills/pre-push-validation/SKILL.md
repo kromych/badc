@@ -80,9 +80,11 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     the cost of 2N one-line functions over N, compiled with `-g` and
     linked, and of 2N functions holding an `asm` statement over N, which
     a per-function search or copy of a per-unit list moves and the
-    corpus does not. All are ratios taken within
-    the run, so the lane's own speed cancels and one set of ceilings
-    covers every box; CI's perf job runs the same check.
+    corpus does not. The register allocator's colorings per allocation
+    over the corpus at `-O` for linux-x64 (`BADC_ALLOC_STATS`) are a
+    count beside them, the same on every box. The others are ratios
+    taken within the run, so the lane's own speed cancels and one set of
+    ceilings covers every box; CI's perf job runs the same check.
   * the snapshot-drift check on every Linux lane: regenerate
     `tests/snapshots/` and fail on drift, as CI's `snapshots clean` job does.
     It needs `llvm-objdump` -- the committed snapshots were disassembled with

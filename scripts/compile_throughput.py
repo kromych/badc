@@ -29,6 +29,12 @@ over generated inputs:
     functions, as its largest unit holds two thousand: a search of the
     whole symbol table per function took a unit of 40,000 from 0.7 s to
     18 s and left every corpus counter where it was.
+  * `rounds / allocation` -- the register allocator's colorings per
+    allocation over the corpus at `-O` for linux-x64, which
+    `BADC_ALLOC_STATS` reports. An x86-64 allocation colors again while a
+    site is left without its two scratch registers; a count, it is the
+    same on every host, and it sees an allocator that reruns on a crowded
+    function, which the times do not.
   * `2N / N asm statements` -- the same over functions that each hold an
     `asm` statement declaring a symbol, compiled only. A copy of the
     unit's symbol declarations per statement took 16,000 of them from
@@ -48,6 +54,8 @@ holds no signal for the tail counter.
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import subprocess
 import sys
 import time
@@ -113,7 +121,12 @@ DEFINES = ("_GNU_SOURCE", 'CONFIG_VERSION="0"', "CONFIG_ALL_UNICODE")
 # targets, read 3.8 to 4.3 while each statement copied the unit's
 # declarations, and 3.6 while each label definition scanned its section's
 # labels.
+#
+# `rounds / allocation` reads 1.07 (2,295 rounds over 2,137 allocations,
+# at most 8 in one); one more round for every allocation would read 2.07.
+# 1.30 clears the first by 21%.
 CEILINGS = {
+    "rounds_per_allocation": 1.30,
     "o0_over_o": 0.45,
     "slowest_over_next": 25.0,
     "slowest_over_next_o": 35.0,
@@ -191,6 +204,35 @@ def compile_once(badc: Path, src: Path, opt: bool, out: Path) -> float:
     return elapsed
 
 
+def allocation_rounds(badc: Path, corpus: list[Path], out: Path) -> tuple[int, int, int]:
+    """Allocations, rounds and the most rounds of one allocation over the
+    corpus at `-O` for linux-x64, from the compiler's `BADC_ALLOC_STATS`."""
+    env = dict(os.environ, BADC_ALLOC_STATS="1")
+    allocations = rounds = most = 0
+    for src in corpus:
+        cmd = [
+            str(badc),
+            "--gnu",
+            "-c",
+            "-I",
+            str(QJS),
+            *(f"-D{d}" for d in DEFINES),
+            "-O",
+            "--target=linux-x64",
+            str(src),
+            "-o",
+            str(out),
+        ]
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", env=env)
+        m = re.search(r"allocation stats: allocations=(\d+) rounds=(\d+) most=(\d+)", r.stderr)
+        if r.returncode != 0 or not m:
+            raise SystemExit(f"[throughput] {src.name}: no allocation stats for linux-x64")
+        allocations += int(m.group(1))
+        rounds += int(m.group(2))
+        most = max(most, int(m.group(3)))
+    return allocations, rounds, most
+
+
 def measure(badc: Path, corpus: list[Path], reps: int, out: Path):
     """Minimum of `reps` runs per unit at each level. The minimum, not
     the mean: a run can only be delayed by whatever else the machine is
@@ -212,6 +254,7 @@ def report(
     o1: dict[str, float],
     scale: tuple[float, float],
     asm: tuple[float, float],
+    alloc: tuple[int, int, int],
     check: bool,
 ) -> int:
     total0, total1 = sum(o0.values()), sum(o1.values())
@@ -241,9 +284,23 @@ def report(
         f"[throughput] {SCALING_ASM} asm statements {asm[0]:.3f}s, "
         f"{2 * SCALING_ASM} {asm[1]:.3f}s, 2N/N {asm_grows:.2f}"
     )
+    per_alloc = alloc[1] / alloc[0] if alloc[0] else float("inf")
+    print(
+        f"[throughput] linux-x64 -O: {alloc[0]} allocations, {alloc[1]} rounds, "
+        f"rounds/allocation {per_alloc:.2f}, most {alloc[2]}"
+    )
     if not check:
         return 0
     rc = 0
+    if per_alloc > CEILINGS["rounds_per_allocation"]:
+        print(
+            f"[throughput] FAIL: rounds/allocation {per_alloc:.2f} is over the "
+            f"{CEILINGS['rounds_per_allocation']:.2f} ceiling. The allocator colors "
+            f"a function again while an x86-64 site lacks its scratch registers; "
+            f"find what leaves the sites starved, or raise the ceiling here with "
+            f"the reason."
+        )
+        rc = 1
     if asm_grows > CEILINGS["asm_2n_over_n"]:
         print(
             f"[throughput] 2N/N asm statements {asm_grows:.2f} is over the "
@@ -337,7 +394,8 @@ def main() -> int:
         o0, o1 = measure(badc, corpus, args.reps, out)
         scale = scaling(badc, args.reps, Path(tmp), SCALING_FUNCTIONS, scaling_source, True)
         asm = scaling(badc, args.reps, Path(tmp), SCALING_ASM, asm_source, False)
-    return report(o0, o1, scale, asm, args.check)
+        alloc = allocation_rounds(badc, corpus, out)
+    return report(o0, o1, scale, asm, alloc, args.check)
 
 
 if __name__ == "__main__":

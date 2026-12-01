@@ -4123,7 +4123,7 @@ impl Compiler {
         if self.lex.tk != '(' {
             return Ok(false);
         }
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         // C99 6.5.1/6.5.2.5: a compound literal is a primary expression and
         // may be wrapped in grouping parentheses (`((T){...})`), a common
         // macro-body shape. Consume any leading grouping parens (a `(` not
@@ -4140,7 +4140,7 @@ impl Compiler {
                 grouping += 1;
                 continue;
             }
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return Ok(false);
         }
         // Skip the balanced token run to the matching `)`. The type name
@@ -4170,11 +4170,7 @@ impl Compiler {
             // expression parser instead. The `;` terminator matters because
             // this detector also fronts the outer literal of a declaration
             // initializer (`T v = (T){ ... };`).
-            let at_brace = self.lex.snapshot();
-            // `next` appends string literals to `data`; this is a lookahead, so
-            // record the length and truncate any bytes the scan appends before
-            // the real parse re-reads the same tokens.
-            let data_mark = self.data.len();
+            let at_brace = self.mark_parse();
             let mut brace_depth: i64 = 0;
             while self.lex.tk != 0 {
                 if self.lex.tk == '{' {
@@ -4199,16 +4195,15 @@ impl Compiler {
                 || self.lex.tk == ';'
                 || self.lex.tk == ')'
                 || self.lex.tk == ']';
-            self.truncate_data(data_mark);
             if complete {
-                self.restore_lex(at_brace);
+                self.rewind_parse(at_brace);
                 self.pending.compound_lit_close_parens = grouping;
                 return Ok(true);
             }
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return Ok(false);
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(false)
     }
 

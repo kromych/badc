@@ -851,12 +851,16 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
                struct S { int n; const char *c; };\n\
                int h(void) { struct S s = { 1, \"struct-element\" }; return s.c[0]; }\n\
                unsigned long f(void) { return sizeof(\"probed-operand\"); }\n\
+               static char pc[12] = (\"paren-chars\");\n\
+               static char pd[12] = \"plain-chars\";\n\
                int main(void) { return 0; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");
     let count = |t: &[u8]| program.data.windows(t.len()).filter(|w| *w == t).count();
     assert_eq!(count(b"scanned-element"), 1);
     assert_eq!(count(b"struct-element"), 1);
     assert!(count(b"probed-operand") <= 1);
+    // A parenthesized string initializes an array as the plain one does.
+    assert_eq!(count(b"paren-chars"), count(b"plain-chars"));
 }
 
 #[test]

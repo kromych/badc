@@ -5142,10 +5142,8 @@ impl Compiler {
                     ));
                 }
                 InitElemReloc::Float64Bits => {
-                    let cv = super::const_expr::ConstVal::float(
-                        f64::from_bits(value as u64),
-                        elem_ty,
-                    );
+                    let cv =
+                        super::const_expr::ConstVal::float(f64::from_bits(value as u64), elem_ty);
                     self.check_constexpr_representable(&cv, elem_ty)?;
                 }
                 InitElemReloc::None => {

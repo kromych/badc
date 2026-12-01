@@ -34,7 +34,13 @@ fn assert_c23_err(src: &str, needle: &str) {
 #[test]
 fn c23_constexpr_keyword_gating() {
     // Under C17, `constexpr` is an ordinary identifier.
-    assert!(compile_std(201710, "int constexpr = 4; int f(void) { return constexpr; }\n").is_ok());
+    assert!(
+        compile_std(
+            201710,
+            "int constexpr = 4; int f(void) { return constexpr; }\n"
+        )
+        .is_ok()
+    );
 
     // Under C23, `constexpr` is a storage-class specifier.
     let rc = run_c23(
@@ -124,22 +130,25 @@ fn c23_constexpr_constraints_and_representability() {
     assert_c23_err("constexpr unsigned int u = -1;\n", "not representable");
     assert_c23_err("constexpr signed char c = 200;\n", "not representable");
     assert_c23_err("constexpr int x = 1.5;\n", "not representable");
-    assert_c23_err("constexpr long x = 9223372036854775808.0;\n", "out of range");
-    assert_c23_err("constexpr unsigned int a[1] = { -1 };\n", "not representable");
-    assert_c23_err("constexpr signed char b[] = { 200 };\n", "not representable");
+    assert_c23_err(
+        "constexpr long x = 9223372036854775808.0;\n",
+        "out of range",
+    );
+    assert_c23_err(
+        "constexpr unsigned int a[1] = { -1 };\n",
+        "not representable",
+    );
+    assert_c23_err(
+        "constexpr signed char b[] = { 200 };\n",
+        "not representable",
+    );
     assert_c23_err("int g = 1; constexpr int *p = &g;\n", "null pointer");
 
     // Block-scope non-constant initializer.
-    assert_c23_err(
-        "void f(int n) { constexpr int x = n; }\n",
-        "constant",
-    );
+    assert_c23_err("void f(int n) { constexpr int x = n; }\n", "constant");
 
     // Implicit `const` prevents assignment.
-    assert_c23_err(
-        "void f(void) { constexpr int x = 1; x = 2; }\n",
-        "const",
-    );
+    assert_c23_err("void f(void) { constexpr int x = 1; x = 2; }\n", "const");
 }
 
 #[test]
@@ -424,7 +433,10 @@ fn ipsccp_addr_const_data_and_string_ctfe() {
         .insts
         .iter()
         .any(|inst| matches!(inst, crate::c5::ir::Inst::Call { .. }));
-    assert!(!any_call, "expected dbl(TAB[2]) and cstrlen(\"hello\") to fold");
+    assert!(
+        !any_call,
+        "expected dbl(TAB[2]) and cstrlen(\"hello\") to fold"
+    );
     assert!(
         main_fn
             .insts

@@ -4911,14 +4911,10 @@ fn distinct_const_arg_callees(funcs: &[FunctionSsa]) -> BTreeSet<usize> {
         let foreign_data: BTreeSet<ValueId> =
             f.extern_imm_data_refs.iter().map(|&(v, _)| v).collect();
         for v in f.blocks.iter().flat_map(|b| b.inst_range.clone()) {
-            let Inst::Call { target_pc, call } = &f.insts[v as usize]
-            else {
+            let Inst::Call { target_pc, call } = &f.insts[v as usize] else {
                 continue;
             };
-            let CallOperands {
-                args,
-                ..
-            } = &**call;
+            let args = &call.args;
             let entry = info
                 .entry(*target_pc)
                 .or_insert_with(|| vec![ParamConst::Unseen; args.len()]);

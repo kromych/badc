@@ -986,8 +986,9 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
                 *o = copy_of[*o as usize];
             } else if let Inst::Imm(k) = func.insts[*o as usize] {
                 let ob = bof[*o as usize];
-                let dom_ready =
-                    ob != NO_BLOCK && dominates(&idom, ob, dest_blk) && (ob != dest_blk || *o < h.at);
+                let dom_ready = ob != NO_BLOCK
+                    && dominates(&idom, ob, dest_blk)
+                    && (ob != dest_blk || *o < h.at);
                 if !dom_ready {
                     let imm_id = n_old + ins.len() as ValueId;
                     ins.push(Insertion {
@@ -2251,10 +2252,13 @@ mod tests {
         ]);
         allocate_hoisted(&mut f, Target::LinuxX64);
         assert!(
-            f.blocks[0]
-                .inst_range
-                .clone()
-                .any(|v| matches!(f.insts[v as usize], Inst::Binop { op: BinOp::Fmul, .. })),
+            f.blocks[0].inst_range.clone().any(|v| matches!(
+                f.insts[v as usize],
+                Inst::Binop {
+                    op: BinOp::Fmul,
+                    ..
+                }
+            )),
             "Fmul over loop-local Imm(-2.0) should hoist to preheader on x86-64"
         );
     }

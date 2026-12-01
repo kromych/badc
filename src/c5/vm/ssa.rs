@@ -1013,7 +1013,11 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             frame.is_addr[idx] = true;
         }
         Inst::ParamRef { idx: pi, .. } => {
-            frame.is_addr[idx] = frame.arg_is_addr.get(*pi as usize).copied().unwrap_or(false);
+            frame.is_addr[idx] = frame
+                .arg_is_addr
+                .get(*pi as usize)
+                .copied()
+                .unwrap_or(false);
         }
         Inst::LoadLocal { off, disp, .. } => {
             if let Some(base) = frame.slot_addr(*off) {
@@ -1136,7 +1140,8 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
                 if frame.is_addr[*value as usize] {
                     mem.ctfe_addr_slots.insert(a);
                 } else {
-                    mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
+                    mem.ctfe_addr_slots
+                        .retain(|&p| p < a || p >= a.saturating_add(w));
                 }
             }
         }
@@ -1152,7 +1157,8 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             if frame.is_addr[*value as usize] {
                 mem.ctfe_addr_slots.insert(a);
             } else {
-                mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
+                mem.ctfe_addr_slots
+                    .retain(|&p| p < a || p >= a.saturating_add(w));
             }
         }
         Inst::StoreIndexed {
@@ -1177,7 +1183,8 @@ fn ctfe_track_addr(mem: &mut Memory, frame: &mut Frame<'_>, v: u32) -> Result<()
             if frame.is_addr[*value as usize] {
                 mem.ctfe_addr_slots.insert(a);
             } else {
-                mem.ctfe_addr_slots.retain(|&p| p < a || p >= a.saturating_add(w));
+                mem.ctfe_addr_slots
+                    .retain(|&p| p < a || p >= a.saturating_add(w));
             }
         }
         Inst::Mcpy { dst, src, size, .. } => {
@@ -1308,7 +1315,14 @@ pub(crate) fn run_ctfe_call(
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
     mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
     let mut host = CtfeHost;
-    let ret = run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])?;
+    let ret = run_func(
+        &prog,
+        &mut mem,
+        &mut host,
+        CallLink::entry(entry),
+        args,
+        &[],
+    )?;
     if mem.ctfe_ret_is_addr {
         return Err(C5Error::Runtime(
             "CTFE: cannot fold address return value to integer constant".to_string(),
@@ -1379,7 +1393,14 @@ pub(crate) fn run_ctfe_agg_call(
         Ok(mem.read_bytes(out_addr, ret_size)?.to_vec())
     } else {
         mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
-        let ret_addr = run_func(&prog, &mut mem, &mut host, CallLink::entry(entry), args, &[])?;
+        let ret_addr = run_func(
+            &prog,
+            &mut mem,
+            &mut host,
+            CallLink::entry(entry),
+            args,
+            &[],
+        )?;
         let base = ret_addr as usize;
         if mem
             .ctfe_addr_slots
@@ -1534,7 +1555,11 @@ fn run_func<H: Host>(
     // Intra-VM CTFE memoization for transitively pure scalar functions (no
     // pointer memory ops in this function or any transitive callee).
     let can_memo = prog.ctfe
-        && prog.ctfe_memo_eligible.get(link.func_idx).copied().unwrap_or(false)
+        && prog
+            .ctfe_memo_eligible
+            .get(link.func_idx)
+            .copied()
+            .unwrap_or(false)
         && arg_aggs.iter().all(|a| a.is_none())
         && arg_is_addr.iter().all(|&a| !a);
     if can_memo && let Some(&cached) = mem.ctfe_memo.get(&(func.ent_pc, args.to_vec())) {

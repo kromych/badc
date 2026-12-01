@@ -286,7 +286,11 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
         return None;
     };
     let (step_op, step_lhs, step) = binop_imm(strip_ext(back))?;
-    if step_op != crate::c5::ir::BinOp::Add || strip_ext(step_lhs) != iv_phi || step <= 0 || bound <= i0 {
+    if step_op != crate::c5::ir::BinOp::Add
+        || strip_ext(step_lhs) != iv_phi
+        || step <= 0
+        || bound <= i0
+    {
         return None;
     }
     if i0 < 0 || bound > i32::MAX as i64 {

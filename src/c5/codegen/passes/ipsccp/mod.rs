@@ -416,8 +416,7 @@ impl<'a> Solver<'a> {
     }
 
     fn visit_call(&mut self, fi: usize, v: ValueId) {
-        let Inst::Call { target_pc, call } = &self.funcs[fi].insts[v as usize]
-        else {
+        let Inst::Call { target_pc, call } = &self.funcs[fi].insts[v as usize] else {
             return;
         };
         let CallOperands {

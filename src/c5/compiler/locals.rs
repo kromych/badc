@@ -937,7 +937,10 @@ impl Compiler {
             if d.is_constexpr {
                 self.constexpr_init -= 1;
             }
-            let r = if r.is_ok() && d.is_constexpr && (d.array_size != 0 || super::types::is_struct_value_ty(d.ty)) {
+            let r = if r.is_ok()
+                && d.is_constexpr
+                && (d.array_size != 0 || super::types::is_struct_value_ty(d.ty))
+            {
                 if !self.pending_local_runtime_elements.is_empty() {
                     Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,

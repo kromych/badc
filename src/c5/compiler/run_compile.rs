@@ -766,8 +766,7 @@ impl Compiler {
             && array_size == 0
             && (super::types::is_integer_scalar_ty(ty)
                 || (decl.is_constexpr
-                    && (super::types::is_floating_scalar(ty)
-                        || super::types::is_pointer_ty(ty))));
+                    && (super::types::is_floating_scalar(ty) || super::types::is_pointer_ty(ty))));
         // The declared object's own storage is const-qualified (C99
         // 6.7.3p5 then makes modifying it undefined, so its
         // initializer is its value for the whole execution). A

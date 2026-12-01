@@ -1105,7 +1105,13 @@ impl FnEmit<'_, '_> {
         }
         let bit = |u: u32| int_reg(place_of(alloc, u)).map_or(0u16, |r| 1 << r.0);
         let mut reads = 0u16;
-        inst.for_each_operand(|u| reads |= bit(u));
+        inst.for_each_operand(|u| {
+            reads |= bit(u);
+            // A load taken as the memory operand is addressed here.
+            if alloc.fp_mem_operand(u) {
+                func.insts[u as usize].for_each_operand(|w| reads |= bit(w));
+            }
+        });
         begin_inst_site(self.out.cx.code, plan, reads, bit(v));
         let lowered = self.lower_block_inst(block, v, tail_call);
         lowered.and(end_inst_site(self.out.cx.code))

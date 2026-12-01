@@ -3316,7 +3316,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             };
             let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
             ScratchSites {
-                masks: liveness.register_masks(func, &reg),
+                masks: scratch_site_masks(func, &liveness, (&use_counts, &fp_literals), &reg),
                 borrow_slot: spill_count,
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
@@ -6021,14 +6021,28 @@ fn select_set_arms(
 /// fused multiply-add. The reader takes the load as its memory operand and
 /// the load emits nothing. The address holds at the reader: only floating
 /// values are defined at the load and at the reader, and a spilled result
-/// is stored after the read.
+/// is stored after the read. With the literals, which no register holds.
 fn fp_memory_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
     literals: alloc::collections::BTreeSet<ValueId>,
 ) -> alloc::collections::BTreeSet<ValueId> {
+    let mut out: alloc::collections::BTreeSet<ValueId> =
+        fp_memory_loads(func, use_counts, &literals)
+            .map(|(load, _)| load)
+            .collect();
+    out.extend(literals);
+    out
+}
+
+/// The loads [`fp_memory_operands`] folds, each with its reader.
+fn fp_memory_loads<'a>(
+    func: &'a FunctionSsa,
+    use_counts: &'a [u32],
+    literals: &'a alloc::collections::BTreeSet<ValueId>,
+) -> impl Iterator<Item = (ValueId, ValueId)> + 'a {
     let f32 = |v: usize| func.f32_values.get(v).copied().unwrap_or(false);
-    let mut out = alloc::collections::BTreeSet::new();
+    let mut out = Vec::new();
     for block in &func.blocks {
         for v in block.inst_range.start..block.inst_range.end.saturating_sub(1) {
             let v = v as usize;
@@ -6082,12 +6096,27 @@ fn fp_memory_operands(
                 _ => false,
             };
             if reads && f32(r) == single && use_counts.get(r).is_some_and(|&n| n > 0) {
-                out.insert(v);
+                out.push((v, r as ValueId));
             }
         }
     }
-    out.extend(literals);
-    out
+    out.into_iter()
+}
+
+/// The general registers each x86-64 site reads, writes and holds across
+/// ([`ScratchSites::masks`]). A reader that takes a load as its memory
+/// operand addresses it there, so its site reads the load's operands.
+fn scratch_site_masks(
+    func: &FunctionSsa,
+    liveness: &super::liveness::Liveness,
+    (use_counts, literals): (&[u32], &alloc::collections::BTreeSet<ValueId>),
+    reg: &dyn Fn(ValueId) -> Option<u8>,
+) -> super::liveness::RegisterMasks {
+    let mut masks = liveness.register_masks(func, reg);
+    for (load, reader) in fp_memory_loads(func, use_counts, literals) {
+        masks.touched[reader as usize] |= masks.touched[load as usize];
+    }
+    masks
 }
 
 fn fp_commutes(op: BinOp) -> bool {
@@ -7605,6 +7634,52 @@ mod tests {
         assert!(
             text.contains("scratch: v") && text.contains("of the scratch pair"),
             "{text}"
+        );
+    }
+
+    /// A reader that takes a floating load as its memory operand addresses
+    /// the load there, so its site reads the load's address: a scratch the
+    /// site takes to reload a spilled index is not the base's register.
+    #[test]
+    fn a_folded_load_s_address_is_read_at_its_reader() {
+        let target = Target::LinuxX64;
+        let src = "float f(const float *t, float *o, int n, unsigned k) {\n\
+                   for (int i = 0; i < n; i++) o[i] = o[i] * t[(k + i) & 255];\n\
+                   return o[0]; }\n\
+                   int main(void) { return 0; }\n";
+        let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(
+            &Compiler::with_target(src.into(), target)
+                .compile()
+                .expect("compile"),
+            target,
+            true,
+            true,
+        )
+        .expect("produce_ssa_funcs");
+        let func = funcs.iter().find(|f| f.name == "f").expect("f");
+        let alloc = with_default_registers(|| super::allocate(func, target, FixedRegs::NONE));
+        let reads = operands_read(func, &alloc.use_counts);
+        let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
+        let (load, reader) = fp_memory_loads(func, &alloc.use_counts, &alloc.fp_literals)
+            .next()
+            .expect("a folded load");
+        let mut address = None;
+        for_each_operand(&func.insts[load as usize], |op| {
+            address.get_or_insert(op);
+        });
+        let address = address.expect("the load's address");
+        let first = X86_SCRATCH_PAIR[0];
+        let reg = |v: ValueId| (v == address).then_some(first);
+        let masks = scratch_site_masks(
+            func,
+            &liveness,
+            (&alloc.use_counts, &alloc.fp_literals),
+            &reg,
+        );
+        assert_ne!(
+            masks.touched[reader as usize] & 1 << first,
+            0,
+            "the reader v{reader} of v{load} leaves its address's register free"
         );
     }
 

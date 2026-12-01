@@ -2968,16 +2968,6 @@ pub struct Compiler {
     /// `Symbol::val`.
     code_reloc_sym_idx: Vec<usize>,
 
-    /// Parser-symbol indices for every immediate emit whose
-    /// operand carries a global's tentative address. The data
-    /// reference shape becomes a cross-TU reference when the
-    /// target global is defined in another translation unit;
-    /// `link_unit` walks the list at construction time to flag
-    /// cross-TU references to `_Thread_local` globals (which c5
-    /// doesn't support yet) before the walker's
-    /// `extern_imm_data_refs` / `extern_tls_refs` channels take
-    /// over resolution. Empty in single-TU compiles.
-    pub(super) glo_imm_refs: alloc::vec::Vec<usize>,
     /// `Program::data` offsets that currently carry an initializer
     /// relocation, so a byte write can ask whether the range it
     /// overwrites holds one and run the C99 6.7.8p19 retirement only
@@ -3736,7 +3726,6 @@ impl Compiler {
             sys_trampoline_sym: alloc::collections::BTreeMap::new(),
             sys_trampolines: Vec::new(),
             decl_count: 0,
-            glo_imm_refs: alloc::vec::Vec::new(),
             init_reloc_slots: alloc::collections::BTreeSet::new(),
             next_compound_literal_id: 0,
             staged_literal_syms: Vec::new(),

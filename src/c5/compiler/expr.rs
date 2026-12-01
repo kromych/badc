@@ -3328,8 +3328,6 @@ impl Compiler {
             if self.symbols[id_idx].class == Token::Loc as i64 {
                 self.symbols[id_idx].binding.was_referenced = true;
                 self.symbols[id_idx].binding.was_read = true;
-            } else {
-                self.glo_imm_refs.push(id_idx);
             }
             self.flush_pending_stores();
             self.pending.last_emit_was_indirect_call = true;
@@ -3733,7 +3731,6 @@ impl Compiler {
             self.mark_emit_other();
         } else if self.symbols[id_idx].class == Token::Glo as i64 {
             self.emit_data_imm(self.symbols[id_idx].val);
-            self.glo_imm_refs.push(id_idx);
         } else if self.is_bare_noop(&self.symbols[id_idx].name) {
             self.ms_noop_value();
             return Ok(());

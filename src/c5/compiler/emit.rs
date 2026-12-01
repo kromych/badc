@@ -527,11 +527,8 @@ impl Compiler {
         self.ast_binop(binop);
     }
 
-    /// Immediate carrying a string-literal / global address. The
-    /// surrounding caller records the originating symbol idx into
-    /// `glo_imm_refs` so the linker can rebase the address
-    /// against the merged data segment. Goes through emit_imm so
-    /// the `last_imm_was_zero` peek flag tracks correctly when
+    /// Immediate carrying a string-literal / global address. Goes through
+    /// `emit_imm` so the `last_imm_was_zero` peek flag tracks correctly when
     /// the data offset happens to be 0.
     pub(super) fn emit_data_imm(&mut self, data_offset: i64) {
         self.emit_imm(data_offset);

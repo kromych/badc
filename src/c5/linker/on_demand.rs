@@ -111,9 +111,10 @@ impl OnDemandSources {
     }
 }
 
-/// Pull, as a link rescans an archive, each member strongly defining a name
-/// in `undefined` until a pass pulls none; `pull(i)` joins member `i` and
-/// returns the strong references it leaves undefined.
+/// Pull, as a link rescans an archive, each member defining a name in
+/// `undefined`, globally or weakly (gABI, Symbol Table), until a pass pulls
+/// none; `pull(i)` joins member `i` and returns the strong references it
+/// leaves undefined.
 pub(crate) fn select(
     members: &[Member],
     defined: &mut BTreeSet<String>,
@@ -124,7 +125,13 @@ pub(crate) fn select(
     loop {
         let mut progress = false;
         for (i, m) in members.iter().enumerate() {
-            if pulled[i] || !m.strong.iter().any(|n| undefined.contains(n)) {
+            if pulled[i]
+                || !m
+                    .strong
+                    .iter()
+                    .chain(&m.weak)
+                    .any(|n| undefined.contains(n))
+            {
                 continue;
             }
             pulled[i] = true;

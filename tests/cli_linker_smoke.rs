@@ -1646,6 +1646,58 @@ fn archive_members_are_pulled_on_demand() {
     );
 }
 
+/// Build `libt.a` from `members`, link `main` against it, and run it.
+fn link_with_archive(tag: &str, members: &[(&str, &str)], main: &str) -> Option<i32> {
+    let dir = tempdir(tag);
+    let mut ar = Command::new(badc());
+    ar.arg("--ar")
+        .arg("-o")
+        .arg(dir.join("libt.a"))
+        .current_dir(&dir);
+    for (name, src) in members {
+        write_source(&dir, name, src);
+        ar.arg(dir.join(name));
+    }
+    run(&mut ar, "build archive");
+    write_source(&dir, "main.c", main);
+    let exe = dir.join("prog");
+    run(
+        Command::new(badc())
+            .arg("-o")
+            .arg(&exe)
+            .arg(dir.join("main.c"))
+            .arg(dir.join("libt.a"))
+            .current_dir(&dir),
+        "link against the archive",
+    );
+    Command::new(&exe).output().expect("run prog").status.code()
+}
+
+/// gABI, Symbol Table: a member is extracted for a name still undefined
+/// that it defines globally or weakly, as GNU ld 2.47 extracts it.
+#[test]
+fn archive_members_are_pulled_for_weak_definitions() {
+    let code = link_with_archive(
+        "archive-weak-def",
+        &[("w.c", "__attribute__((weak)) int foo(void) { return 7; }\n")],
+        "extern int foo(void);\nint main(void) { return foo(); }\n",
+    );
+    assert_eq!(code, Some(7));
+}
+
+/// An absolute definition is a definition: GNU ld 2.47 extracts the
+/// member that sets one.
+#[cfg(target_os = "linux")]
+#[test]
+fn archive_members_are_pulled_for_absolute_definitions() {
+    let code = link_with_archive(
+        "archive-abs-def",
+        &[("a.c", "__asm__(\".globl absym\\n.set absym, 0x20\");\n")],
+        "extern char absym[];\nint main(void) { return (int)(long)absym; }\n",
+    );
+    assert_eq!(code, Some(0x20));
+}
+
 /// gcc's and GNU ld's `-u <symbol>`: the archive member defining the
 /// symbol joins the link though nothing references it, so its constructor
 /// runs; without it the member stays out.

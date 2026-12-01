@@ -95,6 +95,19 @@ fn a_members_reference_binds_to_the_programs_definition_under_the_interpreter() 
     assert_eq!(interp_exit_with_pool(PROGRAM_FIRST, SHADOWED_POOL), 7);
 }
 
+/// A program calling a function only a pool source defines, weakly.
+const WEAK_USER: &str = "extern int weak_seven(void);\nint main(void) { return weak_seven(); }\n";
+const WEAK_POOL: &[(&str, &str)] = &[(
+    "w.c",
+    "__attribute__((weak)) int weak_seven(void) { return 7; }\n",
+)];
+
+/// gABI, Symbol Table: a member is pulled for a name it defines weakly.
+#[test]
+fn a_weak_definition_pulls_its_on_demand_source_under_the_interpreter() {
+    assert_eq!(interp_exit_with_pool(WEAK_USER, WEAK_POOL), 7);
+}
+
 #[cfg(any(
     target_os = "linux",
     all(target_os = "macos", target_arch = "aarch64"),
@@ -124,6 +137,11 @@ mod jit {
     #[test]
     fn the_programs_definition_wins_over_an_on_demand_source_under_the_jit() {
         assert_eq!(jit_exit(OWN_DEFINITION), 11);
+    }
+
+    #[test]
+    fn a_weak_definition_pulls_its_on_demand_source_under_the_jit() {
+        assert_eq!(jit_exit_with_pool(WEAK_USER, WEAK_POOL), 7);
     }
 
     #[test]

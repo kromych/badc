@@ -1067,9 +1067,10 @@ impl Selection {
 
     /// Pull the members of the archives at `span` that define a name
     /// still undefined, until a pass over all of them pulls none. A
-    /// member is pulled on its strong section-resident definitions and its
-    /// COFF alias weak externals, and read first when the archive's index
-    /// lists a name still undefined.
+    /// member is pulled on its non-local definitions, global or weak and
+    /// absolute ones included (gABI, Symbol Table), and its COFF alias
+    /// weak externals, and read first when the archive's index lists a
+    /// name still undefined.
     fn pull(&mut self, slots: &mut [Slot], span: &[usize]) {
         loop {
             let mut progress = false;
@@ -1081,11 +1082,8 @@ impl Selection {
                     member.read_if(self.target, |n| self.undefined.contains_key(n));
                     let wanted = member.object().and_then(|o| {
                         let defined = o.symbols.iter().find_map(|s| {
-                            (s.binding == 1
-                                && !matches!(
-                                    s.section,
-                                    badc::NativeSymSection::Undef | badc::NativeSymSection::Abs
-                                )
+                            (s.binding != 0
+                                && s.section != badc::NativeSymSection::Undef
                                 && self.undefined.contains_key(&s.name))
                             .then(|| s.name.clone())
                         });

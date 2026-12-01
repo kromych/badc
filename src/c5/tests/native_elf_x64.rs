@@ -9,10 +9,6 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
-use crate::c5::object::elf_abi::{
-    PF_X, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_STRTAB, SHT_SYMTAB,
-};
-
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;

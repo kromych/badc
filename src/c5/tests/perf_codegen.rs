@@ -11422,7 +11422,6 @@ void blend_gt(
 #[test]
 fn loop_vec_preserves_reduction_select_and_iv_step_semantics() {
     const SRC: &str = "\
-double sqrt(double);
 
 __attribute__((noinline)) void mul_a(const double *u, double *v, int n) {
     for (int i = 0; i < n; i++) {
@@ -11519,10 +11518,9 @@ int main(void) {
     }
     double vbv = red_dot_f64(u, v, 100, 0.0);
     double vv = red_dot_f64(v, v, 100, 0.0);
-    double sn = sqrt(vbv / vv);
-    double diff = sn - 1.274219991;
-    if (diff < 0.0) diff = -diff;
-    if (diff > 1e-9) return 10;
+    /* |sqrt(x) - 1.274219991| <= 1e-9, squared: no libm on Linux. */
+    double x = vbv / vv;
+    if (x < 1.274219990 * 1.274219990 || x > 1.274219992 * 1.274219992) return 10;
 
     /* 2. Associative integer reductions across negative, exact, and remainder counts. */
     int ia[70];

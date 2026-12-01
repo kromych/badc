@@ -767,34 +767,30 @@ fn collect_inputs<T: InputObject>(
                         defined: &mut HashSet<String>,
                         span: &mut [PendingArchive]|
      -> Result<(), i32> {
-        loop {
-            let mut changed = false;
-            for ar in span.iter_mut() {
-                for i in 0..ar.members.len() {
-                    if ar.taken[i] {
-                        continue;
-                    }
-                    if let Some(names) = ar.index.as_ref().and_then(|x| x.get(i))
-                        && !names.iter().any(|n| undef.contains(n))
-                    {
-                        continue;
-                    }
-                    let (name, bytes) = &ar.members[i];
-                    let o = match T::parse(name, bytes.clone()) {
-                        Ok(o) => o,
-                        Err(e) => return Err(ld_err(e)),
-                    };
-                    if o.defined().iter().any(|d| undef.contains(*d)) {
-                        ar.taken[i] = true;
-                        note(objs, undef, defined, o);
-                        changed = true;
-                    }
-                }
+        let at: Vec<(usize, usize)> = (span.iter().enumerate())
+            .flat_map(|(a, ar)| (0..ar.members.len()).map(move |i| (a, i)))
+            .collect();
+        let pull = |_: &mut (), k: usize| {
+            let (a, i) = at[k];
+            let ar = &mut span[a];
+            if ar.taken[i] {
+                return Ok(false);
             }
-            if !changed {
-                return Ok(());
+            if let Some(names) = ar.index.as_ref().and_then(|x| x.get(i))
+                && !names.iter().any(|n| undef.contains(n))
+            {
+                return Ok(false);
             }
-        }
+            let (name, bytes) = &ar.members[i];
+            let o = T::parse(name, bytes.clone()).map_err(ld_err)?;
+            if !o.defined().iter().any(|d| undef.contains(*d)) {
+                return Ok(false);
+            }
+            ar.taken[i] = true;
+            note(objs, undef, defined, o);
+            Ok(true)
+        };
+        super::rescan_members(at.len(), &mut (), pull, |_| false)
     };
     type Loaded = (Vec<(String, Vec<u8>)>, Option<Vec<Vec<String>>>);
     let load_archive = |path: &Path| -> Result<Loaded, i32> {

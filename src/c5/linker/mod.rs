@@ -116,7 +116,7 @@ fn tagged(module: &str, msg: &str) -> alloc::string::String {
 
 pub use archive::{
     ArchiveMember, IndexedArchive, elf_archive_symbols, is_arm64x_archive, read_archive,
-    write_archive,
+    rescan_members, write_archive,
 };
 #[cfg(feature = "std")]
 pub use archive::{read_archive_at, read_indexed_archive_at};

@@ -121,33 +121,22 @@ pub(crate) fn select(
     undefined: &mut BTreeSet<String>,
     mut pull: impl FnMut(usize) -> Result<Vec<String>, C5Error>,
 ) -> Result<(), C5Error> {
-    let mut pulled = alloc::vec![false; members.len()];
-    loop {
-        let mut progress = false;
-        for (i, m) in members.iter().enumerate() {
-            if pulled[i]
-                || !m
-                    .strong
-                    .iter()
-                    .chain(&m.weak)
-                    .any(|n| undefined.contains(n))
-            {
-                continue;
-            }
-            pulled[i] = true;
-            progress = true;
-            for n in m.strong.iter().chain(&m.weak) {
-                undefined.remove(n);
-                defined.insert(n.clone());
-            }
-            for n in pull(i)? {
-                if !defined.contains(&n) {
-                    undefined.insert(n);
-                }
+    let pull_wanted = |_: &mut (), i: usize| {
+        let m = &members[i];
+        let names = || m.strong.iter().chain(&m.weak);
+        if !names().any(|n| undefined.contains(n)) {
+            return Ok(false);
+        }
+        for n in names() {
+            undefined.remove(n);
+            defined.insert(n.clone());
+        }
+        for n in pull(i)? {
+            if !defined.contains(&n) {
+                undefined.insert(n);
             }
         }
-        if !progress {
-            return Ok(());
-        }
-    }
+        Ok(true)
+    };
+    super::rescan_members(members.len(), &mut (), pull_wanted, |_| false)
 }

@@ -114,7 +114,7 @@ pub use linker::{
 #[allow(unused_imports)]
 pub use linker::{
     ArchiveMember, IndexedArchive, elf_archive_symbols, is_arm64x_archive, read_archive,
-    write_archive,
+    rescan_members, write_archive,
 };
 #[cfg(all(feature = "linker", feature = "std"))]
 #[allow(unused_imports)]

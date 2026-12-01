@@ -1072,47 +1072,57 @@ impl Selection {
     /// weak externals, and read first when the archive's index lists a
     /// name still undefined.
     fn pull(&mut self, slots: &mut [Slot], span: &[usize]) {
-        loop {
-            let mut progress = false;
-            for &k in span {
-                let Slot::Lazy { members, pulled } = &mut slots[k] else {
-                    continue;
-                };
-                for member in members.iter_mut() {
-                    member.read_if(self.target, |n| self.undefined.contains_key(n));
-                    let wanted = member.object().and_then(|o| {
-                        let defined = o.symbols.iter().find_map(|s| {
-                            (s.binding != 0
-                                && s.section != badc::NativeSymSection::Undef
-                                && self.undefined.contains_key(&s.name))
-                            .then(|| s.name.clone())
-                        });
-                        let aliased = || {
-                            (o.weak_aliases.iter())
-                                .find(|n| self.undefined.contains_key(*n))
-                                .cloned()
-                        };
-                        defined.or_else(aliased)
-                    });
-                    if let Some(symbol) = wanted {
-                        let Member::Read(o) = core::mem::replace(member, Member::Pulled) else {
-                            unreachable!("a wanted member is read")
-                        };
-                        self.inclusions.push(badc::ArchiveInclusion {
-                            member: o.source.clone(),
-                            referenced_by: self.undefined.get(&symbol).cloned().unwrap_or_default(),
-                            symbol,
-                        });
-                        self.account(&o);
-                        pulled.push(*o);
-                        progress = true;
-                    }
-                }
-            }
-            if !progress && !self.take_alternates() {
-                return;
-            }
-        }
+        let at: Vec<(usize, usize)> = (span.iter())
+            .filter_map(|&k| match &slots[k] {
+                Slot::Lazy { members, .. } => Some((k, members.len())),
+                _ => None,
+            })
+            .flat_map(|(k, n)| (0..n).map(move |i| (k, i)))
+            .collect();
+        let Ok(()) = badc::rescan_members(
+            at.len(),
+            &mut (self, slots),
+            |(sel, slots), m| Ok::<_, core::convert::Infallible>(sel.pull_member(slots, at[m])),
+            |(sel, _)| sel.take_alternates(),
+        );
+    }
+
+    /// Pull member `i` of the lazy slot `k` if it defines a name still
+    /// undefined, reading it first when its index names one.
+    fn pull_member(&mut self, slots: &mut [Slot], (k, i): (usize, usize)) -> bool {
+        let Slot::Lazy { members, pulled } = &mut slots[k] else {
+            return false;
+        };
+        let member = &mut members[i];
+        member.read_if(self.target, |n| self.undefined.contains_key(n));
+        let wanted = member.object().and_then(|o| {
+            let defined = o.symbols.iter().find_map(|s| {
+                (s.binding != 0
+                    && s.section != badc::NativeSymSection::Undef
+                    && self.undefined.contains_key(&s.name))
+                .then(|| s.name.clone())
+            });
+            let aliased = || {
+                (o.weak_aliases.iter())
+                    .find(|n| self.undefined.contains_key(*n))
+                    .cloned()
+            };
+            defined.or_else(aliased)
+        });
+        let Some(symbol) = wanted else {
+            return false;
+        };
+        let Member::Read(o) = core::mem::replace(member, Member::Pulled) else {
+            unreachable!("a wanted member is read")
+        };
+        self.inclusions.push(badc::ArchiveInclusion {
+            member: o.source.clone(),
+            referenced_by: self.undefined.get(&symbol).cloned().unwrap_or_default(),
+            symbol,
+        });
+        self.account(&o);
+        pulled.push(*o);
+        true
     }
 
     /// Undefined names with an alternate ask for it once the archives stall.

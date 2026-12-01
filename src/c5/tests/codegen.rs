@@ -16496,6 +16496,46 @@ fn stack_protector_modes_select_the_shapes_gcc_selects() {
     );
 }
 
+/// The temporaries of a full expression -- an unsigned division, an
+/// integer-left mixed operation, `int + pointer`, a call through a member
+/// -- are free once it is evaluated: sixteen such statements take the frame
+/// one does.
+#[test]
+fn a_full_expression_s_temporaries_are_reused_by_the_next() {
+    let locals = |params: &str, ret: &str, stmt: &str, n: usize| {
+        let src = alloc::format!(
+            "struct T {{ int (*fp)(int, int, int); }};\n\
+             {ret} f({params}) {{ {ret} r = 0; {} return r; }}\n\
+             int main(void) {{ return 0; }}\n",
+            stmt.repeat(n)
+        );
+        let target = crate::Target::LinuxX64;
+        let program = crate::Compiler::with_target(src, target)
+            .compile()
+            .expect("compile");
+        let funcs =
+            crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+                .expect("produce_ssa_funcs");
+        funcs.iter().find(|f| f.name == "f").expect("f").locals
+    };
+    for (params, ret, stmt) in [
+        (
+            "unsigned a, unsigned b",
+            "unsigned",
+            "r += a / b; r += a % b; ",
+        ),
+        ("int a, double b", "int", "r += a + b; "),
+        ("int a, int *p", "int *", "r = a + p; "),
+        ("struct T *t, int i", "int", "r += t->fp(r, i, 3); "),
+    ] {
+        assert_eq!(
+            locals(params, ret, stmt, 16),
+            locals(params, ret, stmt, 1),
+            "{stmt}"
+        );
+    }
+}
+
 /// An operand that is not evaluated reserves no frame slot: a statement
 /// expression's array in a `sizeof`, `_Alignof` or `__typeof__` operand,
 /// or in the arm `__builtin_choose_expr` does not select, leaves the frame

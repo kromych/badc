@@ -279,8 +279,17 @@ impl Compiler {
     }
 
     pub(super) fn parse_full_expr_or_void(&mut self) -> Result<(), C5Error> {
+        // The temporaries a full expression reserves are free once it is
+        // evaluated; what has block lifetime is committed above the floor.
+        // Optimized, slot coalescing packs them by their exact live ranges,
+        // which one slot shared across statements would merge.
+        let floor = self.loc_offs;
         self.expr_or_void(Token::Assign as i64)?;
-        self.parse_comma_operators()
+        self.parse_comma_operators()?;
+        if !self.optimize {
+            self.loc_offs = floor.max(self.committed_loc_offs);
+        }
+        Ok(())
     }
 
     /// A controlling expression: scalar for `if` and the loops (C99 6.8.4.1p1,

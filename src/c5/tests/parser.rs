@@ -842,6 +842,23 @@ fn undefined_variable_used_in_expression() {
     );
 }
 
+/// A probe that is parsed again stages nothing that survives it: the
+/// literal an initializer pre-scan or a `sizeof` operand probe lexes is
+/// staged by the parse that keeps it, not by the probe as well.
+#[test]
+fn a_probed_literal_is_staged_by_the_parse_alone() {
+    let src = "int g(void) { const char *a[] = { \"scanned-element\" }; return a[0][0]; }\n\
+               struct S { int n; const char *c; };\n\
+               int h(void) { struct S s = { 1, \"struct-element\" }; return s.c[0]; }\n\
+               unsigned long f(void) { return sizeof(\"probed-operand\"); }\n\
+               int main(void) { return 0; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    let count = |t: &[u8]| program.data.windows(t.len()).filter(|w| *w == t).count();
+    assert_eq!(count(b"scanned-element"), 1);
+    assert_eq!(count(b"struct-element"), 1);
+    assert!(count(b"probed-operand") <= 1);
+}
+
 #[test]
 fn sizeof_rejects_undeclared_identifier() {
     // C99 6.5.3.4 admits two operand shapes: a parenthesized

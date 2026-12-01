@@ -78,7 +78,7 @@ impl Compiler {
         // `sizeof ( type-name )`: a `(` consumed for a type name is put back
         // when the content is an expression, so a trailing `->` / `.` / `[`
         // stays with the operand.
-        let pre_paren_snap = self.lex.snapshot();
+        let pre_paren_snap = self.mark_parse();
         let leading_paren = self.lex.tk == '(';
         if leading_paren {
             self.next()?;
@@ -144,7 +144,7 @@ impl Compiler {
             // The `(` belongs to the operand: restore it for the expression
             // parser's own postfix loop.
             if had_paren {
-                self.restore_lex(pre_paren_snap);
+                self.rewind_parse(pre_paren_snap);
                 had_paren = false;
             }
             let lev = Token::Inc as i64;

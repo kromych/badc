@@ -3173,7 +3173,7 @@ impl Compiler {
     /// function call.
     pub(super) fn scan_array_init(&mut self) -> Result<(i64, bool), C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut needs_runtime = false;
@@ -3252,7 +3252,7 @@ impl Compiler {
             self.operand_scan_advance(&mut scan);
             self.next()?;
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok((count, needs_runtime))
     }
 
@@ -3538,7 +3538,7 @@ impl Compiler {
     /// access through a dot or arrow that is not a designator.
     pub(super) fn struct_init_needs_runtime(&mut self) -> Result<bool, C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut needs_runtime = false;
@@ -3638,7 +3638,7 @@ impl Compiler {
             prev_was_amp = self.lex.tk == Token::AndOp;
             self.next()?;
         }
-        self.restore_lex(snap);
+        self.rewind_parse(snap);
         Ok(needs_runtime)
     }
 }

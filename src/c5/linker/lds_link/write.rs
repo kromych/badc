@@ -1,5 +1,7 @@
 //! The ELF image and the link map.
 
+use crate::c5::object::elf_abi::ELFOSABI_GNU;
+
 use crate::c5::error::C5Error;
 use crate::c5::linker::object::{Elf64Shdr, ElfClass};
 use alloc::format;
@@ -222,15 +224,11 @@ impl ImageWriter {
     }
 }
 
-/// `EI_OSABI` for an image that relies on the GNU extensions.
-const ELFOSABI_GNU: u8 = 3;
-
 impl<'a> LdsLinker<'a> {
     /// Whether the image defines an `STB_GNU_UNIQUE` or `STT_GNU_IFUNC`
     /// symbol, GNU extensions that mark the output `ELFOSABI_GNU`.
     fn uses_gnu_osabi(&self) -> bool {
-        const STB_GNU_UNIQUE: u8 = 10;
-        const STT_GNU_IFUNC: u8 = 10;
+        use crate::c5::object::elf_abi::{STB_GNU_UNIQUE, STT_GNU_IFUNC};
         self.globals.values().any(|&(obj_i, sym_i)| {
             let sym = &self.objects[obj_i].symbols[sym_i];
             sym.binding() == STB_GNU_UNIQUE || sym.kind() == STT_GNU_IFUNC

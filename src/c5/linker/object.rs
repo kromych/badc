@@ -15,6 +15,13 @@
 //! reorder sections without breaking the parse.
 
 #![cfg(feature = "std")]
+use crate::c5::object::elf_abi::{
+    DT_SONAME, EM_386, EM_AARCH64, EM_X86_64, ET_REL, SHF_EXECINSTR, SHF_WRITE, SHN_ABS,
+    SHN_COMMON, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES,
+    SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_X86_64_UNWIND,
+    STT_FUNC, STT_GNU_IFUNC, STT_OBJECT, STT_SECTION, STT_TLS, STV_PROTECTED,
+};
+
 // Reader-only until the native linker path lands -- every
 // helper and constant here is dead-code from the production
 // codegen until then. The test in this module exercises the
@@ -42,23 +49,6 @@ type ConcatStream = (Vec<u8>, usize, Vec<(usize, u64)>);
 // ELF constants the reader matches on.
 const ELF_CLASS_64: u8 = 2;
 const ELF_DATA_LSB: u8 = 1;
-const ET_REL: u16 = 1;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_NOBITS: u32 = 8;
-const SHT_NOTE: u32 = 7;
-const SHT_GROUP: u32 = 17;
-const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
-const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6fff_4c04;
-const SHF_WRITE: u64 = 0x1;
-const SHF_EXECINSTR: u64 = 0x4;
-const SHN_UNDEF: u16 = 0;
-const SHN_ABS: u16 = 0xfff1;
-const SHN_COMMON: u16 = 0xfff2;
 
 const ELF64_RELA_SIZE: usize = core::mem::size_of::<Elf64Rela>();
 
@@ -150,20 +140,13 @@ pub(crate) fn read_struct<T: Copy>(bytes: &[u8], off: usize) -> Result<T, C5Erro
     Ok(unsafe { core::ptr::read_unaligned(bytes.as_ptr().add(off) as *const T) })
 }
 
-/// `SHT_DYNSYM` -- the loader-visible dynamic symbol table.
-const SHT_DYNSYM: u32 = 11;
-/// `SHT_DYNAMIC` -- the dynamic-linking directive array.
-const SHT_DYNAMIC: u32 = 6;
-/// `DT_SONAME` -- `.dynstr` offset of a shared object's canonical name.
-const DT_SONAME: i64 = 14;
-
 /// Count the dynamic relocations of a given type (`r_info & 0xffffffff`)
 /// across every `SHT_RELA` section of a linked ELF64 image. Used to
 /// confirm a shared object carries `R_*_RELATIVE` entries for its
 /// internal absolute pointers.
 #[cfg(test)]
 pub(crate) fn count_dynamic_relocs_of_type(bytes: &[u8], r_type: u32) -> Result<usize, C5Error> {
-    const SHT_RELA: u32 = 4;
+    use crate::c5::object::elf_abi::SHT_RELA;
     let ehdr: Elf64Ehdr = read_struct(bytes, 0)?;
     let mut n = 0;
     for i in 0..ehdr.e_shnum as usize {
@@ -471,7 +454,7 @@ pub fn read_dynamic_image(bytes: &[u8]) -> Result<DynamicImage, C5Error> {
                 if tag == 0 {
                     break; // DT_NULL terminates the array
                 }
-                if tag == DT_SONAME {
+                if tag == DT_SONAME as i64 {
                     image.soname = read_cstr(strtab.sh_offset as usize + val as usize);
                 }
             }
@@ -520,7 +503,7 @@ pub(crate) fn elf_reloc_desc(em_machine: u16, rtype: u32) -> String {
         aarch64_reloc_desc, i386_reloc_desc, x86_64_reloc_desc,
     };
     match em_machine {
-        super::relocatable::EM_386 => i386_reloc_desc(rtype),
+        EM_386 => i386_reloc_desc(rtype),
         EM_AARCH64 => aarch64_reloc_desc(rtype),
         _ => x86_64_reloc_desc(rtype),
     }
@@ -535,7 +518,7 @@ pub(crate) fn elf_reloc_field_width(em_machine: u16, rtype: u32) -> Option<u32> 
         aarch64_field_width, i386_field_width, x86_64_field_width,
     };
     match em_machine {
-        super::relocatable::EM_386 => i386_field_width(rtype),
+        EM_386 => i386_field_width(rtype),
         EM_AARCH64 => aarch64_field_width(rtype),
         _ => x86_64_field_width(rtype),
     }
@@ -945,22 +928,6 @@ pub enum NativeSymSection {
     /// [`NativeObject::debug_other`] entry of this index.
     DebugOther(u16),
 }
-
-/// `st_info & 0xf` symbol types the linker distinguishes.
-pub const STT_NOTYPE: u8 = 0;
-pub const STT_OBJECT: u8 = 1;
-pub const STT_FUNC: u8 = 2;
-pub const STT_SECTION: u8 = 3;
-pub const STT_FILE: u8 = 4;
-pub const STT_TLS: u8 = 6;
-pub const STT_GNU_IFUNC: u8 = 10;
-/// `st_other & 0x3` -- the only visibility that reaches the dynamic
-/// symbol table.
-pub const STV_DEFAULT: u8 = 0;
-pub const STV_INTERNAL: u8 = 1;
-pub const STV_HIDDEN: u8 = 2;
-pub const STV_PROTECTED: u8 = 3;
-pub const STB_GNU_UNIQUE: u8 = 10;
 
 /// One entry from the unit's `.symtab`. Section symbols (the
 /// `STT_SECTION` LOCAL entries the writer emits) are dropped
@@ -2080,8 +2047,7 @@ fn elf_comdats(
     sections: &[InputSection],
     record_of: &[Option<u32>],
 ) -> Result<(Vec<Comdat>, Vec<Option<u32>>), C5Error> {
-    const GRP_COMDAT: u32 = 1;
-    const STT_SECTION: u8 = 3;
+    use crate::c5::object::elf_abi::{GRP_COMDAT, STT_SECTION};
     let mut out = Vec::new();
     let mut group_of = alloc::vec![None; shdrs.len()];
     for &g in groups {
@@ -2733,7 +2699,7 @@ fn debug_sections(
             None => Ok(Vec::new()),
         }
     };
-    const SHF_STRINGS: u64 = 0x20;
+    use crate::c5::object::elf_abi::SHF_STRINGS;
     let mut other = Vec::with_capacity(roles.debug_other.len());
     for &i in &roles.debug_other {
         let rela = shdrs
@@ -3068,9 +3034,7 @@ fn classify_section(
     sh_flags: u64,
     has_relocs: bool,
 ) -> Result<SectionFamily, C5Error> {
-    const SHF_WRITE: u64 = 0x1;
-    const SHF_ALLOC: u64 = 0x2;
-    const SHF_TLS: u64 = 0x400;
+    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_TLS, SHF_WRITE};
     let demote = |f: SectionFamily| {
         if f == SectionFamily::RoData && has_relocs {
             SectionFamily::RelRo
@@ -3656,7 +3620,7 @@ mod tests {
     /// processor-specific, and on AArch64 it names nothing the merge models.
     #[test]
     fn an_x86_64_unwind_section_reads_as_progbits() {
-        const SHF_ALLOC: u64 = 0x2;
+        use crate::c5::object::elf_abi::SHF_ALLOC;
         let mut symtab = Vec::new();
         push_test_sym(&mut symtab, 0, 0, 0, 0, 0);
         let plans = [
@@ -4105,7 +4069,7 @@ mod tests {
         write_struct(
             &mut dynamic,
             &Elf64Dyn {
-                d_tag: DT_SONAME,
+                d_tag: DT_SONAME as i64,
                 d_val: soname_off,
             },
         );

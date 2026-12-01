@@ -5,6 +5,9 @@ use crate::c5::error::C5Error;
 use crate::c5::linker::dynamic::{self};
 use crate::c5::linker::lds::{Assignment, Command, Expr, OutputSectionType};
 use crate::c5::linker::object::is_c_identifier;
+use crate::c5::object::elf_abi::{
+    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM, SHT_HASH,
+};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -571,12 +574,12 @@ impl<'a> LdsLinker<'a> {
                                 | SHT_RELA
                                 | SHT_RELR
                                 | SHT_STRTAB
-                                | dynamic::SHT_HASH
-                                | dynamic::SHT_DYNAMIC
-                                | dynamic::SHT_DYNSYM
+                                | SHT_HASH
+                                | SHT_DYNAMIC
+                                | SHT_DYNSYM
                                 | dynamic::SHT_GNU_HASH
-                                | dynamic::SHT_GNU_VERDEF
-                                | dynamic::SHT_GNU_VERSYM
+                                | SHT_GNU_VERDEF
+                                | SHT_GNU_VERSYM
                         ) {
                             return Some(t);
                         }

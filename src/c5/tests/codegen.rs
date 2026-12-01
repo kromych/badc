@@ -482,7 +482,7 @@ fn string_literals_land_read_only_in_every_target() {
         match target {
             Target::LinuxAarch64 | Target::LinuxX64 => {
                 let loads = elf_load_file_ranges(&bytes);
-                const PF_R: u32 = 4;
+                use crate::c5::object::elf_abi::PF_R;
                 let ro = loads
                     .iter()
                     .find(|&&(flags, off, len)| {
@@ -556,8 +556,8 @@ fn relocated_const_lands_in_relro_region_in_every_target() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::PT_GNU_RELRO;
     use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     const MEM_READ: u32 = 0x4000_0000;
     const MEM_WRITE: u32 = 0x8000_0000;
     const SG_READ_ONLY: u32 = 0x10;
@@ -679,8 +679,8 @@ fn relro_const_leaves_the_rodata_prefix_intact_in_every_target() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::PT_GNU_RELRO;
     use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     const MEM_WRITE: u32 = 0x8000_0000;
     // One unit mixing a pure `const` with a relocation-carrying one.
     // `mixer.tag` is the probe for the relocated object itself; the
@@ -823,8 +823,8 @@ fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::PT_GNU_RELRO;
     use crate::c5::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     let src = "\
         const char pure_tab[16] = \"PURETABPURETAB\";\n\
         static int probe(void) { return 1; }\n\
@@ -914,8 +914,8 @@ fn statically_relocated_object_keeps_const_storage_read_only_when_linked() {
 #[test]
 fn single_tu_const_storage_splits_into_regions_in_every_target() {
     use crate::c5::compiler::CompileOptions;
+    use crate::c5::object::elf_abi::PT_GNU_RELRO;
     use crate::{Compiler, NativeOptions, Target};
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     const MEM_READ: u32 = 0x4000_0000;
     const MEM_WRITE: u32 = 0x8000_0000;
     const SG_READ_ONLY: u32 = 0x10;
@@ -1020,7 +1020,7 @@ fn single_tu_const_storage_splits_into_regions_in_every_target() {
             |off: usize, len: usize, needle: &[u8]| contains(&image[off..off + len], needle);
         match target {
             Target::LinuxAarch64 | Target::LinuxX64 => {
-                const PF_W: u32 = 2;
+                use crate::c5::object::elf_abi::PF_W;
                 let loads = elf_load_file_ranges(&image);
                 assert!(
                     loads
@@ -7536,10 +7536,8 @@ fn thread_local_address_lowers_with_a_spilled_destination() {
 /// global instead.
 #[test]
 fn internal_linkage_data_objects_are_named_by_local_symbols() {
+    use crate::c5::object::elf_abi::{SHT_SYMTAB, STB_LOCAL, STT_OBJECT};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_LOCAL: u8 = 0;
-    const STT_OBJECT: u8 = 1;
-    const SHT_SYMTAB: u32 = 2;
     let src = "static const int s_const_scalar = 7;\n\
                static int s_mut_scalar = 11;\n\
                int g_global = 3;\n\
@@ -7624,9 +7622,8 @@ fn internal_linkage_data_objects_are_named_by_local_symbols() {
 /// label's range as data. The distinction rides the vendor note.
 #[test]
 fn undefined_references_stay_untyped() {
+    use crate::c5::object::elf_abi::{STT_NOTYPE, STT_TLS};
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_NOTYPE: u8 = 0;
-    const STT_TLS: u8 = 6;
     let src = "extern char ext_array[];\n\
                extern void ext_fn_addr(void);\n\
                extern void ext_fn_call(void);\n\
@@ -9047,8 +9044,8 @@ fn elf64_section_flags(obj: &[u8], name: &str) -> Option<u64> {
 /// writable storage stays in `.data`.
 #[test]
 fn string_literals_are_placed_in_read_only_data() {
+    use crate::c5::object::elf_abi::SHF_WRITE;
     use crate::{Compiler, NativeOptions, OutputKind, Target, emit_native_with_options};
-    const SHF_WRITE: u64 = 0x1;
     const SRC: &str = "\
         char mut_g[] = \"mutable-global\"; \
         static char mut_s[] = \"mutable-static\"; \
@@ -9144,10 +9141,8 @@ fn elf64_section_table(obj: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u3
 /// checks below cover both halves.
 #[test]
 fn relocatable_objects_carry_no_empty_relocation_sections() {
+    use crate::c5::object::elf_abi::{SHN_LORESERVE, SHT_RELA, SHT_SYMTAB};
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    const SHT_RELA: u32 = 4;
-    const SHT_SYMTAB: u32 = 2;
-    const SHN_LORESERVE: u16 = 0xff00;
     // Each source leaves a different subset of the fixed relocation
     // tables empty: no relocations at all, code-only, data-only, and
     // both.
@@ -9303,9 +9298,8 @@ fn elf64_symbol_records(b: &[u8]) -> alloc::vec::Vec<(alloc::string::String, u8,
 /// `ent_pc` for function pointers).
 #[test]
 fn relocated_slots_are_zero_in_relocatable_objects() {
+    use crate::c5::object::elf_abi::{SHT_NOBITS, SHT_RELA};
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    const SHT_RELA: u32 = 4;
-    const SHT_NOBITS: u32 = 8;
     // Data pointers to a static object, function pointers to static
     // functions (several, so a leaked consecutive index is caught), a
     // pointer to an extern object, a string-literal pointer, and a
@@ -9405,8 +9399,8 @@ fn relocated_slots_are_zero_in_relocatable_objects() {
 /// redeclaration denotes the same definition and must not detach it.
 #[test]
 fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
+    use crate::c5::object::elf_abi::SHN_LORESERVE;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    const SHN_LORESERVE: u16 = 0xff00;
     const SRC: &str = "\
         static const unsigned fk[4] __attribute__((__aligned__(1 << 6))) = { 1, 2, 3, 4 }; \
         extern const unsigned pub_fk[4] __attribute__((alias(\"fk\"))); \
@@ -9491,8 +9485,8 @@ fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
 /// of the table.
 #[test]
 fn an_assembly_time_assignment_defines_an_absolute_symbol() {
+    use crate::c5::object::elf_abi::SHN_ABS;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    const SHN_ABS: u16 = 0xfff1;
     const SRC: &str = "\
         asm(\".text\\n\" \
             \".globl real\\n\" \
@@ -9690,8 +9684,8 @@ fn block_scope_static_shadowing_an_extern_binds_locally() {
 /// statements.
 #[test]
 fn code_level_assignment_defines_a_unit_symbol() {
+    use crate::c5::object::elf_abi::SHN_ABS;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
-    const SHN_ABS: u16 = 0xfff1;
     const SRC: &str = "\
         void f(void) { \
           asm(\".pushsection .tgt,\\\"a\\\"\\n\" \
@@ -11462,7 +11456,7 @@ fn switch_table_lands_in_rodata_section_of_object() {
     // The table section: allocated, read-only, non-executable, and a
     // whole number of 8-byte entries covering the 10-case span.
     let tbl = find(".rodata.jump_tables").expect("object lacks the table section");
-    const SHF_ALLOC: u64 = 0x2;
+    use crate::c5::object::elf_abi::SHF_ALLOC;
     assert_eq!(sh_type(tbl), 1, "table section must be SHT_PROGBITS");
     assert_eq!(sh_flags(tbl), SHF_ALLOC, "table must be alloc, read-only");
     let tbl_size = sh_size(tbl);
@@ -11595,7 +11589,7 @@ fn switch_table_pic_object_uses_pcrel_entries() {
     // No absolute relocation anywhere in the object.
     const R_X86_64_64: u32 = 1;
     const R_X86_64_PC32: u32 = 2;
-    const SHT_RELA: u32 = 4;
+    use crate::c5::object::elf_abi::SHT_RELA;
     for i in 0..e_shnum {
         if sh_type(i) != SHT_RELA {
             continue;
@@ -11944,7 +11938,7 @@ fn aarch64_switch_table_lands_in_rodata_section_of_object() {
     let bytes = dense_switch_object(Target::LinuxAarch64, false, true);
     let elf = ElfView::new(&bytes);
     let tbl = elf.find(".rodata.jump_tables").expect("no table section");
-    const SHF_ALLOC: u64 = 0x2;
+    use crate::c5::object::elf_abi::SHF_ALLOC;
     assert_eq!(elf.sh_type(tbl), 1, "table section must be SHT_PROGBITS");
     assert_eq!(
         elf.sh_flags(tbl),

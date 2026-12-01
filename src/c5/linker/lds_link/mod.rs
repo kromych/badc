@@ -30,6 +30,19 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{
+    EM_386, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, PF_R, PF_W, PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME,
+    PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE, PT_PHDR, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
+    SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS, SHF_TLS, SHF_WRITE, SHN_ABS,
+    SHN_COMMON, SHN_UNDEF, SHT_GROUP, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE,
+    SHT_PREINIT_ARRAY, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
+    SHT_SYMTAB_SHNDX, SHT_X86_64_UNWIND, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC,
+    STT_GNU_IFUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT, STV_HIDDEN,
+    STV_INTERNAL, STV_PROTECTED,
+};
+#[cfg(test)]
+use crate::c5::object::elf_abi::{SHT_FINI_ARRAY, SHT_INIT_ARRAY};
+
 mod copies;
 mod dynamic_sections;
 mod eval;
@@ -76,133 +89,19 @@ pub(crate) use preempt::{Reach, reach};
 use sections::is_debug_section;
 
 // ELF constants.
-const SHT_PROGBITS: u32 = 1;
-
-const SHT_SYMTAB: u32 = 2;
-
-const SHT_STRTAB: u32 = 3;
-
-const SHT_RELA: u32 = 4;
 
 /// `R_*_NONE`: recorded under `--emit-relocs`, applies nothing.
 const R_NONE: u32 = 0;
 
-const SHT_NOTE: u32 = 7;
-
-const SHT_NOBITS: u32 = 8;
-
-const SHT_REL: u32 = 9;
-
-#[cfg(test)]
-const SHT_INIT_ARRAY: u32 = 14;
-
-#[cfg(test)]
-const SHT_FINI_ARRAY: u32 = 15;
-
-const SHT_PREINIT_ARRAY: u32 = 16;
-
-const SHT_GROUP: u32 = 17;
-
-const SHT_SYMTAB_SHNDX: u32 = 18;
-
-const SHT_RELR: u32 = 19;
-
 const SHT_LLVM_ADDRSIG: u32 = 0x6fff4c03;
-/// `.deplibs`, which only a link that searches default libraries reads.
-const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6fff4c04;
-
-const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
-
-const SHF_WRITE: u64 = 0x1;
-
-const SHF_ALLOC: u64 = 0x2;
-
-const SHF_EXECINSTR: u64 = 0x4;
-
-const SHF_MERGE: u64 = 0x10;
-
-const SHF_STRINGS: u64 = 0x20;
-
-const SHF_INFO_LINK: u64 = 0x40;
-
-const SHF_LINK_ORDER: u64 = 0x80;
-
-const SHF_GROUP: u64 = 0x200;
-
-const SHF_TLS: u64 = 0x400;
 
 const SHF_EXCLUDE: u64 = 0x8000_0000;
 
 const SHF_GNU_RETAIN: u64 = 0x0020_0000;
 
-const SHN_UNDEF: u16 = 0;
-
-const SHN_ABS: u16 = 0xfff1;
-
-const SHN_COMMON: u16 = 0xfff2;
-
-const STB_LOCAL: u8 = 0;
-
-const STB_GLOBAL: u8 = 1;
-
-const STB_WEAK: u8 = 2;
-
-const STT_NOTYPE: u8 = 0;
-
-const STT_OBJECT: u8 = 1;
-
-const STT_FUNC: u8 = 2;
-
-const STT_SECTION: u8 = 3;
-
-const STT_FILE: u8 = 4;
-
 const STT_COMMON: u8 = 5;
 
-const STT_TLS: u8 = 6;
-
-const STT_GNU_IFUNC: u8 = 10;
-
-const STV_DEFAULT: u8 = 0;
-
-const STV_INTERNAL: u8 = 1;
-
-const STV_HIDDEN: u8 = 2;
-
-const STV_PROTECTED: u8 = 3;
-
-const PT_LOAD: u32 = 1;
-
-const PT_DYNAMIC: u32 = 2;
-
-const PT_INTERP: u32 = 3;
-
-const PT_PHDR: u32 = 6;
-
-const PT_NOTE: u32 = 4;
-const PT_TLS: u32 = 7;
-
-const PT_GNU_EH_FRAME: u32 = 0x6474e550;
-
-const PT_GNU_STACK: u32 = 0x6474e551;
-
 const PT_GNU_PROPERTY: u32 = 0x6474e553;
-
-const PF_X: u32 = 1;
-
-const PF_W: u32 = 2;
-
-const PF_R: u32 = 4;
-
-const ET_EXEC: u16 = 2;
-
-const ET_DYN: u16 = 3;
-
-const EM_386: u16 = 3;
-
-const EM_X86_64: u16 = 62;
-
-const EM_AARCH64: u16 = 183;
 
 /// ELF class an emulation's machine is linked at. Only i386 among the
 /// machines badc targets is ELF32.

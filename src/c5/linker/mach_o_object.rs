@@ -13,6 +13,10 @@
 //! names ([`crate::c5::mach_o_name::name`]), which the writer spells
 //! back.
 
+use crate::c5::object::elf_abi::{
+    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STV_DEFAULT, STV_HIDDEN,
+};
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -29,7 +33,7 @@ use super::link_err;
 use super::object::{
     CompactUnwindEntry, EhFrameInput, EhFrameInputField, InitTable, InitTarget, InputSection,
     NativeInitFunc, NativeMachine, NativeObject, NativeReloc, NativeSymSection, NativeSymbol,
-    STT_FUNC, STT_NOTYPE, STT_OBJECT, SectionFamily, SymRef,
+    SectionFamily, SymRef,
 };
 use crate::c5::diag::Code;
 
@@ -80,12 +84,6 @@ const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u8 = 6;
 const ARM64_RELOC_ADDEND: u8 = 10;
 
 const R_SCATTERED: u32 = 0x8000_0000;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
-const STV_DEFAULT: u8 = 0;
-const STV_HIDDEN: u8 = 2;
 
 /// True when `bytes` is a 64-bit little-endian Mach-O relocatable.
 /// A Mach-O image (`MH_EXECUTE` / `MH_DYLIB`) and a fat archive both

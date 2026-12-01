@@ -3,6 +3,8 @@
 //! `__patchable_function_entries` records, the `__fentry__` / `mcount`
 //! calls and the `__mcount_loc` table.
 
+use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_LINK_ORDER, SHF_WRITE, STT_FUNC, STT_SECTION};
+
 use crate::c5::linker::relocatable::{
     EtRel, EtSection, EtSym, EtSymRef, RelinkOptions, link_relocatable, parse_et_rel,
 };
@@ -19,14 +21,9 @@ const SRC: &str = "int counter;\n\
                    __attribute__((patchable_function_entry(2,1))) int five(void) { return 5; }\n\
                    __attribute__((patchable_function_entry(0))) int eight(void) { return 8; }\n";
 
-const SHF_WRITE: u64 = 0x1;
-const SHF_ALLOC: u64 = 0x2;
-const SHF_LINK_ORDER: u64 = 0x80;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PLT32: u32 = 4;
 const R_AARCH64_ABS64: u32 = 257;
-const STT_SECTION: u8 = 3;
-const STT_FUNC: u8 = 2;
 const X86_NOP: u8 = 0x90;
 const A64_NOP: [u8; 4] = 0xd503_201fu32.to_le_bytes();
 

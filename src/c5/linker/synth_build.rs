@@ -32,6 +32,7 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{STB_GNU_UNIQUE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STV_PROTECTED};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -57,7 +58,7 @@ use crate::c5::program::{CodeReloc, DataReloc, ExportedFunction, Program};
 use super::link::{
     DataAbsReloc, DebugTextReloc, MergedNative, MergedTarget, PltTrampoline, exports_definition,
 };
-use super::object::{NativeMachine, NativeSymSection, STT_FUNC, STT_OBJECT};
+use super::object::{NativeMachine, NativeSymSection};
 use super::{internal_err, link_err};
 
 /// The tag this module's diagnostics carry.
@@ -422,11 +423,11 @@ fn synth_program_and_build(
             .map(|a| (a.name.clone(), a.target.clone()))
             .collect(),
         protected_exports: (merged.defined.iter())
-            .filter(|(_, sym)| sym.visibility == super::object::STV_PROTECTED)
+            .filter(|(_, sym)| sym.visibility == STV_PROTECTED)
             .map(|(name, _)| name.clone())
             .collect(),
         unique_symbols: (merged.symbols.iter())
-            .filter(|s| s.info >> 4 == super::object::STB_GNU_UNIQUE)
+            .filter(|s| s.info >> 4 == STB_GNU_UNIQUE)
             .map(|s| s.name.clone())
             .collect(),
         image_symbols: (merged.symbols.iter())
@@ -697,7 +698,7 @@ fn function_table(merged: &MergedNative, pc_to_native: PcMap) -> FunctionTable {
     // no function.
     let bound = |name: &str, sym: &super::link::MergedSymbol| {
         let bare = (name.strip_prefix("__start_")).or_else(|| name.strip_prefix("__stop_"));
-        sym.kind == super::object::STT_NOTYPE
+        sym.kind == STT_NOTYPE
             && sym.size == 0
             && bare.is_some_and(|b| merged.named_code_sections.iter().any(|n| n.name == b))
     };
@@ -2086,7 +2087,7 @@ mod tests {
                 section: NativeSymSection::Text,
                 value: 0,
                 size: 8,
-                kind: crate::c5::linker::object::STT_FUNC,
+                kind: STT_FUNC,
                 visibility: 0,
                 weak: false,
             },
@@ -2342,7 +2343,7 @@ mod tests {
                 section: NativeSymSection::Text,
                 value: 0x40,
                 size: 16,
-                kind: crate::c5::linker::object::STT_FUNC,
+                kind: STT_FUNC,
                 visibility: 0,
                 weak: false,
             },
@@ -2353,7 +2354,7 @@ mod tests {
                 section: NativeSymSection::Data,
                 value: 0,
                 size: 4,
-                kind: crate::c5::linker::object::STT_OBJECT,
+                kind: STT_OBJECT,
                 visibility: 0,
                 weak: false,
             },
@@ -2391,7 +2392,7 @@ mod tests {
                 section: NativeSymSection::Text,
                 value: 0x40,
                 size: 16,
-                kind: crate::c5::linker::object::STT_FUNC,
+                kind: STT_FUNC,
                 visibility: 0,
                 weak: false,
             },
@@ -2402,7 +2403,7 @@ mod tests {
                 section: NativeSymSection::Data,
                 value: 0,
                 size: 4,
-                kind: crate::c5::linker::object::STT_OBJECT,
+                kind: STT_OBJECT,
                 visibility: 0,
                 weak: false,
             },
@@ -2438,7 +2439,7 @@ mod tests {
                     section: NativeSymSection::Text,
                     value: (i * 8) as u64,
                     size: 8,
-                    kind: crate::c5::linker::object::STT_FUNC,
+                    kind: STT_FUNC,
                     visibility: 0,
                     weak: false,
                 },

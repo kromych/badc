@@ -1698,10 +1698,8 @@ fn asm_emit(
 #[test]
 fn a_g_section_joins_its_section_group() {
     use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, Elf64Sym, read_struct};
+    use crate::c5::object::elf_abi::{SHF_GROUP, SHT_GROUP, SHT_SYMTAB};
     use crate::{CompileOptions, NativeOptions, OutputKind, emit_native_with_options};
-    const SHT_SYMTAB: u32 = 2;
-    const SHT_GROUP: u32 = 17;
-    const SHF_GROUP: u64 = 0x200;
     let src = ".section .bss.u,\"awG\",@nobits,u,comdat\n.weak u\nu:\n.zero 4\n\
                .section .text.t,\"axG\",@progbits,t,comdat\n.globl t\nt:\ncall ext\nret\n\
                .section .rodata.g,\"aG\",@progbits,grp\n.long 1\n\
@@ -1775,8 +1773,7 @@ fn a_g_section_joins_its_section_group() {
 #[test]
 fn inline_asm_global_directive_declares_an_undefined_symbol() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_GLOBAL: u8 = 1;
-    const STT_NOTYPE: u8 = 0;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // A `.global` in the instruction stream of an ordinary extended asm,
     // naming a symbol the unit does not define. GNU as 2.46.1 for
     //     .global __SCK__xen_hypercall
@@ -2014,8 +2011,7 @@ fn aarch64_symbol_operand_layout_expression_is_refused() {
 #[test]
 fn inline_asm_global_directive_binds_a_code_stream_label() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_GLOBAL: u8 = 1;
-    const STT_NOTYPE: u8 = 0;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // `.global` naming a label the same template defines. GNU as 2.46.1 for
     //     .global my_alias
     //     my_alias:
@@ -2052,7 +2048,7 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
     // `.type` and `.size` reach the same label. GNU as 2.46.1 for
     //     .global my_fn / .type my_fn, @function / .size my_fn, 3 / my_fn:
     // gives STT_FUNC STB_GLOBAL, value 0 in `.text`, size 3.
-    const STT_FUNC: u8 = 2;
+    use crate::c5::object::elf_abi::STT_FUNC;
     let typed = asm_obj(
         "void f(void) { __asm__ volatile(\".global my_fn\\n\\t\" \
          \".type my_fn, @function\\n\\t.size my_fn, 3\\n\\t\" \
@@ -2095,8 +2091,8 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
+    use crate::c5::object::elf_abi::STB_WEAK;
     use crate::c5::object::elf_reloc_types::R_X86_64_PLT32;
-    const STB_WEAK: u8 = 2;
     // A weak definition never satisfies a branch in place: the link may
     // bind another one. GNU as 2.46.1 for the stream this template pastes
     // keeps `e9 00000000` / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4`
@@ -2204,8 +2200,7 @@ fn x86_template_stream_branches_relax_to_rel8() {
 #[test]
 fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     use crate::c5::linker::relocatable::EtSymRef;
-    const STB_LOCAL: u8 = 0;
-    const STT_OBJECT: u8 = 1;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     // A set label defined in one `asm()` and sized with `. - name` in
     // another, after a third has appended to it. GNU as 2.46.1 for the same
     // three statements emits `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00

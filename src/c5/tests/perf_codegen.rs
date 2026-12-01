@@ -10450,8 +10450,7 @@ fn no_section_reference_lands_ahead_of_a_mergeable_element() {
     const SRC: &str = "double scale(double x) { return x * 3.14159 + 0.1; }\n\
 float shrink(float x) { return x * 0.3f; }\n";
     use crate::c5::linker::relocatable::{EtSymRef, parse_et_rel};
-    const SHF_MERGE: u64 = 0x10;
-    const STT_SECTION: u8 = 3;
+    use crate::c5::object::elf_abi::{SHF_MERGE, STT_SECTION};
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let obj = parse_et_rel(&object_at(SRC, target, true), "a.o").expect("parse");
         let mut literal_refs = 0;

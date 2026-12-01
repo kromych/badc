@@ -11,6 +11,8 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::GRP_COMDAT;
+
 use alloc::format;
 use alloc::vec::Vec;
 use hashbrown::{HashMap, HashSet};
@@ -25,8 +27,6 @@ pub(crate) const IMAGE_COMDAT_SELECT_ANY: u8 = 2;
 const IMAGE_COMDAT_SELECT_SAME_SIZE: u8 = 3;
 const IMAGE_COMDAT_SELECT_EXACT_MATCH: u8 = 4;
 const IMAGE_COMDAT_SELECT_LARGEST: u8 = 6;
-
-pub const GRP_COMDAT: u32 = 1;
 
 /// `(object index, section index within that object)`.
 pub type SecId = (usize, usize);

@@ -11,10 +11,10 @@ use crate::c5::linker::object::{
     Elf32Ehdr, Elf32Rel, Elf32Rela, Elf32Shdr, Elf32Sym, Elf64Ehdr, Elf64Rel, Elf64Shdr, ElfClass,
     elf_reloc_desc, elf_reloc_field_width, implicit_addend, read_struct, section_align_fault,
 };
-use crate::c5::object::elf_class::{
-    Elf64Rela, Elf64Sym, R_NONE, SHN_XINDEX, SHT_GROUP, SHT_NOBITS, SHT_REL, SHT_RELA, SHT_STRTAB,
-    SHT_SYMTAB, SHT_SYMTAB_SHNDX,
+use crate::c5::object::elf_abi::{
+    SHN_XINDEX, SHT_GROUP, SHT_NOBITS, SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX,
 };
+use crate::c5::object::elf_class::{Elf64Rela, Elf64Sym, R_NONE};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;

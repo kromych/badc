@@ -34,6 +34,7 @@ pub(crate) mod dwarf_reloc;
 pub(crate) mod eh_frame;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf;
+pub(crate) mod elf_abi;
 pub(crate) mod elf_class;
 #[cfg(feature = "native-emit")]
 pub(crate) mod elf_reloc;

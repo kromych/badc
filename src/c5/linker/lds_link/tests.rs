@@ -1,12 +1,19 @@
 use super::inputs::RawReloc;
 use super::*;
 use crate::c5::linker::default_script::default_script;
+use crate::c5::linker::dynamic;
 use crate::c5::linker::lds::parse_linker_script;
 use crate::c5::linker::object::DynamicImage;
 use crate::c5::linker::object::{Elf32Shdr, Elf64Shdr, read_struct};
 use crate::c5::linker::zkeyword::{ZKeywords, parse_z_keyword};
-use crate::c5::linker::{comdat, dynamic};
 use crate::c5::object::eh_frame;
+use crate::c5::object::elf_abi::{
+    DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS, DT_FLAGS_1, DT_HASH, DT_INIT_ARRAY,
+    DT_INIT_ARRAYSZ, DT_JMPREL, DT_NEEDED, DT_NULL, DT_PLTGOT, DT_PLTREL, DT_PLTRELSZ, DT_RELA,
+    DT_RELR, DT_RELRENT, DT_RELRSZ, DT_SONAME, DT_STRSZ, DT_STRTAB, DT_SYMBOLIC, DT_SYMENT,
+    DT_SYMTAB, DT_VERSYM, GRP_COMDAT, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERSYM,
+    SHT_HASH,
+};
 use crate::c5::object::elf_class::Elf64Sym;
 use crate::c5::object::elf_reloc_types as rt;
 use crate::c5::object::elf_reloc_types::GOT_BASE_SYMBOL as GOT_SYMBOL;
@@ -413,7 +420,7 @@ fn image_dynsyms(image: &[u8]) -> Vec<(String, u64, u16)> {
     let sh = |i: usize| -> Elf64Shdr { read_struct(image, shoff + i * 64).unwrap() };
     for i in 1..shnum {
         let h = sh(i);
-        if h.sh_type != dynamic::SHT_DYNSYM {
+        if h.sh_type != SHT_DYNSYM {
             continue;
         }
         let strh = sh(h.sh_link as usize);
@@ -2331,12 +2338,12 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
             .find(|s| s.0 == n)
             .unwrap_or_else(|| panic!("{n} in output"))
     };
-    assert_eq!(sec(".dynsym").1, dynamic::SHT_DYNSYM);
-    assert_eq!(sec(".hash").1, dynamic::SHT_HASH);
+    assert_eq!(sec(".dynsym").1, SHT_DYNSYM);
+    assert_eq!(sec(".hash").1, SHT_HASH);
     assert_eq!(sec(".gnu.hash").1, dynamic::SHT_GNU_HASH);
-    assert_eq!(sec(".gnu.version").1, dynamic::SHT_GNU_VERSYM);
-    assert_eq!(sec(".gnu.version_d").1, dynamic::SHT_GNU_VERDEF);
-    assert_eq!(sec(".dynamic").1, dynamic::SHT_DYNAMIC);
+    assert_eq!(sec(".gnu.version").1, SHT_GNU_VERSYM);
+    assert_eq!(sec(".gnu.version_d").1, SHT_GNU_VERDEF);
+    assert_eq!(sec(".dynamic").1, SHT_DYNAMIC);
 
     // `.dynsym`: the null entry, the two exported names, and the
     // symbol naming the version. `internal_helper` is local.
@@ -2406,23 +2413,23 @@ VERSION { LINUX_2.6 { global: __vdso_time; time; local: *; }; }
             )
         })
         .collect();
-    assert_eq!(tags.get(&dynamic::DT_HASH), Some(&sec(".hash").2));
+    assert_eq!(tags.get(&DT_HASH), Some(&sec(".hash").2));
     assert_eq!(tags.get(&dynamic::DT_GNU_HASH), Some(&sec(".gnu.hash").2));
-    assert_eq!(tags.get(&dynamic::DT_SYMTAB), Some(&sec(".dynsym").2));
-    assert_eq!(tags.get(&dynamic::DT_STRTAB), Some(&sec(".dynstr").2));
-    assert_eq!(tags.get(&dynamic::DT_STRSZ), Some(&sec(".dynstr").3));
-    assert_eq!(tags.get(&dynamic::DT_SYMENT), Some(&24));
-    assert_eq!(tags.get(&dynamic::DT_VERSYM), Some(&sec(".gnu.version").2));
+    assert_eq!(tags.get(&DT_SYMTAB), Some(&sec(".dynsym").2));
+    assert_eq!(tags.get(&DT_STRTAB), Some(&sec(".dynstr").2));
+    assert_eq!(tags.get(&DT_STRSZ), Some(&sec(".dynstr").3));
+    assert_eq!(tags.get(&DT_SYMENT), Some(&24));
+    assert_eq!(tags.get(&DT_VERSYM), Some(&sec(".gnu.version").2));
     assert_eq!(
         tags.get(&dynamic::DT_VERDEF),
         Some(&sec(".gnu.version_d").2)
     );
     assert_eq!(tags.get(&dynamic::DT_VERDEFNUM), Some(&2));
-    assert_eq!(tags.get(&dynamic::DT_SYMBOLIC), Some(&0));
-    assert_eq!(tags.get(&dynamic::DT_FLAGS), Some(&dynamic::DF_SYMBOLIC));
-    assert!(tags.contains_key(&dynamic::DT_NULL));
+    assert_eq!(tags.get(&DT_SYMBOLIC), Some(&0));
+    assert_eq!(tags.get(&DT_FLAGS), Some(&dynamic::DF_SYMBOLIC));
+    assert!(tags.contains_key(&DT_NULL));
     // DT_SONAME names the soname's offset in .dynstr.
-    let soname_off = *tags.get(&dynamic::DT_SONAME).expect("DT_SONAME") as usize;
+    let soname_off = *tags.get(&DT_SONAME).expect("DT_SONAME") as usize;
     assert_eq!(
         strz(dynstr, soname_off),
         "linux-vdso.so.1",
@@ -2533,9 +2540,9 @@ fn scriptless_shared_link_uses_the_default_script() {
             )
         })
         .collect();
-    assert_eq!(tags.get(&dynamic::DT_RELR), Some(&sec(".relr.dyn").2));
-    assert_eq!(tags.get(&dynamic::DT_RELRSZ), Some(&sec(".relr.dyn").3));
-    assert_eq!(tags.get(&dynamic::DT_RELRENT), Some(&8));
+    assert_eq!(tags.get(&DT_RELR), Some(&sec(".relr.dyn").2));
+    assert_eq!(tags.get(&DT_RELRSZ), Some(&sec(".relr.dyn").3));
+    assert_eq!(tags.get(&DT_RELRENT), Some(&8));
     assert_eq!(tags.get(&dynamic::DT_GNU_HASH), Some(&sec(".gnu.hash").2));
     // The writable group gets its own PT_LOAD and a PT_DYNAMIC.
     let phdrs = image_phdrs(&res.image);
@@ -2797,7 +2804,7 @@ fn only_a_pie_link_carries_df_1_pie() {
         let res = link_with_script(&script, objs, &opts).expect("links");
         let flags_1 = dyn_tags(&res.image)
             .into_iter()
-            .find(|&(t, _)| t == dynamic::DT_FLAGS_1)
+            .find(|&(t, _)| t == DT_FLAGS_1)
             .map(|(_, v)| v);
         assert_eq!(flags_1, want, "shared={shared}");
     }
@@ -2840,8 +2847,8 @@ fn loader_keywords_record_their_dynamic_flags() {
                 .map(|(_, v)| v)
         };
         let flags = dynamic::DF_BIND_NOW | dynamic::DF_ORIGIN;
-        assert_eq!(tag(dynamic::DT_FLAGS), Some(flags), "shared={shared}");
-        assert_eq!(tag(dynamic::DT_FLAGS_1), Some(flags_1), "shared={shared}");
+        assert_eq!(tag(DT_FLAGS), Some(flags), "shared={shared}");
+        assert_eq!(tag(DT_FLAGS_1), Some(flags_1), "shared={shared}");
     }
 }
 
@@ -2856,10 +2863,10 @@ fn an_executable_takes_dt_debug_and_a_shared_object_does_not() {
         opts.shared = shared;
         let res = link_with_script(&script, objs, &opts).expect("links");
         let tags = dyn_tags(&res.image);
-        let debug = tags.iter().find(|&&(t, _)| t == dynamic::DT_DEBUG);
+        let debug = tags.iter().find(|&&(t, _)| t == DT_DEBUG);
         assert_eq!(
             debug,
-            (!shared).then_some(&(dynamic::DT_DEBUG, 0)),
+            (!shared).then_some(&(DT_DEBUG, 0)),
             "shared={shared}"
         );
     }
@@ -2925,7 +2932,7 @@ fn a_shared_library_input_records_a_dependency() {
     let res = link_with_script(&script, objs, &opts).expect("links");
     let needed: Vec<String> = dyn_tags(&res.image)
         .iter()
-        .filter(|&&(t, _)| t == dynamic::DT_NEEDED)
+        .filter(|&&(t, _)| t == DT_NEEDED)
         .map(|&(_, v)| dynstr_at(&res.image, v))
         .collect();
     assert_eq!(
@@ -3039,10 +3046,10 @@ fn an_import_is_called_through_a_lazy_plt_entry_and_loaded_through_a_got_slot() 
     let tags = dyn_tags(img);
     let tag = |t: u64| tags.iter().find(|e| e.0 == t).map(|e| e.1);
     let (relaplt_addr, _) = image_section(img, ".rela.plt");
-    assert_eq!(tag(dynamic::DT_PLTGOT), Some(gotplt));
-    assert_eq!(tag(dynamic::DT_JMPREL), Some(relaplt_addr));
-    assert_eq!(tag(dynamic::DT_PLTRELSZ), Some(24));
-    assert_eq!(tag(dynamic::DT_PLTREL), Some(dynamic::DT_RELA));
+    assert_eq!(tag(DT_PLTGOT), Some(gotplt));
+    assert_eq!(tag(DT_JMPREL), Some(relaplt_addr));
+    assert_eq!(tag(DT_PLTRELSZ), Some(24));
+    assert_eq!(tag(DT_PLTREL), Some(DT_RELA));
 }
 
 /// A shared object's reference that would need the imported object copied
@@ -3330,7 +3337,7 @@ fn a_displaced_groups_fde_leaves_the_frame_table() {
             .sec(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, &eh)
             .reloc(1, 0x20, target, rt::R_X86_64_PC32, 0)
             .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
-            .group(comdat::GRP_COMDAT, 0, &[0])
+            .group(GRP_COMDAT, 0, &[0])
             .build(EM_X86_64);
         parse_lds_object(path, obj).expect("parses")
     };
@@ -4727,7 +4734,7 @@ VERSION { LINUX_2.6 { global: exported; local: *; }; }
             u32::from_le_bytes(e[0..4].try_into().unwrap()) as u64,
             u32::from_le_bytes(e[4..8].try_into().unwrap()) as u64,
         );
-        if t == dynamic::DT_SYMENT {
+        if t == DT_SYMENT {
             syment = Some(v);
         }
     }
@@ -4903,7 +4910,7 @@ fn a_comdat_group_is_kept_once_per_signature() {
         .sec(".rodata.aaa", SHT_PROGBITS, SHF_ALLOC, 4, &[0xa2; 4])
         .sym("sig", STB_WEAK, STT_FUNC, 0, 0, 4)
         .sym("aonly", STB_GLOBAL, STT_OBJECT, 1, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0, 1])
+        .group(GRP_COMDAT, 0, &[0, 1])
         .build(EM_X86_64);
     let b = TestObj::new()
         .sec(
@@ -4923,7 +4930,7 @@ fn a_comdat_group_is_kept_once_per_signature() {
         )
         .sym("sig", STB_WEAK, STT_FUNC, 0, 0, 8)
         .sym("bonly", STB_GLOBAL, STT_OBJECT, 2, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0, 1, 2])
+        .group(GRP_COMDAT, 0, &[0, 1, 2])
         .build(EM_X86_64);
     let res = link_group(alloc::vec![a, b], &LdsOptions::default()).expect("links");
     assert!(
@@ -4983,10 +4990,7 @@ fn a_group_without_grp_comdat_is_not_deduplicated() {
         "{e}"
     );
     let res = link_group(
-        alloc::vec![
-            unit(comdat::GRP_COMDAT, 0xa1),
-            unit(comdat::GRP_COMDAT, 0xb1)
-        ],
+        alloc::vec![unit(GRP_COMDAT, 0xa1), unit(GRP_COMDAT, 0xb1)],
         &LdsOptions::default(),
     )
     .expect("the same objects with GRP_COMDAT set link");
@@ -5008,7 +5012,7 @@ fn a_reference_into_a_dropped_group_resolves_by_name_or_is_reported() {
             &[0xa1; 8],
         )
         .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
-        .group(comdat::GRP_COMDAT, 0, &[0])
+        .group(GRP_COMDAT, 0, &[0])
         .build(EM_X86_64);
     // Symtab: null, section symbols 1..=3, then f(4), bloc(5).
     let b = |sym: u32, refsec: &str, flags: u64| {
@@ -5023,7 +5027,7 @@ fn a_reference_into_a_dropped_group_resolves_by_name_or_is_reported() {
             .sec(refsec, SHT_PROGBITS, flags, 8, &[0u8; 8])
             .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
             .sym("bloc", STB_LOCAL, STT_NOTYPE, 0, 4, 0)
-            .group(comdat::GRP_COMDAT, 0, &[0])
+            .group(GRP_COMDAT, 0, &[0])
             .reloc(1, 0, sym, rt::R_X86_64_64, 0)
             .build(EM_X86_64)
     };
@@ -5104,7 +5108,7 @@ fn gnu_linkonce_sections_deduplicate_by_section_name() {
             &[0xc1; 4],
         )
         .sym("foo", STB_GLOBAL, STT_FUNC, 0, 0, 4)
-        .group(comdat::GRP_COMDAT, 0, &[0])
+        .group(GRP_COMDAT, 0, &[0])
         .build(EM_X86_64);
     let e = link_group(
         alloc::vec![linkonce(0xa1, "aonly_lo"), grouped],
@@ -5157,7 +5161,7 @@ fn a_dropped_group_member_is_no_garbage_collection_root() {
         if refs_only {
             o = o.sym("only", STB_GLOBAL, STT_FUNC, 1, 0, 8);
         }
-        o = o.group(comdat::GRP_COMDAT, 0, &[0]);
+        o = o.group(GRP_COMDAT, 0, &[0]);
         if refs_only {
             o = o.reloc(0, 0, 5, rt::R_X86_64_64, 0);
         }
@@ -5203,7 +5207,7 @@ fn an_fde_for_a_dropped_group_member_is_dropped() {
             )
             .sec(".eh_frame", SHT_PROGBITS, SHF_ALLOC, 8, &eh)
             .sym("f", STB_WEAK, STT_FUNC, 0, 0, 8)
-            .group(comdat::GRP_COMDAT, 0, &[0])
+            .group(GRP_COMDAT, 0, &[0])
             .reloc(1, 0x20, 1, rt::R_X86_64_PC32, 0)
             .build(EM_X86_64)
     };
@@ -5241,12 +5245,12 @@ fn an_elf32_group_parses_and_deduplicates() {
             )
             .sym(thunk, STB_GLOBAL, STT_FUNC, 1, 0, 4)
             .vis(2)
-            .group(comdat::GRP_COMDAT, 0, &[1])
+            .group(GRP_COMDAT, 0, &[1])
             .build_class(EM_386, ElfClass::Elf32, false)
     };
     let parsed = parse_lds_object("a.o", unit(0xa1)).expect("parses");
     assert_eq!(parsed.groups.len(), 1);
-    assert_eq!(parsed.groups[0].flags, comdat::GRP_COMDAT);
+    assert_eq!(parsed.groups[0].flags, GRP_COMDAT);
     assert_eq!(parsed.groups[0].signature, thunk);
     assert_eq!(
         parsed.sections[parsed.groups[0].members[0]].name,
@@ -6504,7 +6508,7 @@ fn a_position_dependent_executable_imports_from_a_shared_library() {
     let img = &res.image;
     assert_eq!(u16::from_le_bytes([img[16], img[17]]), ET_EXEC);
     let tags = dyn_tags(img);
-    assert!(tags.iter().any(|t| t.0 == dynamic::DT_NEEDED), "{tags:?}");
+    assert!(tags.iter().any(|t| t.0 == DT_NEEDED), "{tags:?}");
     let (_, relaplt) = image_section(img, ".rela.plt");
     let slot = rela_entries(&relaplt)[0].0;
     let (plt_addr, plt) = image_section(img, ".plt");
@@ -7224,9 +7228,7 @@ fn init_fini_user(pre: bool) -> Vec<u8> {
 #[test]
 fn dynamic_tags_name_the_init_and_fini_functions_ahead_of_the_arrays() {
     use dynamic::{
-        DT_FINI, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_GNU_HASH, DT_HASH, DT_INIT, DT_INIT_ARRAY,
-        DT_INIT_ARRAYSZ, DT_NEEDED, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_RUNPATH, DT_SONAME,
-        DT_SYMBOLIC,
+        DT_FINI, DT_GNU_HASH, DT_INIT, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, DT_RUNPATH,
     };
     let script = parse_linker_script(&default_script(true)).expect("parses");
     let link = |pre: bool, opts: LdsOptions| {
@@ -7880,9 +7882,9 @@ fn z_lazy_is_taken_and_the_later_of_it_and_z_now_stands() {
         opts.take_z_keywords(&z).expect("the engine takes them");
         let res = link_with_script(&script, objs, &opts).expect("links");
         let tag = |want: u64| (dyn_tags(&res.image).into_iter()).find(|&(t, _)| t == want);
-        let flags = tag(dynamic::DT_FLAGS).map(|t| t.1 & dynamic::DF_BIND_NOW);
+        let flags = tag(DT_FLAGS).map(|t| t.1 & dynamic::DF_BIND_NOW);
         assert_eq!(flags, now.then_some(dynamic::DF_BIND_NOW), "{keywords:?}");
-        let flags_1 = tag(dynamic::DT_FLAGS_1).map_or(0, |t| t.1 & dynamic::DF_1_NOW);
+        let flags_1 = tag(DT_FLAGS_1).map_or(0, |t| t.1 & dynamic::DF_1_NOW);
         assert_eq!(flags_1 != 0, now, "{keywords:?}");
     }
 }

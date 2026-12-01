@@ -3,6 +3,15 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{
+    ELFOSABI_GNU, EM_386, EM_AARCH64, EM_X86_64, ET_REL, GRP_COMDAT, NT_GNU_PROPERTY_TYPE_0,
+    SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
+    SHF_TLS, SHF_WRITE, SHN_ABS, SHN_COMMON, SHN_LORESERVE, SHN_UNDEF, SHT_FINI_ARRAY, SHT_GROUP,
+    SHT_INIT_ARRAY, SHT_LLVM_DEPENDENT_LIBRARIES, SHT_NOBITS, SHT_NOTE, SHT_PREINIT_ARRAY,
+    SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL,
+    STB_WEAK, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT,
+};
+
 use crate::c5::diag::Code;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -57,23 +66,6 @@ use super::elf_reloc_types::{
 
 const ELF_DATA_LSB: u8 = 1;
 const ELF_VERSION_CURRENT: u8 = 1;
-const ET_REL: u16 = 1;
-const EM_386: u16 = 3;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_REL: u32 = 9;
-const SHT_NOTE: u32 = 7;
-const SHT_NOBITS: u32 = 8;
-const SHT_INIT_ARRAY: u32 = 14;
-const SHT_FINI_ARRAY: u32 = 15;
-const SHT_PREINIT_ARRAY: u32 = 16;
-const SHT_GROUP: u32 = 17;
-const GRP_COMDAT: u32 = 1;
-const SHT_LLVM_DEPENDENT_LIBRARIES: u32 = 0x6fff_4c04;
 
 // `.note.badc` record types and the `desc` each one carries. The linker
 // parses them back; a record with an empty payload is not emitted.
@@ -165,35 +157,9 @@ fn asm_section_err(name: &str, what: &str) -> C5Error {
     )
 }
 
-const SHF_WRITE: u64 = 0x1;
-const SHF_ALLOC: u64 = 0x2;
-const SHF_EXECINSTR: u64 = 0x4;
-const SHF_MERGE: u64 = 0x10;
-const SHF_STRINGS: u64 = 0x20;
-const SHF_INFO_LINK: u64 = 0x40;
-const SHF_LINK_ORDER: u64 = 0x80;
-const SHF_GROUP: u64 = 0x200;
-const SHF_TLS: u64 = 0x400;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
-const STB_GNU_UNIQUE: u8 = 10;
-const ELFOSABI_GNU: u8 = 3;
-const SHN_COMMON: u16 = 0xfff2;
-const STV_DEFAULT: u8 = 0;
 /// The AArch64 ELF `st_other` flag of a function that may follow a variant
 /// procedure call standard (AAELF64, Symbol Table).
 pub(crate) const STO_AARCH64_VARIANT_PCS: u8 = 0x80;
-const STT_NOTYPE: u8 = 0;
-const STT_OBJECT: u8 = 1;
-const STT_FUNC: u8 = 2;
-const STT_FILE: u8 = 4;
-const STT_SECTION: u8 = 3;
-const STT_TLS: u8 = 6;
-const SHN_UNDEF: u16 = 0;
-const SHN_LORESERVE: u16 = 0xff00;
-const SHN_ABS: u16 = 0xfff1;
 
 const ELF64_RELA_SIZE: usize = 24;
 
@@ -5379,7 +5345,6 @@ fn pack_sym_info(bind: u8, ty: u8) -> u8 {
     (bind << 4) | (ty & 0xf)
 }
 
-const NT_GNU_PROPERTY_TYPE_0: u32 = 5;
 const GNU_PROPERTY_AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
 const GNU_PROPERTY_AARCH64_FEATURE_1_BTI: u32 = 1 << 0;
 const GNU_PROPERTY_AARCH64_FEATURE_1_PAC: u32 = 1 << 1;

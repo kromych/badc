@@ -10,6 +10,7 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -24,8 +25,8 @@ use super::lds_link::{
     LdsEmit, LdsObject, LdsOptions, OrphanHandling, SharedInput, parse_lds_object,
 };
 use super::relocatable::{
-    DiscardLocals, EM_386, EM_AARCH64, EM_X86_64, EtRel, LdScript, RelinkOptions, link_relocatable,
-    link_relocatable_with_map, parse_et_rel, parse_module_script,
+    DiscardLocals, EtRel, LdScript, RelinkOptions, link_relocatable, link_relocatable_with_map,
+    parse_et_rel, parse_module_script,
 };
 use super::zkeyword::{ZKeyword, ZKeywords, parse_z_keyword};
 use crate::c5::codegen::BuildId;
@@ -1139,7 +1140,7 @@ fn built_for(path: &Path, machine: u16) -> bool {
 
 /// True when the bytes are an ELF shared object.
 fn is_shared_object(bytes: &[u8]) -> bool {
-    const ET_DYN: u16 = 3;
+    use crate::c5::object::elf_abi::ET_DYN;
     bytes.len() >= 18
         && bytes.starts_with(b"\x7fELF")
         && u16::from_le_bytes([bytes[16], bytes[17]]) == ET_DYN

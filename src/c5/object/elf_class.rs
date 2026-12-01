@@ -103,17 +103,6 @@ impl ElfClass {
     }
 }
 
-/// Section types (gABI 4.1 `sh_type`) a relocatable object's reader consumes.
-pub(crate) const SHT_SYMTAB: u32 = 2;
-pub(crate) const SHT_STRTAB: u32 = 3;
-pub(crate) const SHT_RELA: u32 = 4;
-pub(crate) const SHT_NOBITS: u32 = 8;
-pub(crate) const SHT_REL: u32 = 9;
-pub(crate) const SHT_GROUP: u32 = 17;
-pub(crate) const SHT_SYMTAB_SHNDX: u32 = 18;
-/// The section index that defers to the `SHT_SYMTAB_SHNDX` table, and in
-/// `e_shstrndx` to section 0's `sh_link`.
-pub(crate) const SHN_XINDEX: u16 = 0xffff;
 /// The relocation type that touches nothing, on every machine.
 pub(crate) const R_NONE: u32 = 0;
 

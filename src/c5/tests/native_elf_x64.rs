@@ -9,6 +9,10 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+use crate::c5::object::elf_abi::{
+    PF_X, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_STRTAB, SHT_SYMTAB,
+};
+
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
@@ -565,7 +569,7 @@ fn inline_asm_align_beyond_section_default_accepted() {
     let rd_u64 = |o: usize| u64::from_le_bytes(bytes[o..o + 8].try_into().unwrap());
     let e_phoff = rd_u64(0x20) as usize;
     let e_phnum = rd_u16(0x38) as usize;
-    const PF_X: u32 = 1;
+    use crate::c5::object::elf_abi::PF_X;
     let mut exec_seen = false;
     for i in 0..e_phnum {
         let ph = e_phoff + i * 56;
@@ -589,11 +593,9 @@ fn inline_asm_align_beyond_section_default_accepted() {
 /// host glibc actually resolves a versioned default.
 #[test]
 fn versioned_import_emits_gnu_version_section_headers() {
-    const SHT_STRTAB: u32 = 3;
-    const SHT_DYNAMIC: u32 = 6;
-    const SHT_DYNSYM: u32 = 11;
-    const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
-    const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
+    use crate::c5::object::elf_abi::{
+        SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_STRTAB,
+    };
     let src = super::load_fixture("elf_symbol_version_default.c");
     let program = Compiler::new(super::with_prelude(&src))
         .compile()
@@ -661,7 +663,7 @@ fn versioned_import_emits_gnu_version_section_headers() {
     // function symbols (e.g. `main`) must name the shifted .text index,
     // not the pre-shift one, or a debugger / objdump attributes them to
     // the wrong section.
-    const SHT_SYMTAB: u32 = 2;
+    use crate::c5::object::elf_abi::SHT_SYMTAB;
     let text_idx = (0..e_shnum)
         .find(|&i| sh_type(i) == 1 && name_at(sh_name(i)) == ".text") // SHT_PROGBITS
         .expect(".text section present") as u16;

@@ -15,6 +15,14 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
+use crate::c5::object::elf_abi::{
+    ET_REL, SHF_ALLOC, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHN_ABS, SHN_COMMON,
+    SHN_LORESERVE, SHN_UNDEF, SHN_XINDEX, SHT_GROUP, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_REL,
+    SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE,
+    STT_SECTION,
+};
+
 use crate::c5::diag::Code;
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
@@ -37,10 +45,6 @@ use super::link_err;
 
 /// The tag this module's diagnostics carry.
 const MODULE: &str = "linker::relocatable";
-
-pub const EM_386: u16 = 3;
-pub const EM_X86_64: u16 = 62;
-pub const EM_AARCH64: u16 = 183;
 
 /// `e_machine` spelled as the psABI names it, for diagnostics. Covers the
 /// values a message is likely to carry, not the whole registry.
@@ -66,35 +70,6 @@ pub fn elf_machine_desc(e_machine: u16) -> String {
         None => format!("{e_machine}"),
     }
 }
-
-const ET_REL: u16 = 1;
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_NOTE: u32 = 7;
-const SHT_NOBITS: u32 = 8;
-const SHT_REL: u32 = 9;
-const SHT_GROUP: u32 = 17;
-const SHT_SYMTAB_SHNDX: u32 = 18;
-
-const SHF_ALLOC: u64 = 0x2;
-const SHF_MERGE: u64 = 0x10;
-const SHF_INFO_LINK: u64 = 0x40;
-const SHF_LINK_ORDER: u64 = 0x80;
-const SHF_GROUP: u64 = 0x200;
-
-const SHN_UNDEF: u16 = 0;
-const SHN_LORESERVE: u16 = 0xff00;
-const SHN_ABS: u16 = 0xfff1;
-const SHN_COMMON: u16 = 0xfff2;
-const SHN_XINDEX: u16 = 0xffff;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
-const STT_SECTION: u8 = 3;
-const STT_FILE: u8 = 4;
 
 const ELF64_SHDR_SIZE: usize = 64;
 const ELF64_SYM_SIZE: usize = 24;
@@ -624,7 +599,7 @@ impl OutSec {
         // Executable-section padding is NOP fill: maximal multi-byte
         // NOPs, then one sized remainder, so the padding decodes as
         // whole instructions.
-        const SHF_EXECINSTR: u64 = 0x4;
+        use crate::c5::object::elf_abi::SHF_EXECINSTR;
         if self.flags & SHF_EXECINSTR != 0 && self.exec_fill != ExecFill::Zero {
             let mut gap = n - self.bytes.len();
             match self.exec_fill {
@@ -989,7 +964,7 @@ fn build_output_sections(
         }
     }
     if let Some(exec) = opts.gnu_stack {
-        const SHF_EXECINSTR: u64 = 0x4;
+        use crate::c5::object::elf_abi::SHF_EXECINSTR;
         let flags = if exec { SHF_EXECINSTR } else { 0 };
         match outsecs.iter_mut().find(|o| o.name == ".note.GNU-stack") {
             Some(o) => o.flags = flags,

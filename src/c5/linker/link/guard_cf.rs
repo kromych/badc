@@ -5,11 +5,12 @@
 //! or `__try` handler entry. An object compiled for the guard lists the
 //! functions it takes the address of instead (`.gfids$y`).
 
+use crate::c5::object::elf_abi::{STT_FUNC, STT_SECTION};
 use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 
 use super::super::got_relax::{self, GotUse, is_x86_64_got_pcrel};
-use super::super::object::{NativeMachine, NativeSymSection, NativeSymbol, STT_FUNC, STT_SECTION};
+use super::super::object::{NativeMachine, NativeSymSection, NativeSymbol};
 use super::{Link, MODULE, is_branch_reloc, link_err};
 use crate::c5::codegen::{GuardSlot, GuardTableSymbol};
 use crate::c5::diag::Code;

@@ -12,6 +12,8 @@
 
 #![cfg(feature = "std")]
 
+use crate::c5::object::elf_abi::{EM_386, EM_AARCH64, EM_X86_64};
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -24,10 +26,6 @@ use super::object::{
     Elf32Ehdr, Elf32Shdr, Elf64Ehdr, Elf64Shdr, ElfClass, NativeSymSection, read_struct,
     section_slice,
 };
-
-const EM_386: u16 = 3;
-const EM_X86_64: u16 = 62;
-const EM_AARCH64: u16 = 183;
 
 /// One archive member pulled into the link, mirroring ld's "Archive
 /// member included to satisfy reference by file (symbol)" table.

@@ -5,6 +5,19 @@
 //! shared-library binding; an executable among them also names the loader
 //! in `PT_INTERP`. An `ET_DYN` image is linked at 0.
 
+use crate::c5::object::elf_abi::{
+    DT_BIND_NOW, DT_DEBUG, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, DT_FLAGS, DT_FLAGS_1, DT_HASH,
+    DT_INIT_ARRAY, DT_INIT_ARRAYSZ, DT_NEEDED, DT_NULL, DT_RELA, DT_RELAENT, DT_RELASZ, DT_RELR,
+    DT_RELRENT, DT_RELRSZ, DT_STRSZ, DT_STRTAB, DT_SYMBOLIC, DT_SYMENT, DT_SYMTAB, DT_VERSYM,
+    ELF64_DYN_SIZE, ELFOSABI_GNU, EM_AARCH64, EM_X86_64, ET_DYN, ET_EXEC, EV_CURRENT, PF_R, PF_W,
+    PF_X, PT_DYNAMIC, PT_GNU_EH_FRAME, PT_GNU_RELRO, PT_GNU_STACK, PT_INTERP, PT_LOAD, PT_NOTE,
+    PT_PHDR, PT_TLS, SHF_ALLOC, SHF_EXECINSTR, SHF_INFO_LINK, SHF_MERGE, SHF_STRINGS, SHF_TLS,
+    SHF_WRITE, SHN_ABS, SHN_UNDEF, SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERNEED, SHT_GNU_VERSYM,
+    SHT_HASH, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_RELA, SHT_RELR, SHT_STRTAB, SHT_SYMTAB,
+    STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL, STB_WEAK, STT_FUNC, STT_OBJECT, STT_SECTION, STT_TLS,
+    STV_PROTECTED, VER_NDX_GLOBAL,
+};
+
 use crate::c5::diag::Code;
 use alloc::format;
 use alloc::vec;
@@ -28,76 +41,17 @@ const EI_NIDENT: usize = 16;
 const ELFMAG: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const ELFCLASS64: u8 = 2;
 const ELFDATA2LSB: u8 = 1;
-const EV_CURRENT: u8 = 1;
 const ELFOSABI_SYSV: u8 = 0;
-const ELFOSABI_GNU: u8 = 3;
 
-const ET_EXEC: u16 = 2;
-const ET_DYN: u16 = 3;
-
-const EM_AARCH64: u16 = 183;
-const EM_X86_64: u16 = 62;
-
-const PT_LOAD: u32 = 1;
-const PT_DYNAMIC: u32 = 2;
-const PT_INTERP: u32 = 3;
-const PT_PHDR: u32 = 6;
-const PT_TLS: u32 = 7;
-const PT_GNU_STACK: u32 = 0x6474_E551;
-const PT_GNU_RELRO: u32 = 0x6474_E552;
-const PT_GNU_EH_FRAME: u32 = 0x6474_E550;
-const PT_NOTE: u32 = 4;
-
-const PF_X: u32 = 1;
-const PF_W: u32 = 2;
-const PF_R: u32 = 4;
-
-const DT_NULL: u64 = 0;
-const DT_NEEDED: u64 = 1;
-const DT_HASH: u64 = 4;
-const DT_STRTAB: u64 = 5;
-const DT_SYMTAB: u64 = 6;
-const DT_RELA: u64 = 7;
-const DT_RELASZ: u64 = 8;
-const DT_RELAENT: u64 = 9;
-const DT_STRSZ: u64 = 10;
-const DT_SYMENT: u64 = 11;
-const DT_DEBUG: u64 = 21;
-const DT_INIT_ARRAY: u64 = 25;
-const DT_FINI_ARRAY: u64 = 26;
-const DT_INIT_ARRAYSZ: u64 = 27;
-const DT_FINI_ARRAYSZ: u64 = 28;
-const DT_SYMBOLIC: u64 = 16;
-const DT_BIND_NOW: u64 = 24;
-const DT_FLAGS: u64 = 30;
-const DT_VERSYM: u64 = 0x6fff_fff0;
 const DT_VERNEED: u64 = 0x6fff_fffe;
 const DT_VERNEEDNUM: u64 = 0x6fff_ffff;
-const DT_FLAGS_1: u64 = 0x6fff_fffb;
-const DT_RELRSZ: u64 = 35;
-const DT_RELR: u64 = 36;
-const DT_RELRENT: u64 = 37;
 
 const DF_SYMBOLIC: u64 = 0x2;
 const DF_BIND_NOW: u64 = 0x8;
 const DF_STATIC_TLS: u64 = 0x10;
 const DF_1_PIE: u64 = 0x0800_0000;
 
-const VER_NDX_GLOBAL: u16 = 1;
 const VER_NDX_FIRST: u16 = 2;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_GNU_UNIQUE: u8 = 10;
-const STB_WEAK: u8 = 2;
-const STT_FUNC: u8 = 2;
-const STT_OBJECT: u8 = 1;
-const STV_PROTECTED: u8 = 3;
-const STT_SECTION: u8 = 3;
-const STT_TLS: u8 = 6;
-const SHF_INFO_LINK: u64 = 0x40;
-const SHN_UNDEF: u16 = 0;
-const SHN_ABS: u16 = 0xfff1;
 
 /// `PT_LOAD` segment alignment.
 fn seg_align(machine: Machine) -> u64 {
@@ -125,32 +79,12 @@ const RELRO_EMPTY_END_ALIGN: u64 = 0x1000;
 
 const ELF64_SYM_SIZE: u64 = 24;
 const ELF64_RELA_SIZE: u64 = 24;
-const ELF64_DYN_SIZE: u64 = 16;
 const ELF64_SHDR_SIZE: u64 = 64;
 
 const SHT_NULL: u32 = 0;
-const SHT_PROGBITS: u32 = 1;
-const SHT_SYMTAB: u32 = 2;
-const SHT_STRTAB: u32 = 3;
-const SHT_RELA: u32 = 4;
-const SHT_HASH: u32 = 5;
-const SHT_DYNAMIC: u32 = 6;
-const SHT_DYNSYM: u32 = 11;
-const SHT_GNU_VERNEED: u32 = 0x6fff_fffe;
-const SHT_GNU_VERSYM: u32 = 0x6fff_ffff;
-const SHT_NOTE: u32 = 7;
-const SHT_RELR: u32 = 19;
 /// The glibc version whose requirement keeps a loader that cannot apply
 /// `DT_RELR` from starting the image.
 const GLIBC_ABI_DT_RELR: &str = "GLIBC_ABI_DT_RELR";
-
-const SHF_WRITE: u64 = 0x1;
-const SHF_ALLOC: u64 = 0x2;
-const SHF_EXECINSTR: u64 = 0x4;
-const SHF_MERGE: u64 = 0x10;
-const SHF_STRINGS: u64 = 0x20;
-const SHF_TLS: u64 = 0x400;
-const SHT_NOBITS: u32 = 8;
 
 // On-disk shapes. ELF is little-endian on all our targets, so a bare memcpy
 // of the in-memory struct gives the right wire format.
@@ -3076,7 +3010,7 @@ impl<'a> ElfImageWriter<'a> {
                 e_ident,
                 e_type: if self.emit_dyn { ET_DYN } else { ET_EXEC },
                 e_machine: e_machine(self.machine),
-                e_version: EV_CURRENT as u32,
+                e_version: u32::from(EV_CURRENT),
                 e_entry: match self.entry {
                     Entry::Exports => 0,
                     Entry::Adapter(_) | Entry::Stub { .. } => self.va(seg.code_off),
@@ -6217,7 +6151,7 @@ mod tests {
     // like the other tiny_build writer tests.
     #[test]
     fn bss_section_header_present_and_memsz_reserved() {
-        const SHT_NOBITS: u32 = 8;
+        use crate::c5::object::elf_abi::SHT_NOBITS;
         let mut build = tiny_build();
         build.data = vec![1u8, 2, 3, 4, 5, 6, 7, 8];
         build.bss_size = 4096;

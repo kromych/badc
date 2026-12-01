@@ -4,6 +4,10 @@
 //! image-relative address to [`R_PE_ADDR32NB`], a thread-local `SECREL` to
 //! its local-exec offset in the TEB block `_tls_index` selects.
 
+use crate::c5::object::elf_abi::{
+    STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT,
+};
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -13,7 +17,7 @@ use super::link_err;
 use super::object::{
     Comdat, ExportAlias, InitTable, InitTarget, InputSection, NativeInitFunc, NativeMachine,
     NativeObject, NativeReloc, NativeSymSection, NativeSymbol, PeUnwindData, PeUnwindEntry,
-    STT_FUNC, STT_NOTYPE, STT_OBJECT, SectionFamily, SymRef, grouped_by_name,
+    SectionFamily, SymRef, grouped_by_name,
 };
 use crate::c5::diag::Code;
 use crate::c5::error::C5Error;
@@ -91,10 +95,6 @@ const IMAGE_REL_ARM64_ADDR64: u16 = 0xE;
 const IMAGE_REL_ARM64_BRANCH19: u16 = 0xF;
 const IMAGE_REL_ARM64_BRANCH14: u16 = 0x10;
 const IMAGE_REL_ARM64_REL32: u16 = 0x11;
-
-const STB_LOCAL: u8 = 0;
-const STB_GLOBAL: u8 = 1;
-const STB_WEAK: u8 = 2;
 
 fn bad(msg: &str) -> C5Error {
     link_err(Code::MALFORMED_INPUT, MODULE, msg)

@@ -9,6 +9,7 @@
 
 use super::TEST_PRELUDE;
 use crate::c5::Compiler;
+use crate::c5::object::elf_abi::STT_FILE;
 
 #[test]
 fn transitively_dead_static_chain_is_dropped_from_object() {
@@ -62,7 +63,7 @@ fn a_units_file_symbol_is_the_base_name_under_either_separator() {
         let files: Vec<&str> = obj
             .symbols
             .iter()
-            .filter(|s| s.kind == crate::c5::linker::object::STT_FILE)
+            .filter(|s| s.kind == STT_FILE)
             .map(|s| s.name.as_str())
             .collect();
         assert_eq!(files, ["defs.c"], "{path}");
@@ -1635,9 +1636,8 @@ fn file_scope_asm_type_size_set_symbol_type_and_size() {
     // GLOBAL / size 8). Both 64-bit ELF
     // targets share the symbol path, so both are checked.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_FUNC: u8 = 2;
-    const STB_GLOBAL: u8 = 1;
     let src = r#"asm(".pushsection .static_call.text, \"ax\"\n"
     ".globl tramp\n"
     "tramp:\n"
@@ -1686,8 +1686,8 @@ fn file_scope_asm_type_space_form_and_set_location_size() {
     // written, and `.size` then consumes the symbol. Verified against gas:
     // FUNC / GLOBAL / size 5 for this section.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::STT_FUNC;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_FUNC: u8 = 2;
     let src = r#"asm(".pushsection .text.spaceform, \"ax\"\n"
     ".globl spaced\n"
     ".type spaced STT_FUNC\n"
@@ -3519,7 +3519,7 @@ fn elf_symbol_st_other(bytes: &[u8], want: &str) -> u8 {
     let e_shoff = rd64(0x28) as usize;
     let e_shentsize = rd16(0x3a) as usize;
     let e_shnum = rd16(0x3c) as usize;
-    const SHT_SYMTAB: u32 = 2;
+    use crate::c5::object::elf_abi::SHT_SYMTAB;
     for i in 0..e_shnum {
         let sh = e_shoff + i * e_shentsize;
         if rd32(sh + 4) != SHT_SYMTAB {
@@ -3561,8 +3561,7 @@ fn weak_hidden_undef_addressof_is_pc_relative_direct() {
     const R_X86_64_PC32: u32 = 2;
     const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
     const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
-    const STB_WEAK: u8 = 2;
-    const STV_HIDDEN: u8 = 2;
+    use crate::c5::object::elf_abi::{STB_WEAK, STV_HIDDEN};
     let src = "extern int probe(void);\n\
                #define weak_addr(x) \
                ({ extern typeof(x) x __attribute__((weak, visibility(\"hidden\"))); &(x); })\n\
@@ -3638,8 +3637,7 @@ fn pragma_gcc_visibility_extent_sets_symbol_visibility() {
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PC32: u32 = 2;
     const R_X86_64_REX_GOTPCRELX: u32 = 42;
-    const STV_DEFAULT: u8 = 0;
-    const STV_HIDDEN: u8 = 2;
+    use crate::c5::object::elf_abi::{STV_DEFAULT, STV_HIDDEN};
     let src = "#pragma GCC visibility push(hidden)\n\
                extern unsigned long in_extent;\n\
                extern unsigned long stated_default __attribute__((visibility(\"default\")));\n\
@@ -3734,7 +3732,7 @@ fn file_scope_asm_assembles_instructions_in_rodata() {
         bytes.windows(4).any(|w| w == [0x6a, 0x18, 0x54, 0x9c]),
         "the trampoline body must assemble to bytes in the object"
     );
-    const SHF_ALLOC: u64 = 0x2;
+    use crate::c5::object::elf_abi::SHF_ALLOC;
     assert_eq!(
         elf_section_flags(&bytes, b".rodata") & SHF_ALLOC,
         SHF_ALLOC,
@@ -3782,9 +3780,8 @@ fn file_scope_asm_assembles_a_trampoline_body() {
     // rejected as linkage-only. The symbol carries STT_FUNC / STB_GLOBAL and
     // the `.size` byte span, matching `gcc -O2 -c`.
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STT_FUNC};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_GLOBAL: u8 = 1;
-    const STT_FUNC: u8 = 2;
     let src = r#"
         asm(".global handler\n\t"
             ".type handler, @function\n\t"
@@ -4312,7 +4309,7 @@ fn i386_asm_branch_to_global_keeps_a_pc32_relocation() {
     };
     let bytes = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
     let obj = parse_lds_object("a.o", bytes).expect("parse ET_REL");
-    const EM_386: u16 = 3;
+    use crate::c5::object::elf_abi::EM_386;
     const R_386_PC32: u32 = 2;
     assert_eq!(obj.machine, EM_386);
     // The writer emits its fixed empty `.text` first; the assembled unit's
@@ -4602,7 +4599,7 @@ fn thread_local_storage_links_into_pt_tls_executable() {
     let phoff = u64::from_le_bytes(exe[0x20..0x28].try_into().unwrap()) as usize;
     let phentsize = u16::from_le_bytes(exe[0x36..0x38].try_into().unwrap()) as usize;
     let phnum = u16::from_le_bytes(exe[0x38..0x3a].try_into().unwrap()) as usize;
-    const PT_TLS: u32 = 7;
+    use crate::c5::object::elf_abi::PT_TLS;
     let pt_tls = (0..phnum).find_map(|i| {
         let base = phoff + i * phentsize;
         let p_type = u32::from_le_bytes(exe[base..base + 4].try_into().unwrap());
@@ -6964,9 +6961,8 @@ fn inline_linkage_follows_c99_6_7_4p7() {
     // function resolves against it.
     use crate::c5::linker::object::NativeSymSection;
     use crate::c5::linker::parse_native_elf;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
 
     fn binding_of(src: &str, name: &str) -> u8 {
         let program = Compiler::with_options(src.to_string(), Target::LinuxX64, Default::default())
@@ -8815,7 +8811,7 @@ fn elf_section_offsets_respect_their_claimed_alignment() {
     let shentsize = u16::from_le_bytes(exe[0x3a..0x3c].try_into().unwrap()) as usize;
     let shnum = u16::from_le_bytes(exe[0x3c..0x3e].try_into().unwrap()) as usize;
     assert!(shnum > 0, "executable must carry section headers");
-    const SHT_NOBITS: u32 = 8;
+    use crate::c5::object::elf_abi::SHT_NOBITS;
     for i in 0..shnum {
         let base = shoff + i * shentsize;
         let sh_type = u32::from_le_bytes(exe[base + 4..base + 8].try_into().unwrap());
@@ -10213,7 +10209,7 @@ fn interposable_call_keeps_relocation_under_optimize() {
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
     const R_X86_64_PLT32: u32 = 4;
     const R_AARCH64_CALL26: u32 = 283;
-    const STB_WEAK: u8 = 2;
+    use crate::c5::object::elf_abi::STB_WEAK;
     let src = "int real_fn(void) { return 41; }\n\
                int alias_fn(void) __attribute__((weak, alias(\"real_fn\")));\n\
                int caller(void) { return alias_fn() + 1; }\n\
@@ -10352,11 +10348,7 @@ fn section_attribute_places_symbols_in_named_sections() {
     for i in 0..shnum {
         idx_of.insert(name_at(u32le(shdr(i)) as usize).to_string(), i);
     }
-    const SHT_PROGBITS: u32 = 1;
-    const SHT_RELA: u32 = 4;
-    const SHF_WRITE: u64 = 1;
-    const SHF_ALLOC: u64 = 2;
-    const SHF_EXECINSTR: u64 = 4;
+    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_EXECINSTR, SHF_WRITE, SHT_PROGBITS, SHT_RELA};
 
     let init_i = *idx_of.get(".init.text").expect(".init.text present");
     assert_eq!(u32le(shdr(init_i) + 4), SHT_PROGBITS);
@@ -11074,8 +11066,7 @@ fn file_scope_asm_weak_and_set_emit_weak_symbols() {
                 .find(|s| s.0 == n)
                 .unwrap_or_else(|| panic!("{target:?}: symbol `{n}` missing"))
         };
-        const STB_WEAK: u8 = 2;
-        const STT_FUNC: u8 = 2;
+        use crate::c5::object::elf_abi::{STB_WEAK, STT_FUNC};
         let tgt = by_name("ni_syscall");
         let alias = by_name("sys_alias");
         assert_eq!(
@@ -11138,8 +11129,7 @@ fn self_referential_global_stays_defined_in_object() {
             "{target:?}: one `s_obj` symbol, no import twin"
         );
         let s = entries[0];
-        const STB_GLOBAL: u8 = 1;
-        const STT_OBJECT: u8 = 1;
+        use crate::c5::object::elf_abi::{STB_GLOBAL, STT_OBJECT};
         assert_eq!(
             s.1,
             (STB_GLOBAL << 4) | STT_OBJECT,
@@ -11400,8 +11390,7 @@ fn asm_section_local_binding_and_elf_type_spelling() {
         .iter()
         .find(|s| s.name == "probe_id")
         .expect("`probe_id` must be a symbol");
-    const STT_OBJECT: u8 = 1;
-    const STB_LOCAL: u8 = 0;
+    use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     assert_eq!(sym.kind, STT_OBJECT, "`STT_OBJECT` spelling honored");
     assert_eq!(sym.binding, STB_LOCAL, "`.local` keeps local binding");
     assert_eq!(sym.size, 4, "`.size` applies to the local object");
@@ -11819,8 +11808,8 @@ fn asm_hidden_and_reloc_directives_reach_the_object() {
     // addend` places a relocation of the named type at a section-relative
     // offset with no field to derive it from. The nVHE hyp relocation table
     // is built entirely out of the latter.
+    use crate::c5::object::elf_abi::STV_HIDDEN;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STV_HIDDEN: u8 = 2;
     for (target, rtype, spelling) in [
         (Target::LinuxX64, 2u32, "R_X86_64_PC32"),
         (Target::LinuxAarch64, 261u32, "R_AARCH64_PREL32"),
@@ -16418,10 +16407,8 @@ fn asm_section_pointer_to_global_object_names_the_object_symbol() {
     // the reference to section+addend presents the definition to a reader as
     // local. An internal-linkage object has no such symbol and stays
     // section-relative, matching how an assembler reduces a local name.
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL, STT_SECTION};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
-    const STT_SECTION: u8 = 3;
     let src = r#"int plain_obj = 1;
 const int const_obj = 2;
 int placed_obj __attribute__((section(".placed"))) = 3;
@@ -17011,8 +16998,8 @@ fn addr_null_compare_folds_only_for_defined_nonweak() {
 /// binding is what a reader needs from it.
 #[test]
 fn asm_section_local_label_reloc_reduces_to_section_symbol() {
+    use crate::c5::object::elf_abi::STT_SECTION;
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const STT_SECTION: u8 = 3;
     let src = "int probe(int v) {\n\
         \t__asm__(\"1: nop\\n\"\n\
         \t\t\".pushsection .discard.holder,\\\"a\\\"\\n\"\n\
@@ -17084,7 +17071,7 @@ fn asm_section_local_label_reloc_reduces_to_section_symbol() {
 pub(super) fn elf_data_objects(
     bytes: &[u8],
 ) -> alloc::collections::BTreeMap<String, (String, u8, u64, u64)> {
-    const STT_OBJECT: u8 = 1;
+    use crate::c5::object::elf_abi::STT_OBJECT;
     let sections = elf_sections(bytes);
     elf_symbols(bytes)
         .into_iter()
@@ -17113,8 +17100,7 @@ fn internal_linkage_data_objects_get_local_symbols() {
         int g_open = 9;\n\
         int bump(void) { static int seen = 1; return seen++ + counter + tab[0] + g_open; }\n\
         int again(void) { static int seen = 2; return seen++; }\n";
-    const STB_LOCAL: u8 = 0;
-    const STB_GLOBAL: u8 = 1;
+    use crate::c5::object::elf_abi::{STB_GLOBAL, STB_LOCAL};
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         let objs = elf_data_objects(&reloc_tu(src, target, false));
         let get = |n: &str| -> &(String, u8, u64, u64) {
@@ -17147,7 +17133,7 @@ fn local_symbols_precede_globals_in_symtab() {
         static const int tab[2] = {1,2};\n\
         int g = 3;\n\
         int use(void) { return tab[0] + g; }\n";
-    const STB_LOCAL: u8 = 0;
+    use crate::c5::object::elf_abi::STB_LOCAL;
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         let bytes = reloc_tu(src, target, false);
         let symbols = elf_symbols(&bytes);
@@ -17228,7 +17214,7 @@ fn relocated_const_storage_follows_the_pic_model() {
         static const int plain[2] = {1,2};\n\
         const struct ops *get(void) { return &tbl; }\n\
         int use(void) { return plain[0]; }\n";
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     for target in [crate::c5::Target::LinuxX64, crate::c5::Target::LinuxAarch64] {
         for pic in [false, true] {
             let copts = CompileOptions {
@@ -17315,12 +17301,8 @@ fn relro_stream_separates_relocated_const_from_read_only() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::{PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_LOAD};
     use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
-    const PT_LOAD: u32 = 1;
-    const PT_DYNAMIC: u32 = 2;
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
-    const PF_W: u32 = 2;
-    const PF_R: u32 = 4;
     let src_clean = "const char clean_tab[16] = \"CLEANTBLCLEANTB\";\n";
     let src_mixed = "\
         extern const char clean_tab[16];\n\
@@ -17473,9 +17455,8 @@ fn relro_segment_covers_dynamic_and_got_without_relro_content() {
     use crate::c5::linker::{
         link_native_objects, parse_native_elf, write_native_image_from_merged,
     };
+    use crate::c5::object::elf_abi::{PT_DYNAMIC, PT_GNU_RELRO};
     use crate::c5::{NativeOptions, OutputKind, emit_native_with_options};
-    const PT_DYNAMIC: u32 = 2;
-    const PT_GNU_RELRO: u32 = 0x6474_E552;
     let opts = NativeOptions {
         output_kind: OutputKind::Relocatable,
         unwind_tables: false,
@@ -17528,7 +17509,7 @@ fn label_addr_table_is_relocated_read_only_data() {
     // The section-attributed spelling keeps its relocations in the named
     // section, which a
     // guard-and-stores scheme could not express.
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     let src = "\
         int a(void) { static const void *const t[2] = {&&L0, &&L1};\n\
           goto *t[0]; L0: return 1; L1: return 2; }\n\
@@ -17665,7 +17646,7 @@ fn runtime_initialized_const_storage_stays_writable() {
     // `const` spelling may put it on a read-only page -- and its trailing
     // once-guard byte sits past the symbol's extent, so a carve would
     // separate the two.
-    const SHF_WRITE: u64 = 0x1;
+    use crate::c5::object::elf_abi::SHF_WRITE;
     let src = "\
         void *runtime_target(void);\n\
         int a(int k) { static const void *const t[2] = {&&L0, (void *)runtime_target()};\n\
@@ -18087,8 +18068,7 @@ fn mapping_symbols(bytes: &[u8]) -> alloc::vec::Vec<(String, u64, String)> {
 #[test]
 fn a_compiled_object_states_a_non_executable_stack() {
     use crate::c5::Target;
-    const SHT_PROGBITS: u32 = 1;
-    const SHF_EXECINSTR: u64 = 4;
+    use crate::c5::object::elf_abi::{SHF_EXECINSTR, SHT_PROGBITS};
     let note = |bytes: &[u8]| {
         elf_sections(bytes)
             .into_iter()
@@ -18224,8 +18204,7 @@ fn mergeable_sections_carry_their_alignment_entsize_and_own_labels() {
         \tmovdqa .Lp1(%rip), %xmm2\n\
         \tret\n";
     let bytes = asm_reloc_tu(src, Target::LinuxX64);
-    const SHF_ALLOC: u64 = 0x2;
-    const SHF_MERGE: u64 = 0x10;
+    use crate::c5::object::elf_abi::{SHF_ALLOC, SHF_MERGE};
     for (name, align, entsize, merge) in [
         (".rodata.cst16.k1", 16u64, 16u64, true),
         (".rodata.cst32.k2", 32, 32, true),

@@ -15,6 +15,10 @@
 #![cfg(feature = "std")]
 
 use crate::c5::diag::Code;
+use crate::c5::object::elf_abi::{
+    EM_AARCH64, EM_X86_64, STB_GNU_UNIQUE, STT_FILE, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_SECTION,
+    STT_TLS, STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
+};
 use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -132,16 +136,14 @@ pub(crate) fn exports_definition(
     export_all: bool,
     export_data: bool,
 ) -> bool {
-    matches!(
-        sym.visibility,
-        super::object::STV_DEFAULT | super::object::STV_PROTECTED
-    ) && match sym.section {
-        NativeSymSection::Text => named || export_all,
-        NativeSymSection::Data | NativeSymSection::Bss | NativeSymSection::Tls => {
-            named || export_data
+    matches!(sym.visibility, STV_DEFAULT | STV_PROTECTED)
+        && match sym.section {
+            NativeSymSection::Text => named || export_all,
+            NativeSymSection::Data | NativeSymSection::Bss | NativeSymSection::Tls => {
+                named || export_data
+            }
+            _ => false,
         }
-        _ => false,
-    }
 }
 
 /// Result of merging N [`NativeObject`]s. Carries enough state
@@ -1811,7 +1813,6 @@ impl<'a> Link<'a> {
     /// definitions the link kept. A hidden or internal one turns local, as
     /// the ELF gABI has the link editor do.
     fn image_symbols(&self) -> Vec<crate::c5::codegen::ImageSymbol> {
-        use super::object::{STT_FILE, STT_SECTION};
         use crate::c5::codegen::{ImageSymbol, SymbolPlace};
         let row = |name: &str, place, size, binding: u8, kind: u8, visibility: u8| ImageSymbol {
             name: name.to_string(),
@@ -1889,7 +1890,7 @@ impl<'a> Link<'a> {
                 _ => continue,
             };
             let binding = match () {
-                _ if unique.contains(name.as_ref()) => super::object::STB_GNU_UNIQUE,
+                _ if unique.contains(name.as_ref()) => STB_GNU_UNIQUE,
                 _ if sym.weak => 2,
                 _ => 1,
             };
@@ -1903,12 +1904,9 @@ impl<'a> Link<'a> {
             ));
         }
         globals.sort_by(|a, b| a.name.cmp(&b.name));
-        let (hidden, globals): (Vec<_>, Vec<_>) = globals.into_iter().partition(|g| {
-            matches!(
-                g.other & 3,
-                super::object::STV_INTERNAL | super::object::STV_HIDDEN
-            )
-        });
+        let (hidden, globals): (Vec<_>, Vec<_>) = globals
+            .into_iter()
+            .partition(|g| matches!(g.other & 3, STV_INTERNAL | STV_HIDDEN));
         locals.extend(hidden.into_iter().map(|g| ImageSymbol {
             info: g.info & 0xf,
             ..g
@@ -2038,7 +2036,7 @@ impl<'a> Link<'a> {
                     .filter(|(n, _, _)| {
                         strong && !obj.symbols.iter().any(|s| global(s) && s.name == *n)
                     })
-                    .map(|(n, off, size)| (n.as_str(), *off, *size, super::object::STV_DEFAULT));
+                    .map(|(n, off, size)| (n.as_str(), *off, *size, STV_DEFAULT));
                 for (name, value, size, visibility) in table.chain(note_only) {
                     let at = self.unit_tls_offset(i, value);
                     match self.tls_symbol_offsets.entry(name) {
@@ -2050,7 +2048,7 @@ impl<'a> Link<'a> {
                                     section: NativeSymSection::Tls,
                                     value: at,
                                     size,
-                                    kind: super::object::STT_TLS,
+                                    kind: STT_TLS,
                                     visibility,
                                     weak: !strong,
                                 },
@@ -3149,8 +3147,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: slot_offset,
                     size: *size,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3217,8 +3215,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: offset,
                     size,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3255,8 +3253,8 @@ impl<'a> Link<'a> {
                     size: 0,
                     // A boundary address, not an object: `STT_NOTYPE`, hidden
                     // as the module's own.
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_NOTYPE,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3266,8 +3264,8 @@ impl<'a> Link<'a> {
                 section: NativeSymSection::Data,
                 value: off,
                 size: crate::c5::object::pe::IMAGE_TLS_DIRECTORY64_SIZE as u64,
-                kind: super::object::STT_OBJECT,
-                visibility: super::object::STV_HIDDEN,
+                kind: STT_OBJECT,
+                visibility: STV_HIDDEN,
                 weak: false,
             };
             self.defined.insert(Cow::Borrowed(TLS_DIRECTORY), symbol);
@@ -3283,8 +3281,8 @@ impl<'a> Link<'a> {
                         section: NativeSymSection::Text,
                         value: off,
                         size: 0,
-                        kind: super::object::STT_FUNC,
-                        visibility: super::object::STV_HIDDEN,
+                        kind: STT_FUNC,
+                        visibility: STV_HIDDEN,
                         weak: false,
                     },
                 );
@@ -3301,8 +3299,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Got,
                     value: 0,
                     size: 0,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_DEFAULT,
+                    kind: STT_OBJECT,
+                    visibility: STV_DEFAULT,
                     weak: false,
                 },
             );
@@ -3320,8 +3318,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::Bss,
                     value: offset,
                     size: 4,
-                    kind: super::object::STT_OBJECT,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_OBJECT,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3339,8 +3337,8 @@ impl<'a> Link<'a> {
                     section: NativeSymSection::ImageBase,
                     value: 0,
                     size: 0,
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_HIDDEN,
+                    kind: STT_NOTYPE,
+                    visibility: STV_HIDDEN,
                     weak: false,
                 },
             );
@@ -3356,8 +3354,8 @@ impl<'a> Link<'a> {
                     section: *section,
                     value: *value,
                     size: 0,
-                    kind: super::object::STT_NOTYPE,
-                    visibility: super::object::STV_PROTECTED,
+                    kind: STT_NOTYPE,
+                    visibility: STV_PROTECTED,
                     weak: false,
                 },
             );
@@ -3421,7 +3419,7 @@ impl<'a> Link<'a> {
                 continue;
             };
             // A protected definition binds its own component's references.
-            let left = def.visibility == super::object::STV_DEFAULT
+            let left = def.visibility == STV_DEFAULT
                 && (self.preemption == Preemption::All || def.section != NativeSymSection::Text);
             let exported =
                 exports_definition(def, named.contains(name), self.export_all, self.export_data);
@@ -3455,8 +3453,8 @@ impl<'a> Link<'a> {
     fn refuses_preempted(&self, sym: &NativeSymbol, reloc: &NativeReloc) -> bool {
         let name = sym.name.as_str();
         let machine = match self.machine {
-            NativeMachine::X86_64 => super::relocatable::EM_X86_64,
-            NativeMachine::Aarch64 => super::relocatable::EM_AARCH64,
+            NativeMachine::X86_64 => EM_X86_64,
+            NativeMachine::Aarch64 => EM_AARCH64,
         };
         let noted = self.extern_data_names.contains(name);
         sym.binding != 0
@@ -7384,7 +7382,7 @@ mod tests {
     /// input section it stands for.
     #[test]
     fn a_section_symbol_is_named_by_its_section_in_a_diagnostic() {
-        use crate::c5::linker::object::{InputSection, NativeSymbol, STT_FUNC, STT_SECTION};
+        use crate::c5::linker::object::{InputSection, NativeSymbol};
         let sec = |name: &str, family, offset, size| InputSection {
             name: name.to_string(),
             family,

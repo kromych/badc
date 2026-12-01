@@ -2,6 +2,8 @@
 //! section table and the directories the loader reads -- imports,
 //! exports, base relocations, exception data and the TLS directory.
 
+use crate::c5::object::elf_abi::{STB_LOCAL, STT_FUNC};
+
 use crate::c5::diag::Code;
 use alloc::format;
 use alloc::string::String;
@@ -197,10 +199,6 @@ const DEFAULT_STACK: (u64, u64) = (0x80_0000, 0x1000);
 const IMAGE_DEBUG_DIRECTORY_SIZE: usize = 28;
 const IMAGE_DEBUG_TYPE_CODEVIEW: u32 = 2;
 const CV_RSDS_HEADER_SIZE: usize = 24;
-
-/// The `st_info` binding and type of an image symbol (ELF gABI 4.19).
-const STB_LOCAL: u8 = 0;
-const STT_FUNC: u8 = 2;
 
 pub(crate) const IMAGE_TLS_DIRECTORY64_SIZE: u32 = 40;
 

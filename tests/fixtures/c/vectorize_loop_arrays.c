@@ -121,6 +121,15 @@ __attribute__((noinline)) void global_step4_i32(void) {
     }
 }
 
+__attribute__((noinline)) int scratch_flip_i32(int n) {
+    int perm[16], perm1[16];
+    for (int i = 0; i < n; i++) perm1[i] = n - 1 - i;
+    for (int i = 0; i < n; i++) perm[i] = perm1[i];
+    int s = perm[0];
+    perm1[0] = perm[n - 1];
+    return s + perm1[0];
+}
+
 int main(void) {
     float fa[40], fb[40], fc[40];
     for (int i = 0; i < 40; i++) {
@@ -232,6 +241,8 @@ int main(void) {
     for (int i = 0; i < 48; i++) {
         if (g_overlap_buf[i] != gref[i]) return 91;
     }
+
+    if (scratch_flip_i32(10) != 9) return 92;
 
     return 0;
 }

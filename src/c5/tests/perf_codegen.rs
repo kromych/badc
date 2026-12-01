@@ -11691,6 +11691,7 @@ fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
                 "i32_cast_cond_wrap",
                 "cmp32_long_bound",
                 "global_overlap_i32",
+                "scratch_flip_i32",
             ],
         ),
         (

@@ -1201,6 +1201,101 @@ fn const_trip_count(
     }
 }
 
+fn peel_local_slot(func: &FunctionSsa, mut v: ValueId) -> Option<i64> {
+    for _ in 0..6 {
+        match *func.insts.get(v as usize)? {
+            Inst::LocalAddr(off) => return Some(off),
+            Inst::Copy {
+                value,
+                is_fp: false,
+            }
+            | Inst::BinopI {
+                op: BinOp::Add | BinOp::Sub,
+                lhs: value,
+                ..
+            } => v = value,
+            Inst::Binop {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                if let Some(off) = peel_local_slot(func, lhs) {
+                    return Some(off);
+                }
+                v = rhs;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn has_local_forwarding_hazard(
+    func: &FunctionSsa,
+    cand: &LoopCandidate,
+    accesses: &[MemAccess],
+) -> bool {
+    if cand.const_trip.is_some() {
+        return false;
+    }
+    let mut read_slots: BTreeSet<i64> = BTreeSet::new();
+    let mut write_slots: BTreeSet<i64> = BTreeSet::new();
+    for acc in accesses {
+        if let &[(tv, 0, false)] = acc.base.terms.as_slice()
+            && let Some(slot) = peel_local_slot(func, tv)
+        {
+            if acc.is_store {
+                write_slots.insert(slot);
+            } else {
+                read_slots.insert(slot);
+            }
+        }
+    }
+    if read_slots.is_empty() && write_slots.is_empty() {
+        return false;
+    }
+    for (b, blk) in func.blocks.iter().enumerate() {
+        if cand.contains_block(b as BlockId) {
+            continue;
+        }
+        for pc in blk.inst_range.clone() {
+            match func.insts[pc as usize] {
+                Inst::Load { addr, kind, .. }
+                | Inst::LoadIndexed {
+                    base: addr, kind, ..
+                } if VecLane::from_load_kind(kind).is_some() => {
+                    if let Some(s) = peel_local_slot(func, addr)
+                        && write_slots.contains(&s)
+                    {
+                        return true;
+                    }
+                }
+                Inst::Store { addr, kind, .. }
+                | Inst::StoreIndexed {
+                    base: addr, kind, ..
+                } if VecLane::from_store_kind(kind).is_some() => {
+                    if let Some(s) = peel_local_slot(func, addr)
+                        && read_slots.contains(&s)
+                    {
+                        return true;
+                    }
+                }
+                Inst::LoadLocal { off, kind, .. }
+                    if VecLane::from_load_kind(kind).is_some() && write_slots.contains(&off) =>
+                {
+                    return true;
+                }
+                Inst::StoreLocal { off, kind, .. }
+                    if VecLane::from_store_kind(kind).is_some() && read_slots.contains(&off) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
 fn is_ignorable_dead_inst(func: &FunctionSsa, inst: &Inst) -> bool {
     func.is_pure(inst)
         || matches!(
@@ -1661,7 +1756,9 @@ fn plan_loop(
     }
 
     let lane = red_lane_opt?;
-    if n_stores == 0 && parsed_reds.is_empty() {
+    if (n_stores == 0 && parsed_reds.is_empty())
+        || has_local_forwarding_hazard(func, cand, &accesses)
+    {
         return None;
     }
 
@@ -3370,11 +3467,7 @@ fn apply_plan(func: &mut FunctionSsa, opts: &Options, plan: &LoopPlan) -> (Block
 
     let elem_shift = plan.lane.bytes().trailing_zeros() as i64;
     let vf_i64 = i64::from(plan.vf);
-    let min_trip = if plan.runtime_checks.is_empty() {
-        vf_i64
-    } else {
-        vf_i64.max(8)
-    };
+    let min_trip = vf_i64 * 2;
     let init_is_zero = matches!(ec.b.func.insts[plan.init as usize], Inst::Imm(0));
     let has_mem = !plan.accesses.is_empty();
 

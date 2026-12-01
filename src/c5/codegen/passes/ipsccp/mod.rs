@@ -1,5 +1,5 @@
 //! Interprocedural Sparse Conditional Constant Propagation (IPSCCP) with
-//! reduced-product `Range × KnownBits`, `AddrConst`/`ConstData` reads, and
+//! reduced-product `Range x KnownBits`, `AddrConst`/`ConstData` reads, and
 //! memoized opportunistic CTFE run to a fixed point.
 
 use crate::c5::ir::CallOperands;

@@ -2196,46 +2196,50 @@ mod tests {
 
     #[test]
     fn partial_prefix_hoists_when_full_batch_exceeds_budget() {
-        // 13 distinct wide constants exceed AArch64's free caller-saved budget
-        // when hoisted together, so an all-or-nothing gate would hoist none;
-        // prefix pruning keeps the highest-profit subset at zero extra cost.
-        let mut body = Vec::new();
-        let mut acc = 1u32; // preheader `Imm(0)`
-        for i in 0..13i64 {
-            let k = 0x1234_5678_0000i64 + i * 0x1_0001;
-            let c = BODY + body.len() as u32;
-            body.push(Inst::Imm(k));
-            let add = BODY + body.len() as u32;
-            body.push(Inst::Binop {
-                op: BinOp::Add,
-                lhs: acc,
-                rhs: c,
-            });
-            acc = add;
-        }
-        body.push(sink(acc));
-        let mut f = loop_func(body);
-        assert!(plan(&f, Target::LinuxAarch64).len() > 4);
-        let alloc = allocate_hoisted(&mut f, Target::LinuxAarch64);
-        let pre = f.blocks[0].inst_range.clone();
-        let hoisted_count = pre
-            .filter(|&v| matches!(f.insts[v as usize], Inst::Imm(k) if k >= 0x1234_5678_0000))
-            .count();
-        assert!(
-            hoisted_count > 0,
-            "prefix pruning should hoist the subset that fits in free registers"
-        );
-        assert!(
-            alloc.gpr_used.is_empty(),
-            "prefix pruning must not buy callee-saved registers"
-        );
+        // The budget is the default register file's, which the pressure
+        // caps would shrink.
+        super::super::reg_alloc::with_default_registers(|| {
+            // 13 distinct wide constants exceed AArch64's free caller-saved budget
+            // when hoisted together, so an all-or-nothing gate would hoist none;
+            // prefix pruning keeps the highest-profit subset at zero extra cost.
+            let mut body = Vec::new();
+            let mut acc = 1u32; // preheader `Imm(0)`
+            for i in 0..13i64 {
+                let k = 0x1234_5678_0000i64 + i * 0x1_0001;
+                let c = BODY + body.len() as u32;
+                body.push(Inst::Imm(k));
+                let add = BODY + body.len() as u32;
+                body.push(Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: acc,
+                    rhs: c,
+                });
+                acc = add;
+            }
+            body.push(sink(acc));
+            let mut f = loop_func(body);
+            assert!(plan(&f, Target::LinuxAarch64).len() > 4);
+            let alloc = allocate_hoisted(&mut f, Target::LinuxAarch64);
+            let pre = f.blocks[0].inst_range.clone();
+            let hoisted_count = pre
+                .filter(|&v| matches!(f.insts[v as usize], Inst::Imm(k) if k >= 0x1234_5678_0000))
+                .count();
+            assert!(
+                hoisted_count > 0,
+                "prefix pruning should hoist the subset that fits in free registers"
+            );
+            assert!(
+                alloc.gpr_used.is_empty(),
+                "prefix pruning must not buy callee-saved registers"
+            );
+        });
     }
 
     #[test]
     fn invariant_fp_mul_over_inline_imm_hoists_on_x86_64() {
-        // On x86-64, an `Inst::Imm` (-2.0) inside a loop is not hoisted by
-        // Phase 1, but `plan_pure` should still hoist `Fmul(Imm(-2.0), p)`
-        // by cloning the `Imm` ahead of the hoisted multiply.
+        // On x86-64, an `Inst::Imm` (-2.0) inside a loop is not hoisted as a
+        // constant, but `plan_pure` hoists `Fmul(Imm(-2.0), p)` by cloning
+        // the `Imm` ahead of the hoisted multiply.
         let mut f = loop_func(vec![
             Inst::Imm((-2.0f64).to_bits() as i64),
             Inst::Binop {

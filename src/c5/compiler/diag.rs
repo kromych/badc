@@ -1512,18 +1512,29 @@ impl Compiler {
             temps: [
                 self.multi_cell_temps.len(),
                 self.array_temps.len(),
+                self.vector_temps.len(),
+                self.func_over_aligned.len(),
                 self.pending_block_locals.len(),
             ],
+            vla_decls: self.func_vla_decls,
+            flags: [self.uses_alloca_in_current_fn, self.func_local_addr_taken],
         }
     }
 
-    /// Release the frame slots reserved since `m`, which no code uses, and
-    /// the debug records of the locals that held them.
+    /// Release the frame slots reserved since `m`, which no code uses, with
+    /// the debug records of the locals that held them and what those locals
+    /// asked of the frame: an over-alignment, an `alloca`, a variable-length
+    /// array, a taken address.
     pub(super) fn frame_rewind(&mut self, m: FrameMark) {
         [self.loc_offs, self.committed_loc_offs, self.max_loc_offs] = m.offsets;
-        self.multi_cell_temps.truncate(m.temps[0]);
-        self.array_temps.truncate(m.temps[1]);
-        self.pending_block_locals.truncate(m.temps[2]);
+        let [cells, arrays, vectors, over_aligned, locals] = m.temps;
+        self.multi_cell_temps.truncate(cells);
+        self.array_temps.truncate(arrays);
+        self.vector_temps.truncate(vectors);
+        self.func_over_aligned.truncate(over_aligned);
+        self.pending_block_locals.truncate(locals);
+        self.func_vla_decls = m.vla_decls;
+        [self.uses_alloca_in_current_fn, self.func_local_addr_taken] = m.flags;
     }
 
     /// A reference to `idx` that no evaluation follows (C99 6.5.3.4p2, 6.6p3):
@@ -1761,11 +1772,14 @@ impl Compiler {
     }
 }
 
-/// Where a function's frame slot allocation stands: the local offset, the
-/// committed and high-water offsets, the temporaries' lists, and the closed
-/// blocks' locals.
+/// Where a function's frame stands: the local offset, the committed and
+/// high-water offsets, the temporaries' and over-aligned objects' lists, the
+/// closed blocks' locals, the variable-length arrays declared, and whether
+/// it calls `alloca` and takes a local's address.
 #[derive(Clone, Copy)]
 pub(super) struct FrameMark {
     offsets: [i64; 3],
-    temps: [usize; 3],
+    temps: [usize; 5],
+    vla_decls: usize,
+    flags: [bool; 2],
 }

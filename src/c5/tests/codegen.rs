@@ -16516,13 +16516,18 @@ fn an_unevaluated_operand_reserves_no_frame_slot() {
         let funcs =
             crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
                 .expect("produce_ssa_funcs");
-        funcs.iter().find(|f| f.name == "f").expect("f").locals
+        let f = funcs.iter().find(|f| f.name == "f").expect("f");
+        let frame = (f.locals, f.frame_align, f.realign_region_bytes);
+        (frame, f.ssp.dynamic_alloca, f.vector_objects.len())
     };
     let bare = locals("0");
     for e in [
         "sizeof(({ int b[64]; b[0] = 0; 0; }))",
         "_Alignof(({ int b[64]; b[0]; }))",
         "sizeof(__typeof__(({ int b[64]; b[0]; })))",
+        "sizeof(({ _Alignas(64) int b[4]; b[0] = 1; 0; }))",
+        "sizeof(({ char *q = __builtin_alloca(16); q[0]; }))",
+        "sizeof(({ typedef int v4 __attribute__((vector_size(16))); v4 v = {1}; v[0]; }))",
         "__builtin_choose_expr(1, 0, ({ int b[64]; b[0]; }))",
         "__builtin_choose_expr(0, ({ int b[64]; b[0]; }), 0)",
     ] {

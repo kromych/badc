@@ -11602,6 +11602,141 @@ int main(void) {
 }
 
 #[test]
+fn vectorize_fixtures_stay_scalar_without_vectorizer_and_vectorize_at_o() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind};
+
+    const FIX_SLP: &str = include_str!("../../../tests/fixtures/c/vectorize_slp_lanes.c");
+    const FIX_ARR: &str = include_str!("../../../tests/fixtures/c/vectorize_loop_arrays.c");
+    const FIX_RED: &str = include_str!("../../../tests/fixtures/c/vectorize_loop_reduce_select.c");
+
+    let dump_unit = |src: &str, target: Target, vec_on: bool| -> String {
+        let program = Compiler::with_options(
+            src.to_string(),
+            target,
+            CompileOptions::default().with_optimize(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile ({target:?}): {e}"));
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            vectorize_loops: vec_on,
+            vectorize_slp: vec_on,
+            ..NativeOptions::new().with_optimize().with_dump_ssa()
+        };
+        crate::c5::codegen::ssa::reg_alloc::with_pool_size_override(usize::MAX, usize::MAX, || {
+            crate::c5::codegen::lower_for(&program, target, opts)
+        })
+        .unwrap_or_else(|e| panic!("lower ({target:?}, vec={vec_on}): {e:?}"))
+        .ssa_dump
+    };
+
+    let fn_body = |dump: &str, name: &str| -> String {
+        let head = format!("; name={name}\n");
+        let start = dump
+            .find(&head)
+            .unwrap_or_else(|| panic!("missing function {name} in SSA dump"))
+            + head.len();
+        let rest = &dump[start..];
+        rest.split("\n; ").next().unwrap_or(rest).to_string()
+    };
+
+    let has_vector_ops = |body: &str| -> bool {
+        body.contains("kind=V128")
+            || body.contains("kind=V256")
+            || body.contains("kind=V512")
+            || body.contains("VecBinop {")
+            || body.contains("SimdVal {")
+    };
+
+    let fixtures: &[(&str, &str, &[&str], &[&str])] = &[
+        (
+            "vectorize_slp_lanes.c",
+            FIX_SLP,
+            &[
+                "pair_fma_f64",
+                "quad_add_f64",
+                "quad_shift_i32",
+                "oct_shl_promo_i16",
+                "copy_ptrs_and_store",
+            ],
+            &["oct_shr_promo_i16"],
+        ),
+        (
+            "vectorize_loop_arrays.c",
+            FIX_ARR,
+            &[
+                "add_f32_restrict",
+                "scale_bias_f64_may_alias",
+                "sdiv_pow2_i32",
+                "header_iv_extend",
+            ],
+            &[
+                "zext_iv_high_bits",
+                "i32_cast_cond_wrap",
+                "cmp32_long_bound",
+            ],
+        ),
+        (
+            "vectorize_loop_reduce_select.c",
+            FIX_RED,
+            &[
+                "sum_i32",
+                "xor_u32",
+                "ordered_row_f64",
+                "blend_gt_s32",
+                "blend_hi_u32",
+                "iv_affine_i32",
+            ],
+            &[],
+        ),
+    ];
+
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        for &(label, src, must_vec, must_stay_scalar) in fixtures {
+            let scalar_dump = dump_unit(src, target, false);
+            assert!(
+                !has_vector_ops(&scalar_dump),
+                "{label} ({target:?}) must emit zero vector ops when vectorization is off:\n{scalar_dump}"
+            );
+
+            let vec_dump = dump_unit(src, target, true);
+            for &fn_name in must_vec {
+                let body = fn_body(&vec_dump, fn_name);
+                assert!(
+                    has_vector_ops(&body),
+                    "{label}::{fn_name} ({target:?}) expected vectorization at -O:\n{body}"
+                );
+            }
+            for &fn_name in must_stay_scalar {
+                let body = fn_body(&vec_dump, fn_name);
+                assert!(
+                    !has_vector_ops(&body),
+                    "{label}::{fn_name} ({target:?}) must stay scalar at -O:\n{body}"
+                );
+            }
+        }
+    }
+
+    for &(label, src, _, _) in fixtures {
+        let program = Compiler::with_options(
+            src.to_string(),
+            Target::host(),
+            CompileOptions::default().with_optimize(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("compile {label}: {e}"));
+        let status = crate::jit_run_with_options(
+            &program,
+            &[],
+            NativeOptions::new().with_optimize(),
+            &mut |_| {},
+        )
+        .unwrap_or_else(|e| panic!("jit {label}: {e}"));
+        assert_eq!(status, 0, "{label} returned non-zero status {status}");
+    }
+}
+
+#[test]
 fn vectorize_adversarial_edge_cases_preserve_relocations_avx512_and_semantics() {
     use crate::c5::linker::relocatable::parse_et_rel;
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, X86Features};

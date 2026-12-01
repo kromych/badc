@@ -943,13 +943,53 @@ impl Compiler {
     /// the current token is the operand's first; on return the closing
     /// `)` is consumed. The operand is unevaluated: the fold is
     /// discarded, the lexer is repositioned past the operand, and a fold
-    /// error reports 0 rather than propagating. A symbol-relative address
-    /// is fixed only at link time and a compound literal denotes an object
-    /// (C99 6.5.2.5p4), so neither is a constant value and both answer 0;
-    /// the address of a string literal, cast or not, answers 1, and an
-    /// address inside one 0.
+    /// error reports 0 rather than propagating.
     pub(super) fn eval_constant_p_operand(&mut self) -> Result<i64, C5Error> {
         let start = self.mark_parse();
+        let is_const = self.fold_constant_p();
+        // What the fold staged goes; what it reported stays, as no parse
+        // reads the operand again. The skip past it stages nothing either.
+        self.rewind_parse_keeping_reports(start);
+        self.skip_staging_nothing(Self::skip_balanced_to_comma)?;
+        if self.lex.tk != ')' {
+            return Err(
+                self.compile_err(Code::SYNTAX, "`)` expected to close `__builtin_constant_p`")
+            );
+        }
+        self.next()?;
+        Ok(i64::from(is_const))
+    }
+
+    /// [`Self::eval_constant_p_operand`] entered at the `(`, so that what
+    /// lexing the operand's first token staged goes with the rest.
+    fn eval_constant_p_parenthesized(&mut self) -> Result<i64, C5Error> {
+        let start = self.mark_parse();
+        self.next()?; // `(`
+        let is_const = self.fold_constant_p();
+        self.rewind_parse_keeping_reports(start);
+        self.skip_staging_nothing(Self::skip_balanced_group)?;
+        Ok(i64::from(is_const))
+    }
+
+    /// Run `skip` over tokens no parse reads and keep only where it ends.
+    fn skip_staging_nothing(
+        &mut self,
+        skip: impl FnOnce(&mut Self) -> Result<(), C5Error>,
+    ) -> Result<(), C5Error> {
+        let mark = self.mark_parse();
+        skip(self)?;
+        let past = self.lex.snapshot();
+        self.rewind_parse(mark);
+        self.restore_lex(past);
+        Ok(())
+    }
+
+    /// Whether the operand at the lexer folds to a constant value. A
+    /// symbol-relative address is fixed only at link time and a compound
+    /// literal denotes an object (C99 6.5.2.5p4), so neither is a constant
+    /// value; the address of a string literal, cast or not, is, and an
+    /// address inside one is not.
+    fn fold_constant_p(&mut self) -> bool {
         let saved = (
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
@@ -967,21 +1007,7 @@ impl Compiler {
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
         ) = saved;
-        // What the fold staged goes; what it reported stays, as no parse
-        // reads the operand again. The skip past it stages nothing either.
-        self.rewind_parse_keeping_reports(start);
-        let skip = self.mark_parse();
-        self.skip_balanced_to_comma()?;
-        let past = self.lex.snapshot();
-        self.rewind_parse(skip);
-        self.restore_lex(past);
-        if self.lex.tk != ')' {
-            return Err(
-                self.compile_err(Code::SYNTAX, "`)` expected to close `__builtin_constant_p`")
-            );
-        }
-        self.next()?;
-        Ok(if is_const { 1 } else { 0 })
+        is_const
     }
 
     /// Fold a bit / byte builtin with a constant argument. Covers the
@@ -1766,8 +1792,7 @@ impl Compiler {
                     self.compile_err(Code::SYNTAX, "`(` expected after `__builtin_constant_p`")
                 );
             }
-            self.next()?;
-            let v = self.eval_constant_p_operand()?;
+            let v = self.eval_constant_p_parenthesized()?;
             return Ok(ConstVal::int(v));
         }
         if self.lex.tk == Token::Id

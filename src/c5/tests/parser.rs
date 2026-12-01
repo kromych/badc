@@ -869,10 +869,10 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
 
 /// A `__builtin_constant_p` operand in a constant expression is folded and
 /// not evaluated: the literals and compound literals the fold and the skip
-/// past it read after its first token stage no storage.
+/// past it read, its first token's included, stage no storage.
 #[test]
 fn a_constant_p_operand_stages_no_storage() {
-    let src = "_Static_assert(__builtin_constant_p(*\"cp-operand-one\" == 'c'), \"m\");\n\
+    let src = "_Static_assert(__builtin_constant_p(\"cp-operand-one\"), \"m\");\n\
                int k = __builtin_constant_p((int[]){1, 2}[0]) + __builtin_constant_p(*\"cp-operand-two\" + 1);\n\
                int main(void) { return k - 1; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");

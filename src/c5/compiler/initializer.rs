@@ -351,41 +351,25 @@ impl InitTarget {
 }
 
 /// Where a parse stands, for undoing it exactly: the lexer, the
-/// diagnostics reported, the function entries counted, and the lengths of
-/// the data and of the records staged with it. A speculation, a lookahead
-/// that may stage a literal, and an initializer pre-scan each rewind to one
+/// diagnostics reported, the lengths of the data, its relocation lists and
+/// the block-scope statics' records, the jump records, and every field
+/// `compiler_state!` gives a discipline. A speculation, a lookahead that may
+/// stage a literal, and an initializer pre-scan each rewind to one
 /// ([`Compiler::rewind_parse`]); the parse that follows reports what
 /// applies again.
 #[derive(Clone)]
 pub(super) struct ParseMark {
     lex: LexerSnapshot,
     reported: (usize, usize),
-    next_ent_pc: usize,
     pub(super) data: usize,
-    records: super::emit::DataRecordsMark,
     data_relocs: usize,
     code_relocs: usize,
     code_reloc_sym_idx: usize,
     extern_data_relocs: usize,
     pending_label_relocs: usize,
-    /// `tls_data` and its relocation lists, as `data`'s above.
-    tls_lists: [usize; 5],
-    tls_init_size: usize,
-    tls_align: usize,
-    zero: crate::c5::layout::ZeroMark,
-    tls_zero: crate::c5::layout::ZeroMark,
-    /// The block-scope statics' records, and the id the next one's name takes.
     block_statics: usize,
-    next_block_static_id: usize,
-    next_compound_literal_id: usize,
-    frame: super::diag::FrameMark,
-    /// The label names, the gotos waiting for one, and the jump records.
-    labels: usize,
-    unresolved_gotos: usize,
     jumps: super::jumps::JumpsMark,
-    /// The literals warned as longer than their arrays, which go with the
-    /// diagnostics: a parse that follows warns again.
-    warned_string_overruns: alloc::collections::BTreeSet<usize>,
+    fields: super::FieldsMark,
 }
 
 impl ParseMark {
@@ -3538,33 +3522,15 @@ impl Compiler {
         ParseMark {
             lex: self.lex.snapshot(),
             reported: self.sink.mark(),
-            next_ent_pc: self.next_ent_pc,
             data: self.data.len(),
-            records: self.mark_data_records(),
             data_relocs: self.data_relocs.len(),
             code_relocs: self.code_relocs.len(),
             code_reloc_sym_idx: self.code_reloc_sym_idx.len(),
             extern_data_relocs: self.extern_data_relocs.len(),
             pending_label_relocs: self.pending_label_relocs.len(),
-            tls_lists: [
-                self.tls_data.len(),
-                self.tls_data_relocs.len(),
-                self.tls_extern_data_relocs.len(),
-                self.tls_code_relocs.len(),
-                self.tls_code_reloc_sym_idx.len(),
-            ],
-            tls_init_size: self.tls_init_size,
-            tls_align: self.tls_align,
-            zero: self.zero_region.mark(),
-            tls_zero: self.tls_zero_region.mark(),
             block_statics: self.pending_block_static_syms.len(),
-            next_block_static_id: self.next_block_static_id,
-            next_compound_literal_id: self.next_compound_literal_id,
-            frame: self.frame_mark(),
-            labels: self.labels.mark(),
-            unresolved_gotos: self.unresolved_gotos.len(),
             jumps: self.mark_jumps(),
-            warned_string_overruns: self.warned_string_overruns.clone(),
+            fields: self.mark_fields(),
         }
     }
 
@@ -3577,7 +3543,6 @@ impl Compiler {
 
     /// Undo the parse since `cp` was marked.
     pub(super) fn rewind_parse(&mut self, cp: ParseMark) {
-        self.next_ent_pc = cp.next_ent_pc;
         // By length, ahead of the data: a record staged since the
         // checkpoint may name a slot below the checkpoint's data end, in
         // an object reserved before it. The records are about to go, so
@@ -3614,29 +3579,15 @@ impl Compiler {
         self.extern_data_relocs.truncate(cp.extern_data_relocs);
         self.pending_label_relocs.truncate(cp.pending_label_relocs);
         self.truncate_data(cp.data);
-        self.rewind_data_records(cp.records);
-        let [tls, data_relocs, extern_relocs, code_relocs, code_syms] = cp.tls_lists;
-        self.tls_data.truncate(tls);
-        self.tls_data_relocs.truncate(data_relocs);
-        self.tls_extern_data_relocs.truncate(extern_relocs);
-        self.tls_code_relocs.truncate(code_relocs);
-        self.tls_code_reloc_sym_idx.truncate(code_syms);
-        (self.tls_init_size, self.tls_align) = (cp.tls_init_size, cp.tls_align);
-        self.zero_region.rewind(cp.zero);
-        self.tls_zero_region.rewind(cp.tls_zero);
+        // The records the truncation by offset keeps go by length.
+        self.rewind_fields(cp.fields);
         // A block-scope static the parse defined is no object: its storage
         // went with the truncation, and a parse that follows names its own.
         for i in self.pending_block_static_syms.split_off(cp.block_statics) {
             self.symbols[i].defined_here = false;
             self.symbols[i].has_initializer = false;
         }
-        self.next_block_static_id = cp.next_block_static_id;
-        self.next_compound_literal_id = cp.next_compound_literal_id;
-        self.frame_rewind(cp.frame);
-        self.labels.rewind(cp.labels);
-        self.unresolved_gotos.truncate(cp.unresolved_gotos);
         self.rewind_jumps(cp.jumps);
-        self.warned_string_overruns = cp.warned_string_overruns;
         self.sink.rollback(cp.reported);
         // Last: a restored string literal re-records its boundary, which
         // has to land on the truncated list, above none of the stale ones

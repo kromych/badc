@@ -698,6 +698,7 @@ fn ctfe_does_not_read_a_zero_initialized_mutable_object() {
 /// A bit-field store into an uninitialized word leaves the word's other bits
 /// indeterminate and the field defined, so a branch on the field read back
 /// is no branch the solver may settle: the loop keeps its exit test.
+#[cfg(feature = "linker")]
 #[test]
 fn ipsccp_does_not_settle_a_branch_on_an_indeterminate_word() {
     let src = "\

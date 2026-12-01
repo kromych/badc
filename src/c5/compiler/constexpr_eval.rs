@@ -168,7 +168,7 @@ impl Compiler {
                 Ok(())
             }
             ConstVal::Float { val: f, .. } => {
-                if !f.is_finite() || f.trunc() != *f {
+                if !f.is_finite() || libm::trunc(*f) != *f {
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
                         "`constexpr` floating-point value is not representable in integer type",

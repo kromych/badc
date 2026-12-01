@@ -2045,7 +2045,7 @@ fn run_call<H: Host>(
             mem.release_frame(copies);
             let ret = ret?;
             frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
+            Ok(())
         }
         Inst::CallIndirect { target, call, .. } => {
             let CallOperands {
@@ -2086,7 +2086,7 @@ fn run_call<H: Host>(
             mem.release_frame(copies);
             let ret = ret?;
             frame.regs[v as usize] = finish_agg_return(frame, mem, *ret_agg, *ret_slot_local, ret)?;
-            return Ok(());
+            Ok(())
         }
         _ => unreachable!("run_call takes a call"),
     }

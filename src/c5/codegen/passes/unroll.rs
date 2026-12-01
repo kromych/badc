@@ -303,12 +303,16 @@ fn exact_affine_trip(func: &FunctionSsa, c: &Counter) -> Option<usize> {
     usize::try_from(span / step).ok()
 }
 
+/// A header phi: its id, its preheader init operand and its latch
+/// back-edge operand.
+type HeaderPhi = (ValueId, ValueId, ValueId);
+
 fn find_partial_unrollable(
     func: &FunctionSsa,
     done_headers: &BTreeSet<BlockId>,
     factor: usize,
     max_body_insts: usize,
-) -> Option<(BlockId, Vec<BlockId>, Vec<(ValueId, ValueId, ValueId)>)> {
+) -> Option<(BlockId, Vec<BlockId>, Vec<HeaderPhi>)> {
     if func.blocks.len() < 2 {
         return None;
     }
@@ -432,7 +436,7 @@ fn partial_unroll_chain(
     func: &mut FunctionSsa,
     header: BlockId,
     chain: &[BlockId],
-    phis: &[(ValueId, ValueId, ValueId)],
+    phis: &[HeaderPhi],
     factor: usize,
 ) {
     let latch = *chain.last().unwrap();
@@ -511,7 +515,7 @@ fn partial_unroll_chain(
             let mut term = if ob != latch && chain.contains(&ob) {
                 Terminator::Jmp(latch)
             } else {
-                blk.terminator.clone()
+                blk.terminator
             };
             if ob == header && enter != latch {
                 match &mut term {
@@ -566,9 +570,8 @@ struct LoopShape {
     /// Per chain block, the block its branch leaves the loop for;
     /// `None` when it ends in an unconditional edge.
     chain_exits: Vec<Option<BlockId>>,
-    /// One entry per header phi: `(phi id, preheader init operand,
-    /// latch back-edge operand)`.
-    phis: Vec<(ValueId, ValueId, ValueId)>,
+    /// One entry per header phi.
+    phis: Vec<HeaderPhi>,
     trip: usize,
 }
 
@@ -681,9 +684,8 @@ struct Counter {
     enter: BlockId,
     exit: BlockId,
     latch: BlockId,
-    /// One entry per header phi: `(phi id, preheader init operand,
-    /// latch back-edge operand)`.
-    phis: Vec<(ValueId, ValueId, ValueId)>,
+    /// One entry per header phi.
+    phis: Vec<HeaderPhi>,
 }
 
 impl Counter {
@@ -727,7 +729,7 @@ impl Counter {
             [a, b] if in_body(b) && !in_body(a) => (b, a),
             _ => return None,
         };
-        let mut phis: Vec<(ValueId, ValueId, ValueId)> = Vec::new();
+        let mut phis: Vec<HeaderPhi> = Vec::new();
         for pc in func.blocks[h as usize].inst_range.clone() {
             let Inst::Phi { incoming, .. } = &func.insts[pc as usize] else {
                 continue;
@@ -1006,7 +1008,7 @@ fn count_trips(
     target: BlockId,
     exit: BlockId,
     is_bz: bool,
-    phis: &[(ValueId, ValueId, ValueId)],
+    phis: &[HeaderPhi],
 ) -> Option<usize> {
     let mut state: BTreeMap<ValueId, Option<i64>> = BTreeMap::new();
     {

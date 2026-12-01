@@ -906,6 +906,23 @@ fn a_tag_a_pre_scan_defined_is_one_entity() {
     assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
 }
 
+/// An enumeration a pre-scan read in a statement expression whose scope then
+/// closed is read again into the same type: the `__auto_type` object and its
+/// value convert between no two enumerated types.
+#[test]
+fn an_enumeration_a_pre_scan_defined_is_one_type() {
+    let src = "#pragma GCC diagnostic warning \"-Wenum-conversion\"\n\
+               int f(int x) {\n\
+                   __auto_type v = ({ enum E { EA = 4, EB } e = x ? EA : EB; e; });\n\
+                   return (int)v;\n\
+               }\n\
+               int main(void) { return f(1) == 4 && f(0) == 5 ? 0 : 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    let warned: Vec<String> = program.warnings.iter().map(|w| w.to_string()).collect();
+    assert!(!warned.iter().any(|w| w.contains("[B3017]")), "{warned:?}");
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
 /// A label and a jump in a statement expression that a pre-scan parses and
 /// rewinds -- the `__auto_type` type probe, the unsized array's element
 /// count -- are the real parse's alone: C99 6.8.1p3 sees each label

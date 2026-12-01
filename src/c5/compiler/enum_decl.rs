@@ -138,9 +138,11 @@ impl Compiler {
         };
         packed = self.skip_attribute_specifiers()? || packed;
         if self.lex.tk == '{' {
-            // Read again after a rewind in the scope that holds its
-            // enumerators: the type the first reading made.
-            if let Some((id, true)) = self.reread_tag_body()
+            // Read again after a rewind: in the scope that holds its
+            // enumerators the type the first reading made; where that scope
+            // closed, the same entry, completed again with its enumerators.
+            let reread = self.reread_tag_body();
+            if let Some((id, true)) = reread
                 && let Some(underlying) = self.structs[id].enum_underlying
                 && (tag_name.is_some() || self.enumerators_visible(id))
             {
@@ -160,9 +162,16 @@ impl Compiler {
             // The tag's scope begins before the list (C99 6.2.1p7). An
             // untagged enumeration is a type of its own all the same
             // (6.7.2.2p4), on an entry no tag names.
-            let id = match &tag_name {
-                Some(name) => self.define_enum_tag(name)?,
-                None => {
+            let id = match (&tag_name, reread) {
+                (_, Some((id, _))) => {
+                    if let Some(name) = &tag_name {
+                        self.tag_scopes.bind(name, id);
+                    }
+                    self.structs[id].enum_underlying = None;
+                    id
+                }
+                (Some(name), None) => self.define_enum_tag(name)?,
+                (None, None) => {
                     self.structs
                         .push(super::StructDef::incomplete_tag("", false, true));
                     self.structs.len() - 1
@@ -174,7 +183,7 @@ impl Compiler {
             // (`enum E { ... } __attribute__((packed))`).
             packed = self.skip_attribute_specifiers()? || packed;
             let underlying = self.enum_underlying_ty(min, max, packed)?;
-            if !captured.is_empty() {
+            if !captured.is_empty() && reread.is_none() {
                 self.enums.push(EnumDef {
                     name: tag_name.unwrap_or_default(),
                     constants: captured,

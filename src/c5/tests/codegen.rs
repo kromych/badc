@@ -16496,6 +16496,32 @@ fn stack_protector_modes_select_the_shapes_gcc_selects() {
     );
 }
 
+/// C99 6.5.3.4p2: a `sizeof` operand is not evaluated, so `&x` in it takes
+/// no address and leaves the function to `-fstack-protector-strong` as if
+/// it were absent; an `&x` the function evaluates still counts.
+#[test]
+fn an_address_in_an_unevaluated_operand_is_not_taken() {
+    let src = "long f(void) { int x = 1; return sizeof(&x) + x; }\n\
+               long g(void) { int x = 1; long *p = (long *)&x; return x + (p != 0); }\n\
+               int main(void) { return (int)(f() + g()); }\n";
+    let target = crate::Target::LinuxX64;
+    let program = crate::Compiler::with_target(src.into(), target)
+        .compile()
+        .expect("compile");
+    let funcs = crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&program, target, false, true)
+        .expect("produce_ssa_funcs");
+    let taken = |name: &str| {
+        funcs
+            .iter()
+            .find(|f| f.name == name)
+            .expect(name)
+            .ssp
+            .addr_taken
+    };
+    assert!(!taken("f"));
+    assert!(taken("g"));
+}
+
 /// A return taken ahead of the frame runs before the canary is stored and
 /// leaves without checking it: under `-fstack-protector-all` at `-O` the
 /// return after `fib`'s body touches no memory, and the frame path still

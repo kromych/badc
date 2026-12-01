@@ -2163,7 +2163,12 @@ impl Compiler {
         let Some(child) = self.ast_acc.take() else {
             return;
         };
-        if marks && op == super::super::ast::UnOp::AddrOf && self.expr_roots_at_local(child) {
+        // An operand that is not evaluated takes no address (C99 6.5.3.4p2).
+        if marks
+            && op == super::super::ast::UnOp::AddrOf
+            && self.unevaluated == 0
+            && self.expr_roots_at_local(child)
+        {
             self.func_local_addr_taken = true;
         }
         let pos = self.ast_src_pos();

@@ -1,4 +1,4 @@
-use super::inputs::{RawReloc, strz};
+use super::inputs::RawReloc;
 use super::*;
 use crate::c5::linker::default_script::default_script;
 use crate::c5::linker::lds::parse_linker_script;
@@ -7,6 +7,7 @@ use crate::c5::linker::object::{Elf32Shdr, Elf64Shdr, read_struct};
 use crate::c5::linker::zkeyword::{ZKeywords, parse_z_keyword};
 use crate::c5::linker::{comdat, dynamic};
 use crate::c5::object::eh_frame;
+use crate::c5::object::elf_class::Elf64Sym;
 use crate::c5::object::elf_reloc_types as rt;
 use crate::c5::object::elf_reloc_types::GOT_BASE_SYMBOL as GOT_SYMBOL;
 
@@ -7939,4 +7940,13 @@ fn an_i386_pies_pc_relative_field_naming_an_undefined_weak_name_takes_a_relocati
         );
         assert!(dynsym.iter().any(|s| s.0 == "wf"), "a dynamic symbol");
     }
+}
+
+/// The NUL-terminated string at `off` of a string table, empty past it.
+fn strz(tab: &[u8], off: usize) -> String {
+    let Some(rest) = tab.get(off..) else {
+        return String::new();
+    };
+    let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+    String::from_utf8_lossy(&rest[..end]).into_owned()
 }

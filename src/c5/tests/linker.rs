@@ -19321,3 +19321,57 @@ fn link_map_places_pe_and_mach_o_streams_in_their_sections() {
         }
     }
 }
+
+/// The script link and the relocatable link read an object through one
+/// reader, so a damaged one fails both the same way: a `.symtab` whose entry
+/// size is not the class's, and a relocation naming a symbol past the table.
+#[test]
+fn both_link_readers_reject_the_same_damaged_object() {
+    use crate::c5::compiler::CompileOptions;
+    use crate::c5::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let program = Compiler::with_options(
+        "extern int g; int f(void) { return g; }\n".to_string(),
+        Target::LinuxX64,
+        CompileOptions::default().with_no_entry_point(true),
+    )
+    .compile()
+    .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..NativeOptions::new()
+    };
+    let obj = emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let shoff = u64_at(&obj, 0x28) as usize;
+    let shnum = u16::from_le_bytes([obj[0x3c], obj[0x3d]]) as usize;
+    let header_of = |sh_type: u32| {
+        (0..shnum)
+            .map(|i| shoff + i * 64)
+            .find(|&h| u32::from_le_bytes(obj[h + 4..h + 8].try_into().unwrap()) == sh_type)
+            .expect("section")
+    };
+    let mut bad_entsize = obj.clone();
+    let symtab = header_of(2);
+    bad_entsize[symtab + 56..symtab + 64].copy_from_slice(&23u64.to_le_bytes());
+    let mut bad_symbol = obj.clone();
+    let rela = header_of(4);
+    let first = u64_at(&obj, rela + 24) as usize;
+    let info = u64_at(&obj, first + 8);
+    bad_symbol[first + 8..first + 16]
+        .copy_from_slice(&((0xffffu64 << 32) | (info & 0xffff_ffff)).to_le_bytes());
+    for (bytes, expect) in [
+        (bad_entsize, ".symtab entry size mismatch"),
+        (bad_symbol, "names symbol 65535"),
+    ] {
+        let relocatable = crate::c5::linker::relocatable::parse_et_rel(&bytes, "a.o")
+            .err()
+            .map(|e| e.to_string());
+        let script = crate::c5::linker::parse_lds_object("a.o", bytes)
+            .err()
+            .map(|e| e.to_string());
+        for (path, err) in [("relocatable", relocatable), ("script", script)] {
+            let err = err.unwrap_or_else(|| panic!("{path}: accepted"));
+            assert!(err.contains(expect), "{path}: {err}");
+        }
+    }
+}

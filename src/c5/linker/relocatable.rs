@@ -34,9 +34,6 @@ use super::lds::{
     BinOp, DataWidth, Expr, LinkerScript, SectionContent, SectionsItem, SortKind, UnOp,
 };
 use super::link_err;
-use super::object::{
-    Elf64Ehdr, Elf64Shdr, elf_reloc_desc, elf_reloc_field_width, implicit_addend, read_struct,
-};
 
 /// The tag this module's diagnostics carry.
 const MODULE: &str = "linker::relocatable";
@@ -102,7 +99,6 @@ const STT_FILE: u8 = 4;
 const ELF64_SHDR_SIZE: usize = 64;
 const ELF64_SYM_SIZE: usize = 24;
 const ELF64_RELA_SIZE: usize = 24;
-const ELF64_REL_SIZE: usize = 16;
 
 /// An input shape the relocatable link declines rather than a broken
 /// invariant: the reader's own diagnostics stay internal errors.
@@ -213,409 +209,130 @@ impl EtRel {
     }
 }
 
-fn cstr(bytes: &[u8], off: usize) -> Result<String, C5Error> {
-    let start = off.min(bytes.len());
-    let end = bytes[start..]
-        .iter()
-        .position(|&b| b == 0)
-        .map(|p| start + p)
-        .ok_or_else(|| {
-            link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                "unterminated string-table entry",
-            )
-        })?;
-    Ok(String::from_utf8_lossy(&bytes[start..end]).into_owned())
-}
-
-fn section_slice<'a>(bytes: &'a [u8], sh: &Elf64Shdr) -> Result<&'a [u8], C5Error> {
-    if sh.sh_type == SHT_NOBITS {
-        return Ok(&[]);
-    }
-    let off = sh.sh_offset as usize;
-    let size = sh.sh_size as usize;
-    if off.checked_add(size).is_none_or(|end| end > bytes.len()) {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("section at offset 0x{off:x} size 0x{size:x} runs past end of file",),
-        ));
-    }
-    Ok(&bytes[off..off + size])
-}
-
 /// Parse one ELF64 little-endian ET_REL object, keeping every section
 /// verbatim. Symbol / string / relocation tables and SHT_GROUP
 /// sections are consumed into structured form rather than carried.
 pub fn parse_et_rel(bytes: &[u8], source: &str) -> Result<EtRel, C5Error> {
-    if bytes.len() < 4 || &bytes[0..4] != b"\x7fELF" {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("{source}: not an ELF object"),
-        ));
-    }
-    let ehdr: Elf64Ehdr = read_struct(bytes, 0)?;
-    if ehdr.e_ident[4] != 2 {
-        return Err(unsupported(&format!(
-            "{source}: a relocatable link takes ELFCLASS64 inputs only"
-        )));
-    }
-    if ehdr.e_ident[5] != 1 {
-        return Err(unsupported(&format!(
-            "{source}: a relocatable link takes little-endian inputs only"
-        )));
-    }
-    if ehdr.e_type != ET_REL {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("{source}: e_type {} is not ET_REL", ehdr.e_type),
-        ));
-    }
-    if ehdr.e_shentsize as usize != ELF64_SHDR_SIZE {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!(
-                "{source}: section header entry size {} != {ELF64_SHDR_SIZE}",
-                ehdr.e_shentsize
-            ),
-        ));
-    }
-    // Extended numbering: a section count that does not fit e_shnum
-    // lives in section header 0's sh_size and the header-name index in
-    // its sh_link.
-    let e_shoff = ehdr.e_shoff as usize;
-    let shnum = if ehdr.e_shnum == 0 && e_shoff != 0 {
-        let sh0: Elf64Shdr = read_struct(bytes, e_shoff)?;
-        sh0.sh_size as usize
-    } else {
-        ehdr.e_shnum as usize
-    };
-    if shnum
-        .checked_mul(ELF64_SHDR_SIZE)
-        .and_then(|t| e_shoff.checked_add(t))
-        .is_none_or(|end| end > bytes.len())
-    {
-        return Err(link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("{source}: section header table runs past end of file"),
-        ));
-    }
-    let mut shdrs: Vec<Elf64Shdr> = Vec::with_capacity(shnum);
-    for i in 0..shnum {
-        let sh: Elf64Shdr = read_struct(bytes, e_shoff + i * ELF64_SHDR_SIZE)?;
-        if let Some((code, text)) = super::object::section_align_fault(i, sh.sh_addralign) {
-            return Err(link_err(code, MODULE, &format!("{source}: {text}")));
+    // A relocatable link writes ELF64 little-endian; another input is no
+    // malformed object but one this link does not take.
+    if bytes.len() >= 6 && &bytes[0..4] == b"\x7fELF" {
+        if bytes[4] != 2 {
+            return Err(unsupported(&format!(
+                "{source}: a relocatable link takes ELFCLASS64 inputs only"
+            )));
         }
-        shdrs.push(sh);
+        if bytes[5] != 1 {
+            return Err(unsupported(&format!(
+                "{source}: a relocatable link takes little-endian inputs only"
+            )));
+        }
     }
-    let shstrndx = match ehdr.e_shstrndx {
-        SHN_XINDEX => shdrs.first().map_or(0, |sh| sh.sh_link) as usize,
-        n => n as usize,
-    };
-    let shstr = shdrs.get(shstrndx).ok_or_else(|| {
-        link_err(
-            Code::MALFORMED_INPUT,
-            MODULE,
-            &format!("{source}: e_shstrndx out of range"),
-        )
-    })?;
-    let shstr_bytes = section_slice(bytes, shstr)?;
-
-    // First walk: pick the symtab, classify each header as carried or
-    // consumed, and build the shndx -> carried-index map.
-    let mut symtab_idx: Option<usize> = None;
-    let mut carried: Vec<Option<usize>> = alloc::vec![None; shnum];
+    let o = super::elf_rel::read(source, bytes)?;
+    // Every section is carried but the tables the reader consumed: the
+    // symbol table and its extension, relocations, groups, and the string
+    // tables of the section names and of the symbols.
+    let symtab_strtab = o.symtab.map(|(_, l)| l as usize);
+    let mut carried: Vec<Option<usize>> = alloc::vec![None; o.sections.len()];
     let mut sections: Vec<EtSection> = Vec::new();
-    let mut group_shndx: Vec<usize> = Vec::new();
-    let mut shndx_ext: Option<usize> = None;
-    for (i, sh) in shdrs.iter().enumerate().skip(1) {
-        match sh.sh_type {
-            SHT_SYMTAB => {
-                if symtab_idx.replace(i).is_some() {
-                    return Err(link_err(
-                        Code::MALFORMED_INPUT,
-                        MODULE,
-                        &format!("{source}: more than one SHT_SYMTAB"),
-                    ));
-                }
-            }
-            SHT_SYMTAB_SHNDX => {
-                shndx_ext = Some(i);
-            }
-            SHT_RELA | SHT_REL | SHT_GROUP => {
-                if sh.sh_type == SHT_GROUP {
-                    group_shndx.push(i);
-                }
-            }
-            SHT_STRTAB => {
-                // Consumed when it serves the symtab or the header
-                // names; a free-standing string table is carried.
-                let is_shstr = i == shstrndx;
-                let serves_symtab = shdrs
-                    .iter()
-                    .any(|s| s.sh_type == SHT_SYMTAB && s.sh_link as usize == i);
-                if !is_shstr && !serves_symtab {
-                    carried[i] = Some(sections.len());
-                    sections.push(read_carried(bytes, sh, shstr_bytes)?);
-                }
-            }
-            _ => {
-                carried[i] = Some(sections.len());
-                sections.push(read_carried(bytes, sh, shstr_bytes)?);
-            }
+    for (i, sh) in o.sections.iter().enumerate().skip(1) {
+        let consumed = matches!(
+            sh.sh_type,
+            SHT_SYMTAB | SHT_SYMTAB_SHNDX | SHT_RELA | SHT_REL | SHT_GROUP
+        ) || (sh.sh_type == SHT_STRTAB
+            && (i == o.shstrndx as usize || Some(i) == symtab_strtab));
+        if consumed {
+            continue;
         }
+        carried[i] = Some(sections.len());
+        sections.push(EtSection {
+            name: sh.name.clone(),
+            sh_type: sh.sh_type,
+            flags: sh.flags,
+            addralign: sh.addralign,
+            entsize: sh.entsize,
+            bytes: o.bytes_of(bytes, i).to_vec(),
+            nobits_size: if sh.sh_type == SHT_NOBITS { sh.size } else { 0 },
+            link_target: None,
+            relocs: Vec::new(),
+            group: None,
+        });
     }
-    // Resolve SHF_LINK_ORDER links now that the map exists.
-    for (i, sh) in shdrs.iter().enumerate().skip(1) {
+    let carried_at = |i: u32| carried.get(i as usize).copied().flatten();
+    // SHF_LINK_ORDER links, now that the map exists.
+    for (i, sh) in o.sections.iter().enumerate() {
         if let Some(ci) = carried[i]
-            && sections[ci].flags & SHF_LINK_ORDER != 0
+            && sh.flags & SHF_LINK_ORDER != 0
         {
-            sections[ci].link_target = carried.get(sh.sh_link as usize).copied().flatten();
+            sections[ci].link_target = carried_at(sh.link);
         }
     }
-
-    // Symbol table.
-    let mut symbols: Vec<EtSym> = Vec::new();
-    if let Some(si) = symtab_idx {
-        let symtab_sh = &shdrs[si];
-        if symtab_sh.sh_entsize != ELF64_SYM_SIZE as u64 {
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!("{source}: .symtab entry size mismatch"),
-            ));
-        }
-        let strtab_sh = shdrs.get(symtab_sh.sh_link as usize).ok_or_else(|| {
-            link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!("{source}: .symtab sh_link out of range"),
-            )
-        })?;
-        let strtab = section_slice(bytes, strtab_sh)?;
-        let symtab = section_slice(bytes, symtab_sh)?;
-        // Extended section indices, one word per symbol.
-        let ext: &[u8] = match shndx_ext {
-            Some(xi) => section_slice(bytes, &shdrs[xi])?,
-            None => &[],
-        };
-        let n = symtab.len() / ELF64_SYM_SIZE;
-        symbols.reserve(n);
-        for j in 0..n {
-            let off = j * ELF64_SYM_SIZE;
-            let st_name = u32::from_le_bytes(symtab[off..off + 4].try_into().unwrap());
-            let st_info = symtab[off + 4];
-            let st_other = symtab[off + 5];
-            let st_shndx = u16::from_le_bytes(symtab[off + 6..off + 8].try_into().unwrap());
-            let st_value = u64::from_le_bytes(symtab[off + 8..off + 16].try_into().unwrap());
-            let st_size = u64::from_le_bytes(symtab[off + 16..off + 24].try_into().unwrap());
-            // A symbol into a consumed section (group / rela /
-            // symtab) is only meaningful for the section symbols the
-            // assembler emits; treat it as undefined and reject it if
-            // a relocation uses it.
-            let section_ref = |s: u32| match carried.get(s as usize).copied().flatten() {
-                Some(ci) => EtSymRef::Section(ci),
-                None => EtSymRef::Undef,
-            };
-            let sec = match st_shndx {
+    let mut symbols: Vec<EtSym> = Vec::with_capacity(o.symbols.len());
+    for s in &o.symbols {
+        let shndx = s.shndx;
+        // A symbol into a consumed section (group / rela / symtab) is only
+        // meaningful for the section symbols the assembler emits; treat it
+        // as undefined and reject it if a relocation uses it.
+        let sec = if s.extended {
+            carried_at(shndx).map_or(EtSymRef::Undef, EtSymRef::Section)
+        } else {
+            match shndx as u16 {
                 SHN_UNDEF => EtSymRef::Undef,
                 SHN_ABS => EtSymRef::Abs,
                 SHN_COMMON => EtSymRef::Common,
-                // Extended numbering: the real index, which may itself
-                // be past SHN_LORESERVE, is the table's j-th word.
-                SHN_XINDEX => {
-                    let at = j * 4;
-                    if at + 4 > ext.len() {
-                        return Err(link_err(
-                            Code::MALFORMED_INPUT,
-                            MODULE,
-                            &format!(
-                                "{source}: SHN_XINDEX symbol {j} past the SHT_SYMTAB_SHNDX table"
-                            ),
-                        ));
-                    }
-                    section_ref(u32::from_le_bytes(ext[at..at + 4].try_into().unwrap()))
-                }
                 // A reserved index the ABI leaves to the OS or the
                 // processor; nothing this linker places.
-                s if s >= SHN_LORESERVE => {
+                r if r >= SHN_LORESERVE => {
                     return Err(unsupported(&format!(
-                        "{source}: reserved st_shndx 0x{s:x} in a relocatable link"
+                        "{source}: reserved st_shndx 0x{r:x} in a relocatable link"
                     )));
                 }
-                s => section_ref(s as u32),
-            };
-            symbols.push(EtSym {
-                name: if st_name == 0 {
-                    String::new()
-                } else {
-                    cstr(strtab, st_name as usize)?
-                },
-                binding: st_info >> 4,
-                kind: st_info & 0xf,
-                other: st_other,
-                sec,
-                value: st_value,
-                size: st_size,
-            });
-        }
-    }
-
-    // Relocation sections attach to their carried target. An SHT_REL
-    // entry keeps its addend in the field it relocates, so it is read
-    // out of the target's bytes and the entry becomes RELA-shaped.
-    // The output tables are RELA whatever the input carried; the field
-    // keeps its bytes, which a RELA consumer overwrites.
-    for sh in shdrs.iter().skip(1) {
-        let rel = match sh.sh_type {
-            SHT_RELA => false,
-            SHT_REL => true,
-            _ => continue,
-        };
-        let ent = if rel { ELF64_REL_SIZE } else { ELF64_RELA_SIZE };
-        if sh.sh_entsize != ent as u64 {
-            let kind = if rel { "SHT_REL" } else { "SHT_RELA" };
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!("{source}: {kind} entry size mismatch"),
-            ));
-        }
-        let Some(ci) = carried.get(sh.sh_info as usize).copied().flatten() else {
-            continue; // relocations for a consumed section carry nothing
-        };
-        let body = section_slice(bytes, sh)?;
-        let n = body.len() / ent;
-        let mut relocs: Vec<EtReloc> = Vec::with_capacity(n);
-        for j in 0..n {
-            let off = j * ent;
-            let r_offset = u64::from_le_bytes(body[off..off + 8].try_into().unwrap());
-            let r_info = u64::from_le_bytes(body[off + 8..off + 16].try_into().unwrap());
-            let rtype = (r_info & 0xffff_ffff) as u32;
-            let addend = if rel {
-                rel_addend(&sections[ci], ehdr.e_machine, rtype, r_offset, source)?
-            } else {
-                i64::from_le_bytes(body[off + 16..off + 24].try_into().unwrap())
-            };
-            relocs.push(EtReloc {
-                offset: r_offset,
-                sym: (r_info >> 32) as u32,
-                rtype,
-                addend,
-            });
-        }
-        sections[ci].relocs.extend(relocs);
-    }
-
-    // Groups.
-    let mut groups: Vec<EtGroup> = Vec::new();
-    for &gi in &group_shndx {
-        let sh = &shdrs[gi];
-        let body = section_slice(bytes, sh)?;
-        if body.len() < 4 || body.len() % 4 != 0 {
-            return Err(link_err(
-                Code::MALFORMED_INPUT,
-                MODULE,
-                &format!("{source}: malformed SHT_GROUP body"),
-            ));
-        }
-        let flags = u32::from_le_bytes(body[0..4].try_into().unwrap());
-        let signature = symbols
-            .get(sh.sh_info as usize)
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
-        let mut members = Vec::new();
-        for w in body[4..].as_chunks::<4>().0.iter() {
-            let shndx = u32::from_le_bytes(*w) as usize;
-            // Rela members are implied by their target; record only
-            // carried sections.
-            if let Some(ci) = carried.get(shndx).copied().flatten() {
-                members.push(ci);
+                _ => carried_at(shndx).map_or(EtSymRef::Undef, EtSymRef::Section),
             }
+        };
+        symbols.push(EtSym {
+            name: s.name.clone(),
+            binding: s.info >> 4,
+            kind: s.info & 0xf,
+            other: s.other,
+            sec,
+            value: s.value,
+            size: s.size,
+        });
+    }
+    // Relocations for a consumed section carry nothing.
+    for (target, list) in &o.relocs {
+        if let Some(ci) = carried_at(*target) {
+            sections[ci].relocs.extend(list.iter().map(|r| EtReloc {
+                offset: r.offset,
+                sym: r.sym,
+                rtype: r.rtype,
+                addend: r.addend,
+            }));
         }
-        let g = groups.len();
+    }
+    // A relocation table's membership is implied by its target; a group
+    // records carried sections only.
+    let mut groups: Vec<EtGroup> = Vec::with_capacity(o.groups.len());
+    for g in &o.groups {
+        let members: Vec<usize> = g.members.iter().filter_map(|&m| carried_at(m)).collect();
         for &ci in &members {
-            sections[ci].group = Some(g);
+            sections[ci].group = Some(groups.len());
         }
         groups.push(EtGroup {
-            flags,
-            signature,
+            flags: g.flags,
+            signature: g.signature.clone(),
             members,
         });
     }
-
     Ok(EtRel {
         source: source.to_string(),
-        machine: ehdr.e_machine,
-        osabi: ehdr.e_ident[7],
-        abiversion: ehdr.e_ident[8],
-        eflags: ehdr.e_flags,
+        machine: o.machine,
+        osabi: o.osabi,
+        abiversion: o.abiversion,
+        eflags: o.flags,
         sections,
         symbols,
         groups,
-    })
-}
-
-/// Read one `SHT_REL` entry's implicit addend out of the section it
-/// relocates. A type whose field is not a plain little-endian integer
-/// -- the aarch64 instruction forms -- carries no recoverable addend.
-fn rel_addend(
-    sec: &EtSection,
-    machine: u16,
-    rtype: u32,
-    offset: u64,
-    source: &str,
-) -> Result<i64, C5Error> {
-    if rtype == 0 {
-        return Ok(0); // R_*_NONE
-    }
-    let Some(width) = elf_reloc_field_width(machine, rtype) else {
-        return Err(unsupported(&format!(
-            "{source}: {} in `{}' has no implicit-addend field",
-            elf_reloc_desc(machine, rtype),
-            sec.name
-        )));
-    };
-    let end = offset + width as u64;
-    if sec.sh_type == SHT_NOBITS || end > sec.bytes.len() as u64 {
-        return Err(link_err(
-            Code::RELOCATION,
-            MODULE,
-            &format!(
-                "{source}: relocation offset 0x{offset:x} outside `{}'",
-                sec.name
-            ),
-        ));
-    }
-    Ok(implicit_addend(&sec.bytes[offset as usize..end as usize]))
-}
-
-fn read_carried(bytes: &[u8], sh: &Elf64Shdr, shstr: &[u8]) -> Result<EtSection, C5Error> {
-    let name = cstr(shstr, sh.sh_name as usize)?;
-    Ok(EtSection {
-        name,
-        sh_type: sh.sh_type,
-        flags: sh.sh_flags,
-        addralign: sh.sh_addralign.max(1),
-        entsize: sh.sh_entsize,
-        bytes: if sh.sh_type == SHT_NOBITS {
-            Vec::new()
-        } else {
-            section_slice(bytes, sh)?.to_vec()
-        },
-        nobits_size: if sh.sh_type == SHT_NOBITS {
-            sh.sh_size
-        } else {
-            0
-        },
-        link_target: None,
-        relocs: Vec::new(),
-        group: None,
     })
 }
 

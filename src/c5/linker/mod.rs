@@ -43,6 +43,7 @@ pub(crate) mod comdat;
 pub(crate) mod default_script;
 #[cfg(feature = "std")]
 pub(crate) mod dynamic;
+pub(crate) mod elf_rel;
 pub(crate) mod erratum;
 #[cfg(feature = "std")]
 pub(crate) mod gnu_property;

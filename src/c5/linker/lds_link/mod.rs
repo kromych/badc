@@ -141,8 +141,6 @@ const SHN_ABS: u16 = 0xfff1;
 
 const SHN_COMMON: u16 = 0xfff2;
 
-const SHN_XINDEX: u16 = 0xffff;
-
 const STB_LOCAL: u8 = 0;
 
 const STB_GLOBAL: u8 = 1;
@@ -232,25 +230,6 @@ struct Elf64Phdr {
     p_filesz: u64,
     p_memsz: u64,
     p_align: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Elf64Sym {
-    st_name: u32,
-    st_info: u8,
-    st_other: u8,
-    st_shndx: u16,
-    st_value: u64,
-    st_size: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Elf64Rela {
-    r_offset: u64,
-    r_info: u64,
-    r_addend: i64,
 }
 
 fn align_up(v: u64, align: u64) -> u64 {

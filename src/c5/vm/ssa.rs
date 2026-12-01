@@ -173,8 +173,8 @@ struct Memory {
     ctfe_arg_is_addr: Vec<bool>,
     /// CTFE mode: whether the most recently returned scalar carried address provenance.
     ctfe_ret_is_addr: bool,
-    /// CTFE mode: entry pcs of the definitions the link may replace.
-    ctfe_replaceable: alloc::collections::BTreeSet<usize>,
+    /// CTFE mode: [`CtfeConfig::opaque`].
+    ctfe_opaque: alloc::collections::BTreeSet<usize>,
     /// CTFE mode: memory byte offsets currently holding a stored address so
     /// loads from stack slots preserve address provenance.
     ctfe_addr_slots: alloc::collections::BTreeSet<usize>,
@@ -254,7 +254,7 @@ impl Memory {
             ctfe_arg_is_addr: Vec::new(),
             ctfe_ret_is_addr: false,
             ctfe_addr_slots: alloc::collections::BTreeSet::new(),
-            ctfe_replaceable: alloc::collections::BTreeSet::new(),
+            ctfe_opaque: alloc::collections::BTreeSet::new(),
         };
         let base = stdio;
         for i in 0..3 {
@@ -1226,10 +1226,12 @@ pub(crate) struct CtfeConfig<'a> {
     pub call_depth_limit: usize,
     pub mutable_data_ranges: &'a [(usize, usize)],
     pub arg_is_addr: &'a [bool],
-    /// Entry pcs of the definitions the link may replace: a weak one, or an
-    /// interposable one in a shared object. The body here need not be the
-    /// one that runs, so the evaluation stops at a call to one.
-    pub replaceable: &'a alloc::collections::BTreeSet<usize>,
+    /// Entry pcs of the functions a call reaches with more than the body
+    /// here: a definition the link may replace (a weak one, or an
+    /// interposable one in a shared object), or an entry that runs a
+    /// profiling hook or carries a patch site. The evaluation stops at a
+    /// call to one.
+    pub opaque: &'a alloc::collections::BTreeSet<usize>,
     /// The end of the static image: the zero-filled objects past the
     /// initialized bytes read as zeros inside it, not from the stack.
     pub static_end: usize,
@@ -1322,7 +1324,7 @@ pub(crate) fn run_ctfe_call(
     let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
-    mem.ctfe_replaceable = cfg.replaceable.clone();
+    mem.ctfe_opaque = cfg.opaque.clone();
     mem.ctfe_steps_left = Some(cfg.step_limit);
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
     mem.ctfe_arg_is_addr = cfg.arg_is_addr.to_vec();
@@ -1369,7 +1371,7 @@ pub(crate) fn run_ctfe_agg_call(
     let mut mem = Memory::new(&img, stdio, target).with_track_pointers(true);
     mem.ctfe_readonly_data = true;
     mem.ctfe_mutable_ranges = cfg.mutable_data_ranges.to_vec();
-    mem.ctfe_replaceable = cfg.replaceable.clone();
+    mem.ctfe_opaque = cfg.opaque.clone();
     mem.ctfe_steps_left = Some(cfg.step_limit);
     mem.ctfe_depth_limit = Some(cfg.call_depth_limit);
     let mut host = CtfeHost;
@@ -1558,9 +1560,9 @@ fn run_func<H: Host>(
         Vec::new()
     };
     let func = &prog.funcs[link.func_idx];
-    if prog.ctfe && mem.ctfe_replaceable.contains(&func.ent_pc) {
+    if prog.ctfe && mem.ctfe_opaque.contains(&func.ent_pc) {
         return Err(C5Error::Runtime(format!(
-            "CTFE: `{}` is a definition the link may replace",
+            "CTFE: a call of `{}` does more than its body here",
             func.name
         )));
     }

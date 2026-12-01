@@ -111,8 +111,8 @@ struct FuncState {
     raw_i64_params: u64,
     extern_data_vals: BTreeSet<ValueId>,
     closed_callers: bool,
-    /// The body here is the one every call reaches: the definition is
-    /// neither weak nor interposable.
+    /// The body here is all a call does: the definition is neither weak
+    /// nor interposable, and its entry runs no hook.
     binds_here: bool,
 }
 
@@ -189,7 +189,7 @@ struct Solver<'a> {
     ent_pc_to_idx: BTreeMap<usize, usize>,
     /// Which code addresses are not null: functions defined here, not weak.
     addr_facts: super::constfold::AddrFacts,
-    replaceable: BTreeSet<usize>,
+    opaque: BTreeSet<usize>,
     states: Vec<FuncState>,
     cfg_worklist: Vec<(usize, BlockId)>,
     ssa_worklist: Vec<(usize, ValueId)>,
@@ -203,7 +203,12 @@ struct Solver<'a> {
 }
 
 impl<'a> Solver<'a> {
-    fn new(funcs: &'a [FunctionSsa], program: &'a Program, target: Target) -> Self {
+    fn new(
+        funcs: &'a [FunctionSsa],
+        program: &'a Program,
+        target: Target,
+        hooked: &BTreeSet<usize>,
+    ) -> Self {
         let ent_pc_to_idx: BTreeMap<usize, usize> = funcs
             .iter()
             .enumerate()
@@ -220,12 +225,13 @@ impl<'a> Solver<'a> {
         } else {
             BTreeSet::new()
         };
-        let replaceable: BTreeSet<usize> = program
+        let opaque: BTreeSet<usize> = program
             .symbols
             .iter()
             .filter(|s| s.is_weak_definition() && s.is_fun_entity())
             .map(|s| s.val as usize)
             .chain(interposable)
+            .chain(hooked.iter().copied())
             .collect();
 
         // Mutable static objects and relocated slots, which CTFE does not read.
@@ -255,7 +261,7 @@ impl<'a> Solver<'a> {
         for (fi, f) in funcs.iter().enumerate() {
             let closed =
                 f.is_internal && !f.is_variadic && !f.is_naked && !escaping.contains(&f.ent_pc);
-            let binds_here = !replaceable.contains(&f.ent_pc);
+            let binds_here = !opaque.contains(&f.ent_pc);
             states.push(FuncState::new(f, closed, binds_here));
             if !closed && !f.blocks.is_empty() {
                 cfg_worklist.push((fi, 0));
@@ -266,7 +272,7 @@ impl<'a> Solver<'a> {
             funcs,
             ent_pc_to_idx,
             addr_facts: super::constfold::addr_facts(program),
-            replaceable,
+            opaque,
             states,
             cfg_worklist,
             ssa_worklist: Vec::new(),
@@ -399,7 +405,7 @@ impl<'a> Solver<'a> {
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &self.mutable_ranges,
             arg_is_addr,
-            replaceable: &self.replaceable,
+            opaque: &self.opaque,
             static_end: self.static_end,
         };
         let res = vm::run_ctfe_call(
@@ -988,9 +994,16 @@ fn materialize_func(func: &mut FunctionSsa, st: &FuncState) -> usize {
 
 /// Run IPSCCP + opportunistic CTFE to a fixed point over `funcs`, then
 /// materialize constant values, folded calls, and settled conditional branches.
-pub(crate) fn run(funcs: &mut [FunctionSsa], program: &Program, target: Target) -> IpsccpResult {
+/// `hooked` names the functions whose entry runs a profiling hook or carries
+/// a patch site, whose calls stay.
+pub(crate) fn run(
+    funcs: &mut [FunctionSsa],
+    program: &Program,
+    target: Target,
+    hooked: &BTreeSet<usize>,
+) -> IpsccpResult {
     let states = {
-        let mut solver = Solver::new(funcs, program, target);
+        let mut solver = Solver::new(funcs, program, target, hooked);
         solver.run();
         solver.states
     };

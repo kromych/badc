@@ -262,7 +262,12 @@ fn compile_and_ipsccp(src: &str) -> (crate::Program, Vec<crate::c5::ir::Function
     for f in &mut funcs {
         crate::c5::codegen::ssa::mem2reg::run(f);
     }
-    let res = crate::c5::codegen::passes::ipsccp::run(&mut funcs, &prog, Target::host());
+    let res = crate::c5::codegen::passes::ipsccp::run(
+        &mut funcs,
+        &prog,
+        Target::host(),
+        &Default::default(),
+    );
     for f in &funcs {
         crate::c5::codegen::ssa::verify::check(f)
             .unwrap_or_else(|e| panic!("SSA verify failed on `{}`: {e}", f.name));
@@ -789,4 +794,38 @@ fn ctfe_does_not_touch_another_units_objects() {
             .any(|i| matches!(i, crate::c5::ir::Inst::Call { .. })),
         "touch() stays a call"
     );
+}
+
+/// A function whose entry runs a profiling hook or carries a patch site does
+/// more than its body at each call: its calls stay, while those of a function
+/// without one fold.
+#[test]
+fn ipsccp_keeps_the_calls_of_a_hooked_entry() {
+    let src = "\
+        __attribute__((noinline)) static int add(int a, int b) { return a + b; }\n\
+        __attribute__((noinline)) static int mul(int a, int b) { return a * b; }\n\
+        int main(void) { return add(2, 3) + mul(4, 5); }\n";
+    let opts = CompileOptions::default().with_optimize(true);
+    let prog = Compiler::with_options(src.to_string(), Target::host(), opts)
+        .compile()
+        .expect("compile");
+    let mut funcs =
+        crate::c5::codegen::ssa::shadow::produce_ssa_funcs(&prog, Target::host(), false, true)
+            .expect("produce_ssa_funcs");
+    for f in &mut funcs {
+        crate::c5::codegen::ssa::mem2reg::run(f);
+    }
+    let ent = |name: &str| funcs.iter().find(|f| f.name == name).expect(name).ent_pc;
+    let (add, mul) = (ent("add"), ent("mul"));
+    let hooked = alloc::collections::BTreeSet::from([add]);
+    crate::c5::codegen::passes::ipsccp::run(&mut funcs, &prog, Target::host(), &hooked);
+    let main_fn = funcs.iter().find(|f| f.name == "main").expect("main");
+    let calls: Vec<usize> = (main_fn.insts.iter())
+        .filter_map(|i| match i {
+            crate::c5::ir::Inst::Call { target_pc, .. } => Some(*target_pc),
+            _ => None,
+        })
+        .collect();
+    assert!(calls.contains(&add), "the hooked call stays");
+    assert!(!calls.contains(&mul), "the other folds");
 }

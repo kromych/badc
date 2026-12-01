@@ -3546,7 +3546,14 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         // parameter/return constants, ranges, `AddrConst`/`ConstData` loads,
         // and pure constant-argument calls across the call graph in one pass.
         pipeline.run("passes::ipsccp::run", &mut ssa_funcs, |funcs| {
-            let res = super::super::passes::ipsccp::run(funcs, program, target);
+            let hooked: alloc::collections::BTreeSet<usize> = (funcs.iter())
+                .filter(|f| {
+                    let entry = crate::c5::codegen::FunctionEntry::of(f, &native);
+                    entry.profile.is_some() || entry.nops_before + entry.nops_after > 0
+                })
+                .map(|f| f.ent_pc)
+                .collect();
+            let res = super::super::passes::ipsccp::run(funcs, program, target, &hooked);
             let mut ranges_tightened = false;
             for (pc, ranges) in res.param_ranges {
                 match param_ranges.get_mut(&pc) {

@@ -386,7 +386,7 @@ impl Compiler {
             call_depth_limit: CTFE_DEPTH_LIMIT,
             mutable_data_ranges: &mutable_ranges,
             arg_is_addr: &[],
-            replaceable: &replaceable,
+            opaque: &replaceable,
             static_end,
         };
         if is_struct_value_ty(ret_ty) {

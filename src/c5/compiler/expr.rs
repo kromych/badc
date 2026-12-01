@@ -6815,7 +6815,8 @@ impl Compiler {
         // The other expressions are expressions of the unit all the same,
         // unevaluated (6.5.1.1p3): they are parsed for their diagnostics.
         for at in unselected {
-            self.rewind_speculation(at, data_start);
+            self.truncate_data(data_start);
+            self.restore_lex(at);
             self.next()?;
             self.discard_unevaluated_expr()?;
             if self.lex.tk != ',' && self.lex.tk != ')' {
@@ -6825,7 +6826,8 @@ impl Compiler {
         // Drop the data the scan appended, then position at the selected
         // association's `:`; the following `next` re-lexes its first
         // token, appending any string data at `data_start`.
-        self.rewind_speculation(chosen, data_start);
+        self.truncate_data(data_start);
+        self.restore_lex(chosen);
         self.next()?; // the `:` -> the expression's first token
         Ok(after)
     }
@@ -6868,8 +6870,7 @@ impl Compiler {
     /// are rewound, as for a `_Generic` controlling expression (C99
     /// 6.5.1.1p2 unevaluated semantics).
     pub(super) fn peek_expr_type(&mut self) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
-        let data_start = self.data.len();
+        let snap = self.mark_parse();
         let saved_text_len = self.next_ent_pc;
         let saved_ast_acc = self.ast_acc;
         let saved_vstack = self.ast_vstack.len();
@@ -6881,7 +6882,7 @@ impl Compiler {
         self.clear_recent_emits();
         self.ast_acc = saved_ast_acc;
         self.ast_vstack.truncate(saved_vstack);
-        self.rewind_speculation(snap, data_start);
+        self.rewind_parse(snap.clone());
         result.map(|_| ty)
     }
 

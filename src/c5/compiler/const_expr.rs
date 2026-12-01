@@ -1835,11 +1835,11 @@ impl Compiler {
             // An integer base is `n[p]` only where the read through `p`
             // folds; otherwise the `[` is left to the enclosing grammar, as
             // in the designation `&0[m]`.
-            let (cp, nonconst) = (self.init_checkpoint(), self.pending.const_expr_nonconst);
+            let (cp, nonconst) = (self.mark_parse(), self.pending.const_expr_nonconst);
             match self.parse_const_subscript(v) {
                 Ok(r) => v = r,
                 Err(_) => {
-                    self.restore_init_checkpoint(cp);
+                    self.rewind_parse(cp);
                     self.pending.const_expr_nonconst = nonconst;
                     break;
                 }
@@ -1942,16 +1942,15 @@ impl Compiler {
         if class != 0 && class != Token::Fun as i64 && class != Token::Sys as i64 {
             return Ok(None);
         }
-        let snap = self.lex.snapshot();
-        let data_len = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         if self.lex.tk != '(' {
-            self.restore_lex(snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         self.next()?;
         if self.lex.tk != '"' {
-            self.restore_lex(snap);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         // The lexer stages the literal (adjacent ones already glued) into
@@ -1959,7 +1958,7 @@ impl Compiler {
         // staged only to be counted here, so the storage is reclaimed.
         let addr = self.take_concat_string_literal()?;
         if self.lex.tk != ')' {
-            self.rewind_speculation(snap, data_len);
+            self.rewind_parse(snap.clone());
             return Ok(None);
         }
         self.next()?;
@@ -1969,7 +1968,7 @@ impl Compiler {
             n += 1;
             p += 1;
         }
-        self.truncate_data(data_len);
+        self.truncate_data(snap.data);
         Ok(Some(ConstVal::Int {
             val: n,
             ty: self.size_t_ty(),
@@ -2002,23 +2001,22 @@ impl Compiler {
         if class != 0 && class != Token::Fun as i64 && class != Token::Sys as i64 {
             return Ok(None);
         }
-        let snap = self.lex.snapshot();
-        let data_len = self.data.len();
+        let snap = self.mark_parse();
         let nonconst = self.pending.const_expr_nonconst;
         match self.try_take_string_compare_args(counted)? {
             Some((a, alen, b, blen, n)) => {
                 let r = compare_literal_bytes(&self.data, (a, alen), (b, blen), n, stop_at_nul);
                 // The literals were staged only to be read here.
-                self.truncate_data(data_len);
+                self.truncate_data(snap.data);
                 if r.is_none() {
                     self.pending.const_expr_nonconst = nonconst;
-                    self.restore_lex(snap);
+                    self.rewind_parse(snap.clone());
                 }
                 Ok(r)
             }
             None => {
                 self.pending.const_expr_nonconst = nonconst;
-                self.rewind_speculation(snap, data_len);
+                self.rewind_parse(snap.clone());
                 Ok(None)
             }
         }
@@ -2421,11 +2419,10 @@ impl Compiler {
         if name.dims.is_empty() || self.lex.tk != ')' {
             return Ok(false);
         }
-        let snap = self.lex.snapshot();
-        let staged = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         let hit = self.lex.tk == '{';
-        self.rewind_speculation(snap, staged);
+        self.rewind_parse(snap.clone());
         Ok(hit)
     }
 
@@ -2552,14 +2549,14 @@ impl Compiler {
             // Parenthesized designation: parentheses are transparent. An
             // operand that is no designation, such as pointer arithmetic,
             // folds as a value: the pointer it yields designates.
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             if let Ok(inner) = self.parse_const_designation()
                 && self.lex.tk == ')'
             {
                 self.next()?;
                 return Ok(inner);
             }
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             let v = self.parse_const_expr_comma_val()?;
             if self.lex.tk != ')' {
                 return Err(self.compile_err_at(
@@ -2939,10 +2936,10 @@ impl Compiler {
             (true, 0) => alloc::vec::Vec::new(),
             (true, n) => alloc::vec![n],
         };
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         self.next()?;
         let Some(v) = self.walk_const_member_chain(off, ty, dims, function, tls, true)? else {
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             return Ok(None);
         };
         self.symbols[idx].binding.was_referenced = true;

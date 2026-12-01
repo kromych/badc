@@ -1757,8 +1757,7 @@ impl Compiler {
     /// lexer so the caller re-parses the list from the `{`.
     pub(super) fn array_init_has_label_addr(&mut self) -> Result<bool, C5Error> {
         debug_assert!(self.lex.tk == '{');
-        let snap = self.lex.snapshot();
-        let data_snap = self.data.len();
+        let snap = self.mark_parse();
         self.next()?; // consume `{`
         let mut depth: i64 = 1;
         let mut found = false;
@@ -1775,7 +1774,7 @@ impl Compiler {
             self.operand_scan_advance(&mut scan);
             self.next()?;
         }
-        self.rewind_speculation(snap, data_snap);
+        self.rewind_parse(snap.clone());
         Ok(found)
     }
 
@@ -2145,7 +2144,7 @@ impl Compiler {
         let items = self.lex.count_top_level_items_in_array() as i64;
         let bound = self.designated_array_count(items, 1, None)?.max(items);
         let span = inner_dims.iter().product::<i64>().max(1);
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         let (literals, overruns) = (
             self.next_compound_literal_id,
             self.warned_string_overruns.clone(),
@@ -2160,7 +2159,7 @@ impl Compiler {
             .next()
             .and_then(|()| self.collect_struct_array_entries(elem_ty, scratch as i64, &dims));
         self.measuring_init = measuring;
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
         (self.next_compound_literal_id, self.warned_string_overruns) = (literals, overruns);
         Ok(reached.map_or(bound, |high| (high + span - 1) / span))
     }
@@ -2201,7 +2200,7 @@ impl Compiler {
     ) -> Result<Option<crate::c5::symbol::ConstObjectValue>, C5Error> {
         use super::const_expr::ConstVal;
         use crate::c5::symbol::ConstObjectValue;
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         self.next()?; // `=`
         // C99 6.7.8p11: a scalar initializer may be brace-wrapped.
         let braced = self.lex.tk == '{';
@@ -2252,7 +2251,7 @@ impl Compiler {
             _ => None,
         };
         self.pending.const_expr_nonconst = false;
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
         Ok(rec)
     }
 
@@ -2265,7 +2264,7 @@ impl Compiler {
         ty: i64,
     ) -> Result<crate::c5::symbol::ConstObjectValue, C5Error> {
         use crate::c5::symbol::ConstObjectValue;
-        let cp = self.init_checkpoint();
+        let cp = self.mark_parse();
         self.next()?; // `=`
         let braced = self.lex.tk == '{';
         if braced {
@@ -2279,7 +2278,7 @@ impl Compiler {
                         self.next()?;
                     }
                     if self.lex.tk != '}' {
-                        self.restore_init_checkpoint(cp);
+                        self.rewind_parse(cp);
                         return Err(self.compile_err(
                             Code::CONSTANT_EXPRESSION,
                             "`constexpr` scalar initializer must be a single constant expression",
@@ -2288,7 +2287,7 @@ impl Compiler {
                     self.next()?;
                 }
                 if self.lex.tk != ',' && self.lex.tk != ';' {
-                    self.restore_init_checkpoint(cp);
+                    self.rewind_parse(cp);
                     return Err(self.compile_err(
                         Code::CONSTANT_EXPRESSION,
                         "`constexpr` initializer must be a constant expression",
@@ -2297,12 +2296,12 @@ impl Compiler {
                 val
             }
             Err(e) => {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
                 return Err(e);
             }
         };
         if let Err(e) = self.check_constexpr_representable(&val, ty) {
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
             return Err(e);
         }
         let rec = if is_pointer_ty(ty) {
@@ -2326,7 +2325,7 @@ impl Compiler {
             ) as i64)
         };
         self.pending.const_expr_nonconst = false;
-        self.restore_init_checkpoint(cp);
+        self.rewind_parse(cp);
         Ok(rec)
     }
 
@@ -3135,8 +3134,7 @@ impl Compiler {
     /// rather than from a staged template; a literal read by value stays
     /// on the constant path. The lexer position is unchanged on return.
     fn paren_opens_escaping_literal(&mut self, prev_was_amp: bool) -> Result<bool, C5Error> {
-        let snap = self.lex.snapshot();
-        let staged = self.data.len();
+        let snap = self.mark_parse();
         self.next()?;
         let mut escapes = false;
         if self.lex_is_type_start() {
@@ -3161,7 +3159,7 @@ impl Compiler {
             self.next()?;
             escapes = self.lex.tk == '{' && (prev_was_amp || array);
         }
-        self.rewind_speculation(snap, staged);
+        self.rewind_parse(snap.clone());
         Ok(escapes)
     }
 

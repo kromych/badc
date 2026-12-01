@@ -28,10 +28,7 @@ impl Compiler {
     /// const-expr evaluator, which narrows per C99 6.3.1.3. Entered just
     /// inside the cast paren; the lexer is restored before returning.
     pub(super) fn post_cast_is_reloc_leaf(&mut self) -> Result<bool, C5Error> {
-        let snap = self.lex.snapshot();
-        // The scan may lex a string literal, whose bytes the lexer
-        // appends to the data segment, which the snapshot does not cover.
-        let data_snap = self.data.len();
+        let snap = self.mark_parse();
         let mut depth: i64 = 1;
         while depth > 0 && self.lex.tk != 0 {
             if self.lex.tk == '(' {
@@ -77,7 +74,7 @@ impl Compiler {
                     || (c == Token::Glo as i64
                         && self.symbols[self.lex.curr_id_idx].array_size != 0)
             });
-        self.rewind_speculation(snap, data_snap);
+        self.rewind_parse(snap.clone());
         Ok(reloc)
     }
 
@@ -87,9 +84,9 @@ impl Compiler {
     /// pointer constant or such a designator (C99 6.5.4, 6.7.8p11), grouped
     /// in parentheses or not. The cursor and the data are left as they were.
     fn initializer_fn_form(&mut self) -> Result<Option<TypedFn>, C5Error> {
-        let (snap, data_snap) = (self.lex.snapshot(), self.data.len());
+        let snap = self.mark_parse();
         let r = self.initializer_fn_form_at();
-        self.rewind_speculation(snap, data_snap);
+        self.rewind_parse(snap.clone());
         r
     }
 
@@ -376,7 +373,7 @@ impl Compiler {
         // A 32-bit pointer holding an address takes a 32-bit relocation,
         // which the data writers do not emit. TODO: `IMAGE_REL_*_ADDR32`.
         if super::types::is_ptr32_ty(var_ty) {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let leaf = self.parse_constant_init_value();
             if let Ok(InitLeaf { reloc, .. }) = leaf
                 && !matches!(reloc, InitElemReloc::None)
@@ -384,7 +381,7 @@ impl Compiler {
                 let text = "a `__ptr32` pointer's static initializer is not an integer constant";
                 return Err(self.compile_err_at(Code::UNSUPPORTED, at.line, text));
             }
-            self.restore_init_checkpoint(cp);
+            self.rewind_parse(cp);
         }
         let fn_checked = self.check_designator_initializer(var_ty, target_fn, at)?;
         // C99 6.6p9 address constant, decided by the shared
@@ -395,7 +392,7 @@ impl Compiler {
         // with the relocation on the initialization template.
         let mut arithmetic = false;
         {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             match self.parse_constant_init_value() {
                 Ok(InitLeaf {
                     value, reloc, ty, ..
@@ -421,9 +418,9 @@ impl Compiler {
                 }
                 Ok(leaf) => {
                     arithmetic = leaf.arith().is_some() && self.at_initializer_end();
-                    self.restore_init_checkpoint(cp);
+                    self.rewind_parse(cp);
                 }
-                Err(_) => self.restore_init_checkpoint(cp),
+                Err(_) => self.rewind_parse(cp),
             }
         }
         // A leading `(` is a cast prefix, a compound literal or a
@@ -519,8 +516,7 @@ impl Compiler {
             && self.symbols[self.lex.curr_id_idx].class == Token::Glo as i64
             && is_pointer_ty(var_ty)
         {
-            let snap = self.lex.snapshot();
-            let data_snap = self.data.len();
+            let snap = self.mark_parse();
             if let Some(a) = self.parse_const_address()?
                 && a.is_array
                 && (self.lex.tk == ';' || self.lex.tk == ',')
@@ -532,13 +528,13 @@ impl Compiler {
                 self.emit_addr_reloc(var_offset, a.sym_idx, a.off, is_thread_local)?;
                 return Ok(());
             }
-            self.rewind_speculation(snap, data_snap);
+            self.rewind_parse(snap.clone());
         }
         // A string literal is the slot's value only when it is the whole
         // initializer; a trailing `[i]` or operator makes it an operand
         // the evaluator tail folds.
         if self.lex.tk == '"' && is_pointer_ty(var_ty) {
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             let addr = self.lex.ival;
             self.next()?;
             while self.lex.tk == '"' {
@@ -546,7 +542,7 @@ impl Compiler {
             }
             self.push_literal_nul();
             if !self.at_initializer_end() {
-                self.restore_init_checkpoint(cp);
+                self.rewind_parse(cp);
             } else {
                 let bytes = (addr as u64).to_le_bytes();
                 let reloc = crate::c5::program::DataReloc {
@@ -578,7 +574,7 @@ impl Compiler {
             // The address may instead be the operand of a larger constant
             // expression (`&s.b - &s.a` folds to an integer, C99 6.5.6p9);
             // an incomplete parse rewinds to the arithmetic evaluator below.
-            let cp = self.init_checkpoint();
+            let cp = self.mark_parse();
             match self.parse_constant_init_value() {
                 Ok(leaf) if self.at_initializer_end() => {
                     let InitLeaf {
@@ -594,7 +590,7 @@ impl Compiler {
                     }
                     return Ok(());
                 }
-                _ => self.restore_init_checkpoint(cp),
+                _ => self.rewind_parse(cp),
             }
         }
 

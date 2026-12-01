@@ -94,11 +94,10 @@ impl Compiler {
         inner_span: i64,
         string_rows: Option<(i64, i64)>,
     ) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
-        let saved_data = self.data.len();
+        let snap = self.mark_parse();
         let saved_pc = self.next_ent_pc;
         let result = self.designated_array_count_inner(fallback, inner_span, string_rows);
-        self.rewind_speculation(snap, saved_data);
+        self.rewind_parse(snap.clone());
         self.next_ent_pc = saved_pc;
         // A non-constant designator (invalid, or a shape this peek can't
         // fold) falls back to the positional count; the real fill re-parses

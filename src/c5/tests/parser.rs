@@ -853,6 +853,7 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
                unsigned long f(void) { return sizeof(\"probed-operand\"); }\n\
                static char pc[12] = (\"paren-chars\");\n\
                static char pd[12] = \"plain-chars\";\n\
+               static const char *tp = (\"trailing-op\") + 1;\n\
                int main(void) { return 0; }\n";
     let program = Compiler::new(src.into()).compile().expect("compile");
     let count = |t: &[u8]| program.data.windows(t.len()).filter(|w| *w == t).count();
@@ -861,6 +862,7 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
     assert!(count(b"probed-operand") <= 1);
     // A parenthesized string initializes an array as the plain one does.
     assert_eq!(count(b"paren-chars"), count(b"plain-chars"));
+    assert_eq!(count(b"trailing-op"), 1);
 }
 
 #[test]

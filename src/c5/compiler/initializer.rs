@@ -370,6 +370,14 @@ pub(super) struct ParseMark {
     pending_label_relocs: usize,
 }
 
+impl ParseMark {
+    /// The lexer position alone, for re-reading the tokens while what was
+    /// staged since stays: a parse that returns forward to a later mark.
+    pub(super) fn tokens(&self) -> LexerSnapshot {
+        self.lex.clone()
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Entries initializer roll-backs and override retirements examined, entries
@@ -2473,7 +2481,7 @@ impl Compiler {
         // The cast and float-content probes both look past the `(`,
         // and the integer fall-through has to start outside it so a
         // trailing operator (`{ (127-13) << 23 }`) joins the chain.
-        let snap = self.lex.snapshot();
+        let snap = self.mark_parse();
         self.next()?;
         if self.lex_is_type_start() {
             return self.parse_const_init_cast(snap);
@@ -2512,13 +2520,11 @@ impl Compiler {
         // method-table idiom -- or an arithmetic constant, which seeds
         // the operator chain past the `)`.
         {
-            let inner_snap = self.lex.snapshot();
-            let cp = self.mark_parse();
+            let inner = self.mark_parse();
             let leaf = self.parse_constant_init_value()?;
             // A comma operand: the evaluator folds the comma expression.
             if self.lex.tk == ',' {
-                self.rewind_parse(cp);
-                self.restore_lex(snap);
+                self.rewind_parse(snap);
                 return self.parse_constant_init_scalar();
             }
             if self.lex.tk == ')'
@@ -2536,10 +2542,10 @@ impl Compiler {
                     return Ok(leaf);
                 }
                 // An operand of a trailing operator (`((char *)f) + 6`).
-                self.restore_lex(snap);
+                self.rewind_parse(snap.clone());
                 return self.parse_constant_init_scalar();
             }
-            self.restore_lex(inner_snap);
+            self.rewind_parse(inner);
         }
         // A float token anywhere up to the matching `)` puts the whole
         // sub-expression through the f64 folder, so `(1.0f + 2.0f) *
@@ -2586,7 +2592,7 @@ impl Compiler {
         // Rewind, so the integer evaluator below takes the whole
         // `(expr) op rhs` chain as one expression; its primaries cover
         // the string-literal and offsetof forms.
-        self.restore_lex(snap);
+        self.rewind_parse(snap.clone());
         self.parse_constant_init_scalar()
     }
 
@@ -2595,7 +2601,7 @@ impl Compiler {
     /// constant operand (C99 6.5.2.5, 6.6). `snap` is the cursor at the `(`,
     /// restored where the leaf turns out to be an arithmetic expression the
     /// const-expr evaluator has to read whole.
-    fn parse_const_init_cast(&mut self, snap: LexerSnapshot) -> Result<InitLeaf, C5Error> {
+    fn parse_const_init_cast(&mut self, snap: ParseMark) -> Result<InitLeaf, C5Error> {
         let name = self.parse_const_type_name()?;
         let cast_ty = name.ty;
         // C99 6.5.2.5 array-typed compound literal:
@@ -2624,7 +2630,7 @@ impl Compiler {
         self.reject_cast_type(!name.dims.is_empty(), name.is_function)?;
         // A `void` operand of a comma; see `parse_const_expr_comma_val`.
         if is_void_ty(cast_ty) {
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             self.parse_const_expr_discarded()?;
             if self.lex.tk != ',' {
                 self.reject_void_value(cast_ty)?;
@@ -2670,7 +2676,7 @@ impl Compiler {
         {
             let cp = self.mark_parse();
             let data_before = self.data.len();
-            self.restore_lex(snap.clone());
+            self.restore_lex(snap.tokens());
             let whole = self.parse_const_expr_cond_val();
             let ends = self.lex.tk == ','
                 || self.lex.tk == '}'
@@ -2698,7 +2704,7 @@ impl Compiler {
         // through `int`. A cast of a relocation-bearing leaf only
         // retypes the address and takes the skip-and-recurse path below.
         if !self.post_cast_is_reloc_leaf()? {
-            self.restore_lex(snap);
+            self.rewind_parse(snap);
             return self.parse_constant_init_scalar();
         }
         if self.lex.tk != ')' {

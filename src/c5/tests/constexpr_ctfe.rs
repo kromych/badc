@@ -753,3 +753,19 @@ fn ctfe_gives_up_at_a_try_region() {
         assert!(!body.is_empty(), "{target:?}");
     }
 }
+
+/// `_ReturnAddress` reads the machine's call stack, not an operand: a call
+/// of a function returning it stays a call, where the evaluation had folded
+/// the interpreter's own frame record in its place.
+#[cfg(feature = "linker")]
+#[test]
+fn ctfe_does_not_run_an_intrinsic_that_reads_the_machine() {
+    let src = super::load_fixture("msvc_intrinsics_self_declared.c");
+    let (body, _) = super::codegen::optimized_function_with(
+        &src,
+        "main",
+        Target::WindowsX64,
+        CompileOptions::default(),
+    );
+    assert_eq!(body.matches(" Call {").count(), 2, "{body}");
+}

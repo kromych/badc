@@ -2582,6 +2582,16 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = call_library(prog, mem, host, frame, v, call, args)?;
             return Ok(());
         }
+        Inst::Intrinsic { kind, .. } if prog.ctfe && !ctfe_runs_intrinsic(*kind) => {
+            return Err(C5Error::Runtime(
+                "CTFE: the intrinsic reads the machine, not its operands".to_string(),
+            ));
+        }
+        Inst::SimdVal { op, .. } if prog.ctfe && crate::c5::simd::sve_row(*op) => {
+            return Err(C5Error::Runtime(
+                "CTFE: a scalable vector's length is the machine's".to_string(),
+            ));
+        }
         Inst::Intrinsic { kind, args }
             if *kind == crate::c5::op::Intrinsic::FunctionPrefix as i64 =>
         {
@@ -5170,6 +5180,51 @@ fn run_x86_simd_wide(
         }
     };
     mem.write_bytes(operand(0)?, &out[..n])
+}
+
+/// Whether an evaluation at translation time runs the intrinsic: one whose
+/// value is a function of its operands alone. A return or frame address, the
+/// stack pointer, a vector length, a fence or what the compiler knows of an
+/// object is the machine's or the compiler's, not the operands'.
+fn ctfe_runs_intrinsic(kind: i64) -> bool {
+    use crate::c5::op::Intrinsic as I;
+    matches!(
+        I::from_i64(kind),
+        Some(
+            I::Fma
+                | I::Fmaf
+                | I::Sqrt
+                | I::Sqrtf
+                | I::Fabs
+                | I::Fabsf
+                | I::Floor
+                | I::Floorf
+                | I::Ceil
+                | I::Ceilf
+                | I::Trunc
+                | I::Truncf
+                | I::Clz
+                | I::Ctz
+                | I::Popcount
+                | I::Clzll
+                | I::Ctzll
+                | I::Popcountll
+                | I::Clrsb
+                | I::Clrsbll
+                | I::Parity
+                | I::Parityll
+                | I::Ffs
+                | I::Ffsll
+                | I::Bswap16
+                | I::Bswap32
+                | I::Bswap64
+                | I::Divq128
+                | I::Alloca
+                | I::AllocaSave
+                | I::AllocaRestore
+                | I::Trap
+        )
+    )
 }
 
 fn run_intrinsic(

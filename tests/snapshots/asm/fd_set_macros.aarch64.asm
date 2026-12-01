@@ -18,18 +18,14 @@ Disassembly of section .text:
                	mov	x29, sp
                	sub	sp, sp, #0x80
                	sub	x1, x29, #0x80
-               	mov	x2, #0x0                // =0
-               	mov	x0, x2
-               	strb	w2, [x1, x0]
-               	add	x3, x0, #0x1
-               	strb	w2, [x1, x3]
-               	add	x3, x0, #0x2
-               	strb	w2, [x1, x3]
-               	add	x3, x0, #0x3
-               	strb	w2, [x1, x3]
-               	add	x0, x0, #0x4
-               	cmp	w0, #0x80
-               	b.lt	<addr>
+               	mov	x2, #0x80               // =128
+               	mov	x0, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	add	x3, x1, x0
+               	str	q0, [x3]
+               	add	x0, x0, #0x10
+               	cmp	x0, x2
+               	b.ne	<addr>
                	mov	x0, #0x0                // =0
                	ldrb	w2, [x1, x0]
                	cbnz	w2, <addr>
@@ -103,18 +99,14 @@ Disassembly of section .text:
                	ret
                	orr	x0, x0, #0x1
                	sturb	w0, [x29, #-0x80]
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
-               	strb	w1, [x2, x0]
-               	add	x3, x0, #0x1
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x2
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x3
-               	strb	w1, [x2, x3]
-               	add	x0, x0, #0x4
-               	cmp	w0, #0x80
-               	b.lt	<addr>
+               	mov	x1, #0x80               // =128
+               	mov	x0, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	add	x3, x2, x0
+               	str	q0, [x3]
+               	add	x0, x0, #0x10
+               	cmp	x0, x1
+               	b.ne	<addr>
                	ldurb	w0, [x29, #-0x80]
                	tbz	w0, #0x0, <addr>
                	mov	x0, #0x19               // =25

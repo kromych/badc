@@ -271,13 +271,39 @@ fn find_best_loop(
     objects: &[(i64, i64)],
     skip_headers: &BTreeSet<BlockId>,
 ) -> Option<LoopPlan> {
+    planned_loops(func, opts, objects, skip_headers, true).pop()
+}
+
+/// The headers of the loops this pass would vectorize in `func` as it is.
+pub(crate) fn planned_headers(
+    func: &FunctionSsa,
+    opts: &Options,
+    objects: &[(i64, i64)],
+) -> BTreeSet<BlockId> {
+    if opts.strict_align || func.blocks.len() < 3 {
+        return BTreeSet::new();
+    }
+    let plans = planned_loops(func, opts, objects, &BTreeSet::new(), false);
+    plans.iter().map(|p| p.header).collect()
+}
+
+/// The plans of the innermost loops outside `skip_headers`, the first only
+/// when `first`.
+fn planned_loops(
+    func: &FunctionSsa,
+    opts: &Options,
+    objects: &[(i64, i64)],
+    skip_headers: &BTreeSet<BlockId>,
+    first: bool,
+) -> Vec<LoopPlan> {
+    let mut out = Vec::new();
     let preds = predecessors(func);
     let idom = dominators(func);
     let dom = DomOrder::build(&idom);
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     if loops.is_empty() {
-        return None;
+        return out;
     }
 
     let holder = build_inst_holders(func);
@@ -310,10 +336,13 @@ fn find_best_loop(
             &use_blocks,
             &mut alias,
         ) {
-            return Some(plan);
+            out.push(plan);
+            if first {
+                break;
+            }
         }
     }
-    None
+    out
 }
 
 fn build_inst_holders(func: &FunctionSsa) -> Vec<BlockId> {

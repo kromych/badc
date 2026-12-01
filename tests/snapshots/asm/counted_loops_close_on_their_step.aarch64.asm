@@ -134,28 +134,65 @@ Disassembly of section .text:
                	stp	x29, x30, [sp, #0xe0]
                	add	x29, sp, #0xe0
                	mov	x0, #0x0                // =0
-               	mov	x1, #0x1d               // =29
-               	sub	x2, x29, #0xc8
-               	mul	x3, x0, x1
-               	add	x3, x3, #0x3
-               	and	x3, x3, #0xff
-               	strb	w3, [x2, x0]
-               	add	x3, x0, #0x1
-               	mul	x4, x3, x1
-               	add	x4, x4, #0x3
-               	and	x4, x4, #0xff
-               	strb	w4, [x2, x3]
-               	add	x3, x0, #0x2
-               	mul	x4, x3, x1
-               	add	x4, x4, #0x3
-               	and	x4, x4, #0xff
-               	strb	w4, [x2, x3]
-               	add	x3, x0, #0x3
-               	mul	x4, x3, x1
-               	add	x4, x4, #0x3
-               	and	x4, x4, #0xff
-               	strb	w4, [x2, x3]
-               	add	x0, x0, #0x4
+               	mov	x1, #0xc8               // =200
+               	mov	x2, #0x1d               // =29
+               	sub	x3, x29, #0xc8
+               	cmp	x1, #0x20
+               	b.lt	<addr>
+               	and	x0, x1, #0xfffffffffffffff0
+               	sub	x4, x29, #0xc8
+               	mov	x1, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	mov	x5, #0x1                // =1
+               	mov	v0.b[1], w5
+               	mov	x5, #0x2                // =2
+               	mov	v0.b[2], w5
+               	mov	x5, #0x3                // =3
+               	mov	v0.b[3], w5
+               	mov	x5, #0x4                // =4
+               	mov	v0.b[4], w5
+               	mov	x5, #0x5                // =5
+               	mov	v0.b[5], w5
+               	mov	x5, #0x6                // =6
+               	mov	v0.b[6], w5
+               	mov	x5, #0x7                // =7
+               	mov	v0.b[7], w5
+               	mov	x5, #0x8                // =8
+               	mov	v0.b[8], w5
+               	mov	x5, #0x9                // =9
+               	mov	v0.b[9], w5
+               	mov	x5, #0xa                // =10
+               	mov	v0.b[10], w5
+               	mov	x5, #0xb                // =11
+               	mov	v0.b[11], w5
+               	mov	x5, #0xc                // =12
+               	mov	v0.b[12], w5
+               	mov	x5, #0xd                // =13
+               	mov	v0.b[13], w5
+               	mov	x5, #0xe                // =14
+               	mov	v0.b[14], w5
+               	mov	x5, #0xf                // =15
+               	mov	v0.b[15], w5
+               	movi	v1.16b, #0x10
+               	movi	v2.16b, #0x1d
+               	movi	v3.16b, #0x3
+               	movi	v4.2d, #0xffffffffffffffff
+               	mul	v5.16b, v0.16b, v2.16b
+               	add	v5.16b, v5.16b, v3.16b
+               	and	v5.16b, v5.16b, v4.16b
+               	add	x5, x4, x1
+               	str	q5, [x5]
+               	add	v0.16b, v0.16b, v1.16b
+               	add	x1, x1, #0x10
+               	cmp	x1, x0
+               	b.ne	<addr>
+               	cmp	w0, #0xc8
+               	b.ge	<addr>
+               	mul	x1, x0, x2
+               	add	x1, x1, #0x3
+               	and	x1, x1, #0xff
+               	strb	w1, [x3, x0]
+               	add	x0, x0, #0x1
                	cmp	w0, #0xc8
                	b.lt	<addr>
                	sub	x0, x29, #0xc8

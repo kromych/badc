@@ -3703,9 +3703,36 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         // 4x partial unrolling of small exact-multiple counted loops, now that
         // inlining, IPSCCP, and constfold have exposed constant bounds and
         // before index_fold folds the 4 unrolled address offsets.
+        let vec_opts = {
+            let x86_features = if native.x86_features != crate::c5::X86Features::NONE {
+                native.x86_features
+            } else {
+                program.x86_features
+            };
+            super::super::passes::vectorize::Options {
+                target,
+                x86_features,
+                fixed_regs: native.fixed_regs,
+                strict_align: native.strict_align,
+                no_fp_regs: native.no_fp_regs || program.no_fp_regs,
+                loops: native.vectorize_loops,
+                slp: native.vectorize_slp,
+            }
+        };
         if native.unroll_loops {
+            // A loop the loop vectorizer takes is left to it: its vector
+            // body does the copies' work, and four copies are no loop it takes.
+            let keep = |f: &FunctionSsa| {
+                if vec_opts.loops {
+                    super::super::passes::vectorize::loop_vec::planned_headers(
+                        f, &vec_opts, &objects,
+                    )
+                } else {
+                    alloc::collections::BTreeSet::new()
+                }
+            };
             pipeline.run("passes::unroll::run_partial", &mut ssa_funcs, |funcs| {
-                super::super::passes::unroll::run_partial(funcs);
+                super::super::passes::unroll::run_partial(funcs, &keep);
             });
         }
         // Indexed addressing: fold `base + index*scale` into the load /
@@ -3805,20 +3832,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             super::super::passes::if_convert::run(funcs, target);
         });
         if native.vectorize_loops || native.vectorize_slp {
-            let x86_features = if native.x86_features != crate::c5::X86Features::NONE {
-                native.x86_features
-            } else {
-                program.x86_features
-            };
-            let vec_opts = super::super::passes::vectorize::Options {
-                target,
-                x86_features,
-                fixed_regs: native.fixed_regs,
-                strict_align: native.strict_align,
-                no_fp_regs: native.no_fp_regs || program.no_fp_regs,
-                loops: native.vectorize_loops,
-                slp: native.vectorize_slp,
-            };
             pipeline.run("passes::vectorize::run", &mut ssa_funcs, |funcs| {
                 super::super::passes::vectorize::run(funcs, vec_opts, &objects);
             });

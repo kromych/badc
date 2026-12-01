@@ -32,25 +32,22 @@ Disassembly of section .text:
                	mov	x0, x20
                	mov	x1, #0x3                // =3
                	bl	<addr>
+               	mov	x1, #0x1f40             // =8000
                	mov	x0, #0x0                // =0
-               	mov	x2, #0x1f40             // =8000
-               	mov	x1, x0
-               	ldrb	w3, [x20, x0]
-               	add	x1, x1, x3
-               	add	x3, x0, #0x1
-               	ldrb	w3, [x20, x3]
-               	add	x1, x1, x3
-               	add	x3, x0, #0x2
-               	ldrb	w3, [x20, x3]
-               	add	x1, x1, x3
-               	add	x3, x0, #0x3
-               	ldrb	w3, [x20, x3]
-               	add	x1, x1, x3
-               	add	x0, x0, #0x4
-               	cmp	w0, w2
-               	b.lt	<addr>
+               	movi	v0.2d, #0000000000000000
+               	add	x2, x20, x0
+               	ldr	q1, [x2]
+               	uaddlp	v1.8h, v1.16b
+               	uaddlp	v1.4s, v1.8h
+               	uadalp	v0.2d, v1.4s
+               	add	x0, x0, #0x10
+               	cmp	x0, x1
+               	b.ne	<addr>
+               	ext	v1.16b, v0.16b, v0.16b, #0x8
+               	add	v0.2d, v0.2d, v1.2d
+               	mov	x0, v0.d[0]
                	mov	x17, #0x5dc0            // =24000
-               	cmp	w1, w17
+               	cmp	w0, w17
                	mov	x17, #0x1               // =1
                	csel	x0, xzr, x17, eq
                	sub	sp, x29, #0x20

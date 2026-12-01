@@ -43,18 +43,14 @@ Disassembly of section .text:
                	subs	x17, x17, #0x1
                	b.ne	<addr>
                	mov	sp, x1
+               	mov	x2, #0x20               // =32
                	mov	x0, #0x0                // =0
-               	mov	x2, #0x3                // =3
-               	strb	w2, [x1, x0]
-               	add	x3, x0, #0x1
-               	strb	w2, [x1, x3]
-               	add	x3, x0, #0x2
-               	strb	w2, [x1, x3]
-               	add	x3, x0, #0x3
-               	strb	w2, [x1, x3]
-               	add	x0, x0, #0x4
-               	cmp	w0, #0x20
-               	b.lt	<addr>
+               	movi	v0.16b, #0x3
+               	add	x3, x1, x0
+               	str	q0, [x3]
+               	add	x0, x0, #0x10
+               	cmp	x0, x2
+               	b.ne	<addr>
                	sub	x16, x29, #0x1, lsl #12 // =0x1000
                	stur	x19, [x16, #-0x30]
                	mov	x19, #0x0               // =0

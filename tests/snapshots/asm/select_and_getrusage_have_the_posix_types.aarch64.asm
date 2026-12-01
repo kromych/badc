@@ -36,19 +36,15 @@ Disassembly of section .text:
                	add	sp, sp, #0x1c0
                	ldp	x29, x30, [sp], #0x10
                	ret
-               	sub	x2, x29, #0x110
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
-               	strb	w1, [x2, x0]
-               	add	x3, x0, #0x1
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x2
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x3
-               	strb	w1, [x2, x3]
-               	add	x0, x0, #0x4
-               	cmp	w0, #0x80
-               	b.lt	<addr>
+               	sub	x1, x29, #0x110
+               	mov	x2, #0x80               // =128
+               	mov	x0, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	add	x3, x1, x0
+               	str	q0, [x3]
+               	add	x0, x0, #0x10
+               	cmp	x0, x2
+               	b.ne	<addr>
                	sub	x1, x29, #0x110
                	ldrsw	x0, [sp, #0x8]
                	add	x2, x0, x0, lsr #61
@@ -87,19 +83,15 @@ Disassembly of section .text:
                	ret
                	sub	x0, x29, #0x190
                	bl	<addr>
-               	sub	x2, x29, #0x110
-               	mov	x1, #0x0                // =0
-               	mov	x0, x1
-               	strb	w1, [x2, x0]
-               	add	x3, x0, #0x1
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x2
-               	strb	w1, [x2, x3]
-               	add	x3, x0, #0x3
-               	strb	w1, [x2, x3]
-               	add	x0, x0, #0x4
-               	cmp	w0, #0x80
-               	b.lt	<addr>
+               	sub	x1, x29, #0x110
+               	mov	x2, #0x80               // =128
+               	mov	x0, #0x0                // =0
+               	movi	v0.2d, #0000000000000000
+               	add	x3, x1, x0
+               	str	q0, [x3]
+               	add	x0, x0, #0x10
+               	cmp	x0, x2
+               	b.ne	<addr>
                	sub	x1, x29, #0x110
                	ldrsw	x0, [sp, #0x8]
                	add	x2, x0, x0, lsr #61

@@ -792,15 +792,95 @@ Disassembly of section .text:
                	cmpl	$0xc8, %r15d
                	jl	<addr>
                	xorl	%eax, %eax
+               	movl	$0x28, %ecx
+               	cmpq	$0x20, %rcx
+               	jl	<addr>
+               	movq	%rcx, %rax
+               	andq	$-0x10, %rax
+               	movq	%rax, %rdx
+               	shlq	%rdx
+               	leaq	-0x50(%rbp), %rsi
+               	xorl	%ecx, %ecx
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x1, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x2, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x2, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x3, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x3, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x4, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x4, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x5, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x5, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x6, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x6, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x7, %edi
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrw	$0x7, %edi, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x8, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x0, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x9, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x1, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xa, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x2, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xb, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x3, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xc, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x4, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xd, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x5, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xe, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x6, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0xf, %edi
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrw	$0x7, %edi, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x10, %r11d
+               	vmovd	%r11d, %xmm1
+               	vpbroadcastw	%xmm1, %ymm1
+               	movl	$0x100, %r11d           # imm = 0x100
+               	vmovd	%r11d, %xmm2
+               	vpbroadcastw	%xmm2, %ymm2
+               	vpaddw	%ymm2, %ymm0, %ymm3
+               	leaq	(%rsi,%rcx), %rdi
+               	vmovups	%ymm3, (%rdi)
+               	vpaddw	%ymm1, %ymm0, %ymm0
+               	addq	$0x20, %rcx
+               	cmpq	%rdx, %rcx
+               	jne	<addr>
+               	nopw	(%rax,%rax)
+               	cmpl	$0x28, %eax
+               	jge	<addr>
                	leaq	0x100(%rax), %rdx
                	movw	%dx, -0x50(%rbp,%rax,2)
-               	leaq	0x101(%rax), %rdx
-               	movw	%dx, -0x4e(%rbp,%rax,2)
-               	leaq	0x102(%rax), %rdx
-               	movw	%dx, -0x4c(%rbp,%rax,2)
-               	leaq	0x103(%rax), %rdx
-               	movw	%dx, -0x4a(%rbp,%rax,2)
-               	addq	$0x4, %rax
+               	incq	%rax
                	cmpl	$0x28, %eax
                	jl	<addr>
                	leaq	-0x50(%rbp), %rdi

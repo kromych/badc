@@ -128,23 +128,24 @@ Disassembly of section .text:
                	b.eq	<addr>
                	mov	x0, #0x1f               // =31
                	ret
+               	mov	x3, #0x50               // =80
+               	adrp	x4, <page>
+               	add	x4, x4, <lo12>
                	mov	x2, #0x0                // =0
-               	adrp	x3, <page>
-               	add	x3, x3, <lo12>
-               	add	x4, x2, x2, lsl #1
-               	str	w4, [x3, x2, lsl #2]
-               	add	x4, x2, #0x1
-               	add	x6, x4, x4, lsl #1
-               	str	w6, [x3, x4, lsl #2]
-               	add	x4, x2, #0x2
-               	add	x6, x4, x4, lsl #1
-               	str	w6, [x3, x4, lsl #2]
-               	add	x4, x2, #0x3
-               	add	x6, x4, x4, lsl #1
-               	str	w6, [x3, x4, lsl #2]
-               	add	x2, x2, #0x4
-               	cmp	w2, #0x14
-               	b.lt	<addr>
+               	mov	x16, #0x100000000       // =4294967296
+               	dup	v0.2d, x16
+               	mov	x6, #0x2                // =2
+               	movk	x6, #0x3, lsl #32
+               	mov	v0.d[1], x6
+               	movi	v1.4s, #0x4
+               	movi	v2.4s, #0x3
+               	mul	v3.4s, v0.4s, v2.4s
+               	add	x6, x4, x2
+               	str	q3, [x6]
+               	add	v0.4s, v0.4s, v1.4s
+               	add	x2, x2, #0x10
+               	cmp	x2, x3
+               	b.ne	<addr>
                	adrp	x2, <page>
                	add	x2, x2, <lo12>
                	ldrsw	x3, [x2, x0, lsl #2]

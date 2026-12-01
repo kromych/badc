@@ -26,32 +26,156 @@ Disassembly of section .text:
                	int3
 
 <fill>:
+               	movl	$0x200, %ecx            # imm = 0x200
                	xorl	%eax, %eax
-               	imulq	$0x1f, %rsi, %rcx
-               	leaq	(%rcx,%rax), %rdx
-               	andq	$0xff, %rdx
-               	movb	%dl, (%rdi,%rax)
-               	leaq	0x1(%rax), %rdx
-               	addq	%rcx, %rdx
-               	andq	$0xff, %rdx
-               	movb	%dl, 0x1(%rdi,%rax)
-               	leaq	0x2(%rax), %rdx
-               	addq	%rcx, %rdx
-               	andq	$0xff, %rdx
-               	movb	%dl, 0x2(%rdi,%rax)
-               	leaq	0x3(%rax), %rdx
-               	addq	%rcx, %rdx
-               	andq	$0xff, %rdx
-               	movb	%dl, 0x3(%rdi,%rax)
-               	addq	$0x4, %rax
-               	cmpl	$0x200, %eax            # imm = 0x200
-               	jl	<addr>
+               	vpxor	%xmm0, %xmm0, %xmm0
+               	movl	$0x1, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x1, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x2, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x2, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x3, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x3, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x4, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x4, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x5, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x5, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x6, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x6, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x7, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x7, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x8, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x8, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x9, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0x9, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xa, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xa, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xb, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xb, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xc, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xc, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xd, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xd, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xe, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xe, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0xf, %edx
+               	vextracti128	$0x0, %ymm0, %xmm15
+               	vpinsrb	$0xf, %edx, %xmm15, %xmm15
+               	vinserti128	$0x0, %xmm15, %ymm0, %ymm0
+               	movl	$0x10, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x0, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x11, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x1, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x12, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x2, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x13, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x3, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x14, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x4, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x15, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x5, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x16, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x6, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x17, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x7, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x18, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x8, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x19, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0x9, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1a, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xa, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1b, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xb, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1c, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xc, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1d, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xd, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1e, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xe, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x1f, %edx
+               	vextracti128	$0x1, %ymm0, %xmm15
+               	vpinsrb	$0xf, %edx, %xmm15, %xmm15
+               	vinserti128	$0x1, %xmm15, %ymm0, %ymm0
+               	movl	$0x20, %r11d
+               	vmovd	%r11d, %xmm1
+               	vpbroadcastb	%xmm1, %ymm1
+               	imulq	$0x1f, %rsi, %rdx
+               	vmovd	%edx, %xmm2
+               	vpbroadcastb	%xmm2, %ymm2
+               	vpcmpeqd	%ymm3, %ymm3, %ymm3
+               	vpaddb	%ymm0, %ymm2, %ymm4
+               	vpand	%ymm3, %ymm4, %ymm4
+               	leaq	(%rdi,%rax), %rdx
+               	vmovups	%ymm4, (%rdx)
+               	vpaddb	%ymm1, %ymm0, %ymm0
+               	addq	$0x20, %rax
+               	cmpq	%rcx, %rax
+               	jne	<addr>
                	movl	%esi, 0x200(%rdi)
-               	xorq	$-0x1, %rsi
-               	movl	%esi, 0x204(%rdi)
+               	movq	%rsi, %rax
+               	xorq	$-0x1, %rax
+               	movl	%eax, 0x204(%rdi)
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
+               	vzeroupper
                	retq
 
 <intact>:

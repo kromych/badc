@@ -115,7 +115,11 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
 
 /// 4x partial unrolling pass for post-inline / post-IPSCCP counted loops whose
 /// constant trip count is an exact multiple of 4 (`trip > MAX_TRIP`).
-pub(crate) fn run_partial(funcs: &mut [FunctionSsa]) {
+/// The loops `keep` names for a function are left as they are.
+pub(crate) fn run_partial(
+    funcs: &mut [FunctionSsa],
+    keep: &dyn Fn(&FunctionSsa) -> BTreeSet<BlockId>,
+) {
     for func in funcs.iter_mut() {
         if func.has_returns_twice_call
             || func
@@ -125,7 +129,8 @@ pub(crate) fn run_partial(funcs: &mut [FunctionSsa]) {
         {
             continue;
         }
-        partial_unroll_loops(func);
+        let kept = keep(func);
+        partial_unroll_loops(func, kept);
     }
 }
 
@@ -186,12 +191,12 @@ fn run_one(func: &mut FunctionSsa) {
 /// trip count is an exact multiple of 4 (`trip > MAX_TRIP`, `trip % 4 == 0`).
 /// Duplicates the latch body 4 times inside the loop with no remainder loop
 /// and preserves exact evaluation order.
-fn partial_unroll_loops(func: &mut FunctionSsa) {
+fn partial_unroll_loops(func: &mut FunctionSsa, kept: BTreeSet<BlockId>) {
     const FACTOR: usize = 4;
     const MAX_LATCH_INSTS: usize = 32;
     const MAX_PARTIAL: usize = 8;
 
-    let mut done_headers: BTreeSet<BlockId> = BTreeSet::new();
+    let mut done_headers = kept;
     for _ in 0..MAX_PARTIAL {
         if emitted_insts(func) > MAX_FUNC_INSTS {
             return;

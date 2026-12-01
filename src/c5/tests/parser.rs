@@ -867,6 +867,22 @@ fn a_probed_literal_is_staged_by_the_parse_alone() {
     assert_eq!(count(b"constant-p-lit"), 1);
 }
 
+/// A `__builtin_constant_p` operand in a constant expression is folded and
+/// not evaluated: the literals and compound literals the fold and the skip
+/// past it read after its first token stage no storage.
+#[test]
+fn a_constant_p_operand_stages_no_storage() {
+    let src = "_Static_assert(__builtin_constant_p(*\"cp-operand-one\" == 'c'), \"m\");\n\
+               int k = __builtin_constant_p((int[]){1, 2}[0]) + __builtin_constant_p(*\"cp-operand-two\" + 1);\n\
+               int main(void) { return k - 1; }\n";
+    let program = Compiler::new(src.into()).compile().expect("compile");
+    for lit in ["cp-operand-one", "cp-operand-two"] {
+        let found = program.data.windows(lit.len()).any(|w| w == lit.as_bytes());
+        assert!(!found, "`{lit}` staged");
+    }
+    assert_eq!(crate::c5::Vm::new(program).run().unwrap(), 0);
+}
+
 /// A tag an initializer defines -- in a compound literal's or a cast's type
 /// name, or in a statement expression -- is read twice when a pre-scan
 /// rewinds: the second reading is the entity the first made (C99 6.7.2.3),

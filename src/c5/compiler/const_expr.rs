@@ -949,7 +949,7 @@ impl Compiler {
     /// the address of a string literal, cast or not, answers 1, and an
     /// address inside one 0.
     pub(super) fn eval_constant_p_operand(&mut self) -> Result<i64, C5Error> {
-        let snap = self.lex.snapshot();
+        let start = self.mark_parse();
         let saved = (
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
@@ -967,8 +967,14 @@ impl Compiler {
             self.pending.const_expr_nonconst,
             self.pending.const_expr_compound_literal,
         ) = saved;
-        self.restore_lex(snap);
+        // What the fold staged goes; what it reported stays, as no parse
+        // reads the operand again. The skip past it stages nothing either.
+        self.rewind_parse_keeping_reports(start);
+        let skip = self.mark_parse();
         self.skip_balanced_to_comma()?;
+        let past = self.lex.snapshot();
+        self.rewind_parse(skip);
+        self.restore_lex(past);
         if self.lex.tk != ')' {
             return Err(
                 self.compile_err(Code::SYNTAX, "`)` expected to close `__builtin_constant_p`")

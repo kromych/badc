@@ -3568,6 +3568,13 @@ impl Compiler {
         }
     }
 
+    /// [`Self::rewind_parse`] for a parse no other reads again: its
+    /// diagnostics stay.
+    pub(super) fn rewind_parse_keeping_reports(&mut self, mut cp: ParseMark) {
+        cp.reported = self.sink.mark();
+        self.rewind_parse(cp);
+    }
+
     /// Undo the parse since `cp` was marked.
     pub(super) fn rewind_parse(&mut self, cp: ParseMark) {
         self.next_ent_pc = cp.next_ent_pc;

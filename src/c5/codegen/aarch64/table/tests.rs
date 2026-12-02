@@ -347,6 +347,48 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The compares with zero (the database's vector `cmeq` rows carry cmle's
+/// U), the rows that list the other Q's arrangements (the base word's Q
+/// decides), a destructive scalar `Dx` and a byte store. The words are the
+/// assembler's.
+#[test]
+fn zero_compares_and_q_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let zero = Opnd::Imm(0);
+    assert_eq!(
+        enc("cmeq", &[v(1, 0, true), v(2, 0, true), zero]),
+        0x4E20_9841
+    );
+    assert_eq!(
+        enc("cmeq", &[v(1, 0, false), v(2, 0, false), zero]),
+        0x0E20_9841
+    );
+    assert_eq!(
+        enc("cmge", &[v(1, 2, true), v(2, 2, true), zero]),
+        0x6EA0_8841
+    );
+    assert_eq!(
+        enc("cmlt", &[v(1, 2, false), v(2, 2, false), zero]),
+        0x0EA0_A841
+    );
+    assert_eq!(enc("cmeq", &[d(1), d(2), zero]), 0x5EE0_9841);
+    let byte3 = [v(1, 0, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("sqadd", &byte3), 0x0E23_0C41);
+    assert_eq!(enc("sqabs", &[v(1, 1, false), v(2, 1, false)]), 0x0E60_7841);
+    assert_eq!(enc("sli", &[d(1), d(2), Opnd::Imm(63)]), 0x7F7F_5441);
+    let mr = Opnd::MemReg {
+        base: 2,
+        index: 3,
+        option: 0b011,
+        shift: None,
+    };
+    assert_eq!(
+        enc("str", &[Opnd::VScalar { num: 1, size: 0 }, mr]),
+        0x3C23_6841
+    );
+}
+
 /// The shift-by-immediate rows put the element size and the amount in
 /// immh:immb, and the widening and narrowing ones size their wide operands
 /// one step up; the database's `sqrshrun` (sqrshrn's opcode), vector `uqshrn`
@@ -3993,7 +4035,9 @@ mod differential {
                                 ops.push(Opnd::MemVl { base: b, off });
                             }
                             A64Op::Zero => {
-                                txt.push(String::from("#0.0"));
+                                // The FP compares write `#0.0`, the integer ones `#0`.
+                                let fp = f.mnemonic.starts_with('f');
+                                txt.push(String::from(if fp { "#0.0" } else { "#0" }));
                                 ops.push(Opnd::Imm(0));
                             }
                             A64Op::OptLsl

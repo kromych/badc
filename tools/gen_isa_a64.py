@@ -503,6 +503,10 @@ SVE_FP_PAIRS = {
 
 # An SVE register operand: the field name, an element-size suffix, and a
 # governing predicate's qualifier.
+# The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
+for _q in '01':
+    DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
+        None, f'0{_q}001110|sz|10000|01001|10|Rn|Rd')
 # The sqrshrun rows are shipped with sqrshrn's opcode (10011, not 10001), the
 # vector uqshrn rows without U (bit 29), and the vector sqxtun rows with
 # sqxtn's word.
@@ -722,10 +726,10 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 ops.append(kind)
             i += 1
             continue
-        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])([dnma])', t)):
+        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])([dnmastx])', t)):
             # A scalar SIMD&FP register: an SVE reduction's destination, an
             # ASIMD scalar form's operand.
-            fname = REG_FIELD[m.group(2)]
+            fname = 'Rx' if m.group(2) == 'x' else REG_FIELD[m.group(2)]
             fv = fl.get(fname)
             if fv is None or fv[0] != 5 or fname in consumed:
                 return ('residual', f'scalar register field {fname} not a 5-bit field')
@@ -1008,6 +1012,11 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'AddSubImm {{ op: {i}, shift_op: {i + 1} }}')
             i += 2
             continue
+        if asimd and t == '#0':
+            # A compare against zero: the literal, no field.
+            ops.append('Zero')
+            i += 1
+            continue
         # ImmPRF tags prfm's prefetch-op slot, a raw 5-bit code.
         if (m := re.fullmatch(r'#(\w+)', t0)) and (
                 not im or bfmm or im.startswith('ImmPRF')) and t0 != '#pattern':
@@ -1121,7 +1130,11 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             sizes = sorted({min(p[0][0], p[1][0]) for p in arr})
         else:
             q = base >> 30 & 1
-            arr = [vec_arrangement(a) for a in pairs.split()]
+            arr = [vec_arrangement(a) for a in pairs.split() if a != '~']
+            if arr and all(sz is not None and sz < 3 and aq != q for sz, aq in arr):
+                # A row that lists the other Q's arrangements: the base word's
+                # Q decides, at the same element sizes.
+                arr = [(sz, bool(q)) for sz, _ in arr]
             if not arr or any(sz is None or aq != q for sz, aq in arr):
                 return ('residual', 'arrangements not of the row\'s Q')
             narrow, wide = t_ops, []

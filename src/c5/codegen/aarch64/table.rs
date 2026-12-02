@@ -966,26 +966,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         }
         return Ok(0x2F00_E400 | ((bits >> 5) << 16) | ((bits & 0x1f) << 5) | (rd as u32));
     }
-    // FP compare `fcmp`/`fcmpe Vn, {Vm | #0.0}` sets the flags. The result field
-    // is the compare opcode: the register form is zero, the `#0.0` form sets
-    // bit 3, and the exception-signaling `fcmpe` adds bit 4.
-    if let "fcmp" | "fcmpe" = mnemonic {
-        let e = if mnemonic == "fcmpe" { 0x10u32 } else { 0 };
-        return match *ops {
-            [
-                Opnd::VReg { num: rn, is_d },
-                Opnd::VReg { num: rm, is_d: d2 },
-            ] if is_d == d2 => {
-                let base = if is_d { 0x1E60_2000u32 } else { 0x1E20_2000 };
-                Ok(base | ((rm as u32) << 16) | ((rn as u32) << 5) | e)
-            }
-            [Opnd::VReg { num: rn, is_d }, Opnd::Imm(0)] => {
-                let base = if is_d { 0x1E60_2000u32 } else { 0x1E20_2000 };
-                Ok(base | ((rn as u32) << 5) | 8 | e)
-            }
-            _ => Err(String::from("inline asm: bad fcmp/fcmpe operands")),
-        };
-    }
     // SIMD conversions between integer and FP lanes of one width: the vector
     // `Vd.T, Vn.T` (T = 2s/4s/2d) and the scalar `Rd, Rn` over the s or d
     // view (bits 30 and 28 set); sz (bit 22) selects double. A `#fbits`
@@ -1319,49 +1299,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     {
         return Ok(0x5EA1_F800 | (u32::from(is_d) << 22) | (u32::from(rn) << 5) | u32::from(rd));
     }
-    // SIMD compares with zero `Vd.T, Vn.T, #0` (`#0.0` for the FP forms), and
-    // the scalar `Rd, Rn, #0` over the d view (s or d for FP): size at bit 22,
-    // or sz for FP, Q at 30, the scalar form at bits 30 and 28.
-    if let Some((base, fp)) = match mnemonic {
-        "cmgt" => Some((0x0E20_8800u32, false)),
-        "cmeq" => Some((0x0E20_9800, false)),
-        "cmlt" => Some((0x0E20_A800, false)),
-        "cmge" => Some((0x2E20_8800, false)),
-        "cmle" => Some((0x2E20_9800, false)),
-        "fcmgt" => Some((0x0EA0_C800, true)),
-        "fcmeq" => Some((0x0EA0_D800, true)),
-        "fcmlt" => Some((0x0EA0_E800, true)),
-        "fcmge" => Some((0x2EA0_C800, true)),
-        "fcmle" => Some((0x2EA0_D800, true)),
-        _ => None,
-    } && let [dst, src, Opnd::Imm(0)] = *ops
-    {
-        let field = |size: u8| match fp {
-            true => u32::from(size == 3) << 22,
-            false => u32::from(size) << 22,
-        };
-        return match (dst, src) {
-            (
-                Opnd::VecReg { num: rd, size, q },
-                Opnd::VecReg {
-                    num: rn,
-                    size: s1,
-                    q: q1,
-                },
-            ) if size == s1 && q == q1 && (size < 3 || q) && (!fp || size >= 2) => Ok(base
-                | (u32::from(q) << 30)
-                | field(size)
-                | (u32::from(rn) << 5)
-                | u32::from(rd)),
-            (Opnd::VReg { num: rd, is_d }, Opnd::VReg { num: rn, is_d: d1 })
-                if is_d == d1 && (fp || is_d) =>
-            {
-                let size = if is_d { 3 } else { 2 };
-                Ok(base | 0x5000_0000 | field(size) | (u32::from(rn) << 5) | u32::from(rd))
-            }
-            _ => Err(format!("inline asm: bad `{mnemonic}` compare with zero")),
-        };
-    }
     // SIMD three-same extension `<sqrdmlah|sqrdmlsh> Vd.T, Vn.T, Vm.T`
     // (FEAT_RDM) on halfword and word lanes: size at 22, Q at 30.
     if let Some(base) = match mnemonic {
@@ -1402,17 +1339,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "add" => Some((0x0E20_8400u32, 0u32, 0u8, 3u8, Some(3u8))),
         "sub" => Some((0x0E20_8400, 1, 0, 3, Some(3))),
         "mul" => Some((0x0E20_9C00, 0, 0, 2, None)),
-        "cmeq" => Some((0x0E20_8C00, 1, 0, 3, Some(3))),
-        "cmgt" => Some((0x0E20_3400, 0, 0, 3, Some(3))),
-        "cmge" => Some((0x0E20_3C00, 0, 0, 3, Some(3))),
         "sqadd" => Some((0x0E20_0C00, 0, 0, 3, Some(2))),
         "uqadd" => Some((0x0E20_0C00, 1, 0, 3, Some(2))),
-        "sqsub" => Some((0x0E20_2C00, 0, 0, 3, Some(2))),
         "uqsub" => Some((0x0E20_2C00, 1, 0, 3, Some(2))),
         "mla" => Some((0x0E20_9400, 0, 0, 2, None)),
         "mls" => Some((0x0E20_9400, 1, 0, 2, None)),
         "addp" => Some((0x0E20_BC00, 0, 0, 3, None)),
-        "srhadd" => Some((0x0E20_1400, 0, 0, 2, None)),
         "sqdmulh" => Some((0x0E20_B400, 0, 1, 2, None)),
         "sqrdmulh" => Some((0x0E20_B400, 1, 1, 2, None)),
         _ => None,
@@ -1569,106 +1501,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rt as u32));
     }
-    // SIMD shift-and-insert by immediate. `sri` counts from the right, so the
-    // immh:immb field holds `2 * esize - shift` for a shift of 1..=esize;
-    // `sli` counts from the left, holding `esize + shift` for 0..=esize-1.
-    // Byte-identical to GNU as: `sri v1.4s, v17.4s, #20` is 0x6F2C4621 and
-    // `sli v1.4s, v17.4s, #20` is 0x6F345621.
-    let insert = match mnemonic {
-        "sri" => Some((0x2F00_4400u32, true)),
-        "sli" => Some((0x2F00_5400u32, false)),
-        _ => None,
-    };
-    // The scalar form `Dd, Dn, #shift` (bits 30 and 28 set): a 64-bit element.
-    if let Some((base, right)) = insert
-        && let [
-            Opnd::VReg {
-                num: rd,
-                is_d: true,
-            },
-            Opnd::VReg {
-                num: rn,
-                is_d: true,
-            },
-            Opnd::Imm(shift),
-        ] = *ops
-    {
-        let field = match right {
-            true if (1..=64).contains(&shift) => 128 - shift,
-            false if (0..64).contains(&shift) => 64 + shift,
-            _ => {
-                return Err(format!(
-                    "inline asm: `{mnemonic}` shift {shift} out of range"
-                ));
-            }
-        };
-        return Ok(base | 0x5000_0000 | ((field as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
-    if let Some((base, right)) = insert
-        && let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-            Opnd::Imm(shift),
-        ] = *ops
-    {
-        if size != s1 || q != q1 {
-            return Err(String::from("inline asm: vector shift arrangements differ"));
-        }
-        if size == 3 && !q {
-            return Err(String::from(
-                "inline asm: .1d arrangement is reserved (use .2d)",
-            ));
-        }
-        let esize = 8i64 << size;
-        let range = if right { 1..=esize } else { 0..=esize - 1 };
-        if !range.contains(&shift) {
-            return Err(format!(
-                "inline asm: `{mnemonic}` shift {shift} out of range for this arrangement"
-            ));
-        }
-        let field = if right {
-            2 * esize - shift
-        } else {
-            esize + shift
-        } as u32;
-        return Ok((if q { 1u32 << 30 } else { 0 })
-            | base
-            | (field << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SHA1 / SHA512 schedule and hash updates: the arrangement is fixed by the
-    // instruction, so only the register fields vary. `sha512h` / `sha512h2`
-    // take their two sources as q registers. Byte-identical to GNU as:
-    // `sha1su0 v0.4s, v1.4s, v2.4s` is 0x5E023020 and `sha512h q3, q6, v7.2d`
-    // is 0xCE6780C3.
-    if let Some((base, esize)) = match mnemonic {
-        "sha512h" => Some((0xCE60_8000, 3)),
-        "sha512h2" => Some((0xCE60_8400, 3)),
-        _ => None,
-    } {
-        let vec_of = |o: &Opnd| match *o {
-            Opnd::VecReg { num, size, q } if size == esize && q => Some(num),
-            _ => None,
-        };
-        let fields = match *ops {
-            [ref d, ref n] => vec_of(d).zip(vec_of(n)).map(|(d, n)| (d, n, 0)),
-            [Opnd::QReg(d), Opnd::QReg(n), ref m] => vec_of(m).map(|m| (d, n, m)),
-            [ref d, ref n, ref m] => vec_of(d)
-                .zip(vec_of(n))
-                .zip(vec_of(m))
-                .map(|((d, n), m)| (d, n, m)),
-            _ => None,
-        };
-        let (rd, rn, rm) = fields.ok_or_else(|| {
-            format!("inline asm: no A64 encoding for `{mnemonic}` with these operands")
-        })?;
-        return Ok(base | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
     // SIMD permute `<trn1|trn2> Vd.T, Vn.T, Vm.T`, one
     // arrangement. size at bit 22, Q at 30; each op's base word carries its
     // opcode. The .1d arrangement (size 3 without Q) is reserved.
@@ -1707,15 +1539,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD FP three-same `Vd.T, Vn.T, Vm.T` (T = 2s/4s/2d): fmul, fmulx, the
-    // compares fcmeq/fcmgt/fcmge and the multiply-accumulates fmla/fmls. The
-    // sz bit (22) selects double; each op's base word carries its opcode plus
-    // the U and sub flags. Scalar forms (VReg operands) fall through.
+    // SIMD FP three-same `Vd.T, Vn.T, Vm.T` (T = 2s/4s/2d): fmul, fmulx and the
+    // multiply-accumulates fmla/fmls. The sz bit (22) selects double; each
+    // op's base word carries its opcode plus the U and sub flags. Scalar forms
+    // (VReg operands) fall through.
     if let Some(base) = match mnemonic {
         "fmul" => Some(0x2E20_DC00),
-        "fcmeq" => Some(0x0E20_E400),
-        "fcmgt" => Some(0x2EA0_E400),
-        "fcmge" => Some(0x2E20_E400),
         "fmla" => Some(0x0E20_CC00),
         "fmls" => Some(0x0EA0_CC00),
         "fmulx" => Some(0x0E20_DC00),
@@ -1764,77 +1593,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         return Ok(base
             | if is_d { 0x40_0000 } else { 0 }
             | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD shift right and accumulate by immediate `<op> Vd.T, Vn.T, #shift`:
-    // [us]sra and the rounding [us]rsra. The immh:immb field (bits 22..16)
-    // encodes the element size and the amount as 2*esize-shift. U at bit 29
-    // selects the unsigned op; the .1d arrangement is reserved (only .2d
-    // exists for vectors).
-    let shift_imm = match mnemonic {
-        "ssra" => Some((0x0F00_1400, 0)),
-        "usra" => Some((0x0F00_1400, 1)),
-        "srsra" => Some((0x0F00_3400, 0)),
-        "ursra" => Some((0x0F00_3400, 1)),
-        _ => None,
-    };
-    // The scalar form `Dd, Dn, #shift` (bits 30 and 28 set) exists for the
-    // 64-bit element only.
-    if let Some((base, u)) = shift_imm
-        && let [
-            Opnd::VReg {
-                num: rd,
-                is_d: true,
-            },
-            Opnd::VReg {
-                num: rn,
-                is_d: true,
-            },
-            Opnd::Imm(shift),
-        ] = *ops
-    {
-        if !(1..=64).contains(&shift) {
-            return Err(String::from("inline asm: scalar shift amount out of range"));
-        }
-        let immhb = 128 - shift;
-        return Ok(base
-            | 0x5000_0000
-            | (u << 29)
-            | ((immhb as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    if let Some((base, u)) = shift_imm
-        && let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-            Opnd::Imm(shift),
-        ] = *ops
-    {
-        if size != s1 || q != q1 {
-            return Err(String::from("inline asm: vector shift arrangements differ"));
-        }
-        if size > 3 || (size == 3 && !q) {
-            return Err(String::from(
-                "inline asm: vector shift .1d is reserved (use .2d)",
-            ));
-        }
-        let esize = 8i64 << size;
-        if shift < 1 || shift > esize {
-            return Err(String::from(
-                "inline asm: vector right-shift amount out of range",
-            ));
-        }
-        let immhb = 2 * esize - shift;
-        return Ok(base
-            | (u << 29)
-            | (if q { 1u32 << 30 } else { 0 })
-            | ((immhb as u32) << 16)
             | ((rn as u32) << 5)
             | (rd as u32));
     }
@@ -2148,47 +1906,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         ] = *ops
     {
         return Ok(0x5EF1_B800 | ((rn as u32) << 5) | (rd as u32));
-    }
-    // SHA256 hash update `<sha256h|sha256h2> Qd, Qn, Vm.4s`: the accumulator is a
-    // 128-bit Q register, the schedule a word vector.
-    if let Some(base) = match mnemonic {
-        "sha256h" => Some(0x5E00_4000u32),
-        "sha256h2" => Some(0x5E00_5000),
-        _ => None,
-    } && let [
-        Opnd::QReg(rd),
-        Opnd::QReg(rn),
-        Opnd::VecReg {
-            num: rm,
-            size: 2,
-            q: true,
-        },
-    ] = *ops
-    {
-        return Ok(base | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
-    // SHA1 hash update `<sha1c|sha1p|sha1m> Qd, Sn, Vm.4s`: the state is a
-    // 128-bit Q register, the round value a single-word scalar. The base word
-    // selects the round function.
-    if let Some(base) = match mnemonic {
-        "sha1c" => Some(0x5E00_0000u32),
-        "sha1p" => Some(0x5E00_1000),
-        "sha1m" => Some(0x5E00_2000),
-        _ => None,
-    } && let [
-        Opnd::QReg(rd),
-        Opnd::VReg {
-            num: rn,
-            is_d: false,
-        },
-        Opnd::VecReg {
-            num: rm,
-            size: 2,
-            q: true,
-        },
-    ] = *ops
-    {
-        return Ok(base | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
     // SIMD widening three-register (long) `Vd.<2T>, Vn.<T>, Vm.<T>`: the sum,
     // difference, product, or multiply-accumulate of two narrow vectors into a

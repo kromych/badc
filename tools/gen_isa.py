@@ -304,8 +304,9 @@ def sig_from(mnem, ops, enc):
 # The SIMD catalog: the SSE, AVX and opmask rows, legacy- or VEX-encoded,
 # and the VEX rows of the GP categories (BMI1 / BMI2, CMPccXADD). XOP, EVEX,
 # the VSIB gathers and the two-immediate SSE4a forms are outside its model.
-SIMD_CATS = ('SSE SIMD', 'SSE SIMD CRYPTO_HASH', 'SSE STATE', 'AVX SIMD',
-             'AVX SIMD CRYPTO_HASH', 'AVX STATE', 'AVX512 MASK')
+SIMD_CATS = ('MMX SIMD', 'MMX STATE', 'SSE SIMD', 'SSE SIMD CRYPTO_HASH',
+             'SSE STATE', 'AVX SIMD', 'AVX SIMD CRYPTO_HASH', 'AVX STATE',
+             'AVX512 MASK')
 SIMD_PP = {'NP': 0, '66': 1, 'F3': 2, 'F2': 3}
 SIMD_MAP = {'0F': 1, '0F38': 2, '0F3A': 3}
 # Operand roles by the row's tag: the operand indices of ModRM.reg, ModRM.rm,
@@ -360,7 +361,7 @@ def simd_pattern(raw, lx, wy):
     """The VPat of an operand spelling at vector length `lx` (16 / 32) and
     `ry` width `wy` (4 / 8), or None outside the model."""
     raw = re.sub(r'\[[^\]]*\]', '', raw)
-    vec = {'xmm': 16, 'ymm': 32, 'xy': lx}
+    vec = {'mm': 8, 'xmm': 16, 'ymm': 32, 'xy': lx}
     mem = {'m8': 1, 'm16': 2, 'm32': 4, 'm64': 8, 'm128': 16, 'm256': 32,
            'm384': 48, 'm512': 64, 'mxy': lx, 'my': wy}
     gp = {'r32': 4, 'r64': 8, 'ry': wy}
@@ -396,9 +397,10 @@ def simd_forms(d):
     if ROW_ERRORS:
         sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
     forms += simd_length_aliases(forms)
-    # GNU as and LLVM read `vmovd` with a 64-bit general register as `vmovq`.
-    forms += [dict(f, mnem='vmovd') for f in forms
-              if f['mnem'] == 'vmovq' and re.search(r'\bR(?:M)?\(8', f['ops'])]
+    # GNU as and LLVM read `movd` / `vmovd` with a 64-bit general register as
+    # `movq` / `vmovq`.
+    forms += [dict(f, mnem=f['mnem'][:-1] + 'd') for f in forms
+              if f['mnem'] in ('movq', 'vmovq') and re.search(r'\bR(?:M)?\(8', f['ops'])]
     forms.sort(key=lambda f: f['mnem'])
     return forms
 

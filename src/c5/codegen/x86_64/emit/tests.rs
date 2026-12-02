@@ -2254,6 +2254,17 @@ mod code_mode_tests {
                 "{vex} vpdpbusd %xmm3, %xmm2, %xmm1\n",
                 &[0xc4, 0xe2, 0x69, 0x50, 0xcb][..],
             ),
+            // `movd` with a 64-bit register is `movq`, as GNU as reads it,
+            // and the MMX forms take no SIMD prefix.
+            ("movd %rax, %xmm0\n", &[0x66, 0x48, 0x0f, 0x6e, 0xc0][..]),
+            ("movd %xmm9, %r10\n", &[0x66, 0x4d, 0x0f, 0x7e, 0xca][..]),
+            ("movd %eax, %mm1\n", &[0x0f, 0x6e, 0xc8][..]),
+            ("movd %mm1, (%rsi)\n", &[0x0f, 0x7e, 0x0e][..]),
+            ("movd (%rax), %xmm1\n", &[0x66, 0x0f, 0x6e, 0x08][..]),
+            ("movd %rcx, %mm2\n", &[0x48, 0x0f, 0x6e, 0xd1][..]),
+            ("paddb %mm1, %mm0\n", &[0x0f, 0xfc, 0xc1][..]),
+            ("pshufw $0x1b, %mm2, %mm3\n", &[0x0f, 0x70, 0xda, 0x1b][..]),
+            ("cvtpi2ps (%rax), %xmm1\n", &[0x0f, 0x2a, 0x08][..]),
         ] {
             assert_eq!(assemble(src), want, "{src}");
         }

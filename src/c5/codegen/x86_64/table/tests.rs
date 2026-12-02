@@ -1858,7 +1858,7 @@ mod differential {
     /// registers, and with each memory shape in its memory slot.
     #[test]
     fn simd_differential_sweep() {
-        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, XMM_BASE, YMM_BASE};
+        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, MMX_BASE, XMM_BASE, YMM_BASE};
         use crate::c5::codegen::x86_64::simd::{self, VPat};
         use crate::c5::ir::AsmRegSize;
         if !enabled() {
@@ -1938,15 +1938,17 @@ mod differential {
                                 break;
                             }
                             (VPat::V(w) | VPat::VM(w, _), _) => {
-                                let base = if w == 32 { YMM_BASE } else { XMM_BASE };
+                                // The MMX file has eight registers.
+                                let (base, n, bank) = match w {
+                                    8 => (MMX_BASE, n % 8, "mm"),
+                                    16 => (XMM_BASE, n, "xmm"),
+                                    _ => (YMM_BASE, n, "ymm"),
+                                };
                                 let c = Concrete::Reg {
                                     reg: base + n,
                                     size: AsmRegSize::Quad,
                                 };
-                                (
-                                    c,
-                                    alloc::format!("{}mm{n}", if w == 32 { 'y' } else { 'x' }),
-                                )
+                                (c, alloc::format!("{bank}{n}"))
                             }
                             (VPat::R(w) | VPat::RM(w, _), _) => {
                                 (gp(n, w), String::from(rname(n, w)))

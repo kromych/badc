@@ -6,11 +6,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::asm::{Concrete, MASK_BASE, MemRm, XMM_BASE, YMM_BASE, emit_vex, modrm_reg, rex};
+use super::asm::{
+    Concrete, MASK_BASE, MMX_BASE, MemRm, XMM_BASE, YMM_BASE, emit_vex, modrm_reg, rex,
+};
 use super::table::Mode;
 
 /// One operand slot of a form, in Intel order, with its widths in bytes: a
-/// vector (xmm 16, ymm 32), general or opmask register, memory, or a register
+/// vector (mm 8, xmm 16, ymm 32), general or opmask register, memory, or a register
 /// of the first width or memory of the second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VPat {
@@ -133,7 +135,11 @@ pub(crate) fn evex_only(name: &str, shapes: &[Option<Shape>]) -> bool {
 
 fn forms_text(name: &str) -> String {
     let bits = |b: u8| u32::from(b) * 8;
-    let vec = |b: u8| if b == 32 { "ymm" } else { "xmm" };
+    let vec = |b: u8| match b {
+        8 => "mm",
+        16 => "xmm",
+        _ => "ymm",
+    };
     let slot = |p: VPat| match p {
         VPat::V(r) => String::from(vec(r)),
         VPat::VM(r, m) => format!("{}/m{}", vec(r), bits(m)),
@@ -163,7 +169,11 @@ fn forms_text(name: &str) -> String {
 
 fn reg_of(p: VPat, o: &Concrete) -> Option<u8> {
     match p {
-        VPat::V(w) | VPat::VM(w, _) => in_bank(o, if w == 32 { YMM_BASE } else { XMM_BASE }, 16),
+        VPat::V(w) | VPat::VM(w, _) => match w {
+            8 => in_bank(o, MMX_BASE, 8),
+            16 => in_bank(o, XMM_BASE, 16),
+            _ => in_bank(o, YMM_BASE, 16),
+        },
         VPat::R(w) | VPat::RM(w, _) => match *o {
             Concrete::Reg { reg, size } if reg < 16 && size.bytes() == w => Some(reg),
             _ => None,

@@ -67,9 +67,6 @@ pub(crate) enum Mnemonic {
         opw: Option<u8>,
         stack: bool,
     },
-    /// `movd` between an MMX / XMM register and a GPR / memory. The MMX form has
-    /// no operand-size prefix; the XMM form (an `xmm` operand) adds the 0x66.
-    Movd,
     /// An EVEX-encoded (AVX-512) op. The form carries the opcode fields, the
     /// operand arrangement, the memory tuple type that fixes the compressed
     /// displacement scale, and the `{%kN}` / `{z}` / `{1toN}` decorators the
@@ -689,7 +686,7 @@ pub(crate) fn reg_by_name(name: &str) -> Option<(u8, AsmRegSize)> {
 
 /// The register number a `reg_by_name` result carries for `mm0`; MMX
 /// registers occupy `MMX_BASE..MMX_BASE+8`.
-const MMX_BASE: u8 = 16;
+pub(crate) const MMX_BASE: u8 = 16;
 /// XMM registers occupy `XMM_BASE..XMM_BASE+32`, clear of the GPR/MMX/CR/DR/SEG
 /// marks below.
 pub(crate) const XMM_BASE: u8 = 64;
@@ -963,7 +960,6 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         "out" => Mnemonic::Out,
         "int" => Mnemonic::Int,
         "pause" => Mnemonic::Pause,
-        "movd" => Mnemonic::Movd,
         "cli" => Mnemonic::Cli,
         "sti" => Mnemonic::Sti,
         "invd" => Mnemonic::Invd,
@@ -1113,159 +1109,6 @@ fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
 /// The VEX form `{vex}` selects, also of a name whose bare spelling is EVEX.
 fn vex_requested(name: &str) -> Option<Mnemonic> {
     super::simd::vex_mnemonic(name).map(Mnemonic::Simd)
-}
-
-/// The number of a 64-bit general register, the `r64` the quadword moves'
-/// `r/m64` row names; a register of any other class or width is `None`.
-fn r64(c: &Concrete) -> Option<u8> {
-    match c {
-        Concrete::Reg {
-            reg,
-            size: AsmRegSize::Quad,
-        } if *reg < MMX_BASE => Some(*reg),
-        _ => None,
-    }
-}
-
-/// If `movq src, dst` involves an XMM register, encode the SSE quadword move and
-/// return true; otherwise (a plain GP move) return false. The forms: r64<->xmm
-/// (66 REX.W 0F 6E/7E), xmm<->xmm and mem->xmm load (F3 0F 7E), xmm->mem store
-/// (66 0F D6). The xmm is always ModRM.reg; the other operand is r/m.
-fn movq_xmm(
-    code: &mut Vec<u8>,
-    mode: super::table::Mode,
-    addr: u8,
-    src: Concrete,
-    dst: Concrete,
-) -> Result<bool, String> {
-    let xmm = |c: &Concrete| match c {
-        Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-            Some(*reg - XMM_BASE)
-        }
-        _ => None,
-    };
-    match (xmm(&src), xmm(&dst), r64(&src), r64(&dst)) {
-        // r64 -> xmm.
-        (None, Some(d), Some(g), _) => {
-            code.push(0x66);
-            code.push(rex(true, d >= 8, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x6E]);
-            code.push(modrm_reg(d & 7, g & 7));
-        }
-        // xmm -> r64.
-        (Some(s), None, _, Some(g)) => {
-            code.push(0x66);
-            code.push(rex(true, s >= 8, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(s & 7, g & 7));
-        }
-        // xmm -> xmm.
-        (Some(s), Some(d), ..) => {
-            code.push(0xF3);
-            if d >= 8 || s >= 8 {
-                code.push(rex(false, d >= 8, false, s >= 8));
-            }
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(d & 7, s & 7));
-        }
-        // mem -> xmm (load).
-        (None, Some(d), ..) if MemRm::of(&src).is_some() => {
-            let Some(mr) = MemRm::of(&src) else {
-                return Ok(false);
-            };
-            code.push(0xF3);
-            if d >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, d >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            mr.emit(code, mode, addr, d & 7)?;
-        }
-        // xmm -> mem (store).
-        (Some(s), None, ..) if MemRm::of(&dst).is_some() => {
-            let Some(mr) = MemRm::of(&dst) else {
-                return Ok(false);
-            };
-            code.push(0x66);
-            if s >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, s >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0xD6]);
-            mr.emit(code, mode, addr, s & 7)?;
-        }
-        // One xmm operand, and no row names the other.
-        (Some(_), None, ..) | (None, Some(_), ..) => {
-            return Err(String::from(
-                "inline asm: an xmm `movq` takes a 64-bit general register, an xmm register or memory",
-            ));
-        }
-        // No xmm operand: a plain GP move.
-        (None, None, ..) => return Ok(false),
-    }
-    Ok(true)
-}
-
-/// If `movq src, dst` involves an MMX register, encode the MMX quadword move
-/// and return true. The forms: mm<->mm and mem->mm load (0F 6F), mm->mem
-/// store (0F 7F), r64<->mm (REX.W 0F 6E/7E). The mm register is always
-/// ModRM.reg; the other operand is r/m.
-fn movq_mmx(
-    code: &mut Vec<u8>,
-    mode: super::table::Mode,
-    addr: u8,
-    src: Concrete,
-    dst: Concrete,
-) -> Result<bool, String> {
-    let mm = |c: &Concrete| match c {
-        Concrete::Reg { reg, .. } if (MMX_BASE..MMX_BASE + 8).contains(reg) => {
-            Some(*reg - MMX_BASE)
-        }
-        _ => None,
-    };
-    match (mm(&src), mm(&dst), r64(&src), r64(&dst)) {
-        // mm -> mm and mem -> mm use the load opcode with dst in ModRM.reg.
-        (Some(s), Some(d), ..) => {
-            code.extend_from_slice(&[0x0F, 0x6F]);
-            code.push(modrm_reg(d, s));
-        }
-        (None, Some(d), ..) if MemRm::of(&src).is_some() => {
-            let Some(mr) = MemRm::of(&src) else {
-                return Ok(false);
-            };
-            if mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x6F]);
-            mr.emit(code, mode, addr, d)?;
-        }
-        (Some(s), None, ..) if MemRm::of(&dst).is_some() => {
-            let Some(mr) = MemRm::of(&dst) else {
-                return Ok(false);
-            };
-            if mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x7F]);
-            mr.emit(code, mode, addr, s)?;
-        }
-        (None, Some(d), Some(g), _) => {
-            code.push(rex(true, false, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x6E]);
-            code.push(modrm_reg(d, g & 7));
-        }
-        (Some(s), None, _, Some(g)) => {
-            code.push(rex(true, false, false, g >= 8));
-            code.extend_from_slice(&[0x0F, 0x7E]);
-            code.push(modrm_reg(s, g & 7));
-        }
-        // One mm operand, and no row names the other.
-        (Some(_), None, ..) | (None, Some(_), ..) => {
-            return Err(String::from(
-                "inline asm: an mm `movq` takes a 64-bit general register, an mm register or memory",
-            ));
-        }
-        (None, None, ..) => return Ok(false),
-    }
-    Ok(true)
 }
 
 /// The catalog mnemonic matching `name`, as a `'static` string, or `None`.
@@ -3470,56 +3313,6 @@ fn encode_bespoke(
             }
             Ok(())
         }
-        Mnemonic::Movd => {
-            // One operand is a vector register (MMX MMX_BASE..+8 or XMM
-            // XMM_BASE..+16), the other a GPR / memory. `movd %vec, %gp` stores
-            // (0F 7E /r), `movd %gp, %vec` loads (0F 6E /r). The vector register
-            // is the ModRM.reg field, the GPR / memory the r/m. MMX has no
-            // prefix; XMM adds 0x66. movd is 32-bit (no REX.W); a high XMM sets
-            // REX.R, a high GPR / base REX.B.
-            let [a, b] = two(ops)?;
-            let vec = |c: &Concrete| match c {
-                Concrete::Reg { reg, .. } if (MMX_BASE..MMX_BASE + 8).contains(reg) => {
-                    Some((*reg - MMX_BASE, false))
-                }
-                Concrete::Reg { reg, .. } if (XMM_BASE..XMM_BASE + 16).contains(reg) => {
-                    Some((*reg - XMM_BASE, true))
-                }
-                _ => None,
-            };
-            let ((v_field, is_xmm), other, opcode) = if let Some(v) = vec(&a) {
-                (v, b, 0x7E)
-            } else if let Some(v) = vec(&b) {
-                (v, a, 0x6E)
-            } else {
-                return Err(String::from("inline asm: `movd` needs one MMX/XMM operand"));
-            };
-            if is_xmm {
-                code.push(0x66);
-            }
-            match other {
-                Concrete::Reg { reg: gp_reg, .. } => {
-                    if v_field >= 8 || gp_reg >= 8 {
-                        code.push(rex(false, v_field >= 8, false, gp_reg >= 8));
-                    }
-                    code.extend_from_slice(&[0x0F, opcode]);
-                    code.push(modrm_reg(v_field & 7, gp_reg & 7));
-                }
-                _ => {
-                    let Some(mr) = MemRm::of(&other) else {
-                        return Err(String::from(
-                            "inline asm: `movd` operand must be a register or memory",
-                        ));
-                    };
-                    if v_field >= 8 || mr.rex_x() || mr.rex_b() {
-                        code.push(rex(false, v_field >= 8, mr.rex_x(), mr.rex_b()));
-                    }
-                    code.extend_from_slice(&[0x0F, opcode]);
-                    mr.emit(code, mode, addr, v_field & 7)?;
-                }
-            }
-            Ok(())
-        }
         Mnemonic::Evex(f) => super::evex::encode(code, f, ops),
         // AT&T lists the operands in the reverse of the catalog's Intel order.
         Mnemonic::Simd(name) => {
@@ -3574,10 +3367,13 @@ fn encode_bespoke(
         //   write gpr -> cr/dr, r/m16 -> seg : 0F 22 / 0F 23 / 8E
         Mnemonic::Mov => {
             let [src, dst] = two(ops)?;
-            // `movq` with an XMM operand is the SSE quadword move, with an
-            // MMX operand the MMX quadword move; neither is a GP mov.
-            if movq_xmm(code, mode, addr, src, dst)? || movq_mmx(code, mode, addr, src, dst)? {
-                return Ok(());
+            // `movq` with an xmm or MMX operand is the catalog's quadword move.
+            let vector = |c: &Concrete| {
+                matches!(*c, Concrete::Reg { reg, .. }
+                    if (MMX_BASE..MMX_BASE + 8).contains(&reg) || (XMM_BASE..XMM_BASE + 16).contains(&reg))
+            };
+            if vector(&src) || vector(&dst) {
+                return super::simd::encode(code, mode, addr, "movq", &[dst, src], None);
             }
             {
                 let class = |c: &Concrete| -> Option<(u8, u8)> {
@@ -4850,7 +4646,7 @@ mod tests {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(super::super::table::Mode::Bits64, tmpl).expect_err(text);
             assert!(
-                e.contains("`movq` takes a 64-bit general register"),
+                e.contains("`movq` takes ("),
                 "{text}: {e}"
             );
         }

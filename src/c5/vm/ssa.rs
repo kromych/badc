@@ -4625,16 +4625,6 @@ fn run_inline_asm(
                 // Spin-hint / flags-push / breakpoint: no observable effect
                 // on the VM's register model (a debugger is not attached).
             }
-            Mnemonic::Movd => {
-                // No modeled MMX register file. A read into a GPR (the AT&T
-                // destination is a GPR: reg < 16) yields zero; a write into an
-                // MMX register is a no-op.
-                if let Some(r) = dst_reg(&ops[1])
-                    && r < 16
-                {
-                    xregs[r] = 0;
-                }
-            }
             Mnemonic::Rdmsr | Mnemonic::Rdpmc => {
                 // No MSRs / performance counters under the VM: the eax:edx
                 // result reads as zero.

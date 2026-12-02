@@ -84,9 +84,13 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "cvtdq2pd", ops: &[V(16), VM(16, 8)], vex: false, pp: 2, map: 1, opcode: 0xE6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtdq2pd W:xmm, xmm@64/m64  F3 0F E6 /r
     VForm { mnemonic: "cvtdq2ps", ops: &[V(16), VM(16, 16)], vex: false, pp: 0, map: 1, opcode: 0x5B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtdq2ps W:xmm, xmm/m128  NP 0F 5B /r
     VForm { mnemonic: "cvtpd2dq", ops: &[V(16), VM(16, 16)], vex: false, pp: 3, map: 1, opcode: 0xE6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtpd2dq W:xmm@64, xmm/m128  F2 0F E6 /r
+    VForm { mnemonic: "cvtpd2pi", ops: &[V(8), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x2D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtpd2pi W:mm, xmm/m128  66 0F 2D /r
     VForm { mnemonic: "cvtpd2ps", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x5A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtpd2ps W:xmm@64, xmm/m128  66 0F 5A /r
+    VForm { mnemonic: "cvtpi2pd", ops: &[V(16), VM(8, 8)], vex: false, pp: 1, map: 1, opcode: 0x2A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtpi2pd W:xmm, R:mm/m64  66 0F 2A /r
+    VForm { mnemonic: "cvtpi2ps", ops: &[V(16), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x2A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtpi2ps w:xmm@64, mm/m64  NP 0F 2A /r
     VForm { mnemonic: "cvtps2dq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x5B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtps2dq W:xmm, xmm/m128  66 0F 5B /r
     VForm { mnemonic: "cvtps2pd", ops: &[V(16), VM(16, 8)], vex: false, pp: 0, map: 1, opcode: 0x5A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtps2pd W:xmm, xmm@64/m64  NP 0F 5A /r
+    VForm { mnemonic: "cvtps2pi", ops: &[V(8), VM(16, 8)], vex: false, pp: 0, map: 1, opcode: 0x2D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtps2pi W:mm, xmm@64/m64  NP 0F 2D /r
     VForm { mnemonic: "cvtsd2si", ops: &[R(4), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x2D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtsd2si W:ry, xmm@64/m64  F2 0F 2D /r
     VForm { mnemonic: "cvtsd2si", ops: &[R(8), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x2D, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtsd2si W:ry, xmm@64/m64  F2 0F 2D /r
     VForm { mnemonic: "cvtsd2ss", ops: &[V(16), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x5A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtsd2ss w:xmm@32, xmm@64/m64  F2 0F 5A /r
@@ -98,7 +102,9 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "cvtss2si", ops: &[R(4), VM(16, 4)], vex: false, pp: 2, map: 1, opcode: 0x2D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtss2si W:ry, xmm@32/m32  F3 0F 2D /r
     VForm { mnemonic: "cvtss2si", ops: &[R(8), VM(16, 4)], vex: false, pp: 2, map: 1, opcode: 0x2D, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvtss2si W:ry, xmm@32/m32  F3 0F 2D /r
     VForm { mnemonic: "cvttpd2dq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttpd2dq W:xmm@64, xmm/m128  66 0F E6 /r
+    VForm { mnemonic: "cvttpd2pi", ops: &[V(8), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x2C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttpd2pi W:mm, xmm/m128  66 0F 2C /r
     VForm { mnemonic: "cvttps2dq", ops: &[V(16), VM(16, 16)], vex: false, pp: 2, map: 1, opcode: 0x5B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttps2dq W:xmm, xmm/m128  F3 0F 5B /r
+    VForm { mnemonic: "cvttps2pi", ops: &[V(8), VM(16, 8)], vex: false, pp: 0, map: 1, opcode: 0x2C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttps2pi W:mm, xmm@64/m64  NP 0F 2C /r
     VForm { mnemonic: "cvttsd2si", ops: &[R(4), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x2C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttsd2si W:ry, xmm@64/m64  F2 0F 2C /r
     VForm { mnemonic: "cvttsd2si", ops: &[R(8), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x2C, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttsd2si W:ry, xmm@64/m64  F2 0F 2C /r
     VForm { mnemonic: "cvttss2si", ops: &[R(4), VM(16, 4)], vex: false, pp: 2, map: 1, opcode: 0x2C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // cvttss2si W:ry, xmm@32/m32  F3 0F 2C /r
@@ -109,8 +115,10 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "divss", ops: &[V(16), VM(16, 4)], vex: false, pp: 2, map: 1, opcode: 0x5E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // divss x:xmm@32, xmm@32/m32  F3 0F 5E /r
     VForm { mnemonic: "dppd", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x41, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // dppd X:xmm, xmm/m128, imm8  66 0F 3A 41 /r ib
     VForm { mnemonic: "dpps", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x40, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // dpps X:xmm, xmm/m128, imm8  66 0F 3A 40 /r ib
+    VForm { mnemonic: "emms", ops: &[], vex: false, pp: 0, map: 1, opcode: 0x77, l: 0, w: false, reg: NONE, rm: NONE, vvvv: NONE, is4: NONE },  // emms  0F 77
     VForm { mnemonic: "extractps", ops: &[RM(4, 4), V(16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x17, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // extractps W:r32/m32, xmm, imm8  66 0F 3A 17 /r ib
     VForm { mnemonic: "extrq", ops: &[V(16), V(16)], vex: false, pp: 1, map: 1, opcode: 0x79, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // extrq X:xmm, xmm  66 0F 79 /r
+    VForm { mnemonic: "femms", ops: &[], vex: false, pp: 0, map: 1, opcode: 0x0E, l: 0, w: false, reg: NONE, rm: NONE, vvvv: NONE, is4: NONE },  // femms  0F 0E
     VForm { mnemonic: "gf2p8affineinvqb", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0xCF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // gf2p8affineinvqb X:xmm, xmm/m128, imm8  66 0F 3A CF /r ib
     VForm { mnemonic: "gf2p8affineqb", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0xCE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // gf2p8affineqb X:xmm, xmm/m128, imm8  66 0F 3A CE /r ib
     VForm { mnemonic: "gf2p8mulb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0xCF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // gf2p8mulb X:xmm, xmm/m128  66 0F 38 CF /r
@@ -187,6 +195,7 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "ldmxcsr", ops: &[M(4)], vex: false, pp: 0, map: 1, opcode: 0xAE, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // ldmxcsr R:m32  NP 0F AE /2
     VForm { mnemonic: "loadiwkey", ops: &[V(16), V(16)], vex: false, pp: 2, map: 2, opcode: 0xDC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // loadiwkey R:xmm, R:xmm, R:<eax>, R:<xmm0>  F3 0F 38 DC 11:rrr:bbb
     VForm { mnemonic: "maskmovdqu", ops: &[V(16), V(16)], vex: false, pp: 1, map: 1, opcode: 0xF7, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // maskmovdqu R:xmm, xmm, X:<m128(ds:zdi)>  66 0F F7 /r
+    VForm { mnemonic: "maskmovq", ops: &[V(8), V(8)], vex: false, pp: 0, map: 1, opcode: 0xF7, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // maskmovq R:mm, mm, X:<m64(ds:zdi)>  NP 0F F7 /r
     VForm { mnemonic: "maxpd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x5F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // maxpd X:xmm, xmm/m128  66 0F 5F /r
     VForm { mnemonic: "maxps", ops: &[V(16), VM(16, 16)], vex: false, pp: 0, map: 1, opcode: 0x5F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // maxps X:xmm, xmm/m128  NP 0F 5F /r
     VForm { mnemonic: "maxsd", ops: &[V(16), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x5F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // maxsd x:xmm@64, xmm@64/m64  F2 0F 5F /r
@@ -199,9 +208,16 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "movapd", ops: &[VM(16, 16), V(16)], vex: false, pp: 1, map: 1, opcode: 0x29, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movapd W:xmm/m128, xmm  66 0F 29 /r
     VForm { mnemonic: "movaps", ops: &[V(16), VM(16, 16)], vex: false, pp: 0, map: 1, opcode: 0x28, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movaps W:xmm, xmm/m128  NP 0F 28 /r
     VForm { mnemonic: "movaps", ops: &[VM(16, 16), V(16)], vex: false, pp: 0, map: 1, opcode: 0x29, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movaps W:xmm/m128, xmm  NP 0F 29 /r
+    VForm { mnemonic: "movd", ops: &[V(8), RM(4, 4)], vex: false, pp: 0, map: 1, opcode: 0x6E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movd W:mm@32, R:r32/m32  NP 0F 6E /r
+    VForm { mnemonic: "movd", ops: &[RM(4, 4), V(8)], vex: false, pp: 0, map: 1, opcode: 0x7E, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movd W:r32/m32, R:mm@32  NP 0F 7E /r
     VForm { mnemonic: "movd", ops: &[RM(4, 4), V(16)], vex: false, pp: 1, map: 1, opcode: 0x7E, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movd W:r32@32/m32, xmm@32  66 0F 7E /r
     VForm { mnemonic: "movd", ops: &[V(16), RM(4, 4)], vex: false, pp: 1, map: 1, opcode: 0x6E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movd W:xmm@32, R:r32@32/m32  66 0F 6E /r
+    VForm { mnemonic: "movd", ops: &[V(8), RM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x6E, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:mm, r64/m64  NP REX.W 0F 6E /r
+    VForm { mnemonic: "movd", ops: &[RM(8, 8), V(8)], vex: false, pp: 0, map: 1, opcode: 0x7E, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:r64/m64, mm  NP REX.W 0F 7E /r
+    VForm { mnemonic: "movd", ops: &[RM(8, 8), V(16)], vex: false, pp: 1, map: 1, opcode: 0x7E, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:r64/m64, xmm@64  REX.W 66 0F 7E /r
+    VForm { mnemonic: "movd", ops: &[V(16), RM(8, 8)], vex: false, pp: 1, map: 1, opcode: 0x6E, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:xmm@64, r64/m64  REX.W 66 0F 6E /r
     VForm { mnemonic: "movddup", ops: &[V(16), VM(16, 8)], vex: false, pp: 3, map: 1, opcode: 0x12, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movddup W:xmm, xmm@64/m64  F2 0F 12 /r
+    VForm { mnemonic: "movdq2q", ops: &[V(8), V(16)], vex: false, pp: 3, map: 1, opcode: 0xD6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movdq2q W:mm, xmm@64  F2 0F D6 /r
     VForm { mnemonic: "movdqa", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x6F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movdqa W:xmm, xmm/m128  66 0F 6F /r
     VForm { mnemonic: "movdqa", ops: &[VM(16, 16), V(16)], vex: false, pp: 1, map: 1, opcode: 0x7F, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movdqa W:xmm/m128, xmm  66 0F 7F /r
     VForm { mnemonic: "movdqu", ops: &[V(16), VM(16, 16)], vex: false, pp: 2, map: 1, opcode: 0x6F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movdqu W:xmm, xmm/m128  F3 0F 6F /r
@@ -222,12 +238,18 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "movntdqa", ops: &[V(16), M(16)], vex: false, pp: 1, map: 2, opcode: 0x2A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movntdqa W:xmm, m128  66 0F 38 2A /r
     VForm { mnemonic: "movntpd", ops: &[M(16), V(16)], vex: false, pp: 1, map: 1, opcode: 0x2B, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movntpd W:m128, xmm  66 0F 2B /r
     VForm { mnemonic: "movntps", ops: &[M(16), V(16)], vex: false, pp: 0, map: 1, opcode: 0x2B, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movntps W:m128, xmm  NP 0F 2B /r
+    VForm { mnemonic: "movntq", ops: &[M(8), V(8)], vex: false, pp: 0, map: 1, opcode: 0xE7, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movntq W:m64, mm  NP 0F E7 /r
     VForm { mnemonic: "movntsd", ops: &[M(8), V(16)], vex: false, pp: 3, map: 1, opcode: 0x2B, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movntsd W:m64, xmm@64  F2 0F 2B /r
     VForm { mnemonic: "movntss", ops: &[M(4), V(16)], vex: false, pp: 2, map: 1, opcode: 0x2B, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movntss W:m32, xmm@32  F3 0F 2B /r
+    VForm { mnemonic: "movq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x6F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:mm, mm/m64  NP 0F 6F /r
+    VForm { mnemonic: "movq", ops: &[V(8), RM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x6E, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:mm, r64/m64  NP REX.W 0F 6E /r
+    VForm { mnemonic: "movq", ops: &[VM(8, 8), V(8)], vex: false, pp: 0, map: 1, opcode: 0x7F, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:mm/m64, mm  NP 0F 7F /r
+    VForm { mnemonic: "movq", ops: &[RM(8, 8), V(8)], vex: false, pp: 0, map: 1, opcode: 0x7E, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:r64/m64, mm  NP REX.W 0F 7E /r
     VForm { mnemonic: "movq", ops: &[RM(8, 8), V(16)], vex: false, pp: 1, map: 1, opcode: 0x7E, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:r64/m64, xmm@64  REX.W 66 0F 7E /r
     VForm { mnemonic: "movq", ops: &[V(16), RM(8, 8)], vex: false, pp: 1, map: 1, opcode: 0x6E, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:xmm@64, r64/m64  REX.W 66 0F 6E /r
     VForm { mnemonic: "movq", ops: &[V(16), VM(16, 8)], vex: false, pp: 2, map: 1, opcode: 0x7E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq W:xmm@64, xmm@64/m64  F3 0F 7E /r
     VForm { mnemonic: "movq", ops: &[VM(16, 8), V(16)], vex: false, pp: 1, map: 1, opcode: 0xD6, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movq W:xmm@64/m64, xmm@64  66 0F D6 /r
+    VForm { mnemonic: "movq2dq", ops: &[V(16), V(8)], vex: false, pp: 2, map: 1, opcode: 0xD6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movq2dq W:xmm@64, mm  F3 0F D6 /r
     VForm { mnemonic: "movsd", ops: &[V(16), V(16)], vex: false, pp: 3, map: 1, opcode: 0x10, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movsd w:xmm@64, xmm@64  F2 0F 10 /r
     VForm { mnemonic: "movsd", ops: &[V(16), M(8)], vex: false, pp: 3, map: 1, opcode: 0x10, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // movsd W:xmm@64, m64  F2 0F 10 /r
     VForm { mnemonic: "movsd", ops: &[M(8), V(16)], vex: false, pp: 3, map: 1, opcode: 0x11, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // movsd W:m64, xmm@64  F2 0F 11 /r
@@ -249,38 +271,63 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "mulx", ops: &[R(8), R(8), RM(8, 8)], vex: true, pp: 3, map: 2, opcode: 0xF6, l: 0, w: true, reg: 0, rm: 2, vvvv: 1, is4: NONE },  // mulx W:ry, W:ry, R:~ry/my, R:~<dxy>  VEX.LZ.F2.0F38.Wy F6 /r
     VForm { mnemonic: "orpd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x56, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // orpd X:~xmm, ~xmm/m128  66 0F 56 /r
     VForm { mnemonic: "orps", ops: &[V(16), VM(16, 16)], vex: false, pp: 0, map: 1, opcode: 0x56, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // orps X:~xmm, ~xmm/m128  NP 0F 56 /r
+    VForm { mnemonic: "pabsb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x1C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsb W:mm, mm/m64  NP 0F 38 1C /r
     VForm { mnemonic: "pabsb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x1C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsb W:xmm, xmm/m128  66 0F 38 1C /r
+    VForm { mnemonic: "pabsd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x1E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsd W:mm, mm/m64  NP 0F 38 1E /r
     VForm { mnemonic: "pabsd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x1E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsd W:xmm, xmm/m128  66 0F 38 1E /r
+    VForm { mnemonic: "pabsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x1D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsw W:mm, mm/m64  NP 0F 38 1D /r
     VForm { mnemonic: "pabsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x1D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pabsw W:xmm, xmm/m128  66 0F 38 1D /r
+    VForm { mnemonic: "packssdw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x6B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packssdw X:mm, mm/m64  NP 0F 6B /r
     VForm { mnemonic: "packssdw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x6B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packssdw X:xmm, xmm/m128  66 0F 6B /r
+    VForm { mnemonic: "packsswb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x63, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packsswb X:mm, mm/m64  NP 0F 63 /r
     VForm { mnemonic: "packsswb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x63, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packsswb X:xmm, xmm/m128  66 0F 63 /r
     VForm { mnemonic: "packusdw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x2B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packusdw X:xmm, xmm/m128  66 0F 38 2B /r
+    VForm { mnemonic: "packuswb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x67, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packuswb X:mm, mm/m64  NP 0F 67 /r
     VForm { mnemonic: "packuswb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x67, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // packuswb X:xmm, xmm/m128  66 0F 67 /r
+    VForm { mnemonic: "paddb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xFC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddb X:~mm, ~mm/m64  NP 0F FC /r
     VForm { mnemonic: "paddb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xFC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddb X:~xmm, ~xmm/m128  66 0F FC /r
+    VForm { mnemonic: "paddd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xFE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddd X:~mm, ~mm/m64  NP 0F FE /r
     VForm { mnemonic: "paddd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xFE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddd X:~xmm, ~xmm/m128  66 0F FE /r
+    VForm { mnemonic: "paddq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddq X:~mm, ~mm/m64  NP 0F D4 /r
     VForm { mnemonic: "paddq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddq X:~xmm, ~xmm/m128  66 0F D4 /r
+    VForm { mnemonic: "paddsb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xEC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddsb X:~mm, ~mm/m64  NP 0F EC /r
     VForm { mnemonic: "paddsb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xEC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddsb X:~xmm, ~xmm/m128  66 0F EC /r
+    VForm { mnemonic: "paddsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xED, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddsw X:~mm, ~mm/m64  NP 0F ED /r
     VForm { mnemonic: "paddsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xED, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddsw X:~xmm, ~xmm/m128  66 0F ED /r
+    VForm { mnemonic: "paddusb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddusb X:~mm, ~mm/m64  NP 0F DC /r
     VForm { mnemonic: "paddusb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDC, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddusb X:~xmm, ~xmm/m128  66 0F DC /r
+    VForm { mnemonic: "paddusw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDD, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddusw X:~mm, ~mm/m64  NP 0F DD /r
     VForm { mnemonic: "paddusw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDD, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddusw X:~xmm, ~xmm/m128  66 0F DD /r
+    VForm { mnemonic: "paddw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xFD, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddw X:~mm, ~mm/m64  NP 0F FD /r
     VForm { mnemonic: "paddw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xFD, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // paddw X:~xmm, ~xmm/m128  66 0F FD /r
+    VForm { mnemonic: "palignr", ops: &[V(8), VM(8, 8), Imm8], vex: false, pp: 0, map: 3, opcode: 0x0F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // palignr X:mm, mm/m64, imm8  NP 0F 3A 0F /r ib
     VForm { mnemonic: "palignr", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x0F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // palignr X:xmm, xmm/m128, imm8  66 0F 3A 0F /r ib
+    VForm { mnemonic: "pand", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pand X:~mm, ~mm/m64  NP 0F DB /r
     VForm { mnemonic: "pand", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pand X:~xmm, ~xmm/m128  66 0F DB /r
+    VForm { mnemonic: "pandn", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pandn X:mm, mm/m64  NP 0F DF /r
     VForm { mnemonic: "pandn", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pandn X:xmm, xmm/m128  66 0F DF /r
+    VForm { mnemonic: "pavgb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE0, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pavgb X:~mm, ~mm/m64  NP 0F E0 /r
     VForm { mnemonic: "pavgb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE0, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pavgb X:~xmm, ~xmm/m128  66 0F E0 /r
+    VForm { mnemonic: "pavgw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pavgw X:~mm, ~mm/m64  NP 0F E3 /r
     VForm { mnemonic: "pavgw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pavgw X:~xmm, ~xmm/m128  66 0F E3 /r
     VForm { mnemonic: "pblendvb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x10, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pblendvb X:xmm, xmm/m128, <xmm0>  66 0F 38 10 /r
     VForm { mnemonic: "pblendw", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x0E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pblendw X:xmm, xmm/m128, imm8  66 0F 3A 0E /r ib
     VForm { mnemonic: "pclmulqdq", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x44, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pclmulqdq X:xmm, xmm/m128, imm8  66 0F 3A 44 /r ib
+    VForm { mnemonic: "pcmpeqb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x74, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqb X:~mm, ~mm/m64  NP 0F 74 /r
     VForm { mnemonic: "pcmpeqb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x74, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqb X:~xmm, ~xmm/m128  66 0F 74 /r
+    VForm { mnemonic: "pcmpeqd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x76, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqd X:~mm, ~mm/m64  NP 0F 76 /r
     VForm { mnemonic: "pcmpeqd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x76, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqd X:~xmm, ~xmm/m128  66 0F 76 /r
     VForm { mnemonic: "pcmpeqq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x29, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqq X:~xmm, ~xmm/m128  66 0F 38 29 /r
+    VForm { mnemonic: "pcmpeqw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x75, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqw X:~mm, ~mm/m64  NP 0F 75 /r
     VForm { mnemonic: "pcmpeqw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x75, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpeqw X:~xmm, ~xmm/m128  66 0F 75 /r
     VForm { mnemonic: "pcmpestri", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x61, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpestri R:xmm, xmm/m128, imm8, W:<ecx>, <eax>, <edx>  66 0F 3A 61 /r ib
     VForm { mnemonic: "pcmpestrm", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x60, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpestrm R:xmm, xmm/m128, imm8, W:<xmm0>, <eax>, <edx>  66 0F 3A 60 /r ib
+    VForm { mnemonic: "pcmpgtb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x64, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtb X:mm, mm/m64  NP 0F 64 /r
     VForm { mnemonic: "pcmpgtb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x64, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtb X:xmm, xmm/m128  66 0F 64 /r
+    VForm { mnemonic: "pcmpgtd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x66, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtd X:mm, mm/m64  NP 0F 66 /r
     VForm { mnemonic: "pcmpgtd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x66, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtd X:xmm, xmm/m128  66 0F 66 /r
     VForm { mnemonic: "pcmpgtq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x37, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtq X:xmm, xmm/m128  66 0F 38 37 /r
+    VForm { mnemonic: "pcmpgtw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x65, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtw X:mm, mm/m64  NP 0F 65 /r
     VForm { mnemonic: "pcmpgtw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x65, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpgtw X:xmm, xmm/m128  66 0F 65 /r
     VForm { mnemonic: "pcmpistri", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x63, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpistri R:xmm, xmm/m128, imm8, W:<ecx>  66 0F 3A 63 /r ib
     VForm { mnemonic: "pcmpistrm", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x62, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pcmpistrm R:xmm, xmm/m128, imm8, W:<xmm0>  66 0F 3A 62 /r ib
@@ -291,33 +338,48 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "pextrb", ops: &[RM(4, 1), V(16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x14, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // pextrb W:r32@8/m8, xmm, imm8  66 0F 3A 14 /r ib
     VForm { mnemonic: "pextrd", ops: &[RM(4, 4), V(16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x16, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // pextrd W:r32/m32, xmm, imm8  66 0F 3A 16 /r ib
     VForm { mnemonic: "pextrq", ops: &[RM(8, 8), V(16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x16, l: 0, w: true, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // pextrq W:r64/m64, xmm, imm8  REX.W 66 0F 3A 16 /r ib
+    VForm { mnemonic: "pextrw", ops: &[R(4), V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0xC5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pextrw W:r32@16, mm, imm8  NP 0F C5 /r ib
     VForm { mnemonic: "pextrw", ops: &[R(4), V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0xC5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pextrw W:r32@16, xmm, imm8  66 0F C5 /r ib
     VForm { mnemonic: "pextrw", ops: &[RM(4, 2), V(16), Imm8], vex: false, pp: 1, map: 3, opcode: 0x15, l: 0, w: false, reg: 1, rm: 0, vvvv: NONE, is4: NONE },  // pextrw W:r32@16/m16, xmm, imm8  66 0F 3A 15 /r ib
+    VForm { mnemonic: "phaddd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x02, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddd X:~mm, ~mm/m64  NP 0F 38 02 /r
     VForm { mnemonic: "phaddd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x02, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddd X:~xmm, ~xmm/m128  66 0F 38 02 /r
+    VForm { mnemonic: "phaddsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x03, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddsw X:~mm, ~mm/m64  NP 0F 38 03 /r
     VForm { mnemonic: "phaddsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x03, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddsw X:~xmm, ~xmm/m128  66 0F 38 03 /r
+    VForm { mnemonic: "phaddw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x01, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddw X:~mm, ~mm/m64  NP 0F 38 01 /r
     VForm { mnemonic: "phaddw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x01, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phaddw X:~xmm, ~xmm/m128  66 0F 38 01 /r
     VForm { mnemonic: "phminposuw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x41, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phminposuw W:xmm[18:0], xmm/m128  66 0F 38 41 /r
+    VForm { mnemonic: "phsubd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x06, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubd X:mm, mm/m64  NP 0F 38 06 /r
     VForm { mnemonic: "phsubd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x06, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubd X:xmm, xmm/m128  66 0F 38 06 /r
+    VForm { mnemonic: "phsubsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x07, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubsw X:mm, mm/m64  NP 0F 38 07 /r
     VForm { mnemonic: "phsubsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x07, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubsw X:xmm, xmm/m128  66 0F 38 07 /r
+    VForm { mnemonic: "phsubw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x05, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubw X:mm, mm/m64  NP 0F 38 05 /r
     VForm { mnemonic: "phsubw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x05, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // phsubw X:xmm, xmm/m128  66 0F 38 05 /r
     VForm { mnemonic: "pinsrb", ops: &[V(16), RM(4, 1), Imm8], vex: false, pp: 1, map: 3, opcode: 0x20, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pinsrb X:xmm, r32@8/m8, imm8  66 0F 3A 20 /r ib
     VForm { mnemonic: "pinsrd", ops: &[V(16), RM(4, 4), Imm8], vex: false, pp: 1, map: 3, opcode: 0x22, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pinsrd X:xmm, r32/m32, imm8  66 0F 3A 22 /r ib
     VForm { mnemonic: "pinsrq", ops: &[V(16), RM(8, 8), Imm8], vex: false, pp: 1, map: 3, opcode: 0x22, l: 0, w: true, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pinsrq X:xmm, r64/m64, imm8  REX.W 66 0F 3A 22 /r ib
+    VForm { mnemonic: "pinsrw", ops: &[V(8), RM(4, 2), Imm8], vex: false, pp: 0, map: 1, opcode: 0xC4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pinsrw X:mm, r32@16/m16, imm8  NP 0F C4 /r ib
     VForm { mnemonic: "pinsrw", ops: &[V(16), RM(4, 2), Imm8], vex: false, pp: 1, map: 1, opcode: 0xC4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pinsrw X:xmm, r32@16/m16, imm8  66 0F C4 /r ib
+    VForm { mnemonic: "pmaddubsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x04, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaddubsw X:~mm, ~mm/m64  NP 0F 38 04 /r
     VForm { mnemonic: "pmaddubsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x04, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaddubsw X:~xmm, ~xmm/m128  66 0F 38 04 /r
+    VForm { mnemonic: "pmaddwd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaddwd X:~mm, ~mm/m64  NP 0F F5 /r
     VForm { mnemonic: "pmaddwd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaddwd X:~xmm, ~xmm/m128  66 0F F5 /r
     VForm { mnemonic: "pmaxsb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxsb X:~xmm, ~xmm/m128  66 0F 38 3C /r
     VForm { mnemonic: "pmaxsd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxsd X:~xmm, ~xmm/m128  66 0F 38 3D /r
+    VForm { mnemonic: "pmaxsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xEE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxsw X:~mm, ~mm/m64  NP 0F EE /r
     VForm { mnemonic: "pmaxsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xEE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxsw X:~xmm, ~xmm/m128  66 0F EE /r
+    VForm { mnemonic: "pmaxub", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxub X:~mm, ~mm/m64  NP 0F DE /r
     VForm { mnemonic: "pmaxub", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDE, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxub X:~xmm, ~xmm/m128  66 0F DE /r
     VForm { mnemonic: "pmaxud", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3F, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxud X:~xmm, ~xmm/m128  66 0F 38 3F /r
     VForm { mnemonic: "pmaxuw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3E, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmaxuw X:~xmm, ~xmm/m128  66 0F 38 3E /r
     VForm { mnemonic: "pminsb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x38, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminsb X:~xmm, ~xmm/m128  66 0F 38 38 /r
     VForm { mnemonic: "pminsd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x39, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminsd X:~xmm, ~xmm/m128  66 0F 38 39 /r
+    VForm { mnemonic: "pminsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xEA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminsw X:~mm, ~mm/m64  NP 0F EA /r
     VForm { mnemonic: "pminsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xEA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminsw X:~xmm, ~xmm/m128  66 0F EA /r
+    VForm { mnemonic: "pminub", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xDA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminub X:~mm, ~mm/m64  NP 0F DA /r
     VForm { mnemonic: "pminub", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xDA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminub X:~xmm, ~xmm/m128  66 0F DA /r
     VForm { mnemonic: "pminud", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminud X:~xmm, ~xmm/m128  66 0F 38 3B /r
     VForm { mnemonic: "pminuw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x3A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pminuw X:~xmm, ~xmm/m128  66 0F 38 3A /r
+    VForm { mnemonic: "pmovmskb", ops: &[R(4), V(8)], vex: false, pp: 0, map: 1, opcode: 0xD7, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovmskb W:r32@8, mm  NP 0F D7 /r
     VForm { mnemonic: "pmovmskb", ops: &[R(4), V(16)], vex: false, pp: 1, map: 1, opcode: 0xD7, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovmskb W:r32@16, xmm  66 0F D7 /r
     VForm { mnemonic: "pmovsxbd", ops: &[V(16), VM(16, 4)], vex: false, pp: 1, map: 2, opcode: 0x21, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovsxbd W:xmm, xmm@32/m32  66 0F 38 21 /r
     VForm { mnemonic: "pmovsxbq", ops: &[V(16), VM(16, 2)], vex: false, pp: 1, map: 2, opcode: 0x22, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovsxbq W:xmm, xmm@16/m16  66 0F 38 22 /r
@@ -332,56 +394,99 @@ pub(crate) static FORMS: &[VForm] = &[
     VForm { mnemonic: "pmovzxwd", ops: &[V(16), VM(16, 8)], vex: false, pp: 1, map: 2, opcode: 0x33, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovzxwd W:xmm, xmm@64/m64  66 0F 38 33 /r
     VForm { mnemonic: "pmovzxwq", ops: &[V(16), VM(16, 4)], vex: false, pp: 1, map: 2, opcode: 0x34, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmovzxwq W:xmm, xmm@32/m32  66 0F 38 34 /r
     VForm { mnemonic: "pmuldq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x28, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmuldq X:~xmm, ~xmm/m128  66 0F 38 28 /r
+    VForm { mnemonic: "pmulhrsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x0B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhrsw X:~mm, ~mm/m64  NP 0F 38 0B /r
     VForm { mnemonic: "pmulhrsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x0B, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhrsw X:~xmm, ~xmm/m128  66 0F 38 0B /r
+    VForm { mnemonic: "pmulhuw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhuw X:~mm, ~mm/m64  NP 0F E4 /r
     VForm { mnemonic: "pmulhuw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhuw X:~xmm, ~xmm/m128  66 0F E4 /r
+    VForm { mnemonic: "pmulhw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhw X:~mm, ~mm/m64  NP 0F E5 /r
     VForm { mnemonic: "pmulhw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulhw X:~xmm, ~xmm/m128  66 0F E5 /r
     VForm { mnemonic: "pmulld", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x40, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmulld X:~xmm, ~xmm/m128  66 0F 38 40 /r
+    VForm { mnemonic: "pmullw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmullw X:~mm, ~mm/m64  NP 0F D5 /r
     VForm { mnemonic: "pmullw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD5, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmullw X:~xmm, ~xmm/m128  66 0F D5 /r
+    VForm { mnemonic: "pmuludq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmuludq X:~mm, ~mm/m64  NP 0F F4 /r
     VForm { mnemonic: "pmuludq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF4, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pmuludq X:~xmm, ~xmm/m128  66 0F F4 /r
+    VForm { mnemonic: "por", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xEB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // por X:~mm, ~mm/m64  NP 0F EB /r
     VForm { mnemonic: "por", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xEB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // por X:~xmm, ~xmm/m128  66 0F EB /r
+    VForm { mnemonic: "psadbw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psadbw X:~mm, ~mm/m64  NP 0F F6 /r
     VForm { mnemonic: "psadbw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF6, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psadbw X:~xmm, ~xmm/m128  66 0F F6 /r
+    VForm { mnemonic: "pshufb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x00, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshufb X:mm, mm/m64  NP 0F 38 00 /r
     VForm { mnemonic: "pshufb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x00, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshufb X:xmm, xmm/m128  66 0F 38 00 /r
     VForm { mnemonic: "pshufd", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x70, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshufd W:xmm, xmm/m128, imm8  66 0F 70 /r ib
     VForm { mnemonic: "pshufhw", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 2, map: 1, opcode: 0x70, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshufhw W:xmm, xmm/m128, imm8  F3 0F 70 /r ib
     VForm { mnemonic: "pshuflw", ops: &[V(16), VM(16, 16), Imm8], vex: false, pp: 3, map: 1, opcode: 0x70, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshuflw W:xmm, xmm/m128, imm8  F2 0F 70 /r ib
+    VForm { mnemonic: "pshufw", ops: &[V(8), VM(8, 8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x70, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pshufw W:mm, mm/m64, imm8  NP 0F 70 /r ib
+    VForm { mnemonic: "psignb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x08, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignb X:mm, mm/m64  NP 0F 38 08 /r
     VForm { mnemonic: "psignb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x08, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignb X:xmm, xmm/m128  66 0F 38 08 /r
+    VForm { mnemonic: "psignd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x0A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignd X:mm, mm/m64  NP 0F 38 0A /r
     VForm { mnemonic: "psignd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x0A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignd X:xmm, xmm/m128  66 0F 38 0A /r
+    VForm { mnemonic: "psignw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 2, opcode: 0x09, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignw X:mm, mm/m64  NP 0F 38 09 /r
     VForm { mnemonic: "psignw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x09, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psignw X:xmm, xmm/m128  66 0F 38 09 /r
+    VForm { mnemonic: "pslld", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pslld X:mm, mm/m64  NP 0F F2 /r
+    VForm { mnemonic: "pslld", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // pslld X:mm, imm8  NP 0F 72 /6 ib
     VForm { mnemonic: "pslld", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pslld X:xmm, xmm/m128  66 0F F2 /r
     VForm { mnemonic: "pslld", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // pslld X:xmm, imm8  66 0F 72 /6 ib
     VForm { mnemonic: "pslldq", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 7, rm: 0, vvvv: NONE, is4: NONE },  // pslldq X:xmm, imm8  66 0F 73 /7 ib
+    VForm { mnemonic: "psllq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psllq X:mm, mm/m64  NP 0F F3 /r
+    VForm { mnemonic: "psllq", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // psllq X:mm, imm8  NP 0F 73 /6 ib
     VForm { mnemonic: "psllq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psllq X:xmm, xmm/m128  66 0F F3 /r
     VForm { mnemonic: "psllq", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // psllq X:xmm, imm8  66 0F 73 /6 ib
+    VForm { mnemonic: "psllw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psllw X:mm, mm/m64  NP 0F F1 /r
+    VForm { mnemonic: "psllw", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // psllw X:mm, imm8  NP 0F 71 /6 ib
     VForm { mnemonic: "psllw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psllw X:xmm, xmm/m128  66 0F F1 /r
     VForm { mnemonic: "psllw", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 6, rm: 0, vvvv: NONE, is4: NONE },  // psllw X:xmm, imm8  66 0F 71 /6 ib
+    VForm { mnemonic: "psrad", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrad X:mm, mm/m64  NP 0F E2 /r
+    VForm { mnemonic: "psrad", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 4, rm: 0, vvvv: NONE, is4: NONE },  // psrad X:mm, imm8  NP 0F 72 /4 ib
     VForm { mnemonic: "psrad", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrad X:xmm, xmm/m128  66 0F E2 /r
     VForm { mnemonic: "psrad", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 4, rm: 0, vvvv: NONE, is4: NONE },  // psrad X:xmm, imm8  66 0F 72 /4 ib
+    VForm { mnemonic: "psraw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psraw X:mm, mm/m64  NP 0F E1 /r
+    VForm { mnemonic: "psraw", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 4, rm: 0, vvvv: NONE, is4: NONE },  // psraw X:mm, imm8  NP 0F 71 /4 ib
     VForm { mnemonic: "psraw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psraw X:xmm, xmm/m128  66 0F E1 /r
     VForm { mnemonic: "psraw", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 4, rm: 0, vvvv: NONE, is4: NONE },  // psraw X:xmm, imm8  66 0F 71 /4 ib
+    VForm { mnemonic: "psrld", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrld X:mm, mm/m64  NP 0F D2 /r
+    VForm { mnemonic: "psrld", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrld X:mm, imm8  NP 0F 72 /2 ib
     VForm { mnemonic: "psrld", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD2, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrld X:xmm, xmm/m128  66 0F D2 /r
     VForm { mnemonic: "psrld", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x72, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrld X:xmm, imm8  66 0F 72 /2 ib
     VForm { mnemonic: "psrldq", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 3, rm: 0, vvvv: NONE, is4: NONE },  // psrldq X:xmm, imm8  66 0F 73 /3 ib
+    VForm { mnemonic: "psrlq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrlq X:mm, mm/m64  NP 0F D3 /r
+    VForm { mnemonic: "psrlq", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrlq X:mm, imm8  NP 0F 73 /2 ib
     VForm { mnemonic: "psrlq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD3, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrlq X:xmm, xmm/m128  66 0F D3 /r
     VForm { mnemonic: "psrlq", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x73, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrlq X:xmm, imm8  66 0F 73 /2 ib
+    VForm { mnemonic: "psrlw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrlw X:mm, mm/m64  NP 0F D1 /r
+    VForm { mnemonic: "psrlw", ops: &[V(8), Imm8], vex: false, pp: 0, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrlw X:mm, imm8  NP 0F 71 /2 ib
     VForm { mnemonic: "psrlw", ops: &[V(16), Imm8], vex: false, pp: 1, map: 1, opcode: 0x71, l: 0, w: false, reg: EXT | 2, rm: 0, vvvv: NONE, is4: NONE },  // psrlw X:xmm, imm8  66 0F 71 /2 ib
     VForm { mnemonic: "psrlw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD1, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psrlw X:xmm, xmm/m128  66 0F D1 /r
+    VForm { mnemonic: "psubb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubb X:mm, mm/m64  NP 0F F8 /r
     VForm { mnemonic: "psubb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubb X:xmm, xmm/m128  66 0F F8 /r
+    VForm { mnemonic: "psubd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xFA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubd X:mm, mm/m64  NP 0F FA /r
     VForm { mnemonic: "psubd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xFA, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubd X:xmm, xmm/m128  66 0F FA /r
+    VForm { mnemonic: "psubq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xFB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubq X:mm, mm/m64  NP 0F FB /r
     VForm { mnemonic: "psubq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xFB, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubq X:xmm, xmm/m128  66 0F FB /r
+    VForm { mnemonic: "psubsb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubsb X:mm, mm/m64  NP 0F E8 /r
     VForm { mnemonic: "psubsb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubsb X:xmm, xmm/m128  66 0F E8 /r
+    VForm { mnemonic: "psubsw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xE9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubsw X:mm, mm/m64  NP 0F E9 /r
     VForm { mnemonic: "psubsw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xE9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubsw X:xmm, xmm/m128  66 0F E9 /r
+    VForm { mnemonic: "psubusb", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubusb X:mm, mm/m64  NP 0F D8 /r
     VForm { mnemonic: "psubusb", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD8, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubusb X:xmm, xmm/m128  66 0F D8 /r
+    VForm { mnemonic: "psubusw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xD9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubusw X:mm, mm/m64  NP 0F D9 /r
     VForm { mnemonic: "psubusw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xD9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubusw X:xmm, xmm/m128  66 0F D9 /r
+    VForm { mnemonic: "psubw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xF9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubw X:mm, mm/m64  NP 0F F9 /r
     VForm { mnemonic: "psubw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xF9, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // psubw X:xmm, xmm/m128  66 0F F9 /r
     VForm { mnemonic: "ptest", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 2, opcode: 0x17, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // ptest R:~xmm, ~xmm/m128  66 0F 38 17 /r
+    VForm { mnemonic: "punpckhbw", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x68, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhbw X:mm, mm/m64  NP 0F 68 /r
     VForm { mnemonic: "punpckhbw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x68, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhbw X:xmm, xmm/m128  66 0F 68 /r
+    VForm { mnemonic: "punpckhdq", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x6A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhdq X:mm, mm/m64  NP 0F 6A /r
     VForm { mnemonic: "punpckhdq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x6A, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhdq X:xmm, xmm/m128  66 0F 6A /r
     VForm { mnemonic: "punpckhqdq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x6D, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhqdq X:xmm, xmm/m128  66 0F 6D /r
+    VForm { mnemonic: "punpckhwd", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0x69, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhwd X:mm, mm/m64  NP 0F 69 /r
     VForm { mnemonic: "punpckhwd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x69, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckhwd X:xmm, xmm/m128  66 0F 69 /r
+    VForm { mnemonic: "punpcklbw", ops: &[V(8), VM(8, 4)], vex: false, pp: 0, map: 1, opcode: 0x60, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpcklbw X:mm, mm/m32  NP 0F 60 /r
     VForm { mnemonic: "punpcklbw", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x60, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpcklbw X:xmm, xmm/m128  66 0F 60 /r
+    VForm { mnemonic: "punpckldq", ops: &[V(8), VM(8, 4)], vex: false, pp: 0, map: 1, opcode: 0x62, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckldq X:mm, mm/m32  NP 0F 62 /r
     VForm { mnemonic: "punpckldq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x62, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpckldq X:xmm, xmm/m128  66 0F 62 /r
     VForm { mnemonic: "punpcklqdq", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x6C, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpcklqdq X:xmm, xmm/m128  66 0F 6C /r
+    VForm { mnemonic: "punpcklwd", ops: &[V(8), VM(8, 4)], vex: false, pp: 0, map: 1, opcode: 0x61, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpcklwd X:mm, mm/m32  NP 0F 61 /r
     VForm { mnemonic: "punpcklwd", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0x61, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // punpcklwd X:xmm, xmm/m128  66 0F 61 /r
+    VForm { mnemonic: "pxor", ops: &[V(8), VM(8, 8)], vex: false, pp: 0, map: 1, opcode: 0xEF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pxor X:~mm, ~mm/m64  NP 0F EF /r
     VForm { mnemonic: "pxor", ops: &[V(16), VM(16, 16)], vex: false, pp: 1, map: 1, opcode: 0xEF, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // pxor X:~xmm, ~xmm/m128  66 0F EF /r
     VForm { mnemonic: "rcpps", ops: &[V(16), VM(16, 16)], vex: false, pp: 0, map: 1, opcode: 0x53, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // rcpps W:xmm, xmm/m128  NP 0F 53 /r
     VForm { mnemonic: "rcpss", ops: &[V(16), VM(16, 4)], vex: false, pp: 2, map: 1, opcode: 0x53, l: 0, w: false, reg: 0, rm: 1, vvvv: NONE, is4: NONE },  // rcpss w:xmm@32, xmm@32/m32  F3 0F 53 /r

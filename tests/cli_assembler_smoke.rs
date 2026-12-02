@@ -1291,7 +1291,7 @@ fn sse_quadword_move_refuses_a_special_register_operand() {
         write(&d, "r.s", line);
         let (ok, text) = run(&d, &["-q", "-c", "--target=linux-x64", "r.s", "-o", "r.o"]);
         assert!(
-            !ok && text.contains("`movq` takes a 64-bit general register"),
+            !ok && text.contains("`movq` takes ("),
             "{line:?}: {text}"
         );
         assert!(!d.join("r.o").exists(), "{line:?} wrote an object");

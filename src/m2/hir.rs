@@ -255,6 +255,13 @@ pub enum Callee {
 }
 
 #[derive(Debug, Clone)]
+pub struct ByteHighInfo {
+    pub dims: Vec<OpenDimLen>,
+    pub elem_stride: u64,
+    pub unit_size: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum OpenDimLen {
     Const(u64),
     ParamHigh {
@@ -267,6 +274,7 @@ pub enum OpenDimLen {
         param: ParamId,
         dim: u32,
     },
+    ByteHigh(Box<ByteHighInfo>),
 }
 
 #[derive(Debug, Clone)]
@@ -274,6 +282,7 @@ pub enum OpenArraySource {
     LValue(TypedLValue),
     StringLit(String),
     OpenParam(TypedLValue),
+    TempExpr(Box<TypedExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -426,6 +435,7 @@ pub enum TypedUnaryOp {
     IntNeg,
     RealNeg,
     ComplexNeg,
+    SetComplement,
     BoolNot,
 }
 
@@ -435,6 +445,7 @@ pub enum TypedBinaryOp {
     IntSub,
     IntMul,
     IntDivFloor,
+    IntDivTrunc,
     IntModFloor,
     IntRem,
     UIntDiv,
@@ -457,6 +468,8 @@ pub enum TypedBinaryOp {
     SetNe,
     SetSubset,
     SetSuperset,
+    SetStrictSubset,
+    SetStrictSuperset,
     SetIn { low: i128, high: i128 },
     BoolAnd,
     BoolOr,

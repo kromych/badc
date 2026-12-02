@@ -12,10 +12,10 @@ use super::ast::{
 };
 use super::diag::{ErrorKind, ParseError};
 use super::hir::{
-    Callee, ConstVal, ExternPrim, GlobalId, GlobalVar, LocalId, LocalVar, OpenArraySource,
-    OpenDimLen, ParamId, ParamVar, ProcId, StaticLinkSource, TypedArg, TypedBinaryOp,
-    TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind, TypedProc,
-    TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
+    ByteHighInfo, Callee, ConstVal, ExternPrim, GlobalId, GlobalVar, LocalId, LocalVar,
+    OpenArraySource, OpenDimLen, ParamId, ParamVar, ProcId, StaticLinkSource, TypedArg,
+    TypedBinaryOp, TypedCaseBranch, TypedExpr, TypedExprKind, TypedLValue, TypedLValueKind,
+    TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
 };
 use super::span::{LineMap, Span};
 use super::types::{
@@ -96,6 +96,7 @@ enum Sym {
         is_variadic: bool,
     },
     Module(usize),
+    SelfModule,
     Builtin(Builtin),
 }
 
@@ -258,6 +259,8 @@ struct Sema {
     uses_protection: bool,
     current_module_priority: Option<i64>,
     foreign_def_mode: bool,
+    defer_inline_pointers: bool,
+    deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
 }
 
 impl Sema {
@@ -347,6 +350,8 @@ impl Sema {
             uses_protection: false,
             current_module_priority: None,
             foreign_def_mode: false,
+            defer_inline_pointers: false,
+            deferred_ptr_targets: Vec::new(),
         }
     }
 
@@ -377,6 +382,42 @@ impl Sema {
         items.insert(String::from("INTEGER16"), Sym::Type(self.types.ty_int16));
         items.insert(String::from("INTEGER32"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("INTEGER64"), Sym::Type(self.types.ty_longint));
+        items.insert(String::from("REAL32"), Sym::Type(self.types.ty_real));
+        items.insert(String::from("REAL64"), Sym::Type(self.types.ty_longreal));
+        items.insert(String::from("COMPLEX32"), Sym::Type(self.types.ty_complex));
+        items.insert(
+            String::from("COMPLEX64"),
+            Sym::Type(self.types.ty_longcomplex),
+        );
+        for (name, hi, width, sz) in [
+            ("BITSET8", 7i128, IntWidth::I8, 1u64),
+            ("BITSET16", 15i128, IntWidth::I16, 2u64),
+            ("BITSET32", 31i128, IntWidth::I32, 4u64),
+        ] {
+            let sub = self.types.add(
+                M2TypeKind::Subrange {
+                    base: self.types.ty_cardinal,
+                    low: 0,
+                    high: hi,
+                },
+                4,
+                4,
+            );
+            let set_ty = self.types.add(
+                M2TypeKind::Set {
+                    base: sub,
+                    low: 0,
+                    high: hi,
+                    packed: true,
+                    width,
+                    words: 1,
+                },
+                sz,
+                sz,
+            );
+            items.insert(String::from(name), Sym::Type(set_ty));
+        }
+        items.insert(String::from("BITSET64"), Sym::Type(self.types.ty_bitset));
         items.insert(
             String::from("BITSPERLOC"),
             Sym::Const {
@@ -568,6 +609,20 @@ impl Sema {
                         return None;
                     }
                 },
+                Sym::SelfModule => match self.scopes.first().and_then(|s| s.get(&part.name)) {
+                    Some(next) if !matches!(next, Sym::SelfModule) => cur = next.clone(),
+                    _ => {
+                        self.error(
+                            ErrorKind::Name,
+                            part.span,
+                            format!(
+                                "module '{}' does not declare '{}'",
+                                q.parts[0].name, part.name
+                            ),
+                        );
+                        return None;
+                    }
+                },
                 _ => {
                     self.error(
                         ErrorKind::Name,
@@ -634,7 +689,31 @@ impl Sema {
                     if let Some(&mid) = self.module_by_name.get(&name.name) {
                         self.define(name.name.clone(), Sym::Module(mid), name.span);
                     } else if let Some(sym) = enclosing.and_then(|e| e.get(&name.name)).cloned() {
-                        self.define(name.name.clone(), sym, name.span);
+                        self.define(name.name.clone(), sym.clone(), name.span);
+                        if let Sym::Type(tid) = sym {
+                            let resolved = self.types.resolve_opaque(tid);
+                            if let M2TypeKind::Enum { variants, .. } =
+                                self.types.get(resolved).kind.clone()
+                                && let Some(top) = self.scopes.last_mut()
+                            {
+                                for (idx, v) in variants.into_iter().enumerate() {
+                                    let vsym = enclosing
+                                        .and_then(|e| e.get(&v))
+                                        .cloned()
+                                        .unwrap_or(Sym::Const {
+                                            val: ConstVal::Int(idx as i128),
+                                            ty: resolved,
+                                        });
+                                    top.entry(v).or_insert(vsym);
+                                }
+                            }
+                        }
+                    } else if self
+                        .prefix_stack
+                        .last()
+                        .is_some_and(|cur| cur == &name.name)
+                    {
+                        self.define(name.name.clone(), Sym::SelfModule, name.span);
                     } else {
                         self.error(
                             ErrorKind::Name,
@@ -694,12 +773,15 @@ impl Sema {
         scope: &BTreeMap<String, Sym>,
         exports: &mut BTreeMap<String, Sym>,
     ) {
-        if let Sym::Type(tid) = *sym
-            && let M2TypeKind::Enum { variants, .. } = &self.types.get(tid).kind
-        {
-            for v in variants {
-                if let Some(vsym) = scope.get(v) {
-                    exports.insert(v.clone(), vsym.clone());
+        if let Sym::Type(tid) = *sym {
+            let resolved = self.types.resolve_opaque(tid);
+            if let M2TypeKind::Enum { variants, .. } = &self.types.get(resolved).kind {
+                for (idx, v) in variants.iter().enumerate() {
+                    let vsym = scope.get(v).cloned().unwrap_or(Sym::Const {
+                        val: ConstVal::Int(idx as i128),
+                        ty: resolved,
+                    });
+                    exports.insert(v.clone(), vsym);
                 }
             }
         }
@@ -770,12 +852,6 @@ impl Sema {
         let mut declared = Vec::new();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
         self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, def_items);
-
-        for &did in &block.decls {
-            if let DeclKind::LocalModule(lm) = &unit.decl(did).kind {
-                self.check_local_module(unit, lm);
-            }
-        }
 
         for &did in &block.decls {
             if let DeclKind::Proc(pd) = &unit.decl(did).kind {
@@ -936,51 +1012,47 @@ impl Sema {
         self.scopes = saved_scopes;
 
         if let Some(exp) = &lm.export {
-            if exp.qualified {
-                let mid = self.alloc_module(lm.name.name.clone());
-                let mut items = BTreeMap::new();
-                for n in &exp.names {
-                    if let Some(sym) = local_scope.get(&n.name) {
-                        items.insert(n.name.clone(), sym.clone());
-                        self.export_enum_variants(sym, &local_scope, &mut items);
-                    } else {
-                        self.error(
-                            ErrorKind::Name,
-                            n.span,
-                            format!(
-                                "local module '{}' does not declare '{}'",
-                                lm.name.name, n.name
-                            ),
-                        );
-                    }
-                }
-                self.modules[mid].items = items;
-                self.define(lm.name.name.clone(), Sym::Module(mid), lm.name.span);
-            } else {
-                for n in &exp.names {
-                    if let Some(sym) = local_scope.get(&n.name) {
+            let mid = self.alloc_module(lm.name.name.clone());
+            let mut items = BTreeMap::new();
+            for n in &exp.names {
+                if let Some(sym) = local_scope.get(&n.name) {
+                    items.insert(n.name.clone(), sym.clone());
+                    self.export_enum_variants(sym, &local_scope, &mut items);
+                    if !exp.qualified {
                         self.define(n.name.clone(), sym.clone(), n.span);
-                        if let Sym::Type(tid) = *sym
-                            && let M2TypeKind::Enum { variants, .. } =
-                                self.types.get(tid).kind.clone()
-                        {
-                            for v in variants {
-                                if let Some(vsym) = local_scope.get(&v) {
-                                    self.define(v, vsym.clone(), n.span);
+                        if let Sym::Type(tid) = *sym {
+                            let resolved = self.types.resolve_opaque(tid);
+                            if let M2TypeKind::Enum { variants, .. } =
+                                self.types.get(resolved).kind.clone()
+                            {
+                                for (idx, v) in variants.into_iter().enumerate() {
+                                    let vsym = local_scope.get(&v).cloned().unwrap_or(Sym::Const {
+                                        val: ConstVal::Int(idx as i128),
+                                        ty: resolved,
+                                    });
+                                    if let Some(top) = self.scopes.last_mut() {
+                                        top.entry(v).or_insert(vsym);
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        self.error(
-                            ErrorKind::Name,
-                            n.span,
-                            format!(
-                                "local module '{}' does not declare '{}'",
-                                lm.name.name, n.name
-                            ),
-                        );
                     }
+                } else {
+                    self.error(
+                        ErrorKind::Name,
+                        n.span,
+                        format!(
+                            "local module '{}' does not declare '{}'",
+                            lm.name.name, n.name
+                        ),
+                    );
                 }
+            }
+            self.modules[mid].items = items;
+            if exp.qualified {
+                self.define(lm.name.name.clone(), Sym::Module(mid), lm.name.span);
+            } else if let Some(top) = self.scopes.last_mut() {
+                top.entry(lm.name.name.clone()).or_insert(Sym::Module(mid));
             }
         }
     }
@@ -1038,6 +1110,217 @@ impl Sema {
         }
     }
 
+    fn expr_uses_pending(
+        unit: &CompilationUnit,
+        id: ExprId,
+        pending_types: &BTreeSet<String>,
+        pending_consts: &BTreeSet<String>,
+    ) -> bool {
+        let is_pend = |name: &str| pending_types.contains(name) || pending_consts.contains(name);
+        match &unit.expr(id).kind {
+            ExprKind::Int { .. }
+            | ExprKind::Real(_)
+            | ExprKind::Char(_)
+            | ExprKind::String { .. } => false,
+            ExprKind::Paren(e) | ExprKind::Unary { operand: e, .. } => {
+                Self::expr_uses_pending(unit, *e, pending_types, pending_consts)
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                Self::expr_uses_pending(unit, *lhs, pending_types, pending_consts)
+                    || Self::expr_uses_pending(unit, *rhs, pending_types, pending_consts)
+            }
+            ExprKind::Designator(d) => {
+                is_pend(&d.base.name)
+                    || d.selectors.iter().any(|s| match s {
+                        Selector::Index { indices, .. } => indices.iter().any(|&e| {
+                            Self::expr_uses_pending(unit, e, pending_types, pending_consts)
+                        }),
+                        _ => false,
+                    })
+            }
+            ExprKind::Call { callee, args } => {
+                is_pend(&callee.base.name)
+                    || args
+                        .iter()
+                        .any(|&a| Self::expr_uses_pending(unit, a, pending_types, pending_consts))
+            }
+            ExprKind::Constructor { ty, elements } => {
+                ty.as_ref()
+                    .is_some_and(|q| q.parts.len() == 1 && pending_types.contains(&q.parts[0].name))
+                    || elements.iter().any(|el| match el {
+                        ConstructorElement::Single(e) => {
+                            Self::expr_uses_pending(unit, *e, pending_types, pending_consts)
+                        }
+                        ConstructorElement::Range { low, high, .. } => {
+                            Self::expr_uses_pending(unit, *low, pending_types, pending_consts)
+                                || Self::expr_uses_pending(
+                                    unit,
+                                    *high,
+                                    pending_types,
+                                    pending_consts,
+                                )
+                        }
+                        ConstructorElement::Repeated { value, count, .. } => {
+                            Self::expr_uses_pending(unit, *value, pending_types, pending_consts)
+                                || Self::expr_uses_pending(
+                                    unit,
+                                    *count,
+                                    pending_types,
+                                    pending_consts,
+                                )
+                        }
+                    })
+            }
+        }
+    }
+
+    fn fields_use_pending(
+        unit: &CompilationUnit,
+        fields: &[FieldList],
+        pending_types: &BTreeSet<String>,
+        pending_consts: &BTreeSet<String>,
+    ) -> bool {
+        fields.iter().any(|fl| match fl {
+            FieldList::Fixed { ty, .. } => {
+                Self::type_uses_pending(unit, *ty, pending_types, pending_consts)
+            }
+            FieldList::Variant {
+                tag_type,
+                variants,
+                else_fields,
+                ..
+            } => {
+                (tag_type.parts.len() == 1 && pending_types.contains(&tag_type.parts[0].name))
+                    || variants.iter().any(|v| {
+                        v.labels.iter().any(|l| match l {
+                            CaseLabel::Single(e) => {
+                                Self::expr_uses_pending(unit, *e, pending_types, pending_consts)
+                            }
+                            CaseLabel::Range { low, high, .. } => {
+                                Self::expr_uses_pending(unit, *low, pending_types, pending_consts)
+                                    || Self::expr_uses_pending(
+                                        unit,
+                                        *high,
+                                        pending_types,
+                                        pending_consts,
+                                    )
+                            }
+                        }) || Self::fields_use_pending(
+                            unit,
+                            &v.fields,
+                            pending_types,
+                            pending_consts,
+                        )
+                    })
+                    || else_fields.as_ref().is_some_and(|ef| {
+                        Self::fields_use_pending(unit, ef, pending_types, pending_consts)
+                    })
+            }
+        })
+    }
+
+    fn type_uses_pending(
+        unit: &CompilationUnit,
+        id: TypeId,
+        pending_types: &BTreeSet<String>,
+        pending_consts: &BTreeSet<String>,
+    ) -> bool {
+        match &unit.ty(id).kind {
+            TypeKind::Pointer { .. } | TypeKind::Enum(_) => false,
+            TypeKind::Named(q) => q.parts.len() == 1 && pending_types.contains(&q.parts[0].name),
+            TypeKind::Subrange { base, low, high } => {
+                base.as_ref()
+                    .is_some_and(|q| q.parts.len() == 1 && pending_types.contains(&q.parts[0].name))
+                    || Self::expr_uses_pending(unit, *low, pending_types, pending_consts)
+                    || Self::expr_uses_pending(unit, *high, pending_types, pending_consts)
+            }
+            TypeKind::Array { indices, elem } => {
+                indices
+                    .iter()
+                    .any(|&i| Self::type_uses_pending(unit, i, pending_types, pending_consts))
+                    || Self::type_uses_pending(unit, *elem, pending_types, pending_consts)
+            }
+            TypeKind::Set { base, .. } => {
+                Self::type_uses_pending(unit, *base, pending_types, pending_consts)
+            }
+            TypeKind::Record { fields } => {
+                Self::fields_use_pending(unit, fields, pending_types, pending_consts)
+            }
+            TypeKind::Procedure {
+                params,
+                return_type,
+            } => {
+                params.iter().any(|p| {
+                    p.ty.base.parts.len() == 1 && pending_types.contains(&p.ty.base.parts[0].name)
+                }) || return_type
+                    .as_ref()
+                    .is_some_and(|q| q.parts.len() == 1 && pending_types.contains(&q.parts[0].name))
+            }
+        }
+    }
+
+    fn resolve_one_type_decl(
+        &mut self,
+        unit: &CompilationUnit,
+        td: &super::ast::TypeDecl,
+        is_def: bool,
+    ) -> Option<(M2TypeId, Span)> {
+        let ast_ty = td.ty?;
+        let tid = match self.scopes.last().and_then(|s| s.get(&td.name.name)) {
+            Some(Sym::Type(tid)) => *tid,
+            _ => return None,
+        };
+        let resolved = self.resolve_type(unit, ast_ty);
+        let is_opaque = matches!(self.types.get(tid).kind, M2TypeKind::Opaque { .. });
+        if is_opaque {
+            if let M2TypeKind::Opaque { concrete, .. } = &mut self.types.get_mut(tid).kind {
+                *concrete = Some(resolved);
+            }
+            let sz = self.types.get(resolved).size;
+            let al = self.types.get(resolved).align;
+            self.types.get_mut(tid).size = sz;
+            self.types.get_mut(tid).align = al;
+        } else if matches!(unit.ty(ast_ty).kind, TypeKind::Named(_)) && resolved != tid {
+            let sz = self.types.get(resolved).size;
+            let al = self.types.get(resolved).align;
+            self.types.get_mut(tid).kind = M2TypeKind::Alias(resolved);
+            self.types.get_mut(tid).size = sz;
+            self.types.get_mut(tid).align = al;
+            if let Some(top) = self.scopes.last_mut() {
+                top.insert(td.name.name.clone(), Sym::Type(resolved));
+            }
+            let target_enum = self.types.resolve_opaque(resolved);
+            if is_def
+                && let M2TypeKind::Enum { variants, .. } = self.types.get(target_enum).kind.clone()
+                && let Some(top) = self.scopes.last_mut()
+            {
+                for (idx, vname) in variants.iter().enumerate() {
+                    top.entry(vname.clone()).or_insert(Sym::Const {
+                        val: ConstVal::Int(idx as i128),
+                        ty: target_enum,
+                    });
+                }
+            }
+        } else {
+            let target = self.types.get(resolved).clone();
+            *self.types.get_mut(tid) = target;
+            if let M2TypeKind::Enum { variants, .. } = self.types.get(tid).kind.clone() {
+                for (idx, vname) in variants.iter().enumerate() {
+                    if let Some(top) = self.scopes.last_mut() {
+                        top.insert(
+                            vname.clone(),
+                            Sym::Const {
+                                val: ConstVal::Int(idx as i128),
+                                ty: tid,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Some((tid, td.name.span))
+    }
+
     fn resolve_decl_types_and_sigs(
         &mut self,
         unit: &CompilationUnit,
@@ -1047,101 +1330,300 @@ impl Sema {
         def_items: Option<&BTreeMap<String, Sym>>,
     ) {
         let mut defined_tids = Vec::new();
-        let mut deferred_consts: Vec<DeclId> = Vec::new();
+        let mut type_decls: Vec<(DeclId, bool)> = Vec::new();
+        let mut const_decls: Vec<(DeclId, bool)> = Vec::new();
+        let mut proc_consts: Vec<DeclId> = Vec::new();
+        let mut pending_types: BTreeSet<String> = BTreeSet::new();
+        let mut pending_consts: BTreeSet<String> = BTreeSet::new();
+        let mut local_proc_names: BTreeSet<String> = BTreeSet::new();
+        let mut local_mod_names: BTreeSet<String> = BTreeSet::new();
+        let mut has_local_mods = false;
+
         for &did in decls {
             match &unit.decl(did).kind {
-                DeclKind::Const(cd) => {
-                    if matches!(unit.expr(cd.value).kind, ExprKind::Constructor { .. }) {
-                        deferred_consts.push(did);
-                    } else {
-                        let (val, ty) = self.eval_const_expr(unit, cd.value);
-                        self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                DeclKind::Proc(pd) => {
+                    local_proc_names.insert(pd.heading.name.name.clone());
+                }
+                DeclKind::LocalModule(lm) => {
+                    has_local_mods = true;
+                    local_mod_names.insert(lm.name.name.clone());
+                    if let Some(exp) = &lm.export {
+                        for n in &exp.names {
+                            local_mod_names.insert(n.name.clone());
+                        }
                     }
                 }
-                DeclKind::Type(td) => {
-                    if let Some(ast_ty) = td.ty {
-                        let tid = match self.scopes.last().and_then(|s| s.get(&td.name.name)) {
-                            Some(Sym::Type(tid)) => *tid,
-                            _ => continue,
-                        };
-                        let resolved = self.resolve_type(unit, ast_ty);
-                        let is_opaque =
-                            matches!(self.types.get(tid).kind, M2TypeKind::Opaque { .. });
-                        if is_opaque {
-                            if let M2TypeKind::Opaque { concrete, .. } =
-                                &mut self.types.get_mut(tid).kind
-                            {
-                                *concrete = Some(resolved);
-                            }
-                            let sz = self.types.get(resolved).size;
-                            let al = self.types.get(resolved).align;
-                            self.types.get_mut(tid).size = sz;
-                            self.types.get_mut(tid).align = al;
-                        } else if matches!(unit.ty(ast_ty).kind, TypeKind::Named(_))
-                            && resolved != tid
-                        {
-                            let sz = self.types.get(resolved).size;
-                            let al = self.types.get(resolved).align;
-                            self.types.get_mut(tid).kind = M2TypeKind::Alias(resolved);
-                            self.types.get_mut(tid).size = sz;
-                            self.types.get_mut(tid).align = al;
-                            if let Some(top) = self.scopes.last_mut() {
-                                top.insert(td.name.name.clone(), Sym::Type(resolved));
-                            }
-                            let target_enum = self.types.resolve_opaque(resolved);
-                            if is_def
-                                && let M2TypeKind::Enum { variants, .. } =
-                                    self.types.get(target_enum).kind.clone()
-                                && let Some(top) = self.scopes.last_mut()
-                            {
-                                for (idx, vname) in variants.iter().enumerate() {
-                                    top.entry(vname.clone()).or_insert(Sym::Const {
-                                        val: ConstVal::Int(idx as i128),
-                                        ty: target_enum,
-                                    });
-                                }
-                            }
-                        } else {
-                            let target = self.types.get(resolved).clone();
-                            *self.types.get_mut(tid) = target;
-                            if let M2TypeKind::Enum { variants, .. } =
-                                self.types.get(tid).kind.clone()
-                            {
-                                for (idx, vname) in variants.iter().enumerate() {
-                                    if let Some(top) = self.scopes.last_mut() {
-                                        top.insert(
-                                            vname.clone(),
-                                            Sym::Const {
-                                                val: ConstVal::Int(idx as i128),
-                                                ty: tid,
-                                            },
-                                        );
-                                    }
-                                }
-                            }
+                _ => {}
+            }
+        }
+        for name in &local_mod_names {
+            pending_types.insert(name.clone());
+        }
+
+        for &did in decls {
+            match &unit.decl(did).kind {
+                DeclKind::Type(td) if td.ty.is_some() => {
+                    pending_types.insert(td.name.name.clone());
+                    type_decls.push((did, false));
+                }
+                DeclKind::Const(cd) => {
+                    let is_proc_alias = match &unit.expr(cd.value).kind {
+                        ExprKind::Designator(d) => {
+                            (d.selectors.is_empty() && local_proc_names.contains(&d.base.name))
+                                || matches!(
+                                    d.clone()
+                                        .into_qual_ident()
+                                        .ok()
+                                        .and_then(|q| self.lookup_qual_silent(&q)),
+                                    Some(
+                                        Sym::Proc(_)
+                                            | Sym::Foreign { .. }
+                                            | Sym::Extern(_)
+                                            | Sym::Builtin(_)
+                                    )
+                                )
                         }
-                        defined_tids.push((tid, td.name.span));
+                        _ => false,
+                    };
+                    if is_proc_alias {
+                        proc_consts.push(did);
+                    } else {
+                        pending_consts.insert(cd.name.name.clone());
+                        const_decls.push((did, false));
                     }
                 }
                 _ => {}
             }
         }
 
+        let prev_defer_ptrs = self.defer_inline_pointers;
+        let saved_ptr_targets = core::mem::take(&mut self.deferred_ptr_targets);
+        self.defer_inline_pointers = true;
+
+        // Pass 0: resolve enumeration TYPE declarations first so their variant
+        // constants are visible to all other CONST and TYPE declarations.
+        for (did, done) in &mut type_decls {
+            if let DeclKind::Type(td) = &unit.decl(*did).kind
+                && let Some(ast_ty) = td.ty
+                && matches!(unit.ty(ast_ty).kind, TypeKind::Enum(_))
+            {
+                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                    defined_tids.push(pair);
+                }
+                pending_types.remove(&td.name.name);
+                *done = true;
+            }
+        }
+
+        // Fixed-point pass: resolve TYPE and CONST declarations in dependency
+        // order (supporting out-of-order TYPE/CONST/VAR within a block).
+        loop {
+            let mut progress = false;
+            for (did, done) in &mut type_decls {
+                if *done {
+                    continue;
+                }
+                if let DeclKind::Type(td) = &unit.decl(*did).kind
+                    && let Some(ast_ty) = td.ty
+                    && !Self::type_uses_pending(unit, ast_ty, &pending_types, &pending_consts)
+                {
+                    if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                        let mut visiting = BTreeSet::new();
+                        self.compute_layout(pair.0, &mut visiting, pair.1);
+                        defined_tids.push(pair);
+                    }
+                    pending_types.remove(&td.name.name);
+                    *done = true;
+                    progress = true;
+                }
+            }
+            for (did, done) in &mut const_decls {
+                if *done {
+                    continue;
+                }
+                if let DeclKind::Const(cd) = &unit.decl(*did).kind
+                    && !Self::expr_uses_pending(unit, cd.value, &pending_types, &pending_consts)
+                {
+                    let (val, ty) = self.eval_const_expr(unit, cd.value);
+                    self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                    pending_consts.remove(&cd.name.name);
+                    *done = true;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+
+        let in_proc = self.proc_stack.last().map(|p| p.id);
+        let mut done_vars: BTreeSet<u32> = BTreeSet::new();
+        let mut done_procs: BTreeSet<u32> = BTreeSet::new();
+
+        if has_local_mods {
+            // Register non-dependent VARs and PROCEDURE headings first so local
+            // modules can IMPORT them from the enclosing scope.
+            for &did in decls {
+                if let DeclKind::Var(vd) = &unit.decl(did).kind
+                    && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_consts)
+                {
+                    let ty = self.resolve_type(unit, vd.ty);
+                    let mut visiting = BTreeSet::new();
+                    self.compute_layout(ty, &mut visiting, vd.vars[0].span);
+                    for spec in &vd.vars {
+                        let address = spec.address.map(|a| {
+                            let (val, _) = self.eval_const_expr(unit, a);
+                            match val {
+                                ConstVal::Int(n) if n >= 0 => n as u64,
+                                _ => 0,
+                            }
+                        });
+                        if let Some(pid) = in_proc {
+                            let lid = LocalId(self.procs[pid.index()].locals.len() as u32);
+                            self.procs[pid.index()].locals.push(LocalVar {
+                                name: spec.name.name.clone(),
+                                ty,
+                                captured: false,
+                                span: spec.span,
+                            });
+                            self.define(
+                                spec.name.name.clone(),
+                                Sym::Local {
+                                    proc: pid,
+                                    id: lid,
+                                    ty,
+                                },
+                                spec.span,
+                            );
+                        } else {
+                            let gid = self.alloc_global(GlobalVar {
+                                name: self.mangle(&spec.name.name),
+                                ty,
+                                exported,
+                                address,
+                                span: spec.span,
+                            });
+                            self.define(
+                                spec.name.name.clone(),
+                                Sym::Global { id: gid, ty },
+                                spec.span,
+                            );
+                        }
+                    }
+                    done_vars.insert(did.0);
+                }
+            }
+            for &did in decls {
+                if let DeclKind::Proc(pd) = &unit.decl(did).kind {
+                    let uses_pend = pd
+                        .heading
+                        .params
+                        .iter()
+                        .any(|sec| pending_types.contains(&sec.ty.base.parts[0].name))
+                        || pd
+                            .heading
+                            .return_type
+                            .as_ref()
+                            .is_some_and(|r| pending_types.contains(&r.parts[0].name));
+                    if !uses_pend {
+                        self.register_proc_heading(unit, pd, is_def, exported, def_items);
+                        done_procs.insert(did.0);
+                    }
+                }
+            }
+            for &did in decls {
+                if let DeclKind::LocalModule(lm) = &unit.decl(did).kind {
+                    self.check_local_module(unit, lm);
+                }
+            }
+            for name in &local_mod_names {
+                pending_types.remove(name);
+            }
+            loop {
+                let mut progress = false;
+                for (did, done) in &mut type_decls {
+                    if *done {
+                        continue;
+                    }
+                    if let DeclKind::Type(td) = &unit.decl(*did).kind
+                        && let Some(ast_ty) = td.ty
+                        && !Self::type_uses_pending(unit, ast_ty, &pending_types, &pending_consts)
+                    {
+                        if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                            let mut visiting = BTreeSet::new();
+                            self.compute_layout(pair.0, &mut visiting, pair.1);
+                            defined_tids.push(pair);
+                        }
+                        pending_types.remove(&td.name.name);
+                        *done = true;
+                        progress = true;
+                    }
+                }
+                for (did, done) in &mut const_decls {
+                    if *done {
+                        continue;
+                    }
+                    if let DeclKind::Const(cd) = &unit.decl(*did).kind
+                        && !Self::expr_uses_pending(unit, cd.value, &pending_types, &pending_consts)
+                    {
+                        let (val, ty) = self.eval_const_expr(unit, cd.value);
+                        self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                        pending_consts.remove(&cd.name.name);
+                        *done = true;
+                        progress = true;
+                    }
+                }
+                if !progress {
+                    break;
+                }
+            }
+        }
+
+        // Resolve any remaining cyclic/unresolved TYPE declarations so layout
+        // and diagnostics report cleanly.
+        for (did, done) in &mut type_decls {
+            if !*done && let DeclKind::Type(td) = &unit.decl(*did).kind {
+                if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                    defined_tids.push(pair);
+                }
+                pending_types.remove(&td.name.name);
+                *done = true;
+            }
+        }
+
+        // Now resolve deferred inline POINTER TO <anonymous type> pointees
+        // (allowing e.g. `List = POINTER TO RECORD ... sub ... END; sub = [3..9];`).
+        self.defer_inline_pointers = false;
+        while !self.deferred_ptr_targets.is_empty() {
+            let batch = core::mem::take(&mut self.deferred_ptr_targets);
+            for (placeholder, ast_ty, pspan) in batch {
+                let resolved = self.resolve_type(unit, ast_ty);
+                let target = self.types.get(resolved).clone();
+                *self.types.get_mut(placeholder) = target;
+                defined_tids.push((placeholder, pspan));
+            }
+        }
+        self.defer_inline_pointers = prev_defer_ptrs;
+        self.deferred_ptr_targets = saved_ptr_targets;
+
         for (tid, span) in defined_tids {
             let mut visiting = BTreeSet::new();
             self.compute_layout(tid, &mut visiting, span);
         }
 
-        for did in deferred_consts {
-            if let DeclKind::Const(cd) = &unit.decl(did).kind {
+        for (did, done) in &mut const_decls {
+            if !*done && let DeclKind::Const(cd) = &unit.decl(*did).kind {
                 let (val, ty) = self.eval_const_expr(unit, cd.value);
                 self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                pending_consts.remove(&cd.name.name);
+                *done = true;
             }
         }
 
-        let in_proc = self.proc_stack.last().map(|p| p.id);
         for &did in decls {
-            if let DeclKind::Var(vd) = &unit.decl(did).kind {
+            if !done_vars.contains(&did.0)
+                && let DeclKind::Var(vd) = &unit.decl(did).kind
+            {
                 let ty = self.resolve_type(unit, vd.ty);
                 let mut visiting = BTreeSet::new();
                 self.compute_layout(ty, &mut visiting, vd.vars[0].span);
@@ -1196,8 +1678,21 @@ impl Sema {
         }
 
         for &did in decls {
-            if let DeclKind::Proc(pd) = &unit.decl(did).kind {
+            if !done_procs.contains(&did.0)
+                && let DeclKind::Proc(pd) = &unit.decl(did).kind
+            {
                 self.register_proc_heading(unit, pd, is_def, exported, def_items);
+            }
+        }
+        for did in proc_consts {
+            if let DeclKind::Const(cd) = &unit.decl(did).kind
+                && let ExprKind::Designator(d) = &unit.expr(cd.value).kind
+                && let Ok(q) = d.clone().into_qual_ident()
+                && let Some(
+                    sym @ (Sym::Proc(_) | Sym::Foreign { .. } | Sym::Extern(_) | Sym::Builtin(_)),
+                ) = self.lookup_qual(&q)
+            {
+                self.define(cd.name.name.clone(), sym, cd.name.span);
             }
         }
     }
@@ -1409,15 +1904,9 @@ impl Sema {
         }
 
         let mut declared = Vec::new();
+        let prev_inits = self.init_procs.len();
         self.register_decl_headers(unit, &block.decls, false, &mut declared);
         self.resolve_decl_types_and_sigs(unit, &block.decls, false, false, None);
-
-        let prev_inits = self.init_procs.len();
-        for &did in &block.decls {
-            if let DeclKind::LocalModule(lm) = &unit.decl(did).kind {
-                self.check_local_module(unit, lm);
-            }
-        }
         let local_inits: Vec<ProcId> = self.init_procs.drain(prev_inits..).collect();
         for &did in &block.decls {
             if let DeclKind::Proc(nested) = &unit.decl(did).kind {
@@ -1660,6 +2149,20 @@ impl Sema {
                 )
             }
             TypeKind::Pointer { target } => {
+                if self.defer_inline_pointers
+                    && !matches!(unit.ty(*target).kind, TypeKind::Named(_))
+                {
+                    let placeholder = self.types.add(M2TypeKind::ForwardPlaceholder, 0, 1);
+                    self.deferred_ptr_targets
+                        .push((placeholder, *target, unit.ty(*target).span));
+                    return self.types.add(
+                        M2TypeKind::Pointer {
+                            target: placeholder,
+                        },
+                        8,
+                        8,
+                    );
+                }
                 let target_ty = self.resolve_type(unit, *target);
                 self.types
                     .add(M2TypeKind::Pointer { target: target_ty }, 8, 8)
@@ -1856,7 +2359,9 @@ impl Sema {
             ConstVal::Int(n) => n,
             ConstVal::Char(c) => c as i128,
             ConstVal::Bool(b) => i128::from(b),
-            ConstVal::String(ref s) if s.len() == 1 => s.as_bytes()[0] as i128,
+            ConstVal::String(ref s) if s.len() <= 1 => {
+                s.as_bytes().first().copied().unwrap_or(0) as i128
+            }
             _ => {
                 self.error(
                     ErrorKind::Type,
@@ -1886,10 +2391,17 @@ impl Sema {
             }
             ExprKind::Paren(inner) => self.eval_const_expr(unit, *inner),
             ExprKind::Designator(d) => {
-                if let Ok(q) = d.clone().into_qual_ident()
-                    && let Some(Sym::Const { val, ty }) = self.lookup_qual(&q)
-                {
-                    return (val, ty);
+                if let Ok(q) = d.clone().into_qual_ident() {
+                    if let Some(sym) = self.lookup_qual_silent(&q) {
+                        if let Sym::Const { val, ty } = sym {
+                            return (val, ty);
+                        }
+                    } else if let Some(pair) = self.lookup_magic_const(unit, &q, expr.span) {
+                        return pair;
+                    } else {
+                        let _ = self.lookup_qual(&q);
+                        return (ConstVal::Int(0), self.types.ty_error);
+                    }
                 }
                 self.error(
                     ErrorKind::Semantic,
@@ -1909,6 +2421,33 @@ impl Sema {
                     (UnaryOp::Minus, ConstVal::Complex(re, im)) => {
                         (ConstVal::Complex(-re, -im), ty)
                     }
+                    (UnaryOp::Minus, ConstVal::Set(bits)) => {
+                        let mask = match self.types.set_info(ty) {
+                            Some((lo, hi, 1)) if (hi - lo + 1) < 64 => {
+                                (1u64 << ((hi - lo + 1) as u32)) - 1
+                            }
+                            _ => u64::MAX,
+                        };
+                        (ConstVal::Set((!bits) & mask), ty)
+                    }
+                    (UnaryOp::Minus, ConstVal::WideSet(words)) => {
+                        let (lo, hi, wcount) = self.types.set_info(ty).unwrap_or((
+                            0,
+                            (words.len() as i128) * 64 - 1,
+                            words.len() as u32,
+                        ));
+                        let nbits = (hi - lo + 1) as u64;
+                        let mut out: Vec<u64> = (0..wcount as usize)
+                            .map(|i| !words.get(i).copied().unwrap_or(0))
+                            .collect();
+                        let rem = (nbits % 64) as u32;
+                        if rem != 0
+                            && let Some(last) = out.last_mut()
+                        {
+                            *last &= (1u64 << rem) - 1;
+                        }
+                        (ConstVal::WideSet(out), ty)
+                    }
                     (UnaryOp::Not, ConstVal::Bool(b)) => {
                         (ConstVal::Bool(!b), self.types.ty_boolean)
                     }
@@ -1924,7 +2463,7 @@ impl Sema {
                 self.eval_const_binop(*op, lv, lt, rv, rt, expr.span)
             }
             ExprKind::Constructor { ty, elements } => {
-                self.eval_const_ctor(unit, ty.as_ref(), elements, expr.span)
+                self.eval_const_ctor(unit, ty.as_ref(), elements, None, expr.span)
             }
             ExprKind::Call { callee, args } => self.eval_const_call(unit, callee, args, expr.span),
         }
@@ -1966,6 +2505,14 @@ impl Sema {
                             (ConstVal::Int(0), self.types.ty_error)
                         }
                     },
+                    BinaryOp::RealDiv => {
+                        if b == 0 {
+                            self.error(ErrorKind::Semantic, span, "division by zero in constant");
+                            (ConstVal::Int(0), self.types.ty_error)
+                        } else {
+                            (ConstVal::Int(a / b), res_ty)
+                        }
+                    }
                     BinaryOp::Rem => {
                         if b == 0 {
                             self.error(ErrorKind::Semantic, span, "remainder by zero in constant");
@@ -2061,6 +2608,14 @@ impl Sema {
                 BinaryOp::Ne => (ConstVal::Bool(a != b), self.types.ty_boolean),
                 BinaryOp::Le => (ConstVal::Bool((a & !b) == 0), self.types.ty_boolean),
                 BinaryOp::Ge => (ConstVal::Bool((b & !a) == 0), self.types.ty_boolean),
+                BinaryOp::Lt => (
+                    ConstVal::Bool((a & !b) == 0 && a != b),
+                    self.types.ty_boolean,
+                ),
+                BinaryOp::Gt => (
+                    ConstVal::Bool((b & !a) == 0 && a != b),
+                    self.types.ty_boolean,
+                ),
                 _ => {
                     self.error(ErrorKind::Type, span, "invalid operator on set constants");
                     (ConstVal::Int(0), self.types.ty_error)
@@ -2102,6 +2657,20 @@ impl Sema {
                         ConstVal::Bool((0..len).all(|i| (get(&b, i) & !get(&a, i)) == 0)),
                         self.types.ty_boolean,
                     ),
+                    BinaryOp::Lt => (
+                        ConstVal::Bool(
+                            (0..len).all(|i| (get(&a, i) & !get(&b, i)) == 0)
+                                && (0..len).any(|i| get(&a, i) != get(&b, i)),
+                        ),
+                        self.types.ty_boolean,
+                    ),
+                    BinaryOp::Gt => (
+                        ConstVal::Bool(
+                            (0..len).all(|i| (get(&b, i) & !get(&a, i)) == 0)
+                                && (0..len).any(|i| get(&a, i) != get(&b, i)),
+                        ),
+                        self.types.ty_boolean,
+                    ),
                     _ => {
                         self.error(ErrorKind::Type, span, "invalid operator on set constants");
                         (ConstVal::Int(0), self.types.ty_error)
@@ -2133,6 +2702,19 @@ impl Sema {
                 (ConstVal::Bool(member), self.types.ty_boolean)
             }
             (ConstVal::Char(a), ConstVal::Char(b)) => {
+                if op == BinaryOp::Add {
+                    let mut s = String::new();
+                    s.push(char::from_u32(a).unwrap_or('\0'));
+                    s.push(char::from_u32(b).unwrap_or('\0'));
+                    let ty = self.types.add(
+                        M2TypeKind::StringLit {
+                            len: s.len() as u64,
+                        },
+                        s.len() as u64 + 1,
+                        1,
+                    );
+                    return (ConstVal::String(s), ty);
+                }
                 let res = match op {
                     BinaryOp::Eq => a == b,
                     BinaryOp::Ne => a != b,
@@ -2140,6 +2722,91 @@ impl Sema {
                     BinaryOp::Le => a <= b,
                     BinaryOp::Gt => a > b,
                     BinaryOp::Ge => a >= b,
+                    _ => {
+                        self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
+                        return (ConstVal::Int(0), self.types.ty_error);
+                    }
+                };
+                (ConstVal::Bool(res), self.types.ty_boolean)
+            }
+            (ConstVal::String(a), ConstVal::String(b)) => {
+                if op == BinaryOp::Add {
+                    let mut s = a;
+                    s.push_str(&b);
+                    let ty = self.types.add(
+                        M2TypeKind::StringLit {
+                            len: s.len() as u64,
+                        },
+                        s.len() as u64 + 1,
+                        1,
+                    );
+                    return (ConstVal::String(s), ty);
+                }
+                let res = match op {
+                    BinaryOp::Eq => a == b,
+                    BinaryOp::Ne => a != b,
+                    BinaryOp::Lt => a < b,
+                    BinaryOp::Le => a <= b,
+                    BinaryOp::Gt => a > b,
+                    BinaryOp::Ge => a >= b,
+                    _ => {
+                        self.error(
+                            ErrorKind::Type,
+                            span,
+                            "invalid operator on string constants",
+                        );
+                        return (ConstVal::Int(0), self.types.ty_error);
+                    }
+                };
+                (ConstVal::Bool(res), self.types.ty_boolean)
+            }
+            (ConstVal::Char(a), ConstVal::String(b)) | (ConstVal::String(b), ConstVal::Char(a))
+                if op == BinaryOp::Add =>
+            {
+                let mut s = String::with_capacity(b.len() + 1);
+                let is_char_first = matches!(self.types.get(lt).kind, M2TypeKind::Char);
+                let ch = char::from_u32(a).unwrap_or('\0');
+                if is_char_first {
+                    s.push(ch);
+                    s.push_str(&b);
+                } else {
+                    s.push_str(&b);
+                    s.push(ch);
+                }
+                let ty = self.types.add(
+                    M2TypeKind::StringLit {
+                        len: s.len() as u64,
+                    },
+                    s.len() as u64 + 1,
+                    1,
+                );
+                (ConstVal::String(s), ty)
+            }
+            (ConstVal::Char(a), ConstVal::String(b)) if b.len() <= 1 => {
+                let bc = b.as_bytes().first().copied().unwrap_or(0) as u32;
+                let res = match op {
+                    BinaryOp::Eq => a == bc,
+                    BinaryOp::Ne => a != bc,
+                    BinaryOp::Lt => a < bc,
+                    BinaryOp::Le => a <= bc,
+                    BinaryOp::Gt => a > bc,
+                    BinaryOp::Ge => a >= bc,
+                    _ => {
+                        self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
+                        return (ConstVal::Int(0), self.types.ty_error);
+                    }
+                };
+                (ConstVal::Bool(res), self.types.ty_boolean)
+            }
+            (ConstVal::String(a), ConstVal::Char(b)) if a.len() <= 1 => {
+                let ac = a.as_bytes().first().copied().unwrap_or(0) as u32;
+                let res = match op {
+                    BinaryOp::Eq => ac == b,
+                    BinaryOp::Ne => ac != b,
+                    BinaryOp::Lt => ac < b,
+                    BinaryOp::Le => ac <= b,
+                    BinaryOp::Gt => ac > b,
+                    BinaryOp::Ge => ac >= b,
                     _ => {
                         self.error(ErrorKind::Type, span, "invalid operator on CHAR constants");
                         return (ConstVal::Int(0), self.types.ty_error);
@@ -2163,11 +2830,12 @@ impl Sema {
         unit: &CompilationUnit,
         ty: Option<&QualIdent>,
         elements: &[ConstructorElement],
+        expected: Option<M2TypeId>,
         span: Span,
     ) -> (ConstVal, M2TypeId) {
         let target_ty = match ty {
             Some(q) => self.resolve_named_type(q),
-            None => self.types.ty_bitset,
+            None => expected.unwrap_or(self.types.ty_bitset),
         };
         let resolved = self.types.resolve_opaque(target_ty);
         match self.types.get(resolved).kind.clone() {
@@ -2249,7 +2917,15 @@ impl Sema {
                         self.error(ErrorKind::Type, span, "invalid record constructor element");
                         continue;
                     };
-                    let (v, _) = self.eval_const_expr(unit, *e);
+                    let (v, _) = match &unit.expr(*e).kind {
+                        ExprKind::Constructor {
+                            ty: None,
+                            elements: inner,
+                        } => {
+                            self.eval_const_ctor(unit, None, inner, Some(f.ty), unit.expr(*e).span)
+                        }
+                        _ => self.eval_const_expr(unit, *e),
+                    };
                     self.write_const_bytes(
                         &mut bytes,
                         f.offset as usize,
@@ -2268,6 +2944,31 @@ impl Sema {
             } => {
                 let sz = self.types.get(resolved).size as usize;
                 let mut bytes = alloc::vec![0u8; sz];
+                let is_char_arr = self.types.base_type(elem) == self.types.ty_char;
+                if is_char_arr
+                    && elements.len() == 1
+                    && let ConstructorElement::Single(e_id) = elements[0]
+                {
+                    let (v, _) = self.eval_const_expr(unit, e_id);
+                    if let ConstVal::String(ref s) = v {
+                        if (s.len() as u64) > len {
+                            self.error(
+                                ErrorKind::Semantic,
+                                unit.expr(e_id).span,
+                                format!(
+                                    "string literal length {} exceeds array length {len}",
+                                    s.len()
+                                ),
+                            );
+                        } else {
+                            let n = s.len().min(bytes.len());
+                            bytes[..n].copy_from_slice(&s.as_bytes()[..n]);
+                        }
+                        return (ConstVal::Aggregate(bytes), target_ty);
+                    }
+                    self.write_const_bytes(&mut bytes, 0, elem, &v, unit.expr(e_id).span);
+                    return (ConstVal::Aggregate(bytes), target_ty);
+                }
                 let mut idx = 0u64;
                 for el in elements {
                     let (e_id, count) = match el {
@@ -2295,8 +2996,35 @@ impl Sema {
                             continue;
                         }
                     };
-                    let (v, _) = self.eval_const_expr(unit, e_id);
+                    let (v, _) = match &unit.expr(e_id).kind {
+                        ExprKind::Constructor {
+                            ty: None,
+                            elements: inner,
+                        } => self.eval_const_ctor(
+                            unit,
+                            None,
+                            inner,
+                            Some(elem),
+                            unit.expr(e_id).span,
+                        ),
+                        _ => self.eval_const_expr(unit, e_id),
+                    };
                     for _ in 0..count {
+                        if is_char_arr
+                            && let ConstVal::String(ref s) = v
+                            && !s.is_empty()
+                        {
+                            for &b in s.as_bytes() {
+                                if idx < len {
+                                    let at = (idx * elem_stride) as usize;
+                                    if at < bytes.len() {
+                                        bytes[at] = b;
+                                    }
+                                }
+                                idx += 1;
+                            }
+                            continue;
+                        }
                         if idx < len {
                             self.write_const_bytes(
                                 &mut bytes,
@@ -2309,7 +3037,7 @@ impl Sema {
                         idx += 1;
                     }
                 }
-                if idx != len {
+                if idx > len || (!is_char_arr && idx != len) {
                     self.error(
                         ErrorKind::Semantic,
                         span,
@@ -2349,9 +3077,22 @@ impl Sema {
                     buf[offset] = *c as u8;
                 }
             }
-            (M2TypeKind::Char, ConstVal::String(s)) if s.len() == 1 => {
+            (M2TypeKind::Char, ConstVal::String(s)) if s.len() <= 1 => {
                 if offset < buf.len() {
-                    buf[offset] = s.as_bytes()[0];
+                    buf[offset] = s.as_bytes().first().copied().unwrap_or(0);
+                }
+            }
+            (M2TypeKind::Array { elem, len, .. }, ConstVal::String(s))
+                if self.types.base_type(elem) == self.types.ty_char =>
+            {
+                let copy_len = s
+                    .len()
+                    .min(len as usize)
+                    .min(buf.len().saturating_sub(offset));
+                buf[offset..offset + copy_len].copy_from_slice(&s.as_bytes()[..copy_len]);
+                let total_len = (len as usize).min(buf.len().saturating_sub(offset));
+                if copy_len < total_len {
+                    buf[offset + copy_len..offset + total_len].fill(0);
                 }
             }
             (M2TypeKind::Int { width, .. } | M2TypeKind::Enum { width, .. }, ConstVal::Int(n)) => {
@@ -2440,7 +3181,27 @@ impl Sema {
             );
             return (ConstVal::Int(0), self.types.ty_error);
         };
-        let Some(Sym::Builtin(b)) = self.lookup_qual(&q) else {
+        let Some(sym) = self.lookup_qual(&q) else {
+            self.error(
+                ErrorKind::Semantic,
+                span,
+                "call is not a constant expression",
+            );
+            return (ConstVal::Int(0), self.types.ty_error);
+        };
+        if let Sym::Type(dst) = sym {
+            if args.len() != 1 {
+                self.error(
+                    ErrorKind::Semantic,
+                    span,
+                    "type transfer expects 1 argument",
+                );
+                return (ConstVal::Int(0), dst);
+            }
+            let (v, _) = self.eval_const_expr(unit, args[0]);
+            return self.eval_const_cast(dst, v, span);
+        }
+        let Sym::Builtin(b) = sym else {
             self.error(
                 ErrorKind::Semantic,
                 span,
@@ -2451,11 +3212,31 @@ impl Sema {
         match b {
             Builtin::Min | Builtin::Max => {
                 if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "MIN/MAX expects 1 type argument");
+                    self.error(ErrorKind::Semantic, span, "MIN/MAX expects 1 argument");
                     return (ConstVal::Int(0), self.types.ty_error);
                 }
-                let tid = self.resolve_type_arg(unit, args[0]);
+                let tid = self.resolve_type_or_var_type(unit, args[0]);
                 self.eval_min_max(tid, b == Builtin::Max, span)
+            }
+            Builtin::High => {
+                if args.len() != 1 {
+                    self.error(ErrorKind::Semantic, span, "HIGH expects 1 argument");
+                    return (ConstVal::Int(0), self.types.ty_cardinal);
+                }
+                let tid = self.resolve_type_or_var_type(unit, args[0]);
+                let resolved = self.types.resolve_opaque(tid);
+                if let M2TypeKind::Array { len, .. } = self.types.get(resolved).kind {
+                    return (
+                        ConstVal::Int(len.saturating_sub(1) as i128),
+                        self.types.ty_cardinal,
+                    );
+                }
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    "HIGH in constant expression requires fixed-size array",
+                );
+                (ConstVal::Int(0), self.types.ty_cardinal)
             }
             Builtin::Size | Builtin::SysTSize | Builtin::SysTBitSize => {
                 if args.len() != 1 {
@@ -2538,7 +3319,17 @@ impl Sema {
                 if args.len() == 2 {
                     let (rv, rt) = self.eval_const_expr(unit, args[0]);
                     let (iv, it) = self.eval_const_expr(unit, args[1]);
-                    let cty = if self.types.real_width(rt) == Some(RealWidth::F32)
+                    let r_lit = matches!(
+                        self.types.get(rt).kind,
+                        M2TypeKind::IntLit | M2TypeKind::RealLit
+                    );
+                    let i_lit = matches!(
+                        self.types.get(it).kind,
+                        M2TypeKind::IntLit | M2TypeKind::RealLit
+                    );
+                    let cty = if r_lit && i_lit {
+                        self.types.ty_complex_lit
+                    } else if self.types.real_width(rt) == Some(RealWidth::F32)
                         || self.types.real_width(it) == Some(RealWidth::F32)
                     {
                         self.types.ty_complex
@@ -2622,33 +3413,14 @@ impl Sema {
                 };
                 (ConstVal::Real(n as f64), ty)
             }
-            Builtin::Val => {
+            Builtin::Val | Builtin::SysCast => {
                 if args.len() != 2 {
-                    self.error(ErrorKind::Semantic, span, "VAL expects 2 arguments");
+                    self.error(ErrorKind::Semantic, span, "VAL/CAST expects 2 arguments");
                     return (ConstVal::Int(0), self.types.ty_error);
                 }
                 let dst = self.resolve_type_arg(unit, args[0]);
                 let (v, _) = self.eval_const_expr(unit, args[1]);
-                if self.types.is_real(dst) {
-                    let r = match v {
-                        ConstVal::Real(r) => r,
-                        ConstVal::Int(n) => n as f64,
-                        _ => 0.0,
-                    };
-                    (ConstVal::Real(r), dst)
-                } else if self.types.base_type(dst) == self.types.ty_char {
-                    let n = self.const_to_ord(&v, span);
-                    (ConstVal::Char(n as u32), dst)
-                } else if self.types.base_type(dst) == self.types.ty_boolean {
-                    let n = self.const_to_ord(&v, span);
-                    (ConstVal::Bool(n != 0), dst)
-                } else {
-                    let n = match v {
-                        ConstVal::Real(r) => r as i128,
-                        other => self.const_to_ord(&other, span),
-                    };
-                    (ConstVal::Int(n), dst)
-                }
+                self.eval_const_cast(dst, v, span)
             }
             Builtin::Length => {
                 if args.len() != 1 {
@@ -2658,6 +3430,14 @@ impl Sema {
                 let (v, _) = self.eval_const_expr(unit, args[0]);
                 match v {
                     ConstVal::String(s) => (ConstVal::Int(s.len() as i128), self.types.ty_cardinal),
+                    ConstVal::Char(c) => (
+                        ConstVal::Int(if c == 0 { 0 } else { 1 }),
+                        self.types.ty_cardinal,
+                    ),
+                    ConstVal::Aggregate(bytes) => {
+                        let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                        (ConstVal::Int(len as i128), self.types.ty_cardinal)
+                    }
                     _ => {
                         self.error(
                             ErrorKind::Type,
@@ -2668,6 +3448,58 @@ impl Sema {
                     }
                 }
             }
+            Builtin::SysRotate | Builtin::SysShift => {
+                if args.len() != 2 {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "SYSTEM.ROTATE/SHIFT expects 2 arguments",
+                    );
+                    return (ConstVal::Set(0), self.types.ty_bitset);
+                }
+                let (sv, sty) = self.eval_const_expr(unit, args[0]);
+                let (nv, _) = self.eval_const_expr(unit, args[1]);
+                let shift = self.const_to_ord(&nv, span) as i64;
+                let (lo, hi, words) = self.types.set_info(sty).unwrap_or((0, 63, 1));
+                let nbits = (hi - lo + 1).max(1) as usize;
+                let src_words: Vec<u64> = match sv {
+                    ConstVal::Set(w) => alloc::vec![w],
+                    ConstVal::WideSet(ws) => ws,
+                    _ => {
+                        self.error(
+                            ErrorKind::Type,
+                            span,
+                            "SYSTEM.ROTATE/SHIFT expects a SET constant",
+                        );
+                        return (ConstVal::Set(0), sty);
+                    }
+                };
+                let mut out = alloc::vec![0u64; words as usize];
+                let get_bit = |i: usize| -> bool {
+                    ((src_words.get(i / 64).copied().unwrap_or(0) >> (i % 64)) & 1) != 0
+                };
+                let is_rot = b == Builtin::SysRotate;
+                for dst_i in 0..nbits {
+                    let src_i = if is_rot {
+                        let m = nbits as i64;
+                        (((dst_i as i64) - shift).rem_euclid(m)) as usize
+                    } else {
+                        let s = (dst_i as i64) - shift;
+                        if s < 0 || s >= nbits as i64 {
+                            continue;
+                        }
+                        s as usize
+                    };
+                    if get_bit(src_i) {
+                        out[dst_i / 64] |= 1u64 << (dst_i % 64);
+                    }
+                }
+                if words == 1 {
+                    (ConstVal::Set(out[0]), sty)
+                } else {
+                    (ConstVal::WideSet(out), sty)
+                }
+            }
             _ => {
                 self.error(
                     ErrorKind::Semantic,
@@ -2676,6 +3508,65 @@ impl Sema {
                 );
                 (ConstVal::Int(0), self.types.ty_error)
             }
+        }
+    }
+
+    fn eval_const_cast(&mut self, dst: M2TypeId, v: ConstVal, span: Span) -> (ConstVal, M2TypeId) {
+        if self.types.is_real(dst) {
+            let r = match v {
+                ConstVal::Real(r) => r,
+                ConstVal::Int(n) => n as f64,
+                ConstVal::Set(bits) => {
+                    if self.types.real_width(dst) == Some(RealWidth::F32) {
+                        f32::from_bits(bits as u32) as f64
+                    } else {
+                        f64::from_bits(bits)
+                    }
+                }
+                _ => 0.0,
+            };
+            (ConstVal::Real(r), dst)
+        } else if self.types.base_type(dst) == self.types.ty_char {
+            let n = match v {
+                ConstVal::Set(bits) => bits as i128,
+                other => self.const_to_ord(&other, span),
+            };
+            (ConstVal::Char(n as u32), dst)
+        } else if self.types.base_type(dst) == self.types.ty_boolean {
+            let n = match v {
+                ConstVal::Set(bits) => bits as i128,
+                other => self.const_to_ord(&other, span),
+            };
+            (ConstVal::Bool(n != 0), dst)
+        } else if let Some((lo, hi, words)) = self.types.set_info(dst) {
+            let bits = match v {
+                ConstVal::Set(b) => b,
+                ConstVal::Int(n) => n as u64,
+                ConstVal::Char(c) => c as u64,
+                ConstVal::Bool(b) => u64::from(b),
+                ConstVal::Real(r) => {
+                    if (hi - lo + 1) <= 32 {
+                        (r as f32).to_bits() as u64
+                    } else {
+                        r.to_bits()
+                    }
+                }
+                _ => 0,
+            };
+            if words == 1 {
+                (ConstVal::Set(bits), dst)
+            } else {
+                let mut ws = alloc::vec![0u64; words as usize];
+                ws[0] = bits;
+                (ConstVal::WideSet(ws), dst)
+            }
+        } else {
+            let n = match v {
+                ConstVal::Real(r) => r as i128,
+                ConstVal::Set(bits) => bits as i128,
+                other => self.const_to_ord(&other, span),
+            };
+            (ConstVal::Int(n), dst)
         }
     }
 
@@ -2694,6 +3585,7 @@ impl Sema {
             return (cv, tid);
         }
         match self.types.get(resolved).kind {
+            M2TypeKind::Set { base, .. } => self.eval_min_max(base, is_max, span),
             M2TypeKind::Real(RealWidth::F32) => {
                 let v = if is_max {
                     f32::MAX as f64
@@ -2705,10 +3597,6 @@ impl Sema {
             M2TypeKind::Real(RealWidth::F64) => {
                 let v = if is_max { f64::MAX } else { f64::MIN };
                 (ConstVal::Real(v), tid)
-            }
-            M2TypeKind::Set { low, high, .. } => {
-                let v = if is_max { high } else { low };
-                (ConstVal::Int(v), self.types.ty_cardinal)
             }
             _ => {
                 self.error(
@@ -3075,7 +3963,23 @@ impl Sema {
                 let target = self.check_arg_lvalue(unit, args[0])?;
                 let amount = args.get(1).map(|&a| {
                     let e = self.check_expr(unit, a, Some(self.types.ty_longint));
-                    self.coerce(e, self.types.ty_longint)
+                    if self.types.is_pointer(target.ty) && self.types.is_pointer(e.ty) {
+                        let from = e.ty;
+                        let line = e.line;
+                        let span = e.span;
+                        TypedExpr {
+                            kind: TypedExprKind::Convert {
+                                expr: Box::new(e),
+                                from,
+                                to: self.types.ty_longint,
+                            },
+                            ty: self.types.ty_longint,
+                            line,
+                            span,
+                        }
+                    } else {
+                        self.coerce(e, self.types.ty_longint)
+                    }
                 });
                 if b == Builtin::Inc {
                     TypedStmtKind::Inc { target, amount }
@@ -3690,69 +4594,134 @@ impl Sema {
         is_var: bool,
     ) -> TypedArg {
         let ast_expr = unit.expr(arg_id);
+        let exp_res = self.types.resolve_opaque(expected_elem);
         if !is_var
             && expected_dims == 1
-            && self.types.base_type(expected_elem) == self.types.ty_char
+            && (self.types.base_type(expected_elem) == self.types.ty_char
+                || exp_res == self.types.ty_byte
+                || exp_res == self.types.ty_word)
         {
             let const_str = match &ast_expr.kind {
                 ExprKind::String { value, .. } => Some(value.clone()),
-                ExprKind::Char(c) => {
+                ExprKind::Char(c) if self.types.base_type(expected_elem) == self.types.ty_char => {
                     let mut s = String::new();
                     if let Some(ch) = char::from_u32(*c) {
                         s.push(ch);
                     }
                     Some(s)
                 }
-                ExprKind::Designator(d) => d
-                    .clone()
-                    .into_qual_ident()
-                    .ok()
-                    .and_then(|q| self.lookup_qual_silent(&q))
-                    .and_then(|sym| match sym {
-                        Sym::Const {
-                            val: ConstVal::String(s),
-                            ..
-                        } => Some(s),
-                        Sym::Const {
-                            val: ConstVal::Char(c),
-                            ..
-                        } => {
-                            let mut s = String::new();
-                            if let Some(ch) = char::from_u32(c) {
-                                s.push(ch);
+                ExprKind::Designator(d) => d.clone().into_qual_ident().ok().and_then(|q| {
+                    if let Some(sym) = self.lookup_qual_silent(&q) {
+                        match sym {
+                            Sym::Const {
+                                val: ConstVal::String(s),
+                                ..
+                            } => Some(s),
+                            Sym::Const {
+                                val: ConstVal::Char(c),
+                                ..
+                            } if self.types.base_type(expected_elem) == self.types.ty_char => {
+                                let mut s = String::new();
+                                if let Some(ch) = char::from_u32(c) {
+                                    s.push(ch);
+                                }
+                                Some(s)
                             }
-                            Some(s)
+                            _ => None,
                         }
-                        _ => None,
-                    }),
+                    } else if let Some((ConstVal::String(s), _)) =
+                        self.lookup_magic_const(unit, &q, d.span)
+                    {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                }),
                 _ => None,
             };
             if let Some(value) = const_str {
-                let high = if value.is_empty() {
-                    0
+                let unit_sz = self.types.get(expected_elem).size.max(1);
+                let byte_len = if exp_res == self.types.ty_byte || exp_res == self.types.ty_word {
+                    value.len() as u64 + 1
+                } else if value.is_empty() {
+                    1
                 } else {
-                    value.len() as u64 - 1
+                    value.len() as u64
                 };
+                let count = (byte_len / unit_sz).max(1);
                 return TypedArg::OpenArray {
                     source: OpenArraySource::StringLit(value),
-                    dims: alloc::vec![OpenDimLen::Const(high)],
+                    dims: alloc::vec![OpenDimLen::Const(count - 1)],
                     elem_ty: expected_elem,
                     is_var,
                 };
             }
         }
-        if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
+        let lval_opt = if is_var {
+            self.check_arg_lvalue(unit, arg_id)
+        } else if let ExprKind::Designator(d) = &ast_expr.kind {
+            let is_scalar_const = d
+                .clone()
+                .into_qual_ident()
+                .ok()
+                .and_then(|q| self.lookup_qual_silent(&q))
+                .is_some_and(|sym| {
+                    matches!(
+                        sym,
+                        Sym::Const {
+                            val: ConstVal::Int(_)
+                                | ConstVal::Real(_)
+                                | ConstVal::Char(_)
+                                | ConstVal::Bool(_)
+                                | ConstVal::Set(_)
+                                | ConstVal::Nil,
+                            ..
+                        }
+                    )
+                });
+            if is_scalar_const {
+                None
+            } else {
+                self.check_lvalue(unit, d)
+            }
+        } else {
+            None
+        };
+        if let Some(lv) = lval_opt {
             let lv_ty = self.types.resolve_opaque(lv.ty);
             match self.types.get(lv_ty).kind.clone() {
                 M2TypeKind::OpenArray { dims, elem } => {
-                    if dims != expected_dims || !self.types.same_type(elem, expected_elem) {
-                        self.error(
-                            ErrorKind::Type,
-                            lv.span,
-                            "open array argument type mismatch",
-                        );
-                    }
                     let dim_lens = self.open_array_dims_of(&lv, dims);
+                    if dims == expected_dims && self.types.same_type(elem, expected_elem) {
+                        return TypedArg::OpenArray {
+                            source: OpenArraySource::OpenParam(lv),
+                            dims: dim_lens,
+                            elem_ty: expected_elem,
+                            is_var,
+                        };
+                    }
+                    if expected_dims == 1
+                        && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
+                    {
+                        let et = self.types.get(self.types.resolve_opaque(elem));
+                        let elem_stride = et.size.next_multiple_of(et.align.max(1)).max(1);
+                        let unit_size = self.types.get(expected_elem).size.max(1);
+                        return TypedArg::OpenArray {
+                            source: OpenArraySource::OpenParam(lv),
+                            dims: alloc::vec![OpenDimLen::ByteHigh(Box::new(ByteHighInfo {
+                                dims: dim_lens,
+                                elem_stride,
+                                unit_size,
+                            }))],
+                            elem_ty: expected_elem,
+                            is_var,
+                        };
+                    }
+                    self.error(
+                        ErrorKind::Type,
+                        lv.span,
+                        "open array argument type mismatch",
+                    );
                     return TypedArg::OpenArray {
                         source: OpenArraySource::OpenParam(lv),
                         dims: dim_lens,
@@ -3777,7 +4746,6 @@ impl Sema {
                             break;
                         }
                     }
-                    let exp_res = self.types.resolve_opaque(expected_elem);
                     if !self.types.same_type(cur, expected_elem) {
                         if expected_dims == 1
                             && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
@@ -3802,8 +4770,7 @@ impl Sema {
                 }
                 _ => {
                     if expected_dims == 1
-                        && (self.types.resolve_opaque(expected_elem) == self.types.ty_byte
-                            || self.types.resolve_opaque(expected_elem) == self.types.ty_word)
+                        && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
                     {
                         let unit_sz = self.types.get(expected_elem).size.max(1);
                         let count = (self.types.get(lv_ty).size / unit_sz).max(1);
@@ -3815,6 +4782,87 @@ impl Sema {
                         };
                     }
                 }
+            }
+        } else if !is_var {
+            let expr = self.check_expr(unit, arg_id, None);
+            let mat_ty = self.types.materialize_lit(expr.ty);
+            let expr = self.coerce(expr, mat_ty);
+            let ety = self.types.resolve_opaque(expr.ty);
+            if expected_dims == 1
+                && (self.types.base_type(expected_elem) == self.types.ty_char
+                    || exp_res == self.types.ty_byte
+                    || exp_res == self.types.ty_word)
+                && let TypedExprKind::String(value) = expr.kind
+            {
+                let unit_sz = self.types.get(expected_elem).size.max(1);
+                let byte_len = if exp_res == self.types.ty_byte || exp_res == self.types.ty_word {
+                    value.len() as u64 + 1
+                } else if value.is_empty() {
+                    1
+                } else {
+                    value.len() as u64
+                };
+                let count = (byte_len / unit_sz).max(1);
+                return TypedArg::OpenArray {
+                    source: OpenArraySource::StringLit(value),
+                    dims: alloc::vec![OpenDimLen::Const(count - 1)],
+                    elem_ty: expected_elem,
+                    is_var,
+                };
+            }
+            match self.types.get(ety).kind.clone() {
+                M2TypeKind::Array { .. } => {
+                    let mut cur = ety;
+                    let mut dim_lens = Vec::new();
+                    for _ in 0..expected_dims {
+                        if let M2TypeKind::Array { len, elem, .. } = self.types.get(cur).kind {
+                            dim_lens.push(OpenDimLen::Const(len.saturating_sub(1)));
+                            cur = self.types.resolve_opaque(elem);
+                        } else {
+                            self.error(
+                                ErrorKind::Type,
+                                expr.span,
+                                "array argument has fewer dimensions than open array parameter",
+                            );
+                            dim_lens.push(OpenDimLen::Const(0));
+                            break;
+                        }
+                    }
+                    if !self.types.same_type(cur, expected_elem) {
+                        if expected_dims == 1
+                            && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word)
+                        {
+                            let unit_sz = self.types.get(expected_elem).size.max(1);
+                            let count = (self.types.get(ety).size / unit_sz).max(1);
+                            dim_lens = alloc::vec![OpenDimLen::Const(count - 1)];
+                        } else {
+                            self.error(
+                                ErrorKind::Type,
+                                expr.span,
+                                "array element type does not match open array parameter",
+                            );
+                        }
+                    }
+                    return TypedArg::OpenArray {
+                        source: OpenArraySource::TempExpr(Box::new(expr)),
+                        dims: dim_lens,
+                        elem_ty: expected_elem,
+                        is_var,
+                    };
+                }
+                _ if expected_dims == 1
+                    && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word) =>
+                {
+                    let unit_sz = self.types.get(expected_elem).size.max(1);
+                    let count = (self.types.get(ety).size / unit_sz).max(1);
+                    return TypedArg::OpenArray {
+                        source: OpenArraySource::TempExpr(Box::new(expr)),
+                        dims: alloc::vec![OpenDimLen::Const(count - 1)],
+                        elem_ty: expected_elem,
+                        is_var,
+                    };
+                }
+                _ => {}
             }
         }
         self.error(
@@ -3925,31 +4973,49 @@ impl Sema {
                     return None;
                 }
             };
-            while let Sym::Module(mid) = sym {
+            while matches!(sym, Sym::Module(_) | Sym::SelfModule) {
                 if let Some(Selector::Field(f)) = d.selectors.get(sel_start) {
                     sel_start += 1;
-                    match self.modules[mid].items.get(&f.name) {
-                        Some(next) => sym = next.clone(),
-                        None => {
-                            self.error(
-                                ErrorKind::Name,
-                                f.span,
-                                format!(
-                                    "module '{}' does not export '{}'",
-                                    self.modules[mid].name, f.name
-                                ),
-                            );
-                            return None;
-                        }
+                    match sym {
+                        Sym::Module(mid) => match self.modules[mid].items.get(&f.name) {
+                            Some(next) => sym = next.clone(),
+                            None => {
+                                self.error(
+                                    ErrorKind::Name,
+                                    f.span,
+                                    format!(
+                                        "module '{}' does not export '{}'",
+                                        self.modules[mid].name, f.name
+                                    ),
+                                );
+                                return None;
+                            }
+                        },
+                        Sym::SelfModule => match self.scopes.first().and_then(|s| s.get(&f.name)) {
+                            Some(next) if !matches!(next, Sym::SelfModule) => sym = next.clone(),
+                            _ => {
+                                self.error(
+                                    ErrorKind::Name,
+                                    f.span,
+                                    format!(
+                                        "module '{}' does not declare '{}'",
+                                        d.base.name, f.name
+                                    ),
+                                );
+                                return None;
+                            }
+                        },
+                        _ => unreachable!(),
                     }
                 } else {
+                    let mod_name = match sym {
+                        Sym::Module(mid) => self.modules[mid].name.as_str(),
+                        _ => d.base.name.as_str(),
+                    };
                     self.error(
                         ErrorKind::Semantic,
                         d.span,
-                        format!(
-                            "module '{}' cannot be used as a variable",
-                            self.modules[mid].name
-                        ),
+                        format!("module '{mod_name}' cannot be used as a variable"),
                     );
                     return None;
                 }
@@ -4232,7 +5298,12 @@ impl Sema {
             }
             Selector::Deref { span } => {
                 let ptr_ty = self.types.resolve_opaque(lv.ty);
-                if let M2TypeKind::Pointer { target } = self.types.get(ptr_ty).kind {
+                let target_opt = match self.types.get(ptr_ty).kind {
+                    M2TypeKind::Pointer { target } => Some(target),
+                    M2TypeKind::Address => Some(self.types.ty_byte),
+                    _ => None,
+                };
+                if let Some(target) = target_opt {
                     let new_span = lv.span.merge(*span);
                     let ptr_expr = TypedExpr {
                         line: lv.line,
@@ -4380,6 +5451,17 @@ impl Sema {
                                 line,
                                 span: expr.span,
                             }
+                        } else if self.types.is_set(inner.ty) {
+                            let ty = inner.ty;
+                            TypedExpr {
+                                kind: TypedExprKind::Unary {
+                                    op: TypedUnaryOp::SetComplement,
+                                    operand: Box::new(inner),
+                                },
+                                ty,
+                                line,
+                                span: expr.span,
+                            }
                         } else {
                             self.error(
                                 ErrorKind::Type,
@@ -4425,47 +5507,49 @@ impl Sema {
             })
         });
         if !in_with {
-            if let Ok(q) = d.clone().into_qual_ident()
-                && let Some(sym) = self.lookup_qual_silent(&q)
-            {
-                match sym {
-                    Sym::Const { val, ty } => {
-                        return self.const_to_expr(val, ty, d.span, line);
-                    }
-                    Sym::Proc(pid) => {
-                        let (is_local, sig) = {
-                            let p = &self.procs[pid.index()];
-                            (
-                                p.depth > 0,
-                                ProcSig {
-                                    params: p
-                                        .params
-                                        .iter()
-                                        .map(|pv| ParamSig {
-                                            is_var: pv.is_var,
-                                            ty: pv.ty,
-                                        })
-                                        .collect(),
-                                    return_type: p.return_type,
-                                },
-                            )
-                        };
-                        if is_local {
-                            self.error(
-                                ErrorKind::Semantic,
-                                d.span,
-                                "local procedure cannot be used as a procedure value",
-                            );
+            if let Ok(q) = d.clone().into_qual_ident() {
+                if let Some(sym) = self.lookup_qual_silent(&q) {
+                    match sym {
+                        Sym::Const { val, ty } => {
+                            return self.const_to_expr(val, ty, d.span, line);
                         }
-                        let pty = self.types.add(M2TypeKind::Procedure(sig), 8, 8);
-                        return TypedExpr {
-                            kind: TypedExprKind::ProcAddr(pid),
-                            ty: pty,
-                            line,
-                            span: d.span,
-                        };
+                        Sym::Proc(pid) => {
+                            let (is_local, sig) = {
+                                let p = &self.procs[pid.index()];
+                                (
+                                    p.depth > 0,
+                                    ProcSig {
+                                        params: p
+                                            .params
+                                            .iter()
+                                            .map(|pv| ParamSig {
+                                                is_var: pv.is_var,
+                                                ty: pv.ty,
+                                            })
+                                            .collect(),
+                                        return_type: p.return_type,
+                                    },
+                                )
+                            };
+                            if is_local {
+                                self.error(
+                                    ErrorKind::Semantic,
+                                    d.span,
+                                    "local procedure cannot be used as a procedure value",
+                                );
+                            }
+                            let pty = self.types.add(M2TypeKind::Procedure(sig), 8, 8);
+                            return TypedExpr {
+                                kind: TypedExprKind::ProcAddr(pid),
+                                ty: pty,
+                                line,
+                                span: d.span,
+                            };
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                } else if let Some((val, ty)) = self.lookup_magic_const(unit, &q, d.span) {
+                    return self.const_to_expr(val, ty, d.span, line);
                 }
             }
             // Check for selectors applied to a CONST aggregate or CONST string
@@ -4474,12 +5558,24 @@ impl Sema {
                 && let Some(mut sym) = self.lookup(&d.base.name)
             {
                 let mut sel_start = 0usize;
-                while let Sym::Module(mid) = sym {
-                    if let Some(Selector::Field(f)) = d.selectors.get(sel_start)
-                        && let Some(next) = self.modules[mid].items.get(&f.name)
-                    {
-                        sel_start += 1;
-                        sym = next.clone();
+                while matches!(sym, Sym::Module(_) | Sym::SelfModule) {
+                    if let Some(Selector::Field(f)) = d.selectors.get(sel_start) {
+                        let next_opt = match sym {
+                            Sym::Module(mid) => self.modules[mid].items.get(&f.name).cloned(),
+                            Sym::SelfModule => self
+                                .scopes
+                                .first()
+                                .and_then(|s| s.get(&f.name))
+                                .filter(|s| !matches!(s, Sym::SelfModule))
+                                .cloned(),
+                            _ => None,
+                        };
+                        if let Some(next) = next_opt {
+                            sel_start += 1;
+                            sym = next;
+                        } else {
+                            break;
+                        }
                     } else {
                         break;
                     }
@@ -4565,10 +5661,69 @@ impl Sema {
         for part in &q.parts[1..] {
             match cur {
                 Sym::Module(mid) => cur = self.modules[mid].items.get(&part.name)?.clone(),
+                Sym::SelfModule => {
+                    let next = self.scopes.first()?.get(&part.name)?;
+                    if matches!(next, Sym::SelfModule) {
+                        return None;
+                    }
+                    cur = next.clone();
+                }
                 _ => return None,
             }
         }
         Some(cur)
+    }
+
+    fn lookup_magic_const(
+        &mut self,
+        unit: &CompilationUnit,
+        q: &QualIdent,
+        span: Span,
+    ) -> Option<(ConstVal, M2TypeId)> {
+        if q.parts.len() != 1 {
+            return None;
+        }
+        match q.parts[0].name.as_str() {
+            "__LINE__" => {
+                let lc = unit.line_map.line_col_bytes(span.start);
+                Some((ConstVal::Int(lc.line as i128), self.types.ty_cardinal))
+            }
+            "__COLUMN__" => {
+                let lc = unit.line_map.line_col_bytes(span.start);
+                Some((ConstVal::Int(lc.col as i128), self.types.ty_cardinal))
+            }
+            "__FILE__" => {
+                let name = match &unit.kind {
+                    UnitKind::Program(m) | UnitKind::Implementation(m) => m.name.name.clone(),
+                    UnitKind::Definition(d) => d.name.name.clone(),
+                };
+                let ty = self.types.add(
+                    M2TypeKind::StringLit {
+                        len: name.len() as u64,
+                    },
+                    name.len() as u64 + 1,
+                    1,
+                );
+                Some((ConstVal::String(name), ty))
+            }
+            "__FUNCTION__" => {
+                let name = self
+                    .proc_stack
+                    .last()
+                    .map(|p| self.procs[p.id.index()].name.clone())
+                    .or_else(|| self.prefix_stack.last().cloned())
+                    .unwrap_or_default();
+                let ty = self.types.add(
+                    M2TypeKind::StringLit {
+                        len: name.len() as u64,
+                    },
+                    name.len() as u64 + 1,
+                    1,
+                );
+                Some((ConstVal::String(name), ty))
+            }
+            _ => None,
+        }
     }
 
     fn const_to_expr(&self, val: ConstVal, ty: M2TypeId, span: Span, line: u32) -> TypedExpr {
@@ -4576,6 +5731,27 @@ impl Sema {
             ConstVal::Int(n) => TypedExprKind::Int(n),
             ConstVal::Real(r) => TypedExprKind::Real(r),
             ConstVal::Complex(re, im) => {
+                if ty == self.types.ty_complex_lit {
+                    return TypedExpr {
+                        kind: TypedExprKind::ComplexCtor {
+                            re: Box::new(TypedExpr {
+                                kind: TypedExprKind::Real(re),
+                                ty: self.types.ty_real_lit,
+                                line,
+                                span,
+                            }),
+                            im: Box::new(TypedExpr {
+                                kind: TypedExprKind::Real(im),
+                                ty: self.types.ty_real_lit,
+                                line,
+                                span,
+                            }),
+                        },
+                        ty,
+                        line,
+                        span,
+                    };
+                }
                 let mut bytes = Vec::new();
                 match self.types.complex_width(ty) {
                     Some(RealWidth::F32) => {
@@ -4743,14 +5919,38 @@ impl Sema {
             }
             Builtin::Cmplx => {
                 let (cty, comp_ty, re_arg, im_arg) = if args.len() == 2 {
-                    let exp_w = expected.and_then(|t| self.types.complex_width(t));
-                    let hint = exp_w.map(|w| match w {
+                    let exp_concrete = expected.and_then(|t| {
+                        match self.types.get(self.types.resolve_opaque(t)).kind {
+                            M2TypeKind::Complex(w) => Some(w),
+                            _ => None,
+                        }
+                    });
+                    let hint = exp_concrete.map(|w| match w {
                         RealWidth::F32 => self.types.ty_real,
                         RealWidth::F64 => self.types.ty_longreal,
                     });
                     let re0 = self.check_expr(unit, args[0], hint);
                     let im0 = self.check_expr(unit, args[1], hint);
-                    let w = if let Some(w) = exp_w {
+                    let r_lit = matches!(
+                        self.types.get(re0.ty).kind,
+                        M2TypeKind::IntLit | M2TypeKind::RealLit
+                    );
+                    let i_lit = matches!(
+                        self.types.get(im0.ty).kind,
+                        M2TypeKind::IntLit | M2TypeKind::RealLit
+                    );
+                    if exp_concrete.is_none() && r_lit && i_lit {
+                        return TypedExpr {
+                            kind: TypedExprKind::ComplexCtor {
+                                re: Box::new(re0),
+                                im: Box::new(im0),
+                            },
+                            ty: self.types.ty_complex_lit,
+                            line,
+                            span,
+                        };
+                    }
+                    let w = if let Some(w) = exp_concrete {
                         w
                     } else if self.types.real_width(re0.ty) == Some(RealWidth::F32)
                         || self.types.real_width(im0.ty) == Some(RealWidth::F32)
@@ -4901,10 +6101,10 @@ impl Sema {
             }
             Builtin::Min | Builtin::Max => {
                 if args.len() != 1 {
-                    self.error(ErrorKind::Semantic, span, "MIN/MAX expects 1 type argument");
+                    self.error(ErrorKind::Semantic, span, "MIN/MAX expects 1 argument");
                     return err(self.types.ty_error);
                 }
-                let tid = self.resolve_type_arg(unit, args[0]);
+                let tid = self.resolve_type_or_var_type(unit, args[0]);
                 let (v, ty) = self.eval_min_max(tid, b == Builtin::Max, span);
                 self.const_to_expr(v, ty, span, line)
             }
@@ -4916,6 +6116,63 @@ impl Sema {
                         "SIZE/TSIZE/TBITSIZE expects 1 argument",
                     );
                     return err(self.types.ty_cardinal);
+                }
+                if b == Builtin::Size
+                    && let ExprKind::Designator(d) = &unit.expr(args[0]).kind
+                    && d.clone()
+                        .into_qual_ident()
+                        .ok()
+                        .and_then(|q| self.lookup_qual_silent(&q))
+                        .is_none_or(|sym| !matches!(sym, Sym::Type(_)))
+                    && let Some(lv) = self.check_lvalue(unit, d)
+                {
+                    let lv_ty = self.types.resolve_opaque(lv.ty);
+                    if let M2TypeKind::OpenArray { dims, elem } = self.types.get(lv_ty).kind {
+                        let dim_lens = self.open_array_dims_of(&lv, dims);
+                        let et = self.types.get(self.types.resolve_opaque(elem));
+                        let elem_stride = et.size.next_multiple_of(et.align.max(1)).max(1);
+                        let mut acc = TypedExpr {
+                            kind: TypedExprKind::Int(elem_stride as i128),
+                            ty: self.types.ty_cardinal,
+                            line,
+                            span,
+                        };
+                        for dim in dim_lens {
+                            let hi = TypedExpr {
+                                kind: TypedExprKind::OpenHigh(dim),
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                            let one = TypedExpr {
+                                kind: TypedExprKind::Int(1),
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                            let len_e = TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: TypedBinaryOp::IntAdd,
+                                    lhs: Box::new(hi),
+                                    rhs: Box::new(one),
+                                },
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                            acc = TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: TypedBinaryOp::IntMul,
+                                    lhs: Box::new(acc),
+                                    rhs: Box::new(len_e),
+                                },
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                        }
+                        return acc;
+                    }
                 }
                 let tid = self.resolve_type_or_var_type(unit, args[0]);
                 let sz = self.types.get(tid).size;
@@ -4936,7 +6193,44 @@ impl Sema {
                     self.error(ErrorKind::Semantic, span, "HIGH expects 1 array argument");
                     return err(self.types.ty_cardinal);
                 }
-                if let Some(lv) = self.check_arg_lvalue(unit, args[0]) {
+                let is_const_root = if let ExprKind::Designator(d) = &unit.expr(args[0]).kind {
+                    let mut sym = self.lookup(&d.base.name);
+                    let mut sel_idx = 0usize;
+                    while let Some(Sym::Module(mid)) = sym {
+                        if let Some(Selector::Field(f)) = d.selectors.get(sel_idx) {
+                            sym = self.modules[mid].items.get(&f.name).cloned();
+                            sel_idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    matches!(sym, Some(Sym::Const { .. }))
+                } else {
+                    true
+                };
+                if is_const_root {
+                    let e = self.check_expr(unit, args[0], None);
+                    let ety = self.types.resolve_opaque(e.ty);
+                    match self.types.get(ety).kind {
+                        M2TypeKind::Array { len, .. } => {
+                            return TypedExpr {
+                                kind: TypedExprKind::Int(len.saturating_sub(1) as i128),
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                        }
+                        M2TypeKind::StringLit { len } => {
+                            return TypedExpr {
+                                kind: TypedExprKind::Int(len.saturating_sub(1) as i128),
+                                ty: self.types.ty_cardinal,
+                                line,
+                                span,
+                            };
+                        }
+                        _ => {}
+                    }
+                } else if let Some(lv) = self.check_arg_lvalue(unit, args[0]) {
                     let lv_ty = self.types.resolve_opaque(lv.ty);
                     match self.types.get(lv_ty).kind {
                         M2TypeKind::Array { len, .. } => {
@@ -5059,6 +6353,62 @@ impl Sema {
                     self.error(ErrorKind::Semantic, span, "SYSTEM.ADR expects 1 argument");
                     return err(self.types.ty_address);
                 }
+                if let ExprKind::String { value, .. } = &unit.expr(args[0]).kind {
+                    return TypedExpr {
+                        kind: TypedExprKind::String(value.clone()),
+                        ty: self.types.ty_address,
+                        line,
+                        span,
+                    };
+                }
+                if let ExprKind::Designator(d) = &unit.expr(args[0]).kind
+                    && let Ok(q) = d.clone().into_qual_ident()
+                {
+                    if let Some(sym) = self.lookup_qual_silent(&q) {
+                        match sym {
+                            Sym::Proc(pid) => {
+                                return TypedExpr {
+                                    kind: TypedExprKind::ProcAddr(pid),
+                                    ty: self.types.ty_address,
+                                    line,
+                                    span,
+                                };
+                            }
+                            Sym::Const {
+                                val: ConstVal::String(s),
+                                ..
+                            } => {
+                                return TypedExpr {
+                                    kind: TypedExprKind::String(s),
+                                    ty: self.types.ty_address,
+                                    line,
+                                    span,
+                                };
+                            }
+                            Sym::Const {
+                                val: ConstVal::Aggregate(bytes),
+                                ..
+                            } => {
+                                return TypedExpr {
+                                    kind: TypedExprKind::ConstAggregate(bytes),
+                                    ty: self.types.ty_address,
+                                    line,
+                                    span,
+                                };
+                            }
+                            _ => {}
+                        }
+                    } else if let Some((ConstVal::String(s), _)) =
+                        self.lookup_magic_const(unit, &q, d.span)
+                    {
+                        return TypedExpr {
+                            kind: TypedExprKind::String(s),
+                            ty: self.types.ty_address,
+                            line,
+                            span,
+                        };
+                    }
+                }
                 match self.check_arg_lvalue(unit, args[0]) {
                     Some(lv) => TypedExpr {
                         kind: TypedExprKind::AddrOf(Box::new(lv)),
@@ -5179,12 +6529,12 @@ impl Sema {
                 let shift = self.coerce(shift, self.types.ty_integer);
                 let sty = s.ty;
                 let bits = match self.types.set_info(sty) {
-                    Some((lo, hi, 1)) => (hi - lo + 1).clamp(1, 64) as u32,
+                    Some((lo, hi, _)) => (hi - lo + 1).max(1) as u32,
                     _ => {
                         self.error(
                             ErrorKind::Type,
                             s.span,
-                            "SYSTEM.ROTATE/SHIFT expects a packed/scalar set operand (<= 64 elements)",
+                            "SYSTEM.ROTATE/SHIFT expects a SET operand",
                         );
                         64
                     }
@@ -5332,6 +6682,16 @@ impl Sema {
                 elem_stride,
                 ..
             } => {
+                let is_char_arr = self.types.base_type(elem) == self.types.ty_char;
+                if is_char_arr
+                    && elements.len() == 1
+                    && let ConstructorElement::Single(e_id) = elements[0]
+                {
+                    let val = self.check_expr(unit, e_id, None);
+                    if matches!(self.types.get(val.ty).kind, M2TypeKind::StringLit { .. }) {
+                        return self.coerce(val, target_ty);
+                    }
+                }
                 let mut tels = Vec::new();
                 let mut total = 0u64;
                 for el in elements {
@@ -5361,9 +6721,42 @@ impl Sema {
                         }
                     };
                     let val = self.check_expr(unit, e_id, Some(elem));
+                    if is_char_arr
+                        && let TypedExprKind::String(ref s) = val.kind
+                        && !s.is_empty()
+                    {
+                        let slen = s.len() as u64;
+                        for _ in 0..count {
+                            for &b in s.as_bytes() {
+                                tels.push((
+                                    TypedExpr {
+                                        kind: TypedExprKind::Char(u32::from(b)),
+                                        ty: elem,
+                                        line: val.line,
+                                        span: val.span,
+                                    },
+                                    1,
+                                ));
+                            }
+                        }
+                        total += count * slen;
+                        continue;
+                    }
                     let val = self.coerce(val, elem);
                     tels.push((val, count));
                     total += count;
+                }
+                if is_char_arr && total < len {
+                    tels.push((
+                        TypedExpr {
+                            kind: TypedExprKind::Char(0),
+                            ty: elem,
+                            line,
+                            span,
+                        },
+                        len - total,
+                    ));
+                    total = len;
                 }
                 if total != len {
                     self.error(
@@ -5471,17 +6864,47 @@ impl Sema {
             };
         }
 
+        if op == BinaryOp::Add {
+            let str_part = |e: &TypedExpr| -> Option<(String, bool)> {
+                match &e.kind {
+                    TypedExprKind::String(s) => Some((s.clone(), true)),
+                    TypedExprKind::Char(c) => {
+                        let mut s = String::new();
+                        if let Some(ch) = char::from_u32(*c) {
+                            s.push(ch);
+                        }
+                        Some((s, false))
+                    }
+                    _ => None,
+                }
+            };
+            if let (Some((ls, l_is_str)), Some((rs, r_is_str))) = (str_part(&lhs), str_part(&rhs))
+                && (l_is_str || r_is_str)
+            {
+                let mut combined = ls;
+                combined.push_str(&rs);
+                let len = combined.len() as u64;
+                let sty = self.types.add(M2TypeKind::StringLit { len }, len + 1, 1);
+                return TypedExpr {
+                    kind: TypedExprKind::String(combined),
+                    ty: sty,
+                    line,
+                    span,
+                };
+            }
+        }
+
         if self.types.base_type(lhs.ty) == self.types.ty_char
             && matches!(
                 self.types.get(rhs.ty).kind,
-                M2TypeKind::StringLit { len: 1 }
+                M2TypeKind::StringLit { len: 0 | 1 }
             )
         {
             rhs = self.coerce(rhs, self.types.ty_char);
         } else if self.types.base_type(rhs.ty) == self.types.ty_char
             && matches!(
                 self.types.get(lhs.ty).kind,
-                M2TypeKind::StringLit { len: 1 }
+                M2TypeKind::StringLit { len: 0 | 1 }
             )
         {
             lhs = self.coerce(lhs, self.types.ty_char);
@@ -5497,6 +6920,8 @@ impl Sema {
                 BinaryOp::Ne => (TypedBinaryOp::SetNe, self.types.ty_boolean),
                 BinaryOp::Le => (TypedBinaryOp::SetSubset, self.types.ty_boolean),
                 BinaryOp::Ge => (TypedBinaryOp::SetSuperset, self.types.ty_boolean),
+                BinaryOp::Lt => (TypedBinaryOp::SetStrictSubset, self.types.ty_boolean),
+                BinaryOp::Gt => (TypedBinaryOp::SetStrictSuperset, self.types.ty_boolean),
                 _ => {
                     self.error(ErrorKind::Type, span, "invalid operator on SET operands");
                     return TypedExpr {
@@ -5520,6 +6945,22 @@ impl Sema {
         }
 
         if self.types.is_complex(lhs.ty) && self.types.is_complex(rhs.ty) {
+            if lhs.ty == self.types.ty_complex_lit && rhs.ty != self.types.ty_complex_lit {
+                lhs = self.coerce(lhs, rhs.ty);
+            } else if rhs.ty == self.types.ty_complex_lit && lhs.ty != self.types.ty_complex_lit {
+                rhs = self.coerce(rhs, lhs.ty);
+            } else if lhs.ty == self.types.ty_complex_lit && rhs.ty == self.types.ty_complex_lit {
+                let target = expected
+                    .filter(|&t| {
+                        matches!(
+                            self.types.get(self.types.resolve_opaque(t)).kind,
+                            M2TypeKind::Complex(_)
+                        )
+                    })
+                    .unwrap_or(self.types.ty_longcomplex);
+                lhs = self.coerce(lhs, target);
+                rhs = self.coerce(rhs, target);
+            }
             if !self.types.same_type(lhs.ty, rhs.ty) {
                 self.error(
                     ErrorKind::Type,
@@ -5632,7 +7073,11 @@ impl Sema {
                 || matches!(
                     self.types.get(self.types.resolve_opaque(rhs.ty)).kind,
                     M2TypeKind::Procedure(_)
-                ))
+                )
+                || (self.types.resolve_opaque(lhs.ty) == self.types.ty_byte
+                    && self.types.resolve_opaque(rhs.ty) == self.types.ty_byte)
+                || (self.types.resolve_opaque(lhs.ty) == self.types.ty_word
+                    && self.types.resolve_opaque(rhs.ty) == self.types.ty_word))
         {
             return TypedExpr {
                 kind: TypedExprKind::Binary {
@@ -5720,6 +7165,14 @@ impl Sema {
                 },
                 common,
             ),
+            BinaryOp::RealDiv => (
+                if signed {
+                    TypedBinaryOp::IntDivTrunc
+                } else {
+                    TypedBinaryOp::UIntDiv
+                },
+                common,
+            ),
             BinaryOp::Rem => (
                 if signed {
                     TypedBinaryOp::IntRem
@@ -5803,13 +7256,62 @@ impl Sema {
         let dst_base = self.types.base_type(dst);
         if dst_base == self.types.ty_char
             && let TypedExprKind::String(ref s) = expr.kind
-            && s.len() == 1
+            && s.len() <= 1
         {
             return TypedExpr {
-                kind: TypedExprKind::Char(s.as_bytes()[0] as u32),
+                kind: TypedExprKind::Char(s.as_bytes().first().copied().unwrap_or(0) as u32),
                 ty: dst,
                 line: expr.line,
                 span: expr.span,
+            };
+        }
+        if expr.ty == self.types.ty_complex_lit
+            && let Some(rw) = self.types.complex_width(dst)
+        {
+            let comp_ty = match rw {
+                RealWidth::F32 => self.types.ty_real,
+                RealWidth::F64 => self.types.ty_longreal,
+            };
+            let line = expr.line;
+            let span = expr.span;
+            return match expr.kind {
+                TypedExprKind::ComplexCtor { re, im } => TypedExpr {
+                    kind: TypedExprKind::ComplexCtor {
+                        re: Box::new(self.coerce(*re, comp_ty)),
+                        im: Box::new(self.coerce(*im, comp_ty)),
+                    },
+                    ty: dst,
+                    line,
+                    span,
+                },
+                TypedExprKind::Unary {
+                    op: TypedUnaryOp::ComplexNeg,
+                    operand,
+                } => TypedExpr {
+                    kind: TypedExprKind::Unary {
+                        op: TypedUnaryOp::ComplexNeg,
+                        operand: Box::new(self.coerce(*operand, dst)),
+                    },
+                    ty: dst,
+                    line,
+                    span,
+                },
+                TypedExprKind::Binary { op, lhs, rhs } => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op,
+                        lhs: Box::new(self.coerce(*lhs, dst)),
+                        rhs: Box::new(self.coerce(*rhs, dst)),
+                    },
+                    ty: dst,
+                    line,
+                    span,
+                },
+                other => TypedExpr {
+                    kind: other,
+                    ty: dst,
+                    line,
+                    span,
+                },
             };
         }
         if matches!(
@@ -5953,6 +7455,7 @@ fn collect_args(args: &[TypedArg], out: &mut Vec<ProcId>) {
                 OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
                     collect_direct_callees_lval(lv, out);
                 }
+                OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
                 OpenArraySource::StringLit(_) => {}
             },
         }
@@ -6024,6 +7527,7 @@ fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
             OpenArraySource::LValue(lv) | OpenArraySource::OpenParam(lv) => {
                 collect_direct_callees_lval(lv, out);
             }
+            OpenArraySource::TempExpr(e) => collect_direct_callees_expr(e, out),
             OpenArraySource::StringLit(_) => {}
         },
         _ => {}

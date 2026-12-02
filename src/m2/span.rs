@@ -74,6 +74,18 @@ impl LineMap {
             + 1
     }
 
+    pub fn line_col_bytes(&self, offset: u32) -> LineCol {
+        let idx = self
+            .line_starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1);
+        let line_start = self.line_starts[idx];
+        LineCol {
+            line: idx as u32 + 1,
+            col: offset.saturating_sub(line_start) + 1,
+        }
+    }
+
     pub fn line_col(&self, source: &str, offset: u32) -> LineCol {
         let mut clamped = (offset as usize).min(source.len());
         let idx = self

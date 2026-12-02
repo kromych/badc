@@ -1536,6 +1536,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 if copy_len > 0 {
                     self.b.mcpy(dst_addr, src_addr, copy_len as i64, 1);
                 }
+                if dst_len > copy_len {
+                    let tail = self.b.binop_imm(BinOp::Add, dst_addr, copy_len as i64);
+                    self.b.mzero(tail, (dst_len - copy_len) as i64, 1);
+                }
             }
             TypedExprKind::ConstAggregate(bytes) => {
                 let t = self.types().get(resolved);
@@ -1630,6 +1634,20 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 rhs,
             } if self.types().is_wide_set(resolved) => {
                 self.emit_wide_set_binop_into(*op, lhs, rhs, resolved, dst_addr);
+            }
+            TypedExprKind::Unary {
+                op: TypedUnaryOp::SetComplement,
+                operand,
+            } if self.types().is_wide_set(resolved) => {
+                self.emit_wide_set_complement_into(operand, resolved, dst_addr);
+            }
+            TypedExprKind::SetShift {
+                set,
+                shift,
+                bits,
+                rotate,
+            } if self.types().is_wide_set(resolved) => {
+                self.emit_wide_set_shift_into(set, shift, *bits, *rotate, resolved, dst_addr);
             }
             TypedExprKind::RecordCtor { fields } => {
                 let t = self.types().get(resolved);
@@ -1939,6 +1957,21 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     .binop_imm(BinOp::Add, fp, (off + 8 * (1 + *dim as u64)) as i64);
                 self.b.load(addr, LoadKind::I64)
             }
+            OpenDimLen::ByteHigh(info) => {
+                let mut total = self.b.imm(info.elem_stride as i64);
+                for d in &info.dims {
+                    let hi = self.emit_open_dim(d);
+                    let len = self.b.binop_imm(BinOp::Add, hi, 1);
+                    total = self.b.binop(BinOp::Mul, total, len);
+                }
+                let count = if info.unit_size > 1 {
+                    let u = self.b.imm(info.unit_size as i64);
+                    self.b.binop(BinOp::Divu, total, u)
+                } else {
+                    total
+                };
+                self.b.binop_imm(BinOp::Sub, count, 1)
+            }
         }
     }
 
@@ -1950,6 +1983,27 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             OpenArraySource::StringLit(s) => {
                 let off = self.module.intern_string(s);
                 self.b.imm_data(off)
+            }
+            OpenArraySource::TempExpr(expr) => {
+                let resolved = self.types().resolve_opaque(expr.ty);
+                let t = self.types().get(resolved);
+                let slot = self
+                    .b
+                    .alloc_synthetic_struct(t.size.max(1) as i64, t.align.max(1) as i64);
+                let addr = self.b.local_addr(slot);
+                if self.types().is_aggregate(resolved) {
+                    self.emit_store_aggregate(addr, expr);
+                } else {
+                    let v = self.emit_expr(expr);
+                    let sk = store_kind_for(self.types(), resolved);
+                    let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
+                        self.b.fp_narrow_to_f32(v)
+                    } else {
+                        v
+                    };
+                    self.b.store(addr, v, sk);
+                }
+                addr
             }
         }
     }
@@ -1985,7 +2039,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedExprKind::Call { callee, args } => self.emit_call(callee, args, expr.ty),
             TypedExprKind::Unary { op, operand } => {
-                if *op == TypedUnaryOp::ComplexNeg {
+                if *op == TypedUnaryOp::ComplexNeg
+                    || (*op == TypedUnaryOp::SetComplement && self.types().is_wide_set(expr.ty))
+                {
                     return self.emit_temp_aggregate(expr);
                 }
                 let v = self.emit_expr(operand);
@@ -2007,6 +2063,17 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             self.b.mark_f32(neg)
                         } else {
                             neg
+                        }
+                    }
+                    TypedUnaryOp::SetComplement => {
+                        let inv = self.b.binop_imm(BinOp::Xor, v, -1);
+                        if let Some((lo, hi, 1)) = self.types().set_info(expr.ty)
+                            && (hi - lo + 1) < 64
+                        {
+                            let mask = ((1u64 << ((hi - lo + 1) as u32)) - 1) as i64;
+                            self.b.binop_imm(BinOp::And, inv, mask)
+                        } else {
+                            inv
                         }
                     }
                     TypedUnaryOp::BoolNot => self.b.binop_imm(BinOp::Eq, v, 0),
@@ -2076,6 +2143,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 bits,
                 rotate,
             } => {
+                if self.types().is_wide_set(expr.ty) {
+                    return self.emit_temp_aggregate(expr);
+                }
                 let sv = self.emit_expr(set);
                 let nv = self.emit_expr(shift);
                 let nbits = (*bits).clamp(1, 64) as i64;
@@ -2319,6 +2389,22 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let res = self.b.binop(BinOp::Sub, q, adj);
                 self.renormalize(res, res_ty)
             }
+            TypedBinaryOp::IntDivTrunc => {
+                if self.module.runtime_checks {
+                    let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
+                    self.emit_guard(nz, 6, "integer division by zero");
+                    if let Some((width, true)) = self.int_kind(res_ty) {
+                        let (min, _, _) = Self::int_min_max(width, true);
+                        let is_min = self.b.binop_imm(BinOp::Eq, lv, min);
+                        let is_neg1 = self.b.binop_imm(BinOp::Eq, rv, -1);
+                        let ovf = self.b.binop(BinOp::And, is_min, is_neg1);
+                        let ok = self.b.binop_imm(BinOp::Eq, ovf, 0);
+                        self.emit_guard(ok, 5, "integer division overflow");
+                    }
+                }
+                let q = self.b.binop(BinOp::Div, lv, rv);
+                self.renormalize(q, res_ty)
+            }
             TypedBinaryOp::IntModFloor => {
                 if self.module.runtime_checks {
                     let nz = self.b.binop_imm(BinOp::Ne, rv, 0);
@@ -2458,6 +2544,36 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
                     let rem = self.b.binop(BinOp::And, rv, inv);
                     self.b.binop_imm(BinOp::Eq, rem, 0)
+                }
+            }
+            TypedBinaryOp::SetStrictSubset => {
+                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
+                    && words > 1
+                {
+                    let sub = self.emit_wide_set_cmp(TypedBinaryOp::SetSubset, lv, rv, words);
+                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
+                    self.b.binop(BinOp::And, sub, neq)
+                } else {
+                    let inv = self.b.binop_imm(BinOp::Xor, rv, -1);
+                    let rem = self.b.binop(BinOp::And, lv, inv);
+                    let sub = self.b.binop_imm(BinOp::Eq, rem, 0);
+                    let neq = self.b.binop(BinOp::Ne, lv, rv);
+                    self.b.binop(BinOp::And, sub, neq)
+                }
+            }
+            TypedBinaryOp::SetStrictSuperset => {
+                if let Some((_, _, words)) = self.types().set_info(lhs.ty)
+                    && words > 1
+                {
+                    let sup = self.emit_wide_set_cmp(TypedBinaryOp::SetSuperset, lv, rv, words);
+                    let neq = self.emit_wide_set_cmp(TypedBinaryOp::SetNe, lv, rv, words);
+                    self.b.binop(BinOp::And, sup, neq)
+                } else {
+                    let inv = self.b.binop_imm(BinOp::Xor, lv, -1);
+                    let rem = self.b.binop(BinOp::And, rv, inv);
+                    let sup = self.b.binop_imm(BinOp::Eq, rem, 0);
+                    let neq = self.b.binop(BinOp::Ne, lv, rv);
+                    self.b.binop(BinOp::And, sup, neq)
                 }
             }
             TypedBinaryOp::SetIn { low, high } => {
@@ -2761,6 +2877,301 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.store_local(idx_slot, next, StoreKind::I64);
         self.b.jmp(head);
         self.b.switch_to(exit);
+    }
+
+    fn emit_wide_set_complement_into(
+        &mut self,
+        operand: &TypedExpr,
+        ty: M2TypeId,
+        dst_addr: ValueId,
+    ) {
+        let (lo, hi, words) = self.types().set_info(ty).unwrap_or((0, 63, 1));
+        let nbits = (hi - lo + 1).max(1) as u64;
+        let saddr = self.emit_expr(operand);
+        let idx_slot = self.b.alloc_synthetic_local();
+        let zero = self.b.imm(0);
+        self.b.store_local(idx_slot, zero, StoreKind::I64);
+        let head = self.b.new_block();
+        let body = self.b.new_block();
+        let exit = self.b.new_block();
+        self.b.jmp(head);
+        self.b.switch_to(head);
+        let i = self.b.load_local(idx_slot, LoadKind::I64);
+        let cond = self.b.binop_imm(BinOp::Ult, i, words as i64);
+        self.b.branch_zero(cond, exit, body);
+        self.b.switch_to(body);
+        let off = self.b.binop_imm(BinOp::Shl, i, 3);
+        let sp = self.b.binop(BinOp::Add, saddr, off);
+        let dp = self.b.binop(BinOp::Add, dst_addr, off);
+        let sw = self.b.load(sp, LoadKind::I64);
+        let inv = self.b.binop_imm(BinOp::Xor, sw, -1);
+        self.b.store(dp, inv, StoreKind::I64);
+        let next = self.b.binop_imm(BinOp::Add, i, 1);
+        self.b.store_local(idx_slot, next, StoreKind::I64);
+        self.b.jmp(head);
+        self.b.switch_to(exit);
+        let rem_bits = (nbits % 64) as u32;
+        if rem_bits != 0 {
+            let last_off = ((words - 1) as i64) * 8;
+            let lp = self.b.binop_imm(BinOp::Add, dst_addr, last_off);
+            let lw = self.b.load(lp, LoadKind::I64);
+            let mask = ((1u64 << rem_bits) - 1) as i64;
+            let masked = self.b.binop_imm(BinOp::And, lw, mask);
+            self.b.store(lp, masked, StoreKind::I64);
+        }
+    }
+
+    fn emit_wide_set_shift_into(
+        &mut self,
+        set: &TypedExpr,
+        shift: &TypedExpr,
+        bits: u32,
+        rotate: bool,
+        ty: M2TypeId,
+        dst_addr: ValueId,
+    ) {
+        let nbits = (bits as i64).max(1);
+        let (_, _, words) = self.types().set_info(ty).unwrap_or((
+            0,
+            nbits as i128 - 1,
+            (nbits as u32).div_ceil(64),
+        ));
+        let bytes = (words as i64) * 8;
+        let src_addr = self.emit_expr(set);
+        let nv = self.emit_expr(shift);
+        let tmp_slot = self.b.alloc_synthetic_struct(bytes, 8);
+        let tmp_addr = self.b.local_addr(tmp_slot);
+        self.b.mzero(tmp_addr, bytes, 8);
+        if rotate {
+            let nb_v = self.b.imm(nbits);
+            let rem = self.b.binop(BinOp::Mod, nv, nb_v);
+            let adj = self.b.binop(BinOp::Add, rem, nb_v);
+            let m = self.b.binop(BinOp::Mod, adj, nb_v);
+            self.emit_wide_set_shl_or(tmp_addr, src_addr, nbits, words, m);
+            let do_hi = self.b.new_block();
+            let done = self.b.new_block();
+            self.b.branch_zero(m, done, do_hi);
+            self.b.switch_to(do_hi);
+            let inv_m = self.b.binop(BinOp::Sub, nb_v, m);
+            self.emit_wide_set_shr_or(tmp_addr, src_addr, nbits, words, inv_m);
+            self.b.jmp(done);
+            self.b.switch_to(done);
+        } else {
+            let is_neg = self.b.binop_imm(BinOp::Lt, nv, 0);
+            let pos_blk = self.b.new_block();
+            let neg_blk = self.b.new_block();
+            let pos_ok = self.b.new_block();
+            let neg_ok = self.b.new_block();
+            let done = self.b.new_block();
+            self.b.branch_zero(is_neg, pos_blk, neg_blk);
+            self.b.switch_to(pos_blk);
+            let in_pos = self.b.binop_imm(BinOp::Lt, nv, nbits);
+            self.b.branch_zero(in_pos, done, pos_ok);
+            self.b.switch_to(pos_ok);
+            self.emit_wide_set_shl_or(tmp_addr, src_addr, nbits, words, nv);
+            self.b.jmp(done);
+            self.b.switch_to(neg_blk);
+            let k = self.b.neg(nv);
+            let in_neg = self.b.binop_imm(BinOp::Lt, k, nbits);
+            self.b.branch_zero(in_neg, done, neg_ok);
+            self.b.switch_to(neg_ok);
+            self.emit_wide_set_shr_or(tmp_addr, src_addr, nbits, words, k);
+            self.b.jmp(done);
+            self.b.switch_to(done);
+        }
+        self.b.mcpy(dst_addr, tmp_addr, bytes, 8);
+    }
+
+    fn emit_wide_set_shl_or(
+        &mut self,
+        tmp_addr: ValueId,
+        src_addr: ValueId,
+        nbits: i64,
+        words: u32,
+        k: ValueId,
+    ) {
+        let ws = self.b.binop_imm(BinOp::Shru, k, 6);
+        let bs = self.b.binop_imm(BinOp::And, k, 63);
+        let w_total = self.b.imm(words as i64);
+        let limit = self.b.binop(BinOp::Sub, w_total, ws);
+        let idx_slot = self.b.alloc_synthetic_local();
+        let zero = self.b.imm(0);
+        self.b.store_local(idx_slot, zero, StoreKind::I64);
+        let bs_zero = self.b.new_block();
+        let bs_nz = self.b.new_block();
+        let done = self.b.new_block();
+        self.b.branch_zero(bs, bs_zero, bs_nz);
+
+        // bs == 0: tmp[i + ws] |= src[i]
+        self.b.switch_to(bs_zero);
+        let h0 = self.b.new_block();
+        let b0 = self.b.new_block();
+        self.b.jmp(h0);
+        self.b.switch_to(h0);
+        let i0 = self.b.load_local(idx_slot, LoadKind::I64);
+        let c0 = self.b.binop(BinOp::Ult, i0, limit);
+        self.b.branch_zero(c0, done, b0);
+        self.b.switch_to(b0);
+        let off_s0 = self.b.binop_imm(BinOp::Shl, i0, 3);
+        let sp0 = self.b.binop(BinOp::Add, src_addr, off_s0);
+        let sw0 = self.b.load(sp0, LoadKind::I64);
+        let di0 = self.b.binop(BinOp::Add, i0, ws);
+        let off_d0 = self.b.binop_imm(BinOp::Shl, di0, 3);
+        let dp0 = self.b.binop(BinOp::Add, tmp_addr, off_d0);
+        let cur0 = self.b.load(dp0, LoadKind::I64);
+        let or0 = self.b.binop(BinOp::Or, cur0, sw0);
+        self.b.store(dp0, or0, StoreKind::I64);
+        let next0 = self.b.binop_imm(BinOp::Add, i0, 1);
+        self.b.store_local(idx_slot, next0, StoreKind::I64);
+        self.b.jmp(h0);
+
+        // bs != 0: inv_bs = 64 - bs in 1..63
+        self.b.switch_to(bs_nz);
+        let sixty4 = self.b.imm(64);
+        let inv_bs = self.b.binop(BinOp::Sub, sixty4, bs);
+        let h1 = self.b.new_block();
+        let b1 = self.b.new_block();
+        let hi_blk = self.b.new_block();
+        let step1 = self.b.new_block();
+        self.b.jmp(h1);
+        self.b.switch_to(h1);
+        let i1 = self.b.load_local(idx_slot, LoadKind::I64);
+        let c1 = self.b.binop(BinOp::Ult, i1, limit);
+        self.b.branch_zero(c1, done, b1);
+        self.b.switch_to(b1);
+        let off_s1 = self.b.binop_imm(BinOp::Shl, i1, 3);
+        let sp1 = self.b.binop(BinOp::Add, src_addr, off_s1);
+        let sw1 = self.b.load(sp1, LoadKind::I64);
+        let di1 = self.b.binop(BinOp::Add, i1, ws);
+        let off_d1 = self.b.binop_imm(BinOp::Shl, di1, 3);
+        let dp1 = self.b.binop(BinOp::Add, tmp_addr, off_d1);
+        let cur1 = self.b.load(dp1, LoadKind::I64);
+        let lo_bits = self.b.binop(BinOp::Shl, sw1, bs);
+        let or1 = self.b.binop(BinOp::Or, cur1, lo_bits);
+        self.b.store(dp1, or1, StoreKind::I64);
+        let next_di = self.b.binop_imm(BinOp::Add, di1, 1);
+        let has_hi = self.b.binop_imm(BinOp::Ult, next_di, words as i64);
+        self.b.branch_zero(has_hi, step1, hi_blk);
+        self.b.switch_to(hi_blk);
+        let off_hi = self.b.binop_imm(BinOp::Shl, next_di, 3);
+        let dp_hi = self.b.binop(BinOp::Add, tmp_addr, off_hi);
+        let cur_hi = self.b.load(dp_hi, LoadKind::I64);
+        let hi_bits = self.b.binop(BinOp::Shru, sw1, inv_bs);
+        let or_hi = self.b.binop(BinOp::Or, cur_hi, hi_bits);
+        self.b.store(dp_hi, or_hi, StoreKind::I64);
+        self.b.jmp(step1);
+        self.b.switch_to(step1);
+        let next1 = self.b.binop_imm(BinOp::Add, i1, 1);
+        self.b.store_local(idx_slot, next1, StoreKind::I64);
+        self.b.jmp(h1);
+
+        self.b.switch_to(done);
+        let rem_bits = (nbits % 64) as u32;
+        if rem_bits != 0 {
+            let last_off = ((words - 1) as i64) * 8;
+            let lp = self.b.binop_imm(BinOp::Add, tmp_addr, last_off);
+            let lw = self.b.load(lp, LoadKind::I64);
+            let mask = ((1u64 << rem_bits) - 1) as i64;
+            let masked = self.b.binop_imm(BinOp::And, lw, mask);
+            self.b.store(lp, masked, StoreKind::I64);
+        }
+    }
+
+    fn emit_wide_set_shr_or(
+        &mut self,
+        tmp_addr: ValueId,
+        src_addr: ValueId,
+        nbits: i64,
+        words: u32,
+        k: ValueId,
+    ) {
+        let ws = self.b.binop_imm(BinOp::Shru, k, 6);
+        let bs = self.b.binop_imm(BinOp::And, k, 63);
+        let rem_bits = (nbits % 64) as u32;
+        let mask_top = |b: &mut SsaBuilder, i: ValueId, w: ValueId| -> ValueId {
+            if rem_bits == 0 {
+                return w;
+            }
+            let is_last = b.binop_imm(BinOp::Eq, i, (words - 1) as i64);
+            let neg_last = b.neg(is_last);
+            let clear_bits = !((1u64 << rem_bits) - 1) as i64;
+            let clear_mask = b.binop_imm(BinOp::And, neg_last, clear_bits);
+            let keep_mask = b.binop_imm(BinOp::Xor, clear_mask, -1);
+            b.binop(BinOp::And, w, keep_mask)
+        };
+        let idx_slot = self.b.alloc_synthetic_local();
+        self.b.store_local(idx_slot, ws, StoreKind::I64);
+        let bs_zero = self.b.new_block();
+        let bs_nz = self.b.new_block();
+        let done = self.b.new_block();
+        self.b.branch_zero(bs, bs_zero, bs_nz);
+
+        // bs == 0: tmp[i - ws] |= src_masked[i]
+        self.b.switch_to(bs_zero);
+        let h0 = self.b.new_block();
+        let b0 = self.b.new_block();
+        self.b.jmp(h0);
+        self.b.switch_to(h0);
+        let i0 = self.b.load_local(idx_slot, LoadKind::I64);
+        let c0 = self.b.binop_imm(BinOp::Ult, i0, words as i64);
+        self.b.branch_zero(c0, done, b0);
+        self.b.switch_to(b0);
+        let off_s0 = self.b.binop_imm(BinOp::Shl, i0, 3);
+        let sp0 = self.b.binop(BinOp::Add, src_addr, off_s0);
+        let sw0 = self.b.load(sp0, LoadKind::I64);
+        let sw0 = mask_top(self.b, i0, sw0);
+        let di0 = self.b.binop(BinOp::Sub, i0, ws);
+        let off_d0 = self.b.binop_imm(BinOp::Shl, di0, 3);
+        let dp0 = self.b.binop(BinOp::Add, tmp_addr, off_d0);
+        let cur0 = self.b.load(dp0, LoadKind::I64);
+        let or0 = self.b.binop(BinOp::Or, cur0, sw0);
+        self.b.store(dp0, or0, StoreKind::I64);
+        let next0 = self.b.binop_imm(BinOp::Add, i0, 1);
+        self.b.store_local(idx_slot, next0, StoreKind::I64);
+        self.b.jmp(h0);
+
+        // bs != 0: inv_bs = 64 - bs in 1..63
+        self.b.switch_to(bs_nz);
+        let sixty4 = self.b.imm(64);
+        let inv_bs = self.b.binop(BinOp::Sub, sixty4, bs);
+        let h1 = self.b.new_block();
+        let b1 = self.b.new_block();
+        let lo_blk = self.b.new_block();
+        let step1 = self.b.new_block();
+        self.b.jmp(h1);
+        self.b.switch_to(h1);
+        let i1 = self.b.load_local(idx_slot, LoadKind::I64);
+        let c1 = self.b.binop_imm(BinOp::Ult, i1, words as i64);
+        self.b.branch_zero(c1, done, b1);
+        self.b.switch_to(b1);
+        let off_s1 = self.b.binop_imm(BinOp::Shl, i1, 3);
+        let sp1 = self.b.binop(BinOp::Add, src_addr, off_s1);
+        let sw1 = self.b.load(sp1, LoadKind::I64);
+        let sw1 = mask_top(self.b, i1, sw1);
+        let di1 = self.b.binop(BinOp::Sub, i1, ws);
+        let off_d1 = self.b.binop_imm(BinOp::Shl, di1, 3);
+        let dp1 = self.b.binop(BinOp::Add, tmp_addr, off_d1);
+        let cur1 = self.b.load(dp1, LoadKind::I64);
+        let hi_bits = self.b.binop(BinOp::Shru, sw1, bs);
+        let or1 = self.b.binop(BinOp::Or, cur1, hi_bits);
+        self.b.store(dp1, or1, StoreKind::I64);
+        let has_lo = self.b.binop(BinOp::Ugt, i1, ws);
+        self.b.branch_zero(has_lo, step1, lo_blk);
+        self.b.switch_to(lo_blk);
+        let prev_di = self.b.binop_imm(BinOp::Sub, di1, 1);
+        let off_lo = self.b.binop_imm(BinOp::Shl, prev_di, 3);
+        let dp_lo = self.b.binop(BinOp::Add, tmp_addr, off_lo);
+        let cur_lo = self.b.load(dp_lo, LoadKind::I64);
+        let lo_bits = self.b.binop(BinOp::Shl, sw1, inv_bs);
+        let or_lo = self.b.binop(BinOp::Or, cur_lo, lo_bits);
+        self.b.store(dp_lo, or_lo, StoreKind::I64);
+        self.b.jmp(step1);
+        self.b.switch_to(step1);
+        let next1 = self.b.binop_imm(BinOp::Add, i1, 1);
+        self.b.store_local(idx_slot, next1, StoreKind::I64);
+        self.b.jmp(h1);
+
+        self.b.switch_to(done);
     }
 
     fn emit_wide_set_cmp(

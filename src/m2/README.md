@@ -332,10 +332,13 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 
 - Program `MODULE`, `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"`,
   `FOREIGN MODULE`, `IMPLEMENTATION MODULE`, and nested local `MODULE` blocks.
-- Qualified `IMPORT M`, unqualified `FROM M IMPORT ...` (importing an
-  enumeration type brings its enumerators into scope), enum type aliases in
-  `DEFINITION MODULE` (`TYPE T = Other.Enum;`) automatically re-exporting
-  enumerators, and local module `EXPORT` / `EXPORT QUALIFIED`.
+- Qualified `IMPORT M` (including self-import `IMPORT M` inside `MODULE M`),
+  unqualified `FROM M IMPORT ...` (importing an enumeration type brings its
+  enumerators into scope), enum type aliases in `DEFINITION MODULE` and local
+  modules (`TYPE T = Other.Enum;`) automatically re-exporting enumerators,
+  local module `EXPORT` / `EXPORT QUALIFIED` (interleaved with dependent
+  enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
+  declarations (including deferred inline `POINTER TO RECORD ... END` targets).
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
   `IMPLEMENTATION MODULE` (must complete to a pointer type; dereferencing is
   permitted inside the implementing module and opaque outside; `NIL` assignment
@@ -359,11 +362,12 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 | `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
 | `CARDINAL`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
 | `LONGCARD`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
-| `REAL` | 4 | 4 | IEEE-754 binary32 (`f32`) |
-| `LONGREAL` | 8 | 8 | IEEE-754 binary64 (`f64`) |
-| `COMPLEX` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
-| `LONGCOMPLEX` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
-| `BITSET` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
+| `REAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
+| `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
+| `COMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
+| `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
+| `BITSET`, `SYSTEM.BITSET64` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
+| `SYSTEM.BITSET8` / `16` / `32` | 1 / 2 / 4 | 1 / 2 / 4 | Fixed-width packed bitsets (`[0..7]`..`[0..31]`) |
 | `PROC` | 8 | 8 | 64-bit procedure pointer (`PROCEDURE`) |
 | `SYSTEM.ADDRESS`, `SYSTEM.PROCESS` | 8 | 8 | 64-bit untyped / coroutine pointer |
 | `SYSTEM.WORD`, `SYSTEM.WORD64` | 8 | 8 | 64-bit raw word |
@@ -383,21 +387,28 @@ Composite and user-defined types:
 - **Open arrays**: `ARRAY OF T` and multi-dimensional `ARRAY OF ARRAY OF T`
   formal parameters. `VAR` open arrays pass a base pointer plus per-dimension
   lengths; value open arrays copy elements onto the callee stack via `Alloca`.
-  String literals, `CONST` strings, and single `CHAR` values are accepted for
-  value `ARRAY OF CHAR` parameters.
+  `SIZE(open_array)` computes the runtime byte size across all dimensions.
+  Value open arrays accept rvalue array constructors, string literals (including
+  constant `+` concatenations), `CONST` strings, and single `CHAR` values for
+  `ARRAY OF CHAR`, as well as arbitrary scalars, strings, fixed arrays, and
+  single- or multi-dimensional open arrays for `ARRAY OF BYTE`/`LOC`/`WORD`.
 - **Records and variant records**: natural field alignment; `CASE [tag:] T OF ... [ELSE ...] END`
   arms overlay as a union at a shared offset.
 - **Sets**: `SET OF T` and `PACKEDSET OF T` support ordinal base ranges up to
   65,536 elements (including `SET OF CHAR` as a 32-byte bitset). Ranges of up
   to 64 elements use a scalar bitmask (8 bytes for `SET`, or the narrowest
   power-of-two width 1/2/4/8 bytes for `PACKEDSET`); wider ranges use an
-  aggregate array of 64-bit words.
+  aggregate array of 64-bit words. `MIN`/`MAX` on set types return the base
+  type's bounds, and `SYSTEM.ROTATE`/`SYSTEM.SHIFT` support both scalar and
+  wide multi-word sets (at runtime and in `CONST` expressions).
 - **Complex types**: ISO `COMPLEX` (`f32` pair) and `LONGCOMPLEX` (`f64` pair)
-  support both 2-argument `CMPLX(re, im)` and 3-argument `CMPLX(T, re, im)`,
-  `RE`, `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`,
-  and `CONST` evaluation.
-- **Pointers**: `POINTER TO T` (supporting forward-declared record/type names
-  and `NIL`).
+  support polymorphic 2-argument `CMPLX(re, im)` (coercing literal pairs cleanly
+  to either `COMPLEX` or `LONGCOMPLEX`), 3-argument `CMPLX(T, re, im)`, `RE`,
+  `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`, and
+  `CONST` evaluation.
+- **Pointers**: `POINTER TO T` (supporting forward-declared record/type names,
+  deferred inline `POINTER TO RECORD ... END` definitions, `NIL`, `ADDRESS^`
+  byte dereference and equality, and `INC`/`DEC` pointer arithmetic).
 - **Procedure types**: support `VAR` and open-array parameters and indirect
   calls. Only top-level (non-nested) procedures may be assigned to procedure
   variables or passed as procedure values.
@@ -406,25 +417,32 @@ Composite and user-defined types:
 
 - Four-level Modula-2 operator precedence (`NOT`/`~`, multiplicative, additive,
   relational).
-- **Floored `DIV` and `MOD`**: integer `DIV` and `MOD` follow Modula-2's
-  mathematical (floored) semantics (`-7 DIV 3 = -3`, `-7 MOD 3 = 2`). ISO
-  `REM` implements truncated remainder (`-7 REM 3 = -1`).
+- **Floored `DIV`/`MOD` and truncated `/`/`REM`**: integer `DIV` and `MOD`
+  follow Modula-2's mathematical (floored) semantics (`(-7) DIV 3 = -3`,
+  `(-7) MOD 3 = 2`). ISO whole-number `/` and `REM` implement truncated
+  quotient and remainder (`(-7) / 3 = -2`, `(-7) REM 3 = -1`) with divide-by-zero
+  and `INT_MIN / -1` overflow checks.
 - **Short-circuit booleans**: `AND` (`&`) and `OR` evaluate lazily.
-- **Set operations**: union (`+`), difference (`-`), intersection (`*`),
-  symmetric difference (`/`), subset/superset (`<=`, `>=`), equality (`=`, `#`),
-  and membership (`IN`; out-of-range ordinals evaluate to `FALSE`).
-- **Value constructors and `CONST` aggregates**: set constructors (including
-  runtime elements and `lo..hi` ranges), record constructors, and array
-  constructors (including `n BY v` repetition), evaluated at compile time in
-  `CONST` contexts (deferred until after `TYPE` layout, supporting field and
-  index selectors on `CONST` aggregates and strings) and lowered at runtime in
-  expressions.
+- **Set operations**: union (`+`), difference (`-`), unary complement (`-s`),
+  intersection (`*`), symmetric difference (`/`), subset/superset (`<=`, `>=`,
+  strict `<`, `>`), equality (`=`, `#`), and membership (`IN`; out-of-range
+  ordinals evaluate to `FALSE`), on both scalar and wide sets.
+- **Value constructors and `CONST` expressions**: set constructors (including
+  runtime elements and `lo..hi` ranges), record constructors (including nested
+  anonymous `{...}` fields), and array constructors (including `n BY v`
+  repetition and single- or multi-string `ARRAY OF CHAR` flattening and NUL
+  padding). `CONST` declarations also support constant string `+` concatenation,
+  `VAL`/`SYSTEM.CAST`/PIM type-transfer casts, `LENGTH`, `HIGH` on constant
+  arrays, `SYSTEM.ROTATE`/`SHIFT`, and local or qualified procedure aliases
+  (`CONST ws = STextIO.WriteString;`).
 - **Type conversions and PIM type-transfer**: ISO `VAL(T, x)` and PIM
   `TypeName(x)` type-transfer calls.
 - **Strings**: assigning a string literal or `CHAR` value to a fixed
   `ARRAY OF CHAR` copies the bytes and zero-pads any remaining elements
-  (rejecting literals longer than the destination). `LENGTH` scans up to the
-  first `0C` terminator or array length.
+  (rejecting literals longer than the destination). The empty string `""`
+  coerces to `0C` in `CHAR` contexts, constant `+` concatenation folds strings
+  and characters in `CONST` and expression contexts, and `LENGTH` scans up to
+  the first `0C` terminator or array length.
 - **Statements**: assignment (scalars and aggregates), procedure calls (function
   return values cannot be discarded as statements except for foreign C
   procedures), `IF`/`ELSIF`/`ELSE`, `CASE` (single labels, `lo..hi` ranges,
@@ -474,20 +492,24 @@ Composite and user-defined types:
 
 ### Predeclared Identifiers and `SYSTEM`
 
-- Constants: `TRUE`, `FALSE`, `NIL`.
+- Constants: `TRUE`, `FALSE`, `NIL`, plus source-location constants `__FILE__`,
+  `__LINE__`, `__COLUMN__`, and `__FUNCTION__`.
 - Predeclared procedures: `INC`, `DEC`, `INCL`, `EXCL`, `HALT`, `NEW`,
   `DISPOSE`.
-- Predeclared functions: `ABS`, `CAP`, `CHR`, `CMPLX`, `FLOAT`, `HIGH`, `IM`,
-  `INT`, `LENGTH`, `LFLOAT`, `MAX`, `MIN`, `ODD`, `ORD`, `RE`, `SIZE`, `TRUNC`,
-  `VAL`.
+- Predeclared functions: `ABS`, `CAP`, `CHR`, `CMPLX`, `FLOAT`, `HIGH` (open
+  arrays, fixed arrays, and `CONST` arrays), `IM`, `INT`, `LENGTH`, `LFLOAT`,
+  `MAX`, `MIN` (ordinal types, set types, and variables), `ODD`, `ORD`, `RE`,
+  `SIZE` (types, variables, and open arrays), `TRUNC`, `VAL`.
 - `SYSTEM` pseudo-module:
   - Constants: `BITSPERLOC`, `LOCSPERWORD`, `LOCSPERBYTE`.
   - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
     `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
-    `CARDINAL16`, `CARDINAL32`, `CARDINAL64`.
-  - Builtins: `ADR`, `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
-    `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE`, `SHIFT`, `NEWPROCESS`, `TRANSFER`,
-    `IOTRANSFER`.
+    `CARDINAL16`, `CARDINAL32`, `CARDINAL64`, `BITSET8`, `BITSET16`,
+    `BITSET32`, `BITSET64`, `REAL32`, `REAL64`, `COMPLEX32`, `COMPLEX64`.
+  - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
+    aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
+    `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
+    (scalar and wide sets), `NEWPROCESS`, `TRANSFER`, `IOTRANSFER`.
 
 ### Program Entry, `HALT`, and Target Output
 
@@ -516,9 +538,8 @@ Composite and user-defined types:
   transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt
   preemption and OS signal-driven asynchronous coroutine wakeup are not
   implemented.
-- **Set width and bit shifts**: `SET OF T` supports ordinal base ranges up to
-  65,536 elements; `SYSTEM.ROTATE` and `SYSTEM.SHIFT` currently require scalar
-  or packed sets of at most 64 elements.
+- **Set width cap**: `SET OF T` and `PACKEDSET OF T` (including `SYSTEM.ROTATE`
+  and `SYSTEM.SHIFT`) support ordinal base ranges up to 65,536 elements.
 - **Precompiled binary inputs in `--interp` / `--jit`**: mixing `.c` and
   Modula-2 sources works in `--interp`, `--jit`, and native linking, whereas
   precompiled `.o`, `.a`, and `-l` inputs require native executable linking.

@@ -2226,3 +2226,295 @@ END CoroPimDemo.
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
 }
+
+#[test]
+fn exec_language_edges_wide_shift_out_of_order_open_arrays_and_iso_div() {
+    let src = r#"
+MODULE EdgeSuite;
+IMPORT EdgeSuite, Strings, M2EXCEPTION;
+FROM SYSTEM IMPORT ADDRESS, ADR, BYTE, CAST, ROTATE, SHIFT,
+                   BITSET8, BITSET16, BITSET32, BITSET64,
+                   REAL32, REAL64, COMPLEX32, COMPLEX64;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+MODULE M1;
+  EXPORT Color;
+  TYPE Color = (red, green, blue);
+END M1;
+
+MODULE M2;
+  IMPORT Color;
+  EXPORT ColorAlias;
+  TYPE ColorAlias = Color;
+END M2;
+
+(* Out-of-order VAR, CONST, TYPE, deferred inline POINTER TO RECORD, proc consts *)
+VAR
+  head: NodePtr;
+  gScore: INTEGER;
+
+CONST
+  FavColor = M2.blue;
+  IsoDivConst = (-7) / 3;
+  StrA = 33C + "[1m";
+  StrB = StrA + "ok";
+  AlphaConst = Alpha { "ABCDEF", "GHIJKL", "MNOPQR", "STUVWX", "YZ" };
+  AlphaHigh = HIGH(AlphaConst);
+  ConstWideRot = ROTATE(OddSet{0, 199}, 1);
+  ConstWideShift = SHIFT(OddSet{1, 64}, -1);
+  ConstWideComp = -OddSet{0..198};
+  ConstBitCard = CARDINAL(BITSET{0, 3});
+  ConstCplx = CMPLX(1.5, -2.5);
+  AliasDouble = Double;
+  AliasLen = Strings.Length;
+
+TYPE
+  NodePtr = POINTER TO RECORD
+    tag: SmallSub;
+    next: NodePtr;
+  END;
+  SmallSub = [3..9];
+  Alpha = ARRAY [0..25] OF CHAR;
+  BigSet = SET OF [0..1023];
+  OddSet = SET OF [0..199];
+  ColorSet = SET OF Color;
+  Vec3 = ARRAY [0..2] OF INTEGER;
+  Inner = RECORD x, y: INTEGER END;
+  Outer = RECORD name: ARRAY [0..7] OF CHAR; pt: Inner END;
+  PtrChar = POINTER TO CHAR;
+
+PROCEDURE Double(x: INTEGER): INTEGER;
+BEGIN
+  RETURN x * 2
+END Double;
+
+PROCEDURE SumVec(v: ARRAY OF INTEGER): INTEGER;
+VAR i: CARDINAL; s: INTEGER;
+BEGIN
+  s := 0;
+  FOR i := 0 TO HIGH(v) DO
+    INC(s, v[i])
+  END;
+  RETURN s
+END SumVec;
+
+PROCEDURE CountBytes(b: ARRAY OF BYTE): CARDINAL;
+BEGIN
+  RETURN HIGH(b) + 1
+END CountBytes;
+
+PROCEDURE CheckOpen2D(a: ARRAY OF ARRAY OF INTEGER): CARDINAL;
+BEGIN
+  IF (SIZE(a) = 24) & (SIZE(a[0]) = 12) & (CountBytes(a) = 24) THEN
+    RETURN 1
+  END;
+  RETURN 0
+END CheckOpen2D;
+
+PROCEDURE MutateByValCopy(b: ARRAY OF CHAR);
+VAR p: PtrChar;
+BEGIN
+  b[0] := 'X';
+  p := ADR(b);
+  INC(p, VAL(PtrChar, 2));
+  p^ := 'Y'
+END MutateByValCopy;
+
+PROCEDURE AddrBytesEq(a, b: ADDRESS): BOOLEAN;
+BEGIN
+  RETURN a^ = b^
+END AddrBytesEq;
+
+PROCEDURE CheckMagic(file, func: ARRAY OF CHAR; ln, col: CARDINAL): BOOLEAN;
+BEGIN
+  RETURN (AliasLen(file) > 0) & (AliasLen(func) > 0) & (ln > 0) & (col > 0)
+END CheckMagic;
+
+PROCEDURE CheckStrParam(s: ARRAY OF CHAR): CARDINAL;
+BEGIN
+  RETURN AliasLen(s)
+END CheckStrParam;
+
+PROCEDURE TrapDivZero(x: INTEGER): BOOLEAN;
+VAR q: INTEGER;
+BEGIN
+  q := x / 0;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = wholeDivException)
+END TrapDivZero;
+
+PROCEDURE TrapDivMin(): BOOLEAN;
+VAR m, neg1, q: INTEGER;
+BEGIN
+  m := MIN(INTEGER);
+  neg1 := -1;
+  q := m / neg1;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = wholeValueException)
+END TrapDivMin;
+
+PROCEDURE BumpSelf;
+BEGIN
+  INC(gScore, 1)
+END BumpSelf;
+
+VAR
+  bs, bs2: BigSet;
+  os, os2: OddSet;
+  b8: BITSET8;
+  b16: BITSET16;
+  b32: BITSET32;
+  b64: BITSET64;
+  c32: COMPLEX;
+  c64: LONGCOMPLEX;
+  mat: ARRAY [0..1], [0..2] OF INTEGER;
+  buf: ARRAY [0..5] OF CHAR;
+  ch1, ch2: CHAR;
+  p: PtrChar;
+  rtAlpha: Alpha;
+  rec: Outer;
+  u: CARDINAL;
+  n: NodePtr;
+BEGIN
+  gScore := 0;
+
+  (* 1. Wide-set SHIFT & ROTATE (including self-aliasing & non-multiple-of-64) *)
+  bs := BigSet{0, 63, 64, 511, 1023};
+  bs := SHIFT(bs, 65);
+  IF (65 IN bs) & (128 IN bs) & (129 IN bs) & (576 IN bs) & ~(0 IN bs) & ~(1023 IN bs) THEN
+    INC(gScore, 1)
+  END;
+  bs := SHIFT(bs, -65);
+  IF (0 IN bs) & (63 IN bs) & (64 IN bs) & (511 IN bs) & ~(1023 IN bs) THEN
+    INC(gScore, 1)
+  END;
+  bs2 := SHIFT(bs, 2000);
+  IF bs2 = BigSet{} THEN
+    INC(gScore, 1)
+  END;
+
+  os := OddSet{0, 1, 198, 199};
+  os := ROTATE(os, 5);
+  IF (5 IN os) & (6 IN os) & (3 IN os) & (4 IN os) & ~(0 IN os) & ~(199 IN os) THEN
+    INC(gScore, 1)
+  END;
+  os := ROTATE(os, -5);
+  IF os = OddSet{0, 1, 198, 199} THEN
+    INC(gScore, 1)
+  END;
+  IF (ConstWideRot = OddSet{0, 1}) & (ConstWideShift = OddSet{0, 63}) & (ConstWideComp = OddSet{199}) THEN
+    INC(gScore, 1)
+  END;
+
+  (* 2. Strict subset/superset & unary complement on scalar and wide sets *)
+  os2 := -OddSet{1..199};
+  IF (OddSet{0} < OddSet{0, 199}) & ~(OddSet{0} < OddSet{0}) &
+     (OddSet{0, 199} > OddSet{199}) & (os2 = OddSet{0}) &
+     (BITSET{1} < BITSET{1, 2}) & (-BITSET{1..63} = BITSET{0}) THEN
+    INC(gScore, 1)
+  END;
+
+  (* 3. SYSTEM fixed-width BITSET/REAL/COMPLEX sizes *)
+  b8 := BITSET8{0, 7};
+  b16 := BITSET16{15};
+  b32 := BITSET32{31};
+  b64 := BITSET64{63};
+  IF (SIZE(b8) = 1) & (SIZE(b16) = 2) & (SIZE(b32) = 4) & (SIZE(b64) = 8) &
+     (SIZE(REAL32) = 4) & (SIZE(REAL64) = 8) &
+     (SIZE(COMPLEX32) = 8) & (SIZE(COMPLEX64) = 16) &
+     (7 IN b8) & (63 IN b64) THEN
+    INC(gScore, 1)
+  END;
+
+  (* 4. ISO truncated '/' division + traps *)
+  u := 17;
+  IF (IsoDivConst = -2) & (((-7) / 3) = -2) & ((7 / (-3)) = -2) & (((-7) / (-3)) = 2) &
+     (((-7) DIV 3) = -3) & ((u / 5) = 3) & TrapDivZero(5) & TrapDivMin() THEN
+    INC(gScore, 1)
+  END;
+
+  (* 5. Out-of-order types, local module enum alias, proc consts, MIN/MAX *)
+  IF (FavColor = blue) & (MIN(ColorSet) = red) & (MAX(ColorSet) = blue) &
+     (MIN(u) = 0) & (ConstBitCard = 9) &
+     (AliasDouble(21) = 42) & (AlphaHigh = 25) & (AlphaConst[25] = 'Z') THEN
+    INC(gScore, 1)
+  END;
+  head := NIL;
+  n := head;
+  IF n = NIL THEN
+    INC(gScore, 1)
+  END;
+
+  (* 6. Polymorphic CMPLX *)
+  c32 := ConstCplx;
+  c64 := -ConstCplx;
+  IF (RE(c32) = 1.5) & (IM(c32) = -2.5) & (RE(c64) = -1.5) & (IM(c64) = 2.5) THEN
+    INC(gScore, 1)
+  END;
+
+  (* 7. Open arrays: rvalue ctors, SIZE, multi-D to BYTE, by-value copy, string+ *)
+  IF (SumVec(Vec3{10, 20, 30}) = 60) & (CheckOpen2D(mat) = 1) &
+     (CountBytes("hello world") = 12) &
+     (CheckStrParam(StrB + "!") = 7) THEN
+    INC(gScore, 1)
+  END;
+  buf := "abcdef";
+  MutateByValCopy(buf);
+  IF (buf[0] = 'a') & (buf[2] = 'c') THEN
+    INC(gScore, 1)
+  END;
+
+  (* 8. ADR(proc/string/const), ADDRESS^ eq, INC(ptr, VAL), __FILE__/__LINE__/__FUNCTION__ *)
+  p := ADR("hello");
+  INC(p, VAL(PtrChar, 2));
+  ch1 := 'A';
+  ch2 := 'A';
+  IF (ADR(Double) # NIL) & (ADR(AlphaConst) # NIL) & (p^ = 'l') &
+     AddrBytesEq(ADR(ch1), ADR(ch2)) &
+     CheckMagic(__FILE__, __FUNCTION__, __LINE__, __COLUMN__) THEN
+    INC(gScore, 1)
+  END;
+
+  (* 9. Empty string as 0C, multi-string CHAR ctor, nested anonymous ctor, self-import *)
+  ch1 := "";
+  rtAlpha := Alpha { "0123456789", "abcdefghij", "KLMNOP" };
+  rec := Outer { "abc", { 7, 8 } };
+  IF (ch1 = 0C) & (ch1 = "") & (rtAlpha[0] = '0') & (rtAlpha[25] = 'P') &
+     (rec.name[2] = 'c') & (rec.name[3] = 0C) & (rec.pt.x = 7) & (rec.pt.y = 8) THEN
+    INC(gScore, 1)
+  END;
+  EdgeSuite.BumpSelf;
+
+  HALT(gScore)
+END EdgeSuite.
+"#;
+    run_all_backends(src, 17);
+
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-x86_64",
+        feature = "target-aarch64"
+    ))]
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+    ] {
+        let prog = compile_with_options(src, CompileOptions::for_target(target))
+            .unwrap_or_else(|e| panic!("language edges compile for {target:?} failed: {e:?}"));
+        let opts = NativeOptions {
+            output_kind: crate::c5::OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize().with_verify_ssa()
+        };
+        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("language edges emit_native for {target:?} failed: {e}"));
+        assert!(!bytes.is_empty(), "empty binary for {target:?}");
+    }
+}

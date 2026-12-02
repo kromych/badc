@@ -77,6 +77,7 @@ pub enum M2TypeKind {
     Nil,
     IntLit,
     RealLit,
+    ComplexLit,
     StringLit {
         len: u64,
     },
@@ -150,6 +151,7 @@ pub struct TypeTable {
     pub ty_nil: M2TypeId,
     pub ty_int_lit: M2TypeId,
     pub ty_real_lit: M2TypeId,
+    pub ty_complex_lit: M2TypeId,
     pub ty_boolean: M2TypeId,
     pub ty_char: M2TypeId,
     pub ty_shortint: M2TypeId,
@@ -261,6 +263,7 @@ impl TypeTable {
         let ty_longreal = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
         let ty_complex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
         let ty_longcomplex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
+        let ty_complex_lit = push(M2TypeKind::ComplexLit, 16, 8);
         let bitset_range = push(
             M2TypeKind::Subrange {
                 base: ty_cardinal,
@@ -309,6 +312,7 @@ impl TypeTable {
             ty_nil,
             ty_int_lit,
             ty_real_lit,
+            ty_complex_lit,
             ty_boolean,
             ty_char,
             ty_shortint,
@@ -430,13 +434,14 @@ impl TypeTable {
     pub fn is_complex(&self, id: M2TypeId) -> bool {
         matches!(
             self.get(self.resolve_opaque(id)).kind,
-            M2TypeKind::Complex(_)
+            M2TypeKind::Complex(_) | M2TypeKind::ComplexLit
         )
     }
 
     pub fn complex_width(&self, id: M2TypeId) -> Option<RealWidth> {
         match self.get(self.resolve_opaque(id)).kind {
             M2TypeKind::Complex(w) => Some(w),
+            M2TypeKind::ComplexLit => Some(RealWidth::F64),
             _ => None,
         }
     }
@@ -463,6 +468,7 @@ impl TypeTable {
             M2TypeKind::Array { .. }
                 | M2TypeKind::Record { .. }
                 | M2TypeKind::Complex(_)
+                | M2TypeKind::ComplexLit
                 | M2TypeKind::Set { words: 2.., .. }
         )
     }
@@ -557,7 +563,8 @@ impl TypeTable {
             (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => true,
             (M2TypeKind::Int { .. }, M2TypeKind::Int { .. }) => true,
             (M2TypeKind::Real(_), M2TypeKind::RealLit) => true,
-            (M2TypeKind::Char, M2TypeKind::StringLit { len: 1 }) => true,
+            (M2TypeKind::Complex(_), M2TypeKind::ComplexLit) => true,
+            (M2TypeKind::Char, M2TypeKind::StringLit { len: 0 | 1 }) => true,
             (M2TypeKind::Array { len, elem, .. }, M2TypeKind::Char)
                 if self.base_type(*elem) == self.ty_char && *len >= 1 =>
             {
@@ -630,6 +637,7 @@ impl TypeTable {
         match self.get(id).kind {
             M2TypeKind::IntLit => self.ty_integer,
             M2TypeKind::RealLit => self.ty_longreal,
+            M2TypeKind::ComplexLit => self.ty_longcomplex,
             _ => id,
         }
     }

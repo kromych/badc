@@ -347,6 +347,43 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// `ins` and its `mov` spelling between elements (the source index in imm4,
+/// above as many zeros as the element size), `frecpx` (the database's rows
+/// carry a second source) and `sm3tt2b` (its element written `Vm.4[i]`).
+/// The words are the assembler's.
+#[test]
+fn element_inserts_frecpx_and_sm3_encode_as_the_assembler_does() {
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("ins", &[e(1, 1, 2), e(3, 1, 7)]), 0x6E0A_7461);
+    assert_eq!(enc("mov", &[e(2, 2, 1), e(5, 2, 3)]), 0x6E0C_64A2);
+    assert_eq!(enc("ins", &[e(1, 3, 1), e(3, 3, 0)]), 0x6E18_0461);
+    assert!(encode("ins", &[e(1, 1, 2), e(3, 2, 1)]).is_err());
+    assert_eq!(
+        enc(
+            "frecpx",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                Opnd::VReg {
+                    num: 2,
+                    is_d: false
+                }
+            ]
+        ),
+        0x5EA1_F841
+    );
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    assert_eq!(enc("frecpx", &[h(1), h(2)]), 0x5EF9_F841);
+    let v = |num: u8| Opnd::VecReg {
+        num,
+        size: 2,
+        q: true,
+    };
+    assert_eq!(enc("sm3tt2b", &[v(1), v(2), e(3, 2, 3)]), 0xCE43_BC41);
+}
+
 /// The fixed-point conversions between a general and an FP register (scale =
 /// 64 - fbits, fbits 1 to the general register's width) and the scalar `dup`
 /// of an element, the `mov` spelling's form. The words are the assembler's.

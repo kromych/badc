@@ -568,6 +568,14 @@ DB_FIXES[('sqdmull Vd.ta, Vn.tb, Vm.tb', '00001110|sz|1|Rm|10110|1|Rn|Rd')] = (
     None, '00001110|sz|1|Rm|11010|0|Rn|Rd')
 DB_FIXES[('sqdmull2 Vd.ta, Vn.tb, Vm.tb', '01001110|sz|1|Rm|10110|1|Rn|Rd')] = (
     None, '01001110|sz|1|Rm|11010|0|Rn|Rd')
+# The scalar frecpx rows are shipped with a second source FRECPX does not
+# take, and the sm3tt rows with their word element written `Vm.4[#idx]`.
+for _r, _op in (('S', '01011110|10|10000|11111|10|Rn|Rd'), ('D', '01011110|11|10000|11111|10|Rn|Rd'),
+                ('H', '01011110|11|11100|11111|10|Rn|Rd')):
+    DB_FIXES[(f'frecpx {_r}d, {_r}n, {_r}m', _op)] = (f'frecpx {_r}d, {_r}n', None)
+for _m, _o in (('sm3tt1a', '00'), ('sm3tt1b', '01'), ('sm3tt2a', '10'), ('sm3tt2b', '11')):
+    DB_FIXES[(f'{_m} Vx.4S, Vn.4S, Vm.4[#idx]', f'11001110|01|0|Rm|10|idx:2|{_o}|Rn|Rx')] = (
+        f'{_m} Vx.4S, Vn.4S, Vm.S[#idx]', None)
 # The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
 for _q in '01':
     DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
@@ -837,18 +845,19 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops.append(f'VecElem({"BHSD".index(m.group(2))})')
             i += 1
             continue
-        if asimd and (m := re.fullmatch(r'V([dnmax])\.(4B|2H|[BHSD])\[#idx\]', t)):
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(4B|2H|[BHSD])\[#(idx2?)\]', t)):
             # An element of a fixed size: its register and the index, in one
             # field.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
-            fv, iv = fl.get(fname), fl.get('idx')
+            name = m.group(3)
+            fv, iv = fl.get(fname), fl.get(name)
             if fv is None or fv[0] not in (4, 5) or fname in consumed or iv is None:
                 return ('residual', 'element register or index field')
-            consumed.update((fname, 'idx'))
+            consumed.update((fname, name))
             # A halfword element's register is v0..v15, in four bits.
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}' if fv[0] == 5 else
                           f'ZLow {{ op: {i}, shift: {fv[1]}, width: 4 }}')
-            hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
+            hi_w, hi = dups[name][0] if name in dups else (0, 0)
             fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: {hi}, hi_w: {hi_w} }}')
             # A dot product's group of four bytes or two halfwords: a word.
             ops.append(f'VecGroup({"BH".index(m.group(2)[1])})' if len(m.group(2)) == 2
@@ -1479,9 +1488,10 @@ def fix_lane4_post(inst, op):
 
 
 # ASIMD rows the database does not carry, in its notation: `umov` of a word
-# or doubleword element, `ins` from a general register and the scalar `dup`
-# of an element, which it lists only as `mov` aliases or not at all. imm5 is
-# the element's one-hot size above its index.
+# or doubleword element, `ins` from a general register or an element and the
+# scalar `dup` of an element, which it lists only as `mov` aliases or not at
+# all. imm5 is the element's one-hot size above its index; imm4 the source
+# element's index above as many zeros as the size.
 ASIMD_EXTRA_ROWS = [
     ('umov Wd, Vn.S[#idx]', '00001110|00|0|idx:2|100|00111|1|Rn|Rd'),
     ('umov Xd, Vn.D[#idx]', '01001110|00|0|idx:1|1000|00111|1|Rn|Rd'),
@@ -1493,6 +1503,10 @@ ASIMD_EXTRA_ROWS = [
     ('dup Hd, Vn.H[#idx]', '01011110|00|0|idx:3|10|00000|1|Rn|Rd'),
     ('dup Sd, Vn.S[#idx]', '01011110|00|0|idx:2|100|00000|1|Rn|Rd'),
     ('dup Dd, Vn.D[#idx]', '01011110|00|0|idx:1|1000|00000|1|Rn|Rd'),
+    ('ins Vd.B[#idx], Vn.B[#idx2]', '01101110|00|0|idx:4|1|0|idx2:4|1|Rn|Rd'),
+    ('ins Vd.H[#idx], Vn.H[#idx2]', '01101110|00|0|idx:3|10|0|idx2:3|0|1|Rn|Rd'),
+    ('ins Vd.S[#idx], Vn.S[#idx2]', '01101110|00|0|idx:2|100|0|idx2:2|00|1|Rn|Rd'),
+    ('ins Vd.D[#idx], Vn.D[#idx2]', '01101110|00|0|idx:1|1000|0|idx2:1|000|1|Rn|Rd'),
 ]
 
 

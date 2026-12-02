@@ -829,26 +829,21 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         }
         return Ok(base | ((rs as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
-    // The reciprocal exponent `frecpx Rd, Rn`, scalar only: sz (bit 22)
-    // selects the d view.
-    if mnemonic == "frecpx"
-        && let [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::VReg { num: rn, is_d: d1 },
-        ] = *ops
-        && is_d == d1
-    {
-        return Ok(0x5EA1_F800 | (u32::from(is_d) << 22) | (u32::from(rn) << 5) | u32::from(rd));
-    }
     // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
-    // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` is
-    // ins; `mov Bd|Hd|Sd|Dd, Vn.T[i]` is the scalar dup.
+    // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` and
+    // `mov Vd.T[i], Vn.T[j]` are ins; `mov Bd|Hd|Sd|Dd, Vn.T[i]` is the
+    // scalar dup.
     if mnemonic == "mov" {
         match *ops {
             [Opnd::Reg { .. }, Opnd::VecElem { size: 2 | 3, .. }] => {
                 return encode_catalog("umov", ops);
             }
-            [Opnd::VecElem { .. }, Opnd::Reg { .. }] => return encode_catalog("ins", ops),
+            [
+                Opnd::VecElem { .. },
+                Opnd::Reg { .. } | Opnd::VecElem { .. },
+            ] => {
+                return encode_catalog("ins", ops);
+            }
             [
                 Opnd::VScalar { .. } | Opnd::VReg { .. },
                 Opnd::VecElem { .. },
@@ -857,31 +852,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             }
             _ => {}
         }
-    }
-    // SIMD element to SIMD element: `ins Vd.T[i], Vn.T[j]` (also spelled
-    // `mov`). imm5 carries the destination element size and lane, imm4 the
-    // source lane scaled by the element size. Byte-identical to GNU as:
-    // `mov v2.s[1], v5.s[3]` is 0x6E0C64A2.
-    if let "ins" | "mov" = mnemonic
-        && let [
-            Opnd::VecElem {
-                num: rd,
-                size,
-                index,
-            },
-            Opnd::VecElem {
-                num: rn,
-                size: s1,
-                index: index2,
-            },
-        ] = *ops
-    {
-        if size != s1 {
-            return Err(String::from("inline asm: ins element sizes differ"));
-        }
-        let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
-        let imm4 = (index2 as u32) << size;
-        return Ok(0x6E00_0400 | (imm5 << 16) | (imm4 << 11) | ((rn as u32) << 5) | (rd as u32));
     }
     // System operation: `dc`/`ic`/`tlbi`/`at`/`sys <op>{, Xt}`. The op is a base
     // word; the Rt field takes the register operand or xzr (31) when absent.
@@ -950,42 +920,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         };
         let base = 0x1300_0000u32 | (opc << 29) | if is64 { 0x8040_0000 } else { 0 };
         return Ok(base | (immr << 16) | (imms << 10) | ((rn as u32) << 5) | (rd as u32));
-    }
-    // The SM3 forms `sm3tt1a` .. `sm3tt2b` on .4s, whose third source is a
-    // .s element.
-    if let Some((base, esize)) = match mnemonic {
-        "sm3tt1a" => Some((0xCE40_8000, 2)),
-        "sm3tt1b" => Some((0xCE40_8400, 2)),
-        "sm3tt2a" => Some((0xCE40_8800, 2)),
-        "sm3tt2b" => Some((0xCE40_8C00, 2)),
-        _ => None,
-    } {
-        let reg = |o: &Opnd| match *o {
-            Opnd::VecReg { num, size, q: true } if size == esize => Some(num as u32),
-            _ => None,
-        };
-        // The register fields and the element index at bit 12.
-        let fields = match (mnemonic, ops) {
-            (
-                "sm3tt1a" | "sm3tt1b" | "sm3tt2a" | "sm3tt2b",
-                [
-                    d,
-                    n,
-                    Opnd::VecElem {
-                        num,
-                        size: 2,
-                        index: index @ 0..=3,
-                    },
-                ],
-            ) => reg(d)
-                .zip(reg(n))
-                .map(|(d, n)| (d, n, *num as u32, (*index as u32) << 12)),
-            _ => None,
-        };
-        let (rd, rn, rm, imm) = fields.ok_or_else(|| {
-            format!("inline asm: no A64 encoding for `{mnemonic}` with these operands")
-        })?;
-        return Ok(base | (rm << 16) | imm | (rn << 5) | rd);
     }
     // `mov` is an alias whose expansion is value-dependent, so the generator
     // omits it. A register move is `orr Rd, xzr, Rm`; a small immediate is

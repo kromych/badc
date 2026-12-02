@@ -16,6 +16,9 @@ pub(crate) struct Member {
     pub(crate) program: Program,
     pub(crate) strong: BTreeSet<String>,
     pub(crate) weak: BTreeSet<String>,
+    /// Always pulled into the linked run, even when no symbol it defines is
+    /// referenced (e.g. a user-supplied C/Modula-2 unit with constructors).
+    pub(crate) eager: bool,
 }
 
 /// The on-demand sources for one target, compiled once a run needs them.
@@ -24,6 +27,8 @@ pub struct OnDemandSources {
     options: CompileOptions,
     /// Labels and texts in the native link's order.
     sources: Vec<(String, &'static str)>,
+    /// Precompiled user programs joined ahead of embedded runtime sources.
+    extra_programs: Vec<Program>,
     /// Names the run treats as referenced (`-u`), so the member defining
     /// one is pulled.
     required: Vec<String>,
@@ -46,9 +51,22 @@ impl OnDemandSources {
             target,
             options,
             sources,
+            extra_programs: Vec::new(),
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
         }
+    }
+
+    /// Join precompiled programs (e.g. mixed C and Modula-2 translation units)
+    /// into an in-process VM or JIT run ahead of the embedded runtime archive.
+    pub fn with_programs(mut self, programs: Vec<Program>) -> Self {
+        self.extra_programs = programs;
+        self
+    }
+
+    /// Whether user-supplied precompiled programs are attached.
+    pub(crate) fn has_extra_programs(&self) -> bool {
+        !self.extra_programs.is_empty()
     }
 
     /// Treat `names` as referenced (`-u`).
@@ -68,6 +86,7 @@ impl OnDemandSources {
             target,
             options: CompileOptions::default(),
             sources: (sources.iter()).map(|&(l, b)| (l.to_string(), b)).collect(),
+            extra_programs: Vec::new(),
             required: Vec::new(),
             members: core::cell::OnceCell::new(),
         }
@@ -80,6 +99,17 @@ impl OnDemandSources {
     }
 
     fn compile(&self) -> Result<Vec<Member>, C5Error> {
+        let mut out: Vec<Member> =
+            Vec::with_capacity(self.extra_programs.len() + self.sources.len());
+        for program in &self.extra_programs {
+            let (strong, weak) = program.external_definitions();
+            out.push(Member {
+                program: program.clone(),
+                strong,
+                weak,
+                eager: true,
+            });
+        }
         let (target, options) = (self.target, &self.options);
         let compile = |(label, body): &(String, &str)| {
             // The runtime is compiled as a toolchain builds its own: a
@@ -94,6 +124,7 @@ impl OnDemandSources {
                 program,
                 strong,
                 weak,
+                eager: false,
             })
         };
         let members: Vec<Member> = std::thread::scope(|scope| {
@@ -104,10 +135,12 @@ impl OnDemandSources {
                 .map(|job| job.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
                 .collect::<Result<_, C5Error>>()
         })?;
-        Ok(members
-            .into_iter()
-            .filter(|m| !m.strong.is_empty() || !m.weak.is_empty())
-            .collect())
+        out.extend(
+            members
+                .into_iter()
+                .filter(|m| !m.strong.is_empty() || !m.weak.is_empty()),
+        );
+        Ok(out)
     }
 }
 
@@ -121,12 +154,17 @@ pub(crate) fn select(
     undefined: &mut BTreeSet<String>,
     mut pull: impl FnMut(usize) -> Result<Vec<String>, C5Error>,
 ) -> Result<(), C5Error> {
-    let pull_wanted = |_: &mut (), i: usize| {
-        let m = &members[i];
-        let names = || m.strong.iter().chain(&m.weak);
-        if !names().any(|n| undefined.contains(n)) {
+    let mut pulled = alloc::vec![false; members.len()];
+    let pull_wanted = |pulled: &mut Vec<bool>, i: usize| {
+        if pulled[i] {
             return Ok(false);
         }
+        let m = &members[i];
+        let names = || m.strong.iter().chain(&m.weak);
+        if !m.eager && !names().any(|n| undefined.contains(n)) {
+            return Ok(false);
+        }
+        pulled[i] = true;
         for n in names() {
             undefined.remove(n);
             defined.insert(n.clone());
@@ -138,5 +176,5 @@ pub(crate) fn select(
         }
         Ok(true)
     };
-    super::rescan_members(members.len(), &mut (), pull_wanted, |_| false)
+    super::rescan_members(members.len(), &mut pulled, pull_wanted, |_| false)
 }

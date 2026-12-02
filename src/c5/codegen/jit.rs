@@ -1009,7 +1009,7 @@ mod jit_impl {
         // A name `-u` lists is one the run references; only a member can
         // define it.
         let (strong, weak) = user.program.external_definitions();
-        let mut stalled = false;
+        let mut stalled = sources.is_some_and(|s| s.has_extra_programs());
         for n in sources.map_or(&[][..], |s| s.required()) {
             if !strong.contains(n) && !weak.contains(n) {
                 stalled |= undefined.insert(n.clone());
@@ -1021,7 +1021,7 @@ mod jit_impl {
                 || crate::c5::linker::link_resolves_symbol(n)
                 || libc.admit(n));
         }
-        let spellings = (undefined.iter())
+        let mut spellings: Spellings = (undefined.iter())
             .filter_map(|n| Some((n.clone(), String::from(libc.export_symbol(n)?))))
             .collect();
         let mut units = alloc::vec![user];
@@ -1031,14 +1031,24 @@ mod jit_impl {
         let (strong, weak) = units[0].program.external_definitions();
         let mut defined: BTreeSet<String> = strong.into_iter().chain(weak).collect();
         let members = sources.members()?;
-        let mut options = options.clone().for_embedded_sources();
-        options.dump_ssa = false;
+        let mut embedded_opts = options.clone().for_embedded_sources();
+        embedded_opts.dump_ssa = false;
         crate::c5::linker::on_demand::select(members, &mut defined, &mut undefined, |i| {
-            let unit = prepare_unit(&members[i].program, target, &options, &mut |_| {})?;
+            let unit_opts = if members[i].eager {
+                options
+            } else {
+                &embedded_opts
+            };
+            let unit = prepare_unit(&members[i].program, target, unit_opts, &mut |_| {})?;
             let refs = unit.undefined().into_iter().collect();
             units.push(unit);
             Ok(refs)
         })?;
+        for n in &undefined {
+            if let Some(sym) = libc.export_symbol(n) {
+                spellings.insert(n.clone(), String::from(sym));
+            }
+        }
         Ok((units, spellings))
     }
 

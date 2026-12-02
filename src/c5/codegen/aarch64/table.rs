@@ -662,16 +662,6 @@ fn unscaled_sibling(mnem: &str) -> Option<&'static str> {
     })
 }
 
-/// Split the trailing `2` off a widening/narrowing mnemonic (`saddl2` yields
-/// `("saddl", true)`); a plain mnemonic yields `is_upper = false`. Always
-/// returns a value; the caller's own opcode table decides which names are real.
-fn strip_widen2(mnem: &str) -> Option<(&str, bool)> {
-    Some(match mnem.strip_suffix('2') {
-        Some(base) => (base, true),
-        None => (mnem, false),
-    })
-}
-
 /// Encode one A64 instruction to its 32-bit word. Operand order is the written
 /// (assembly) order. `OptLsl` slots may be omitted by the caller (a missing
 /// trailing shift defaults to 0). An operand list the hand-written forms
@@ -849,103 +839,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         && is_d == d1
     {
         return Ok(0x5EA1_F800 | (u32::from(is_d) << 22) | (u32::from(rn) << 5) | u32::from(rd));
-    }
-    // SIMD three-same integer ops `Vd.T, Vn.T, Vm.T`, one arrangement. size at
-    // bit 22, Q at 30, U at 29, the opcode in the base word; `lo..=hi` bounds
-    // the element size. GP add/sub (Reg operands) fall through to the
-    // catalog below. `scalar` is the
-    // smallest element of the scalar form `Rd, Rn, Rm` over the s or d view
-    // (bits 30 and 28 set), where the instruction has one.
-    let three_same = match mnemonic {
-        "add" => Some((0x0E20_8400u32, 0u32, 0u8, 3u8, Some(3u8))),
-        "sub" => Some((0x0E20_8400, 1, 0, 3, Some(3))),
-        _ => None,
-    };
-    if let Some((op_base, u, _, _, Some(lo))) = three_same
-        && let [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::VReg { num: rn, is_d: b },
-            Opnd::VReg { num: rm, is_d: c },
-        ] = *ops
-        && is_d == b
-        && is_d == c
-    {
-        let size = if is_d { 3u32 } else { 2 };
-        if size < lo as u32 {
-            return Err(format!("inline asm: `{mnemonic}` has no s-register form"));
-        }
-        return Ok(op_base
-            | 0x5000_0000
-            | (u << 29)
-            | (size << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    if let Some((op_base, u, lo, hi, _)) = three_same
-        && let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: s2,
-                q: q2,
-            },
-        ] = *ops
-    {
-        if size != s1 || size != s2 || q != q1 || q != q2 {
-            return Err(String::from(
-                "inline asm: vector arithmetic arrangements differ",
-            ));
-        }
-        if size < lo || size > hi {
-            return Err(String::from(
-                "inline asm: element size invalid for this vector op",
-            ));
-        }
-        if size == 3 && !q {
-            return Err(String::from(
-                "inline asm: .1d arrangement is reserved (use .2d)",
-            ));
-        }
-        return Ok((if q { 1u32 << 30 } else { 0 })
-            | op_base
-            | (u << 29)
-            | ((size as u32) << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD shift left long by the element width `shll{2} Vd.<Ta>, Vn.<Tb>,
-    // #esize`: size (bit 22) is the source element, the destination one size
-    // wider and 128-bit; the `2` form reads the source's upper half.
-    if let Some(("shll", upper)) = strip_widen2(mnemonic)
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-            Opnd::Imm(shift),
-        ] = *ops
-    {
-        if ds != ss + 1 || ss > 2 || !dq || sq != upper || shift != 8 << ss {
-            return Err(String::from("inline asm: bad `shll` operands"));
-        }
-        return Ok(0x2E21_3800
-            | (if upper { 1u32 << 30 } else { 0 })
-            | (u32::from(ss) << 22)
-            | (u32::from(rn) << 5)
-            | u32::from(rd));
     }
     // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
     // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` is

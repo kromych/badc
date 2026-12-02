@@ -1,0 +1,512 @@
+# Modula-2 Frontend (`badc::m2`)
+
+`badc::m2` is an opt-in Modula-2 frontend that reuses `badc`'s SSA middle-end,
+optimizer, interpreter (`Vm`), host JIT, and native backends (ELF, Mach-O, and
+PE/COFF). It lowers Modula-2 compilation units through `SsaBuilder` directly
+into `badc::Program`.
+
+## Enabling the Feature
+
+Modula-2 support is behind the `modula2` Cargo feature and is **not** included
+in `default` or `full`. Callers must opt in explicitly.
+
+In `Cargo.toml`:
+
+```toml
+# Host JIT + VM + Modula-2 frontend
+badc = { version = "0.5.2", features = ["modula2"] }
+
+# Full native emission + SSA optimizer + CLI + Modula-2 frontend
+badc = { version = "0.5.2", features = ["full", "modula2"] }
+
+# no_std + alloc (VM + parser + sema + SSA lowering, no std/JIT/native-emit)
+badc = { version = "0.5.2", default-features = false, features = ["modula2"] }
+```
+
+Building the CLI and running tests from this repository:
+
+```sh
+cargo build --features full,modula2 --bin badc
+cargo test --features modula2 --lib m2::
+cargo test --features full,modula2 --lib m2::
+cargo test --features full,modula2 --test cli_modula2
+```
+
+## CLI Usage
+
+When `badc` is built with `--features full,modula2`, the driver accepts `.mod`
+files and Modula-2 `.def` files (`DEFINITION MODULE`, `DEFINITION MODULE FOR "C"`,
+and `FOREIGN MODULE`) directly (Windows PE `.def` module-definition files are
+distinguished by content and remain linker objects).
+
+```sh
+# Build and run a native executable
+badc -O hello.mod -o hello && ./hello
+
+# Run directly in the JIT or SSA interpreter
+badc --jit -O hello.mod
+badc --interp --track-pointers hello.mod
+
+# Multi-module compilation (explicit files or automatic -I discovery)
+badc -O Calc.def Calc.mod Main.mod -o app
+badc --jit -I ./m2lib Main.mod arg1 arg2
+
+# Standalone Modula-2 library compilation (auto-discovers M2Lib.def)
+badc -c -O M2Lib.mod -o M2Lib.o
+badc -S M2Lib.mod -o M2Lib.s
+badc -fsyntax-only M2Lib.mod
+
+# Mixed C and Modula-2 in --interp, --jit, or native executables
+badc --interp helper.c CBridge.def Main.mod
+badc --jit -O c_main.c M2Lib.def M2Lib.mod arg1
+badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
+badc -O c_main.c M2Lib.o -o c_app && ./c_app
+
+# Cross-compile executables for all five targets
+badc -O --target=linux-x64 hello.mod -o hello_linux
+badc -O --target=windows-x64 hello.mod -o hello.exe
+
+# Dialect, runtime checks, or stdin
+badc --m2-dialect=pim --jit legacy.mod
+badc --m2-no-checks -O fast.mod -o fast
+badc -x modula2 - --jit < hello.mod
+```
+
+Modula-2 CLI options:
+
+- `.mod`, `.def`: Modula-2 program, implementation, and definition/foreign
+  modules.
+- `-x modula2 | m2 | modula2-iso | modula2-pim | m2-pim`: force Modula-2 input
+  (including `-` for stdin) and optionally select the dialect.
+- `--m2-dialect=iso|pim`: select ISO/IEC 10514-1 (default) or PIM3/PIM4.
+- `--m2-no-stdlib`: disable automatic loading of the bundled Modula-2 standard
+  library modules.
+- `--m2-checks` / `--m2-no-checks`: enable (default) or disable runtime bounds,
+  subrange, `NIL`-dereference, `CASE`, missing-`RETURN`, integer divide-by-zero,
+  integer overflow (`wholeValueException`), and module priority checks.
+- `-I <dir>`: search `<dir>` (alongside the input files' directories) to
+  auto-discover imported `<Module>.def` and `<Module>.mod` files.
+
+## Rust Library Usage
+
+### Single-Module Compilation and Execution
+
+```rust
+use badc::m2::{CompileOptions, compile, compile_with_options};
+use badc::{NativeOptions, Target, Vm, emit_native_with_options, jit_run, jit_run_with_options};
+
+let src = "
+MODULE Fact;
+FROM InOut IMPORT WriteString, WriteInt, WriteLn;
+PROCEDURE Compute(n: INTEGER): INTEGER;
+BEGIN
+  IF n <= 1 THEN RETURN 1 END;
+  RETURN n * Compute(n - 1)
+END Compute;
+BEGIN
+  WriteString('5! = ');
+  WriteInt(Compute(5), 1);
+  WriteLn;
+  HALT(Compute(5))
+END Fact.
+";
+
+// Compile for the host target using Dialect::Iso (default) and bundled stdlib.
+let program = compile(src).expect("compile");
+
+// Execute in the SSA interpreter or in-process JIT.
+let vm_exit = Vm::new(program.clone()).run().expect("vm") as i32;
+let jit_exit = jit_run(&program, &[]).expect("jit");
+assert_eq!(vm_exit, 120);
+assert_eq!(jit_exit, 120);
+
+// With the `optimizer` feature enabled:
+let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+let opt_exit = jit_run_with_options(&program, &[], opts, &mut |_| {}).expect("jit -O");
+assert_eq!(opt_exit, 120);
+
+// Cross-compile and emit a native binary (requires `native-emit` + target feature):
+let x64_prog = compile_with_options(src, CompileOptions::for_target(Target::LinuxX64))
+    .expect("compile x64");
+let elf_bytes = emit_native_with_options(&x64_prog, Target::LinuxX64, opts)
+    .expect("emit elf");
+```
+
+### Multi-Module Compilation
+
+Pass `DEFINITION MODULE` sources, `IMPLEMENTATION MODULE` sources, and the
+entry program `MODULE` source to `compile_modules` (definition and
+implementation slices may be given in any order; semantic analysis sorts them
+topologically by imports):
+
+```rust
+use badc::m2::{CompileOptions, compile_modules};
+
+let program = compile_modules(
+    &[def_source],
+    &[impl_source],
+    main_source,
+    CompileOptions::default(),
+)?;
+```
+
+For library-only Modula-2 compilation without a program `MODULE`, call
+`resolve_stdlib_modules_opt(&defs, &impls, None)` and
+`analyze_modules_opt(&def_refs, &impl_refs, None)` followed by
+`lower_to_program_with_options`. Library units emit no `main` and register their
+`BEGIN` initializers and `FINALLY` finalizers in `Program::init_funcs`.
+
+### Individual Frontend Stages and Diagnostics
+
+Each stage is also exposed under `badc::m2`:
+
+- `lex(source, dialect)` -> `LexOutput` (`tokens`, `pragmas`, `errors`, `line_map`)
+- `parse(source)` / `parse_with_options(source, ParseOptions)` / `parse_recovering(source, options)` -> arena-backed `CompilationUnit`
+- `dump_ast(&unit)` -> deterministic S-expression dump of the AST
+- `resolve_stdlib_modules(defs, impls, main)` / `resolve_stdlib_modules_opt(defs, impls, main)` -> bundled stdlib modules referenced transitively
+- `analyze_unit(&unit)` / `analyze_modules(defs, impls, main)` / `analyze_modules_opt(defs, impls, main)` -> `TypedProgram`
+- `lower_to_program(&typed, target)` / `lower_to_program_with_options(&typed, target, runtime_checks)` -> `badc::Program`
+
+Frontend errors are returned as `Vec<ParseError>` with `ErrorKind` (`Lex`,
+`Syntax`, `Dialect`, `Limit`, `Name`, `Type`, `Semantic`). Convert them into
+`badc`'s diagnostic pipeline with `ParseError::to_diagnostic(file, source, &line_map)`
+or `to_c5_error(&errors, file, source, &line_map)`, which maps onto existing
+`badc::diag::Code` rows (`INVALID_TOKEN`, `SYNTAX`, `LIMIT`,
+`UNDECLARED_IDENTIFIER`, `INCOMPATIBLE_TYPES`, `INVALID_DECLARATION`).
+
+## Bundled Standard Library Modules
+
+When `CompileOptions::use_stdlib` is enabled (the default; disable with
+`CompileOptions::with_stdlib(false)` or `--m2-no-stdlib`), imported standard
+modules (32 public modules) are loaded on demand in ISO mode (so PIM programs
+can import them too). User-supplied modules with the same name override the
+bundled versions. Programs that do not import I/O or heap modules emit zero
+external library dependencies. `COROUTINES` is also loaded automatically when a
+program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER}`.
+
+External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism
+(`libSystem.B.dylib` on macOS, `libc.so.6` on Linux, `msvcrt.dll` on Windows,
+and `Vm`'s built-in shims under `--interp` and `no_std`).
+
+| Module | Exports |
+|---|---|
+| `Storage` | `ALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)`, `DEALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)` (sets `addr := NIL`), `Available(amount: CARDINAL): BOOLEAN` |
+| `InOut` | `CONST EOL = 12C`, `VAR Done: BOOLEAN`, `VAR termCH: CHAR`, `Read`, `ReadString`, `ReadInt`, `ReadCard`, `Write`, `WriteLn`, `WriteString`, `WriteInt`, `WriteCard`, `WriteOct`, `WriteHex` |
+| `RealInOut` | `VAR Done: BOOLEAN`, `ReadReal`, `WriteReal`, `WriteFixPt` |
+| `ASCII` | 7-bit ASCII control constants (`nul`..`del`, `cr`, `lf`, `ht`, `tab`, `nl`, `EOL`, `esc`, etc.) |
+| `IOConsts` | `TYPE ReadResults = (notKnown, allRight, outOfRange, wrongFormat, endOfLine, endOfInput)` |
+| `IOResult` | `TYPE ReadResults = IOConsts.ReadResults`, `ReadResult(cid: IOChan.ChanId): ReadResults` |
+| `SIOResult` | `ReadResult(): IOConsts.ReadResults` |
+| `ConvTypes` | `TYPE ConvResults = (strAllRight, strOutOfRange, strWrongFormat, strEmpty)`, `ScanClass`, `ScanState` |
+| `WholeStr` | `TYPE ConvResults`, `StrToInt`, `IntToStr`, `StrToCard`, `CardToStr` |
+| `RealStr` | `TYPE ConvResults`, `StrToReal`, `RealToFloat`, `RealToEng`, `RealToFixed`, `RealToStr` (`REAL`) |
+| `LongStr` | `TYPE ConvResults`, `StrToReal`, `RealToFloat`, `RealToEng`, `RealToFixed`, `RealToStr` (`LONGREAL`) |
+| `STextIO` | `ReadChar`, `ReadRestLine`, `ReadString`, `ReadToken`, `SkipLine`, `WriteChar`, `WriteLn`, `WriteString` |
+| `SWholeIO` | `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
+| `SRealIO` | `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`REAL`) |
+| `SLongIO` | `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`LONGREAL`) |
+| `ChanConsts` | `TYPE ChanFlags`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `interactive`, `echo` |
+| `IOChan` | `TYPE ChanId` (opaque), `InvalidChan`, `ReadResult`, `CurrentFlags`, `Flush`, `Look`, `Skip`, `SkipLook`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite` |
+| `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan`, `InChan`, `OutChan`, `ErrChan`, `NullChan` |
+| `StreamFile` | `TYPE ChanId`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `Open`, `Close`, `IsStreamFile` |
+| `TextIO` | Channel-based `ReadChar`, `ReadRestLine`, `ReadString`, `ReadToken`, `SkipLine`, `WriteChar`, `WriteLn`, `WriteString` |
+| `WholeIO` | Channel-based `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
+| `RawIO` | Channel-based `Read(cid, VAR to: ARRAY OF SYSTEM.LOC)`, `Write(cid, from: ARRAY OF SYSTEM.LOC)` |
+| `ProgramArgs` | ISO `ArgChan`, `IsArgPresent`, `NextArg`, plus `ArgCount(): CARDINAL`, `GetArg(index: CARDINAL; VAR arg: ARRAY OF CHAR): CARDINAL` |
+| `Strings` | `TYPE CompareResults = (less, equal, greater)`, `Length`, `Assign`, `Concat`, `Append`, `Compare`, `Equal`, `Extract`, `Delete`, `Insert`, `FindNext`, `Capitalize` |
+| `LongMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`LONGREAL`) |
+| `RealMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`REAL`) |
+| `MathLib0` | PIM `sqrt`, `exp`, `ln`, `sin`, `cos`, `arctan`, `real`, `entier` (`REAL`) |
+| `ComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`COMPLEX`) |
+| `LongComplexMath` | `CONST i`, `one`, `zero`, `abs`, `arg`, `conj`, `power`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `polarToComplex`, `scalarMult` (`LONGCOMPLEX`) |
+| `EXCEPTIONS` | `TYPE ExceptionSource` (opaque), `ExceptionNumber = CARDINAL`, `AllocateSource`, `RAISE`, `CurrentNumber`, `GetMessage`, `IsCurrentSource`, `IsExceptionalExecution` |
+| `M2EXCEPTION` | `TYPE M2Exceptions = (indexException, rangeException, caseSelectException, invalidLocation, functionException, wholeValueException, wholeDivException, realValueException, realDivException, complexValueException, complexDivException, protException, sysException, coException, exException)`, `M2Exception`, `IsM2Exception` |
+| `COROUTINES` | `TYPE COROUTINE` (opaque), `INTERRUPTSOURCE = CARDINAL`, `PROTECTION = [0..32767]`, `NEWCOROUTINE`, `TRANSFER`, `IOTRANSFER`, `ATTACH`, `DETACH`, `IsATTACHED`, `HANDLER`, `CURRENT`, `LISTEN`, `PROT` |
+
+`LongMath`, `RealMath`, `MathLib0`, `ComplexMath`, and `LongComplexMath` use
+hardware `sqrt`/`sqrtf` SSA intrinsics plus pure IEEE-754 double-precision
+range-reduced algorithms in Modula-2, requiring no `libm` dependency and working
+identically under `no_std` `Vm`, host JIT, and all five native targets.
+
+`NEW(p)` and `DISPOSE(p)` are predeclared procedures that desugar to
+`ALLOCATE(p, SIZE(T))` and `DEALLOCATE(p, SIZE(T))`, resolving `ALLOCATE` and
+`DEALLOCATE` in the current lexical scope (standard Modula-2 rule, working with
+both `FROM Storage IMPORT ALLOCATE, DEALLOCATE` and custom allocators).
+
+## Calling C Functions and Mixed C/Modula-2 Builds
+
+### Calling C from Modula-2
+
+A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax), or
+`FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE` binds
+its declared procedures directly to external C-ABI symbols of the same unmangled
+name. Foreign C procedures also support trailing `...` variadic parameters
+(applying C default argument promotion of `REAL` to `LONGREAL`), discarding
+return values in statement position, and passing `ARRAY OF CHAR` as a raw C
+pointer without a hidden `HIGH` parameter:
+
+```modula2
+DEFINITION MODULE FOR "C" CBridge;
+PROCEDURE c_mul_add(a, b, c: INTEGER): INTEGER;
+PROCEDURE printf(fmt: ARRAY OF CHAR; ...): INTEGER;
+END CBridge.
+```
+
+### Calling Modula-2 from C (C-Owned `main`)
+
+Exported procedures in a Modula-2 `IMPLEMENTATION MODULE M` are emitted with C
+external linkage under the mangled name `M__Proc`. When a C source supplies
+`main()`, Modula-2 library units register their `BEGIN` initializers and
+`FINALLY` finalizers via `Program::init_funcs` (running before `main` and at
+process exit across `--interp`, `--jit`, and native executables):
+
+```c
+extern int M2Lib__Accum(int x);
+int main(void) { return M2Lib__Accum(12); }
+```
+
+### Running and Linking Mixed Builds
+
+Pass `.c` and `.mod`/`.def` files together under `--interp`, `--jit`, or native
+linking. Precompiled `.o`, `.a`, and `-l`/`-L` inputs are supported in native
+executable links across all five targets:
+
+```sh
+# In-process interpreter or JIT (Modula-2 main + C helper, or C main + Modula-2 lib)
+badc --interp helper.c CBridge.def Main.mod
+badc --jit -O c_main.c M2Lib.def M2Lib.mod
+
+# Standalone Modula-2 object linked with C
+badc -c -O M2Lib.mod -o M2Lib.o
+badc -O c_main.c M2Lib.o -o app && ./app
+
+# Single-command native executable with C, static archives, and Modula-2
+badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
+```
+
+## Dialects
+
+`CompileOptions::with_dialect` and `ParseOptions::{iso, pim}` select between
+two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
+
+| Construct | `Dialect::Iso` (default) | `Dialect::Pim` (PIM3/PIM4) |
+|---|---|---|
+| Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
+| Underscores in identifiers | Allowed | Rejected |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas` | Rejected |
+| Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
+| Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
+| Constructor repetition (`n BY expr`) | Accepted | Rejected |
+| `EXPORT` list in `DEFINITION MODULE` | Rejected | Accepted (PIM2 compatibility) |
+
+## Implemented Subset
+
+### Lexical and Syntactic Features
+
+- Case-sensitive keywords and identifiers.
+- Integer literals in decimal, octal (`B` suffix), and hexadecimal (`H` suffix),
+  character literals (`C` suffix), and real literals (disambiguated from `..`
+  subrange tokens).
+- Escape-free `'...'` and `"..."` string literals.
+- Arbitrarily nested `(* ... *)` comments and clean EOF handling at CP/M/DOS
+  `0x1A` (`Ctrl-Z`).
+- Latin-1 fallback when reading legacy non-UTF-8 source files from the CLI.
+- Recursive-descent parser with error recovery and a configurable nesting guard
+  (`DEFAULT_MAX_NESTING_DEPTH = 256`).
+
+### Modules and Visibility
+
+- Program `MODULE`, `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"`,
+  `FOREIGN MODULE`, `IMPLEMENTATION MODULE`, and nested local `MODULE` blocks.
+- Qualified `IMPORT M`, unqualified `FROM M IMPORT ...` (importing an
+  enumeration type brings its enumerators into scope), enum type aliases in
+  `DEFINITION MODULE` (`TYPE T = Other.Enum;`) automatically re-exporting
+  enumerators, and local module `EXPORT` / `EXPORT QUALIFIED`.
+- Opaque types declared in a `DEFINITION MODULE` and completed in the matching
+  `IMPLEMENTATION MODULE` (must complete to a pointer type; dereferencing is
+  permitted inside the implementing module and opaque outside; `NIL` assignment
+  and equality comparisons are permitted on unresolved opaque types).
+- Definition and implementation modules are ordered topologically by imports;
+  `BEGIN` initializers run in dependency order before the program body (or via
+  init constructors when linked under C `main`), and `FINALLY` finalizers run
+  in reverse order on normal exit or `HALT`.
+
+### Types and Layout
+
+| Type | Size (bytes) | Alignment | Representation |
+|---|---:|---:|---|
+| `BOOLEAN` | 1 | 1 | Unsigned 8-bit (`0` = `FALSE`, `1` = `TRUE`) |
+| `CHAR` | 1 | 1 | Unsigned 8-bit (`0..255`) |
+| `SHORTINT`, `SYSTEM.INTEGER8` | 1 | 1 | Signed 8-bit (`i8`) |
+| `SYSTEM.INTEGER16` | 2 | 2 | Signed 16-bit (`i16`) |
+| `INTEGER`, `SYSTEM.INTEGER32` | 4 | 4 | Signed 32-bit (`i32`) |
+| `LONGINT`, `SYSTEM.INTEGER64` | 8 | 8 | Signed 64-bit (`i64`) |
+| `SHORTCARD`, `SYSTEM.CARDINAL8` | 1 | 1 | Unsigned 8-bit (`u8`) |
+| `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
+| `CARDINAL`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
+| `LONGCARD`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
+| `REAL` | 4 | 4 | IEEE-754 binary32 (`f32`) |
+| `LONGREAL` | 8 | 8 | IEEE-754 binary64 (`f64`) |
+| `COMPLEX` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
+| `LONGCOMPLEX` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
+| `BITSET` | 8 | 8 | 64-bit bitmask (`SET OF [0..63]`) |
+| `PROC` | 8 | 8 | 64-bit procedure pointer (`PROCEDURE`) |
+| `SYSTEM.ADDRESS`, `SYSTEM.PROCESS` | 8 | 8 | 64-bit untyped / coroutine pointer |
+| `SYSTEM.WORD`, `SYSTEM.WORD64` | 8 | 8 | 64-bit raw word |
+| `SYSTEM.WORD32` | 4 | 4 | 32-bit raw word |
+| `SYSTEM.BYTE`, `SYSTEM.LOC` | 1 | 1 | 8-bit raw storage unit |
+
+Composite and user-defined types:
+
+- **Enumerations**: 1 byte for `<= 256` enumerators, 2 bytes for `<= 65536`,
+  4 bytes otherwise.
+- **Subranges**: inherit the storage size and alignment of their host ordinal
+  type (including single-character string bounds such as `["A".."Z"]`); untyped
+  subranges with negative lower bounds use `INTEGER` (or `LONGINT`),
+  non-negative bounds use `CARDINAL` (or `LONGCARD`).
+- **Fixed arrays**: arbitrary ordinal index bounds (including negative, `CHAR`,
+  and enumeration ranges) and multi-dimensional `ARRAY I1, I2 OF T`.
+- **Open arrays**: `ARRAY OF T` and multi-dimensional `ARRAY OF ARRAY OF T`
+  formal parameters. `VAR` open arrays pass a base pointer plus per-dimension
+  lengths; value open arrays copy elements onto the callee stack via `Alloca`.
+  String literals, `CONST` strings, and single `CHAR` values are accepted for
+  value `ARRAY OF CHAR` parameters.
+- **Records and variant records**: natural field alignment; `CASE [tag:] T OF ... [ELSE ...] END`
+  arms overlay as a union at a shared offset.
+- **Sets**: `SET OF T` and `PACKEDSET OF T` support ordinal base ranges up to
+  65,536 elements (including `SET OF CHAR` as a 32-byte bitset). Ranges of up
+  to 64 elements use a scalar bitmask (8 bytes for `SET`, or the narrowest
+  power-of-two width 1/2/4/8 bytes for `PACKEDSET`); wider ranges use an
+  aggregate array of 64-bit words.
+- **Complex types**: ISO `COMPLEX` (`f32` pair) and `LONGCOMPLEX` (`f64` pair)
+  support both 2-argument `CMPLX(re, im)` and 3-argument `CMPLX(T, re, im)`,
+  `RE`, `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`,
+  and `CONST` evaluation.
+- **Pointers**: `POINTER TO T` (supporting forward-declared record/type names
+  and `NIL`).
+- **Procedure types**: support `VAR` and open-array parameters and indirect
+  calls. Only top-level (non-nested) procedures may be assigned to procedure
+  variables or passed as procedure values.
+
+### Expressions, Operators, and Statements
+
+- Four-level Modula-2 operator precedence (`NOT`/`~`, multiplicative, additive,
+  relational).
+- **Floored `DIV` and `MOD`**: integer `DIV` and `MOD` follow Modula-2's
+  mathematical (floored) semantics (`-7 DIV 3 = -3`, `-7 MOD 3 = 2`). ISO
+  `REM` implements truncated remainder (`-7 REM 3 = -1`).
+- **Short-circuit booleans**: `AND` (`&`) and `OR` evaluate lazily.
+- **Set operations**: union (`+`), difference (`-`), intersection (`*`),
+  symmetric difference (`/`), subset/superset (`<=`, `>=`), equality (`=`, `#`),
+  and membership (`IN`; out-of-range ordinals evaluate to `FALSE`).
+- **Value constructors and `CONST` aggregates**: set constructors (including
+  runtime elements and `lo..hi` ranges), record constructors, and array
+  constructors (including `n BY v` repetition), evaluated at compile time in
+  `CONST` contexts (deferred until after `TYPE` layout, supporting field and
+  index selectors on `CONST` aggregates and strings) and lowered at runtime in
+  expressions.
+- **Type conversions and PIM type-transfer**: ISO `VAL(T, x)` and PIM
+  `TypeName(x)` type-transfer calls.
+- **Strings**: assigning a string literal or `CHAR` value to a fixed
+  `ARRAY OF CHAR` copies the bytes and zero-pads any remaining elements
+  (rejecting literals longer than the destination). `LENGTH` scans up to the
+  first `0C` terminator or array length.
+- **Statements**: assignment (scalars and aggregates), procedure calls (function
+  return values cannot be discarded as statements except for foreign C
+  procedures), `IF`/`ELSIF`/`ELSE`, `CASE` (single labels, `lo..hi` ranges,
+  negative values, `ELSE`), `WHILE`, `REPEAT`/`UNTIL`, `LOOP`/`EXIT`, `FOR`
+  (constant nonzero `BY` step, overflow-safe termination across full scalar
+  domains such as `0C..377C` and `FALSE..TRUE`), `WITH` (captures the base
+  record address once before entering the body), and `RETURN`.
+- **Procedures**: `FORWARD` declarations, mutual recursion, by-value and
+  out-pointer aggregate returns, target-ABI register and stack-spilled arguments
+  (including `f32`/`f64`), `VAR` parameters (rejecting non-lvalues such as
+  parenthesized `(x)`), and arbitrarily nested procedures with static links and
+  capture frames (including sibling calls that relay enclosing frames).
+- **Fixed-address globals**: `VAR x [addr]: T` requires a constant non-negative
+  integer address and emits loads/stores directly against that address.
+- **Exceptions and runtime checks**: ISO `EXCEPT` clauses and `RETRY` are
+  supported on procedures, program modules, and `IMPLEMENTATION MODULE` bodies
+  via cooperative unwinding (zero call-site overhead when unused), backing
+  `EXCEPTIONS` and `M2EXCEPTION`. By default (`runtime_checks = true`, disable
+  via `CompileOptions::with_runtime_checks(false)` or `--m2-no-checks`),
+  fixed/open array indexing (`indexException`), subrange assignments and ordinal
+  `INC`/`DEC` (`rangeException`), `NIL`-pointer dereferences (`invalidLocation`),
+  `DIV`/`MOD`/`REM` by zero (`wholeDivException`), unmatched `CASE` without
+  `ELSE` (`caseSelectException`), functions falling off the end without `RETURN`
+  (`functionException`), module protection violations (`protException`), invalid
+  coroutine workspaces (`coException`), and integer arithmetic/conversion
+  overflows (`wholeValueException` on signed/unsigned `+`, `-`, `*`, unary `-`,
+  `ABS`, `INT_MIN DIV -1`, integer `INC`/`DEC`, and narrowing or sign-changing
+  integer conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY`
+  blocks and exit with status `1` when uncaught).
+
+### Coroutines and Module Priorities
+
+- **ISO `COROUTINES`**: stackful coroutines (`NEWCOROUTINE`, `TRANSFER`,
+  `IOTRANSFER`, `ATTACH`, `DETACH`, `IsATTACHED`, `HANDLER`, `CURRENT`,
+  `LISTEN`, `PROT`) backed by dedicated SSA `CoroInit` and `CoroSwitch`
+  intrinsics across the pure-Rust `no_std` SSA interpreter (`Vm`), host JIT,
+  and all five native targets (AArch64 and x86-64). Returning from a coroutine
+  body terminates cleanly with `HALT(1)`.
+- **PIM `SYSTEM` coroutines**: `SYSTEM.PROCESS`, `SYSTEM.NEWPROCESS`,
+  `SYSTEM.TRANSFER`, and `SYSTEM.IOTRANSFER` delegate to the same runtime.
+- **Module protection (`MODULE M [prio];`)**: module priority expressions are
+  evaluated at compile time and enforced at runtime on procedure entry. Calling
+  into a module whose priority is lower than the current protection level raises
+  `M2EXCEPTION.protException` directly in the caller; otherwise the protection
+  level is raised for the call and restored on every normal return or exception
+  unwind.
+
+### Predeclared Identifiers and `SYSTEM`
+
+- Constants: `TRUE`, `FALSE`, `NIL`.
+- Predeclared procedures: `INC`, `DEC`, `INCL`, `EXCL`, `HALT`, `NEW`,
+  `DISPOSE`.
+- Predeclared functions: `ABS`, `CAP`, `CHR`, `CMPLX`, `FLOAT`, `HIGH`, `IM`,
+  `INT`, `LENGTH`, `LFLOAT`, `MAX`, `MIN`, `ODD`, `ORD`, `RE`, `SIZE`, `TRUNC`,
+  `VAL`.
+- `SYSTEM` pseudo-module:
+  - Constants: `BITSPERLOC`, `LOCSPERWORD`, `LOCSPERBYTE`.
+  - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
+    `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
+    `CARDINAL16`, `CARDINAL32`, `CARDINAL64`.
+  - Builtins: `ADR`, `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
+    `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE`, `SHIFT`, `NEWPROCESS`, `TRANSFER`,
+    `IOTRANSFER`.
+
+### Program Entry, `HALT`, and Target Output
+
+- When a program `MODULE` is present, it lowers to a C-ABI `main` function
+  returning `i32`. Falling off the end or executing `RETURN` in the main module
+  body runs `FINALLY` blocks in reverse order and exits with `0`.
+- When only `DEFINITION`/`IMPLEMENTATION` library modules are compiled, no
+  `main` is emitted; module `BEGIN` and `FINALLY` bodies register in
+  `Program::init_funcs` so a C host program initializes and finalizes them
+  automatically.
+- `HALT(code)` (or `HALT()` for exit code `1`) runs all `FINALLY` blocks in
+  reverse order and terminates with `code` from both the main module body and
+  any called procedure (calling `exit` when invoked outside `main`, which `Vm`,
+  `jit_run`, and native executables all handle cleanly).
+- In the CLI, native executable emission works for all five targets
+  (`linux-x64`, `linux-aarch64`, `macos-aarch64`, `windows-x64`,
+  `windows-aarch64`). Through the library API directly,
+  `emit_native_with_options(..., OutputKind::Executable)` works standalone for
+  Linux and macOS, while Windows PE executables link `badc::embedded_runtime()`
+  for `__c5_entry`; `OutputKind::Relocatable` works standalone on all five
+  targets.
+
+## Limitations and Unimplemented Features
+
+- **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative
+  transfer and `LISTEN` inspects/yields cooperatively; hardware interrupt
+  preemption and OS signal-driven asynchronous coroutine wakeup are not
+  implemented.
+- **Set width and bit shifts**: `SET OF T` supports ordinal base ranges up to
+  65,536 elements; `SYSTEM.ROTATE` and `SYSTEM.SHIFT` currently require scalar
+  or packed sets of at most 64 elements.
+- **Precompiled binary inputs in `--interp` / `--jit`**: mixing `.c` and
+  Modula-2 sources works in `--interp`, `--jit`, and native linking, whereas
+  precompiled `.o`, `.a`, and `-l` inputs require native executable linking.
+- **ISO Parts 2 and 3**: generic modules (ISO/IEC 10514-2) and object-oriented
+  extensions (ISO/IEC 10514-3) are not implemented.

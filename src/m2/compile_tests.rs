@@ -804,3 +804,1425 @@ END NativeFact.
     let output = output.expect("execute emitted Modula-2 binary");
     assert_eq!(output.status.code(), Some(120));
 }
+
+struct SharedBufHost {
+    stdin: alloc::vec::Vec<u8>,
+    pos: usize,
+    stdout: alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>,
+}
+
+impl SharedBufHost {
+    fn new(
+        input: &str,
+    ) -> (
+        Self,
+        alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>,
+    ) {
+        let out = alloc::rc::Rc::new(core::cell::RefCell::new(alloc::vec::Vec::new()));
+        (
+            Self {
+                stdin: input.as_bytes().to_vec(),
+                pos: 0,
+                stdout: alloc::rc::Rc::clone(&out),
+            },
+            out,
+        )
+    }
+}
+
+impl crate::c5::Host for SharedBufHost {
+    fn open(&mut self, _name: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _fd: i64) -> i64 {
+        -1
+    }
+    fn read(&mut self, fd: i64, buf: &mut [u8]) -> i64 {
+        if fd != 0 {
+            return -1;
+        }
+        let avail = self.stdin.len().saturating_sub(self.pos);
+        let n = avail.min(buf.len());
+        buf[..n].copy_from_slice(&self.stdin[self.pos..self.pos + n]);
+        self.pos += n;
+        n as i64
+    }
+    fn write(&mut self, fd: i64, buf: &[u8]) -> i64 {
+        if fd == 1 {
+            self.stdout.borrow_mut().extend_from_slice(buf);
+            buf.len() as i64
+        } else {
+            -1
+        }
+    }
+    fn getenv(&mut self, _name: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _name: &str, _value: &str, _overwrite: crate::c5::Overwrite) {}
+    fn dlopen(&mut self, _path: Option<&str>, _flags: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _handle: i64, _name: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _handle: i64) -> i64 {
+        -1
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+#[test]
+fn exec_storage_new_dispose_and_linked_list() {
+    let src = "
+MODULE HeapList;
+FROM Storage IMPORT ALLOCATE, DEALLOCATE, Available;
+
+TYPE
+  NodePtr = POINTER TO Node;
+  Node = RECORD
+    val: INTEGER;
+    next: NodePtr;
+  END;
+
+VAR
+  head, cur, tmp: NodePtr;
+  i, sum: INTEGER;
+BEGIN
+  head := NIL;
+  IF ~Available(64) THEN HALT(1) END;
+  FOR i := 1 TO 6 DO
+    NEW(cur);
+    cur^.val := i * 10;
+    cur^.next := head;
+    head := cur
+  END;
+  sum := 0;
+  cur := head;
+  WHILE cur # NIL DO
+    sum := sum + cur^.val;
+    tmp := cur^.next;
+    DISPOSE(cur);
+    IF cur # NIL THEN HALT(2) END;
+    cur := tmp
+  END;
+  (* 10 + 20 + 30 + 40 + 50 + 60 = 210 *)
+  HALT(sum)
+END HeapList.
+";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let vm_res = Vm::new(prog.clone())
+        .with_pointer_tracking()
+        .run()
+        .unwrap_or_else(|e| panic!("VM pointer-tracked failed: {e}"));
+    assert_eq!(vm_res as i32, 210);
+    run_all_backends(src, 210);
+
+    // NEW/DISPOSE require ALLOCATE/DEALLOCATE in scope.
+    let missing_alloc = "
+MODULE NoAlloc;
+TYPE P = POINTER TO INTEGER;
+VAR p: P;
+BEGIN NEW(p) END NoAlloc.
+";
+    assert!(compile(missing_alloc).is_err());
+
+    let missing_dealloc = "
+MODULE NoDealloc;
+FROM Storage IMPORT ALLOCATE;
+TYPE P = POINTER TO INTEGER;
+VAR p: P;
+BEGIN NEW(p); DISPOSE(p) END NoDealloc.
+";
+    assert!(compile(missing_dealloc).is_err());
+}
+
+#[test]
+fn exec_inout_read_write_and_pim_dialect() {
+    let src = "
+MODULE IoTest;
+FROM InOut IMPORT Done, termCH, Read, ReadString, ReadInt, ReadCard,
+                  Write, WriteLn, WriteString, WriteInt, WriteCard, WriteOct, WriteHex;
+CONST
+  Banner = 'M2:';
+VAR
+  a, b: INTEGER;
+  c: CARDINAL;
+  s: ARRAY [0..15] OF CHAR;
+  ch: CHAR;
+BEGIN
+  ReadInt(a);
+  IF ~Done THEN HALT(1) END;
+  ReadInt(b);
+  IF ~Done THEN HALT(2) END;
+  ReadCard(c);
+  IF ~Done THEN HALT(3) END;
+  ReadString(s);
+  IF ~Done THEN HALT(4) END;
+  Read(ch);
+  IF ~Done THEN HALT(5) END;
+
+  WriteString(Banner);
+  WriteInt(a, 1);
+  Write(',');
+  WriteInt(b, 5);
+  Write(',');
+  WriteCard(c, 1);
+  Write(',');
+  WriteOct(64, 1);
+  Write(',');
+  WriteHex(255, 4);
+  Write(',');
+  WriteString(s);
+  Write(':');
+  Write(ch);
+  WriteLn
+END IoTest.
+";
+    let opts = CompileOptions::default().with_dialect(Dialect::Pim);
+    let prog = compile_with_options(src, opts).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let (host, shared_out) = SharedBufHost::new("  -2147483648  -42  4294967295  Hello Z");
+    let res = Vm::with_host(prog, host).run().expect("VM run");
+    assert_eq!(res, 0);
+    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    assert_eq!(text, "M2:-2147483648,  -42,4294967295,100,  FF,Hello:Z\n");
+}
+
+#[test]
+fn exec_iso_stextio_swholeio_and_sioresult() {
+    let src = "
+MODULE IsoIo;
+IMPORT STextIO, SWholeIO, SIOResult;
+FROM IOConsts IMPORT ReadResults;
+
+VAR
+  n: INTEGER;
+  c: CARDINAL;
+  tok, line: ARRAY [0..31] OF CHAR;
+  ch: CHAR;
+BEGIN
+  SWholeIO.ReadInt(n);
+  IF SIOResult.ReadResult() # allRight THEN HALT(1) END;
+  SWholeIO.ReadCard(c);
+  IF SIOResult.ReadResult() # allRight THEN HALT(2) END;
+  STextIO.SkipLine;
+  IF SIOResult.ReadResult() # allRight THEN HALT(3) END;
+
+  STextIO.ReadToken(tok);
+  IF SIOResult.ReadResult() # allRight THEN HALT(4) END;
+  STextIO.ReadChar(ch);
+  IF (SIOResult.ReadResult() # allRight) OR (ch # ' ') THEN HALT(5) END;
+  STextIO.ReadRestLine(line);
+  IF SIOResult.ReadResult() # allRight THEN HALT(6) END;
+  (* EOL is still pending until SkipLine. *)
+  STextIO.ReadChar(ch);
+  IF SIOResult.ReadResult() # endOfLine THEN HALT(7) END;
+  STextIO.SkipLine;
+
+  (* Overflow -> outOfRange, then skip line and hit EOF -> endOfInput. *)
+  SWholeIO.ReadInt(n);
+  IF SIOResult.ReadResult() # outOfRange THEN HALT(8) END;
+  STextIO.SkipLine;
+  SWholeIO.ReadInt(n);
+  IF SIOResult.ReadResult() # endOfInput THEN HALT(9) END;
+
+  STextIO.WriteString(tok);
+  STextIO.WriteChar('=');
+  STextIO.WriteString(line);
+  STextIO.WriteChar(':');
+  SWholeIO.WriteCard(c, 1);
+  STextIO.WriteLn
+END IsoIo.
+";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let (host, shared_out) = SharedBufHost::new(" -17 9001\n  key rest of line\n999999999999\n");
+    let res = Vm::with_host(prog, host).run().expect("VM run");
+    assert_eq!(res, 0);
+    let text = alloc::string::String::from_utf8(shared_out.borrow().clone()).expect("utf8");
+    assert_eq!(text, "key=rest of line:9001\n");
+}
+
+#[test]
+fn exec_strings_module_and_halt_from_helper_proc() {
+    let src = "
+MODULE StringsAndHalt;
+IMPORT Strings;
+FROM Strings IMPORT CompareResults;
+
+PROCEDURE AbortWith(code: INTEGER);
+BEGIN
+  HALT(code)
+END AbortWith;
+
+VAR
+  a, b, sub: ARRAY [0..31] OF CHAR;
+  found: BOOLEAN;
+  pos: CARDINAL;
+  score: INTEGER;
+BEGIN
+  score := 0;
+  Strings.Assign('hello', a);
+  Strings.Concat(a, ' world', b);
+  IF Strings.Equal(b, 'hello world') THEN INC(score, 10) END;
+  Strings.Extract(b, 6, 5, sub);
+  IF Strings.Equal(sub, 'world') THEN INC(score, 10) END;
+  Strings.Insert('modula2 ', 6, b);
+  IF Strings.Equal(b, 'hello modula2 world') THEN INC(score, 10) END;
+  Strings.Delete(b, 6, 8);
+  IF Strings.Equal(b, 'hello world') THEN INC(score, 10) END;
+  Strings.FindNext('wor', b, 0, found, pos);
+  IF found & (pos = 6) THEN INC(score, 10) END;
+  Strings.Capitalize(sub);
+  IF Strings.Equal(sub, 'WORLD') & (Strings.Compare('abc', 'abd') = less) THEN
+    INC(score, 10)
+  END;
+  AbortWith(score)
+END StringsAndHalt.
+";
+    run_all_backends(src, 60);
+}
+
+#[test]
+fn exec_wide_sets_char_set_and_complex_longcomplex() {
+    let src = "
+MODULE WideSetAndComplex;
+TYPE
+  CharSet = SET OF CHAR;
+
+CONST
+  Vowels = CharSet{'a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U'};
+  UnitI = CMPLX(LONGCOMPLEX, 0.0, 1.0);
+  ThreeFour = CMPLX(COMPLEX, 3.0, 4.0);
+
+PROCEDURE CountIn(s: ARRAY OF CHAR; cs: CharSet): INTEGER;
+  VAR i: CARDINAL; n: INTEGER;
+BEGIN
+  n := 0;
+  FOR i := 0 TO HIGH(s) DO
+    IF s[i] = 0C THEN RETURN n END;
+    IF s[i] IN cs THEN INC(n) END
+  END;
+  RETURN n
+END CountIn;
+
+PROCEDURE MulC(a, b: LONGCOMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN a * b
+END MulC;
+
+VAR
+  letters, digits, alnum, diff: CharSet;
+  z1, z2, z3: LONGCOMPLEX;
+  c1, c2: COMPLEX;
+  score: INTEGER;
+BEGIN
+  score := 0;
+  letters := CharSet{'a'..'z', 'A'..'Z'};
+  digits := CharSet{'0'..'9'};
+  alnum := letters + digits;
+  IF (SIZE(CharSet) = 32) & ('m' IN letters) & ('7' IN alnum) & ~('!' IN alnum) THEN
+    INC(score, 10)
+  END;
+  INCL(alnum, '_');
+  EXCL(alnum, '0');
+  IF ('_' IN alnum) & ~('0' IN alnum) & (Vowels <= letters) & (letters >= Vowels) THEN
+    INC(score, 10)
+  END;
+  diff := alnum - letters;
+  IF ('9' IN diff) & ('_' IN diff) & ~('a' IN diff) & (diff # digits) THEN
+    INC(score, 10)
+  END;
+  IF CountIn('Modula-2 ISO', Vowels) = 5 THEN
+    INC(score, 10)
+  END;
+
+  (* LONGCOMPLEX: (3 + 4i) * i = (-4 + 3i), |3 + 4i| = 5 *)
+  z1 := CMPLX(LONGCOMPLEX, 3.0, 4.0);
+  z2 := MulC(z1, UnitI);
+  z3 := (-z2) / UnitI; (* -( -4 + 3i ) / i = (4 - 3i) / i = -3 - 4i *)
+  IF (TRUNC(RE(z2)) = -4) & (TRUNC(IM(z2)) = 3) & (TRUNC(ABS(z1)) = 5)
+     & (TRUNC(RE(z3)) = -3) & (TRUNC(IM(z3)) = -4) THEN
+    INC(score, 10)
+  END;
+
+  (* COMPLEX (f32 pair) *)
+  c1 := ThreeFour;
+  c2 := c1 + CMPLX(COMPLEX, 1.0, -4.0); (* 4 + 0i *)
+  IF (c1 = ThreeFour) & (c1 # c2) & (TRUNC(RE(c2)) = 4) & (TRUNC(ABS(c1)) = 5) THEN
+    INC(score, 10)
+  END;
+
+  HALT(score)
+END WideSetAndComplex.
+";
+    run_all_backends(src, 60);
+}
+
+#[test]
+fn exec_exceptions_except_retry_and_propagation() {
+    let src = "
+MODULE ExcDemo;
+IMPORT EXCEPTIONS, M2EXCEPTION, Strings;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+VAR
+  mySrc, otherSrc: EXCEPTIONS.ExceptionSource;
+  attempts, score: INTEGER;
+  msgBuf: ARRAY [0..63] OF CHAR;
+
+PROCEDURE DeepRaise(code: CARDINAL);
+BEGIN
+  EXCEPTIONS.RAISE(mySrc, code, 'boom from deep')
+END DeepRaise;
+
+PROCEDURE MidForward(code: CARDINAL);
+BEGIN
+  DeepRaise(code)
+EXCEPT
+  IF EXCEPTIONS.IsCurrentSource(mySrc) & (EXCEPTIONS.CurrentNumber(mySrc) = 99) THEN
+    RETURN
+  END
+  (* Fall off EXCEPT to re-propagate to caller. *)
+END MidForward;
+
+PROCEDURE CatchAndReturn(code: CARDINAL): CARDINAL;
+BEGIN
+  MidForward(code);
+  RETURN 0
+EXCEPT
+  IF EXCEPTIONS.IsCurrentSource(mySrc) THEN
+    EXCEPTIONS.GetMessage(msgBuf);
+    RETURN EXCEPTIONS.CurrentNumber(mySrc)
+  END
+END CatchAndReturn;
+
+PROCEDURE RetryUntilThree(): INTEGER;
+BEGIN
+  INC(attempts);
+  IF attempts < 3 THEN
+    EXCEPTIONS.RAISE(mySrc, 7, 'try again')
+  END;
+  RETURN attempts * 10
+EXCEPT
+  IF EXCEPTIONS.IsCurrentSource(mySrc) & (EXCEPTIONS.CurrentNumber(mySrc) = 7) THEN
+    RETRY
+  END
+END RetryUntilThree;
+
+PROCEDURE WrongSourceTest(): INTEGER;
+  VAR n: CARDINAL;
+BEGIN
+  DeepRaise(12);
+  RETURN 0
+EXCEPT
+  (* Querying CurrentNumber with the wrong source raises M2EXCEPTION.exException. *)
+  n := EXCEPTIONS.CurrentNumber(otherSrc);
+  RETURN VAL(INTEGER, n)
+END WrongSourceTest;
+
+PROCEDURE CatchWrongSource(): INTEGER;
+BEGIN
+  RETURN WrongSourceTest()
+EXCEPT
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = exException) THEN
+    RETURN 1
+  END;
+  RETURN 0
+END CatchWrongSource;
+
+BEGIN
+  score := 0;
+  EXCEPTIONS.AllocateSource(mySrc);
+  EXCEPTIONS.AllocateSource(otherSrc);
+  IF EXCEPTIONS.IsExceptionalExecution() THEN HALT(1) END;
+
+  (* Swallowed inside MidForward (code 99). *)
+  IF (CatchAndReturn(99) = 0) & ~EXCEPTIONS.IsExceptionalExecution() THEN
+    INC(score, 10)
+  END;
+
+  (* Propagated through MidForward to CatchAndReturn (code 42). *)
+  IF (CatchAndReturn(42) = 42) & ~EXCEPTIONS.IsExceptionalExecution()
+     & Strings.Equal(msgBuf, 'boom from deep') THEN
+    INC(score, 10)
+  END;
+
+  (* RETRY succeeds on the 3rd attempt. *)
+  attempts := 0;
+  IF (RetryUntilThree() = 30) & (attempts = 3) & ~EXCEPTIONS.IsExceptionalExecution() THEN
+    INC(score, 10)
+  END;
+
+  (* Raising inside EXCEPT unwinds to caller. *)
+  IF (CatchWrongSource() = 1) & ~EXCEPTIONS.IsExceptionalExecution() THEN
+    INC(score, 10)
+  END;
+
+  HALT(score)
+END ExcDemo.
+";
+    run_all_backends(src, 40);
+
+    // RETRY outside EXCEPT must be rejected by sema.
+    let bad_retry = "
+MODULE BadRetry;
+BEGIN
+  RETRY
+END BadRetry.
+";
+    assert!(compile(bad_retry).is_err());
+}
+
+#[test]
+fn exec_runtime_checks_and_m2exception() {
+    let src = "
+MODULE ChecksDemo;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+TYPE
+  Small = [10..20];
+  IntPtr = POINTER TO INTEGER;
+
+PROCEDURE CheckFixedIndex(i: INTEGER): BOOLEAN;
+  VAR a: ARRAY [0..3] OF INTEGER;
+BEGIN
+  a[i] := 1;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = indexException)
+END CheckFixedIndex;
+
+PROCEDURE TouchOpen(VAR a: ARRAY OF INTEGER; i: INTEGER);
+BEGIN
+  a[i] := 7
+END TouchOpen;
+
+PROCEDURE CheckOpenIndex(i: INTEGER): BOOLEAN;
+  VAR a: ARRAY [0..2] OF INTEGER;
+BEGIN
+  TouchOpen(a, i);
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = indexException)
+END CheckOpenIndex;
+
+PROCEDURE CheckSubrange(v: INTEGER): BOOLEAN;
+  VAR s: Small;
+BEGIN
+  s := v;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException)
+END CheckSubrange;
+
+PROCEDURE CheckNilDeref(): BOOLEAN;
+  VAR p: IntPtr; x: INTEGER;
+BEGIN
+  p := NIL;
+  x := p^;
+  RETURN x = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = invalidLocation)
+END CheckNilDeref;
+
+PROCEDURE CheckDivZero(d: INTEGER): BOOLEAN;
+  VAR q: INTEGER;
+BEGIN
+  q := 100 DIV d;
+  RETURN q = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeDivException)
+END CheckDivZero;
+
+PROCEDURE CheckCaseMiss(x: INTEGER): BOOLEAN;
+BEGIN
+  CASE x OF
+    1: RETURN FALSE
+  | 2: RETURN FALSE
+  END;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = caseSelectException)
+END CheckCaseMiss;
+
+PROCEDURE MissingReturn(flag: BOOLEAN): INTEGER;
+BEGIN
+  IF flag THEN RETURN 1 END
+END MissingReturn;
+
+PROCEDURE CheckFunctionFalloff(): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := MissingReturn(FALSE);
+  RETURN r = 99
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = functionException)
+END CheckFunctionFalloff;
+
+VAR
+  score: INTEGER;
+BEGIN
+  score := 0;
+  IF CheckFixedIndex(4) & CheckFixedIndex(-1) THEN INC(score, 10) END;
+  IF CheckOpenIndex(3) THEN INC(score, 10) END;
+  IF CheckSubrange(9) & CheckSubrange(21) THEN INC(score, 10) END;
+  IF CheckNilDeref() THEN INC(score, 10) END;
+  IF CheckDivZero(0) THEN INC(score, 10) END;
+  IF CheckCaseMiss(99) THEN INC(score, 10) END;
+  IF CheckFunctionFalloff() THEN INC(score, 10) END;
+  HALT(score)
+END ChecksDemo.
+";
+    run_all_backends(src, 70);
+
+    // Uncaught runtime trap exits with status 1 and runs FINALLY.
+    let uncaught_src = "
+MODULE UncaughtTrap;
+IMPORT STextIO;
+PROCEDURE Bad(d: INTEGER): INTEGER;
+BEGIN
+  RETURN 10 DIV d
+END Bad;
+BEGIN
+  IF Bad(0) = 0 THEN END
+FINALLY
+  STextIO.WriteString('FIN')
+END UncaughtTrap.
+";
+    let prog = compile(uncaught_src).expect("compile uncaught");
+    let (host, out) = SharedBufHost::new("");
+    let res = Vm::with_host(prog, host).run().expect("VM run");
+    assert_eq!(res as i32, 1);
+    assert_eq!(
+        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
+        "FIN"
+    );
+
+    // Disabling runtime checks skips subrange/CASE traps.
+    let no_checks_src = "
+MODULE NoChecks;
+TYPE Small = [10..20];
+VAR s: Small; x: INTEGER;
+BEGIN
+  x := 99;
+  s := x;
+  CASE x OF
+    1: HALT(2)
+  END;
+  HALT(42)
+END NoChecks.
+";
+    let prog = compile_with_options(
+        no_checks_src,
+        CompileOptions::default().with_runtime_checks(false),
+    )
+    .expect("compile no_checks");
+    assert_eq!(Vm::new(prog).run().expect("VM run") as i32, 42);
+}
+
+#[test]
+fn exec_math_longmath_realmath_and_mathlib0() {
+    let src = "
+MODULE MathDemo;
+IMPORT LongMath, RealMath, MathLib0;
+
+PROCEDURE Near(a, b, tol: LONGREAL): BOOLEAN;
+BEGIN
+  RETURN ABS(a - b) <= tol
+END Near;
+
+PROCEDURE NearF(a, b, tol: REAL): BOOLEAN;
+BEGIN
+  RETURN ABS(a - b) <= tol
+END NearF;
+
+VAR
+  x, y, s, c: LONGREAL;
+  r: REAL;
+  score: INTEGER;
+BEGIN
+  score := 0;
+
+  (* LongMath sqrt, exp, ln, power *)
+  IF Near(LongMath.sqrt(2.0), 1.4142135623730951, 1.0E-14)
+     & Near(LongMath.exp(1.0), LongMath.exp1, 1.0E-14)
+     & Near(LongMath.ln(LongMath.exp1), 1.0, 1.0E-14)
+     & Near(LongMath.exp(LongMath.ln(12345.6789)), 12345.6789, 1.0E-10)
+     & Near(LongMath.ln(LongMath.exp(-50.5)), -50.5, 1.0E-12)
+     & Near(LongMath.ln(1.0E100), 100.0 * LongMath.ln(10.0), 1.0E-11)
+     & Near(LongMath.power(2.0, 10.0), 1024.0, 1.0E-11)
+     & Near(LongMath.power(-2.0, 3.0), -8.0, 1.0E-12) THEN
+    INC(score, 1)
+  END;
+
+  (* LongMath trig and inverse trig *)
+  s := LongMath.sin(LongMath.pi / 6.0);
+  c := LongMath.cos(LongMath.pi / 3.0);
+  x := LongMath.sin(100.0);
+  y := LongMath.cos(100.0);
+  IF Near(s, 0.5, 1.0E-14)
+     & Near(c, 0.5, 1.0E-14)
+     & Near(LongMath.tan(LongMath.pi / 4.0), 1.0, 1.0E-14)
+     & Near(x * x + y * y, 1.0, 1.0E-14)
+     & Near(4.0 * LongMath.arctan(1.0), LongMath.pi, 1.0E-14)
+     & Near(LongMath.arctan(10.0) + LongMath.arctan(0.1), LongMath.pi * 0.5, 1.0E-14)
+     & Near(LongMath.arcsin(0.5), LongMath.pi / 6.0, 1.0E-14)
+     & Near(LongMath.arccos(0.5), LongMath.pi / 3.0, 1.0E-14)
+     & Near(LongMath.arccos(0.9999), LongMath.sqrt(2.0 * 0.0001), 1.0E-5) THEN
+    INC(score, 2)
+  END;
+
+  (* LongMath.round *)
+  IF (LongMath.round(2.6) = 3) & (LongMath.round(-2.6) = -3) & (LongMath.round(2.4) = 2) THEN
+    INC(score, 4)
+  END;
+
+  (* RealMath (f32) *)
+  r := RealMath.sqrt(9.0);
+  IF ~NearF(r, 3.0, 1.0E-6) THEN HALT(101) END;
+  IF ~NearF(RealMath.sin(RealMath.pi / 2.0), 1.0, 1.0E-6) THEN HALT(102) END;
+  IF ~NearF(RealMath.cos(0.0), 1.0, 1.0E-6) THEN HALT(103) END;
+  IF ~NearF(RealMath.exp(RealMath.ln(7.5)), 7.5, 1.0E-5) THEN HALT(104) END;
+  IF ~NearF(RealMath.power(3.0, 4.0), 81.0, 1.0E-4) THEN HALT(105) END;
+  IF RealMath.round(-4.7) # -5 THEN HALT(106) END;
+  INC(score, 8);
+
+  (* PIM MathLib0 *)
+  IF ~NearF(MathLib0.sqrt(16.0), 4.0, 1.0E-6) THEN HALT(107) END;
+  IF ~NearF(MathLib0.real(-7), -7.0, 1.0E-6) THEN HALT(108) END;
+  IF MathLib0.entier(2.9) # 2 THEN HALT(109) END;
+  IF MathLib0.entier(-1.2) # -2 THEN HALT(110) END;
+  IF MathLib0.entier(-2.0) # -2 THEN HALT(111) END;
+  IF ~NearF(MathLib0.arctan(1.0) * 4.0, 3.1415926, 1.0E-5) THEN HALT(112) END;
+  INC(score, 16);
+
+  HALT(score)
+END MathDemo.
+";
+    run_all_backends(src, 31);
+}
+
+#[test]
+fn exec_real_io_slongio_srealio_and_realinout() {
+    let src = "
+MODULE RealIoDemo;
+IMPORT SLongIO, SRealIO, STextIO, SIOResult;
+FROM IOConsts IMPORT ReadResults;
+
+VAR
+  a, b: LONGREAL;
+  f: REAL;
+BEGIN
+  SLongIO.ReadReal(a);
+  IF SIOResult.ReadResult() # allRight THEN HALT(1) END;
+  SLongIO.ReadReal(b);
+  IF SIOResult.ReadResult() # allRight THEN HALT(2) END;
+  SRealIO.ReadReal(f);
+  IF SIOResult.ReadResult() # allRight THEN HALT(3) END;
+  STextIO.SkipLine;
+
+  SLongIO.ReadReal(b);
+  IF SIOResult.ReadResult() # wrongFormat THEN HALT(4) END;
+  STextIO.SkipLine;
+  SLongIO.ReadReal(b);
+  IF SIOResult.ReadResult() # endOfInput THEN HALT(5) END;
+
+  SLongIO.WriteFixed(a, 2, 1);
+  STextIO.WriteChar(',');
+  SLongIO.WriteFloat(a, 4, 1);
+  STextIO.WriteChar(',');
+  SLongIO.WriteEng(12345.0, 5, 1);
+  STextIO.WriteChar(',');
+  SLongIO.WriteFixed(0.0099, 2, 1);
+  STextIO.WriteChar(',');
+  SRealIO.WriteFixed(f, 1, 6);
+  STextIO.WriteLn
+END RealIoDemo.
+";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let (host, out) = SharedBufHost::new("  -3.14159  2.5E+02  42.5\nabc\n");
+    let res = Vm::with_host(prog, host).run().expect("VM run");
+    assert_eq!(res, 0);
+    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    assert_eq!(text, "-3.14,-3.142E+00,12.345E+03,0.01,  42.5\n");
+
+    let pim_src = "
+MODULE PimRealIo;
+IMPORT RealInOut, InOut;
+VAR x: REAL;
+BEGIN
+  RealInOut.ReadReal(x);
+  IF ~RealInOut.Done THEN HALT(1) END;
+  RealInOut.WriteFixPt(x * 2.0, 7, 2);
+  InOut.WriteLn
+END PimRealIo.
+";
+    let prog = compile_with_options(
+        pim_src,
+        CompileOptions::default().with_dialect(Dialect::Pim),
+    )
+    .unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let (host, out) = SharedBufHost::new("  12.25\n");
+    let res = Vm::with_host(prog, host).run().expect("VM run");
+    assert_eq!(res, 0);
+    let text = alloc::string::String::from_utf8(out.borrow().clone()).expect("utf8");
+    assert_eq!(text, "  24.50\n");
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn exec_streamfile_textio_wholeio_rawio_and_stdchans() {
+    let dir = std::env::temp_dir().join(format!("badc_m2_fileio_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let txt_path = dir.join("sample.txt");
+    let bin_path = dir.join("sample.bin");
+    let missing_path = dir.join("does_not_exist.txt");
+    let txt_s = txt_path.to_str().unwrap().replace('\\', "/");
+    let bin_s = bin_path.to_str().unwrap().replace('\\', "/");
+    let mis_s = missing_path.to_str().unwrap().replace('\\', "/");
+
+    let src = alloc::format!(
+        "
+MODULE FileIoDemo;
+IMPORT IOChan, StreamFile, TextIO, WholeIO, RawIO, StdChans, Strings;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT OpenResults;
+
+TYPE
+  Header = RECORD
+    magic: INTEGER;
+    count: CARDINAL;
+  END;
+
+VAR
+  cid: IOChan.ChanId;
+  res: OpenResults;
+  tok, rest: ARRAY [0..63] OF CHAR;
+  iv: INTEGER;
+  cv: CARDINAL;
+  hw, hr: Header;
+  aw, ar: ARRAY [0..3] OF INTEGER;
+  score: INTEGER;
+BEGIN
+  score := 0;
+
+  (* Opening non-existent file for read -> noSuchFile *)
+  StreamFile.Open(cid, '{mis_s}', StreamFile.read, res);
+  IF (res = noSuchFile) & ~StreamFile.IsStreamFile(cid) THEN INC(score, 10) END;
+
+  (* Create text file, write tokens and integers, close *)
+  StreamFile.Open(cid, '{txt_s}', StreamFile.write + StreamFile.old + StreamFile.text, res);
+  IF (res # opened) OR ~StreamFile.IsStreamFile(cid) THEN HALT(1) END;
+  TextIO.WriteString(cid, 'alpha ');
+  WholeIO.WriteInt(cid, -1234, 1);
+  TextIO.WriteChar(cid, ' ');
+  WholeIO.WriteCard(cid, 5678, 1);
+  TextIO.WriteLn(cid);
+  TextIO.WriteString(cid, 'second line');
+  TextIO.WriteLn(cid);
+  IOChan.Flush(cid);
+  StreamFile.Close(cid);
+
+  (* write without old on existing file -> fileExists *)
+  StreamFile.Open(cid, '{txt_s}', StreamFile.write, res);
+  IF res = fileExists THEN INC(score, 10) END;
+
+  (* Read text file back *)
+  StreamFile.Open(cid, '{txt_s}', StreamFile.read + StreamFile.text, res);
+  IF res # opened THEN HALT(2) END;
+  TextIO.ReadToken(cid, tok);
+  WholeIO.ReadInt(cid, iv);
+  WholeIO.ReadCard(cid, cv);
+  TextIO.SkipLine(cid);
+  TextIO.ReadRestLine(cid, rest);
+  IF Strings.Equal(tok, 'alpha') & (iv = -1234) & (cv = 5678)
+     & Strings.Equal(rest, 'second line') & (IOChan.ReadResult(cid) = allRight) THEN
+    INC(score, 10)
+  END;
+  TextIO.SkipLine(cid);
+  TextIO.ReadToken(cid, tok);
+  IF IOChan.ReadResult(cid) = endOfInput THEN INC(score, 10) END;
+  StreamFile.Close(cid);
+
+  (* Raw binary write & read of a RECORD and an ARRAY OF INTEGER *)
+  hw.magic := 13579;
+  hw.count := 4;
+  aw[0] := 11; aw[1] := -22; aw[2] := 33; aw[3] := -44;
+  StreamFile.Open(cid, '{bin_s}', StreamFile.write + StreamFile.old + StreamFile.raw, res);
+  IF res # opened THEN HALT(3) END;
+  RawIO.Write(cid, hw);
+  RawIO.Write(cid, aw);
+  StreamFile.Close(cid);
+
+  StreamFile.Open(cid, '{bin_s}', StreamFile.read + StreamFile.raw, res);
+  IF res # opened THEN HALT(4) END;
+  RawIO.Read(cid, hr);
+  RawIO.Read(cid, ar);
+  StreamFile.Close(cid);
+  IF (hr.magic = 13579) & (hr.count = 4)
+     & (ar[0] = 11) & (ar[1] = -22) & (ar[2] = 33) & (ar[3] = -44) THEN
+    INC(score, 10)
+  END;
+
+  (* StdChans.OutChan works with TextIO *)
+  IF StdChans.OutChan() # IOChan.InvalidChan() THEN
+    INC(score, 10)
+  END;
+
+  HALT(score)
+END FileIoDemo.
+"
+    );
+    let prog = compile(&src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let vm_res = Vm::new(prog.clone()).run().expect("VM run");
+    assert_eq!(vm_res as i32, 60);
+
+    let jit_o0 = jit_run(&prog, &[]).expect("JIT -O0 run");
+    assert_eq!(jit_o0, 60);
+
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O run");
+        assert_eq!(jit_opt, 60);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exec_program_args_iso_and_helpers() {
+    let src = "
+MODULE ArgsDemo;
+IMPORT ProgramArgs, TextIO, WholeIO, Strings;
+
+VAR
+  a0, a1, a3, tok: ARRAY [0..63] OF CHAR;
+  n: INTEGER;
+  score: INTEGER;
+BEGIN
+  score := 0;
+  IF ProgramArgs.ArgCount() = 4 THEN INC(score, 10) END;
+  IF (ProgramArgs.GetArg(0, a0) = 4) & Strings.Equal(a0, 'prog') THEN INC(score, 10) END;
+  IF (ProgramArgs.GetArg(1, a1) = 5) & Strings.Equal(a1, 'hello') THEN INC(score, 10) END;
+
+  (* ISO ProgramArgs channel iteration over argv[1..] *)
+  IF ProgramArgs.IsArgPresent() THEN
+    TextIO.ReadToken(ProgramArgs.ArgChan(), tok);
+    IF Strings.Equal(tok, 'hello') THEN INC(score, 10) END
+  END;
+  ProgramArgs.NextArg;
+  IF ProgramArgs.IsArgPresent() THEN
+    WholeIO.ReadInt(ProgramArgs.ArgChan(), n);
+    IF n = -42 THEN INC(score, 10) END
+  END;
+  ProgramArgs.NextArg;
+  IF ProgramArgs.IsArgPresent() THEN
+    TextIO.ReadRestLine(ProgramArgs.ArgChan(), a3);
+    IF Strings.Equal(a3, 'world') THEN INC(score, 10) END
+  END;
+  ProgramArgs.NextArg;
+  IF ~ProgramArgs.IsArgPresent() THEN INC(score, 10) END;
+
+  HALT(score)
+END ArgsDemo.
+";
+    let prog = compile(src).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    let args = alloc::vec![
+        alloc::string::String::from("prog"),
+        alloc::string::String::from("hello"),
+        alloc::string::String::from("-42"),
+        alloc::string::String::from("world"),
+    ];
+    let vm_res = Vm::new(prog.clone())
+        .with_args(args.clone())
+        .run()
+        .expect("VM run");
+    assert_eq!(vm_res as i32, 70);
+
+    let jit_o0 = jit_run(&prog, &args).expect("JIT -O0 run");
+    assert_eq!(jit_o0, 70);
+
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &args, opts, &mut |_| {}).expect("JIT -O run");
+        assert_eq!(jit_opt, 70);
+    }
+}
+
+#[test]
+fn exec_corpus_features_and_extra_stdlib() {
+    let src = "
+MODULE CorpusExtra;
+IMPORT SYSTEM, WholeStr, RealStr, LongStr, ComplexMath, LongComplexMath,
+       IOResult, ASCII, Strings;
+
+CONST
+  C1 = Rec{10, 20};
+  Arr = IntArr{3, 5, 7};
+  StrC = 'ABCD';
+
+TYPE
+  Rec = RECORD a, b: INTEGER END;
+  IntArr = ARRAY [0..2] OF INTEGER;
+  ByteSet = SET OF [0..7];
+
+VAR
+  flags: ARRAY ['A'..'Z'] OF BOOLEAN;
+  buf: ARRAY [0..31] OF CHAR;
+  iv: INTEGER;
+  cv: CARDINAL;
+  rv: REAL;
+  lv: LONGREAL;
+  cres: WholeStr.ConvResults;
+  z: COMPLEX;
+  lz: LONGCOMPLEX;
+  bs: ByteSet;
+  p0, p1: SYSTEM.ADDRESS;
+  score: INTEGER;
+BEGIN
+  score := 0;
+
+  (* Forward CONST record/array/string indexing *)
+  IF (C1.a = 10) & (C1.b = 20) & (Arr[1] = 5) & (StrC[2] = 'C') THEN
+    INC(score, 10)
+  END;
+
+  (* CHAR subrange array indexing + CHAR to ARRAY OF CHAR assignment *)
+  flags['A'] := TRUE;
+  flags['L'] := TRUE;
+  flags['Z'] := FALSE;
+  buf := 'X';
+  IF flags['A'] & flags['L'] & (~flags['Z']) & (buf[0] = 'X') & (buf[1] = 0C) THEN
+    INC(score, 10)
+  END;
+
+  (* WholeStr, RealStr, LongStr, ASCII, IOResult enum re-export *)
+  WholeStr.IntToStr(-1234, buf);
+  WholeStr.StrToInt(buf, iv, cres);
+  IF (cres = WholeStr.strAllRight) & (iv = -1234) THEN INC(score, 10) END;
+  WholeStr.CardToStr(4567, buf);
+  WholeStr.StrToCard(buf, cv, cres);
+  IF (cres = WholeStr.strAllRight) & (cv = 4567) THEN INC(score, 10) END;
+
+  RealStr.StrToReal('3.25', rv, cres);
+  LongStr.StrToReal('2.5', lv, cres);
+  IF (cres = LongStr.strAllRight) & (rv > 3.2) & (rv < 3.3) & (lv > 2.4) & (lv < 2.6) THEN
+    INC(score, 10)
+  END;
+  IF (ORD(ASCII.lf) = 10) & (ORD(ASCII.cr) = 13) & (IOResult.allRight = IOResult.allRight) THEN
+    INC(score, 10)
+  END;
+
+  (* ISO 2-arg CMPLX + ComplexMath / LongComplexMath *)
+  z := CMPLX(3.0, 4.0);
+  lz := CMPLX(3.0, 4.0);
+  IF (ComplexMath.abs(z) > 4.99) & (ComplexMath.abs(z) < 5.01)
+     & (LongComplexMath.abs(lz) > 4.99) & (LongComplexMath.abs(lz) < 5.01) THEN
+    INC(score, 10)
+  END;
+
+  (* SYSTEM extensions: BITSPERLOC, TBITSIZE, ADDADR/SUBADR/DIFADR, ROTATE/SHIFT *)
+  p0 := SYSTEM.ADR(iv);
+  p1 := SYSTEM.ADDADR(p0, 16);
+  IF (SYSTEM.BITSPERLOC = 8) & (SYSTEM.TBITSIZE(INTEGER) = 32)
+     & (SYSTEM.DIFADR(p1, p0) = 16)
+     & (SYSTEM.SUBADR(p1, 16) = p0) THEN
+    INC(score, 10)
+  END;
+
+  bs := ByteSet{0, 7};
+  bs := SYSTEM.ROTATE(bs, 1);
+  IF (0 IN bs) & (1 IN bs) & (~(7 IN bs)) THEN INC(score, 10) END;
+  bs := SYSTEM.SHIFT(ByteSet{1, 2}, -1);
+  IF (0 IN bs) & (1 IN bs) & (~(2 IN bs)) THEN INC(score, 10) END;
+
+  (* PIM type-transfer T(x) *)
+  iv := INTEGER(cv);
+  IF iv = 4567 THEN INC(score, 10) END;
+
+  HALT(score)
+END CorpusExtra.
+";
+    run_all_backends(src, 110);
+}
+
+#[test]
+fn exec_integer_overflow_traps() {
+    let src = "
+MODULE OvfDemo;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+PROCEDURE CatchAdd32(a, b: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := a + b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchAdd32;
+
+PROCEDURE CatchSub32(a, b: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := a - b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchSub32;
+
+PROCEDURE CatchMul32(a, b: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := a * b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchMul32;
+
+PROCEDURE CatchDivMin32(a, b: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := a DIV b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchDivMin32;
+
+PROCEDURE CatchNegMin32(a: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := -a;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchNegMin32;
+
+PROCEDURE CatchAbsMin32(a: INTEGER): BOOLEAN;
+  VAR r: INTEGER;
+BEGIN
+  r := ABS(a);
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchAbsMin32;
+
+PROCEDURE CatchAdd64(a, b: LONGINT): BOOLEAN;
+  VAR r: LONGINT;
+BEGIN
+  r := a + b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchAdd64;
+
+PROCEDURE CatchMul64(a, b: LONGINT): BOOLEAN;
+  VAR r: LONGINT;
+BEGIN
+  r := a * b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchMul64;
+
+PROCEDURE CatchDivMin64(a, b: LONGINT): BOOLEAN;
+  VAR r: LONGINT;
+BEGIN
+  r := a DIV b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchDivMin64;
+
+PROCEDURE CatchCardSub(a, b: CARDINAL): BOOLEAN;
+  VAR r: CARDINAL;
+BEGIN
+  r := a - b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchCardSub;
+
+PROCEDURE CatchU64Mul(a, b: LONGCARD): BOOLEAN;
+  VAR r: LONGCARD;
+BEGIN
+  r := a * b;
+  RETURN r = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchU64Mul;
+
+PROCEDURE CatchIncShort(x: SHORTINT): BOOLEAN;
+BEGIN
+  INC(x);
+  RETURN x = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchIncShort;
+
+PROCEDURE CatchDecU64(x: LONGCARD): BOOLEAN;
+BEGIN
+  DEC(x);
+  RETURN x = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchDecU64;
+
+PROCEDURE CatchNarrowVal(x: INTEGER): BOOLEAN;
+  VAR s: SHORTINT;
+BEGIN
+  s := VAL(SHORTINT, x);
+  RETURN s = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchNarrowVal;
+
+PROCEDURE CatchNegToCard(x: INTEGER): BOOLEAN;
+  VAR c: CARDINAL;
+BEGIN
+  c := VAL(CARDINAL, x);
+  RETURN c = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = wholeValueException)
+END CatchNegToCard;
+
+VAR
+  score: INTEGER;
+  min64: LONGINT;
+  big64: LONGCARD;
+BEGIN
+  score := 0;
+  min64 := MIN(LONGINT);
+  big64 := MAX(LONGCARD);
+  IF CatchAdd32(MAX(INTEGER), 1) THEN INC(score, 10) END;
+  IF CatchSub32(MIN(INTEGER), 1) THEN INC(score, 10) END;
+  IF CatchMul32(100000, 100000) THEN INC(score, 10) END;
+  IF CatchDivMin32(MIN(INTEGER), -1) THEN INC(score, 10) END;
+  IF CatchNegMin32(MIN(INTEGER)) THEN INC(score, 10) END;
+  IF CatchAbsMin32(MIN(INTEGER)) THEN INC(score, 10) END;
+  IF CatchAdd64(MAX(LONGINT), 1) THEN INC(score, 10) END;
+  IF CatchMul64(min64, -1) & CatchMul64(MAX(LONGINT), 2) THEN INC(score, 10) END;
+  IF CatchDivMin64(min64, -1) THEN INC(score, 10) END;
+  IF CatchCardSub(0, 1) THEN INC(score, 10) END;
+  IF CatchU64Mul(big64, 2) THEN INC(score, 10) END;
+  IF CatchIncShort(127) THEN INC(score, 10) END;
+  IF CatchDecU64(0) THEN INC(score, 10) END;
+  IF CatchNarrowVal(200) & CatchNegToCard(-1) THEN INC(score, 10) END;
+  (* Non-overflow boundary checks including I64 MIN MOD/REM -1 *)
+  IF (min64 REM (-1) = 0) & (min64 MOD (-1) = 0) & (MAX(INTEGER) + 0 = MAX(INTEGER)) THEN
+    INC(score, 10)
+  END;
+  HALT(score)
+END OvfDemo.
+";
+    run_all_backends(src, 150);
+
+    // With runtime checks disabled, integer arithmetic wraps cleanly without trapping.
+    let wrap_src = "
+MODULE WrapDemo;
+VAR x: INTEGER;
+BEGIN
+  x := MAX(INTEGER);
+  x := x + 1;
+  IF x = MIN(INTEGER) THEN HALT(77) END;
+  HALT(1)
+END WrapDemo.
+";
+    let prog = compile_with_options(
+        wrap_src,
+        CompileOptions::default().with_runtime_checks(false),
+    )
+    .expect("compile wrap");
+    assert_eq!(Vm::new(prog).run().expect("VM wrap") as i32, 77);
+}
+
+#[test]
+fn exec_coroutines_pim_iso_and_priorities() {
+    // 1. ISO COROUTINES: ping-pong producer/consumer, CURRENT(), PROT(),
+    //    ATTACH/DETACH/IsATTACHED/HANDLER/LISTEN/IOTRANSFER, coException on NIL,
+    //    and module priority enforcement + protException.
+    let iso_src = "
+MODULE CoroIsoDemo;
+IMPORT COROUTINES, SYSTEM, M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+MODULE HighMod [5];
+  IMPORT COROUTINES, M2EXCEPTION;
+  FROM M2EXCEPTION IMPORT M2Exceptions;
+  EXPORT GetProtInHigh, CallLowFromHigh;
+
+  MODULE LowMod [2];
+    IMPORT COROUTINES;
+    EXPORT GetProtInLow;
+    PROCEDURE GetProtInLow(): CARDINAL;
+    BEGIN
+      RETURN COROUTINES.PROT()
+    END GetProtInLow;
+  END LowMod;
+
+  PROCEDURE GetProtInHigh(): CARDINAL;
+  BEGIN
+    RETURN COROUTINES.PROT()
+  END GetProtInHigh;
+
+  PROCEDURE CallLowFromHigh(): BOOLEAN;
+    VAR p: CARDINAL;
+  BEGIN
+    p := GetProtInLow();
+    RETURN p = 999
+  EXCEPT
+    RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = protException)
+  END CallLowFromHigh;
+END HighMod;
+
+VAR
+  mainCr, prodCr, consCr: COROUTINES.COROUTINE;
+  wsProd, wsCons: ARRAY [0..16383] OF SYSTEM.LOC;
+  shared, prodSum, consSum, workerProt: INTEGER;
+  score: INTEGER;
+
+PROCEDURE Producer;
+  VAR i: INTEGER;
+BEGIN
+  workerProt := VAL(INTEGER, COROUTINES.PROT());
+  FOR i := 1 TO 5 DO
+    shared := i * 10;
+    INC(prodSum, shared);
+    COROUTINES.TRANSFER(prodCr, consCr)
+  END;
+  shared := -1;
+  COROUTINES.TRANSFER(prodCr, consCr)
+END Producer;
+
+PROCEDURE Consumer;
+BEGIN
+  LOOP
+    IF shared < 0 THEN EXIT END;
+    INC(consSum, shared);
+    COROUTINES.TRANSFER(consCr, prodCr)
+  END;
+  COROUTINES.TRANSFER(consCr, mainCr)
+END Consumer;
+
+PROCEDURE CatchNilCoro(): BOOLEAN;
+  VAR c: COROUTINES.COROUTINE;
+BEGIN
+  COROUTINES.NEWCOROUTINE(Producer, NIL, 0, c, 0);
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = coException)
+END CatchNilCoro;
+
+BEGIN
+  score := 0;
+  prodSum := 0;
+  consSum := 0;
+  workerProt := -1;
+
+  (* Initial main coroutine + protection 0 *)
+  IF (COROUTINES.CURRENT() # NIL) & (COROUTINES.PROT() = 0) THEN
+    INC(score, 10)
+  END;
+
+  (* Producer/consumer ping-pong across 3 coroutines *)
+  COROUTINES.NEWCOROUTINE(Producer, SYSTEM.ADR(wsProd), SIZE(wsProd), prodCr, 3);
+  COROUTINES.NEWCOROUTINE(Consumer, SYSTEM.ADR(wsCons), SIZE(wsCons), consCr, 1);
+  COROUTINES.TRANSFER(mainCr, prodCr);
+  IF (prodSum = 150) & (consSum = 150) & (workerProt = 3) & (COROUTINES.PROT() = 0) THEN
+    INC(score, 20)
+  END;
+
+  (* Interrupt attach/detach/handler/listen *)
+  COROUTINES.ATTACH(7);
+  IF COROUTINES.IsATTACHED(7) & (COROUTINES.HANDLER(7) = COROUTINES.CURRENT()) THEN
+    INC(score, 10)
+  END;
+  COROUTINES.LISTEN(0);
+  COROUTINES.DETACH(7);
+  IF ~COROUTINES.IsATTACHED(7) & (COROUTINES.HANDLER(7) = NIL) THEN
+    INC(score, 10)
+  END;
+
+  (* Module priority enforcement: raising 0 -> 5 succeeds, lowering 5 -> 2 traps protException *)
+  IF (GetProtInHigh() = 5) & (COROUTINES.PROT() = 0) THEN
+    INC(score, 10)
+  END;
+  IF CallLowFromHigh() & (COROUTINES.PROT() = 0) THEN
+    INC(score, 10)
+  END;
+
+  (* coException on NIL workspace *)
+  IF CatchNilCoro() THEN
+    INC(score, 10)
+  END;
+
+  HALT(score)
+END CoroIsoDemo.
+";
+    run_all_backends(iso_src, 80);
+
+    // 2. PIM SYSTEM.PROCESS / NEWPROCESS / TRANSFER / IOTRANSFER.
+    let pim_src = "
+MODULE CoroPimDemo;
+FROM SYSTEM IMPORT PROCESS, ADDRESS, ADR, NEWPROCESS, TRANSFER, IOTRANSFER;
+
+VAR
+  mainP, w1, w2: PROCESS;
+  ws1, ws2: ARRAY [0..16383] OF CHAR;
+  acc: INTEGER;
+
+PROCEDURE Worker1;
+BEGIN
+  acc := acc * 10 + 1;
+  TRANSFER(w1, w2);
+  acc := acc * 10 + 3;
+  IOTRANSFER(w1, mainP, 4)
+END Worker1;
+
+PROCEDURE Worker2;
+BEGIN
+  acc := acc * 10 + 2;
+  TRANSFER(w2, w1)
+END Worker2;
+
+BEGIN
+  acc := 0;
+  NEWPROCESS(Worker1, ADR(ws1), SIZE(ws1), w1);
+  NEWPROCESS(Worker2, ADR(ws2), SIZE(ws2), w2);
+  TRANSFER(mainP, w1);
+  IF acc = 123 THEN HALT(55) END;
+  HALT(acc)
+END CoroPimDemo.
+";
+    run_all_backends(pim_src, 55);
+
+    // 3. Cross-compile coroutines across all 5 native targets (exercises both AArch64 and x86-64 codegen).
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-x86_64",
+        feature = "target-aarch64"
+    ))]
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+    ] {
+        let prog = compile_with_options(iso_src, CompileOptions::for_target(target))
+            .unwrap_or_else(|e| panic!("coro compile for {target:?} failed: {e:?}"));
+        let opts = NativeOptions {
+            output_kind: crate::c5::OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize().with_verify_ssa()
+        };
+        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("coro emit_native for {target:?} failed: {e}"));
+        assert!(!bytes.is_empty(), "empty binary for {target:?}");
+    }
+}

@@ -10,6 +10,7 @@ pub mod lexer;
 pub mod parser;
 pub mod sema;
 pub mod span;
+pub mod stdlib;
 pub mod token;
 pub mod types;
 
@@ -41,6 +42,9 @@ pub use parser::{
 };
 pub use sema::{analyze_modules, analyze_modules_opt, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
+pub use stdlib::{
+    STDLIB_MODULE_NAMES, is_stdlib_module, resolve_stdlib_modules, resolve_stdlib_modules_opt,
+};
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
 
@@ -106,8 +110,26 @@ pub fn compile_parsed_modules(
     main_unit: &CompilationUnit,
     options: CompileOptions,
 ) -> Result<Program, Vec<ParseError>> {
-    let def_refs: Vec<&CompilationUnit> = def_units.iter().collect();
-    let impl_refs: Vec<&CompilationUnit> = impl_units.iter().collect();
+    let (std_defs, std_impls) = if options.use_stdlib {
+        resolve_stdlib_modules(def_units, impl_units, main_unit)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut def_refs: Vec<&CompilationUnit> = Vec::with_capacity(std_defs.len() + def_units.len());
+    for u in &std_defs {
+        def_refs.push(u);
+    }
+    for u in def_units {
+        def_refs.push(u);
+    }
+    let mut impl_refs: Vec<&CompilationUnit> =
+        Vec::with_capacity(std_impls.len() + impl_units.len());
+    for u in &std_impls {
+        impl_refs.push(u);
+    }
+    for u in impl_units {
+        impl_refs.push(u);
+    }
     let typed = analyze_modules(&def_refs, &impl_refs, main_unit)?;
     Ok(lower_to_program_with_options(
         &typed,

@@ -1,0 +1,1179 @@
+pub(super) const CHANCONSTS_DEF: &str = "
+DEFINITION MODULE ChanConsts;
+
+TYPE
+  ChanFlags = (
+    readFlag,
+    writeFlag,
+    oldFlag,
+    textFlag,
+    rawFlag,
+    interactiveFlag,
+    echoFlag
+  );
+  FlagSet = SET OF ChanFlags;
+  OpenResults = (
+    opened,
+    wrongNameFormat,
+    wrongFlags,
+    tooManyOpen,
+    outOfChans,
+    wrongPermissions,
+    noRoomOnDevice,
+    noSuchFile,
+    fileExists,
+    wrongFileType,
+    noTextOperations,
+    noRawOperations,
+    noMixedOperations,
+    alreadyOpen,
+    otherProblem
+  );
+
+CONST
+  read = FlagSet{readFlag};
+  write = FlagSet{writeFlag};
+  old = FlagSet{oldFlag};
+  text = FlagSet{textFlag};
+  raw = FlagSet{rawFlag};
+  interactive = FlagSet{interactiveFlag};
+  echo = FlagSet{echoFlag};
+
+END ChanConsts.
+";
+
+pub(super) const CHANCONSTS_IMP: &str = "
+IMPLEMENTATION MODULE ChanConsts;
+END ChanConsts.
+";
+
+pub(super) const M2CHAN_DEF: &str = "
+DEFINITION MODULE __M2Chan;
+FROM SYSTEM IMPORT ADDRESS;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT FlagSet;
+
+PROCEDURE AllocFile(fp: ADDRESS; flags: FlagSet): LONGCARD;
+PROCEDURE AllocStd(isOut: BOOLEAN): LONGCARD;
+PROCEDURE AllocMem(): LONGCARD;
+PROCEDURE SetMemData(slot: LONGCARD; ptr: ADDRESS; len: CARDINAL);
+PROCEDURE CloseSlot(slot: LONGCARD);
+PROCEDURE IsFileSlot(slot: LONGCARD): BOOLEAN;
+PROCEDURE GetFlags(slot: LONGCARD): FlagSet;
+PROCEDURE GetResult(slot: LONGCARD): ReadResults;
+PROCEDURE SetResult(slot: LONGCARD; r: ReadResults);
+PROCEDURE Peek(slot: LONGCARD): INTEGER;
+PROCEDURE Drop(slot: LONGCARD);
+PROCEDURE Get(slot: LONGCARD): INTEGER;
+PROCEDURE PutByte(slot: LONGCARD; b: INTEGER);
+PROCEDURE FlushSlot(slot: LONGCARD);
+PROCEDURE RawReadBytes(slot: LONGCARD; to: ADDRESS; maxBytes: CARDINAL; VAR nRead: CARDINAL);
+PROCEDURE RawWriteBytes(slot: LONGCARD; from: ADDRESS; count: CARDINAL);
+
+END __M2Chan.
+";
+
+pub(super) const M2CHAN_IMP: &str = "
+IMPLEMENTATION MODULE __M2Chan;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT ChanFlags, FlagSet;
+IMPORT __M2RT, __M2StdIO;
+
+CONST
+  MAX_SLOTS = 64;
+  KIND_FREE = 0;
+  KIND_FILE = 1;
+  KIND_MEM = 2;
+  KIND_STDIN = 3;
+  KIND_STDOUT = 4;
+
+TYPE
+  BytePtr = POINTER TO CHAR;
+  SlotRec = RECORD
+    kind: CARDINAL;
+    fp: ADDRESS;
+    flags: FlagSet;
+    hasPeek: BOOLEAN;
+    peekVal: INTEGER;
+    res: ReadResults;
+    memPos: CARDINAL;
+    memLen: CARDINAL;
+    memBuf: ARRAY [0..1023] OF CHAR;
+  END;
+
+VAR
+  slots: ARRAY [1..MAX_SLOTS] OF SlotRec;
+
+PROCEDURE Valid(slot: LONGCARD): BOOLEAN;
+BEGIN
+  RETURN (slot >= 1) & (slot <= MAX_SLOTS) & (slots[VAL(CARDINAL, slot)].kind # KIND_FREE)
+END Valid;
+
+PROCEDURE FindFree(): LONGCARD;
+  VAR i: CARDINAL;
+BEGIN
+  FOR i := 1 TO MAX_SLOTS DO
+    IF slots[i].kind = KIND_FREE THEN
+      RETURN VAL(LONGCARD, i)
+    END
+  END;
+  RETURN 0
+END FindFree;
+
+PROCEDURE AllocFile(fp: ADDRESS; flags: FlagSet): LONGCARD;
+  VAR s: LONGCARD; idx: CARDINAL;
+BEGIN
+  s := FindFree();
+  IF s = 0 THEN RETURN 0 END;
+  idx := VAL(CARDINAL, s);
+  slots[idx].kind := KIND_FILE;
+  slots[idx].fp := fp;
+  slots[idx].flags := flags;
+  slots[idx].hasPeek := FALSE;
+  slots[idx].peekVal := 0;
+  slots[idx].res := notKnown;
+  slots[idx].memPos := 0;
+  slots[idx].memLen := 0;
+  RETURN s
+END AllocFile;
+
+PROCEDURE AllocStd(isOut: BOOLEAN): LONGCARD;
+  VAR s: LONGCARD; idx: CARDINAL;
+BEGIN
+  s := FindFree();
+  IF s = 0 THEN RETURN 0 END;
+  idx := VAL(CARDINAL, s);
+  IF isOut THEN
+    slots[idx].kind := KIND_STDOUT;
+    slots[idx].flags := FlagSet{writeFlag, textFlag}
+  ELSE
+    slots[idx].kind := KIND_STDIN;
+    slots[idx].flags := FlagSet{readFlag, textFlag}
+  END;
+  slots[idx].fp := NIL;
+  slots[idx].hasPeek := FALSE;
+  slots[idx].peekVal := 0;
+  slots[idx].res := notKnown;
+  RETURN s
+END AllocStd;
+
+PROCEDURE AllocMem(): LONGCARD;
+  VAR s: LONGCARD; idx: CARDINAL;
+BEGIN
+  s := FindFree();
+  IF s = 0 THEN RETURN 0 END;
+  idx := VAL(CARDINAL, s);
+  slots[idx].kind := KIND_MEM;
+  slots[idx].fp := NIL;
+  slots[idx].flags := FlagSet{readFlag, textFlag};
+  slots[idx].hasPeek := FALSE;
+  slots[idx].peekVal := 0;
+  slots[idx].res := notKnown;
+  slots[idx].memPos := 0;
+  slots[idx].memLen := 0;
+  RETURN s
+END AllocMem;
+
+PROCEDURE SetMemData(slot: LONGCARD; ptr: ADDRESS; len: CARDINAL);
+  VAR
+    idx, i: CARDINAL;
+    bp: BytePtr;
+    addr: LONGCARD;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF len > 1024 THEN len := 1024 END;
+  addr := CAST(LONGCARD, ptr);
+  i := 0;
+  WHILE i < len DO
+    bp := CAST(BytePtr, addr + VAL(LONGCARD, i));
+    slots[idx].memBuf[i] := bp^;
+    INC(i)
+  END;
+  slots[idx].memPos := 0;
+  slots[idx].memLen := len;
+  slots[idx].hasPeek := FALSE;
+  slots[idx].res := notKnown
+END SetMemData;
+
+PROCEDURE CloseSlot(slot: LONGCARD);
+  VAR idx: CARDINAL; rc: INTEGER;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
+    rc := __M2RT.FClose(slots[idx].fp);
+    slots[idx].fp := NIL
+  END;
+  slots[idx].kind := KIND_FREE;
+  slots[idx].hasPeek := FALSE
+END CloseSlot;
+
+PROCEDURE IsFileSlot(slot: LONGCARD): BOOLEAN;
+BEGIN
+  RETURN Valid(slot) & (slots[VAL(CARDINAL, slot)].kind = KIND_FILE)
+END IsFileSlot;
+
+PROCEDURE GetFlags(slot: LONGCARD): FlagSet;
+BEGIN
+  IF ~Valid(slot) THEN RETURN FlagSet{} END;
+  RETURN slots[VAL(CARDINAL, slot)].flags
+END GetFlags;
+
+PROCEDURE GetResult(slot: LONGCARD): ReadResults;
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN notKnown END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDIN THEN
+    RETURN __M2StdIO.GetResult()
+  END;
+  RETURN slots[idx].res
+END GetResult;
+
+PROCEDURE SetResult(slot: LONGCARD; r: ReadResults);
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDIN THEN
+    __M2StdIO.SetResult(r)
+  ELSE
+    slots[idx].res := r
+  END
+END SetResult;
+
+PROCEDURE Peek(slot: LONGCARD): INTEGER;
+  VAR idx: CARDINAL; c: INTEGER;
+BEGIN
+  IF ~Valid(slot) THEN RETURN -1 END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDIN THEN
+    RETURN __M2StdIO.Peek()
+  ELSIF slots[idx].kind = KIND_MEM THEN
+    IF slots[idx].memPos >= slots[idx].memLen THEN
+      RETURN -1
+    END;
+    RETURN VAL(INTEGER, ORD(slots[idx].memBuf[slots[idx].memPos]))
+  ELSIF slots[idx].kind = KIND_FILE THEN
+    IF ~slots[idx].hasPeek THEN
+      c := __M2RT.FGetC(slots[idx].fp);
+      slots[idx].peekVal := c;
+      slots[idx].hasPeek := TRUE
+    END;
+    RETURN slots[idx].peekVal
+  END;
+  RETURN -1
+END Peek;
+
+PROCEDURE Drop(slot: LONGCARD);
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDIN THEN
+    __M2StdIO.Drop()
+  ELSIF slots[idx].kind = KIND_MEM THEN
+    IF slots[idx].memPos < slots[idx].memLen THEN
+      INC(slots[idx].memPos)
+    END
+  ELSIF slots[idx].kind = KIND_FILE THEN
+    slots[idx].hasPeek := FALSE
+  END
+END Drop;
+
+PROCEDURE Get(slot: LONGCARD): INTEGER;
+  VAR c: INTEGER;
+BEGIN
+  c := Peek(slot);
+  IF c >= 0 THEN
+    Drop(slot)
+  END;
+  RETURN c
+END Get;
+
+PROCEDURE PutByte(slot: LONGCARD; b: INTEGER);
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDOUT THEN
+    __M2RT.PutChar(b)
+  ELSIF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
+    __M2RT.FPutC(b, slots[idx].fp)
+  END
+END PutByte;
+
+PROCEDURE FlushSlot(slot: LONGCARD);
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_STDOUT THEN
+    __M2RT.Flush()
+  ELSIF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
+    __M2RT.FlushStream(slots[idx].fp)
+  END
+END FlushSlot;
+
+PROCEDURE RawReadBytes(slot: LONGCARD; to: ADDRESS; maxBytes: CARDINAL; VAR nRead: CARDINAL);
+  VAR
+    idx: CARDINAL;
+    got: LONGCARD;
+    bp: BytePtr;
+    addr: LONGCARD;
+    c: INTEGER;
+BEGIN
+  nRead := 0;
+  IF ~Valid(slot) OR (maxBytes = 0) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  addr := CAST(LONGCARD, to);
+  IF slots[idx].kind = KIND_FILE THEN
+    IF slots[idx].hasPeek & (slots[idx].peekVal >= 0) THEN
+      bp := CAST(BytePtr, addr);
+      bp^ := CHR(slots[idx].peekVal);
+      slots[idx].hasPeek := FALSE;
+      nRead := 1;
+      DEC(maxBytes);
+      INC(addr)
+    END;
+    IF maxBytes > 0 THEN
+      got := __M2RT.FRead(CAST(ADDRESS, addr), 1, VAL(LONGCARD, maxBytes), slots[idx].fp);
+      INC(nRead, VAL(CARDINAL, got))
+    END;
+    IF nRead > 0 THEN
+      slots[idx].res := allRight
+    ELSE
+      slots[idx].res := endOfInput
+    END
+  ELSE
+    LOOP
+      IF nRead >= maxBytes THEN EXIT END;
+      c := Get(slot);
+      IF c < 0 THEN EXIT END;
+      bp := CAST(BytePtr, addr + VAL(LONGCARD, nRead));
+      bp^ := CHR(c);
+      INC(nRead)
+    END;
+    IF nRead > 0 THEN
+      SetResult(slot, allRight)
+    ELSE
+      SetResult(slot, endOfInput)
+    END
+  END
+END RawReadBytes;
+
+PROCEDURE RawWriteBytes(slot: LONGCARD; from: ADDRESS; count: CARDINAL);
+  VAR
+    idx, i: CARDINAL;
+    w: LONGCARD;
+    bp: BytePtr;
+    addr: LONGCARD;
+BEGIN
+  IF ~Valid(slot) OR (count = 0) THEN RETURN END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_FILE THEN
+    w := __M2RT.FWrite(from, 1, VAL(LONGCARD, count), slots[idx].fp)
+  ELSIF slots[idx].kind = KIND_STDOUT THEN
+    addr := CAST(LONGCARD, from);
+    i := 0;
+    WHILE i < count DO
+      bp := CAST(BytePtr, addr + VAL(LONGCARD, i));
+      __M2RT.PutChar(VAL(INTEGER, ORD(bp^)));
+      INC(i)
+    END
+  END
+END RawWriteBytes;
+
+VAR
+  initIdx: CARDINAL;
+BEGIN
+  FOR initIdx := 1 TO MAX_SLOTS DO
+    slots[initIdx].kind := KIND_FREE;
+    slots[initIdx].fp := NIL;
+    slots[initIdx].hasPeek := FALSE;
+    slots[initIdx].res := notKnown
+  END
+FINALLY
+  FOR initIdx := 1 TO MAX_SLOTS DO
+    IF (slots[initIdx].kind = KIND_FILE) & (slots[initIdx].fp # NIL) THEN
+      __M2RT.FlushStream(slots[initIdx].fp)
+    END
+  END
+END __M2Chan.
+";
+
+pub(super) const IOCHAN_DEF: &str = "
+DEFINITION MODULE IOChan;
+FROM SYSTEM IMPORT ADDRESS;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT FlagSet;
+
+TYPE
+  ChanId;
+
+PROCEDURE InvalidChan(): ChanId;
+PROCEDURE ReadResult(cid: ChanId): ReadResults;
+PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
+PROCEDURE Flush(cid: ChanId);
+PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+PROCEDURE Skip(cid: ChanId);
+PROCEDURE SkipLook(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+PROCEDURE TextRead(cid: ChanId; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
+PROCEDURE TextWrite(cid: ChanId; from: ADDRESS; charsToWrite: CARDINAL);
+PROCEDURE RawRead(cid: ChanId; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
+PROCEDURE RawWrite(cid: ChanId; from: ADDRESS; locsToWrite: CARDINAL);
+
+END IOChan.
+";
+
+pub(super) const IOCHAN_IMP: &str = "
+IMPLEMENTATION MODULE IOChan;
+FROM SYSTEM IMPORT ADDRESS, CAST;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT FlagSet;
+IMPORT __M2Chan;
+
+TYPE
+  ChanId = LONGCARD;
+  BytePtr = POINTER TO CHAR;
+
+PROCEDURE InvalidChan(): ChanId;
+BEGIN
+  RETURN 0
+END InvalidChan;
+
+PROCEDURE ReadResult(cid: ChanId): ReadResults;
+BEGIN
+  RETURN __M2Chan.GetResult(cid)
+END ReadResult;
+
+PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
+BEGIN
+  RETURN __M2Chan.GetFlags(cid)
+END CurrentFlags;
+
+PROCEDURE Flush(cid: ChanId);
+BEGIN
+  __M2Chan.FlushSlot(cid)
+END Flush;
+
+PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+  VAR c: INTEGER;
+BEGIN
+  c := __M2Chan.Peek(cid);
+  IF c < 0 THEN
+    res := endOfInput
+  ELSIF (c = 10) OR (c = 13) THEN
+    res := endOfLine
+  ELSE
+    ch := CHR(c);
+    res := allRight
+  END;
+  __M2Chan.SetResult(cid, res)
+END Look;
+
+PROCEDURE Skip(cid: ChanId);
+  VAR c: INTEGER;
+BEGIN
+  c := __M2Chan.Get(cid);
+  IF c < 0 THEN
+    __M2Chan.SetResult(cid, endOfInput)
+  ELSE
+    __M2Chan.SetResult(cid, allRight)
+  END
+END Skip;
+
+PROCEDURE SkipLook(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+BEGIN
+  Skip(cid);
+  Look(cid, ch, res)
+END SkipLook;
+
+PROCEDURE TextRead(cid: ChanId; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
+  VAR
+    c: INTEGER;
+    addr: LONGCARD;
+    bp: BytePtr;
+BEGIN
+  charsRead := 0;
+  addr := CAST(LONGCARD, to);
+  LOOP
+    IF charsRead >= maxChars THEN EXIT END;
+    c := __M2Chan.Peek(cid);
+    IF (c < 0) OR (c = 10) OR (c = 13) THEN EXIT END;
+    __M2Chan.Drop(cid);
+    bp := CAST(BytePtr, addr + VAL(LONGCARD, charsRead));
+    bp^ := CHR(c);
+    INC(charsRead)
+  END;
+  IF charsRead > 0 THEN
+    __M2Chan.SetResult(cid, allRight)
+  ELSIF __M2Chan.Peek(cid) < 0 THEN
+    __M2Chan.SetResult(cid, endOfInput)
+  ELSE
+    __M2Chan.SetResult(cid, endOfLine)
+  END
+END TextRead;
+
+PROCEDURE TextWrite(cid: ChanId; from: ADDRESS; charsToWrite: CARDINAL);
+BEGIN
+  __M2Chan.RawWriteBytes(cid, from, charsToWrite)
+END TextWrite;
+
+PROCEDURE RawRead(cid: ChanId; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
+BEGIN
+  __M2Chan.RawReadBytes(cid, to, maxLocs, locsRead)
+END RawRead;
+
+PROCEDURE RawWrite(cid: ChanId; from: ADDRESS; locsToWrite: CARDINAL);
+BEGIN
+  __M2Chan.RawWriteBytes(cid, from, locsToWrite)
+END RawWrite;
+
+END IOChan.
+";
+
+pub(super) const STDCHANS_DEF: &str = "
+DEFINITION MODULE StdChans;
+FROM IOChan IMPORT ChanId;
+
+PROCEDURE StdInChan(): ChanId;
+PROCEDURE StdOutChan(): ChanId;
+PROCEDURE StdErrChan(): ChanId;
+PROCEDURE InChan(): ChanId;
+PROCEDURE OutChan(): ChanId;
+PROCEDURE ErrChan(): ChanId;
+PROCEDURE NullChan(): ChanId;
+
+END StdChans.
+";
+
+pub(super) const STDCHANS_IMP: &str = "
+IMPLEMENTATION MODULE StdChans;
+FROM SYSTEM IMPORT CAST;
+FROM IOChan IMPORT ChanId, InvalidChan;
+IMPORT __M2Chan;
+
+VAR
+  inCid, outCid: ChanId;
+
+PROCEDURE StdInChan(): ChanId;
+BEGIN
+  RETURN inCid
+END StdInChan;
+
+PROCEDURE StdOutChan(): ChanId;
+BEGIN
+  RETURN outCid
+END StdOutChan;
+
+PROCEDURE StdErrChan(): ChanId;
+BEGIN
+  RETURN outCid
+END StdErrChan;
+
+PROCEDURE InChan(): ChanId;
+BEGIN
+  RETURN inCid
+END InChan;
+
+PROCEDURE OutChan(): ChanId;
+BEGIN
+  RETURN outCid
+END OutChan;
+
+PROCEDURE ErrChan(): ChanId;
+BEGIN
+  RETURN outCid
+END ErrChan;
+
+PROCEDURE NullChan(): ChanId;
+BEGIN
+  RETURN InvalidChan()
+END NullChan;
+
+BEGIN
+  inCid := CAST(ChanId, __M2Chan.AllocStd(FALSE));
+  outCid := CAST(ChanId, __M2Chan.AllocStd(TRUE))
+END StdChans.
+";
+
+pub(super) const STREAMFILE_DEF: &str = "
+DEFINITION MODULE StreamFile;
+IMPORT IOChan, ChanConsts;
+
+TYPE
+  ChanId = IOChan.ChanId;
+  FlagSet = ChanConsts.FlagSet;
+  OpenResults = ChanConsts.OpenResults;
+
+CONST
+  read = ChanConsts.read;
+  write = ChanConsts.write;
+  old = ChanConsts.old;
+  text = ChanConsts.text;
+  raw = ChanConsts.raw;
+
+PROCEDURE Open(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE Close(VAR cid: ChanId);
+PROCEDURE IsStreamFile(cid: ChanId): BOOLEAN;
+
+END StreamFile.
+";
+
+pub(super) const STREAMFILE_IMP: &str = "
+IMPLEMENTATION MODULE StreamFile;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
+FROM ChanConsts IMPORT ChanFlags;
+IMPORT ChanConsts, IOChan, __M2RT, __M2Chan;
+
+PROCEDURE Open(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    i, lim: CARDINAL;
+    fp, probe: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+    wantR, wantW, wantOld: BOOLEAN;
+BEGIN
+  cid := IOChan.InvalidChan();
+  lim := HIGH(name) + 1;
+  IF lim > 1023 THEN lim := 1023 END;
+  i := 0;
+  WHILE (i < lim) & (name[i] # 0C) DO
+    pathBuf[i] := name[i];
+    INC(i)
+  END;
+  pathBuf[i] := 0C;
+  IF i = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+
+  wantR := readFlag IN flags;
+  wantW := writeFlag IN flags;
+  wantOld := oldFlag IN flags;
+  IF ~wantR & ~wantW THEN
+    wantR := TRUE;
+    INCL(flags, readFlag)
+  END;
+
+  IF wantW & ~wantOld THEN
+    modeBuf := 'rb';
+    probe := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+    IF probe # NIL THEN
+      rc := __M2RT.FClose(probe);
+      res := ChanConsts.fileExists;
+      RETURN
+    END
+  END;
+
+  IF wantR & wantW THEN
+    IF wantOld THEN
+      modeBuf := 'r+b';
+      fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+      IF fp = NIL THEN
+        modeBuf := 'w+b';
+        fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]))
+      END
+    ELSE
+      modeBuf := 'w+b';
+      fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]))
+    END
+  ELSIF wantW THEN
+    modeBuf := 'wb';
+    fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]))
+  ELSE
+    modeBuf := 'rb';
+    fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]))
+  END;
+
+  IF fp = NIL THEN
+    res := ChanConsts.noSuchFile;
+    RETURN
+  END;
+
+  slot := __M2Chan.AllocFile(fp, flags);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END Open;
+
+PROCEDURE Close(VAR cid: ChanId);
+BEGIN
+  __M2Chan.CloseSlot(CAST(LONGCARD, cid));
+  cid := IOChan.InvalidChan()
+END Close;
+
+PROCEDURE IsStreamFile(cid: ChanId): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsFileSlot(CAST(LONGCARD, cid))
+END IsStreamFile;
+
+END StreamFile.
+";
+
+pub(super) const TEXTIO_DEF: &str = "
+DEFINITION MODULE TextIO;
+IMPORT IOChan;
+
+PROCEDURE ReadChar(cid: IOChan.ChanId; VAR ch: CHAR);
+PROCEDURE ReadRestLine(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+PROCEDURE ReadString(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+PROCEDURE ReadToken(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+PROCEDURE SkipLine(cid: IOChan.ChanId);
+
+PROCEDURE WriteChar(cid: IOChan.ChanId; ch: CHAR);
+PROCEDURE WriteLn(cid: IOChan.ChanId);
+PROCEDURE WriteString(cid: IOChan.ChanId; s: ARRAY OF CHAR);
+
+END TextIO.
+";
+
+pub(super) const TEXTIO_IMP: &str = "
+IMPLEMENTATION MODULE TextIO;
+FROM SYSTEM IMPORT CAST;
+FROM IOConsts IMPORT ReadResults;
+IMPORT IOChan, __M2Chan;
+
+PROCEDURE IsEOL(c: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (c = 10) OR (c = 13)
+END IsEOL;
+
+PROCEDURE ReadChar(cid: IOChan.ChanId; VAR ch: CHAR);
+  VAR slot: LONGCARD; c: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  c := __M2Chan.Peek(slot);
+  IF c < 0 THEN
+    __M2Chan.SetResult(slot, endOfInput)
+  ELSIF IsEOL(c) THEN
+    __M2Chan.SetResult(slot, endOfLine)
+  ELSE
+    __M2Chan.Drop(slot);
+    ch := CHR(c);
+    __M2Chan.SetResult(slot, allRight)
+  END
+END ReadChar;
+
+PROCEDURE SkipLine(cid: IOChan.ChanId);
+  VAR slot: LONGCARD; c: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  LOOP
+    c := __M2Chan.Get(slot);
+    IF c < 0 THEN
+      __M2Chan.SetResult(slot, endOfInput);
+      RETURN
+    ELSIF c = 10 THEN
+      __M2Chan.SetResult(slot, allRight);
+      RETURN
+    ELSIF c = 13 THEN
+      IF __M2Chan.Peek(slot) = 10 THEN
+        __M2Chan.Drop(slot)
+      END;
+      __M2Chan.SetResult(slot, allRight);
+      RETURN
+    END
+  END
+END SkipLine;
+
+PROCEDURE ReadString(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+  VAR
+    slot: LONGCARD;
+    i, cap: CARDINAL;
+    c: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  i := 0;
+  cap := HIGH(s) + 1;
+  LOOP
+    IF i >= cap THEN EXIT END;
+    c := __M2Chan.Peek(slot);
+    IF (c < 0) OR IsEOL(c) THEN EXIT END;
+    __M2Chan.Drop(slot);
+    s[i] := CHR(c);
+    INC(i)
+  END;
+  IF i < cap THEN
+    s[i] := 0C
+  END;
+  IF i > 0 THEN
+    __M2Chan.SetResult(slot, allRight)
+  ELSIF __M2Chan.Peek(slot) < 0 THEN
+    __M2Chan.SetResult(slot, endOfInput)
+  ELSE
+    __M2Chan.SetResult(slot, endOfLine)
+  END
+END ReadString;
+
+PROCEDURE ReadRestLine(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+  VAR slot: LONGCARD; c: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  ReadString(cid, s);
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c < 0) OR IsEOL(c) THEN EXIT END;
+    __M2Chan.Drop(slot)
+  END
+END ReadRestLine;
+
+PROCEDURE ReadToken(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
+  VAR
+    slot: LONGCARD;
+    i, cap: CARDINAL;
+    c: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c = 32) OR (c = 9) THEN
+      __M2Chan.Drop(slot)
+    ELSE
+      EXIT
+    END
+  END;
+  i := 0;
+  cap := HIGH(s) + 1;
+  IF c < 0 THEN
+    s[0] := 0C;
+    __M2Chan.SetResult(slot, endOfInput);
+    RETURN
+  ELSIF IsEOL(c) THEN
+    s[0] := 0C;
+    __M2Chan.SetResult(slot, endOfLine);
+    RETURN
+  END;
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF c <= 32 THEN EXIT END;
+    __M2Chan.Drop(slot);
+    IF i < cap THEN
+      s[i] := CHR(c);
+      INC(i)
+    END
+  END;
+  IF i < cap THEN
+    s[i] := 0C
+  END;
+  __M2Chan.SetResult(slot, allRight)
+END ReadToken;
+
+PROCEDURE WriteChar(cid: IOChan.ChanId; ch: CHAR);
+BEGIN
+  __M2Chan.PutByte(CAST(LONGCARD, cid), VAL(INTEGER, ORD(ch)))
+END WriteChar;
+
+PROCEDURE WriteLn(cid: IOChan.ChanId);
+BEGIN
+  __M2Chan.PutByte(CAST(LONGCARD, cid), 10)
+END WriteLn;
+
+PROCEDURE WriteString(cid: IOChan.ChanId; s: ARRAY OF CHAR);
+  VAR slot: LONGCARD; i: CARDINAL;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  FOR i := 0 TO HIGH(s) DO
+    IF s[i] = 0C THEN RETURN END;
+    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(s[i])))
+  END
+END WriteString;
+
+END TextIO.
+";
+
+pub(super) const WHOLEIO_DEF: &str = "
+DEFINITION MODULE WholeIO;
+IMPORT IOChan;
+
+PROCEDURE ReadInt(cid: IOChan.ChanId; VAR int: INTEGER);
+PROCEDURE WriteInt(cid: IOChan.ChanId; int: INTEGER; width: CARDINAL);
+PROCEDURE ReadCard(cid: IOChan.ChanId; VAR card: CARDINAL);
+PROCEDURE WriteCard(cid: IOChan.ChanId; card: CARDINAL; width: CARDINAL);
+
+END WholeIO.
+";
+
+pub(super) const WHOLEIO_IMP: &str = "
+IMPLEMENTATION MODULE WholeIO;
+FROM SYSTEM IMPORT CAST;
+FROM IOConsts IMPORT ReadResults;
+IMPORT IOChan, __M2Chan;
+
+PROCEDURE SkipSpaces(slot: LONGCARD): INTEGER;
+  VAR c: INTEGER;
+BEGIN
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c = 32) OR (c = 9) THEN
+      __M2Chan.Drop(slot)
+    ELSE
+      RETURN c
+    END
+  END
+END SkipSpaces;
+
+PROCEDURE ReadInt(cid: IOChan.ChanId; VAR int: INTEGER);
+  VAR
+    slot: LONGCARD;
+    c: INTEGER;
+    neg, overflow: BOOLEAN;
+    digits: CARDINAL;
+    acc, limit, d: LONGINT;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  c := SkipSpaces(slot);
+  IF c < 0 THEN
+    __M2Chan.SetResult(slot, endOfInput);
+    RETURN
+  ELSIF (c = 10) OR (c = 13) THEN
+    __M2Chan.SetResult(slot, endOfLine);
+    RETURN
+  END;
+  neg := FALSE;
+  IF c = 45 THEN
+    neg := TRUE;
+    __M2Chan.Drop(slot)
+  ELSIF c = 43 THEN
+    __M2Chan.Drop(slot)
+  END;
+  acc := 0;
+  digits := 0;
+  overflow := FALSE;
+  IF neg THEN
+    limit := 2147483648
+  ELSE
+    limit := 2147483647
+  END;
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c < 48) OR (c > 57) THEN EXIT END;
+    __M2Chan.Drop(slot);
+    INC(digits);
+    d := VAL(LONGINT, c - 48);
+    IF acc > (limit - d) DIV 10 THEN
+      overflow := TRUE
+    ELSE
+      acc := acc * 10 + d
+    END
+  END;
+  IF digits = 0 THEN
+    __M2Chan.SetResult(slot, wrongFormat)
+  ELSIF overflow THEN
+    __M2Chan.SetResult(slot, outOfRange)
+  ELSE
+    IF neg THEN
+      int := VAL(INTEGER, -acc)
+    ELSE
+      int := VAL(INTEGER, acc)
+    END;
+    __M2Chan.SetResult(slot, allRight)
+  END
+END ReadInt;
+
+PROCEDURE ReadCard(cid: IOChan.ChanId; VAR card: CARDINAL);
+  VAR
+    slot: LONGCARD;
+    c: INTEGER;
+    overflow: BOOLEAN;
+    digits: CARDINAL;
+    acc, limit, d: LONGCARD;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  c := SkipSpaces(slot);
+  IF c < 0 THEN
+    __M2Chan.SetResult(slot, endOfInput);
+    RETURN
+  ELSIF (c = 10) OR (c = 13) THEN
+    __M2Chan.SetResult(slot, endOfLine);
+    RETURN
+  END;
+  acc := 0;
+  digits := 0;
+  overflow := FALSE;
+  limit := 4294967295;
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c < 48) OR (c > 57) THEN EXIT END;
+    __M2Chan.Drop(slot);
+    INC(digits);
+    d := VAL(LONGCARD, c - 48);
+    IF acc > (limit - d) DIV 10 THEN
+      overflow := TRUE
+    ELSE
+      acc := acc * 10 + d
+    END
+  END;
+  IF digits = 0 THEN
+    __M2Chan.SetResult(slot, wrongFormat)
+  ELSIF overflow THEN
+    __M2Chan.SetResult(slot, outOfRange)
+  ELSE
+    card := VAL(CARDINAL, acc);
+    __M2Chan.SetResult(slot, allRight)
+  END
+END ReadCard;
+
+PROCEDURE WriteUnsigned(slot: LONGCARD; val: LONGCARD; width: CARDINAL; neg: BOOLEAN);
+  VAR
+    buf: ARRAY [0..31] OF CHAR;
+    len, total, i: CARDINAL;
+    d: LONGCARD;
+BEGIN
+  len := 0;
+  IF val = 0 THEN
+    buf[0] := '0';
+    len := 1
+  ELSE
+    WHILE val > 0 DO
+      d := val MOD 10;
+      buf[len] := CHR(48 + VAL(CARDINAL, d));
+      INC(len);
+      val := val DIV 10
+    END
+  END;
+  total := len;
+  IF neg THEN INC(total) END;
+  WHILE total < width DO
+    __M2Chan.PutByte(slot, 32);
+    INC(total)
+  END;
+  IF neg THEN
+    __M2Chan.PutByte(slot, 45)
+  END;
+  i := len;
+  WHILE i > 0 DO
+    DEC(i);
+    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(buf[i])))
+  END
+END WriteUnsigned;
+
+PROCEDURE WriteInt(cid: IOChan.ChanId; int: INTEGER; width: CARDINAL);
+  VAR v: LONGINT;
+BEGIN
+  v := VAL(LONGINT, int);
+  IF v < 0 THEN
+    WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, -v), width, TRUE)
+  ELSE
+    WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, v), width, FALSE)
+  END
+END WriteInt;
+
+PROCEDURE WriteCard(cid: IOChan.ChanId; card: CARDINAL; width: CARDINAL);
+BEGIN
+  WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, card), width, FALSE)
+END WriteCard;
+
+END WholeIO.
+";
+
+pub(super) const RAWIO_DEF: &str = "
+DEFINITION MODULE RawIO;
+IMPORT IOChan, SYSTEM;
+
+PROCEDURE Read(cid: IOChan.ChanId; VAR to: ARRAY OF SYSTEM.LOC);
+PROCEDURE Write(cid: IOChan.ChanId; from: ARRAY OF SYSTEM.LOC);
+
+END RawIO.
+";
+
+pub(super) const RAWIO_IMP: &str = "
+IMPLEMENTATION MODULE RawIO;
+FROM SYSTEM IMPORT ADR, LOC;
+IMPORT IOChan;
+
+PROCEDURE Read(cid: IOChan.ChanId; VAR to: ARRAY OF LOC);
+  VAR got: CARDINAL;
+BEGIN
+  IOChan.RawRead(cid, ADR(to[0]), HIGH(to) + 1, got)
+END Read;
+
+PROCEDURE Write(cid: IOChan.ChanId; from: ARRAY OF LOC);
+BEGIN
+  IOChan.RawWrite(cid, ADR(from[0]), HIGH(from) + 1)
+END Write;
+
+END RawIO.
+";
+
+pub(super) const PROGRAMARGS_DEF: &str = "
+DEFINITION MODULE ProgramArgs;
+IMPORT IOChan;
+
+PROCEDURE ArgChan(): IOChan.ChanId;
+PROCEDURE IsArgPresent(): BOOLEAN;
+PROCEDURE NextArg;
+PROCEDURE ArgCount(): CARDINAL;
+PROCEDURE GetArg(index: CARDINAL; VAR arg: ARRAY OF CHAR): CARDINAL;
+
+END ProgramArgs.
+";
+
+pub(super) const PROGRAMARGS_IMP: &str = "
+IMPLEMENTATION MODULE ProgramArgs;
+FROM SYSTEM IMPORT ADR, CAST;
+IMPORT IOChan, __M2RT, __M2Chan;
+
+VAR
+  argSlot: LONGCARD;
+  curIdx: CARDINAL;
+  total: CARDINAL;
+
+PROCEDURE LoadCurrent;
+  VAR
+    buf: ARRAY [0..1023] OF CHAR;
+    len: CARDINAL;
+BEGIN
+  IF curIdx < total THEN
+    len := __M2RT.ArgGet(curIdx, ADR(buf[0]), 1024);
+    __M2Chan.SetMemData(argSlot, ADR(buf[0]), len)
+  ELSE
+    buf[0] := 0C;
+    __M2Chan.SetMemData(argSlot, ADR(buf[0]), 0)
+  END
+END LoadCurrent;
+
+PROCEDURE ArgChan(): IOChan.ChanId;
+BEGIN
+  RETURN CAST(IOChan.ChanId, argSlot)
+END ArgChan;
+
+PROCEDURE IsArgPresent(): BOOLEAN;
+BEGIN
+  RETURN curIdx < total
+END IsArgPresent;
+
+PROCEDURE NextArg;
+BEGIN
+  IF curIdx < total THEN
+    INC(curIdx)
+  END;
+  LoadCurrent()
+END NextArg;
+
+PROCEDURE ArgCount(): CARDINAL;
+BEGIN
+  RETURN __M2RT.ArgCount()
+END ArgCount;
+
+PROCEDURE GetArg(index: CARDINAL; VAR arg: ARRAY OF CHAR): CARDINAL;
+BEGIN
+  RETURN __M2RT.ArgGet(index, ADR(arg[0]), HIGH(arg) + 1)
+END GetArg;
+
+BEGIN
+  argSlot := __M2Chan.AllocMem();
+  total := __M2RT.ArgCount();
+  curIdx := 1;
+  LoadCurrent()
+END ProgramArgs.
+";

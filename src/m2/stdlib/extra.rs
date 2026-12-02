@@ -1,0 +1,627 @@
+pub(super) const IORESULT_DEF: &str = "
+DEFINITION MODULE IOResult;
+IMPORT IOChan, IOConsts;
+
+TYPE
+  ReadResults = IOConsts.ReadResults;
+
+PROCEDURE ReadResult(cid: IOChan.ChanId): ReadResults;
+
+END IOResult.
+";
+
+pub(super) const IORESULT_IMP: &str = "
+IMPLEMENTATION MODULE IOResult;
+IMPORT IOChan;
+
+PROCEDURE ReadResult(cid: IOChan.ChanId): ReadResults;
+BEGIN
+  RETURN IOChan.ReadResult(cid)
+END ReadResult;
+
+END IOResult.
+";
+
+pub(super) const CONVTYPES_DEF: &str = "
+DEFINITION MODULE ConvTypes;
+
+TYPE
+  ConvResults = (
+    strAllRight,
+    strOutOfRange,
+    strWrongFormat,
+    strEmpty
+  );
+  ScanClass = (
+    padding,
+    valid,
+    invalid,
+    terminator
+  );
+  ScanState = PROCEDURE(CHAR, VAR ScanClass, VAR ScanState);
+
+END ConvTypes.
+";
+
+pub(super) const CONVTYPES_IMP: &str = "
+IMPLEMENTATION MODULE ConvTypes;
+END ConvTypes.
+";
+
+pub(super) const WHOLESTR_DEF: &str = "
+DEFINITION MODULE WholeStr;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE StrToInt(str: ARRAY OF CHAR; VAR int: INTEGER; VAR res: ConvResults);
+PROCEDURE IntToStr(int: INTEGER; VAR str: ARRAY OF CHAR);
+PROCEDURE StrToCard(str: ARRAY OF CHAR; VAR card: CARDINAL; VAR res: ConvResults);
+PROCEDURE CardToStr(card: CARDINAL; VAR str: ARRAY OF CHAR);
+
+END WholeStr.
+";
+
+pub(super) const WHOLESTR_IMP: &str = "
+IMPLEMENTATION MODULE WholeStr;
+IMPORT ConvTypes;
+
+PROCEDURE StrToInt(str: ARRAY OF CHAR; VAR int: INTEGER; VAR res: ConvResults);
+  VAR
+    i, len, digits: CARDINAL;
+    neg, overflow: BOOLEAN;
+    acc, limit, d: LONGINT;
+BEGIN
+  len := LENGTH(str);
+  i := 0;
+  WHILE (i < len) & ((str[i] = ' ') OR (str[i] = 11C)) DO
+    INC(i)
+  END;
+  IF i >= len THEN
+    res := ConvTypes.strEmpty;
+    RETURN
+  END;
+  neg := FALSE;
+  IF str[i] = '-' THEN
+    neg := TRUE;
+    INC(i)
+  ELSIF str[i] = '+' THEN
+    INC(i)
+  END;
+  acc := 0;
+  digits := 0;
+  overflow := FALSE;
+  IF neg THEN
+    limit := 2147483648
+  ELSE
+    limit := 2147483647
+  END;
+  WHILE (i < len) & (str[i] >= '0') & (str[i] <= '9') DO
+    INC(digits);
+    d := VAL(LONGINT, ORD(str[i]) - 48);
+    IF acc > (limit - d) DIV 10 THEN
+      overflow := TRUE
+    ELSE
+      acc := acc * 10 + d
+    END;
+    INC(i)
+  END;
+  IF (digits = 0) OR (i < len) THEN
+    res := ConvTypes.strWrongFormat
+  ELSIF overflow THEN
+    res := ConvTypes.strOutOfRange
+  ELSE
+    IF neg THEN
+      int := VAL(INTEGER, -acc)
+    ELSE
+      int := VAL(INTEGER, acc)
+    END;
+    res := ConvTypes.strAllRight
+  END
+END StrToInt;
+
+PROCEDURE StrToCard(str: ARRAY OF CHAR; VAR card: CARDINAL; VAR res: ConvResults);
+  VAR
+    i, len, digits: CARDINAL;
+    overflow: BOOLEAN;
+    acc, limit, d: LONGCARD;
+BEGIN
+  len := LENGTH(str);
+  i := 0;
+  WHILE (i < len) & ((str[i] = ' ') OR (str[i] = 11C)) DO
+    INC(i)
+  END;
+  IF i >= len THEN
+    res := ConvTypes.strEmpty;
+    RETURN
+  END;
+  acc := 0;
+  digits := 0;
+  overflow := FALSE;
+  limit := 4294967295;
+  WHILE (i < len) & (str[i] >= '0') & (str[i] <= '9') DO
+    INC(digits);
+    d := VAL(LONGCARD, ORD(str[i]) - 48);
+    IF acc > (limit - d) DIV 10 THEN
+      overflow := TRUE
+    ELSE
+      acc := acc * 10 + d
+    END;
+    INC(i)
+  END;
+  IF (digits = 0) OR (i < len) THEN
+    res := ConvTypes.strWrongFormat
+  ELSIF overflow THEN
+    res := ConvTypes.strOutOfRange
+  ELSE
+    card := VAL(CARDINAL, acc);
+    res := ConvTypes.strAllRight
+  END
+END StrToCard;
+
+PROCEDURE PutUnsigned(val: LONGCARD; neg: BOOLEAN; VAR str: ARRAY OF CHAR);
+  VAR
+    buf: ARRAY [0..31] OF CHAR;
+    len, pos, cap: CARDINAL;
+    d: LONGCARD;
+BEGIN
+  len := 0;
+  IF val = 0 THEN
+    buf[0] := '0';
+    len := 1
+  ELSE
+    WHILE val > 0 DO
+      d := val MOD 10;
+      buf[len] := CHR(48 + VAL(CARDINAL, d));
+      INC(len);
+      val := val DIV 10
+    END
+  END;
+  pos := 0;
+  cap := HIGH(str) + 1;
+  IF neg & (pos < cap) THEN
+    str[pos] := '-';
+    INC(pos)
+  END;
+  WHILE (len > 0) & (pos < cap) DO
+    DEC(len);
+    str[pos] := buf[len];
+    INC(pos)
+  END;
+  IF pos < cap THEN
+    str[pos] := 0C
+  END
+END PutUnsigned;
+
+PROCEDURE IntToStr(int: INTEGER; VAR str: ARRAY OF CHAR);
+  VAR v: LONGINT;
+BEGIN
+  v := VAL(LONGINT, int);
+  IF v < 0 THEN
+    PutUnsigned(VAL(LONGCARD, -v), TRUE, str)
+  ELSE
+    PutUnsigned(VAL(LONGCARD, v), FALSE, str)
+  END
+END IntToStr;
+
+PROCEDURE CardToStr(card: CARDINAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  PutUnsigned(VAL(LONGCARD, card), FALSE, str)
+END CardToStr;
+
+END WholeStr.
+";
+
+pub(super) const LONGSTR_DEF: &str = "
+DEFINITION MODULE LongStr;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: LONGREAL; VAR res: ConvResults);
+PROCEDURE RealToFloat(real: LONGREAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToEng(real: LONGREAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToFixed(real: LONGREAL; place: INTEGER; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToStr(real: LONGREAL; VAR str: ARRAY OF CHAR);
+
+END LongStr.
+";
+
+pub(super) const LONGSTR_IMP: &str = "
+IMPLEMENTATION MODULE LongStr;
+IMPORT ConvTypes, __M2RealConv;
+
+PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: LONGREAL; VAR res: ConvResults);
+  VAR
+    i, j, len, st: CARDINAL;
+    buf: ARRAY [0..127] OF CHAR;
+    v: LONGREAL;
+BEGIN
+  len := LENGTH(str);
+  i := 0;
+  WHILE (i < len) & ((str[i] = ' ') OR (str[i] = 11C)) DO
+    INC(i)
+  END;
+  IF i >= len THEN
+    res := ConvTypes.strEmpty;
+    RETURN
+  END;
+  j := 0;
+  WHILE (i < len) & (j < 126) DO
+    buf[j] := str[i];
+    INC(i);
+    INC(j)
+  END;
+  buf[j] := 0C;
+  __M2RealConv.ParseReal(buf, v, st);
+  IF st = 0 THEN
+    real := v;
+    res := ConvTypes.strAllRight
+  ELSIF st = 2 THEN
+    res := ConvTypes.strOutOfRange
+  ELSE
+    res := ConvTypes.strWrongFormat
+  END
+END StrToReal;
+
+PROCEDURE RealToFloat(real: LONGREAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  __M2RealConv.FormatFloat(real, sigFigs, str)
+END RealToFloat;
+
+PROCEDURE RealToEng(real: LONGREAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  __M2RealConv.FormatEng(real, sigFigs, str)
+END RealToEng;
+
+PROCEDURE RealToFixed(real: LONGREAL; place: INTEGER; VAR str: ARRAY OF CHAR);
+BEGIN
+  __M2RealConv.FormatFixed(real, place, str)
+END RealToFixed;
+
+PROCEDURE RealToStr(real: LONGREAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  __M2RealConv.FormatReal(real, HIGH(str) + 1, str)
+END RealToStr;
+
+END LongStr.
+";
+
+pub(super) const REALSTR_DEF: &str = "
+DEFINITION MODULE RealStr;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: REAL; VAR res: ConvResults);
+PROCEDURE RealToFloat(real: REAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToEng(real: REAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToFixed(real: REAL; place: INTEGER; VAR str: ARRAY OF CHAR);
+PROCEDURE RealToStr(real: REAL; VAR str: ARRAY OF CHAR);
+
+END RealStr.
+";
+
+pub(super) const REALSTR_IMP: &str = "
+IMPLEMENTATION MODULE RealStr;
+IMPORT ConvTypes, LongStr;
+
+PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: REAL; VAR res: ConvResults);
+  VAR v: LONGREAL;
+BEGIN
+  LongStr.StrToReal(str, v, res);
+  IF res = ConvTypes.strAllRight THEN
+    real := VAL(REAL, v)
+  END
+END StrToReal;
+
+PROCEDURE RealToFloat(real: REAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  LongStr.RealToFloat(VAL(LONGREAL, real), sigFigs, str)
+END RealToFloat;
+
+PROCEDURE RealToEng(real: REAL; sigFigs: CARDINAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  LongStr.RealToEng(VAL(LONGREAL, real), sigFigs, str)
+END RealToEng;
+
+PROCEDURE RealToFixed(real: REAL; place: INTEGER; VAR str: ARRAY OF CHAR);
+BEGIN
+  LongStr.RealToFixed(VAL(LONGREAL, real), place, str)
+END RealToFixed;
+
+PROCEDURE RealToStr(real: REAL; VAR str: ARRAY OF CHAR);
+BEGIN
+  LongStr.RealToStr(VAL(LONGREAL, real), str)
+END RealToStr;
+
+END RealStr.
+";
+
+pub(super) const LONGCOMPLEXMATH_DEF: &str = "
+DEFINITION MODULE LongComplexMath;
+
+CONST
+  i = CMPLX(LONGCOMPLEX, 0.0, 1.0);
+  one = CMPLX(LONGCOMPLEX, 1.0, 0.0);
+  zero = CMPLX(LONGCOMPLEX, 0.0, 0.0);
+
+PROCEDURE abs(z: LONGCOMPLEX): LONGREAL;
+PROCEDURE arg(z: LONGCOMPLEX): LONGREAL;
+PROCEDURE conj(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE power(base: LONGCOMPLEX; exponent: LONGREAL): LONGCOMPLEX;
+PROCEDURE sqrt(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE exp(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE ln(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE sin(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE cos(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE tan(z: LONGCOMPLEX): LONGCOMPLEX;
+PROCEDURE polarToComplex(abs, arg: LONGREAL): LONGCOMPLEX;
+PROCEDURE scalarMult(scalar: LONGREAL; z: LONGCOMPLEX): LONGCOMPLEX;
+
+END LongComplexMath.
+";
+
+pub(super) const LONGCOMPLEXMATH_IMP: &str = "
+IMPLEMENTATION MODULE LongComplexMath;
+IMPORT LongMath;
+
+PROCEDURE abs(z: LONGCOMPLEX): LONGREAL;
+BEGIN
+  RETURN ABS(z)
+END abs;
+
+PROCEDURE arg(z: LONGCOMPLEX): LONGREAL;
+  VAR x, y: LONGREAL;
+BEGIN
+  x := RE(z);
+  y := IM(z);
+  IF x > 0.0 THEN
+    RETURN LongMath.arctan(y / x)
+  ELSIF x < 0.0 THEN
+    IF y >= 0.0 THEN
+      RETURN LongMath.arctan(y / x) + LongMath.pi
+    ELSE
+      RETURN LongMath.arctan(y / x) - LongMath.pi
+    END
+  ELSE
+    IF y > 0.0 THEN
+      RETURN LongMath.pi * 0.5
+    ELSIF y < 0.0 THEN
+      RETURN -LongMath.pi * 0.5
+    ELSE
+      RETURN 0.0
+    END
+  END
+END arg;
+
+PROCEDURE conj(z: LONGCOMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, RE(z), -IM(z))
+END conj;
+
+PROCEDURE polarToComplex(abs, arg: LONGREAL): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, abs * LongMath.cos(arg), abs * LongMath.sin(arg))
+END polarToComplex;
+
+PROCEDURE scalarMult(scalar: LONGREAL; z: LONGCOMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, scalar * RE(z), scalar * IM(z))
+END scalarMult;
+
+PROCEDURE sqrt(z: LONGCOMPLEX): LONGCOMPLEX;
+  VAR r, a: LONGREAL;
+BEGIN
+  r := ABS(z);
+  IF r = 0.0 THEN RETURN zero END;
+  a := arg(z) * 0.5;
+  RETURN polarToComplex(LongMath.sqrt(r), a)
+END sqrt;
+
+PROCEDURE exp(z: LONGCOMPLEX): LONGCOMPLEX;
+  VAR ex, y: LONGREAL;
+BEGIN
+  ex := LongMath.exp(RE(z));
+  y := IM(z);
+  RETURN CMPLX(LONGCOMPLEX, ex * LongMath.cos(y), ex * LongMath.sin(y))
+END exp;
+
+PROCEDURE ln(z: LONGCOMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, LongMath.ln(ABS(z)), arg(z))
+END ln;
+
+PROCEDURE power(base: LONGCOMPLEX; exponent: LONGREAL): LONGCOMPLEX;
+  VAR r: LONGREAL;
+BEGIN
+  IF exponent = 0.0 THEN RETURN one END;
+  r := ABS(base);
+  IF r = 0.0 THEN RETURN zero END;
+  RETURN polarToComplex(LongMath.power(r, exponent), arg(base) * exponent)
+END power;
+
+PROCEDURE sin(z: LONGCOMPLEX): LONGCOMPLEX;
+  VAR x, y, ep, em, sh, ch: LONGREAL;
+BEGIN
+  x := RE(z);
+  y := IM(z);
+  ep := LongMath.exp(y);
+  em := 1.0 / ep;
+  sh := (ep - em) * 0.5;
+  ch := (ep + em) * 0.5;
+  RETURN CMPLX(LONGCOMPLEX, LongMath.sin(x) * ch, LongMath.cos(x) * sh)
+END sin;
+
+PROCEDURE cos(z: LONGCOMPLEX): LONGCOMPLEX;
+  VAR x, y, ep, em, sh, ch: LONGREAL;
+BEGIN
+  x := RE(z);
+  y := IM(z);
+  ep := LongMath.exp(y);
+  em := 1.0 / ep;
+  sh := (ep - em) * 0.5;
+  ch := (ep + em) * 0.5;
+  RETURN CMPLX(LONGCOMPLEX, LongMath.cos(x) * ch, -LongMath.sin(x) * sh)
+END cos;
+
+PROCEDURE tan(z: LONGCOMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN sin(z) / cos(z)
+END tan;
+
+END LongComplexMath.
+";
+
+pub(super) const COMPLEXMATH_DEF: &str = "
+DEFINITION MODULE ComplexMath;
+
+CONST
+  i = CMPLX(COMPLEX, 0.0, 1.0);
+  one = CMPLX(COMPLEX, 1.0, 0.0);
+  zero = CMPLX(COMPLEX, 0.0, 0.0);
+
+PROCEDURE abs(z: COMPLEX): REAL;
+PROCEDURE arg(z: COMPLEX): REAL;
+PROCEDURE conj(z: COMPLEX): COMPLEX;
+PROCEDURE power(base: COMPLEX; exponent: REAL): COMPLEX;
+PROCEDURE sqrt(z: COMPLEX): COMPLEX;
+PROCEDURE exp(z: COMPLEX): COMPLEX;
+PROCEDURE ln(z: COMPLEX): COMPLEX;
+PROCEDURE sin(z: COMPLEX): COMPLEX;
+PROCEDURE cos(z: COMPLEX): COMPLEX;
+PROCEDURE tan(z: COMPLEX): COMPLEX;
+PROCEDURE polarToComplex(abs, arg: REAL): COMPLEX;
+PROCEDURE scalarMult(scalar: REAL; z: COMPLEX): COMPLEX;
+
+END ComplexMath.
+";
+
+pub(super) const COMPLEXMATH_IMP: &str = "
+IMPLEMENTATION MODULE ComplexMath;
+IMPORT LongComplexMath;
+
+PROCEDURE ToL(z: COMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, VAL(LONGREAL, RE(z)), VAL(LONGREAL, IM(z)))
+END ToL;
+
+PROCEDURE FromL(z: LONGCOMPLEX): COMPLEX;
+BEGIN
+  RETURN CMPLX(COMPLEX, VAL(REAL, RE(z)), VAL(REAL, IM(z)))
+END FromL;
+
+PROCEDURE abs(z: COMPLEX): REAL;
+BEGIN
+  RETURN ABS(z)
+END abs;
+
+PROCEDURE arg(z: COMPLEX): REAL;
+BEGIN
+  RETURN VAL(REAL, LongComplexMath.arg(ToL(z)))
+END arg;
+
+PROCEDURE conj(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN CMPLX(COMPLEX, RE(z), -IM(z))
+END conj;
+
+PROCEDURE power(base: COMPLEX; exponent: REAL): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.power(ToL(base), VAL(LONGREAL, exponent)))
+END power;
+
+PROCEDURE sqrt(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.sqrt(ToL(z)))
+END sqrt;
+
+PROCEDURE exp(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.exp(ToL(z)))
+END exp;
+
+PROCEDURE ln(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.ln(ToL(z)))
+END ln;
+
+PROCEDURE sin(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.sin(ToL(z)))
+END sin;
+
+PROCEDURE cos(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.cos(ToL(z)))
+END cos;
+
+PROCEDURE tan(z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.tan(ToL(z)))
+END tan;
+
+PROCEDURE polarToComplex(abs, arg: REAL): COMPLEX;
+BEGIN
+  RETURN FromL(LongComplexMath.polarToComplex(VAL(LONGREAL, abs), VAL(LONGREAL, arg)))
+END polarToComplex;
+
+PROCEDURE scalarMult(scalar: REAL; z: COMPLEX): COMPLEX;
+BEGIN
+  RETURN CMPLX(COMPLEX, scalar * RE(z), scalar * IM(z))
+END scalarMult;
+
+END ComplexMath.
+";
+
+pub(super) const ASCII_DEF: &str = "
+DEFINITION MODULE ASCII;
+
+CONST
+  nul = 000C;
+  soh = 001C;
+  stx = 002C;
+  etx = 003C;
+  eot = 004C;
+  enq = 005C;
+  ack = 006C;
+  bel = 007C;
+  bs = 010C;
+  ht = 011C;
+  lf = 012C;
+  vt = 013C;
+  ff = 014C;
+  cr = 015C;
+  so = 016C;
+  si = 017C;
+  dle = 020C;
+  dc1 = 021C;
+  dc2 = 022C;
+  dc3 = 023C;
+  dc4 = 024C;
+  nak = 025C;
+  syn = 026C;
+  etb = 027C;
+  can = 030C;
+  em = 031C;
+  sub = 032C;
+  esc = 033C;
+  fs = 034C;
+  gs = 035C;
+  rs = 036C;
+  us = 037C;
+  del = 177C;
+  tab = 011C;
+  nl = 012C;
+  EOL = 012C;
+
+END ASCII.
+";
+
+pub(super) const ASCII_IMP: &str = "
+IMPLEMENTATION MODULE ASCII;
+END ASCII.
+";

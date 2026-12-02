@@ -1163,6 +1163,15 @@ def main() -> int:
     out_dir = PERF_DIR / "build" / "bins"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Each leg's first compile loads the compiler cold -- on Windows the
+    # process start and the scan of a new executable alone take hundreds of
+    # milliseconds -- so one untimed compile per leg goes first, and every
+    # timed one is a warm compile.
+    for c in compilers:
+        warm = PERF_DIR / fixtures[0]
+        if warm.is_file():
+            compile_one(c, warm, out_dir / f"warm-{SLUG_OK.sub('_', c.name)}{EXE}")
+
     clock, spinner, restore = hold_clock(pin)
     try:
         for fix in fixtures:

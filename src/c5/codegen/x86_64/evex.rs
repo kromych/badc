@@ -548,6 +548,11 @@ pub(crate) fn op(name: &str, lead_imm: bool) -> Option<Form> {
         .map(|r| Form { name: r.0, ..r.1 })
 }
 
+/// Whether a row of `name` takes no leading immediate.
+pub(crate) fn has_unled_row(name: &str) -> bool {
+    TABLE.iter().any(|r| r.0 == name && !r.1.shape.leads_imm())
+}
+
 /// Decode a vector register operand to `(number, vector length in bytes)`.
 fn vreg(c: &Concrete) -> Option<(u8, u32)> {
     match *c {

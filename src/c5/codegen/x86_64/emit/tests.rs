@@ -1870,7 +1870,7 @@ mod code_mode_tests {
         ];
         assert_eq!(bytes, want);
         let refused = assemble_err(".pushsection .t,\"ax\"\nvmovsd %xmm1, %xmm0\n.popsection\n");
-        assert!(refused.contains("takes three operands"), "{refused}");
+        assert!(refused.contains("`vmovsd` takes ("), "{refused}");
     }
 
     /// A symbol or an integer written bare is a memory reference to `lea`
@@ -1924,7 +1924,10 @@ mod code_mode_tests {
         ];
         assert_eq!(bytes, want);
         let refused = assemble_err(".pushsection .t,\"ax\"\nmovlps %xmm1, %xmm0\n.popsection\n");
-        assert!(refused.contains("takes a memory operand"), "{refused}");
+        assert!(
+            refused.contains("`movlps` takes (xmm, m64) or (m64, xmm)"),
+            "{refused}"
+        );
     }
 
     /// A branch through a `.set` alias takes the location of the name the
@@ -2116,10 +2119,10 @@ mod code_mode_tests {
         }
     }
 
-    /// SSE / AVX instructions only the generated SIMD catalog encodes: a
+    /// The SSE / AVX / opmask / BMI forms of the generated SIMD catalog: a
     /// memory width from the suffix (`cvtsi2sd` reads 32 bits unsuffixed),
-    /// the shorter non-REX.W form on a tie, and the VEX.vvvv / imm8[7:4]
-    /// register fields. Bytes from clang's assembler.
+    /// the VEX.vvvv and imm8[7:4] register fields, and one form of each shape
+    /// the hand-written arms encoded. Bytes from clang's assembler.
     #[test]
     fn simd_catalog_forms_match_the_assembler() {
         for (src, want) in [
@@ -2157,9 +2160,103 @@ mod code_mode_tests {
                 "movddup -8(%rbp), %xmm3\n",
                 &[0xf2, 0x0f, 0x12, 0x5d, 0xf8][..],
             ),
+            ("pxor %xmm9, %xmm10\n", &[0x66, 0x45, 0x0f, 0xef, 0xd1][..]),
+            ("movdqa (%rax), %xmm1\n", &[0x66, 0x0f, 0x6f, 0x08][..]),
+            ("addps %xmm3, %xmm4\n", &[0x0f, 0x58, 0xe3][..]),
+            (
+                "pshufd $0x1b, %xmm1, %xmm2\n",
+                &[0x66, 0x0f, 0x70, 0xd1, 0x1b][..],
+            ),
+            ("psrld $3, %xmm5\n", &[0x66, 0x0f, 0x72, 0xd5, 0x03][..]),
+            ("movmskps %xmm1, %eax\n", &[0x0f, 0x50, 0xc1][..]),
+            (
+                "cvttsd2si %xmm1, %rax\n",
+                &[0xf2, 0x48, 0x0f, 0x2c, 0xc1][..],
+            ),
+            (
+                "vaddps %ymm3, %ymm2, %ymm1\n",
+                &[0xc5, 0xec, 0x58, 0xcb][..],
+            ),
+            (
+                "vpxor %xmm11, %xmm10, %xmm9\n",
+                &[0xc4, 0x41, 0x29, 0xef, 0xcb][..],
+            ),
+            ("vmovdqu (%rsi), %ymm0\n", &[0xc5, 0xfe, 0x6f, 0x06][..]),
+            ("vmovd %xmm1, %eax\n", &[0xc5, 0xf9, 0x7e, 0xc8][..]),
+            ("vmovq %rax, %xmm1\n", &[0xc4, 0xe1, 0xf9, 0x6e, 0xc8][..]),
+            (
+                "vpsrld $3, %ymm5, %ymm6\n",
+                &[0xc5, 0xcd, 0x72, 0xd5, 0x03][..],
+            ),
+            (
+                "vpslld %xmm2, %ymm3, %ymm4\n",
+                &[0xc5, 0xe5, 0xf2, 0xe2][..],
+            ),
+            (
+                "vpermilps $0x1b, %ymm1, %ymm2\n",
+                &[0xc4, 0xe3, 0x7d, 0x04, 0xd1, 0x1b][..],
+            ),
+            (
+                "vperm2f128 $0x21, %ymm3, %ymm2, %ymm1\n",
+                &[0xc4, 0xe3, 0x6d, 0x06, 0xcb, 0x21][..],
+            ),
+            (
+                "vpbroadcastd %xmm1, %ymm2\n",
+                &[0xc4, 0xe2, 0x7d, 0x58, 0xd1][..],
+            ),
+            (
+                "vpmovzxbw (%rax), %ymm3\n",
+                &[0xc4, 0xe2, 0x7d, 0x30, 0x18][..],
+            ),
+            (
+                "vextracti128 $1, %ymm1, %xmm2\n",
+                &[0xc4, 0xe3, 0x7d, 0x39, 0xca, 0x01][..],
+            ),
+            (
+                "vinserti128 $1, %xmm3, %ymm2, %ymm1\n",
+                &[0xc4, 0xe3, 0x6d, 0x38, 0xcb, 0x01][..],
+            ),
+            (
+                "vpinsrd $2, %eax, %xmm1, %xmm2\n",
+                &[0xc4, 0xe3, 0x71, 0x22, 0xd0, 0x02][..],
+            ),
+            (
+                "vpextrq $1, %xmm3, %rax\n",
+                &[0xc4, 0xe3, 0xf9, 0x16, 0xd8, 0x01][..],
+            ),
+            (
+                "vpblendvb %ymm4, %ymm3, %ymm2, %ymm1\n",
+                &[0xc4, 0xe3, 0x6d, 0x4c, 0xcb, 0x40][..],
+            ),
+            ("vmovmskps %ymm1, %eax\n", &[0xc5, 0xfc, 0x50, 0xc1][..]),
+            ("vcvtpd2psy (%rax), %xmm0\n", &[0xc5, 0xfd, 0x5a, 0x00][..]),
+            ("kandw %k3, %k2, %k1\n", &[0xc5, 0xec, 0x41, 0xcb][..]),
+            ("kmovw %k1, %eax\n", &[0xc5, 0xf8, 0x93, 0xc1][..]),
+            ("kmovq (%rax), %k2\n", &[0xc4, 0xe1, 0xf8, 0x90, 0x10][..]),
+            ("vzeroupper\n", &[0xc5, 0xf8, 0x77][..]),
+            (
+                "shlx %rcx, %rax, %rdx\n",
+                &[0xc4, 0xe2, 0xf1, 0xf7, 0xd0][..],
+            ),
+            (
+                "andn %ecx, %ebx, %eax\n",
+                &[0xc4, 0xe2, 0x60, 0xf2, 0xc1][..],
+            ),
+            (
+                "rorx $5, (%rdi), %r8\n",
+                &[0xc4, 0x63, 0xfb, 0xf0, 0x07, 0x05][..],
+            ),
+            (
+                "{vex} vpdpbusd %xmm3, %xmm2, %xmm1\n",
+                &[0xc4, 0xe2, 0x69, 0x50, 0xcb][..],
+            ),
         ] {
             assert_eq!(assemble(src), want, "{src}");
         }
+        // A memory operand alone does not state a narrowing convert's vector
+        // length, and a VEX form of an AVX-512 instruction needs `{vex}`.
+        assert!(assemble_err("vcvtpd2ps (%rax), %xmm0\n").contains("vector length"));
+        assert_eq!(assemble("vpdpbusd %xmm3, %xmm2, %xmm1\n")[0], 0x62);
     }
 
     /// `.code16` / `.code32` / `.code64` select the encoding mode of the
@@ -2733,9 +2830,9 @@ mod code_mode_tests {
         // A ymm count is not encodable, and the shifts without a
         // variable-count member keep requiring an immediate.
         for (src, want) in [
-            ("vpslld %ymm1, %ymm2, %ymm3\n", "count is xmm"),
-            ("vpslldq %xmm1, %xmm2, %xmm3\n", "immediate expected"),
-            ("pslldq %xmm1, %xmm2\n", "immediate expected"),
+            ("vpslld %ymm1, %ymm2, %ymm3\n", "`vpslld` takes ("),
+            ("vpslldq %xmm1, %xmm2, %xmm3\n", "`vpslldq` takes (imm8, "),
+            ("pslldq %xmm1, %xmm2\n", "`pslldq` takes (imm8, xmm)"),
         ] {
             let e = assemble_err(src);
             assert!(e.contains(want), "{src}: {e}");

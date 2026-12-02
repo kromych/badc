@@ -4565,30 +4565,7 @@ fn run_inline_asm(
                     }
                 }
             }
-            Mnemonic::Sse2Rr { .. }
-            | Mnemonic::SseMov { .. }
-            | Mnemonic::SseRmImm { .. }
-            | Mnemonic::SseShiftImm { .. }
-            | Mnemonic::SseSignMask { .. }
-            | Mnemonic::SseRegPair { .. }
-            | Mnemonic::VexSignMask { .. }
-            | Mnemonic::SseCvt { .. }
-            | Mnemonic::Vex { .. }
-            | Mnemonic::VexMov { .. }
-            | Mnemonic::VexMovd { .. }
-            | Mnemonic::Vex2 { .. }
-            | Mnemonic::VexNarrow { .. }
-            | Mnemonic::VexImm3 { .. }
-            | Mnemonic::VexImm2 { .. }
-            | Mnemonic::VexShiftImm { .. }
-            | Mnemonic::VexNullary { .. }
-            | Mnemonic::VexElemExtract { .. }
-            | Mnemonic::VexElemInsert { .. }
-            | Mnemonic::MaskOp { .. }
-            | Mnemonic::Kmov { .. }
-            | Mnemonic::Evex(_)
-            | Mnemonic::Simd(_)
-            | Mnemonic::VexGpr { .. } => {
+            Mnemonic::Evex(_) | Mnemonic::Simd(_) => {
                 // The interpreter has no XMM register file; SSE inline asm is a
                 // native / JIT construct, refused here rather than mis-modeled.
                 return Err(C5Error::Runtime(alloc::string::String::from(

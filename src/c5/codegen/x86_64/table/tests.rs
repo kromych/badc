@@ -1977,13 +1977,26 @@ mod differential {
                         continue;
                     };
                     let mut code = Vec::new();
-                    let width = shape.and_then(|_| {
-                        f.ops.iter().find_map(|&p| match p {
-                            VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b) => Some(b),
-                            _ => None,
-                        })
+                    // The width an AT&T suffix states: the general-register slot's.
+                    let width = f.ops.iter().find_map(|&p| match p {
+                        VPat::RM(_, b) if shape.is_some() => Some(b),
+                        VPat::R(b) | VPat::RM(b, _) => Some(b),
+                        _ => None,
                     });
-                    let r = simd::encode(&mut code, Mode::Bits64, 8, f.mnemonic, &ops, width);
+                    // A memory operand alone does not state these converts'
+                    // vector length; the `ptr` width becomes the `x` / `y`
+                    // spelling, as the Intel-syntax reader writes it.
+                    let vm = f.ops.iter().find_map(|&p| match p {
+                        VPat::VM(_, b) => Some(b),
+                        _ => None,
+                    });
+                    let name = match vm {
+                        Some(b) if shape.is_some() && simd::length_suffixed(f.mnemonic) => {
+                            alloc::format!("{}{}", f.mnemonic, if b == 16 { 'x' } else { 'y' })
+                        }
+                        _ => String::from(f.mnemonic),
+                    };
+                    let r = simd::encode(&mut code, Mode::Bits64, 8, &name, &ops, width);
                     match r.and_then(|()| disasm(&code)) {
                         Ok(got) if agrees(&got, &intent) => t.0 += 1,
                         other => {

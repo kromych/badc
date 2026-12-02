@@ -301,9 +301,9 @@ def sig_from(mnem, ops, enc):
     return f'{mnem} {" ".join(o["raw"] for o in ops)}'.strip()
 
 
-# The SIMD catalog: the SSE, AVX and opmask rows, legacy- or VEX-encoded.
-# XOP, EVEX, the VSIB gathers and the two-immediate SSE4a forms are outside
-# its model.
+# The SIMD catalog: the SSE, AVX and opmask rows, legacy- or VEX-encoded,
+# and the VEX rows of the GP categories (BMI1 / BMI2, CMPccXADD). XOP, EVEX,
+# the VSIB gathers and the two-immediate SSE4a forms are outside its model.
 SIMD_CATS = ('SSE SIMD', 'SSE SIMD CRYPTO_HASH', 'SSE STATE', 'AVX SIMD',
              'AVX SIMD CRYPTO_HASH', 'AVX STATE', 'AVX512 MASK')
 SIMD_PP = {'NP': 0, '66': 1, 'F3': 2, 'F2': 3}
@@ -314,6 +314,7 @@ SIMD_TAGS = {'rm': ('0', '1', None, None), 'rm_': ('0', '1', None, None),
              'mr': ('1', '0', None, None), 'rvm': ('0', '2', '1', None),
              'rmv': ('0', '1', '2', None), 'mvr': ('2', '0', '1', None),
              'vm': (None, '1', '0', None), 'm': (None, '0', None, None),
+             'mrv': ('1', '0', '2', None),
              'op': (None, None, None, None), 'rvms': ('0', '2', '1', '3'),
              'rvsm': ('0', '3', '1', '2')}
 
@@ -328,6 +329,31 @@ SIMD_FIXES = {
     'vaeskeygenassist': ('rvm', 'rm'),
     'vpmovmskb': ('rvm', 'rm'),
 }
+
+
+# VEX forms of AVX-512 instructions, from extensions that came after them:
+# GNU as and LLVM encode the bare name as EVEX and these only under `{vex}`.
+SIMD_EVEX_FIRST = ('vcvtneps2bf16', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd',
+                   'vpdpwssds', 'vpmadd52huq', 'vpmadd52luq')
+
+
+def simd_length_aliases(forms):
+    """The AT&T `x` / `y` spellings of a mnemonic whose 128- and 256-bit
+    forms differ only in a register-or-memory slot: the memory operand alone
+    cannot say which, so the suffix does."""
+    out = []
+    by = {}
+    for f in forms:
+        by.setdefault(f['mnem'], []).append(f)
+    for mnem, fs in by.items():
+        for f16 in fs:
+            for f32 in fs:
+                a, b = (re.findall(r'\w+(?:\([^)]*\))?', f['ops']) for f in (f16, f32))
+                diff = [i for i in range(len(a)) if len(a) == len(b) and a[i] != b[i]]
+                if len(diff) == 1 and (a[diff[0]], b[diff[0]]) == ('VM(16, 16)', 'VM(32, 32)'):
+                    out.append(dict(f16, mnem=mnem + 'x'))
+                    out.append(dict(f32, mnem=mnem + 'y'))
+    return out
 
 
 def simd_pattern(raw, lx, wy):
@@ -362,14 +388,17 @@ ROW_ERRORS = []
 def simd_forms(d):
     forms = []
     for g in d['instructions']:
-        if g['category'] not in SIMD_CATS:
-            continue
         for it in g['instructions']:
             enc = it.get('any') or it.get('x64')
-            if enc:
+            if enc and (g['category'] in SIMD_CATS
+                        or g['category'] in CATS and enc.partition(':')[2].split()[0].startswith('VEX.')):
                 forms += simd_row(it['inst'], enc)
     if ROW_ERRORS:
         sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
+    forms += simd_length_aliases(forms)
+    # GNU as and LLVM read `vmovd` with a 64-bit general register as `vmovq`.
+    forms += [dict(f, mnem='vmovd') for f in forms
+              if f['mnem'] == 'vmovq' and re.search(r'\bR(?:M)?\(8', f['ops'])]
     forms.sort(key=lambda f: f['mnem'])
     return forms
 
@@ -481,6 +510,12 @@ def emit_simd(forms, out):
             f'vex: {f["vex"]}, pp: {f["pp"]}, map: {f["map"]}, opcode: {f["opcode"]}, '
             f'l: {f["l"]}, w: {f["w"]}, reg: {f["reg"]}, rm: {f["rm"]}, '
             f'vvvv: {f["vvvv"]}, is4: {f["is4"]} }},  // {f["src"]}')
+    lines += ['];', '']
+    lines.append('/// VEX forms the bare name does not select; `{vex}` does.')
+    lines.append('pub(crate) static EVEX_FIRST: &[&str] = &[')
+    names = {f['mnem'] for f in forms}
+    lines += [f'    "{m}",' for m in sorted(names)
+              if m in SIMD_EVEX_FIRST or m[:-1] in SIMD_EVEX_FIRST and m[-1] in 'xy']
     lines += ['];', '']
     open(out, 'w').write('\n'.join(lines))
     print(f'wrote {len(forms)} forms to {out}', file=sys.stderr)

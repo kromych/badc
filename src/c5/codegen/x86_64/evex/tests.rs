@@ -278,8 +278,11 @@ fn ifma_masked_blends_valign_and_sign_masks() {
     for (text, bytes) in cases {
         gas(text, bytes);
     }
-    refused("{vex} vpmadd52luq %zmm1,%zmm2,%zmm3", "must be xmm/ymm");
-    refused("movhlps (%rax),%xmm0", "two xmm registers");
+    refused(
+        "{vex} vpmadd52luq %zmm1,%zmm2,%zmm3",
+        "`vpmadd52luq` takes (",
+    );
+    refused("movhlps (%rax),%xmm0", "`movhlps` takes (xmm, xmm)");
 }
 
 #[test]
@@ -1233,11 +1236,20 @@ fn non_temporal_moves() {
         "vmovntdqa (%rax),%ymm17",
         &[0x62, 0xE2, 0x7D, 0x28, 0x2A, 0x08],
     );
-    refused("vmovntdq %ymm1,%ymm2", "memory destination");
-    refused("vmovntdq (%rax),%ymm1", "memory destination");
+    refused(
+        "vmovntdq %ymm1,%ymm2",
+        "`vmovntdq` takes (xmm, m128) or (ymm, m256)",
+    );
+    refused(
+        "vmovntdq (%rax),%ymm1",
+        "`vmovntdq` takes (xmm, m128) or (ymm, m256)",
+    );
     refused("vmovntdq %zmm1,%zmm2", "memory destination");
     refused("vmovntdq (%rax),%zmm1", "memory destination");
-    refused("vmovntdqa %ymm1,%ymm2", "memory source");
+    refused(
+        "vmovntdqa %ymm1,%ymm2",
+        "`vmovntdqa` takes (m128, xmm) or (m256, ymm)",
+    );
     refused("vmovntdqa %zmm1,%zmm2", "memory source");
 }
 
@@ -1514,8 +1526,8 @@ fn refusals() {
     refused("vpmovd2m (%rax),%k1", "vector register source");
     refused("vpaddd %k1,%zmm1,%zmm0", "vector register or memory");
     refused("vpcmpeqd %zmm1,%zmm2,%k3{%k4}{z}", "opmask destination");
-    refused("kmovq %eax,%k1", "64-bit general register");
-    refused("kandw %k1,%k2,%eax", "opmask instruction takes");
+    refused("kmovq %eax,%k1", "`kmovq` takes (");
+    refused("kandw %k1,%k2,%eax", "`kandw` takes (k, k, k)");
     // GFNI: the field multiply reads bytes and has no broadcast form; the
     // affine transforms read qwords, so the element count must match the
     // vector length. The legacy-SSE names have no EVEX row at all.
@@ -1528,15 +1540,12 @@ fn refusals() {
         "does not match the operand",
     );
     refused("gf2p8affineqb $1,%zmm1,%zmm0", "no EVEX");
-    refused("gf2p8mulb %ymm1,%ymm0", "must be an XMM register");
+    refused("gf2p8mulb %ymm1,%ymm0", "`gf2p8mulb` takes (xmm/m128, xmm)");
     refused(
         "vgf2p8affineqb %xmm1,%xmm2,%xmm3",
-        "needs $imm, %src2, %src1, %dst",
+        "`vgf2p8affineqb` takes (imm8, ",
     );
-    refused(
-        "vgf2p8mulb $1,%xmm1,%xmm2,%xmm3",
-        "VEX op needs %src2, %src1, %dst",
-    );
+    refused("vgf2p8mulb $1,%xmm1,%xmm2,%xmm3", "`vgf2p8mulb` takes (");
 }
 
 /// The tuple table is the SDM's, restated as a function; these are the factors
@@ -1677,7 +1686,10 @@ fn lane_permutes() {
         "vpermpd $0x1b,%xmm2,%xmm19",
         "`vpermpd` has no 128-bit form",
     );
-    refused("vpermq %xmm2,%xmm1,%xmm0", "`vpermq` has no 128-bit form");
+    refused(
+        "vpermq %xmm2,%xmm1,%xmm0",
+        "`vpermq` takes (imm8, ymm/m256, ymm)",
+    );
     refused(
         "vpermpd %xmm18,%xmm17,%xmm16",
         "`vpermpd` has no 128-bit form",

@@ -56,8 +56,18 @@ pub(crate) fn forms(name: &str) -> &'static [VForm] {
     &t[lo..lo + n]
 }
 
+/// The catalog's spelling of `name`. A VEX form whose bare name the reference
+/// assemblers encode as EVEX is not one; under `{vex}` ([`vex_mnemonic`]) it is.
 pub(crate) fn mnemonic(name: &str) -> Option<&'static str> {
-    forms(name).first().map(|f| f.mnemonic)
+    let evex_first = super::isa_x86_simd_table::EVEX_FIRST.contains(&name);
+    forms(name)
+        .first()
+        .filter(|_| !evex_first)
+        .map(|f| f.mnemonic)
+}
+
+pub(crate) fn vex_mnemonic(name: &str) -> Option<&'static str> {
+    forms(name).iter().find(|f| f.vex).map(|f| f.mnemonic)
 }
 
 fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
@@ -67,7 +77,90 @@ fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
     }
 }
 
-/// The number of the register an operand names in its slot's bank.
+pub(crate) fn takes_mask(name: &str) -> bool {
+    forms(name)
+        .iter()
+        .any(|f| f.ops.iter().any(|p| matches!(p, VPat::K | VPat::KM(_))))
+}
+
+pub(crate) fn length_suffixed(name: &str) -> bool {
+    !forms(&format!("{name}x")).is_empty()
+}
+
+/// An operand as known before its references resolve: a register, memory,
+/// an immediate, or `None` for a reference that may be any of them.
+pub(crate) enum Shape {
+    Reg(Concrete),
+    Mem,
+    Imm,
+}
+
+fn shape_fits(p: VPat, sh: &Option<Shape>) -> bool {
+    match sh {
+        None => true,
+        Some(Shape::Reg(c)) => reg_of(p, c).is_some(),
+        Some(Shape::Mem) => mem_width(p).is_some(),
+        Some(Shape::Imm) => p == VPat::Imm8,
+    }
+}
+
+/// Whether only AVX-512 takes these operand shapes (Intel order): no form here
+/// does, and one would if each refused operand were a kind AVX-512 added --
+/// memory or a general register for a vector, an index vector or memory for
+/// an immediate where every form reads one and an EVEX row reads none.
+pub(crate) fn evex_only(name: &str, shapes: &[Option<Shape>]) -> bool {
+    if super::evex::op(name, false).is_none() {
+        return false;
+    }
+    let fs = forms(name);
+    let arity = || fs.iter().filter(|f| f.ops.len() == shapes.len());
+    let imm_only = arity().all(|f| f.ops.contains(&VPat::Imm8)) && super::evex::has_unled_row(name);
+    let added = |p: VPat, sh: &Option<Shape>| match (p, sh) {
+        (VPat::V(_), Some(Shape::Mem)) => true,
+        (VPat::Imm8, Some(Shape::Mem)) => imm_only,
+        (VPat::V(_) | VPat::VM(..), Some(Shape::Reg(Concrete::Reg { reg, .. }))) => *reg < 16,
+        (VPat::Imm8, Some(Shape::Reg(Concrete::Reg { reg, .. }))) => imm_only && *reg >= XMM_BASE,
+        _ => false,
+    };
+    let all = |f: &VForm, ok: &dyn Fn(VPat, &Option<Shape>) -> bool| {
+        f.ops.len() == shapes.len() && f.ops.iter().zip(shapes).all(|(&p, sh)| ok(p, sh))
+    };
+    !fs.iter().any(|f| all(f, &shape_fits))
+        && fs
+            .iter()
+            .any(|f| all(f, &|p, sh| shape_fits(p, sh) || added(p, sh)))
+}
+
+fn forms_text(name: &str) -> String {
+    let bits = |b: u8| u32::from(b) * 8;
+    let vec = |b: u8| if b == 32 { "ymm" } else { "xmm" };
+    let slot = |p: VPat| match p {
+        VPat::V(r) => String::from(vec(r)),
+        VPat::VM(r, m) => format!("{}/m{}", vec(r), bits(m)),
+        VPat::M(m) => format!("m{}", bits(m)),
+        VPat::R(r) => format!("r{}", bits(r)),
+        VPat::RM(r, m) => format!("r{}/m{}", bits(r), bits(m)),
+        VPat::K => String::from("k"),
+        VPat::KM(m) => format!("k/m{}", bits(m)),
+        VPat::Imm8 => String::from("imm8"),
+    };
+    let mut seen: Vec<String> = Vec::new();
+    for f in forms(name) {
+        let s = f
+            .ops
+            .iter()
+            .rev()
+            .map(|&p| slot(p))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let s = format!("({s})");
+        if !seen.contains(&s) {
+            seen.push(s);
+        }
+    }
+    seen.join(" or ")
+}
+
 fn reg_of(p: VPat, o: &Concrete) -> Option<u8> {
     match p {
         VPat::V(w) | VPat::VM(w, _) => in_bank(o, if w == 32 { YMM_BASE } else { XMM_BASE }, 16),
@@ -98,10 +191,9 @@ fn mem_width(p: VPat) -> Option<u8> {
     }
 }
 
-/// Encode `name` over `ops`, in Intel order. A stated memory `width` selects
-/// among forms differing only there; then the shortest encoding wins, then
-/// one without REX.W / VEX.W (`movq m64, xmm` is `66 0F D6`, not `66 REX.W
-/// 0F 7E`), then the first in database order.
+/// Encode `name` over `ops`, in Intel order. A `width` an AT&T suffix states
+/// sizes the general-register slot; then the shortest encoding wins, then one
+/// without W (`movq m64, xmm` is `66 0F D6`), then database order.
 pub(crate) fn encode(
     code: &mut Vec<u8>,
     mode: Mode,
@@ -113,16 +205,31 @@ pub(crate) fn encode(
     let fits =
         |f: &&VForm| f.ops.len() == ops.len() && f.ops.iter().zip(ops).all(|(&p, o)| matches(p, o));
     let stated = |f: &&VForm| {
-        f.ops
-            .iter()
-            .zip(ops)
-            .all(|(&p, o)| MemRm::of(o).is_none() || width.is_none() || mem_width(p) == width)
+        f.ops.iter().zip(ops).all(|(&p, o)| match (p, width, o) {
+            (VPat::R(_) | VPat::RM(..), Some(w), Concrete::Reg { size, .. }) => size.bytes() == w,
+            (VPat::RM(_, m), Some(w), _) => m == w,
+            _ => true,
+        })
     };
     let all: Vec<&VForm> = forms(name).iter().filter(fits).collect();
+    if all.is_empty() {
+        return Err(format!("inline asm: `{name}` takes {}", forms_text(name)));
+    }
     let sized: Vec<&VForm> = all.iter().copied().filter(stated).collect();
+    if sized.is_empty() {
+        return Err(format!(
+            "inline asm: the size suffix of `{name}` disagrees with its operands"
+        ));
+    }
+    let lengths = |fs: &[&VForm]| fs.iter().map(|f| f.l).fold(0u8, |m, l| m | 1 << l);
+    if width.is_none() && lengths(&sized) == 3 {
+        return Err(format!(
+            "inline asm: `{name}` with a memory operand needs its vector length: `{name}x` or `{name}y`"
+        ));
+    }
     let mut best: Option<((usize, bool), Vec<u8>)> = None;
     let mut err = None;
-    for f in if sized.is_empty() { &all } else { &sized } {
+    for f in &sized {
         let mut buf = Vec::new();
         match encode_form(&mut buf, mode, addr, name, f, ops) {
             Ok(()) if best.as_ref().is_none_or(|(k, _)| (buf.len(), f.w) < *k) => {
@@ -132,9 +239,9 @@ pub(crate) fn encode(
             Err(e) => err = Some(e),
         }
     }
-    let bytes = best.map(|(_, b)| b).ok_or_else(|| {
-        err.unwrap_or_else(|| format!("inline asm: no form of `{name}` takes these operands"))
-    })?;
+    let bytes = best
+        .map(|(_, b)| b)
+        .ok_or_else(|| err.unwrap_or_default())?;
     code.extend_from_slice(&bytes);
     Ok(())
 }

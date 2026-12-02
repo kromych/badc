@@ -52,22 +52,26 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 obj,
                 offset,
                 auto_deref,
-            } => self.lower_field_read(obj, *offset, *auto_deref, expr.ty),
-            HirExprKind::TupleIndex {
+            }
+            | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref,
-            } => self.lower_field_read(obj, *offset, *auto_deref, expr.ty),
+            } => {
+                let align = if self.is_packed_access(expr) { 1 } else { 0 };
+                self.lower_field_read(obj, *offset, *auto_deref, expr.ty, align)
+            }
             HirExprKind::Index {
                 obj,
                 index,
                 bounds_checked,
             } => {
+                let align = if self.is_packed_access(expr) { 1 } else { 0 };
                 let addr = self.lower_index_addr(expr.loc, obj, index, *bounds_checked, expr.ty);
                 if !self.b.is_block_open() {
                     return EvalVal::Void;
                 }
-                self.read_val_from_addr(addr, expr.ty)
+                self.read_val_from_addr_aligned(addr, expr.ty, align)
             }
             HirExprKind::Slice {
                 obj,
@@ -527,6 +531,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if autofill_zero && sz > 0 {
             self.b.mzero(base, sz, al);
         }
+        let is_packed = matches!(
+            self.ts().get(self.ts().dealias(ty)).kind,
+            TyKind::Struct { packed: true, .. }
+        );
+        let field_align = if is_packed { 1 } else { 0 };
         for (off, e) in fields {
             let v = self.lower_expr(e);
             if !self.b.is_block_open() {
@@ -537,7 +546,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             } else {
                 self.b.binop_imm(SsaBinOp::Add, base, *off as i64)
             };
-            self.write_val_to_addr(dst, v, e.ty);
+            self.write_val_to_addr_aligned(dst, v, e.ty, field_align);
         }
         EvalVal::Addr(base)
     }
@@ -548,6 +557,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         offset: u64,
         auto_deref: bool,
         ty: TypeId,
+        align: u8,
     ) -> EvalVal {
         let base = if auto_deref {
             let v = self.lower_expr(obj);
@@ -570,7 +580,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         } else {
             self.b.binop_imm(SsaBinOp::Add, base, offset as i64)
         };
-        self.read_val_from_addr(addr, ty)
+        self.read_val_from_addr_aligned(addr, ty, align)
     }
 
     pub(crate) fn lower_index_addr(
@@ -582,12 +592,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         elem_ty: TypeId,
     ) -> ValueId {
         let obj_d = self.ts().dealias(obj.ty);
+        let hdr_align = if self.is_packed_access(obj) { 1 } else { 0 };
         let (data_ptr, len_opt) = match self.ts().get(obj_d).kind {
             TyKind::Slice(_) => {
                 let saddr = self.lower_lvalue(obj);
-                let ptr = self.b.load(saddr, LoadKind::I64);
+                let ptr = self.b.load_at(saddr, LoadKind::I64, false, hdr_align);
                 let len_addr = self.b.binop_imm(SsaBinOp::Add, saddr, 8);
-                let len = self.b.load(len_addr, LoadKind::I64);
+                let len = self.b.load_at(len_addr, LoadKind::I64, false, hdr_align);
                 (ptr, Some(len))
             }
             TyKind::Array { kind, .. } => {

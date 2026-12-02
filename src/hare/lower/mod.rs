@@ -316,13 +316,61 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
+    /// True if `expr` accesses a field or element inside a `@packed` struct,
+    /// where the address may have alignment 1 rather than the field's natural alignment.
+    pub(crate) fn is_packed_access(&self, expr: &HirExpr) -> bool {
+        use super::hir::HirExprKind;
+        match &expr.kind {
+            HirExprKind::Field {
+                obj, auto_deref, ..
+            } => {
+                let mut container_ty = self.ts().dealias(obj.ty);
+                if *auto_deref
+                    && let TyKind::Pointer { referent, .. } = self.ts().get(container_ty).kind
+                {
+                    container_ty = self.ts().dealias(referent);
+                }
+                if matches!(
+                    self.ts().get(container_ty).kind,
+                    TyKind::Struct { packed: true, .. }
+                ) {
+                    return true;
+                }
+                !*auto_deref && self.is_packed_access(obj)
+            }
+            HirExprKind::TupleIndex {
+                obj, auto_deref, ..
+            } => !*auto_deref && self.is_packed_access(obj),
+            HirExprKind::Index { obj, .. } => {
+                let obj_d = self.ts().dealias(obj.ty);
+                matches!(self.ts().get(obj_d).kind, TyKind::Array { .. })
+                    && self.is_packed_access(obj)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn write_val_to_addr(&mut self, dst: ValueId, val: EvalVal, ty: TypeId) {
+        self.write_val_to_addr_aligned(dst, val, ty, 0);
+    }
+
+    pub(crate) fn write_val_to_addr_aligned(
+        &mut self,
+        dst: ValueId,
+        val: EvalVal,
+        ty: TypeId,
+        align: u8,
+    ) {
         if abi::is_zero_sized(self.ts(), ty) {
             return;
         }
         if abi::is_aggregate(self.ts(), ty) {
             let sz = self.ts().size_of(ty) as i64;
-            let al = self.ts().align_of(ty).max(1) as u32;
+            let al = if align == 1 {
+                1
+            } else {
+                self.ts().align_of(ty).max(1) as u32
+            };
             match val {
                 EvalVal::Addr(src) => {
                     if sz > 0 {
@@ -336,24 +384,46 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 }
                 EvalVal::Scalar(v) => {
                     let sk = abi::store_kind(self.ts(), ty);
-                    self.b.store(dst, v, sk);
+                    self.b.store_at(dst, v, sk, false, align);
                 }
             }
         } else if let EvalVal::Scalar(v) = val {
             let sk = abi::store_kind(self.ts(), ty);
-            self.b.store(dst, v, sk);
+            self.b.store_at(dst, v, sk, false, align);
         }
     }
 
     pub(crate) fn read_val_from_addr(&mut self, addr: ValueId, ty: TypeId) -> EvalVal {
+        self.read_val_from_addr_aligned(addr, ty, 0)
+    }
+
+    pub(crate) fn read_val_from_addr_aligned(
+        &mut self,
+        addr: ValueId,
+        ty: TypeId,
+        align: u8,
+    ) -> EvalVal {
         if abi::is_zero_sized(self.ts(), ty) {
             return EvalVal::Void;
         }
         if abi::is_aggregate(self.ts(), ty) {
+            // An unaligned aggregate field inside a `@packed` struct is copied
+            // with `align = 1` into a naturally aligned temporary so downstream
+            // aggregate consumers never issue naturally aligned loads against it.
+            let nat_al = self.ts().align_of(ty).max(1);
+            if align == 1 && nat_al > 1 {
+                let sz = self.ts().size_of(ty) as i64;
+                let tmp = self.b.alloc_synthetic_struct(sz, nat_al as i64);
+                let dst = self.b.local_addr(tmp);
+                if sz > 0 {
+                    self.b.mcpy(dst, addr, sz, 1);
+                }
+                return EvalVal::Addr(dst);
+            }
             EvalVal::Addr(addr)
         } else {
             let lk = abi::load_kind(self.ts(), ty);
-            let v = self.b.load(addr, lk);
+            let v = self.b.load_at(addr, lk, false, align);
             let v = if abi::is_f32(self.ts(), ty) {
                 self.b.mark_f32(v)
             } else {

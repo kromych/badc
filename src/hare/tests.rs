@@ -1257,3 +1257,107 @@ export fn main() void = { _ = test_main(); };
         }
     }
 }
+
+#[test]
+fn emits_align_1_for_packed_struct_field_accesses() {
+    use crate::c5::ir::{Inst, LoadKind, StoreKind};
+    use crate::{OutputKind, emit_native_with_options};
+
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+type inner = struct { x: u64, y: u32 };
+type pkt = struct @packed {
+    tag: u8,
+    big: u64,
+    in_s: inner,
+    arr: [2]u64,
+};
+
+fn read_write_packed(p: *pkt) u64 = {
+    p.big += 10u64;
+    p.in_s.x = 7u64;
+    p.arr[1] = 3u64;
+    let copy = p.in_s;
+    p.in_s = copy;
+    return (p.tag: u64) + p.big + copy.x + copy.y + p.arr[0] + p.arr[1];
+};
+
+export fn test_main() int = {
+    let p = pkt {
+        tag = 1u8,
+        big = 20u64,
+        in_s = inner { x = 100u64, y = 4u32 },
+        arr = [5u64, 99u64],
+    };
+    let r = read_write_packed(&p);
+    // 1 + 30 + 7 + 4 + 5 + 3 = 50
+    return r: int;
+};
+
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    // 1. Inspect lowered SSA for `read_write_packed`: every multi-byte Load/Store/Mcpy
+    //    on `@packed` fields must carry `align = 1`.
+    let prog = compile_source(&src, Target::LinuxX64).expect("compile packed");
+    let f = prog
+        .user_ssa_funcs
+        .iter()
+        .find(|f| f.name.contains("read_write_packed"))
+        .expect("read_write_packed SSA");
+    let mut saw_load1 = false;
+    let mut saw_store1 = false;
+    let mut mcpy1_count = 0usize;
+    for inst in &f.insts {
+        match *inst {
+            Inst::Load { kind, align, .. }
+                if matches!(kind, LoadKind::I64 | LoadKind::U32 | LoadKind::I32) =>
+            {
+                if align == 1 {
+                    saw_load1 = true;
+                }
+            }
+            Inst::Store { kind, align, .. } if matches!(kind, StoreKind::I64 | StoreKind::I32) => {
+                assert_eq!(
+                    align, 1,
+                    "packed struct scalar store must have align=1 in read_write_packed"
+                );
+                saw_store1 = true;
+            }
+            Inst::Mcpy { align, .. } => {
+                if align == 1 {
+                    mcpy1_count += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_load1, "expected align=1 Load for packed fields");
+    assert!(saw_store1, "expected align=1 Store for packed fields");
+    assert!(
+        mcpy1_count >= 2,
+        "expected align=1 Mcpy for both reading and writing packed nested struct, got {mcpy1_count}"
+    );
+
+    // 2. Execute in VM and JIT (-O0 and -O).
+    run_vm_and_jit(&src, 50);
+
+    // 3. Emit verified native objects on x86_64 and aarch64 at -O0 and -O.
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let p = compile_source(&src, target).expect("compile packed target");
+        for opt in [false, true] {
+            emit_native_with_options(
+                &p,
+                target,
+                NativeOptions {
+                    optimize: opt,
+                    verify_ssa: true,
+                    output_kind: OutputKind::Relocatable,
+                    ..NativeOptions::default()
+                },
+            )
+            .expect("emit packed");
+        }
+    }
+}

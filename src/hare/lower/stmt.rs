@@ -128,6 +128,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.lower_slice_assign(targ, value);
             return;
         }
+        let align = if self.is_packed_access(targ) { 1 } else { 0 };
         let addr = self.lower_lvalue(targ);
         if !self.b.is_block_open() {
             return;
@@ -137,13 +138,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             if !self.b.is_block_open() {
                 return;
             }
-            self.write_val_to_addr(addr, v, targ.ty);
+            self.write_val_to_addr_aligned(addr, v, targ.ty, align);
             return;
         };
 
         // Short-circuit `&&=` / `||=`
         if matches!(bop, BinOp::Land | BinOp::Lor) {
-            let cur = self.b.load(addr, LoadKind::U8);
+            let cur = self.b.load_at(addr, LoadKind::U8, false, align);
             let rhs_bb = self.b.new_block();
             let done_bb = self.b.new_block();
             if bop == BinOp::Land {
@@ -155,14 +156,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             let rv = self.lower_expr(value);
             if self.b.is_block_open() {
                 let rs = self.as_scalar(rv);
-                self.b.store(addr, rs, StoreKind::I8);
+                self.b.store_at(addr, rs, StoreKind::I8, false, align);
                 self.b.jmp(done_bb);
             }
             self.b.switch_to(done_bb);
             return;
         }
 
-        let cur_v = self.read_val_from_addr(addr, targ.ty);
+        let cur_v = self.read_val_from_addr_aligned(addr, targ.ty, align);
         let rv = self.lower_expr(value);
         if !self.b.is_block_open() {
             return;
@@ -171,7 +172,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let rs = self.as_scalar(rv);
         let new_val = self.eval_scalar_binop(targ.ty, bop, ls, rs);
         let sk = abi::store_kind(self.ts(), targ.ty);
-        self.b.store(addr, new_val, sk);
+        self.b.store_at(addr, new_val, sk, false, align);
     }
 
     fn lower_slice_assign(&mut self, targ: &HirExpr, value: &HirExpr) {

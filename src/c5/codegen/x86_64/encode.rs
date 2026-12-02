@@ -1274,6 +1274,22 @@ impl Mem {
         }
     }
 
+    /// The operand as the SIMD catalog takes it.
+    fn operand(self) -> super::asm::Concrete {
+        use super::asm::Concrete;
+        let size = crate::c5::ir::AsmRegSize::Quad;
+        match self {
+            Self::Base { base, index, disp } => Concrete::Mem {
+                base: base.0,
+                index: index.map(|(r, _)| r.0),
+                scale: index.map_or(1, |(_, s)| s),
+                disp,
+                size,
+            },
+            Self::Rip => Concrete::RipRel { disp: 0, size },
+        }
+    }
+
     /// The ModR/M byte with `reg` in ModR/M.reg, then the SIB byte and the
     /// displacement the operand takes.
     fn emit_modrm(self, code: &mut Vec<u8>, reg: Reg) {
@@ -1365,55 +1381,34 @@ pub(crate) fn emit_test_al_al(code: &mut CodeBuf) {
     code.describe(at, || String::from("testb %al, %al"));
 }
 
-/// Internal: emit a `F2 0F <op> /r` SSE2 SD instruction with two
-/// XMM operands, encoded as `dst <op>= src`.
-fn emit_sse2_sd(code: &mut CodeBuf, opcode: u8, dst: Reg, src: Reg) {
-    let at = code.len();
-    emit_byte(code, 0xF2);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
+/// The spellings of a scalar FP operation: SSE and VEX, single and double
+/// precision (`CVT` converts from the precision named to the other).
+#[derive(Clone, Copy)]
+pub(crate) struct ScalarOp([SMnem; 4]);
+
+impl ScalarOp {
+    pub(crate) const ADD: Self = Self([SMnem::Addss, SMnem::Addsd, SMnem::Vaddss, SMnem::Vaddsd]);
+    pub(crate) const SUB: Self = Self([SMnem::Subss, SMnem::Subsd, SMnem::Vsubss, SMnem::Vsubsd]);
+    pub(crate) const MUL: Self = Self([SMnem::Mulss, SMnem::Mulsd, SMnem::Vmulss, SMnem::Vmulsd]);
+    pub(crate) const DIV: Self = Self([SMnem::Divss, SMnem::Divsd, SMnem::Vdivss, SMnem::Vdivsd]);
+    pub(crate) const SQRT: Self =
+        Self([SMnem::Sqrtss, SMnem::Sqrtsd, SMnem::Vsqrtss, SMnem::Vsqrtsd]);
+    pub(crate) const CVT: Self = Self([
+        SMnem::Cvtss2sd,
+        SMnem::Cvtsd2ss,
+        SMnem::Vcvtss2sd,
+        SMnem::Vcvtsd2ss,
+    ]);
+
+    fn of(self, f32: bool, vex: bool) -> SMnem {
+        self.0[usize::from(vex) * 2 + usize::from(!f32)]
     }
-    emit_byte(code, 0x0F);
-    emit_byte(code, opcode);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    code.describe(at, || {
-        format!(
-            "{} {}, {}",
-            t::sse_scalar(opcode, false, false),
-            t::xmm(src.0),
-            t::xmm(dst.0)
-        )
-    });
 }
 
-/// Internal: emit a `F3 0F <op> /r` SSE single-precision scalar
-/// instruction with two XMM operands, encoded as `dst <op>= src`.
-fn emit_sse_ss(code: &mut CodeBuf, opcode: u8, dst: Reg, src: Reg) {
-    let at = code.len();
-    emit_byte(code, 0xF3);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, opcode);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    code.describe(at, || {
-        format!(
-            "{} {}, {}",
-            t::sse_scalar(opcode, true, false),
-            t::xmm(src.0),
-            t::xmm(dst.0)
-        )
-    });
-}
-
-/// `ADDSS xmm, xmm` -- single-precision add (C99 6.3.1.8).
 pub(crate) fn emit_addss(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    emit_sse_ss(code, 0x58, dst, src);
+    emit_sse_fp_arith(code, ScalarOp::ADD, true, dst, src);
 }
 
-/// `UCOMISS xmm, xmm` -- ordered scalar single-precision compare,
-/// sets EFLAGS. Encoding: `0F 2E /r` (no mandatory prefix).
 pub(crate) fn emit_ucomiss(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     let at = code.len();
     super::simd::encode_into(code, SMnem::Ucomiss, &[vx(lhs), vx(rhs)]);
@@ -1422,35 +1417,36 @@ pub(crate) fn emit_ucomiss(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     });
 }
 
-/// `ADDSD xmm, xmm`.
 pub(crate) fn emit_addsd(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    emit_sse2_sd(code, 0x58, dst, src);
+    emit_sse_fp_arith(code, ScalarOp::ADD, false, dst, src);
 }
 
-/// `SUBSD xmm, xmm` -- `dst = dst - src`.
 pub(crate) fn emit_subsd(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    emit_sse2_sd(code, 0x5C, dst, src);
+    emit_sse_fp_arith(code, ScalarOp::SUB, false, dst, src);
 }
 
-/// The two-operand SSE scalar FP arithmetic row `dst <op>= src`
-/// (`addsd` / `addss` family): `is_f32` selects the single-precision
-/// (F3) vs double-precision (F2) form.
-pub(crate) fn emit_sse_fp_arith(code: &mut CodeBuf, opcode: u8, is_f32: bool, dst: Reg, src: Reg) {
-    if is_f32 {
-        emit_sse_ss(code, opcode, dst, src);
-    } else {
-        emit_sse2_sd(code, opcode, dst, src);
-    }
+/// The two-operand SSE form of `op`: `dst = dst <op> src`.
+pub(crate) fn emit_sse_fp_arith(
+    code: &mut CodeBuf,
+    op: ScalarOp,
+    is_f32: bool,
+    dst: Reg,
+    src: Reg,
+) {
+    let at = code.len();
+    let m = op.of(is_f32, false);
+    super::simd::encode_into(code, m, &[vx(dst), vx(src)]);
+    code.describe(at, || {
+        format!("{} {}, {}", m.name(), t::xmm(src.0), t::xmm(dst.0))
+    });
 }
 
-/// `SQRTSD xmm, xmm` -- `dst = sqrt(src)`, scalar double. `F2 0F 51 /r`.
 pub(crate) fn emit_sqrtsd(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    emit_sse2_sd(code, 0x51, dst, src);
+    emit_sse_fp_arith(code, ScalarOp::SQRT, false, dst, src);
 }
 
-/// `SQRTSS xmm, xmm` -- `dst = sqrt(src)`, scalar single. `F3 0F 51 /r`.
 pub(crate) fn emit_sqrtss(code: &mut CodeBuf, dst: Reg, src: Reg) {
-    emit_sse_ss(code, 0x51, dst, src);
+    emit_sse_fp_arith(code, ScalarOp::SQRT, true, dst, src);
 }
 
 /// `ROUNDSD xmm, xmm, imm8` -- round a scalar double per the immediate
@@ -1611,10 +1607,6 @@ pub(crate) fn emit_vex_fma_mem(
     });
 }
 
-fn emit_vex_0f_prefix(code: &mut CodeBuf, reg: Reg, vvvv: Reg, rm: Reg, pp: u8) {
-    emit_vex_0f(code, reg, vvvv, rm, pp, false);
-}
-
 /// The VEX prefix of a 0F-map instruction: `reg` in ModR/M.reg, `vvvv`
 /// the second source (`Reg(0)` when the form has none), `rm` the r/m
 /// register or memory base, `pp` the implied 66 / F3 / F2 prefix, and
@@ -1724,66 +1716,45 @@ pub(crate) fn emit_vzeroupper(code: &mut CodeBuf) {
     code.describe(at, || String::from("vzeroupper"));
 }
 
-/// Emit a VEX three-operand scalar FP arithmetic instruction:
-/// `dst = a <op> b`, `a` in VEX.vvvv and `b` in ModR/M.r/m, so neither
-/// source is overwritten. `opcode` is the scalar SSE opcode (58 add,
-/// 5C sub, 59 mul, 5E div); `is_f32` picks the single-precision row
-/// (pp = 10 -> F3) vs the double-precision one (pp = 11 -> F2). The
-/// scalar row ignores W; W0 matches the assemblers' choice.
+/// The VEX three-operand form of `op`: `dst = a <op> b`, neither source
+/// overwritten.
 pub(crate) fn emit_vex_fp_arith(
     code: &mut CodeBuf,
-    opcode: u8,
+    op: ScalarOp,
     is_f32: bool,
     dst: Reg,
     a: Reg,
     b: Reg,
 ) {
     let at = code.len();
-    emit_vex_0f_prefix(code, dst, a, b, if is_f32 { 0b10 } else { 0b11 });
-    emit_byte(code, opcode);
-    emit_byte(code, modrm(0b11, dst.lo(), b.lo()));
+    let m = op.of(is_f32, true);
+    super::simd::encode_into(code, m, &[vx(dst), vx(a), vx(b)]);
     code.describe(at, || {
-        format!(
-            "{} {}, {}, {}",
-            t::sse_scalar(opcode, is_f32, true),
-            t::xmm(b.0),
-            t::xmm(a.0),
-            t::xmm(dst.0)
-        )
+        let (b, a, dst) = (t::xmm(b.0), t::xmm(a.0), t::xmm(dst.0));
+        format!("{} {b}, {a}, {dst}", m.name())
     });
 }
 
 /// [`emit_vex_fp_arith`] with the `b` operand in memory (`m64` / `m32`).
 pub(crate) fn emit_vex_fp_arith_mem(
     code: &mut CodeBuf,
-    opcode: u8,
+    op: ScalarOp,
     is_f32: bool,
     dst: Reg,
     a: Reg,
     mem: Mem,
 ) {
-    let pp = if is_f32 { 0b10 } else { 0b11 };
     let at = code.len();
-    if mem.index_high() {
-        // VEX.X, the extended index, is in the three-byte form only.
-        let v = !(((a.high() as u8) << 3) | a.lo()) & 0xF;
-        emit_byte(code, 0xC4);
-        emit_byte(
-            code,
-            (u8::from(!dst.high()) << 7) | (u8::from(!mem.base_high()) << 5) | 0b00001,
-        );
-        emit_byte(code, (v << 3) | pp);
-    } else {
-        // VEX.B from the base; `Reg(0)` stands for no extended base.
-        let base = if mem.base_high() { Reg(8) } else { Reg(0) };
-        emit_vex_0f_prefix(code, dst, a, base, pp);
-    }
-    emit_byte(code, opcode);
-    mem.emit_modrm(code, dst);
+    let m = op.of(is_f32, true);
+    super::simd::encode_into(code, m, &[vx(dst), vx(a), mem.operand()]);
     let field = (code.len() - 4 - at) as u8;
     code.describe(at, || {
-        let m = format!("{} ", t::sse_scalar(opcode, is_f32, true));
-        mem.text(&m, field, &format!(", {}, {}", t::xmm(a.0), t::xmm(dst.0)))
+        let head = format!("{} ", m.name());
+        mem.text(
+            &head,
+            field,
+            &format!(", {}, {}", t::xmm(a.0), t::xmm(dst.0)),
+        )
     });
 }
 
@@ -3483,34 +3454,34 @@ mod tests {
     fn vex_fp_arith_scalar_encodings() {
         // The VEX.NDS.LIG rows of the 0F map.
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x58, false, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::ADD, false, Reg(0), Reg(1), Reg(2))),
             vec![0xC5, 0xF3, 0x58, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x5C, false, Reg(2), Reg(3), Reg(4))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::SUB, false, Reg(2), Reg(3), Reg(4))),
             vec![0xC5, 0xE3, 0x5C, 0xD4]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x58, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::ADD, true, Reg(0), Reg(1), Reg(2))),
             vec![0xC5, 0xF2, 0x58, 0xC2]
         );
         // An extended r/m register or base needs VEX.B, which only C4 has.
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x58, false, Reg(8), Reg(9), Reg(2))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::ADD, false, Reg(8), Reg(9), Reg(2))),
             vec![0xC5, 0x33, 0x58, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x58, false, Reg(8), Reg(9), Reg(10))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::ADD, false, Reg(8), Reg(9), Reg(10))),
             vec![0xC4, 0x41, 0x33, 0x58, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith(c, 0x59, false, Reg(0), Reg(1), Reg(10))),
+            assemble(|c| emit_vex_fp_arith(c, ScalarOp::MUL, false, Reg(0), Reg(1), Reg(10))),
             vec![0xC4, 0xC1, 0x73, 0x59, 0xC2]
         );
         assert_eq!(
             assemble(|c| emit_vex_fp_arith_mem(
                 c,
-                0x58,
+                ScalarOp::ADD,
                 false,
                 Reg(0),
                 Reg(1),
@@ -3521,7 +3492,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fp_arith_mem(
                 c,
-                0x58,
+                ScalarOp::ADD,
                 false,
                 Reg(0),
                 Reg(1),
@@ -3537,7 +3508,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fp_arith_mem(
                 c,
-                0x58,
+                ScalarOp::ADD,
                 false,
                 Reg(0),
                 Reg(1),
@@ -3548,7 +3519,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fp_arith_mem(
                 c,
-                0x58,
+                ScalarOp::ADD,
                 false,
                 Reg(0),
                 Reg(1),
@@ -3559,7 +3530,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fp_arith_mem(
                 c,
-                0x59,
+                ScalarOp::MUL,
                 true,
                 Reg(8),
                 Reg(2),
@@ -3568,11 +3539,11 @@ mod tests {
             vec![0xC4, 0x01, 0x6A, 0x59, 0x44, 0x8D, 0x04]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith_mem(c, 0x58, false, Reg(0), Reg(1), Mem::Rip)),
+            assemble(|c| emit_vex_fp_arith_mem(c, ScalarOp::ADD, false, Reg(0), Reg(1), Mem::Rip)),
             vec![0xC5, 0xF3, 0x58, 0x05, 0, 0, 0, 0]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fp_arith_mem(c, 0x5E, true, Reg(11), Reg(10), Mem::Rip)),
+            assemble(|c| emit_vex_fp_arith_mem(c, ScalarOp::DIV, true, Reg(11), Reg(10), Mem::Rip)),
             vec![0xC5, 0x2A, 0x5E, 0x1D, 0, 0, 0, 0]
         );
     }

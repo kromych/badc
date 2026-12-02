@@ -1,14 +1,13 @@
 use super::*;
 
-/// The scalar SSE opcode of an FP arithmetic [`BinOp`]: 58 add, 5C sub,
-/// 59 mul, 5E div, shared by the legacy and VEX rows. `None` for any
-/// non-FP-arith op.
-fn fp_arith_opcode(op: BinOp) -> Option<u8> {
+/// The scalar operation of an FP arithmetic [`BinOp`]; `None` for any
+/// other op.
+fn fp_arith_op(op: BinOp) -> Option<ScalarOp> {
     Some(match op {
-        BinOp::Fadd => 0x58,
-        BinOp::Fsub => 0x5C,
-        BinOp::Fmul | BinOp::FmulContractible => 0x59,
-        BinOp::Fdiv => 0x5E,
+        BinOp::Fadd => ScalarOp::ADD,
+        BinOp::Fsub => ScalarOp::SUB,
+        BinOp::Fmul | BinOp::FmulContractible => ScalarOp::MUL,
+        BinOp::Fdiv => ScalarOp::DIV,
         _ => return None,
     })
 }
@@ -749,7 +748,9 @@ pub(super) fn emit_fp_unary(
         // The SSE scalar forms merge into the destination's other lanes and
         // so read it; apart from the source, the VEX forms take those lanes
         // from the source instead, with no wait on the destination's writer.
-        I::Sqrt | I::Sqrtf if dd != dn => emit_vex_fp_arith(code, 0x51, is_f32, dd, dn, dn),
+        I::Sqrt | I::Sqrtf if dd != dn => {
+            emit_vex_fp_arith(code, ScalarOp::SQRT, is_f32, dd, dn, dn)
+        }
         I::Sqrt | I::Sqrtf => {
             if is_f32 {
                 emit_sqrtss(code, dd, dn);
@@ -930,7 +931,7 @@ pub(super) fn emit_fp_cast(
                 return fail("FpCast F32ToF64: dst not fp reg / spill");
             };
             if dd != dn {
-                emit_vex_fp_arith(code, 0x5A, true, dd, dn, dn);
+                emit_vex_fp_arith(code, ScalarOp::CVT, true, dd, dn, dn);
             } else {
                 emit_cvtss2sd(code, dd, dn);
             }
@@ -967,7 +968,7 @@ pub(super) fn emit_fp_cast(
                 return fail("FpCast F64ToF32: dst not fp reg / spill");
             };
             if dd != dn {
-                emit_vex_fp_arith(code, 0x5A, false, dd, dn, dn);
+                emit_vex_fp_arith(code, ScalarOp::CVT, false, dd, dn, dn);
             } else {
                 emit_cvtsd2ss(code, dd, dn);
             }
@@ -1026,7 +1027,7 @@ pub(super) fn emit_binop(
 ) -> Emit {
     let lhs_place = place_of(alloc, lhs);
     let rhs_place = place_of(alloc, rhs);
-    if let Some(opcode) = fp_arith_opcode(op) {
+    if let Some(opcode) = fp_arith_op(op) {
         return emit_fp_binop(
             code,
             opcode,
@@ -1078,7 +1079,7 @@ pub(super) fn emit_binop(
 /// Scalar FP arithmetic in xmm: the VEX row, or in place the SSE row where no longer.
 fn emit_fp_binop(
     code: &mut CodeBuf,
-    opcode: u8,
+    opcode: ScalarOp,
     is_f32: bool,
     dst: Place,
     lhs_place: Place,
@@ -1135,7 +1136,7 @@ pub(super) fn emit_fp_binop_mem(
     mem: Mem,
     frame: Frame,
 ) -> Emit<usize> {
-    let Some(opcode) = fp_arith_opcode(op) else {
+    let Some(opcode) = fp_arith_op(op) else {
         return fail("Fbinop: memory operand of a non-arithmetic op");
     };
     let Some(dd) = fp_or_spill_dst(dst, frame) else {

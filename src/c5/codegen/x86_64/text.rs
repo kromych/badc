@@ -262,32 +262,6 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
     }
 }
 
-/// The operation of a scalar or packed SSE arithmetic opcode, the part of
-/// its mnemonic ahead of the element type.
-pub(crate) fn sse_arith(opcode: u8) -> &'static str {
-    match opcode {
-        0x51 => "sqrt",
-        0x58 => "add",
-        0x59 => "mul",
-        0x5C => "sub",
-        0x5D => "min",
-        0x5E => "div",
-        0x5F => "max",
-        _ => "?",
-    }
-}
-
-/// The scalar SSE mnemonic of `opcode` on a single (`f32`) or a double,
-/// its VEX form under `vex`.
-pub(crate) fn sse_scalar(opcode: u8, f32: bool, vex: bool) -> String {
-    let v = if vex { "v" } else { "" };
-    match (opcode, f32) {
-        (0x5A, true) => format!("{v}cvtss2sd"),
-        (0x5A, false) => format!("{v}cvtsd2ss"),
-        (_, f32) => format!("{v}{}s{}", sse_arith(opcode), if f32 { 's' } else { 'd' }),
-    }
-}
-
 /// The FMA3 mnemonic of `opcode` (`0F38` map): the operation from the low
 /// nibble, the operand order from the high one, scalar for an odd opcode,
 /// double precision under `w64`.

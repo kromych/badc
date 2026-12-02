@@ -816,6 +816,18 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
+        if asimd and (m := re.fullmatch(r'V([dn])\.([BHSD])\[#(\d)\]', t)):
+            # An element of an index the form fixes (`fmov Vd.D[1], Xn`).
+            fname = REG_FIELD[m.group(1)]
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', 'element register field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            fields.append(f'ElemIndexIs {{ op: {i}, index: {m.group(3)} }}')
+            ops.append(f'VecElem({"BHSD".index(m.group(2))})')
+            i += 1
+            continue
         if asimd and (m := re.fullmatch(r'V([dnmax])\.([BHSD])\[#idx\]', t)):
             # An element of a fixed size: its register and the index, in one
             # field.
@@ -1170,6 +1182,20 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops += ['Imm', 'OptLsl']
             fields.append(f'AddSubImm {{ op: {i}, shift_op: {i + 1} }}')
             i += 2
+            continue
+        if asimd and t == '#fimm' and im == 'ASimdFMovImm(fimm)':
+            # The 8-bit VFP constant: in one field, or split as a SIMD modified
+            # immediate.
+            if fl.get('imm', (0,))[0] == 8:
+                consumed.add('imm')
+                fields.append(f'VfpImm8 {{ op: {i}, shift: {fl["imm"][1]} }}')
+            elif fl.get('abc') == (3, 16) and fl.get('defgh') == (5, 5):
+                consumed.update(('abc', 'defgh'))
+                fields.append(f'VfpImm8Split {{ op: {i} }}')
+            else:
+                return ('residual', 'FP immediate fields')
+            ops.append('FImm8')
+            i += 1
             continue
         if asimd and t == '#0':
             # A compare against zero: the literal, no field.

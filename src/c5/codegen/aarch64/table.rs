@@ -147,6 +147,9 @@ pub(crate) enum Field {
     },
     /// A VFP imm8 constant at `shift`.
     VfpImm8 { op: u8, shift: u8 },
+    /// A VFP imm8 constant split as a SIMD modified immediate: `abc` at bit
+    /// 16, `defgh` at bit 5.
+    VfpImm8Split { op: u8 },
     /// A vector register in a field of `width` bits at `shift`, z0 up to
     /// z(2^width - 1).
     ZLow { op: u8, shift: u8, width: u8 },
@@ -194,6 +197,8 @@ pub(crate) enum Field {
     VecEsize { vop: u8 },
     /// An immediate the form fixes, written out (`shll`'s element width).
     ImmIs { op: u8, value: u8 },
+    /// An element index the form fixes (`fmov Vd.D[1], Xn`).
+    ElemIndexIs { op: u8, index: u8 },
     /// An immediate of `count` elements of slot `vop`'s size, written out
     /// (a replicating load's post-index amount).
     ImmIsElems { op: u8, vop: u8, count: u8 },
@@ -865,97 +870,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             ));
         }
         return Ok(base | ((rs as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
-    // fmov between a SIMD/FP register and a GP register (bridging the two
-    // register files), or an FP-to-FP move. The GP<->FP forms require matching
-    // widths (Xd<->Dn, Wd<->Sn), or name the top half of a vector
-    // (Vd.D[1]<->Xn); Rn/Rd sit at their usual positions. Register 31 there
-    // is the zero register, so `sp` is refused.
-    if mnemonic == "fmov" {
-        return match ops {
-            [
-                Opnd::Reg {
-                    num: rd,
-                    is64,
-                    sp: false,
-                },
-                Opnd::VReg { num: vn, is_d },
-            ] if is64 == is_d => {
-                let base = if *is64 { 0x9E66_0000u32 } else { 0x1E26_0000 };
-                Ok(base | ((*vn as u32) << 5) | (*rd as u32))
-            }
-            [
-                Opnd::VReg { num: vd, is_d },
-                Opnd::Reg {
-                    num: rn,
-                    is64,
-                    sp: false,
-                },
-            ] if is64 == is_d => {
-                let base = if *is_d { 0x9E67_0000u32 } else { 0x1E27_0000 };
-                Ok(base | ((*rn as u32) << 5) | (*vd as u32))
-            }
-            [
-                Opnd::Reg {
-                    num: rd,
-                    is64: true,
-                    sp: false,
-                },
-                Opnd::VecElem {
-                    num: vn,
-                    size: 3,
-                    index: 1,
-                },
-            ] => Ok(0x9EAE_0000 | ((*vn as u32) << 5) | (*rd as u32)),
-            [
-                Opnd::VecElem {
-                    num: vd,
-                    size: 3,
-                    index: 1,
-                },
-                Opnd::Reg {
-                    num: rn,
-                    is64: true,
-                    sp: false,
-                },
-            ] => Ok(0x9EAF_0000 | ((*rn as u32) << 5) | (*vd as u32)),
-            [
-                Opnd::VReg { num: vd, is_d: d1 },
-                Opnd::VReg { num: vn, is_d: d2 },
-            ] if d1 == d2 => {
-                let base = if *d1 { 0x1E60_4000u32 } else { 0x1E20_4000 };
-                Ok(base | ((*vn as u32) << 5) | (*vd as u32))
-            }
-            // Scalar FP immediate `fmov Dd|Sd, #imm`: type bit selects double,
-            // the 8-bit VFP value sits at bit 13.
-            [Opnd::VReg { num: rd, is_d }, Opnd::FpImm(imm8)] => {
-                let base = if *is_d { 0x1E60_1000u32 } else { 0x1E20_1000 };
-                Ok(base | ((*imm8 as u32) << 13) | (*rd as u32))
-            }
-            // Vector FP immediate `fmov Vd.T, #imm` (T = 2s/4s/2d): the modified-
-            // immediate cmode 1111; op (bit 29) selects the .2d double form and
-            // the 8-bit value splits abc:defgh.
-            [Opnd::VecReg { num: rd, size, q }, Opnd::FpImm(imm8)] => {
-                if *size < 2 {
-                    return Err(String::from(
-                        "inline asm: vector fmov immediate needs 2s/4s/2d",
-                    ));
-                }
-                if *size == 3 && !*q {
-                    return Err(String::from("inline asm: .1d is reserved (use .2d)"));
-                }
-                let v = *imm8 as u32;
-                Ok(0x0F00_F400
-                    | (if *size == 3 { 1u32 << 29 } else { 0 })
-                    | (if *q { 1u32 << 30 } else { 0 })
-                    | ((v >> 5) << 16)
-                    | ((v & 0x1F) << 5)
-                    | (*rd as u32))
-            }
-            _ => Err(String::from(
-                "inline asm: bad fmov operands (D<->X, S<->W, V.D[1]<->X, D<->D, S<->S, or #imm)",
-            )),
-        };
     }
     // `movi Dd, #imm`: a bit of a:b:c:d:e:f:g:h for each byte of ones.
     if mnemonic == "movi"
@@ -2435,6 +2349,11 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                     return Err(format!("inline asm: the immediate must be #{value}"));
                 }
             }
+            Field::ElemIndexIs { op, index } => {
+                if !matches!(ops[op as usize], Opnd::VecElem { index: i, .. } if i == index) {
+                    return Err(format!("inline asm: the element index must be {index}"));
+                }
+            }
             Field::ImmIs { op, value } => {
                 if imm(ops[op as usize])? != i64::from(value) {
                     return Err(format!("inline asm: the immediate must be #{value}"));
@@ -2529,6 +2448,14 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                     ));
                 };
                 word |= u32::from(code) << shift;
+            }
+            Field::VfpImm8Split { op } => {
+                let Opnd::FpImm(code) = ops[op as usize] else {
+                    return Err(String::from(
+                        "inline asm: an 8-bit floating-point constant expected",
+                    ));
+                };
+                word |= u32::from(code >> 5) << 16 | u32::from(code & 31) << 5;
             }
             Field::SveSizeAgree { .. } => {}
             Field::ZLow { op, shift, width } => {

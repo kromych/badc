@@ -347,6 +347,51 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// `fmov` of an 8-bit FP constant, in one field for a scalar and split as a
+/// modified immediate for a vector, and the moves of a D register's upper
+/// half, whose index the form fixes at 1. The words are the assembler's.
+#[test]
+fn fmov_rows_encode_as_the_assembler_does() {
+    let fp = Opnd::FpImm;
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d1 = |index| Opnd::VecElem {
+        num: 1,
+        size: 3,
+        index,
+    };
+    assert_eq!(
+        enc(
+            "fmov",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                fp(0x70)
+            ]
+        ),
+        0x1E2E_1001
+    );
+    assert_eq!(
+        enc("fmov", &[Opnd::VReg { num: 1, is_d: true }, fp(0x84)]),
+        0x1E70_9001
+    );
+    assert_eq!(
+        enc("fmov", &[Opnd::VScalar { num: 1, size: 1 }, fp(0x60)]),
+        0x1EEC_1001
+    );
+    assert_eq!(enc("fmov", &[v(1, 2, true), fp(0x70)]), 0x4F03_F601);
+    assert_eq!(enc("fmov", &[v(1, 3, true), fp(0xC0)]), 0x6F06_F401);
+    assert_eq!(enc("fmov", &[d1(1), x(2)]), 0x9EAF_0041);
+    let d2 = Opnd::VecElem {
+        num: 2,
+        size: 3,
+        index: 1,
+    };
+    assert_eq!(enc("fmov", &[x(1), d2]), 0x9EAE_0041);
+    assert!(encode("fmov", &[d1(0), x(2)]).is_err());
+}
+
 /// The register lists of the structure loads and stores and the table
 /// lookups: a lane, a whole list and a replicating load, with a post-index
 /// by a register or by the transfer's size; the database's post-index ld4 /
@@ -3679,9 +3724,11 @@ mod differential {
             | Field::VecShiftImm { op, .. }
             | Field::ImmIs { op, .. }
             | Field::ImmIsElems { op, .. }
+            | Field::ElemIndexIs { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
+            | Field::VfpImm8Split { op }
             | Field::SveIndex { op, .. }
             | Field::SveDupIndex { op, .. }
             | Field::SplitImm { op, .. }
@@ -3870,6 +3917,7 @@ mod differential {
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
             Some(Field::ImmIs { value, .. }) => alloc::vec![imm(i64::from(value))],
+            Some(Field::ElemIndexIs { index, .. }) => alloc::vec![imm(i64::from(index))],
             Some(Field::ImmIsElems { vop, count, .. }) => {
                 alloc::vec![imm(i64::from(count) << sz[vop as usize])]
             }
@@ -3884,7 +3932,7 @@ mod differential {
                 [1i64, 0xF0, 0x7E].iter().map(|&v| imm(v)).collect()
             }
             Some(Field::SveFpPair { zero, one, .. }) => alloc::vec![fp(zero), fp(one)],
-            Some(Field::VfpImm8 { .. }) => {
+            Some(Field::VfpImm8 { .. } | Field::VfpImm8Split { .. }) => {
                 [0x70u8, 0x60, 0xF0, 0x7F].iter().map(|&c| fp(c)).collect()
             }
             Some(Field::SplitImm { lo_w, hi_w, .. } | Field::SveIndex { lo_w, hi_w, .. }) => {

@@ -951,15 +951,25 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "fmmla", ops: &[Zs(3), Zs(3), Zs(3)], base: 0x64E0E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, Reg { op: 2, shift: 16 }] },  // fmmla Zda.D, Zn.D, Zm.D
     Form { mnemonic: "fmov", ops: &[W, Fpr(2)], base: 0x1E260000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Wd, Sn
     Form { mnemonic: "fmov", ops: &[X, Fpr(3)], base: 0x9E660000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Xd, Dn
+    Form { mnemonic: "fmov", ops: &[X, VecElem(3)], base: 0x9EAE0000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, ElemIndexIs { op: 1, index: 1 }] },  // fmov Xd, Vn.D[#1]
     Form { mnemonic: "fmov", ops: &[Fpr(2), W], base: 0x1E270000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Sd, Wn
     Form { mnemonic: "fmov", ops: &[Fpr(2), Fpr(2)], base: 0x1E204000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Sd, Sn
+    Form { mnemonic: "fmov", ops: &[Fpr(2), FImm8], base: 0x1E201000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8 { op: 1, shift: 13 }] },  // fmov Sd, #fimm
     Form { mnemonic: "fmov", ops: &[Fpr(3), X], base: 0x9E670000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Dd, Xn
     Form { mnemonic: "fmov", ops: &[Fpr(3), Fpr(3)], base: 0x1E604000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Dd, Dn
+    Form { mnemonic: "fmov", ops: &[Fpr(3), FImm8], base: 0x1E601000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8 { op: 1, shift: 13 }] },  // fmov Dd, #fimm
+    Form { mnemonic: "fmov", ops: &[VecElem(3), X], base: 0x9EAF0000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, ElemIndexIs { op: 0, index: 1 }, Reg { op: 1, shift: 5 }] },  // fmov Vd.D[#1], Xn
+    Form { mnemonic: "fmov", ops: &[Vec(2, false), FImm8], base: 0x0F00F400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8Split { op: 1 }] },  // fmov Vd.2S, #fimm
+    Form { mnemonic: "fmov", ops: &[Vec(2, true), FImm8], base: 0x4F00F400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8Split { op: 1 }] },  // fmov Vd.4S, #fimm
+    Form { mnemonic: "fmov", ops: &[Vec(3, true), FImm8], base: 0x6F00F400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8Split { op: 1 }] },  // fmov Vd.2D, #fimm
     Form { mnemonic: "fmov", ops: &[W, Fpr(1)], base: 0x1EE60000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Wd, Hn
     Form { mnemonic: "fmov", ops: &[X, Fpr(1)], base: 0x9EE60000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Xd, Hn
     Form { mnemonic: "fmov", ops: &[Fpr(1), W], base: 0x1EE70000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Hd, Wn
     Form { mnemonic: "fmov", ops: &[Fpr(1), X], base: 0x9EE70000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Hd, Xn
     Form { mnemonic: "fmov", ops: &[Fpr(1), Fpr(1)], base: 0x1EE04000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fmov Hd, Hn
+    Form { mnemonic: "fmov", ops: &[Fpr(1), FImm8], base: 0x1EE01000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8 { op: 1, shift: 13 }] },  // fmov Hd, #fimm
+    Form { mnemonic: "fmov", ops: &[Vec(1, false), FImm8], base: 0x0F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8Split { op: 1 }] },  // fmov Vd.4H, #fimm
+    Form { mnemonic: "fmov", ops: &[Vec(1, true), FImm8], base: 0x4F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8Split { op: 1 }] },  // fmov Vd.8H, #fimm
     Form { mnemonic: "fmov", ops: &[Zt, Zero], base: 0x2538C000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, SveSize { a: 0b1, b: 0b0, shift: 22, sizes: [0xFF, 0x01, 0x02, 0x03] }] },  // fmov Zd.t, #zero
     Form { mnemonic: "fmov", ops: &[Zt, FImm8], base: 0x2539C000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, VfpImm8 { op: 1, shift: 5 }, SveSize { a: 0b1, b: 0b0, shift: 22, sizes: [0xFF, 0x01, 0x02, 0x03] }] },  // fmov Zd.t, #immVFP
     Form { mnemonic: "fmov", ops: &[Zt, PgM, Zero], base: 0x05104000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 16 }, SveSize { a: 0b1, b: 0b0, shift: 22, sizes: [0xFF, 0x01, 0x02, 0x03] }] },  // fmov Zd.t, Pg/M, #zero

@@ -168,25 +168,25 @@ impl Compiler {
         if !self.optimize || self.ast.body.is_none() {
             return;
         }
+        // The function's tree: the nodes a rewound or unevaluated parse
+        // left in the arenas are not the function's.
+        let tree = self.ast.reachable();
+        let stmts = || (self.ast.stmts.iter().enumerate()).filter(|&(i, _)| tree.stmts[i]);
         // An inline-asm memory operand reaches a local without an `&`
         // node for the address scan to find.
-        if !self.ast.asm_blocks.is_empty()
-            || self.ast.stmts.iter().any(|s| matches!(s, Stmt::AsmGoto(_)))
-        {
+        let asm = (self.ast.exprs.iter().enumerate())
+            .any(|(i, e)| tree.exprs[i] && matches!(e, Expr::InlineAsm(_)));
+        if asm || stmts().any(|(_, s)| matches!(s, Stmt::AsmGoto(_))) {
             return;
         }
-        let loops: Vec<StmtId> = self
-            .ast
-            .stmts
-            .iter()
-            .enumerate()
+        let loops: Vec<StmtId> = stmts()
             .filter(|(_, s)| matches!(s, Stmt::For { .. } | Stmt::While { .. }))
             .map(|(i, _)| i as StmtId)
             .collect();
         if loops.is_empty() {
             return;
         }
-        let escaped = self.escaped_symbols();
+        let escaped = self.escaped_symbols(&tree.exprs);
         for id in loops {
             self.try_rewrite_loop(id, &escaped);
         }
@@ -195,14 +195,14 @@ impl Compiler {
     /// Symbols whose address the function takes. Keyed by symbol index,
     /// which is a name rather than an object: a shadowed declaration of
     /// the same name shares the entry, which only over-approximates.
-    fn escaped_symbols(&self) -> BTreeSet<u32> {
+    fn escaped_symbols(&self, in_tree: &[bool]) -> BTreeSet<u32> {
         let mut set = BTreeSet::new();
         let mark = |set: &mut BTreeSet<u32>, e: ExprId| {
             if let Some(sym) = self.ident_sym(e) {
                 set.insert(sym);
             }
         };
-        for e in &self.ast.exprs {
+        for (_, e) in (self.ast.exprs.iter().enumerate()).filter(|&(i, _)| in_tree[i]) {
             match e {
                 Expr::Unary {
                     op: UnOp::AddrOf,

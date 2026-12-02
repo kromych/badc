@@ -1456,6 +1456,195 @@ impl Ast {
     pub(crate) fn decl(&self, id: DeclId) -> &Decl {
         &self.decls[id as usize]
     }
+
+    /// The statements and expressions of the function's tree, by id: those
+    /// reachable from its body. A rewound or unevaluated parse leaves its
+    /// nodes in the arenas, unreachable.
+    pub(crate) fn reachable(&self) -> Reachable {
+        let mut seen = Reachable {
+            stmts: alloc::vec![false; self.stmts.len()],
+            exprs: alloc::vec![false; self.exprs.len()],
+        };
+        let mut work: Vec<Node> = self.body.map(Node::Stmt).into_iter().collect();
+        while let Some(n) = work.pop() {
+            let (marks, id) = match n {
+                Node::Stmt(id) => (&mut seen.stmts, id),
+                Node::Expr(id) => (&mut seen.exprs, id),
+            };
+            if !core::mem::replace(&mut marks[id as usize], true) {
+                self.for_each_child(n, |c| work.push(c));
+            }
+        }
+        seen
+    }
+
+    /// Each node `n` holds directly: the operands, the statements of a body,
+    /// an initializer's expressions and an asm statement's operands.
+    fn for_each_child(&self, n: Node, mut f: impl FnMut(Node)) {
+        let mut e = |id: ExprId| f(Node::Expr(id));
+        match n {
+            Node::Expr(id) => match self.expr(id) {
+                Expr::IntLit { .. }
+                | Expr::FloatLit { .. }
+                | Expr::StrLit { .. }
+                | Expr::Ident { .. }
+                | Expr::LabelAddr(_)
+                | Expr::VlaBase { .. }
+                | Expr::VlaSizeof { .. } => {}
+                Expr::Unary { child, .. } | Expr::Cast { child, .. } => e(*child),
+                Expr::Binary { lhs, rhs, .. }
+                | Expr::Assign { lhs, rhs, .. }
+                | Expr::CompoundAssign { lhs, rhs, .. }
+                | Expr::Comma { lhs, rhs, .. }
+                | Expr::ShortCircuit { lhs, rhs, .. } => {
+                    e(*lhs);
+                    e(*rhs);
+                }
+                Expr::Ternary {
+                    cond,
+                    then_e,
+                    else_e,
+                    ..
+                } => [*cond, *then_e, *else_e].into_iter().for_each(e),
+                Expr::Call { callee, args, .. } => {
+                    e(*callee);
+                    args.iter().copied().for_each(e);
+                }
+                Expr::Member { obj, .. } => e(*obj),
+                Expr::Index { array, idx, .. } => {
+                    e(*array);
+                    e(*idx);
+                }
+                Expr::BitfieldAssign { obj, rhs, .. } => {
+                    e(*obj);
+                    e(*rhs);
+                }
+                Expr::PreInc { lvalue, .. } | Expr::PostInc { lvalue, .. } => e(*lvalue),
+                Expr::Intrinsic { args, .. }
+                | Expr::Atomic { args, .. }
+                | Expr::Simd { args, .. }
+                | Expr::MsIntrinsic { args, .. } => args.iter().copied().for_each(e),
+                Expr::InlineAsm(idx) => self.asm_children(*idx, &mut f),
+                Expr::CompoundLiteral { init, .. } => init_children(init, e),
+                Expr::StmtExpr { block, .. } => f(Node::Stmt(*block)),
+                Expr::CheckedArith { a, b, dst, .. } => [*a, *b, *dst].into_iter().for_each(e),
+                Expr::ShuffleVector { a, b, .. } => {
+                    e(*a);
+                    e(*b);
+                }
+                Expr::MemTransfer { dst, src, .. } => {
+                    e(*dst);
+                    e(*src);
+                }
+                Expr::MemLoop { a, b, len, .. } => [*a, *b, *len].into_iter().for_each(e),
+            },
+            Node::Stmt(id) => {
+                let mut s = |id: StmtId| f(Node::Stmt(id));
+                match self.stmt(id) {
+                    Stmt::Break
+                    | Stmt::Continue
+                    | Stmt::Goto(_)
+                    | Stmt::VlaScopeEnter { .. }
+                    | Stmt::VlaScopeExit { .. }
+                    | Stmt::ScopeEnd(_)
+                    | Stmt::SehLeave
+                    | Stmt::SehFinallyCall(_) => {}
+                    Stmt::Compound(body) => body.iter().copied().for_each(s),
+                    Stmt::Expr(x) | Stmt::GotoIndirect(x) => f(Node::Expr(*x)),
+                    Stmt::Return(x) => x.iter().for_each(|x| f(Node::Expr(*x))),
+                    Stmt::If {
+                        cond,
+                        then_s,
+                        else_s,
+                    } => {
+                        f(Node::Expr(*cond));
+                        f(Node::Stmt(*then_s));
+                        else_s.iter().for_each(|x| f(Node::Stmt(*x)));
+                    }
+                    Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                        f(Node::Expr(*cond));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::For {
+                        init,
+                        cond,
+                        post,
+                        body,
+                    } => {
+                        init.iter().for_each(|x| f(Node::Stmt(*x)));
+                        cond.iter().chain(post).for_each(|x| f(Node::Expr(*x)));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::Switch { disc, body } => {
+                        f(Node::Expr(*disc));
+                        f(Node::Stmt(*body));
+                    }
+                    Stmt::Case { body, .. }
+                    | Stmt::Default { body }
+                    | Stmt::Labeled { body, .. } => s(*body),
+                    Stmt::AsmGoto(idx) => self.asm_children(*idx, &mut f),
+                    Stmt::Decl(d) => match self.decl(*d) {
+                        Decl::Local { init, .. } => init_children(init, |x| f(Node::Expr(x))),
+                        Decl::Vla { dim, .. } => f(Node::Expr(*dim)),
+                        Decl::StaticLocal { .. } => {}
+                    },
+                    Stmt::CleanupJump { cleanups, jump } => {
+                        cleanups.iter().copied().for_each(&mut s);
+                        s(*jump);
+                    }
+                    Stmt::SehTry { body, handler, .. } => {
+                        s(*body);
+                        match handler {
+                            SehHandler::Except { filter, body, .. } => {
+                                f(Node::Expr(*filter));
+                                f(Node::Stmt(*body));
+                            }
+                            SehHandler::Finally { body, .. } => f(Node::Stmt(*body)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An asm statement's operand expressions and the cleanups its jumps run.
+    fn asm_children(&self, idx: u32, f: &mut impl FnMut(Node)) {
+        let blk = &self.asm_blocks[idx as usize];
+        blk.operand_exprs.iter().for_each(|x| f(Node::Expr(*x)));
+        blk.cleanups
+            .iter()
+            .flatten()
+            .for_each(|x| f(Node::Stmt(*x)));
+    }
+}
+
+/// A node of a function's tree.
+#[derive(Clone, Copy)]
+enum Node {
+    Stmt(StmtId),
+    Expr(ExprId),
+}
+
+/// [`Ast::reachable`]: whether each statement and expression is in the
+/// function's tree.
+pub(crate) struct Reachable {
+    pub stmts: Vec<bool>,
+    pub exprs: Vec<bool>,
+}
+
+/// The expressions a local initializer evaluates.
+fn init_children(init: &LocalInit, mut f: impl FnMut(ExprId)) {
+    match init {
+        LocalInit::Scalar(x) => f(*x),
+        LocalInit::Runtime { elements, .. } => {
+            for el in elements {
+                if let RuntimeInitValue::Expr(x) = el.value {
+                    f(x);
+                }
+            }
+        }
+        LocalInit::None | LocalInit::Aggregate { .. } | LocalInit::Fill { .. } => {}
+    }
 }
 
 /// Read the type tag off an expression node. Returns `None` for

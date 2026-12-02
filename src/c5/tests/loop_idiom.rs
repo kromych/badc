@@ -348,6 +348,18 @@ fn address_taken_limit_is_left_alone() {
     );
 }
 
+/// An address taken in an unevaluated operand takes none: the `&n` of a
+/// `sizeof` is not in the function's tree, so the limit does not escape
+/// and the loop becomes the fill.
+#[test]
+fn an_unevaluated_address_leaves_the_limit_unescaped() {
+    let f = ssa(
+        "void f(char *p) { int n = 8; (void)sizeof(&n); for (int i = 0; i < n; i++) p[i] = 0; }",
+        "f",
+    );
+    assert_eq!(calls(&f), 1, "one memset call: {:?}", f.insts);
+}
+
 /// A store confined to a declared array cannot reach a distinct object,
 /// so the same shape transforms when the destination names an array.
 #[test]

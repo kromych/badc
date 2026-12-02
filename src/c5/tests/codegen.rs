@@ -20578,3 +20578,45 @@ fn a_check_site_of_an_unevaluated_operand_leaves_no_relocation() {
         assert!(slots.windows(2).all(|w| w[0] != w[1]), "{value}: {slots:?}");
     }
 }
+
+/// Lowering `Intrinsic::BuiltinArg` under `-fno-builtin` must preserve the
+/// floating-point register bank of its operand when `resolve_constant_p`
+/// removes the wrapper rather than inserting an integer `Inst::Copy`.
+#[test]
+fn builtin_arg_forwarding_preserves_fp_register_bank() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "float f(float x) { return 1.0f - __builtin_cosf(x * 1.5f); }\n\
+               double g(double x) { return 1.0 - __builtin_cos(x + 1.0); }\n";
+    let targets = [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ];
+    for target in targets {
+        let opts = CompileOptions::default()
+            .with_no_entry_point(true)
+            .with_no_builtin(true)
+            .with_optimize(true);
+        let program = Compiler::with_options(src.into(), target, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?} compile: {e}"));
+        let mut native = NativeOptions::new().with_optimize().with_verify_ssa();
+        native.output_kind = OutputKind::Relocatable;
+        let bytes = crate::emit_native_with_options(&program, target, native)
+            .unwrap_or_else(|e| panic!("{target:?} emit: {e}"));
+        assert!(!bytes.is_empty(), "{target:?} emitted empty object");
+        if target == Target::LinuxX64 {
+            // Ensure x86-64 emits no GP<->XMM movd/movq (0F 6E / 0F 7E)
+            // round-trip for the forwarded floating-point argument.
+            for name in ["f", "g"] {
+                let insns = super::perf_codegen::x64_insns(&function_bytes(&bytes, name));
+                assert!(
+                    !insns.iter().any(|i| matches!(i.op, 0x0F6E | 0x0F7E)),
+                    "unexpected GP<->XMM move in `{name}`: {insns:?}"
+                );
+            }
+        }
+    }
+}

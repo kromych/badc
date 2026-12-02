@@ -216,7 +216,12 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
                 incoming.iter().for_each(|&(_, v)| expect(v, want));
             }
             Inst::Copy { value, is_fp } => {
-                if of(*value).is_some_and(|k| k == LoadKind::SvePredicate || !is_fp) {
+                if of(*value).is_some_and(|k| k == LoadKind::SvePredicate || !is_fp)
+                    || (!is_fp
+                        && f.insts
+                            .get(*value as usize)
+                            .is_some_and(super::reg_alloc::produces_fp_result))
+                {
                     bad = Some(*value);
                 }
             }

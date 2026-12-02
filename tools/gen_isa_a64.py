@@ -287,9 +287,7 @@ EXCLUDED_ROWS = {
     'andv Vd, Pg, Zn.t',
     # No such form: FCVTXN has the double source only.
     'fcvtx2 Vd.4S, Vn.8H',
-    # The one-register table, which is written `{Vn.16B}`, a list.
-    'tbx Vx.8B, Vn.16B, Vm.8B',
-    'tbx Vx.16B, Vn.16B, Vm.16B',
+    'fcvtx Vd.4S, Vn.4H',
 }
 
 # Forms the instruction database does not carry as rows.
@@ -518,6 +516,25 @@ for _a, _b, _w, _sz in (('4S', '8H', '8H', '00'), ('2D', '4S', '4S', '01')):
         f'fcvtn2 Vd.{_w}, Vn.{_a}', None)
 DB_FIXES[('fcvtx2 Vd.2D, Vn.4S', '01101110|01|10000|10110|10|Rn|Rd')] = (
     'fcvtxn2 Vd.4S, Vn.2D', None)
+DB_FIXES[('fcvtx Vd.2D, Vn.2S', '00101110|01|10000|10110|10|Rn|Rd')] = (
+    'fcvtxn Vd.2S, Vn.2D', None)
+DB_FIXES[('fcvtx Sd, Dn', '01111110|01|10000|10110|10|Rn|Rd')] = ('fcvtxn Sd, Dn', None)
+# The one-register table is shipped as a register; it is written `{Vn.16B}`,
+# a list.
+for _m, _d in (('tbl', 'Vd'), ('tbx', 'Vx')):
+    for _q, _t in (('0', '8B'), ('1', '16B')):
+        _rd = 'Rd' if _d == 'Vd' else 'Rx'
+        _o = '000' if _m == 'tbl' else '100'
+        DB_FIXES[(f'{_m} {_d}.{_t}, Vn.16B, Vm.{_t}', f'0{_q}001110|00|0|Rm|0|00|{_o}|Rn|{_rd}')] = (
+            f'{_m} {_d}.{_t}, 1x{{Vn.16B}}, Vm.{_t}', None)
+# The ld3 / st3 post-index amounts are shipped as ld2's: three registers
+# move 24 or 48 bytes.
+for _m, _r, _l, _rd in (('ld3', 'Vd', '110', 'Rd'), ('st3', 'Vs', '100', 'Rs')):
+    _plus = '+' if _m == 'st3' else ''
+    for _q, _was, _is in (('0', 16, 24), ('1', 32, 48)):
+        DB_FIXES[(f'{_m} 3x{{{_r}.t}}{_plus}, [Xn|SP, #off=={_was}]@',
+                  f'0{_q}001100|{_l}|11111|0100|sz|Rn|{_rd}')] = (
+            f'{_m} 3x{{{_r}.t}}{_plus}, [Xn|SP, #off=={_is}]@', None)
 # By element: the 4S fmla / fmls / fmul rows are shipped with the D size,
 # the vector sqdmlal / sqdmlsl rows with the scalar forms' bit 28, and the
 # bfmlalb / bfmlalt rows with bit 10 set.
@@ -617,7 +634,9 @@ def parse_op(op, sve=False, asimd=False):
     def field(name, width):
         nonlocal pos
         if name in fields:
-            if not sve:
+            # An ASIMD lane's index spans Q and S:size, its low bits the
+            # lower field.
+            if not sve and not (asimd and name == 'idx'):
                 return False
             dups.setdefault(name, []).append((width, pos))
         else:
@@ -802,9 +821,6 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             # field.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
             fv, iv = fl.get(fname), fl.get('idx')
-            if any(x.startswith('[') for x in toks):
-                # A single-structure load or store's lane, written `{Vt.T}[i]`.
-                return ('residual', 'a structure lane')
             if fv is None or fv[0] not in (4, 5) or fname in consumed or iv is None:
                 return ('residual', 'element register or index field')
             consumed.update((fname, 'idx'))
@@ -814,6 +830,64 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
             fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: {hi}, hi_w: {hi_w} }}')
             ops.append(f'VecElem({"BHSD".index(m.group(2))})')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(
+                r'(\d)x\{V([dstnx])\.(t|\d+[BHSD]|[BHSD])\}\+?(\[#idx\])?', t)):
+            # A list of consecutive registers: of the form's arrangement, a
+            # fixed one, or a lane of every register.
+            count, arr, lane = int(m.group(1)), m.group(3), m.group(4)
+            fname = 'Rx' if m.group(2) == 'x' else REG_FIELD[m.group(2)]
+            if fname == 'Rd' and 'Rd' not in fl and 'Rx' in fl:
+                fname = 'Rx'
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'list register field {fname} not a 5-bit field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            if lane:
+                iv = fl.get('idx')
+                if len(arr) != 1 or iv is None or len(dups.get('idx', ())) > 1:
+                    return ('residual', 'lane index fields')
+                consumed.add('idx')
+                hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
+                fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, '
+                              f'hi: {hi}, hi_w: {hi_w} }}')
+                ops.append(f'VecLane({count}, {"BHSD".index(arr)})')
+            elif lane is None and arr == 't':
+                ops.append(f'VtList({count}, {"true" if base >> 30 & 1 else "false"})')
+                t_ops.append(i)
+            else:
+                size, q = vec_arrangement(arr)
+                if size is None:
+                    return ('residual', f'list arrangement {arr}')
+                ops.append(f'VecList({count}, {size}, {"true" if q else "false"})')
+            i += 1
+            continue
+        if asimd and i == len(toks) - 1 and (
+                mm := re.fullmatch(r'\[Xn\|SP, (Xm|#off==?(\d+)(<<sz)?)\]@', t)):
+            # Post-index by a register or by the transfer's size, written
+            # after the base: `[Xn], Xm`, `[Xn], #16`.
+            fv, mv = fl.get('Rn'), fl.get('Rm')
+            if fv is None or fv[0] != 5 or (mm.group(2) is None and (mv is None or mv[0] != 5)):
+                return ('residual', 'post-index fields')
+            consumed.add('Rn')
+            ops.append('Mem')
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            sp |= 1 << i
+            if mm.group(2) is None:
+                consumed.add('Rm')
+                ops.append('X')
+                fields.append(f'Reg {{ op: {i + 1}, shift: {mv[1]} }}')
+            elif mm.group(3):
+                # A replicating load's amount: the count of its elements.
+                if not t_ops:
+                    return ('residual', 'an element-count amount without a list')
+                ops.append('Imm')
+                fields.append(f'ImmIsElems {{ op: {i + 1}, vop: {t_ops[0]}, count: {mm.group(2)} }}')
+            else:
+                ops.append('Imm')
+                fields.append(f'ImmIs {{ op: {i + 1}, value: {mm.group(2)} }}')
             i += 1
             continue
         if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSDQ])', t)):
@@ -1308,6 +1382,22 @@ def fix_long_indexed(inst, op):
     return inst, op
 
 
+def fix_lane1(inst):
+    """The one-register lane rows are shipped as an element (`ld1 Vx.B[#idx]`);
+    the lane is written `{Vx.B}[i]`, a list."""
+    return re.sub(r'^(ld1|st1|ldap1|stl1) (V\w)\.([BHSD])\[#idx\], \[',
+                  r'\1 1x{\2.\3}[#idx], [', inst)
+
+
+def fix_lane4_post(inst, op):
+    """The post-index ld4 / st4 lane rows are shipped with R (bit 21) clear,
+    which makes them ld3 / st3; their no-offset rows have it."""
+    if inst.startswith(('ld4 4x{', 'st4 4x{')) and '[#idx]' in inst and inst.endswith('@'):
+        return re.sub(r'^(0\|idx:1\|001101\|1)(10|00)\|',
+                      lambda m: f'{m.group(1)}{m.group(2)[0]}1|', op)
+    return op
+
+
 def load_rows(db):
     rows = []
     for g in json.load(open(db))['instructions']:
@@ -1325,6 +1415,8 @@ def load_rows(db):
                 continue
             fi, fo = DB_FIXES.get((inst, op), (None, None))
             fi, fo = fix_long_indexed(fi or inst, fo or op)
+            fo = fix_lane4_post(fi, fo)
+            fi = fix_lane1(fi)
             for winst, wop in expand_width(fi, fo):
                 for einst, eop, scaled_wb in expand_wb(winst, wop):
                     rows.append((einst, eop, it.get('imm', ''), scaled_wb, meta))

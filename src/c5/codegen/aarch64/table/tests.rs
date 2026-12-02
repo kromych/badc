@@ -347,6 +347,71 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The register lists of the structure loads and stores and the table
+/// lookups: a lane, a whole list and a replicating load, with a post-index
+/// by a register or by the transfer's size; the database's post-index ld4 /
+/// st4 lane rows (R clear), ld3 / st3 amounts (ld2's) and `fcvtx` rows
+/// (fcvtxn's) corrected. The words are the assembler's.
+#[test]
+fn structure_and_table_rows_encode_as_the_assembler_does() {
+    let mem = Opnd::Mem {
+        base: 2,
+        off: 0,
+        pre: false,
+    };
+    let list = |count: u8, size: u8, q: bool| Opnd::VecList {
+        first: 1,
+        count,
+        size,
+        q,
+    };
+    let lane = |count: u8, size: u8, index: u8| Opnd::VecListLane {
+        first: 1,
+        count,
+        size,
+        index,
+    };
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    assert_eq!(enc("ld4", &[lane(4, 0, 5), mem, Opnd::Imm(4)]), 0x0DFF_3441);
+    assert_eq!(enc("st4", &[lane(4, 2, 3), mem, x(3)]), 0x4DA3_B041);
+    assert_eq!(
+        enc("ld3", &[list(3, 2, true), mem, Opnd::Imm(48)]),
+        0x4CDF_4841
+    );
+    assert!(encode("ld3", &[list(3, 2, true), mem, Opnd::Imm(32)]).is_err());
+    let d2 = Opnd::VReg { num: 2, is_d: true };
+    assert_eq!(
+        enc(
+            "fcvtxn",
+            &[
+                Opnd::VReg {
+                    num: 1,
+                    is_d: false
+                },
+                d2
+            ]
+        ),
+        0x7E61_6841
+    );
+    assert_eq!(enc("fcvtxn", &[v(1, 2, false), v(2, 3, true)]), 0x2E61_6841);
+    let table = Opnd::VecList {
+        first: 2,
+        count: 1,
+        size: 0,
+        q: true,
+    };
+    assert_eq!(
+        enc("tbl", &[v(1, 0, false), table, v(3, 0, false)]),
+        0x0E03_0041
+    );
+    assert_eq!(enc("ld1", &[lane(1, 1, 7), mem]), 0x4D40_5841);
+    assert_eq!(
+        enc("ld2r", &[list(2, 1, true), mem, Opnd::Imm(4)]),
+        0x4DFF_C441
+    );
+    assert_eq!(enc("st1", &[list(4, 3, true), mem, x(3)]), 0x4C83_2C41);
+}
+
 /// The vector `sqdmull` rows (the database's carry sqdmulh's opcode), a
 /// fixed arrangement over an `sz` field (`cnt`, `rev16`), `shll`'s written
 /// element width, the `sxtl` / `uxtl` aliases' size-only immh, and the
@@ -3485,11 +3550,12 @@ mod differential {
     /// its size field's allocated values, the sizes its agreement field
     /// admits, or every size, the assembler deciding which exist.
     fn form_sizes(f: &Form) -> Vec<(u8, u8)> {
-        if !f
-            .ops
-            .iter()
-            .any(|p| matches!(p, A64Op::Zt | A64Op::Pt | A64Op::ZtElem | A64Op::Vt(_)))
-        {
+        if !f.ops.iter().any(|p| {
+            matches!(
+                p,
+                A64Op::Zt | A64Op::Pt | A64Op::ZtElem | A64Op::Vt(_) | A64Op::VtList(..)
+            )
+        }) {
             return alloc::vec![(0, 0)];
         }
         for fl in f.fields {
@@ -3534,6 +3600,8 @@ mod differential {
                 | A64Op::Fpr(k)
                 | A64Op::Vec(k, _)
                 | A64Op::VecElem(k)
+                | A64Op::VecList(_, k, _)
+                | A64Op::VecLane(_, k)
                 | A64Op::ZElem(k)
                 | A64Op::ZList(_, k)
                 | A64Op::ZMem(k)
@@ -3610,6 +3678,7 @@ mod differential {
             | Field::SveShiftImm { op, .. }
             | Field::VecShiftImm { op, .. }
             | Field::ImmIs { op, .. }
+            | Field::ImmIsElems { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
@@ -3801,6 +3870,9 @@ mod differential {
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
             Some(Field::ImmIs { value, .. }) => alloc::vec![imm(i64::from(value))],
+            Some(Field::ImmIsElems { vop, count, .. }) => {
+                alloc::vec![imm(i64::from(count) << sz[vop as usize])]
+            }
             Some(
                 Field::SveShiftImm { zop: vop, left, .. } | Field::VecShiftImm { vop, left, .. },
             ) => {
@@ -4091,6 +4163,35 @@ mod differential {
                                     first: n,
                                     count,
                                     size: k,
+                                });
+                            }
+                            A64Op::VecList(count, _, q) | A64Op::VtList(count, q) => {
+                                let size = sz[i];
+                                let lanes = (64u32 << u8::from(q)) >> (3 + size);
+                                let t = ['b', 'h', 's', 'd', 'q'][usize::from(size)];
+                                let regs: Vec<String> = (0..count)
+                                    .map(|k| alloc::format!("v{}.{lanes}{t}", (n + k) % 32))
+                                    .collect();
+                                txt.push(alloc::format!("{{{}}}", regs.join(", ")));
+                                ops.push(Opnd::VecList {
+                                    first: n,
+                                    count,
+                                    size,
+                                    q,
+                                });
+                            }
+                            A64Op::VecLane(count, k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ['b', 'h', 's', 'd'][usize::from(k)];
+                                let regs: Vec<String> = (0..count)
+                                    .map(|j| alloc::format!("v{}.{t}", (n + j) % 32))
+                                    .collect();
+                                txt.push(alloc::format!("{{{}}}[{index}]", regs.join(", ")));
+                                ops.push(Opnd::VecListLane {
+                                    first: n,
+                                    count,
+                                    size: k,
+                                    index,
                                 });
                             }
                             A64Op::VecElem(k) => {

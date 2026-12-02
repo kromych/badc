@@ -194,6 +194,9 @@ pub(crate) enum Field {
     VecEsize { vop: u8 },
     /// An immediate the form fixes, written out (`shll`'s element width).
     ImmIs { op: u8, value: u8 },
+    /// An immediate of `count` elements of slot `vop`'s size, written out
+    /// (a replicating load's post-index amount).
+    ImmIsElems { op: u8, vop: u8, count: u8 },
     /// The base at bit 5 and the signed 4-bit offset at `shift` of an
     /// [`A64Op::MemVl`] operand, in multiples of `scale` vector lengths.
     SveMemVl { op: u8, shift: u8, scale: u8 },
@@ -283,6 +286,15 @@ pub(crate) enum A64Op {
     Vt(bool),
     /// An element `vN.T[i]` of a SIMD vector of a fixed element size log2.
     VecElem(u8),
+    /// A list `{vN.T, ..}` of a count of consecutive SIMD registers of a
+    /// fixed arrangement: the count, the element size log2 and Q.
+    VecList(u8, u8, bool),
+    /// A list of a count of consecutive SIMD registers of the form's
+    /// arrangement ([`Field::VecSize`]) and Q.
+    VtList(u8, bool),
+    /// A lane `{vN.T, ..}[i]` of a count of consecutive SIMD registers of an
+    /// element size log2.
+    VecLane(u8, u8),
     /// A list of a count of consecutive SVE vector registers of the
     /// element size log2.
     ZList(u8, u8),
@@ -483,6 +495,7 @@ fn reg(o: Opnd) -> Result<u8, String> {
         | Opnd::VecReg { num, .. }
         | Opnd::VecElem { num, .. }
         | Opnd::ZElem { num, .. } => Ok(num),
+        Opnd::VecList { first, .. } | Opnd::VecListLane { first, .. } => Ok(first),
         Opnd::ZList { first, .. } => Ok(first),
         // A memory reference contributes its base register (the Rn field).
         Opnd::Mem { base, .. } | Opnd::MemReg { base, .. } => Ok(base),
@@ -547,6 +560,14 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::Vec(k, q), Opnd::VecReg { size, q: oq, .. }) => k == size && q == oq,
         (A64Op::Vt(q), Opnd::VecReg { q: oq, .. }) => q == oq,
         (A64Op::VecElem(k), Opnd::VecElem { size, .. }) => k == size,
+        (
+            A64Op::VecList(c, k, q),
+            Opnd::VecList {
+                count, size, q: oq, ..
+            },
+        ) => (c, k, q) == (count, size, oq),
+        (A64Op::VtList(c, q), Opnd::VecList { count, q: oq, .. }) => (c, q) == (count, oq),
+        (A64Op::VecLane(c, k), Opnd::VecListLane { count, size, .. }) => (c, k) == (count, size),
         (A64Op::ZList(c, k), Opnd::ZList { count, size, .. }) => count == c && size == k,
         (A64Op::FImm, Opnd::FpImm(_) | Opnd::Imm(0)) | (A64Op::FImm8, Opnd::FpImm(_)) => true,
         (A64Op::ZElem(k), Opnd::ZElem { size, .. }) => size == k,
@@ -1002,24 +1023,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             _ => return Err(format!("inline asm: bad `{mnemonic}` fraction bits")),
         };
         return Ok(word | form | (u32::from(rn) << 5) | u32::from(rd));
-    }
-    // SIMD double -> single rounding to odd: `fcvtxn Vd.2s, Vn.2d`.
-    if mnemonic == "fcvtxn" {
-        let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-        ] = *ops
-        else {
-            return Err(String::from("inline asm: bad fcvtxn operands"));
-        };
-        if (s1, q1) != (3, true) || (size, q) != (2, false) {
-            return Err(String::from("inline asm: fcvtxn pairs 2s with 2d"));
-        }
-        return Ok(0x2E61_6800 | ((rn as u32) << 5) | (rd as u32));
     }
     // Integer -> FP: `scvtf|ucvtf Vd, Rn`. sf (bit 31) is the integer width,
     // the type bit (22) the FP width, bit 16 selects unsigned.
@@ -1849,229 +1852,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             _ => Err(String::from("inline asm: bad FP load/store operands")),
         };
     }
-    // SIMD multiple-structures load/store `<ld1..ld4|st1..st4> {Vt.T, ..}, [Xn]`
-    // with an optional post-index. The structure (1..4, from the mnemonic) and
-    // register count select the opcode; L (bit 22) is load vs store, Q and size
-    // come from the arrangement, and Rt is the first register of the list. A
-    // trailing `, #imm` (increment = list byte size, Rm = 31) or `, Xm` (Rm =
-    // Xm) is the writeback form (bit 23), leaving the base register incremented.
-    if let "ld1" | "st1" | "ld2" | "st2" | "ld3" | "st3" | "ld4" | "st4" = mnemonic
-        && let [
-            Opnd::VecList {
-                first,
-                count,
-                size,
-                q,
-            },
-            mem,
-            post @ ..,
-        ] = ops
-    {
-        let is_ld = mnemonic.as_bytes()[0] == b'l';
-        let structure = mnemonic.as_bytes()[2] - b'0';
-        let opcode = match (structure, *count) {
-            (1, 1) => 0x7u32,
-            (1, 2) => 0xA,
-            (1, 3) => 0x6,
-            (1, 4) => 0x2,
-            (2, 2) => 0x8,
-            (3, 3) => 0x4,
-            (4, 4) => 0x0,
-            _ => {
-                return Err(String::from(
-                    "inline asm: register count does not match the ld/st structure",
-                ));
-            }
-        };
-        let base = match mem {
-            Opnd::Mem {
-                base,
-                off: 0,
-                pre: false,
-            } => *base,
-            _ => {
-                return Err(String::from(
-                    "inline asm: ld1/st1 need a plain [Xn] address",
-                ));
-            }
-        };
-        let (rm, wb) = match post {
-            [] => (0u32, 0u32),
-            [Opnd::Imm(inc)] => {
-                if *inc != (*count as i64) * if *q { 16 } else { 8 } {
-                    return Err(String::from(
-                        "inline asm: ld1/st1 immediate post-index must equal the list byte size",
-                    ));
-                }
-                (31, 1u32 << 23)
-            }
-            [
-                Opnd::Reg {
-                    num, is64: true, ..
-                },
-            ] => (*num as u32, 1u32 << 23),
-            _ => {
-                return Err(String::from(
-                    "inline asm: bad ld1/st1 post-index (want `, #imm` or `, Xm`)",
-                ));
-            }
-        };
-        return Ok(0x0C00_0000
-            | wb
-            | (if is_ld { 1u32 << 22 } else { 0 })
-            | (if *q { 1u32 << 30 } else { 0 })
-            | (rm << 16)
-            | (opcode << 12)
-            | ((*size as u32) << 10)
-            | ((base as u32) << 5)
-            | (*first as u32));
-    }
-    // SIMD load-replicate `ld1r..ld4r {Vt.T, ..}, [Xn]{, #inc | , Xm}`: load one
-    // element per register and broadcast it to every lane. The count must match
-    // the structure; opcode (15..12) is 0xC for 1/2 registers and 0xE for 3/4,
-    // with R (bit 21) set for the even counts. An immediate post-index equals the
-    // replicated byte size (count << size, Rm = 31), a register post-index gives
-    // Rm, and either sets the writeback bit (23).
-    if let "ld1r" | "ld2r" | "ld3r" | "ld4r" = mnemonic
-        && let [
-            Opnd::VecList {
-                first,
-                count,
-                size,
-                q,
-            },
-            mem,
-            post @ ..,
-        ] = ops
-    {
-        if *count != mnemonic.as_bytes()[2] - b'0' {
-            return Err(String::from(
-                "inline asm: ldNr register count must match the structure",
-            ));
-        }
-        let base = match mem {
-            Opnd::Mem {
-                base,
-                off: 0,
-                pre: false,
-            } => *base,
-            _ => return Err(String::from("inline asm: ldNr needs a plain [Xn] address")),
-        };
-        let (rm, wb) = match post {
-            [] => (0u32, 0u32),
-            [Opnd::Imm(inc)] => {
-                if *inc != (*count as i64) << size {
-                    return Err(String::from(
-                        "inline asm: ldNr immediate post-index must equal the replicated byte size",
-                    ));
-                }
-                (31, 1u32 << 23)
-            }
-            [
-                Opnd::Reg {
-                    num, is64: true, ..
-                },
-            ] => (*num as u32, 1u32 << 23),
-            _ => {
-                return Err(String::from(
-                    "inline asm: bad ldNr post-index (want `, #imm` or `, Xm`)",
-                ));
-            }
-        };
-        let opcode = if *count <= 2 { 0xCu32 } else { 0xE };
-        let r_bit = if count % 2 == 0 { 1u32 << 21 } else { 0 };
-        return Ok(0x0D40_0000
-            | wb
-            | r_bit
-            | (opcode << 12)
-            | (if *q { 1u32 << 30 } else { 0 })
-            | (rm << 16)
-            | ((*size as u32) << 10)
-            | ((base as u32) << 5)
-            | (*first as u32));
-    }
-    // SIMD single-structure lane load/store `<ld1..ld4|st1..st4> {Vt.T, ..}[i],
-    // [Xn]{, #inc | , Xm}`: one element per register of the list. The structure
-    // (1..4, from the mnemonic) must match the register count; it splits across
-    // R (21) and the low opcode bit (13). The lane index is bit-sliced across Q
-    // (30), S (12) and the size field (11..10): field4 = (index << size) |
-    // (size==3 ? 1 : 0), with the element class in opcode bits 15..14. L (bit
-    // 22) marks the load. The immediate post-index increment is the transferred
-    // byte count, structure * element size.
-    if let "ld1" | "st1" | "ld2" | "st2" | "ld3" | "st3" | "ld4" | "st4" = mnemonic
-        && let [
-            Opnd::VecListLane {
-                first,
-                count,
-                size,
-                index,
-            },
-            mem,
-            post @ ..,
-        ] = ops
-    {
-        let structure = mnemonic.as_bytes()[2] - b'0';
-        if *count != structure {
-            return Err(String::from(
-                "inline asm: register count does not match the ld/st structure",
-            ));
-        }
-        let base = match mem {
-            Opnd::Mem {
-                base,
-                off: 0,
-                pre: false,
-            } => *base,
-            _ => {
-                return Err(String::from(
-                    "inline asm: single-structure ld/st need a plain [Xn] address",
-                ));
-            }
-        };
-        let (rm, wb) = match post {
-            [] => (0u32, 0u32),
-            [Opnd::Imm(inc)] => {
-                if *inc != (*count as i64) << size {
-                    return Err(String::from(
-                        "inline asm: single-structure post-index must equal the transferred size",
-                    ));
-                }
-                (31, 1u32 << 23)
-            }
-            [
-                Opnd::Reg {
-                    num, is64: true, ..
-                },
-            ] => (*num as u32, 1u32 << 23),
-            _ => {
-                return Err(String::from(
-                    "inline asm: bad single-structure post-index (want `, #imm` or `, Xm`)",
-                ));
-            }
-        };
-        let field4 = ((*index as u32) << size) | if *size == 3 { 1 } else { 0 };
-        let element_class = if *size == 3 {
-            0b100u32
-        } else {
-            (*size as u32) << 1
-        };
-        let opcode = element_class | ((structure as u32 - 1) >> 1);
-        return Ok(0x0D00_0000
-            | wb
-            | (if mnemonic.as_bytes()[0] == b'l' {
-                1u32 << 22
-            } else {
-                0
-            })
-            | (((structure as u32 - 1) & 1) << 21)
-            | (((field4 >> 3) & 1) << 30)
-            | (opcode << 13)
-            | (rm << 16)
-            | (((field4 >> 2) & 1) << 12)
-            | ((field4 & 0b11) << 10)
-            | ((base as u32) << 5)
-            | (*first as u32));
-    }
     // The SM3 forms `sm3tt1a` .. `sm3tt2b` on .4s, whose third source is a
     // .s element.
     if let Some((base, esize)) = match mnemonic {
@@ -2107,51 +1887,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             format!("inline asm: no A64 encoding for `{mnemonic}` with these operands")
         })?;
         return Ok(base | (rm << 16) | imm | (rn << 5) | rd);
-    }
-    // SIMD table lookup `<tbl|tbx> Vd.T, {Vn.16b, ..}, Vm.T` (T = 8b/16b): each
-    // byte of the index Vm selects a byte from the table register list. `len`
-    // (bits 14..13) is the table count minus one; bit 12 selects tbx (which
-    // keeps the destination byte for an out-of-range index) over tbl (zero).
-    if let (
-        "tbl" | "tbx",
-        [
-            Opnd::VecReg {
-                num: rd,
-                size: 0,
-                q,
-            },
-            Opnd::VecList {
-                first,
-                count,
-                size: tsize,
-                q: tq,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: 0,
-                q: mq,
-            },
-        ],
-    ) = (mnemonic, ops)
-    {
-        if q != mq {
-            return Err(String::from(
-                "inline asm: table lookup destination and index must share the arrangement",
-            ));
-        }
-        if *tsize != 0 || !*tq {
-            return Err(String::from(
-                "inline asm: table lookup registers must be .16b",
-            ));
-        }
-        let op = if mnemonic == "tbx" { 1u32 << 12 } else { 0 };
-        return Ok(0x0E00_0000
-            | (if *q { 1u32 << 30 } else { 0 })
-            | op
-            | ((*rm as u32) << 16)
-            | (((*count - 1) as u32) << 13)
-            | ((*first as u32) << 5)
-            | (*rd as u32));
     }
     // `mov` is an alias whose expansion is value-dependent, so the generator
     // omits it. A register move is `orr Rd, xzr, Rm`; a small immediate is
@@ -2694,6 +2429,12 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
             Field::VecEsize { vop } => {
                 word |= (8u32 << elem_size(ops[vop as usize]).unwrap_or(0)) << 16;
             }
+            Field::ImmIsElems { op, vop, count } => {
+                let value = i64::from(count) << elem_size(ops[vop as usize]).unwrap_or(0);
+                if imm(ops[op as usize])? != value {
+                    return Err(format!("inline asm: the immediate must be #{value}"));
+                }
+            }
             Field::ImmIs { op, value } => {
                 if imm(ops[op as usize])? != i64::from(value) {
                     return Err(format!("inline asm: the immediate must be #{value}"));
@@ -2807,7 +2548,9 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 hi,
                 hi_w,
             } => {
-                let (Opnd::ZElem { index, .. } | Opnd::VecElem { index, .. }) = ops[op as usize]
+                let (Opnd::ZElem { index, .. }
+                | Opnd::VecElem { index, .. }
+                | Opnd::VecListLane { index, .. }) = ops[op as usize]
                 else {
                     return Err(String::from("inline asm: an indexed vector expected"));
                 };
@@ -3001,7 +2744,7 @@ fn vec_size(a: u8, b: u8, ops: &[Opnd]) -> Option<u8> {
         if a >> i & 1 == 0 && wider == 0 {
             continue;
         }
-        let Opnd::VecReg { size: s, .. } = *o else {
+        let (Opnd::VecReg { size: s, .. } | Opnd::VecList { size: s, .. }) = *o else {
             return None;
         };
         let s = s.checked_sub(wider)?;
@@ -3016,7 +2759,9 @@ fn vec_size(a: u8, b: u8, ops: &[Opnd]) -> Option<u8> {
 /// The element size log2 of a vector or scalar SIMD&FP operand.
 fn elem_size(o: Opnd) -> Option<u8> {
     match o {
-        Opnd::VecReg { size, .. } | Opnd::VScalar { size, .. } => Some(size),
+        Opnd::VecReg { size, .. } | Opnd::VScalar { size, .. } | Opnd::VecList { size, .. } => {
+            Some(size)
+        }
         Opnd::VReg { is_d, .. } => Some(2 + u8::from(is_d)),
         _ => None,
     }

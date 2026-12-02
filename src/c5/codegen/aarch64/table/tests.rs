@@ -347,6 +347,53 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The shift-by-immediate rows put the element size and the amount in
+/// immh:immb, and the widening and narrowing ones size their wide operands
+/// one step up; the database's `sqrshrun` (sqrshrn's opcode), vector `uqshrn`
+/// (no U) and vector `sqxtun` (sqxtn's word) rows are corrected. The words
+/// are the assembler's.
+#[test]
+fn shift_and_narrowing_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let (b1, h2) = (
+        Opnd::VScalar { num: 1, size: 0 },
+        Opnd::VScalar { num: 2, size: 1 },
+    );
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let imm = Opnd::Imm;
+    assert_eq!(enc("sqrshrun", &[b1, h2, imm(1)]), 0x7F0F_8C41);
+    assert_eq!(
+        enc("sqrshrun", &[v(1, 0, false), v(2, 1, true), imm(3)]),
+        0x2F0D_8C41
+    );
+    assert_eq!(
+        enc("sqrshrun2", &[v(1, 2, true), v(2, 3, true), imm(32)]),
+        0x6F20_8C41
+    );
+    assert_eq!(
+        enc("uqshrn", &[v(1, 2, false), v(2, 3, true), imm(1)]),
+        0x2F3F_9441
+    );
+    assert_eq!(
+        enc("uqshrn2", &[v(1, 0, true), v(2, 1, true), imm(8)]),
+        0x6F08_9441
+    );
+    assert_eq!(enc("sqxtun", &[v(1, 2, false), v(2, 3, true)]), 0x2EA1_2841);
+    assert_eq!(enc("sqxtun2", &[v(1, 0, true), v(2, 1, true)]), 0x6E21_2841);
+    assert_eq!(
+        enc("shl", &[v(1, 3, true), v(2, 3, true), imm(63)]),
+        0x4F7F_5441
+    );
+    assert_eq!(enc("sshr", &[d(1), d(2), imm(64)]), 0x5F40_0441);
+    assert!(encode("sshr", &[d(1), d(2), imm(0)]).is_err());
+    let wide = [v(1, 0, true), v(2, 1, true), v(3, 1, true)];
+    assert_eq!(enc("addhn2", &wide), 0x4E23_4041);
+    assert_eq!(
+        enc("saddl", &[v(1, 2, true), v(2, 1, false), v(3, 1, false)]),
+        0x0E63_0041
+    );
+}
+
 /// The vector rows the database miscodes, corrected: the bitwise selects
 /// without bit 24, `dup` from a GP register with the one-hot imm5 of the
 /// S and D sizes, and `fabd` S and D with bit 21 (and Q for 4S). The words
@@ -3296,10 +3343,10 @@ mod differential {
                         .map(|&s| (s & 15, s >> 4))
                         .collect();
                 }
-                Field::VecSize { sizes, .. } => {
+                Field::VecSize { b, sizes, .. } => {
                     return (0..4)
                         .filter(|s| sizes >> s & 1 != 0)
-                        .map(|s| (s, s))
+                        .map(|s| (s, s + u8::from(b != 0)))
                         .collect();
                 }
                 Field::SveSizeAgree { sizes, .. } => {
@@ -3317,7 +3364,7 @@ mod differential {
     /// Each slot's element size log2 at the form sizes `(a, b)`.
     fn slot_sizes(f: &Form, (sa, sb): (u8, u8)) -> Vec<u8> {
         let b = f.fields.iter().find_map(|fl| match *fl {
-            Field::SveSize { b, .. } => Some(b),
+            Field::SveSize { b, .. } | Field::VecSize { b, .. } => Some(b),
             _ => None,
         });
         f.ops
@@ -3402,6 +3449,7 @@ mod differential {
             | Field::PredMerge { op, .. }
             | Field::SveImm8 { op, .. }
             | Field::SveShiftImm { op, .. }
+            | Field::VecShiftImm { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
@@ -3592,8 +3640,10 @@ mod differential {
                 [-128i64, -1, 127, -256].iter().map(|&v| imm(v)).collect()
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
-            Some(Field::SveShiftImm { zop, left, .. }) => {
-                let es = 8i64 << sz[zop as usize];
+            Some(
+                Field::SveShiftImm { zop: vop, left, .. } | Field::VecShiftImm { vop, left, .. },
+            ) => {
+                let es = 8i64 << sz[vop as usize];
                 let vs = if left { [0, 1, es - 1] } else { [1, 2, es] };
                 vs.iter().map(|&v| imm(v)).collect()
             }

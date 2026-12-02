@@ -175,14 +175,20 @@ pub(crate) enum Field {
     /// `sizes` bitmask, which the form's immediate encodes.
     SveSizeAgree { a: u8, sizes: u8 },
     /// The element size of the SIMD vector slots in `a` (a mask of operand
-    /// indices), which agree on it: the field at `shift` holds its log2 less
-    /// `bias`, and `sizes` is the mask of the logs the form takes.
+    /// indices), which agree on it, those in `b` one size wider: the
+    /// `width`-bit field at `shift` holds its log2 (less 2 for a one-bit
+    /// single / double field; none for a size an immediate encodes), and
+    /// `sizes` is the mask of the logs the form takes.
     VecSize {
         a: u8,
+        b: u8,
         shift: u8,
-        bias: u8,
+        width: u8,
         sizes: u8,
     },
+    /// A SIMD shift amount in `immh:immb` (bits 16..22) of the element size
+    /// of slot `vop`: `esize + n` left, `2 * esize - n` right.
+    VecShiftImm { op: u8, vop: u8, left: bool },
     /// The base at bit 5 and the signed 4-bit offset at `shift` of an
     /// [`A64Op::MemVl`] operand, in multiples of `scale` vector lengths.
     SveMemVl { op: u8, shift: u8, scale: u8 },
@@ -1228,46 +1234,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         };
         return Ok(word | qbit | (u32::from(rn) << 5) | u32::from(rd));
     }
-    // SIMD high-half narrowing `<addhn|raddhn|subhn|rsubhn>{2} Vd.<Tb>, Vn.<Ta>,
-    // Vm.<Ta>`: size (bit 22) is the destination width, the sources one size
-    // wider; the `2` form writes the upper half (Q at 30).
-    if let Some((nmnem, upper)) = strip_widen2(mnemonic)
-        && let Some(base) = match nmnem {
-            "addhn" => Some(0x0E20_4000u32),
-            "raddhn" => Some(0x2E20_4000),
-            "subhn" => Some(0x0E20_6000),
-            "rsubhn" => Some(0x2E20_6000),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: true,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: s2,
-                q: true,
-            },
-        ] = *ops
-        && s1 == s2
-        && s1 == ds + 1
-        && ds < 3
-        && dq == upper
-    {
-        return Ok(base
-            | (u32::from(upper) << 30)
-            | (u32::from(ds) << 22)
-            | (u32::from(rm) << 16)
-            | (u32::from(rn) << 5)
-            | u32::from(rd));
-    }
     // SIMD by element `<op> Vd.T, Vn.T, Vm.Ts[i]`, and the FP forms' scalar
     // `Rd, Rn, Vm.Ts[i]` (bits 30 and 28 set): size at 22 (1:sz for FP),
     // opcode at 12 and U at 29 name the operation. The index is H:L:M for a
@@ -1447,8 +1413,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "mls" => Some((0x0E20_9400, 1, 0, 2, None)),
         "addp" => Some((0x0E20_BC00, 0, 0, 3, None)),
         "srhadd" => Some((0x0E20_1400, 0, 0, 2, None)),
-        "sqshl" => Some((0x0E20_4C00, 0, 0, 3, Some(2))),
-        "uqshl" => Some((0x0E20_4C00, 1, 0, 3, Some(2))),
         "sqdmulh" => Some((0x0E20_B400, 0, 1, 2, None)),
         "sqrdmulh" => Some((0x0E20_B400, 1, 1, 2, None)),
         _ => None,
@@ -1803,30 +1767,21 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD shift by immediate `<op> Vd.T, Vn.T, #shift`: the left shifts shl and
-    // [us]qshl, the right shifts [us]shr, the accumulating [us]sra, the
-    // rounding [us]rshr and [us]rsra. The immh:immb field (bits 22..16) encodes
-    // both element size and amount: left shifts use esize+shift, right shifts
-    // use 2*esize-shift. U at bit 29 selects the unsigned op; the .1d
-    // arrangement is reserved (only .2d exists for vectors).
+    // SIMD shift right and accumulate by immediate `<op> Vd.T, Vn.T, #shift`:
+    // [us]sra and the rounding [us]rsra. The immh:immb field (bits 22..16)
+    // encodes the element size and the amount as 2*esize-shift. U at bit 29
+    // selects the unsigned op; the .1d arrangement is reserved (only .2d
+    // exists for vectors).
     let shift_imm = match mnemonic {
-        "shl" => Some((0x0F00_5400u32, 0u32, true)),
-        "sqshl" => Some((0x0F00_7400, 0, true)),
-        "uqshl" => Some((0x0F00_7400, 1, true)),
-        "sqshlu" => Some((0x0F00_6400, 1, true)),
-        "sshr" => Some((0x0F00_0400, 0, false)),
-        "ushr" => Some((0x0F00_0400, 1, false)),
-        "ssra" => Some((0x0F00_1400, 0, false)),
-        "usra" => Some((0x0F00_1400, 1, false)),
-        "srshr" => Some((0x0F00_2400, 0, false)),
-        "urshr" => Some((0x0F00_2400, 1, false)),
-        "srsra" => Some((0x0F00_3400, 0, false)),
-        "ursra" => Some((0x0F00_3400, 1, false)),
+        "ssra" => Some((0x0F00_1400, 0)),
+        "usra" => Some((0x0F00_1400, 1)),
+        "srsra" => Some((0x0F00_3400, 0)),
+        "ursra" => Some((0x0F00_3400, 1)),
         _ => None,
     };
     // The scalar form `Dd, Dn, #shift` (bits 30 and 28 set) exists for the
     // 64-bit element only.
-    if let Some((base, u, left)) = shift_imm
+    if let Some((base, u)) = shift_imm
         && let [
             Opnd::VReg {
                 num: rd,
@@ -1839,13 +1794,10 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             Opnd::Imm(shift),
         ] = *ops
     {
-        let immhb = match left {
-            true if (0..64).contains(&shift) => 64 + shift,
-            false if (1..=64).contains(&shift) => 128 - shift,
-            _ => {
-                return Err(String::from("inline asm: scalar shift amount out of range"));
-            }
-        };
+        if !(1..=64).contains(&shift) {
+            return Err(String::from("inline asm: scalar shift amount out of range"));
+        }
+        let immhb = 128 - shift;
         return Ok(base
             | 0x5000_0000
             | (u << 29)
@@ -1853,7 +1805,7 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    if let Some((base, u, left)) = shift_imm
+    if let Some((base, u)) = shift_imm
         && let [
             Opnd::VecReg { num: rd, size, q },
             Opnd::VecReg {
@@ -1873,21 +1825,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             ));
         }
         let esize = 8i64 << size;
-        let immhb = if left {
-            if shift < 0 || shift >= esize {
-                return Err(String::from(
-                    "inline asm: vector left-shift amount out of range",
-                ));
-            }
-            esize + shift
-        } else {
-            if shift < 1 || shift > esize {
-                return Err(String::from(
-                    "inline asm: vector right-shift amount out of range",
-                ));
-            }
-            2 * esize - shift
-        };
+        if shift < 1 || shift > esize {
+            return Err(String::from(
+                "inline asm: vector right-shift amount out of range",
+            ));
+        }
+        let immhb = 2 * esize - shift;
         return Ok(base
             | (u << 29)
             | (if q { 1u32 << 30 } else { 0 })
@@ -1895,23 +1838,14 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD narrowing shift right by immediate `<shrn|rshrn> Vd.<Tb>, Vn.<Ta>,
-    // #shift`: shift each wide element right and write the low half of the
-    // result. immh:immb is 2*esize-shift over the DESTINATION element size, the
-    // source being one size wider; opcode (15..11) is 10000, or 10001 for the
-    // rounding form, 1001x for the saturating sqshrn/uqshrn (U at 29), and
-    // sqshrun/sqrshrun are the 1000x opcodes with U set. The `2` mnemonic writes the top half of a 128-bit
-    // destination (Q at 30).
+    // SIMD saturating narrowing shift right by immediate `sqshrn{2} Vd.<Tb>,
+    // Vn.<Ta>, #shift`: shift each wide element right and write the low half
+    // of the result. immh:immb is 2*esize-shift over the destination element
+    // size, the source being one size wider; the opcode (15..11) is 10010. The
+    // `2` mnemonic writes the top half of a 128-bit destination (Q at 30).
     if let Some((nmnem, upper)) = strip_widen2(mnemonic)
         && let Some((opcode, u)) = match nmnem {
-            "shrn" => Some((0b10000u32, 0u32)),
-            "rshrn" => Some((0b10001, 0)),
-            "sqshrun" => Some((0b10000, 1)),
-            "sqrshrun" => Some((0b10001, 1)),
             "sqshrn" => Some((0b10010, 0)),
-            "sqrshrn" => Some((0b10011, 0)),
-            "uqshrn" => Some((0b10010, 1)),
-            "uqrshrn" => Some((0b10011, 1)),
             _ => None,
         }
         && let [
@@ -2215,42 +2149,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     {
         return Ok(0x5EF1_B800 | ((rn as u32) << 5) | (rd as u32));
     }
-    // SIMD long pairwise add `<saddlp|uaddlp> Vd.<Ta>, Vn.<Tb>`: each pair of
-    // adjacent elements summed into one of twice the width, so the
-    // destination has half the lanes in the same register size (.1d from .2s
-    // included); sadalp/uadalp add them into the destination. size (bit 22)
-    // is the source width, U at 29 the unsigned op.
-    if let Some((u, base)) = match mnemonic {
-        "saddlp" => Some((0u32, 0x0E20_2800u32)),
-        "uaddlp" => Some((1, 0x0E20_2800)),
-        "sadalp" => Some((0, 0x0E20_6800)),
-        "uadalp" => Some((1, 0x0E20_6800)),
-        _ => None,
-    } && let [
-        Opnd::VecReg {
-            num: rd,
-            size: ds,
-            q: dq,
-        },
-        Opnd::VecReg {
-            num: rn,
-            size: ss,
-            q: sq,
-        },
-    ] = *ops
-    {
-        if ss > 2 || ds != ss + 1 || dq != sq {
-            return Err(String::from(
-                "inline asm: long pairwise destination must be one element size wider",
-            ));
-        }
-        return Ok(base
-            | (u << 29)
-            | (if sq { 1u32 << 30 } else { 0 })
-            | ((ss as u32) << 22)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
     // SHA256 hash update `<sha256h|sha256h2> Qd, Qn, Vm.4s`: the accumulator is a
     // 128-bit Q register, the schedule a word vector.
     if let Some(base) = match mnemonic {
@@ -2299,20 +2197,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // selects the unsigned op.
     if let Some((wmnem, upper)) = strip_widen2(mnemonic)
         && let Some((base, u)) = match wmnem {
-            "saddl" => Some((0x0E20_0000u32, 0u32)),
-            "uaddl" => Some((0x0E20_0000, 1)),
-            "ssubl" => Some((0x0E20_2000, 0)),
-            "usubl" => Some((0x0E20_2000, 1)),
             "smull" => Some((0x0E20_C000, 0)),
             "umull" => Some((0x0E20_C000, 1)),
             "smlal" => Some((0x0E20_8000, 0)),
             "umlal" => Some((0x0E20_8000, 1)),
             "smlsl" => Some((0x0E20_A000, 0)),
             "umlsl" => Some((0x0E20_A000, 1)),
-            "sabal" => Some((0x0E20_5000, 0)),
-            "uabal" => Some((0x0E20_5000, 1)),
-            "sabdl" => Some((0x0E20_7000, 0)),
-            "uabdl" => Some((0x0E20_7000, 1)),
             "sqdmull" => Some((0x0E20_D000, 0)),
             "sqdmlal" => Some((0x0E20_9000, 0)),
             "sqdmlsl" => Some((0x0E20_B000, 0)),
@@ -2355,49 +2245,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (u << 29)
             | (if upper { 1u32 << 30 } else { 0 })
             | ((ss as u32) << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD wide add and subtract `<saddw|uaddw|ssubw|usubw>{2} Vd.<2T>,
-    // Vn.<2T>, Vm.<T>`: a wide vector and the widened elements of a narrow one.
-    // size (bit 22) is the narrow width; the `2` form reads the upper half of a
-    // 128-bit Vm (Q at 30).
-    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((base, u)) = match wmnem {
-            "saddw" => Some((0x0E20_1000u32, 0u32)),
-            "uaddw" => Some((0x0E20_1000, 1)),
-            "ssubw" => Some((0x0E20_3000, 0)),
-            "usubw" => Some((0x0E20_3000, 1)),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ns,
-                q: nq,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: ms,
-                q: mq,
-            },
-        ] = *ops
-    {
-        if !dq || !nq || ds != ns || ms > 2 || ds != ms + 1 || mq != upper {
-            return Err(String::from(
-                "inline asm: wide operands must be 8h/4s/2d over 8b/4h/2s (16b/8h/4s for `2`)",
-            ));
-        }
-        return Ok(base
-            | (u << 29)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((ms as u32) << 22)
             | ((rm as u32) << 16)
             | ((rn as u32) << 5)
             | (rd as u32));
@@ -2486,48 +2333,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (((rm & 0xF) as u32) << 16)
             | (opcode << 12)
             | (h << 11)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD narrowing two-register `Vd.<T>, Vn.<2T>`: extract narrow elements
-    // from a wide vector. size (bit 22) is the DESTINATION width; the `2`
-    // mnemonic writes the top half of a 128-bit destination (Q at 30). U at 29
-    // selects the unsigned-saturating (uqxtn) or signed-to-unsigned (sqxtun) op.
-    if let Some((nmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((base, u)) = match nmnem {
-            "xtn" => Some((0x0E21_2800u32, 0u32)),
-            "sqxtun" => Some((0x0E21_2800, 1)),
-            "sqxtn" => Some((0x0E21_4800, 0)),
-            "uqxtn" => Some((0x0E21_4800, 1)),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-        ] = *ops
-    {
-        if !sq || ss == 0 || ds + 1 != ss {
-            return Err(String::from(
-                "inline asm: narrowing source must be one element size wider (8h/4s/2d)",
-            ));
-        }
-        if dq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form writes the top half; the base form writes the low half",
-            ));
-        }
-        return Ok(base
-            | (u << 29)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((ds as u32) << 22)
             | ((rn as u32) << 5)
             | (rd as u32));
     }
@@ -3680,9 +3485,32 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                     word |= 1 << shift;
                 }
             }
-            Field::VecSize { a, shift, bias, .. } => {
+            Field::VecSize {
+                a, b, shift, width, ..
+            } => {
                 // `sizes_agree` admitted the form.
-                word |= u32::from(vec_size(a, ops).unwrap_or(bias) - bias) << shift;
+                let size = vec_size(a, b, ops).unwrap_or(0);
+                if width > 0 {
+                    word |= u32::from(size - if width == 1 { 2 } else { 0 }) << shift;
+                }
+            }
+            Field::VecShiftImm { op, vop, left } => {
+                let esize = 8i64 << elem_size(ops[vop as usize]).unwrap_or(0);
+                let shift = imm(ops[op as usize])?;
+                let range = if left { 0..esize } else { 1..esize + 1 };
+                if !range.contains(&shift) {
+                    return Err(format!(
+                        "inline asm: the shift must be {} to {}",
+                        range.start,
+                        range.end - 1
+                    ));
+                }
+                word |= (if left {
+                    esize + shift
+                } else {
+                    2 * esize - shift
+                } as u32)
+                    << 16;
             }
             Field::SveSize { a, b, shift, sizes } => {
                 // `sizes_agree` admitted the form.
@@ -3951,24 +3779,41 @@ fn sizes_agree(f: &Form, ops: &[Opnd]) -> bool {
     f.fields.iter().all(|fl| match *fl {
         Field::SveSize { a, b, sizes, .. } => sve_size_code(a, b, sizes, ops).is_some(),
         Field::SveSizeAgree { a, sizes } => sve_size(a, ops).is_some_and(|s| sizes >> s & 1 != 0),
-        Field::VecSize { a, sizes, .. } => vec_size(a, ops).is_some_and(|s| sizes >> s & 1 != 0),
+        Field::VecSize { a, b, sizes, .. } => {
+            vec_size(a, b, ops).is_some_and(|s| sizes >> s & 1 != 0)
+        }
         _ => true,
     })
 }
 
-/// The element size log2 the SIMD vector slots in the mask `a` agree on.
-fn vec_size(a: u8, ops: &[Opnd]) -> Option<u8> {
+/// The element size log2 the SIMD vector slots in the mask `a` agree on,
+/// those in `b` being one size wider.
+fn vec_size(a: u8, b: u8, ops: &[Opnd]) -> Option<u8> {
     let mut size = None;
-    for (_, o) in ops.iter().enumerate().filter(|&(i, _)| a >> i & 1 != 0) {
+    for (i, o) in ops.iter().enumerate() {
+        let wider = u8::from(b >> i & 1 != 0);
+        if a >> i & 1 == 0 && wider == 0 {
+            continue;
+        }
         let Opnd::VecReg { size: s, .. } = *o else {
             return None;
         };
+        let s = s.checked_sub(wider)?;
         if size.is_some_and(|k| k != s) {
             return None;
         }
         size = Some(s);
     }
     size
+}
+
+/// The element size log2 of a vector or scalar SIMD&FP operand.
+fn elem_size(o: Opnd) -> Option<u8> {
+    match o {
+        Opnd::VecReg { size, .. } | Opnd::VScalar { size, .. } => Some(size),
+        Opnd::VReg { is_d, .. } => Some(2 + u8::from(is_d)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

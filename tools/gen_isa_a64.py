@@ -503,6 +503,25 @@ SVE_FP_PAIRS = {
 
 # An SVE register operand: the field name, an element-size suffix, and a
 # governing predicate's qualifier.
+# The sqrshrun rows are shipped with sqrshrn's opcode (10011, not 10001), the
+# vector uqshrn rows without U (bit 29), and the vector sqxtun rows with
+# sqxtn's word.
+for _t, _ops in (('B', 'Bd, Hn'), ('H', 'Hd, Sn'), ('S', 'Sd, Dn'), ('8B', 'Vd.8B, Vn.8H'),
+                 ('4H', 'Vd.4H, Vn.4S'), ('2S', 'Vd.2S, Vn.2D')):
+    _hi = '01111111' if len(_t) == 1 else '00101111'
+    DB_FIXES[(f'sqrshrun {_ops}, #n', f'{_hi}|0|immh:4|immb:3|10011|1|Rn|Rd')] = (
+        None, f'{_hi}|0|immh:4|immb:3|10001|1|Rn|Rd')
+for _ops in ('Vx.16B, Vn.8H', 'Vx.8H, Vn.4S', 'Vx.4S, Vn.2D'):
+    DB_FIXES[(f'sqrshrun2 {_ops}, #n', '01101111|0|immh:4|immb:3|10011|1|Rn|Rx')] = (
+        None, '01101111|0|immh:4|immb:3|10001|1|Rn|Rx')
+for _m, _q, _rd in (('uqshrn', '0', 'Rd'), ('uqshrn2', '1', 'Rx')):
+    _v = 'Vx' if _rd == 'Rx' else 'Vd'
+    DB_FIXES[(f'{_m} {_v}.ta, Vn.tb, #n', f'0{_q}001111|0|immh:4|immb:3|10010|1|Rn|{_rd}')] = (
+        None, f'0{_q}101111|0|immh:4|immb:3|10010|1|Rn|{_rd}')
+    _m = _m.replace('uqshrn', 'sqxtun')
+    DB_FIXES[(f'{_m} {_v}.ta, Vn.tb', f'0{_q}001110|sz|10000|10100|10|Rn|{_rd}')] = (
+        None, f'0{_q}101110|sz|10000|10010|10|Rn|{_rd}')
+
 SVE_REG = re.compile(
     r'([ZP](?:da|dn|dm|[dnmgatk]))(?:\.(ta|tb|t|[BHSDQ]))?(\[#idx\])?(/MZ|/M|/Z)?')
 
@@ -715,7 +734,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
-        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|\d+[BHSD])', t)):
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSD])', t)):
             # A SIMD vector register: the form's arrangement, its Q the base
             # word's bit 30, or a fixed one.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
@@ -724,14 +743,41 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 return ('residual', f'vector register field {fname} not a 5-bit field')
             consumed.add(fname)
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
-            if m.group(2) == 't':
+            if m.group(2) in ('t', 'ta'):
                 ops.append(f'Vt({"true" if base >> 30 & 1 else "false"})')
                 t_ops.append(i)
+            elif m.group(2) == 'tb':
+                ops.append('Vt(false)')
+                tb_ops.append(i)
             else:
                 size, q = vec_arrangement(m.group(2))
                 if size is None:
                     return ('residual', f'arrangement {m.group(2)}')
                 ops.append(f'Vec({size}, {"true" if q else "false"})')
+            i += 1
+            continue
+        if asimd and t in ('#n', '#bits', '#fbits') and (
+                sm := re.fullmatch(r'ASimd(SHL|ShiftPImm|ShiftNImm|SHRN|FBitsHBImm)\((\w+), (\w+)\)', im)):
+            # immh:immb, the element size and the shift: `esize + n` left,
+            # `2 * esize - n` right or for the fraction bits. The size is the
+            # narrow operand's, fixed or the form's (`sz`); the fraction bits'
+            # is given in bits.
+            if fl.get('immh') != (4, 19) or fl.get('immb') != (3, 16):
+                return ('residual', 'shift immediate not immh:immb')
+            consumed.update(('immh', 'immb'))
+            ops.append('Imm')
+            left = 'true' if sm.group(1) in ('SHL', 'ShiftPImm') else 'false'
+            size = sm.group(3)
+            if sm.group(1) == 'FBitsHBImm':
+                size = str({'16': 1, '32': 2, '64': 3}.get(size, 'x'))
+            if size == 'sz':
+                fields.append(f'VecShiftImm {{ op: {i}, vop: VOP, left: {left} }}')
+            else:
+                vop = next((k for k, o in enumerate(ops)
+                            if re.fullmatch(rf'(Fpr|Vec)\({size}(, \w+)?\)', o)), None)
+                if vop is None:
+                    return ('residual', 'no operand of the shift\'s element size')
+                fields.append(f'VecShiftImm {{ op: {i}, vop: {vop}, left: {left} }}')
             i += 1
             continue
         if sve and t == '#imm' and im.startswith('SveShiftImm7') and t_ops:
@@ -1054,28 +1100,52 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         mask = meta.get('t') or ('BHSDQ' if dup_q else 'BHSD')
         fields.append(f'SveSizeAgree {{ a: 0b{sum(1 << k for k in t_ops):b}, '
                       f'sizes: 0b{sum(1 << k for k, c in enumerate(mask) if c != "~"):04b} }}')
-    elif asimd and t_ops:
-        # The arrangements the row lists, all of its Q; with an sz field the
-        # element size is the field (less 2 for a one-bit single / double
-        # one), else the row has one.
-        q = base >> 30 & 1
-        arr = [vec_arrangement(a) for a in (meta.get('t') or '').split()]
-        if not arr or any(sz is None or aq != q for sz, aq in arr):
-            return ('residual', 'arrangements not of the row\'s Q')
-        sizes = sorted({sz for sz, _ in arr})
+    elif asimd and (t_ops or tb_ops):
+        # The arrangements the row lists: `t` of one Q, the row's, or `ta`.`tb`
+        # pairs, one of them one size wider, each of one Q. The element size
+        # is the narrow one's: the sz field (less 2 for a one-bit single /
+        # double one), the shift immediate's, or the row's one.
+        pairs = meta.get('tatb') or meta.get('t') or ''
+        if tb_ops:
+            arr = [tuple(vec_arrangement(x) for x in p.split('.')) for p in pairs.split()]
+            if not arr or any(len(p) != 2 or None in (p[0][0], p[1][0]) for p in arr):
+                return ('residual', 'arrangement pairs')
+            qa, qb = {p[0][1] for p in arr}, {p[1][1] for p in arr}
+            delta = {p[1][0] - p[0][0] for p in arr}
+            if len(qa) != 1 or len(qb) != 1 or delta not in ({1}, {-1}):
+                return ('residual', 'arrangement pairs not of one Q and one widening')
+            for slots, (sq,) in ((t_ops, qa), (tb_ops, qb)):
+                for k in slots:
+                    ops[k] = f'Vt({"true" if sq else "false"})'
+            narrow, wide = (t_ops, tb_ops) if delta == {1} else (tb_ops, t_ops)
+            sizes = sorted({min(p[0][0], p[1][0]) for p in arr})
+        else:
+            q = base >> 30 & 1
+            arr = [vec_arrangement(a) for a in pairs.split()]
+            if not arr or any(sz is None or aq != q for sz, aq in arr):
+                return ('residual', 'arrangements not of the row\'s Q')
+            narrow, wide = t_ops, []
+            sizes = sorted({sz for sz, _ in arr})
+        a, b = sum(1 << k for k in narrow), sum(1 << k for k in wide)
+        shifted = any('vop: VOP' in f for f in fields)
+        fields = [f.replace('vop: VOP', f'vop: {narrow[0]}') for f in fields]
         if 'sz' in fl:
             width, shift = fl['sz']
             bias = 2 if width == 1 else 0
             if width not in (1, 2) or any(not 0 <= sz - bias < 1 << width for sz in sizes):
                 return ('residual', 'sizes outside the sz field')
             consumed.add('sz')
-            fields.append(f'VecSize {{ a: 0b{sum(1 << k for k in t_ops):b}, shift: {shift}, '
-                          f'bias: {bias}, sizes: 0b{sum(1 << k for k in sizes):04b} }}')
-        elif len(sizes) == 1:
-            for k in t_ops:
+        elif shifted:
+            width, shift = 0, 0
+        elif len(sizes) == 1 and not wide:
+            for k in narrow:
                 ops[k] = f'Vec({sizes[0]}, {"true" if q else "false"})'
+            width = None
         else:
             return ('residual', 'arrangements without an sz field')
+        if width is not None:
+            fields.append(f'VecSize {{ a: 0b{a:b}, b: 0b{b:b}, shift: {shift}, width: {width}, '
+                          f'sizes: 0b{sum(1 << k for k in sizes):04b} }}')
     elif t_ops or tb_ops:
         return ('residual', 'a .t operand without an sz field')
     left = set(fl) - consumed - {'n', 'sop'}
@@ -1134,7 +1204,7 @@ def load_rows(db):
             # The vector-length and element-count rows read the GP model.
             sve = not gp and not asimd and not SVE_SCALAR_ROW(inst)
             meta = {'sve': sve, 'asimd': asimd, 't': SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
-                    'ta': it.get('ta'), 'tb': it.get('tb')}
+                    'ta': it.get('ta'), 'tb': it.get('tb'), 'tatb': it.get('ta.tb')}
             if inst in EXCLUDED_ROWS or UNDEFINED_ROW(inst):
                 continue
             fi, fo = DB_FIXES.get((inst, op), (None, None))

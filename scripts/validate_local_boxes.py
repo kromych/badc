@@ -213,6 +213,11 @@ GATING_DEMOS = (
     # ELF/Mach-O/PE; locks in bitfield storage units (6.7.2.1p11),
     # <inttypes.h> PRI/SCN, and the Win64 16-byte-aligned jmp_buf.
     ("demos/tinycc/smoke.py", ALL),
+    # The C3 language compiler (no-LLVM C backend, 107 TUs) built and
+    # self-linked with badc at -O0 and -O --verify-ssa across all five
+    # targets; checks utest, byte-for-byte C-emission parity over test/unit,
+    # and a full badc -> c3c -> badc compile/link/run of ~2,100+ C3 unit tests.
+    ("demos/c3/smoke.py", ALL),
     # POSIX libc surface no other demo here spells (fork/execvp/waitpid,
     # glob, dirname, open_memstream, strtold) and file-scope compound
     # literals. Exits 2 on Windows.

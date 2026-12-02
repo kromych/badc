@@ -378,3 +378,12 @@ Launches user-mode NT-native programs (e.g. `nt_hello`) through a transacted
 `SEC_IMAGE` section and waits up to two seconds on a named event the child
 signals. Builds in both UNICODE (`wmain`, `__wgetmainargs`) and ANSI (`main`,
 `__getmainargs`) modes from the same source; `#define USE_UNICODE` selects.
+
+## c3/
+
+The [C3](https://c3-lang.org/) language compiler (`c3c`, no-LLVM C-backend
+build, 107 C translation units including `miniz` and `xz-embedded`). Builds
+and self-links `c3c` directly with badc at `-O0` and `-O --verify-ssa` across
+all five targets, runs `c3c utest`, verifies byte-for-byte C-emission parity
+across the upstream `test/unit` corpus, and compiles, links, and executes the
+emitted C3 unit suite (~2,100+ tests) with badc. See [`c3/README.md`](./c3/README.md).

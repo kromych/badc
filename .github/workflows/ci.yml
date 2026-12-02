@@ -1791,6 +1791,41 @@ jobs:
       - name: nasm smoke (build + golden test suite)
         run: python demos/nasm/smoke.py
 
+  c3:
+    needs: build
+    # Build the C3 compiler (c3c, no-LLVM C backend, 107 C units) with badc at
+    # -O0 and -O --verify-ssa, verify utest and byte-for-byte C-emission parity
+    # over test/unit, and compile/link/run the emitted C3 unit suite with badc.
+    name: c3 (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, label: macos-arm64 }
+          - { os: ubuntu-latest, label: ubuntu-x64 }
+          - { os: ubuntu-24.04-arm, label: ubuntu-arm64 }
+          - { os: windows-latest, label: windows-x64 }
+          - { os: windows-11-arm, label: windows-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: badc from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: badc-${{ matrix.os }}
+          path: target/release
+      - name: mark badc executable
+        shell: bash
+        run: chmod +x target/release/badc*
+      - name: c3 setup (fetch source)
+        run: python demos/c3/setup.py
+      - name: c3 smoke (build + utest + C-backend parity + unit suite)
+        run: python demos/c3/smoke.py
+
   nasm-selfhost:
     needs: build
     # Self-hosting cross-check on the POSIX targets: build CPython and nasm

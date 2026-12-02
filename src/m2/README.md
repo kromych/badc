@@ -41,9 +41,10 @@ frontend automatically per file extension:
 - `.mod`, `.MOD`, `.m2`, `.M2`, `.mi`, `.MI` -> Modula-2 program or
   implementation module.
 - `.def`, `.DEF`, `.md`, `.MD` -> Modula-2 `DEFINITION MODULE`,
-  `DEFINITION MODULE FOR "C"`, or `FOREIGN MODULE` when the first non-comment
-  keyword is `DEFINITION` or `FOREIGN` (Windows PE `.def` module-definition
-  files remain linker objects and Markdown `.md` files are unaffected).
+  `DEFINITION MODULE FOR "C"`, `DEFINITION MODULE [2]` / `["C"]`, or
+  `FOREIGN MODULE` when the first non-comment keyword is `DEFINITION` or
+  `FOREIGN` (Windows PE `.def` module-definition files remain linker objects
+  and Markdown `.md` files are unaffected).
 - `-x <lang>` overrides the extension for following inputs (`-x c`,
   `-x modula2`, `-x modula2-pim`, `-x none`).
 
@@ -72,6 +73,7 @@ badc --shared -O helper.c M2Lib.mod -o libmixed.so
 # Mixed C and Modula-2 in --interp, --jit, or native executables
 badc --interp helper.c CBridge.def Main.mod
 badc --jit -O c_main.c M2Lib.def M2Lib.mod arg1
+badc --jit -O helper.o -L ./lib -lextra CBridge.def Main.mod
 badc -O helper.c libextra.a CBridge.def Main.mod -o app && ./app
 badc -O c_main.c M2Lib.o -o c_app && ./c_app
 
@@ -263,18 +265,23 @@ both `FROM Storage IMPORT ALLOCATE, DEALLOCATE` and custom allocators).
 
 ### Calling C from Modula-2
 
-A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax), or
-`FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE` binds
-its declared procedures directly to external C-ABI symbols of the same unmangled
-name. Foreign C procedures also support trailing `...` variadic parameters
-(applying C default argument promotion of `REAL` to `LONGREAL`), discarding
-return values in statement position, and passing `ARRAY OF CHAR` as a raw C
-pointer without a hidden `HIGH` parameter:
+A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax),
+`DEFINITION MODULE [2]` / `["C"]` / `["StdCall"]` (XDS C-binding header syntax),
+or `FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE`
+binds its declared procedures directly to external C-ABI symbols of the same
+unmangled name. XDS language tags are also accepted on `PROCEDURE [...]`,
+procedural types, and `IMPLEMENTATION MODULE [...]`, alongside XDS read-only
+export/parameter markers (`VAR x-: T;`, `x-: T`) and variadic `SEQ x: BYTE`
+parameters. Foreign C procedures also support trailing `...` (or `SEQ x: BYTE`)
+variadic parameters (applying C default argument promotion of `REAL` to
+`LONGREAL`), discarding return values in statement position, and passing
+`ARRAY OF CHAR` as a raw C pointer without a hidden `HIGH` parameter:
 
 ```modula2
-DEFINITION MODULE FOR "C" CBridge;
-PROCEDURE c_mul_add(a, b, c: INTEGER): INTEGER;
-PROCEDURE printf(fmt: ARRAY OF CHAR; ...): INTEGER;
+DEFINITION MODULE [2] CBridge;
+FROM SYSTEM IMPORT int, size_t, BYTE;
+PROCEDURE [2] c_mul_add(a-, b-, c-: int): int;
+PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
 END CBridge.
 ```
 
@@ -294,13 +301,21 @@ int main(void) { return M2Lib__Accum(12); }
 ### Running and Linking Mixed Builds
 
 Pass `.c` and `.mod`/`.def` files together under `--interp`, `--jit`, or native
-linking. Precompiled `.o`, `.a`, and `-l`/`-L` inputs are supported in native
-executable links across all five targets:
+linking. Precompiled `.o`, `.a`, `.dylib`/`.so`/`.dll`, `.s`/`.S`, and `-l`/`-L`
+inputs work in both `--jit` (opening shared libraries directly in-process via
+`Program::add_runtime_dylib`, or linking objects/archives/assembly into a
+temporary host shared library and running `main` in-process with `.init_array`
+/ `.fini_array` hooks) and native executable/shared links across all five
+targets:
 
 ```sh
 # In-process interpreter or JIT (Modula-2 main + C helper, or C main + Modula-2 lib)
 badc --interp helper.c CBridge.def Main.mod
 badc --jit -O c_main.c M2Lib.def M2Lib.mod
+
+# In-process JIT with precompiled objects, archives, shared libraries, and -L/-l
+badc --jit -O helper.o -L ./lib -lextra CBridge.def Main.mod
+badc --jit -O c_main.o M2Lib.def M2Lib.mod
 
 # Standalone Modula-2 object linked with C
 badc -c -O M2Lib.mod -o M2Lib.o
@@ -343,7 +358,8 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 ### Modules and Visibility
 
 - Program `MODULE`, `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"`,
-  `FOREIGN MODULE`, `IMPLEMENTATION MODULE`, and nested local `MODULE` blocks.
+  `DEFINITION MODULE [2]` / `["C"]` (XDS), `FOREIGN MODULE` (MOCKA),
+  `IMPLEMENTATION MODULE`, and nested local `MODULE` blocks.
 - Qualified `IMPORT M` (including self-import `IMPORT M` inside `MODULE M`),
   unqualified `FROM M IMPORT ...` (importing an enumeration type brings its
   enumerators into scope), enum type aliases in `DEFINITION MODULE` and local
@@ -527,7 +543,9 @@ Composite and user-defined types:
   - Types: `ADDRESS`, `WORD`, `WORD32`, `WORD64`, `BYTE`, `LOC`, `PROCESS`,
     `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `CARDINAL8`,
     `CARDINAL16`, `CARDINAL32`, `CARDINAL64`, `BITSET8`, `BITSET16`,
-    `BITSET32`, `BITSET64`, `REAL32`, `REAL64`, `COMPLEX32`, `COMPLEX64`.
+    `BITSET32`, `BITSET64`, `REAL32`, `REAL64`, `COMPLEX32`, `COMPLEX64`, plus
+    XDS C-interop aliases `int`, `unsigned`, `size_t`, `INT8`/`16`/`32`/`64`,
+    `CARD8`/`16`/`32`/`64`, `SET8`/`16`/`32`, and `BOOL8`/`16`/`32`.
   - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
     aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
     `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
@@ -562,8 +580,9 @@ Composite and user-defined types:
   implemented.
 - **Set width cap**: `SET OF T` and `PACKEDSET OF T` (including `SYSTEM.ROTATE`
   and `SYSTEM.SHIFT`) support ordinal base ranges up to 65,536 elements.
-- **Precompiled binary inputs in `--interp` / `--jit`**: mixing `.c` and
-  Modula-2 sources works in `--interp`, `--jit`, and native linking, whereas
-  precompiled `.o`, `.a`, and `-l` inputs require native executable linking.
+- **Precompiled binary inputs in `--interp`**: mixing `.c` and Modula-2
+  sources works in `--interp`, `--jit`, and native linking, and precompiled
+  `.o`, `.a`, `.dylib`/`.so`/`.dll`, `.s`/`.S`, and `-l`/`-L` inputs work in
+  both `--jit` and native linking; `--interp` executes pure SSA sources only.
 - **ISO Parts 2 and 3**: generic modules (ISO/IEC 10514-2) and object-oriented
   extensions (ISO/IEC 10514-3) are not implemented.

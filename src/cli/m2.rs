@@ -187,7 +187,7 @@ fn select_dialect(cli: &Cli, sources: &[String]) -> Dialect {
     dialect
 }
 
-pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
+pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let mut m2_sources: Vec<String> = Vec::new();
     let mut non_m2_sources: Vec<String> = Vec::new();
     let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
@@ -201,17 +201,17 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
     }
     let has_c_sources = !non_m2_sources.is_empty();
-    let has_binary_inputs =
-        !inputs.objects.is_empty() || !inputs.archives.is_empty() || !inputs.shared_libs.is_empty();
+    let has_objects_or_archives = !inputs.objects.is_empty() || !inputs.archives.is_empty();
+    let has_binary_inputs = has_objects_or_archives || !inputs.shared_libs.is_empty();
     let has_asm = non_m2_sources
         .iter()
         .any(|s| cli.front.source_kind(s).is_asm());
     let has_mixed = has_c_sources || has_binary_inputs;
 
     let in_process = matches!(cli.mode, Mode::Interp | Mode::Jit);
-    if in_process && (has_binary_inputs || has_asm) {
+    if cli.mode == Mode::Interp && (has_binary_inputs || has_asm) {
         eprint_diagnostic(
-            "badc: error: mixing Modula-2 with assembly, object, archive, or library inputs requires native linking",
+            "badc: error: mixing Modula-2 with assembly, object, archive, or library inputs requires --jit or native linking",
         );
         std::process::exit(1);
     }
@@ -245,7 +245,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         std::process::exit(1);
     }
 
-    let dialect = select_dialect(cli, &m2_sources);
+    let dialect = select_dialect(&cli, &m2_sources);
     let use_stdlib = !cli.front.m2_no_stdlib;
     let parse_opts = ParseOptions {
         dialect,
@@ -438,7 +438,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     if cli.syntax_only {
         if has_c_sources {
             inputs.sources = non_m2_sources;
-            super::objects::check_syntax(cli, &inputs, stdin);
+            super::objects::check_syntax(&cli, &inputs, stdin);
         }
         return;
     }
@@ -456,7 +456,27 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
 
     if in_process {
-        let (primary_prog, extra_progs) = if non_m2_sources.is_empty() {
+        if cli.mode == Mode::Jit && (has_objects_or_archives || has_asm) {
+            run_jit_linked(
+                cli,
+                inputs,
+                stdin,
+                program,
+                &primary_path,
+                main_loaded.as_ref().map(|m| m.path.as_str()),
+                non_m2_sources,
+                &old_to_new,
+                &prog_args,
+            );
+        }
+
+        let (mut primary_prog, mut extra_progs) = if non_m2_sources.is_empty() {
+            if program.entry_name.is_none() {
+                eprint_diagnostic(
+                    "badc: error: no main() entry point defined across C and Modula-2 inputs",
+                );
+                std::process::exit(1);
+            }
             (program, Vec::new())
         } else {
             let run_macro = match cli.mode {
@@ -532,12 +552,38 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
             (primary, extras)
         };
 
+        if cli.mode == Mode::Jit && !inputs.shared_libs.is_empty() {
+            let jit_dylibs: Vec<(String, String)> = inputs
+                .shared_libs
+                .iter()
+                .zip(&inputs.shared_lib_paths)
+                .enumerate()
+                .map(|(idx, (lib, raw_path))| {
+                    let path = if raw_path.ends_with(".tbd") {
+                        lib.soname.clone()
+                    } else {
+                        std::path::absolute(Path::new(raw_path))
+                            .unwrap_or_else(|_| PathBuf::from(raw_path))
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    (format!("__badc_m2_jit_dylib_{idx}"), path)
+                })
+                .collect();
+            for (name, path) in &jit_dylibs {
+                primary_prog.add_runtime_dylib(name.clone(), path.clone());
+                for extra in &mut extra_progs {
+                    extra.add_runtime_dylib(name.clone(), path.clone());
+                }
+            }
+        }
+
         let make_sources = |target: badc::Target, extras: Vec<badc::Program>| {
             let run_macro = match cli.mode {
                 Mode::Jit => "__BADC_JIT__",
                 _ => "__BADC_INTERP__",
             };
-            let base = super::native_link::embedded_compile_options(cli, "on-demand.c");
+            let base = super::native_link::embedded_compile_options(&cli, "on-demand.c");
             let mut defines = vec![(run_macro.to_string(), "1".to_string())];
             defines.extend(base.defines.iter().cloned());
             OnDemandSources::new(target, base.with_defines(defines))
@@ -643,7 +689,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         }
         if has_c_sources {
             inputs.sources = non_m2_sources;
-            super::objects::compile_objects(cli, &inputs, stdin);
+            super::objects::compile_objects(&cli, &inputs, stdin);
         }
         return;
     }
@@ -666,7 +712,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
             .unwrap_or_else(|| String::from("modula2"));
         inputs.sources = non_m2_sources;
         super::objects::build_archive_with_prebuilt(
-            cli,
+            &cli,
             &inputs,
             stdin,
             vec![(format!("{base}.o"), bytes)],
@@ -723,7 +769,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
             inputs.sources = non_m2_sources;
             inputs.ordered = remapped;
             super::native_link::link_image_with_prebuilt(
-                cli,
+                &cli,
                 inputs,
                 stdin,
                 vec![m2_obj],
@@ -766,5 +812,291 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         "badc: error: mode {} is not supported for Modula-2 inputs",
         cli.mode.flag_name()
     ));
+    std::process::exit(1);
+}
+
+/// Link Modula-2 together with precompiled `.o` / `.a` / `.s` / shared-library
+/// inputs into a temporary host shared library, load it in-process, and invoke
+/// its `main(argc, argv)`. On POSIX the temporary file is unlinked immediately
+/// after `dlopen` so no files leak even when the program terminates via `HALT`
+/// / `exit`.
+#[allow(clippy::too_many_arguments)]
+fn run_jit_linked(
+    mut cli: Cli,
+    mut inputs: Inputs,
+    stdin: &StdinSource,
+    program: badc::Program,
+    primary_path: &str,
+    main_path: Option<&str>,
+    non_m2_sources: Vec<String>,
+    old_to_new: &[Option<usize>],
+    prog_args: &[String],
+) -> ! {
+    let mut reloc_opts = cli
+        .codegen
+        .relocatable_options(cli.front.optimize, true, &cli.front.diag);
+    reloc_opts.pic = true;
+    reloc_opts.pie = false;
+    reloc_opts.dump_ssa = cli.codegen.dump_ssa;
+    if cli.codegen.verify_ssa {
+        reloc_opts = reloc_opts.with_verify_ssa();
+    }
+    let bytes = match emit_native_with_options(&program, cli.target, reloc_opts) {
+        Ok(b) => b,
+        Err(e) => {
+            eprint_diagnostic(format!("badc: error: {e}"));
+            std::process::exit(1);
+        }
+    };
+    let mut m2_obj = match parse_native_elf(&bytes) {
+        Ok(o) => o,
+        Err(e) => {
+            eprint_diagnostic(format!("badc: error: parse Modula-2 object: {e}"));
+            std::process::exit(1);
+        }
+    };
+    m2_obj.source = primary_path.to_string();
+
+    let mut remapped = Vec::with_capacity(inputs.ordered.len());
+    for item in core::mem::take(&mut inputs.ordered) {
+        match item {
+            LinkInput::Source(old_idx) => {
+                if let Some(new_idx) = old_to_new.get(old_idx).copied().flatten() {
+                    remapped.push(LinkInput::Source(new_idx));
+                }
+            }
+            other => remapped.push(other),
+        }
+    }
+    let default_stem = main_path
+        .map(String::from)
+        .or_else(|| non_m2_sources.first().cloned())
+        .unwrap_or_else(|| primary_path.to_string());
+    inputs.sources = non_m2_sources;
+    inputs.ordered = remapped;
+    if !cli.freestanding && cli.target.binary_format() != BinaryFormat::Elf {
+        inputs.target_libc = Some(badc::TargetCLibrary::new(cli.target));
+    }
+    for (lib, raw_path) in inputs.shared_libs.iter_mut().zip(&inputs.shared_lib_paths) {
+        if raw_path.ends_with(".tbd") {
+            continue;
+        }
+        let abs =
+            std::path::absolute(Path::new(raw_path)).unwrap_or_else(|_| PathBuf::from(raw_path));
+        if cli.target.binary_format() != BinaryFormat::Pe && !lib.soname.starts_with('/') {
+            lib.soname = abs.to_string_lossy().into_owned();
+        }
+    }
+
+    static JIT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = JIT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ext = cli.target.binary_format().shared_lib_ext();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "badc_m2_jit_{}_{}.{}",
+        std::process::id(),
+        seq,
+        ext
+    ));
+
+    cli.mode = Mode::SharedLibrary;
+    cli.output_path = Some(tmp_path.clone());
+    cli.quiet = true;
+    cli.link.export_all = true;
+    cli.link.export_data = true;
+    if !cli.link.required.iter().any(|s| s == "main") {
+        cli.link.required.push(String::from("main"));
+    }
+
+    let mut prebuilt = vec![m2_obj];
+    let run_init_arrays = cli.target.binary_format() != BinaryFormat::Elf;
+    let entry_sym = if run_init_arrays {
+        const TRAMPOLINE_SRC: &str = "\
+typedef void (*__badc_fn)(void);\n\
+extern __badc_fn __init_array_start[];\n\
+extern __badc_fn __init_array_end[];\n\
+extern __badc_fn __fini_array_start[];\n\
+extern __badc_fn __fini_array_end[];\n\
+extern int main(int argc, char **argv);\n\
+int __badc_m2_jit_entry(int argc, char **argv) {\n\
+    for (__badc_fn *p = __init_array_start; p < __init_array_end; ++p) {\n\
+        if (*p) (*p)();\n\
+    }\n\
+    int rc = main(argc, argv);\n\
+    for (__badc_fn *p = __fini_array_end; p > __fini_array_start; ) {\n\
+        --p;\n\
+        if (*p) (*p)();\n\
+    }\n\
+    return rc;\n\
+}\n";
+        let copts = badc::CompileOptions::default().with_no_entry_point(true);
+        let tramp_prog =
+            match Compiler::with_options(TRAMPOLINE_SRC.to_string(), cli.target, copts).compile() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprint_error("", &e);
+                    std::process::exit(1);
+                }
+            };
+        let mut tramp_opts =
+            cli.codegen
+                .relocatable_options(cli.front.optimize, true, &cli.front.diag);
+        tramp_opts.pic = true;
+        tramp_opts.pie = false;
+        let tramp_bytes = match emit_native_with_options(&tramp_prog, cli.target, tramp_opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        };
+        let mut tramp_obj = match parse_native_elf(&tramp_bytes) {
+            Ok(o) => o,
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: parse JIT entry trampoline: {e}"));
+                std::process::exit(1);
+            }
+        };
+        tramp_obj.source = String::from("<jit-entry>");
+        prebuilt.push(tramp_obj);
+        c"__badc_m2_jit_entry"
+    } else {
+        c"main"
+    };
+
+    super::native_link::link_image_with_prebuilt(
+        &cli,
+        inputs,
+        stdin,
+        prebuilt,
+        Some(&default_stem),
+    );
+    exec_linked_jit_image(&tmp_path, entry_sym, prog_args)
+}
+
+#[cfg(unix)]
+fn exec_linked_jit_image(path: &Path, entry_sym: &std::ffi::CStr, prog_args: &[String]) -> ! {
+    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+    use std::io::Write;
+
+    const RTLD_NOW: c_int = 2;
+    unsafe extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+        fn dlerror() -> *const c_char;
+    }
+
+    let c_path = match CString::new(path.to_string_lossy().as_bytes()) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            eprint_diagnostic("badc: error: temporary JIT library path contains NUL byte");
+            std::process::exit(1);
+        }
+    };
+    let handle = unsafe { dlopen(c_path.as_ptr(), RTLD_NOW) };
+    let _ = std::fs::remove_file(path);
+    if handle.is_null() {
+        let detail = unsafe {
+            let err = dlerror();
+            if err.is_null() {
+                String::from("dlopen failed")
+            } else {
+                CStr::from_ptr(err).to_string_lossy().into_owned()
+            }
+        };
+        eprint_diagnostic(format!("badc: error: JIT load failed: {detail}"));
+        std::process::exit(1);
+    }
+
+    let sym = unsafe { dlsym(handle, entry_sym.as_ptr()) };
+    if sym.is_null() {
+        unsafe {
+            dlclose(handle);
+        }
+        eprint_diagnostic("badc: error: no main() entry point defined across inputs");
+        std::process::exit(1);
+    }
+
+    let mut c_args: Vec<CString> = Vec::with_capacity(prog_args.len());
+    for arg in prog_args {
+        c_args.push(CString::new(arg.as_str()).unwrap_or_else(|_| CString::default()));
+    }
+    let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+    argv.push(std::ptr::null());
+
+    type MainFn = extern "C" fn(c_int, *const *const c_char) -> c_int;
+    let main_fn: MainFn = unsafe { core::mem::transmute::<*mut c_void, MainFn>(sym) };
+    let rc = main_fn(c_args.len() as c_int, argv.as_ptr());
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        dlclose(handle);
+    }
+    std::process::exit(rc);
+}
+
+#[cfg(windows)]
+fn exec_linked_jit_image(path: &Path, entry_sym: &std::ffi::CStr, prog_args: &[String]) -> ! {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::io::Write;
+
+    unsafe extern "system" {
+        fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(handle: *mut c_void) -> c_int;
+        fn GetProcAddress(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    let c_path = match CString::new(path.to_string_lossy().as_bytes()) {
+        Ok(s) => s,
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            eprint_diagnostic("badc: error: temporary JIT library path contains NUL byte");
+            std::process::exit(1);
+        }
+    };
+    let handle = unsafe { LoadLibraryA(c_path.as_ptr()) };
+    if handle.is_null() {
+        let err = std::io::Error::last_os_error();
+        let _ = std::fs::remove_file(path);
+        eprint_diagnostic(format!("badc: error: JIT load failed: {err}"));
+        std::process::exit(1);
+    }
+
+    let sym = unsafe { GetProcAddress(handle, entry_sym.as_ptr()) };
+    if sym.is_null() {
+        unsafe {
+            FreeLibrary(handle);
+        }
+        let _ = std::fs::remove_file(path);
+        eprint_diagnostic("badc: error: no main() entry point defined across inputs");
+        std::process::exit(1);
+    }
+
+    let mut c_args: Vec<CString> = Vec::with_capacity(prog_args.len());
+    for arg in prog_args {
+        c_args.push(CString::new(arg.as_str()).unwrap_or_else(|_| CString::default()));
+    }
+    let mut argv: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+    argv.push(std::ptr::null());
+
+    type MainFn = extern "C" fn(c_int, *const *const c_char) -> c_int;
+    let main_fn: MainFn = unsafe { core::mem::transmute::<*mut c_void, MainFn>(sym) };
+    let rc = main_fn(c_args.len() as c_int, argv.as_ptr());
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    unsafe {
+        FreeLibrary(handle);
+    }
+    let _ = std::fs::remove_file(path);
+    std::process::exit(rc);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn exec_linked_jit_image(path: &Path, _entry_sym: &std::ffi::CStr, _prog_args: &[String]) -> ! {
+    let _ = std::fs::remove_file(path);
+    eprint_diagnostic(
+        "badc: error: --jit with precompiled objects or archives is unsupported on this host",
+    );
     std::process::exit(1);
 }

@@ -349,6 +349,8 @@ fn ingest_linker_input(
         return Ok(());
     };
     inputs.shared_libs.push(lib);
+    #[cfg(feature = "modula2")]
+    inputs.shared_lib_paths.push(path.to_string());
     inputs
         .ordered
         .push(LinkInput::Shared(inputs.shared_libs.len() - 1));
@@ -456,6 +458,8 @@ pub(crate) struct Inputs {
     /// only `--jit` / `--interp` have one.
     pub(crate) prog_args_start: usize,
     pub(crate) shared_libs: Vec<badc::SharedLibrary>,
+    #[cfg(feature = "modula2")]
+    pub(crate) shared_lib_paths: Vec<String>,
     pub(crate) target_libc: Option<badc::TargetCLibrary>,
 }
 
@@ -504,6 +508,14 @@ impl Inputs {
         // Program argv is consumed only by --jit / --interp; every other
         // mode links or preprocesses its inputs and has no argv tail.
         let takes_prog_args = matches!(cli.mode, Mode::Jit | Mode::Interp);
+        #[cfg(feature = "modula2")]
+        let m2_jit_links = cli.mode == Mode::Jit
+            && cli.positional[..inputs_end]
+                .iter()
+                .skip(1)
+                .any(|a| cli.front.source_kind(a).is_modula2());
+        #[cfg(not(feature = "modula2"))]
+        let m2_jit_links = false;
         let mut markers = cli.link.markers.iter().peekable();
         let mut whole = false;
         let mut take_markers = |upto: usize, named: &mut Vec<Named>, whole: &mut bool| {
@@ -532,7 +544,9 @@ impl Inputs {
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
-                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args => InputKind::Shared,
+                "so" | "dylib" | "tbd" | "dll" if !takes_prog_args || m2_jit_links => {
+                    InputKind::Shared
+                }
                 "a" | "lib" => InputKind::Archive,
                 // In --jit / --interp the first unrecognized entry starts the
                 // program's argv (`badc --jit foo.c arg1 arg2`).
@@ -592,6 +606,8 @@ impl Inputs {
             named,
             prog_args_start,
             shared_libs: Vec::new(),
+            #[cfg(feature = "modula2")]
+            shared_lib_paths: Vec::new(),
             target_libc: None,
         }
     }
@@ -613,8 +629,18 @@ impl Inputs {
         }
         search_paths.extend(super::paths::pe_lib_env_paths(cli.target));
         // `--jit` and `--interp` run against the process's C library and link
-        // nothing else: a part of it passes, any other library is refused.
-        let in_process = matches!(cli.mode, Mode::Jit | Mode::Interp);
+        // nothing else for C-only runs: a part of it passes, any other library
+        // is refused. Modula-2 `--jit` runs resolve user libraries so prebuilt
+        // archives and shared libraries can be loaded in-process.
+        #[cfg(feature = "modula2")]
+        let m2_jit_links = cli.mode == Mode::Jit
+            && self
+                .sources
+                .iter()
+                .any(|s| cli.front.source_kind(s).is_modula2());
+        #[cfg(not(feature = "modula2"))]
+        let m2_jit_links = false;
+        let in_process = matches!(cli.mode, Mode::Jit | Mode::Interp) && !m2_jit_links;
         let refuse = |what: String| -> ! {
             eprintln!(
                 "badc: error: {} links no library but the C library's: {what}",
@@ -640,7 +666,10 @@ impl Inputs {
                     continue;
                 }
             };
-            if in_process && !cli.freestanding && c_library_part(&name, cli.target) {
+            if (in_process || m2_jit_links)
+                && !cli.freestanding
+                && c_library_part(&name, cli.target)
+            {
                 continue;
             }
             match find_library(&name, &search_paths, cli.target) {

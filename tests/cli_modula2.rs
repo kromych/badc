@@ -1306,3 +1306,363 @@ fn cli_modula2_extension_based_frontend_selection() {
     );
     assert!(std::fs::metadata(&linux_so).unwrap().len() > 0);
 }
+
+#[test]
+fn cli_modula2_jit_with_objects_archives_shared_libs_and_xds_headers() {
+    let dir = TempDir::new("jit-binary-inputs");
+    let lib_dir = TempDir::new("jit-binary-libs");
+
+    let xds_def = dir.write(
+        "XdsBridge.def",
+        "
+<*+ CSTDLIB *>
+<*+ M2EXTENSIONS *>
+DEFINITION MODULE [2] XdsBridge;
+FROM SYSTEM IMPORT int, size_t, BYTE;
+
+PROCEDURE [2] obj_add(a-, b-: int): int;
+PROCEDURE [\"C\"] arc_mul(a, b: int): int;
+PROCEDURE [2] sh_sub(a, b: int): int;
+PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
+END XdsBridge.
+",
+    );
+    let obj_c = dir.write(
+        "helper_obj.c",
+        "int obj_add(int a, int b) { return a + b; }\n",
+    );
+    let arc_c = dir.write(
+        "helper_arc.c",
+        "int arc_mul(int a, int b) { return a * b; }\n",
+    );
+    let sh_c = dir.write(
+        "helper_sh.c",
+        "int sh_sub(int a, int b) { return a - b; }\n",
+    );
+
+    // Build precompiled .o, static .a, and host shared library.
+    let helper_o = dir.path.join("helper_obj.o");
+    let out = Command::new(badc_bin())
+        .args([
+            "-c",
+            "-O",
+            obj_c.to_str().unwrap(),
+            "-o",
+            helper_o.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile helper_obj.o");
+    assert!(
+        out.status.success(),
+        "compile .o stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lib_a = lib_dir.path.join("libm2arc.a");
+    let out = Command::new(badc_bin())
+        .args([
+            "--ar",
+            "-O",
+            "-o",
+            lib_a.to_str().unwrap(),
+            arc_c.to_str().unwrap(),
+        ])
+        .output()
+        .expect("archive libm2arc.a");
+    assert!(
+        out.status.success(),
+        "archive .a stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let shared_ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(target_os = "windows") {
+        "dll"
+    } else {
+        "so"
+    };
+    let lib_sh = lib_dir.path.join(format!("libm2sh.{shared_ext}"));
+    let out = Command::new(badc_bin())
+        .args([
+            "--shared",
+            "-O",
+            sh_c.to_str().unwrap(),
+            "-o",
+            lib_sh.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build shared lib");
+    assert!(
+        out.status.success(),
+        "shared lib stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 1. `--jit` with a precompiled `.o` (both leading and trailing position) + program args.
+    let main_obj = dir.write(
+        "UseObj.mod",
+        "
+MODULE UseObj;
+IMPORT XdsBridge, ProgramArgs, STextIO, SWholeIO;
+VAR
+  buf: ARRAY [0..31] OF CHAR;
+  sum, n: INTEGER;
+BEGIN
+  sum := XdsBridge.obj_add(19, 23);
+  n := XdsBridge.snprintf(buf, SIZE(buf), '%d', sum);
+  STextIO.WriteString(buf);
+  STextIO.WriteString(' argc=');
+  SWholeIO.WriteInt(ProgramArgs.ArgCount(), 1);
+  STextIO.WriteLn;
+  HALT(sum + n)
+END UseObj.
+",
+    );
+    let run_obj1 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            helper_o.to_str().unwrap(),
+            xds_def.to_str().unwrap(),
+            main_obj.to_str().unwrap(),
+            "--",
+            "alpha",
+            "beta",
+        ])
+        .output()
+        .expect("jit with .o leading");
+    assert_eq!(
+        run_obj1.status.code(),
+        Some(44),
+        "jit .o leading stderr: {}",
+        String::from_utf8_lossy(&run_obj1.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_obj1.stdout), "42 argc=3\n");
+
+    let run_obj2 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            xds_def.to_str().unwrap(),
+            main_obj.to_str().unwrap(),
+            helper_o.to_str().unwrap(),
+            "gamma",
+        ])
+        .output()
+        .expect("jit with .o trailing");
+    assert_eq!(
+        run_obj2.status.code(),
+        Some(44),
+        "jit .o trailing stderr: {}",
+        String::from_utf8_lossy(&run_obj2.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_obj2.stdout), "42 argc=2\n");
+
+    // 2. `--jit` with a static archive `.a` (direct path and via `-L` + `-l`).
+    let main_arc = dir.write(
+        "UseArc.mod",
+        "
+MODULE UseArc;
+IMPORT XdsBridge;
+BEGIN
+  HALT(XdsBridge.arc_mul(6, 7))
+END UseArc.
+",
+    );
+    let run_arc1 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            lib_a.to_str().unwrap(),
+            xds_def.to_str().unwrap(),
+            main_arc.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with .a path");
+    assert_eq!(
+        run_arc1.status.code(),
+        Some(42),
+        "jit .a path stderr: {}",
+        String::from_utf8_lossy(&run_arc1.stderr)
+    );
+    let run_arc2 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            "-L",
+            lib_dir.path.to_str().unwrap(),
+            "-lm2arc",
+            xds_def.to_str().unwrap(),
+            main_arc.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with -L -lm2arc");
+    assert_eq!(
+        run_arc2.status.code(),
+        Some(42),
+        "jit -lm2arc stderr: {}",
+        String::from_utf8_lossy(&run_arc2.stderr)
+    );
+
+    // 3. `--jit` with a host shared library ONLY (direct in-process JIT via Program::add_runtime_dylib).
+    let main_sh = dir.write(
+        "UseSh.mod",
+        "
+MODULE UseSh;
+IMPORT XdsBridge;
+BEGIN
+  HALT(XdsBridge.sh_sub(50, 8))
+END UseSh.
+",
+    );
+    let run_sh1 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            lib_sh.to_str().unwrap(),
+            xds_def.to_str().unwrap(),
+            main_sh.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with shared lib path");
+    assert_eq!(
+        run_sh1.status.code(),
+        Some(42),
+        "jit shared lib path stderr: {}",
+        String::from_utf8_lossy(&run_sh1.stderr)
+    );
+    let run_sh2 = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            "-L",
+            lib_dir.path.to_str().unwrap(),
+            "-lm2sh",
+            xds_def.to_str().unwrap(),
+            main_sh.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with -L -lm2sh");
+    assert_eq!(
+        run_sh2.status.code(),
+        Some(42),
+        "jit -lm2sh stderr: {}",
+        String::from_utf8_lossy(&run_sh2.stderr)
+    );
+
+    // 4. `--jit` combining `.o`, `.a`, and host shared library from a separate directory all at once.
+    let main_all = dir.write(
+        "UseAll.mod",
+        "
+MODULE UseAll;
+IMPORT XdsBridge;
+BEGIN
+  HALT(XdsBridge.obj_add(XdsBridge.arc_mul(5, 6), XdsBridge.sh_sub(20, 8)))
+END UseAll.
+",
+    );
+    let run_all = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            "-L",
+            lib_dir.path.to_str().unwrap(),
+            helper_o.to_str().unwrap(),
+            "-lm2arc",
+            "-lm2sh",
+            xds_def.to_str().unwrap(),
+            main_all.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with .o + .a + shared lib");
+    assert_eq!(
+        run_all.status.code(),
+        Some(42),
+        "jit all stderr: {}",
+        String::from_utf8_lossy(&run_all.stderr)
+    );
+
+    // 5. `--jit` with a precompiled C `.o` owning `main()` calling a Modula-2 library
+    //    (verifying the Modula-2 library's BEGIN initializer runs on load).
+    let m2_def = dir.write(
+        "JitLib.def",
+        "
+DEFINITION MODULE JitLib;
+PROCEDURE GetTotal(delta: INTEGER): INTEGER;
+END JitLib.
+",
+    );
+    let m2_imp = dir.write(
+        "JitLib.mod",
+        "
+IMPLEMENTATION MODULE JitLib;
+IMPORT STextIO;
+VAR base: INTEGER;
+PROCEDURE GetTotal(delta: INTEGER): INTEGER;
+BEGIN
+  RETURN base + delta
+END GetTotal;
+BEGIN
+  base := 30
+FINALLY
+  STextIO.WriteString('jitlib-done');
+  STextIO.WriteLn
+END JitLib.
+",
+    );
+    let c_main_src = dir.write(
+        "c_main_entry.c",
+        "extern int JitLib__GetTotal(int);\nint main(void) { return JitLib__GetTotal(12); }\n",
+    );
+    let c_main_o = dir.path.join("c_main_entry.o");
+    let out = Command::new(badc_bin())
+        .args([
+            "-c",
+            "-O",
+            c_main_src.to_str().unwrap(),
+            "-o",
+            c_main_o.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile c_main_entry.o");
+    assert!(
+        out.status.success(),
+        "compile c_main.o stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run_c_main = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            c_main_o.to_str().unwrap(),
+            m2_def.to_str().unwrap(),
+            m2_imp.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with C .o owning main");
+    assert_eq!(
+        run_c_main.status.code(),
+        Some(42),
+        "jit c_main.o stderr: {}",
+        String::from_utf8_lossy(&run_c_main.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_c_main.stdout), "jitlib-done\n");
+
+    // 6. `--interp` with precompiled objects still refuses cleanly with a helpful diagnostic.
+    let bad_interp = Command::new(badc_bin())
+        .args([
+            "--interp",
+            helper_o.to_str().unwrap(),
+            xds_def.to_str().unwrap(),
+            main_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("interp with .o");
+    assert!(!bad_interp.status.success());
+    let err = String::from_utf8_lossy(&bad_interp.stderr);
+    assert!(
+        err.contains("--jit or native linking"),
+        "unexpected --interp error: {err}"
+    );
+}

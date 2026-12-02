@@ -871,15 +871,38 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         // as `tcc -run` does, and `--` ends badc's arguments in any mode.
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
         #[cfg(feature = "modula2")]
-        let more_m2_input = has_m2_input
-            && !arg.starts_with('-')
-            && (is_m2_arg(&arg)
-                || matches!(
-                    std::path::Path::new(&arg)
-                        .extension()
-                        .and_then(|s| s.to_str()),
-                    Some("c" | "i")
-                ));
+        let more_m2_input = has_m2_input && {
+            let seen_m2 =
+                p.positional.iter().skip(1).any(|a| {
+                    is_m2_arg(a) || p.front.languages.get(a).is_some_and(|k| k.is_modula2())
+                });
+            let is_link_flag = matches!(p.mode, Some((Mode::Jit, _)))
+                && (linker_group(&arg)
+                    || (arg.starts_with("-l") && (arg.len() > 2 || iter.peek().is_some()))
+                    || (arg.starts_with("-L") && (arg.len() > 2 || iter.peek().is_some())));
+            let is_input_file = !arg.starts_with('-')
+                && (is_m2_arg(&arg)
+                    || matches!(
+                        std::path::Path::new(&arg)
+                            .extension()
+                            .and_then(|s| s.to_str()),
+                        Some(
+                            "c" | "i"
+                                | "s"
+                                | "S"
+                                | "sx"
+                                | "o"
+                                | "obj"
+                                | "a"
+                                | "lib"
+                                | "so"
+                                | "dylib"
+                                | "tbd"
+                                | "dll"
+                        )
+                    ));
+            !seen_m2 || is_link_flag || is_input_file
+        };
         #[cfg(not(feature = "modula2"))]
         let more_m2_input = false;
         if arg == "--" || (runs && p.positional.len() > 1 && !more_m2_input) {

@@ -52,6 +52,34 @@ DB_FIXES = {
     # The ldset 64-bit forms are shipped with a 32-bit `Wd` destination; the
     # assembler rejects that width mix (the field is width-independent, so the
     # bytes are already correct -- only the spelling is wrong).
+    # The bitwise selects are shipped with bit 24 set (and the 8B destination
+    # spelled `Dx`); the dup-from-GP S and D rows with imm5 11011, not the
+    # one-hot element size; the vector fabd S and D rows with bit 21 clear,
+    # the 4S one also without Q.
+    ("bsl Dx.8B, Vn.8B, Vm.8B", "00101111|01|1|Rm|00011|1|Rn|Rx"):
+        ("bsl Vx.8B, Vn.8B, Vm.8B", "00101110|01|1|Rm|00011|1|Rn|Rx"),
+    ("bsl Vx.16B, Vn.16B, Vm.16B", "01101111|01|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|01|1|Rm|00011|1|Rn|Rx"),
+    ("bit Dx.8B, Vn.8B, Vm.8B", "00101111|10|1|Rm|00011|1|Rn|Rx"):
+        ("bit Vx.8B, Vn.8B, Vm.8B", "00101110|10|1|Rm|00011|1|Rn|Rx"),
+    ("bit Vx.16B, Vn.16B, Vm.16B", "01101111|10|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|10|1|Rm|00011|1|Rn|Rx"),
+    ("bif Dx.8B, Vn.8B, Vm.8B", "00101111|11|1|Rm|00011|1|Rn|Rx"):
+        ("bif Vx.8B, Vn.8B, Vm.8B", "00101110|11|1|Rm|00011|1|Rn|Rx"),
+    ("bif Vx.16B, Vn.16B, Vm.16B", "01101111|11|1|Rm|00011|1|Rn|Rx"):
+        (None, "01101110|11|1|Rm|00011|1|Rn|Rx"),
+    ("dup Vd.2S, Wn", "00001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "00001110|00|0|00100|00001|1|Rn|Rd"),
+    ("dup Vd.4S, Wn", "01001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "01001110|00|0|00100|00001|1|Rn|Rd"),
+    ("dup Vd.2D, Xn", "01001110|00|0|11011|00001|1|Rn|Rd"):
+        (None, "01001110|00|0|01000|00001|1|Rn|Rd"),
+    ("fabd Vd.2S, Vn.2S, Vm.2S", "00101110|10|0|Rm|11010|1|Rn|Rd"):
+        (None, "00101110|10|1|Rm|11010|1|Rn|Rd"),
+    ("fabd Vd.4S, Vn.4S, Vm.4S", "00101110|10|0|Rm|11010|1|Rn|Rd"):
+        (None, "01101110|10|1|Rm|11010|1|Rn|Rd"),
+    ("fabd Vd.2D, Vn.2D, Vm.2D", "01101110|11|0|Rm|11010|1|Rn|Rd"):
+        (None, "01101110|11|1|Rm|11010|1|Rn|Rd"),
     # The scalar facge / facgt D rows are shipped with bit 21 clear, and the
     # fsqrt S and D rows with the ftype of the next wider format.
     ("facge Dd, Dn, Dm", "01111110|01|0|Rm|11101|1|Rn|Rd"):
@@ -500,7 +528,7 @@ def split_ops(rest):
     return out
 
 
-def parse_op(op, sve=False):
+def parse_op(op, sve=False, asimd=False):
     """'10001011|sop:2|0|Rm|...' -> (base, {name:(width,shift)}, {name:[shift]})
     or None. A repeated field name (cinc-style Rn twice) is not expressible in
     the GP rows; an SVE row's repeats (the register an alias writes into two
@@ -508,6 +536,17 @@ def parse_op(op, sve=False):
     An SVE bit group may name one-bit fields inline (`01000M001`)."""
     base, fields, pos, dups = 0, {}, 0, {}
     bare = SVE_BARE if sve else BARE
+    if asimd:
+        # An ASIMD `sz` is the element size's two bits, or one (single or
+        # double) where the bit beside it is fixed: the width the rest of
+        # the word leaves it. `Rx` is the register a form reads and writes.
+        known = dict(BARE, Rx=5)
+        toks = [t.strip() for t in op.split('|')]
+        width = lambda t: (len(t) if re.fullmatch(r'[01]+', t) else
+                           int(m.group(1)) if (m := re.fullmatch(r'\w+:(\d+)', t)) else
+                           known.get(t, 0))
+        rest = sum(width(t) for t in toks if t != 'sz')
+        bare = dict(known, sz=32 - rest)
 
     def field(name, width):
         nonlocal pos
@@ -549,6 +588,16 @@ REG_FIELD = {'d': 'Rd', 'n': 'Rn', 'm': 'Rm', 'a': 'Ra', 's': 'Rs',
              't': 'Rt', 't2': 'Rt2', 'd2': 'Rd2', 's2': 'Rs2', 'dn': 'Rdn'}
 
 
+def vec_arrangement(a):
+    """`8B` .. `2D` -> (element size log2, Q), or (None, None)."""
+    m = re.fullmatch(r'(\d+)([BHSD])', a)
+    if not m:
+        return None, None
+    size = 'BHSD'.index(m.group(2))
+    bits = int(m.group(1)) << (3 + size)
+    return (size, bits == 128) if bits in (64, 128) else (None, None)
+
+
 def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     """Map one row's written operands onto the field model.
     -> ('ok', ops, fields, base, sp) or ('residual', reason). `sp` is the
@@ -564,7 +613,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         # among them is the encoder caller's job. The SVE register aliases
         # differ in their operand kinds.
         return ('residual', 'mov alias selection is value-dependent')
-    p = parse_op(op, sve)
+    p = parse_op(op, sve, asimd)
     if p is None:
         return ('residual', 'op not field-expressible (repeated or unknown token)')
     base, fl, dups = p
@@ -664,6 +713,25 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             consumed.add(fname)
             ops.append(f'Fpr({"BHSDQ".index(m.group(1))})')
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            i += 1
+            continue
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|\d+[BHSD])', t)):
+            # A SIMD vector register: the form's arrangement, its Q the base
+            # word's bit 30, or a fixed one.
+            fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'vector register field {fname} not a 5-bit field')
+            consumed.add(fname)
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            if m.group(2) == 't':
+                ops.append(f'Vt({"true" if base >> 30 & 1 else "false"})')
+                t_ops.append(i)
+            else:
+                size, q = vec_arrangement(m.group(2))
+                if size is None:
+                    return ('residual', f'arrangement {m.group(2)}')
+                ops.append(f'Vec({size}, {"true" if q else "false"})')
             i += 1
             continue
         if sve and t == '#imm' and im.startswith('SveShiftImm7') and t_ops:
@@ -986,6 +1054,28 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         mask = meta.get('t') or ('BHSDQ' if dup_q else 'BHSD')
         fields.append(f'SveSizeAgree {{ a: 0b{sum(1 << k for k in t_ops):b}, '
                       f'sizes: 0b{sum(1 << k for k, c in enumerate(mask) if c != "~"):04b} }}')
+    elif asimd and t_ops:
+        # The arrangements the row lists, all of its Q; with an sz field the
+        # element size is the field (less 2 for a one-bit single / double
+        # one), else the row has one.
+        q = base >> 30 & 1
+        arr = [vec_arrangement(a) for a in (meta.get('t') or '').split()]
+        if not arr or any(sz is None or aq != q for sz, aq in arr):
+            return ('residual', 'arrangements not of the row\'s Q')
+        sizes = sorted({sz for sz, _ in arr})
+        if 'sz' in fl:
+            width, shift = fl['sz']
+            bias = 2 if width == 1 else 0
+            if width not in (1, 2) or any(not 0 <= sz - bias < 1 << width for sz in sizes):
+                return ('residual', 'sizes outside the sz field')
+            consumed.add('sz')
+            fields.append(f'VecSize {{ a: 0b{sum(1 << k for k in t_ops):b}, shift: {shift}, '
+                          f'bias: {bias}, sizes: 0b{sum(1 << k for k in sizes):04b} }}')
+        elif len(sizes) == 1:
+            for k in t_ops:
+                ops[k] = f'Vec({sizes[0]}, {"true" if q else "false"})'
+        else:
+            return ('residual', 'arrangements without an sz field')
     elif t_ops or tb_ops:
         return ('residual', 'a .t operand without an sz field')
     left = set(fl) - consumed - {'n', 'sop'}

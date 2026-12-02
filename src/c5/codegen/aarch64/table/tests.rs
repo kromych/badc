@@ -347,6 +347,30 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The vector rows the database miscodes, corrected: the bitwise selects
+/// without bit 24, `dup` from a GP register with the one-hot imm5 of the
+/// S and D sizes, and `fabd` S and D with bit 21 (and Q for 4S). The words
+/// are the assembler's.
+#[test]
+fn vector_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let three = |size, q| [v(1, size, q), v(2, size, q), v(3, size, q)];
+    for (m, (b8, b16)) in [
+        ("bsl", (0x2E63_1C41, 0x6E63_1C41)),
+        ("bit", (0x2EA3_1C41, 0x6EA3_1C41)),
+        ("bif", (0x2EE3_1C41, 0x6EE3_1C41)),
+    ] {
+        assert_eq!(enc(m, &three(0, false)), b8, "{m} 8b");
+        assert_eq!(enc(m, &three(0, true)), b16, "{m} 16b");
+    }
+    assert_eq!(enc("dup", &[v(1, 2, false), w(2)]), 0x0E04_0C41);
+    assert_eq!(enc("dup", &[v(1, 2, true), w(2)]), 0x4E04_0C41);
+    assert_eq!(enc("dup", &[v(1, 3, true), x(2)]), 0x4E08_0C41);
+    assert_eq!(enc("fabd", &three(2, false)), 0x2EA3_D441);
+    assert_eq!(enc("fabd", &three(2, true)), 0x6EA3_D441);
+    assert_eq!(enc("fabd", &three(3, true)), 0x6EE3_D441);
+}
+
 /// The scalar ASIMD rows come from the database with its miscoded ones
 /// corrected (`sqxtun` carrying `sqxtn`'s word, `facge` / `facgt` D without
 /// bit 21, `fsqrt` S and D with the next wider `ftype`); a Q register's
@@ -1424,7 +1448,8 @@ fn vector_one_source_counts_and_estimates() {
     assert_eq!(enc("frecpe", &[s(1), s(2)]), 0x5EA1_D841);
     assert!(encode("clz", &[v(1, 3, true), v(2, 3, true)]).is_err());
     assert!(encode("abs", &[s(1), s(2)]).is_err());
-    assert!(encode("frecpe", &[v(1, 1, true), v(2, 1, true)]).is_err());
+    // The half-precision vector form (FEAT_FP16).
+    assert_eq!(enc("frecpe", &[v(1, 1, true), v(2, 1, true)]), 0x4EF9_D841);
 }
 
 /// The Newton-Raphson steps frecps/frsqrts, vector and scalar.
@@ -1555,7 +1580,7 @@ fn fp_vector_conversions() {
     assert_eq!(enc("fcvtzs", &v(3, true)), 0x4EE1_B841);
     assert_eq!(enc("fcvtzu", &v(2, true)), 0x6EA1_B841);
     assert_eq!(enc("fcvtzu", &v(3, true)), 0x6EE1_B841);
-    assert!(encode("scvtf", &v(1, true)).is_err());
+    assert_eq!(enc("scvtf", &v(1, true)), 0x4E79_D841);
     let pair = |dst: (u8, bool), src: (u8, bool)| [reg(1, dst), reg(2, src)];
     assert_eq!(enc("fcvtl", &pair((3, true), (2, false))), 0x0E61_7841);
     assert_eq!(enc("fcvtl2", &pair((3, true), (2, true))), 0x4E61_7841);
@@ -3258,7 +3283,7 @@ mod differential {
         if !f
             .ops
             .iter()
-            .any(|p| matches!(p, A64Op::Zt | A64Op::Pt | A64Op::ZtElem))
+            .any(|p| matches!(p, A64Op::Zt | A64Op::Pt | A64Op::ZtElem | A64Op::Vt(_)))
         {
             return alloc::vec![(0, 0)];
         }
@@ -3269,6 +3294,12 @@ mod differential {
                         .iter()
                         .filter(|&&s| s != 0xFF)
                         .map(|&s| (s & 15, s >> 4))
+                        .collect();
+                }
+                Field::VecSize { sizes, .. } => {
+                    return (0..4)
+                        .filter(|s| sizes >> s & 1 != 0)
+                        .map(|s| (s, s))
                         .collect();
                 }
                 Field::SveSizeAgree { sizes, .. } => {
@@ -3296,6 +3327,7 @@ mod differential {
                 A64Op::Zs(k)
                 | A64Op::Ps(k)
                 | A64Op::Fpr(k)
+                | A64Op::Vec(k, _)
                 | A64Op::ZElem(k)
                 | A64Op::ZList(_, k)
                 | A64Op::ZMem(k)
@@ -3820,6 +3852,13 @@ mod differential {
                                 };
                                 txt.push(alloc::format!("p{n}/{}", if merge { 'm' } else { 'z' }));
                                 ops.push(Opnd::PRegQ { num: n, merge });
+                            }
+                            A64Op::Vec(_, q) | A64Op::Vt(q) => {
+                                let size = sz[i];
+                                let lanes = (64u32 << u8::from(q)) >> (3 + size);
+                                let t = ['b', 'h', 's', 'd'][usize::from(size)];
+                                txt.push(alloc::format!("v{n}.{lanes}{t}"));
+                                ops.push(Opnd::VecReg { num: n, size, q });
                             }
                             A64Op::Fpr(k) => {
                                 txt.push(alloc::format!("{}{n}", sve_t(k)));

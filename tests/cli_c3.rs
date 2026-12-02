@@ -814,3 +814,331 @@ fn c3_stdlib_file_and_end_to_end_corpus() {
         run.status
     );
 }
+
+#[test]
+fn c3_cross_tu_interfaces_typeid_faultdef_init_and_mixed_archive() {
+    let dir = TempDir::new("badc-cli-c3-section3");
+
+    // 1. Separate `-c` compilation across 3 C3 TUs sharing `shape_api`:
+    //    - Cross-TU open-world `interface` dispatch (both `&self` and by-value `self`!)
+    //    - Cross-TU `typeid` identity
+    //    - Cross-TU `faultdef` equality
+    //    - Shared `@export` imports compiled per-file with `badc -c` without duplicate symbols!
+    let api = dir.join("shape_api.c3");
+    let impl_tu = dir.join("circle_impl.c3");
+    let app = dir.join("app.c3");
+    std::fs::write(
+        &api,
+        r#"
+        module shape_api;
+        faultdef BAD_DIM;
+        interface Shape {
+            fn int area();
+            fn int tag();
+        }
+        int exported_bias @export("exported_bias") = 10;
+        fn int eval_shape(Shape s) @export("eval_shape") {
+            return s.area() + s.tag() + exported_bias;
+        }
+        fn int? check_dim(int d) @export("check_dim") {
+            if (d <= 0) return BAD_DIM?;
+            return d * 2;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &impl_tu,
+        r#"
+        module circle_impl;
+        import shape_api;
+
+        struct Circle (Shape) {
+            int radius;
+            int id;
+        }
+        fn int Circle.area(&self) => self.radius * self.radius;
+        fn int Circle.tag(self) => self.id;
+
+        Circle g_circle = { 4, 7 };
+        fn Shape get_circle_shape() @export("get_circle_shape") => &g_circle;
+        fn typeid remote_circle_typeid() @export("remote_circle_typeid") => Circle.typeid;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &app,
+        r#"
+        module app;
+        import shape_api;
+        import circle_impl;
+
+        fn int main() {
+            // Cross-TU open-world interface dispatch (area=16, tag=7 via by-val trampoline, bias=10 => 33)
+            Shape s = get_circle_shape();
+            int v = eval_shape(s);
+            if (v != 33) return 1;
+
+            // Cross-TU `typeid` stability
+            if (s.type != Circle.typeid) return 2;
+            if (Circle.typeid != remote_circle_typeid()) return 3;
+
+            // Cross-TU `faultdef` equality
+            int? bad = check_dim(-5);
+            if (catch err = bad) {
+                if (err != BAD_DIM) return 4;
+            } else {
+                return 5;
+            }
+            if ((check_dim(6) ?? 0) != 12) return 6;
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+
+    // Compile all 3 separately with one `badc -c` invocation (into dir).
+    let compile = badc()
+        .current_dir(dir.join("."))
+        .args(["-c", "-O", "--verify-ssa"])
+        .arg(&api)
+        .arg(&impl_tu)
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "separate -c failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let bin = exe_path(&dir, "cross_tu_app");
+    let link = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(dir.join("shape_api.o"))
+        .arg(dir.join("circle_impl.o"))
+        .arg(dir.join("app.o"))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "cross-TU link failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "cross-TU app failed: status={:?}",
+        run.status
+    );
+
+    // 2. `@init`, `@finalizer`, runtime global init, and mixed C+C3 `--ar` linked with a C `main()`.
+    let c3_mod = dir.join("c3_init.c3");
+    let c_part = dir.join("c_part.c");
+    let c_main = dir.join("c_main.c");
+    std::fs::write(
+        &c3_mod,
+        r#"
+        module c3_init;
+        fn int compute_seed() => 20;
+        int init_state @export("init_state") = compute_seed();
+        fn void bump_on_load() @init(50) {
+            init_state += 12;
+        }
+        fn int c3_read_state() @export("c3_read_state") => init_state;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c_part,
+        r#"
+        int c_bonus(void) { return 10; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c_main,
+        r#"
+        extern int init_state;
+        extern int c3_read_state(void);
+        extern int c_bonus(void);
+        int main(void) {
+            if (init_state != 32) return 1;
+            return c3_read_state() + c_bonus();
+        }
+        "#,
+    )
+    .unwrap();
+
+    let mix_ar = dir.join("libmix.a");
+    let ar = badc()
+        .args(["--ar", "-O", "--verify-ssa"])
+        .arg(&c3_mod)
+        .arg(&c_part)
+        .arg("-o")
+        .arg(&mix_ar)
+        .output()
+        .unwrap();
+    assert!(
+        ar.status.success(),
+        "mixed C+C3 --ar failed:\n{}",
+        String::from_utf8_lossy(&ar.stderr)
+    );
+    let mix_bin = exe_path(&dir, "mix_c_main");
+    let mix_link = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&c_main)
+        .arg(&mix_ar)
+        .arg("-o")
+        .arg(&mix_bin)
+        .output()
+        .unwrap();
+    assert!(
+        mix_link.status.success(),
+        "C main + mixed archive link failed:\n{}",
+        String::from_utf8_lossy(&mix_link.stderr)
+    );
+    let mix_run = Command::new(&mix_bin).output().unwrap();
+    assert_eq!(
+        mix_run.status.code(),
+        Some(42),
+        "C main + C3 @init archive run failed: status={:?}",
+        mix_run.status
+    );
+}
+
+#[test]
+fn c3_section4_cli_defines_embed_printfn_and_dwarf() {
+    let dir = TempDir::new("badc-cli-c3-section4");
+    let data_file = dir.join("greeting.txt");
+    let src_file = dir.join("app.c3");
+    let out_bin = exe_path(&dir, "app");
+
+    std::fs::write(&data_file, b"EMBED!").unwrap();
+    std::fs::write(
+        &src_file,
+        r#"
+        import std::io;
+
+        struct Item { int id; int count; }
+        enum Status : int { OK = 0, DONE = 7 }
+
+        fn int main() {
+            char[6] raw = $embed("greeting.txt");
+            String emb = raw[0:6];
+            String tag = $feature(ENABLE_TAG) ??? "ON" : "OFF";
+            char* cstr = "world";
+            Item it = { 3, 9 };
+            Status st = DONE;
+            io::printfn("emb=%s tag=%s c=%s n=%d hex=%04x f=%.2f b=%b %%",
+                emb, tag, cstr, -7, 0x2a, 1.5, true);
+            return it.id + it.count + (int)st;
+        }
+        "#,
+    )
+    .unwrap();
+
+    let comp = badc()
+        .args(["-g", "-DENABLE_TAG", "-O", "--verify-ssa"])
+        .arg(&src_file)
+        .arg("-o")
+        .arg(&out_bin)
+        .output()
+        .unwrap();
+    assert!(
+        comp.status.success(),
+        "badc -g -DENABLE_TAG compile failed:\n{}",
+        String::from_utf8_lossy(&comp.stderr)
+    );
+
+    let run = Command::new(&out_bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(19));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(
+        stdout.trim(),
+        "emb=EMBED! tag=ON c=world n=-7 hex=002a f=1.50 b=true %",
+        "unexpected printfn output: {stdout:?}"
+    );
+}
+
+#[test]
+fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
+    let dir = TempDir::new("badc-cli-c3-adversarial");
+    let shared = dir.join("shared.c3");
+    let main_c3 = dir.join("main.c3");
+    let shared_o = dir.join("shared.o");
+    let main_o = dir.join("main.o");
+    let bin = exe_path(&dir, "shared_app");
+
+    // Non-@export public global + function shared across separate `badc -c -o` TUs (#10, #11),
+    // plus `%.3s` / `%6.3s` precision on String and null-safe printfn (#24).
+    std::fs::write(
+        &shared,
+        r#"
+        module shared;
+        int counter = 10;
+        fn int bump(int d) {
+            counter += d;
+            return counter;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &main_c3,
+        r#"
+        module app;
+        import shared;
+        import std::io;
+        fn int main() {
+            shared::counter += 5;
+            int v = shared::bump(7);
+            String word = "abcdef";
+            char* np = null;
+            short ch = 65;
+            int nz = 256;
+            io::printfn("%.3s|%5.3s|%s|%c|%b", word, word, np, ch, nz);
+            return v + shared::counter;
+        }
+        "#,
+    )
+    .unwrap();
+
+    for (src, obj) in [(&shared, &shared_o), (&main_c3, &main_o)] {
+        let out = badc()
+            .args(["-c", "-O", "--verify-ssa"])
+            .arg(src)
+            .arg("-o")
+            .arg(obj)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "badc -c -o failed for {}:\n{}",
+            src.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let link = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&shared_o)
+        .arg(&main_o)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "link of separate -c -o TUs failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    // counter starts 10, +5 = 15, bump(7) -> 22, v + counter = 44!
+    assert_eq!(run.status.code(), Some(44));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "abc|  abc|(null)|A|true"
+    );
+}

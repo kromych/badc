@@ -238,10 +238,23 @@ fn sym_directive_items(
         ".globl" | ".global" | ".weak" | ".local" | ".hidden" | ".internal" | ".protected"
     ) && rest.contains(',')
     {
-        return rest
-            .split(',')
-            .map(|name| parse_section_item(tok, name.trim(), is_aarch64))
-            .collect();
+        let mut items = alloc::vec::Vec::new();
+        let b = rest.as_bytes();
+        let (mut start, mut quoted, mut esc) = (0usize, false, false);
+        for (i, &c) in b.iter().enumerate() {
+            match c {
+                _ if esc => esc = false,
+                b'\\' if quoted => esc = true,
+                b'"' => quoted = !quoted,
+                b',' if !quoted => {
+                    items.push(parse_section_item(tok, rest[start..i].trim(), is_aarch64)?);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        items.push(parse_section_item(tok, rest[start..].trim(), is_aarch64)?);
+        return Ok(items);
     }
     // Apple's private external symbol: global to the link, hidden from the
     // image's dynamic symbols.
@@ -346,10 +359,11 @@ fn extract_asm_sections_impl(
                         code.push_str(name);
                         code.push_str(":\n");
                     }
-                    Some(idx) => blocks[idx].push(
-                        line,
-                        AsmSectionItem::Label(alloc::string::String::from(name)),
-                    ),
+                    Some(idx) => {
+                        let label = parse_asm_symbol(name)
+                            .unwrap_or_else(|| alloc::string::String::from(name));
+                        blocks[idx].push(line, AsmSectionItem::Label(label));
+                    }
                 }
                 stmt = rest;
             }
@@ -1153,11 +1167,9 @@ pub(crate) fn parse_section_item(
         ".skip" | ".space" | ".zero" | ".fill" => parse_fill_directive(tok, rest),
         ".ascii" | ".asciz" | ".string" => parse_string_directive(tok, rest),
         ".globl" | ".global" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Global(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Global(name))
         }
         // `.ltorg` flushes the AArch64 literal pool accumulated since the
         // previous flush. The arch backend fills the entries in before
@@ -1245,43 +1257,30 @@ pub(crate) fn parse_section_item(
             Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()))
         }
         ".weak" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Weak(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Weak(name))
         }
         ".local" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::Local(alloc::string::String::from(name)))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::Local(name))
         }
         ".hidden" | ".internal" | ".protected" => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
             use crate::c5::program::SymVisibility;
             let vis = match tok {
                 ".internal" => SymVisibility::Internal,
                 ".protected" => SymVisibility::Protected,
                 _ => SymVisibility::Hidden,
             };
-            Ok(AsmSectionItem::Visibility {
-                name: alloc::string::String::from(name),
-                vis,
-            })
+            Ok(AsmSectionItem::Visibility { name, vis })
         }
         ".variant_pcs" if is_aarch64 => {
-            let name = rest.trim();
-            if !is_asm_symbol_name(name) {
-                return Err(alloc::format!("inline asm: bad `{tok}` operand `{rest}`"));
-            }
-            Ok(AsmSectionItem::VariantPcs(alloc::string::String::from(
-                name,
-            )))
+            let name = parse_asm_symbol(rest.trim())
+                .ok_or_else(|| alloc::format!("inline asm: bad `{tok}` operand `{rest}`"))?;
+            Ok(AsmSectionItem::VariantPcs(name))
         }
         ".reloc" => parse_reloc_directive(rest),
         // A `.set` / `.equ` names a symbol (`.set alias, target`, a unit-level
@@ -1296,18 +1295,28 @@ pub(crate) fn parse_section_item(
             {
                 return parse_section_item(".org", v.trim(), is_aarch64);
             }
-            let (name, value) = rest
-                .split_once(',')
-                .map(|(n, t)| (n.trim(), t.trim()))
-                .filter(|(n, t)| is_asm_symbol_name(n) && !t.is_empty())
-                .ok_or_else(|| alloc::format!("inline asm: `{tok} {rest}` is not `name, value`"))?;
-            let name = alloc::string::String::from(name);
+            let rest_t = rest.trim();
+            let sym_end = if rest_t.starts_with('"') {
+                scan_quoted_symbol(rest_t).map_or(0, |(_, len)| len)
+            } else {
+                rest_t.find(',').unwrap_or(rest_t.len())
+            };
+            let value = rest_t[sym_end..]
+                .trim_start()
+                .strip_prefix(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
+            let (Some(name), Some(value)) = (parse_asm_symbol(rest_t[..sym_end].trim()), value)
+            else {
+                return Err(alloc::format!(
+                    "inline asm: `{tok} {rest}` is not `name, value`"
+                ));
+            };
             // `.set name, .` values the location counter, not an alias.
-            if is_asm_symbol_name(value) && value != "." {
-                return Ok(AsmSectionItem::SymSet {
-                    name,
-                    target: alloc::string::String::from(value),
-                });
+            if value != "."
+                && let Some(target) = parse_asm_symbol(value)
+            {
+                return Ok(AsmSectionItem::SymSet { name, target });
             }
             if let Some(v) = parse_raw_int(value) {
                 return Ok(AsmSectionItem::AbsSet { name, value: v });
@@ -1611,9 +1620,12 @@ pub(crate) fn push_fill(
 /// follows, so `name, rest` and `name rest` are the same input.
 fn split_symbol_operand(rest: &str) -> (&str, &str) {
     let rest = rest.trim();
-    let end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
-        .unwrap_or(rest.len());
+    let end = if rest.starts_with('"') {
+        scan_quoted_symbol(rest).map_or(0, |(_, len)| len)
+    } else {
+        rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .unwrap_or(rest.len())
+    };
     let (name, tail) = rest.split_at(end);
     let tail = tail.trim_start();
     (name, tail.strip_prefix(',').unwrap_or(tail).trim())
@@ -1629,10 +1641,9 @@ pub(crate) fn parse_type_directive(rest: &str) -> Result<AsmSectionItem, alloc::
     if !rest.is_empty() && rest.trim().bytes().all(|b| b.is_ascii_digit()) {
         return Ok(AsmSectionItem::Bytes(alloc::vec::Vec::new()));
     }
-    let (name, ty) = split_symbol_operand(rest);
-    if !is_asm_symbol_name(name) {
-        return Err(alloc::format!("inline asm: bad `.type` symbol `{name}`"));
-    }
+    let (raw_name, ty) = split_symbol_operand(rest);
+    let name = parse_asm_symbol(raw_name)
+        .ok_or_else(|| alloc::format!("inline asm: bad `.type` symbol `{raw_name}`"))?;
     if ty.is_empty() {
         return Err(alloc::format!(
             "inline asm: `.type` expects `name, @type`, got `{rest}`"
@@ -1649,31 +1660,34 @@ pub(crate) fn parse_type_directive(rest: &str) -> Result<AsmSectionItem, alloc::
         "notype" | "STT_NOTYPE" => AsmSymType::NoType,
         _ => return Err(alloc::format!("inline asm: unsupported `.type` `{ty}`")),
     };
-    Ok(AsmSectionItem::Type {
-        name: alloc::string::String::from(name),
-        sym_type,
-    })
+    Ok(AsmSectionItem::Type { name, sym_type })
 }
 
 /// `.size name, expr`. The expression is a byte count evaluated at
 /// materialize time; parsing keeps it as text since label offsets are not
 /// yet known.
 fn parse_size_directive(rest: &str) -> Result<AsmSectionItem, alloc::string::String> {
-    let (name, expr) = rest
-        .split_once(',')
-        .ok_or_else(|| alloc::format!("inline asm: `.size` expects `name, expr`, got `{rest}`"))?;
-    let name = name.trim();
-    let expr = expr.trim();
-    if !is_asm_symbol_name(name) {
-        return Err(alloc::format!("inline asm: bad `.size` symbol `{name}`"));
-    }
+    let rest_t = rest.trim();
+    let sym_end = if rest_t.starts_with('"') {
+        scan_quoted_symbol(rest_t).map_or(0, |(_, len)| len)
+    } else {
+        rest_t.find(',').unwrap_or(rest_t.len())
+    };
+    let after = rest_t[sym_end..].trim_start();
+    let expr = after
+        .strip_prefix(',')
+        .ok_or_else(|| alloc::format!("inline asm: `.size` expects `name, expr`, got `{rest}`"))?
+        .trim();
+    let raw_name = rest_t[..sym_end].trim();
+    let name = parse_asm_symbol(raw_name)
+        .ok_or_else(|| alloc::format!("inline asm: bad `.size` symbol `{raw_name}`"))?;
     if expr.is_empty() {
         return Err(alloc::string::String::from(
             "inline asm: empty `.size` expression",
         ));
     }
     Ok(AsmSectionItem::Size {
-        name: alloc::string::String::from(name),
+        name,
         expr: alloc::string::String::from(expr),
     })
 }

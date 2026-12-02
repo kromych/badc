@@ -646,18 +646,6 @@ fn val_leaf(
         *i = next;
         return Ok(AsmExprValue::abs(v));
     }
-    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
-    let start = *i;
-    while *i < b.len() && ident(b[*i]) {
-        *i += 1;
-    }
-    if *i == start {
-        return Err(alloc::format!(
-            "expression expected at `{}`",
-            &s[start..s.len().min(start + 12)]
-        ));
-    }
-    let tok = &s[start..*i];
     let leaf_of = |tok: &str| -> Result<AsmExprValue, alloc::string::String> {
         match (ctx.resolve)(tok) {
             Some(AsmExprLeaf::Abs(v)) => Ok(AsmExprValue::abs(v)),
@@ -671,6 +659,25 @@ fn val_leaf(
             })),
         }
     };
+    if b.get(*i) == Some(&b'"') {
+        let (sym, len) = scan_quoted_symbol(&s[*i..]).ok_or_else(|| {
+            alloc::format!("bad quoted symbol at `{}`", &s[*i..s.len().min(*i + 12)])
+        })?;
+        *i += len;
+        return leaf_of(&sym);
+    }
+    let ident = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$');
+    let start = *i;
+    while *i < b.len() && ident(b[*i]) {
+        *i += 1;
+    }
+    if *i == start {
+        return Err(alloc::format!(
+            "expression expected at `{}`",
+            &s[start..s.len().min(start + 12)]
+        ));
+    }
+    let tok = &s[start..*i];
     if tok == "." {
         return match (ctx.resolve)(".") {
             Some(AsmExprLeaf::Abs(v)) => Ok(AsmExprValue::abs(v)),

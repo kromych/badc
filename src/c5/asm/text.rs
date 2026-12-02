@@ -15,9 +15,15 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
     loop {
         let rest = s[end..].trim_start();
         let off = s.len() - rest.len();
-        let name = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
-            .unwrap_or(rest.len());
+        let name = if rest.starts_with('"') {
+            match scan_quoted_symbol(rest) {
+                Some((_, len)) => len,
+                None => break,
+            }
+        } else {
+            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$'))
+                .unwrap_or(rest.len())
+        };
         if name == 0 || !rest[name..].starts_with(':') {
             break;
         }
@@ -269,6 +275,12 @@ pub(crate) fn split_first_token(s: &str) -> (&str, &str) {
 /// operand's `seg:` or a far branch's `$sel:$off`) leaves whitespace or a
 /// sigil in the preceding text, which is not a valid label name.
 pub(crate) fn peel_leading_label(stmt: &str) -> Option<(&str, &str)> {
+    if stmt.starts_with('"') {
+        let (_, len) = scan_quoted_symbol(stmt)?;
+        let after = stmt[len..].trim_start();
+        let rest = after.strip_prefix(':')?;
+        return Some((&stmt[..len], rest.trim_start()));
+    }
     let colon = stmt.find(':')?;
     // Whitespace may separate the label from its colon (`0 :`).
     let name = stmt[..colon].trim_end();
@@ -286,6 +298,56 @@ pub(crate) fn is_asm_symbol_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+}
+
+/// Scan a GNU as double-quoted symbol name at the start of `s`, returning the
+/// unquoted name and its byte length including both quotes. `\"` and `\\`
+/// unescape inside the quotes; an empty name or unescaped newline is rejected.
+pub(crate) fn scan_quoted_symbol(s: &str) -> Option<(alloc::string::String, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') {
+        return None;
+    }
+    let mut out = alloc::vec::Vec::new();
+    let mut i = 1usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                if out.is_empty() {
+                    return None;
+                }
+                let name = alloc::string::String::from_utf8(out).ok()?;
+                return Some((name, i + 1));
+            }
+            b'\n' => return None,
+            b'\\' => {
+                i += 1;
+                let c = *b.get(i)?;
+                if c == b'\n' {
+                    return None;
+                }
+                out.push(c);
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Parse a bare or double-quoted GNU as symbol name, returning the unquoted name.
+pub(crate) fn parse_asm_symbol(s: &str) -> Option<alloc::string::String> {
+    if s.starts_with('"') {
+        let (name, len) = scan_quoted_symbol(s)?;
+        (len == s.len()).then_some(name)
+    } else if is_asm_symbol_name(s) {
+        Some(alloc::string::String::from(s))
+    } else {
+        None
+    }
 }
 
 /// A `.set` value written as a symbol at a byte offset (`sym`, `sym + 8`,

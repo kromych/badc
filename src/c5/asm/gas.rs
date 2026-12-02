@@ -239,9 +239,8 @@ fn gas_exported_names(
         let (tok, rest) = split_first_token(s);
         if matches!(tok, ".globl" | ".global" | ".weak") {
             for name in rest.split(',') {
-                let name = name.trim();
-                if is_asm_symbol_name(name) {
-                    out.insert(alloc::string::String::from(name));
+                if let Some(name) = parse_asm_symbol(name.trim()) {
+                    out.insert(name);
                 }
             }
         }

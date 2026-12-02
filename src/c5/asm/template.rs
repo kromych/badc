@@ -92,7 +92,7 @@ pub(crate) fn is_asm_branch_expr(s: &str) -> bool {
     if !s
         .bytes()
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'.')
+        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'_' | b'.' | b'"'))
     {
         return false;
     }

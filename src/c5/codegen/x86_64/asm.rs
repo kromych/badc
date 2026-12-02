@@ -2615,22 +2615,22 @@ fn parse_operand(tok: &str, labels: &[&str], file_scope: bool) -> Result<AsmOpnd
 fn split_asm_operands(rest: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let (mut depth, mut start) = (0i32, 0usize);
-    // A character constant is opaque: `movb $',', %al` has one comma
-    // separator, not two.
-    let mut quoted = false;
+    // Single-quoted character constants and double-quoted symbol names are
+    // opaque to comma and parenthesis scanning.
+    let mut quote: Option<char> = None;
     let mut esc = false;
     for (i, c) in rest.char_indices() {
-        if quoted {
+        if let Some(q) = quote {
             match c {
                 _ if esc => esc = false,
                 '\\' => esc = true,
-                '\'' => quoted = false,
+                c if c == q => quote = None,
                 _ => {}
             }
             continue;
         }
         match c {
-            '\'' => quoted = true,
+            '\'' | '"' => quote = Some(c),
             '(' => depth += 1,
             ')' => depth -= 1,
             ',' if depth == 0 => {
@@ -2893,7 +2893,8 @@ fn sym_disp_expr<'a>(prefix: &'a str, labels: &[&str]) -> Option<&'a str> {
         named.set(
             named.get()
                 || crate::c5::asm::is_asm_symbol_template(t)
-                || parse_label_ref(t, labels).is_some(),
+                || parse_label_ref(t, labels).is_some()
+                || (prefix.contains('"') && t != "."),
         );
         Some(crate::c5::asm::AsmExprLeaf::Abs(0))
     };
@@ -3359,7 +3360,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // absolute memory reference without the `$` an immediate
                 // carries. The literal form is the whole address; a symbol
                 // form takes a relocation in the displacement field.
-                if (indirect || !is_branch(mnem_tok)) && !tok.starts_with('%') {
+                if (indirect || !is_branch(mnem_tok)) && !tok.starts_with(['%', '$']) {
                     if let Some(v) = parse_int(tok)
                         && let Ok(disp) = i32::try_from(v)
                     {

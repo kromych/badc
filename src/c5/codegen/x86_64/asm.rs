@@ -4210,6 +4210,26 @@ pub(crate) fn encode_in(
         }
         return encode_in(code, mode, addr, Mnemonic::Table(name), suffix, &ops);
     }
+    // AT&T `crc32<w> src, acc`: the suffix is the source's width, which the
+    // catalog reads off the r/m operand; a register source names its own.
+    if let Mnemonic::Crc32 = mnemonic {
+        let mut ops = ops.to_vec();
+        if let (Some(s), Some(src)) = (suffix, ops.first_mut()) {
+            match src {
+                Concrete::Reg { size, .. } if *size != s => {
+                    return Err(String::from(
+                        "inline asm: `crc32` size suffix disagrees with its source register",
+                    ));
+                }
+                Concrete::Mem { size, .. }
+                | Concrete::AbsMem { size, .. }
+                | Concrete::IndexMem { size, .. }
+                | Concrete::RipRel { size, .. } => *size = s,
+                _ => {}
+            }
+        }
+        return encode_in(code, mode, addr, Mnemonic::Table("crc32"), None, &ops);
+    }
     // Mnemonics the table encoder covers route through it; the operands are
     // resolved to Intel order first.
     if let Some((name, width, tops)) = to_table(mnemonic, suffix, ops) {
@@ -4289,70 +4309,10 @@ fn encode_bespoke(
             code.extend_from_slice(bytes);
             Ok(())
         }
-        Mnemonic::Crc32 => {
-            // AT&T `crc32<w> src, acc`: the accumulator in ModR/M.reg, the
-            // source (register or memory) the r/m. The encoded forms are
-            // `r32, r/m8|r/m16|r/m32` and `r64, r/m8|r/m64`, so REX.W is the
-            // accumulator width and the source width must equal it unless the
-            // source is a byte. A register source names its own width; the
-            // size suffix supplies it for a memory source and must not
-            // contradict a register one. The 0x66 prefix for a 16-bit source
-            // precedes the F2 mandatory prefix; REX follows it, immediately
-            // before the opcode.
-            let [src, dst] = two(ops)?;
-            let (acc, acc_size) = as_reg(dst)?;
-            if acc >= MMX_BASE || !matches!(acc_size, AsmRegSize::Long | AsmRegSize::Quad) {
-                return Err(String::from(
-                    "inline asm: `crc32` takes a 32- or 64-bit general register accumulator",
-                ));
-            }
-            let (rm, rm_size, rm_x, rm_b) = match src {
-                Concrete::Reg { reg, size } if reg < MMX_BASE => {
-                    (Ok(reg), Some(size), false, reg >= 8)
-                }
-                _ => match MemRm::of(&src) {
-                    Some(mr) => (Err(mr), None, mr.rex_x(), mr.rex_b()),
-                    None => {
-                        return Err(String::from(
-                            "inline asm: register or memory source expected for `crc32`",
-                        ));
-                    }
-                },
-            };
-            let w = match (rm_size, suffix) {
-                (Some(rs), Some(s)) if rs != s => {
-                    return Err(String::from(
-                        "inline asm: `crc32` size suffix disagrees with its source register",
-                    ));
-                }
-                (Some(rs), _) => rs,
-                (None, Some(s)) => s,
-                (None, None) => acc_size,
-            };
-            let rex_w = acc_size == AsmRegSize::Quad;
-            if w != AsmRegSize::Byte && (w == AsmRegSize::Quad) != rex_w {
-                return Err(String::from(
-                    "inline asm: `crc32` source width does not pair with its accumulator",
-                ));
-            }
-            if w == AsmRegSize::Word {
-                code.push(0x66);
-            }
-            code.push(0xF2);
-            // spl/bpl/sil/dil as a byte source need a REX to select them over
-            // ah/ch/dh/bh; the accumulator is never a byte register here.
-            let byte_rex = w == AsmRegSize::Byte && matches!(rm, Ok(reg) if (4..8).contains(&reg));
-            if rex_w || acc >= 8 || rm_x || rm_b || byte_rex {
-                code.push(rex(rex_w, acc >= 8, rm_x, rm_b));
-            }
-            let opcode = if w == AsmRegSize::Byte { 0xF0 } else { 0xF1 };
-            code.extend_from_slice(&[0x0F, 0x38, opcode]);
-            match rm {
-                Ok(reg) => code.push(modrm_reg(acc, reg)),
-                Err(mr) => mr.emit(code, mode, addr, acc)?,
-            }
-            Ok(())
-        }
+        // `encode_in` routes it to the catalog.
+        Mnemonic::Crc32 => Err(String::from(
+            "inline asm: `crc32` not routed through the catalog",
+        )),
         Mnemonic::X87 { op, width } => {
             use super::x87::{Encoding, Operand};
             let mut operands = Vec::with_capacity(ops.len());

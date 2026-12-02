@@ -73,6 +73,9 @@ def parse_opnd(tok):
     if implicit:
         tok = tok[1:-1]
     tok = re.sub(r'\[[^\]]*\]', '', tok)
+    # The current schema spells untyped memory `m` and a register read at a
+    # narrower width `r32@8`; the width it names is the register's.
+    tok = re.sub(r'@\d+', '', 'mem' + tok[1:] if re.match(r'^m(\(|$)', tok) else tok)
     return {'raw': tok, 'implicit': implicit}
 
 
@@ -297,6 +300,19 @@ def sig_from(mnem, ops, enc):
     return f'{mnem} {" ".join(o["raw"] for o in ops)}'.strip()
 
 
+def schema_row(it):
+    """A row in the schema `main` reads: the signature under its mode key and
+    the encoding under `op`. The current database puts the signature under
+    `inst` and `tag : encoding` under the mode key."""
+    if 'inst' not in it:
+        return it
+    for mode in ('any', 'x64', 'x86', 'apx'):
+        if mode in it:
+            tag, _, enc = it[mode].partition(':')
+            return {mode: it['inst'], 'op': f'[{tag.strip().upper()}] {enc.strip()}'}
+    return {}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', required=True)
@@ -310,7 +326,7 @@ def main():
                    'cdqe': ['cltq'], 'cdq': ['cltd'], 'cqo': ['cqto']}
     forms = []
     seen = set()
-    rows = [it for g in d['instructions'] if g['category'] in CATS
+    rows = [schema_row(it) for g in d['instructions'] if g['category'] in CATS
             for it in g['instructions']]
     rows += [{'any': sig, 'op': op} for sig, op in EXTRA]
     for it in rows:

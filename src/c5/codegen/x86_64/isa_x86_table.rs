@@ -85,6 +85,7 @@ pub(crate) enum Mnem {
     Cpuid,
     Cqo,
     Cqto,
+    Crc32,
     Cwd,
     Cwde,
     Cwtd,
@@ -483,6 +484,11 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Cpuid, mnemonic: "cpuid", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0xA2], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cpuid eax ebx ecx edx
     Form { mnem: Cqo, mnemonic: "cqo", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0x99], plus_r: false, rexw: W1, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cqo rdx rax
     Form { mnem: Cqto, mnemonic: "cqto", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0x99], plus_r: false, rexw: W1, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cqto rdx rax
+    Form { mnem: Crc32, mnemonic: "crc32", ops: &[Reg(W::L), Rm(W::B)], pp: &[0xF2], map: Map::Op0F38, opcode: &[0xF0], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // crc32 r32 r8/m8
+    Form { mnem: Crc32, mnemonic: "crc32", ops: &[Reg(W::L), Rm(W::Wd)], pp: &[0x66, 0xF2], map: Map::Op0F38, opcode: &[0xF1], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // crc32 r32 r16/m16
+    Form { mnem: Crc32, mnemonic: "crc32", ops: &[Reg(W::L), Rm(W::L)], pp: &[0xF2], map: Map::Op0F38, opcode: &[0xF1], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // crc32 r32 r32/m32
+    Form { mnem: Crc32, mnemonic: "crc32", ops: &[Reg(W::Q), Rm(W::B)], pp: &[0xF2], map: Map::Op0F38, opcode: &[0xF0], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // crc32 r64 r8/m8
+    Form { mnem: Crc32, mnemonic: "crc32", ops: &[Reg(W::Q), Rm(W::Q)], pp: &[0xF2], map: Map::Op0F38, opcode: &[0xF1], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // crc32 r64 r64/m64
     Form { mnem: Cwd, mnemonic: "cwd", ops: &[], pp: &[0x66], map: Map::Legacy, opcode: &[0x99], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cwd dx ax
     Form { mnem: Cwde, mnemonic: "cwde", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0x98], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cwde eax
     Form { mnem: Cwtd, mnemonic: "cwtd", ops: &[], pp: &[0x66], map: Map::Legacy, opcode: &[0x99], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cwtd dx ax
@@ -630,8 +636,8 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Movbe, mnemonic: "movbe", ops: &[Mem(W::V), Reg(W::V)], pp: &[], map: Map::Op0F38, opcode: &[0xF1], plus_r: false, rexw: ByWidth, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // movbe mv rv
     Form { mnem: Movdiri, mnemonic: "movdiri", ops: &[Mem(W::Y), Reg(W::Y)], pp: &[], map: Map::Op0F38, opcode: &[0xF9], plus_r: false, rexw: ByWidth, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // movdiri my ry
     Form { mnem: Movnti, mnemonic: "movnti", ops: &[Mem(W::Y), Reg(W::Y)], pp: &[], map: Map::Op0F, opcode: &[0xC3], plus_r: false, rexw: ByWidth, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // movnti my ry
-    Form { mnem: Movrs, mnemonic: "movrs", ops: &[Reg(W::B), Mem(W::B)], pp: &[], map: Map::Op0F38, opcode: &[0x8A], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movrs r8 m8
     Form { mnem: Movrs, mnemonic: "movrs", ops: &[Reg(W::V), Mem(W::V)], pp: &[], map: Map::Op0F38, opcode: &[0x8B], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movrs rv mv
+    Form { mnem: Movrs, mnemonic: "movrs", ops: &[Reg(W::B), Mem(W::B)], pp: &[], map: Map::Op0F38, opcode: &[0x8A], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movrs r8 m8
     Form { mnem: Movsx, mnemonic: "movsx", ops: &[Reg(W::V), Rm(W::B)], pp: &[], map: Map::Op0F, opcode: &[0xBE], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movsx rv r8/m8
     Form { mnem: Movsx, mnemonic: "movsx", ops: &[Reg(W::Y), Rm(W::Wd)], pp: &[], map: Map::Op0F, opcode: &[0xBF], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movsx ry r16/m16
     Form { mnem: Movsxd, mnemonic: "movsxd", ops: &[Reg(W::Wd), Rm(W::Wd)], pp: &[0x66], map: Map::Legacy, opcode: &[0x63], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // movsxd r16 r16/m16

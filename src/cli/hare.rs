@@ -1,12 +1,21 @@
 //! Hare compiler driver persona (`badc --hare ...`, `harec`, or direct `.ha` inputs).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use badc::hare::{CheckOptions, compile, parse_and_check};
+use badc::hare::{CheckOptions, ErrorKind, HareError, compile, parse_and_check};
 use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting, jit_run_with_options};
 
 use super::diag::eprint_diagnostic;
+
+fn exit_code_for_error(err: &HareError) -> i32 {
+    match err.kind {
+        ErrorKind::Lex => 2,
+        ErrorKind::Parse => 3,
+        ErrorKind::Check => 4,
+        ErrorKind::User | ErrorKind::Lower => 1,
+    }
+}
 
 /// Detect whether this CLI invocation targets the Hare frontend.
 /// Returns `Some(skip)` where `skip` is the index of the first Hare argument.
@@ -205,6 +214,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
                 cli.main_sym = String::from(&s[2..]);
             }
             s if s.starts_with("-M") && s.len() > 2 => {}
+            "-" => cli.inputs.push(PathBuf::from("-")),
             s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
             path => cli.inputs.push(PathBuf::from(path)),
         }
@@ -212,6 +222,14 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
     }
     if cli.inputs.is_empty() {
         return Err(String::from("no Hare input files"));
+    }
+    if matches!(cli.mode, HareMode::Executable)
+        && cli
+            .output
+            .as_deref()
+            .is_some_and(|p| p == std::path::Path::new("/dev/null"))
+    {
+        cli.mode = HareMode::Object;
     }
     Ok(Some(cli))
 }
@@ -228,6 +246,15 @@ pub(crate) fn run(args: &[String]) -> i32 {
 
     let mut owned_sources = Vec::with_capacity(cli.inputs.len());
     for path in &cli.inputs {
+        if path == std::path::Path::new("-") {
+            let mut src = String::new();
+            if let Err(e) = std::io::stdin().read_to_string(&mut src) {
+                eprint_diagnostic(format!("badc: hare: error: failed to read stdin: {e}"));
+                return 1;
+            }
+            owned_sources.push((String::from("<stdin>"), src));
+            continue;
+        }
         match std::fs::read_to_string(path) {
             Ok(src) => owned_sources.push((path.to_string_lossy().into_owned(), src)),
             Err(e) => {
@@ -266,7 +293,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
             }
             Err(e) => {
                 eprint_diagnostic(format!("badc: hare: {e}"));
-                return 1;
+                return exit_code_for_error(&e);
             }
         }
     }
@@ -275,7 +302,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         Ok(o) => o,
         Err(e) => {
             eprint_diagnostic(format!("badc: hare: {e}"));
-            return 1;
+            return exit_code_for_error(&e);
         }
     };
 

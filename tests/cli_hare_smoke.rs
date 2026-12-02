@@ -1,7 +1,8 @@
 //! CLI end-to-end tests for `badc --hare` and direct `.ha` inputs.
 
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn badc_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_badc"))
@@ -32,11 +33,18 @@ fn cli_hare_jit_vm_and_listing() {
     std::fs::write(
         &src,
         r#"
+export @symbol("rt.abort_fixed") fn _rt_abort(p: *str, l: u64, c: u64, r: u64) never = {
+    _ = p; _ = l; _ = c; _ = r;
+    *(0: uintptr: *int) = 1;
+    for (true) void;
+};
 fn fib(n: int) int = {
     if (n <= 1) return n;
     return fib(n - 1) + fib(n - 2);
 };
-export fn main() int = fib(9);
+export fn main() void = {
+    assert(fib(9) == 34);
+};
 "#,
     )
     .expect("write calc.ha");
@@ -47,7 +55,12 @@ export fn main() int = fib(9);
         .arg("--vm")
         .output()
         .expect("run vm");
-    assert_eq!(vm.status.code(), Some(34), "fib(9) == 34 in VM");
+    assert_eq!(
+        vm.status.code(),
+        Some(0),
+        "fib(9) == 34 in VM failed: {}",
+        String::from_utf8_lossy(&vm.stderr)
+    );
 
     // 2. `badc --hare --jit -O --verify-ssa`
     let jit = Command::new(badc_bin())
@@ -55,7 +68,12 @@ export fn main() int = fib(9);
         .arg(&src)
         .output()
         .expect("run jit");
-    assert_eq!(jit.status.code(), Some(34), "fib(9) == 34 in JIT");
+    assert_eq!(
+        jit.status.code(),
+        Some(0),
+        "fib(9) == 34 in JIT failed: {}",
+        String::from_utf8_lossy(&jit.stderr)
+    );
 
     // 3. `badc --hare -S --target=linux-x64 -o -`
     let asm = Command::new(badc_bin())
@@ -317,6 +335,211 @@ fn cli_hare_links_upstream_rt_and_harec_test_if_cached() {
     let elf = std::fs::read(&exe).unwrap();
     assert!(elf.starts_with(b"\x7fELF"));
     assert_eq!(elf[16], 2, "expected ET_EXEC");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_hare_stdin_exit_codes_defines_td_and_macho_align() {
+    let dir = temp_dir("parity_cli");
+
+    // 1. Stdin `-` with lex error -> exit code 2 (matching harec).
+    let mut child = Command::new(badc_bin())
+        .args(["--hare", "-c", "--target=linux-x64", "-o"])
+        .arg(dir.join("lex_err.o"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lex err");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"let s = \"unterminated;")
+        .unwrap();
+    let lex_out = child.wait_with_output().expect("wait lex err");
+    assert_eq!(lex_out.status.code(), Some(2), "expected harec lex exit 2");
+
+    // 2. Stdin `-` with parse error -> exit code 3 (matching harec).
+    let mut child = Command::new(badc_bin())
+        .args(["--hare", "-c", "--target=linux-x64", "-o"])
+        .arg(dir.join("parse_err.o"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn parse err");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"fn broken( = 1;")
+        .unwrap();
+    let parse_out = child.wait_with_output().expect("wait parse err");
+    assert_eq!(
+        parse_out.status.code(),
+        Some(3),
+        "expected harec parse exit 3"
+    );
+
+    // 2. Stdin `-` with type-check error -> exit code 4 (matching harec).
+    let mut child = Command::new(badc_bin())
+        .args(["--hare", "-c", "--target=linux-x64", "-o"])
+        .arg(dir.join("check_err.o"))
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn check err");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"export fn main() void = { let x: int = \"bad\"; _ = x; };")
+        .unwrap();
+    let check_out = child.wait_with_output().expect("wait check err");
+    assert_eq!(
+        check_out.status.code(),
+        Some(4),
+        "expected harec check exit 4"
+    );
+
+    // 3. `-D` override, `-T`, `-m` custom entry, and `.td` NaN/Inf round-trip.
+    let fp_ha = dir.join("fpmod.ha");
+    let fp_td = dir.join("fpmod.td");
+    let fp_o = dir.join("fpmod.o");
+    std::fs::write(
+        &fp_ha,
+        r#"
+export def POS_INF: f64 = 1.0 / 0.0;
+export def NEG_INF: f64 = -1.0 / 0.0;
+export def NOT_A_NUM: f64 = 0.0 / 0.0;
+export def LIMIT: int = 10;
+export type rec = struct { a: u8, b: u64 };
+"#,
+    )
+    .expect("write fpmod.ha");
+    let out = Command::new(badc_bin())
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=macos-aarch64",
+            "-N",
+            "fpmod",
+            "-DLIMIT:int=42",
+            "-t",
+        ])
+        .arg(&fp_td)
+        .arg("-o")
+        .arg(&fp_o)
+        .arg(&fp_ha)
+        .output()
+        .expect("compile fpmod");
+    assert!(
+        out.status.success(),
+        "fpmod failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let td_txt = std::fs::read_to_string(&fp_td).unwrap();
+    assert!(td_txt.contains("LIMIT: int = 42;"), "td={td_txt}");
+
+    // 4. Import fpmod, test `-T` + `-m custom_entry` + Mach-O arm64 `-O` anonymous data alignment.
+    let use_ha = dir.join("usefp.ha");
+    let use_o = dir.join("usefp.o");
+    std::fs::write(
+        &use_ha,
+        r#"
+use fpmod;
+const A: u8 = 1;
+const B: str = "align-check";
+const C: [3]u64 = [1u64, 2u64, 3u64];
+@test fn check_td() void = {
+    static assert(fpmod::LIMIT == 42);
+    let r = fpmod::rec { a = A, b = C[2] };
+    assert(r.a == 1u8 && r.b == 3u64 && len(B) == 11);
+    let x = fpmod::POS_INF;
+    let y = fpmod::NEG_INF;
+    let z = fpmod::NOT_A_NUM;
+    assert(x > 0.0 && y < 0.0 && z != z);
+};
+export @symbol("custom_entry") fn entry() void = void;
+"#,
+    )
+    .expect("write usefp.ha");
+    let out2 = Command::new(badc_bin())
+        .env("HARE_TD_fpmod", &fp_td)
+        .args([
+            "--hare",
+            "-c",
+            "-T",
+            "-O",
+            "--verify-ssa",
+            "--target=macos-aarch64",
+            "-m",
+            "custom_entry",
+            "-o",
+        ])
+        .arg(&use_o)
+        .arg(&use_ha)
+        .output()
+        .expect("compile usefp");
+    assert!(
+        out2.status.success(),
+        "usefp Mach-O -O failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let obj = std::fs::read(&use_o).unwrap();
+    assert!(!obj.is_empty(), "expected non-empty relocatable object");
+
+    // 5. Standalone Mach-O arm64 `-O` executable with mixed 1-byte and 8-byte anonymous
+    // data constants (guards against B9001 Mach-O low-12 alignment regression).
+    let macho_ha = dir.join("macho_align.ha");
+    let macho_bin = dir.join("macho_align");
+    std::fs::write(
+        &macho_ha,
+        r#"
+export @symbol("rt.abort_fixed") fn _abort(p: *str, l: u64, c: u64, r: u64) void = {
+    _ = p; _ = l; _ = c; _ = r;
+};
+const S1: str = "a";
+const S2: str = "bc";
+const ARR: [3]u64 = [1u64, 2u64, 3u64];
+export fn main() void = {
+    let x = ARR[1] + (len(S1): u64) + (len(S2): u64);
+    assert(x == 5u64);
+};
+"#,
+    )
+    .expect("write macho_align.ha");
+    let out3 = Command::new(badc_bin())
+        .args([
+            "--hare",
+            "-O",
+            "--verify-ssa",
+            "--target=macos-aarch64",
+            "-o",
+        ])
+        .arg(&macho_bin)
+        .arg(&macho_ha)
+        .output()
+        .expect("compile macho_align");
+    assert!(
+        out3.status.success(),
+        "macho_align -O failed: {}",
+        String::from_utf8_lossy(&out3.stderr)
+    );
+    let macho = std::fs::read(&macho_bin).unwrap();
+    assert_eq!(
+        &macho[..4],
+        &[0xcf, 0xfa, 0xed, 0xfe],
+        "expected 64-bit Mach-O executable"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

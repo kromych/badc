@@ -1853,4 +1853,164 @@ mod differential {
             (vec![0x66, 0xf3], false)
         );
     }
+
+    /// The SIMD catalog against the assembler: every form with low and high
+    /// registers, and with each memory shape in its memory slot.
+    #[test]
+    fn simd_differential_sweep() {
+        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, XMM_BASE, YMM_BASE};
+        use crate::c5::codegen::x86_64::simd::{self, VPat};
+        use crate::c5::ir::AsmRegSize;
+        if !enabled() {
+            return;
+        }
+        let gp = |n: u8, w: u8| Concrete::Reg {
+            reg: n,
+            size: if w == 8 {
+                AsmRegSize::Quad
+            } else {
+                AsmRegSize::Long
+            },
+        };
+        let mems = [
+            (
+                Concrete::Mem {
+                    base: 0,
+                    index: None,
+                    scale: 1,
+                    disp: 0,
+                    size: AsmRegSize::Quad,
+                },
+                "[rax]",
+            ),
+            (
+                Concrete::Mem {
+                    base: 9,
+                    index: Some(10),
+                    scale: 4,
+                    disp: -0x40,
+                    size: AsmRegSize::Quad,
+                },
+                "[r9 + 4*r10 - 64]",
+            ),
+            (
+                Concrete::RipRel {
+                    disp: 0x1234,
+                    size: AsmRegSize::Quad,
+                },
+                "[rip + 0x1234]",
+            ),
+        ];
+        let size_kw = |b: u8| match b {
+            1 => "byte ptr ",
+            2 => "word ptr ",
+            4 => "dword ptr ",
+            8 => "qword ptr ",
+            16 => "xmmword ptr ",
+            32 => "ymmword ptr ",
+            _ => "",
+        };
+        let mut t = (0usize, 0usize, 0usize, Vec::new());
+        for f in crate::c5::codegen::x86_64::isa_x86_simd_table::FORMS {
+            let shapes: &[Option<usize>] = if f
+                .ops
+                .iter()
+                .any(|p| matches!(p, VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_)))
+            {
+                &[None, Some(0), Some(1), Some(2)]
+            } else {
+                &[None]
+            };
+            for &high in &[false, true] {
+                for &shape in shapes {
+                    let mut ops = Vec::new();
+                    let mut text = Vec::new();
+                    let mut skip = false;
+                    for (i, &p) in f.ops.iter().enumerate() {
+                        let n = i as u8 + 1 + if high { 8 } else { 0 };
+                        let (o, s) = match (p, shape) {
+                            (
+                                VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b),
+                                Some(k),
+                            ) => (mems[k].0, alloc::format!("{}{}", size_kw(b), mems[k].1)),
+                            (VPat::M(_), None) => {
+                                skip = true;
+                                break;
+                            }
+                            (VPat::V(w) | VPat::VM(w, _), _) => {
+                                let base = if w == 32 { YMM_BASE } else { XMM_BASE };
+                                let c = Concrete::Reg {
+                                    reg: base + n,
+                                    size: AsmRegSize::Quad,
+                                };
+                                (
+                                    c,
+                                    alloc::format!("{}mm{n}", if w == 32 { 'y' } else { 'x' }),
+                                )
+                            }
+                            (VPat::R(w) | VPat::RM(w, _), _) => {
+                                (gp(n, w), String::from(rname(n, w)))
+                            }
+                            (VPat::K | VPat::KM(_), _) => {
+                                let k = n % 8;
+                                (
+                                    Concrete::Reg {
+                                        reg: MASK_BASE + k,
+                                        size: AsmRegSize::Quad,
+                                    },
+                                    alloc::format!("k{k}"),
+                                )
+                            }
+                            (VPat::Imm8, _) => (Concrete::Imm(0x5a), String::from("0x5a")),
+                        };
+                        ops.push(o);
+                        text.push(s);
+                    }
+                    if skip {
+                        continue;
+                    }
+                    // `{vex}` keeps the reference off an EVEX twin it would prefer.
+                    let vex = if f.vex { "{vex} " } else { "" };
+                    let itxt = alloc::format!("{vex}{} {}", f.mnemonic, text.join(", "));
+                    let Some(intent) = clang_intent(&itxt) else {
+                        t.2 += 1;
+                        continue;
+                    };
+                    let mut code = Vec::new();
+                    let width = shape.and_then(|_| {
+                        f.ops.iter().find_map(|&p| match p {
+                            VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b) => Some(b),
+                            _ => None,
+                        })
+                    });
+                    let r = simd::encode(&mut code, Mode::Bits64, 8, f.mnemonic, &ops, width);
+                    match r.and_then(|()| disasm(&code)) {
+                        Ok(got) if agrees(&got, &intent) => t.0 += 1,
+                        other => {
+                            t.1 += 1;
+                            if std::env::var("BADC_FUZZ_DEBUG").is_ok() || t.3.len() < 40 {
+                                t.3.push(alloc::format!(
+                                    "{itxt}: {:?} bytes={} ref={} {:?}",
+                                    other.as_ref().map(|g| &g.insn),
+                                    hex(&code),
+                                    hex(&intent.bytes),
+                                    intent.insn
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for f in &t.3 {
+            std::eprintln!("  FAIL {f}");
+        }
+        std::eprintln!(
+            "simd_differential_sweep: OK={} BAD={} SKIP={}",
+            t.0,
+            t.1,
+            t.2
+        );
+        assert_eq!(t.1, 0, "SIMD encodings disagree with the assembler");
+    }
 }

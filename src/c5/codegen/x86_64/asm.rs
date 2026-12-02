@@ -474,6 +474,9 @@ pub(crate) enum Mnemonic {
         name: &'static str,
         src: AsmRegSize,
     },
+    /// An SSE / AVX / opmask instruction of the SIMD catalog
+    /// ([`super::simd`]), by its catalog spelling.
+    Simd(&'static str),
 }
 
 /// One symbolic operand of a template instruction.
@@ -2440,24 +2443,37 @@ fn split_mnemonic_exact(tok: &str) -> Option<(Mnemonic, Option<AsmRegSize>)> {
             return m;
         }
     }
-    let (base, suffix) = match tok.as_bytes().last() {
-        Some(b'b') => (&tok[..tok.len() - 1], Some(AsmRegSize::Byte)),
-        Some(b'w') => (&tok[..tok.len() - 1], Some(AsmRegSize::Word)),
-        Some(b'l') => (&tok[..tok.len() - 1], Some(AsmRegSize::Long)),
-        Some(b'q') => (&tok[..tok.len() - 1], Some(AsmRegSize::Quad)),
-        _ => return None,
+    let suffix = match tok.as_bytes().last() {
+        Some(b'b') => Some(AsmRegSize::Byte),
+        Some(b'w') => Some(AsmRegSize::Word),
+        Some(b'l') => Some(AsmRegSize::Long),
+        Some(b'q') => Some(AsmRegSize::Quad),
+        _ => None,
     };
-    if let Some(m) = mnemonic_by_name(base) {
-        // A string primitive carries its size in its own name, so a further
-        // suffix does not apply: `movsbl` is a sign-extending move, not
-        // `movsb` widened to long. A prefix has no operand to size, so a
-        // suffixed spelling of one (`rex.BW`, `lockw`) is no mnemonic.
-        if matches!(m, Mnemonic::StringOp { .. } | Mnemonic::Prefix(_)) {
-            return None;
+    if let Some(suffix) = suffix {
+        let base = &tok[..tok.len() - 1];
+        if let Some(m) = mnemonic_by_name(base) {
+            // A string primitive carries its size in its own name, so a further
+            // suffix does not apply: `movsbl` is a sign-extending move, not
+            // `movsb` widened to long. A prefix has no operand to size, so a
+            // suffixed spelling of one (`rex.BW`, `lockw`) is no mnemonic.
+            if matches!(m, Mnemonic::StringOp { .. } | Mnemonic::Prefix(_)) {
+                return None;
+            }
+            return Some((m, Some(suffix)));
         }
-        return Some((m, suffix));
+        if let Some(name) = table_mnemonic(base) {
+            return Some((Mnemonic::Table(name), Some(suffix)));
+        }
     }
-    table_mnemonic(base).map(|name| (Mnemonic::Table(name), suffix))
+    // A SIMD-catalog instruction no arm above takes, as written or with a
+    // suffix stating its memory width (`vcvtsi2sdq`); `movq` stays the
+    // suffixed `mov` it resolves to above.
+    if let Some(name) = super::simd::mnemonic(tok) {
+        return Some((Mnemonic::Simd(name), None));
+    }
+    let base = &tok[..tok.len() - usize::from(suffix.is_some())];
+    super::simd::mnemonic(base).map(|name| (Mnemonic::Simd(name), suffix))
 }
 
 /// A GNU-as label reference: a numeric local `Nf` / `Nb` (digits then a single
@@ -3572,7 +3588,7 @@ fn resolve_evex(
 /// selector (0/1/2/3). Uses the 2-byte form (C5) when x, b, and w are clear and
 /// the map is 0F; else the 3-byte form (C4).
 #[allow(clippy::too_many_arguments)]
-fn emit_vex(
+pub(super) fn emit_vex(
     code: &mut Vec<u8>,
     r: bool,
     x: bool,
@@ -3653,7 +3669,7 @@ fn vex_l(len: VexLen, ops: &[VexOpnd]) -> Result<u8, String> {
     Ok(l)
 }
 
-fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
+pub(super) fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
     let mut v = 0x40;
     if w {
         v |= 0x08;
@@ -3670,7 +3686,7 @@ fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
     v
 }
 
-fn modrm_reg(reg: u8, rm: u8) -> u8 {
+pub(super) fn modrm_reg(reg: u8, rm: u8) -> u8 {
     // Register-direct form (mod = 11).
     0xC0 | ((reg & 7) << 3) | (rm & 7)
 }
@@ -3784,7 +3800,7 @@ impl MemRm {
     /// absolute address is mod=00, r/m=110 with a disp16 at the 16-bit
     /// address size and mod=00, r/m=101 with a disp32 outside long mode,
     /// where that encoding is not RIP-relative.
-    fn emit(
+    pub(super) fn emit(
         self,
         code: &mut Vec<u8>,
         mode: super::table::Mode,
@@ -5681,6 +5697,11 @@ fn encode_bespoke(
             Ok(())
         }
         Mnemonic::Evex(f) => super::evex::encode(code, f, ops),
+        // AT&T lists the operands in the reverse of the catalog's Intel order.
+        Mnemonic::Simd(name) => {
+            let intel: Vec<Concrete> = ops.iter().rev().copied().collect();
+            super::simd::encode(code, mode, addr, name, &intel, suffix.map(|s| s.bytes()))
+        }
         Mnemonic::VexNullary { l } => {
             if !ops.is_empty() {
                 return Err(String::from("inline asm: this VEX op takes no operands"));

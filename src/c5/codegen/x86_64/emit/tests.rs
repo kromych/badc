@@ -2116,6 +2116,52 @@ mod code_mode_tests {
         }
     }
 
+    /// SSE / AVX instructions only the generated SIMD catalog encodes: a
+    /// memory width from the suffix (`cvtsi2sd` reads 32 bits unsuffixed),
+    /// the shorter non-REX.W form on a tie, and the VEX.vvvv / imm8[7:4]
+    /// register fields. Bytes from clang's assembler.
+    #[test]
+    fn simd_catalog_forms_match_the_assembler() {
+        for (src, want) in [
+            ("haddps %xmm2, %xmm1\n", &[0xf2, 0x0f, 0x7c, 0xca][..]),
+            (
+                "vfmadd231sd %xmm3, %xmm2, %xmm1\n",
+                &[0xc4, 0xe2, 0xe9, 0xb9, 0xcb][..],
+            ),
+            (
+                "vcvtsi2sdq %rax, %xmm2, %xmm1\n",
+                &[0xc4, 0xe1, 0xeb, 0x2a, 0xc8][..],
+            ),
+            (
+                "vcvtsi2sdl (%rax), %xmm2, %xmm1\n",
+                &[0xc5, 0xeb, 0x2a, 0x08][..],
+            ),
+            ("cvtsi2sd (%rax), %xmm1\n", &[0xf2, 0x0f, 0x2a, 0x08][..]),
+            (
+                "cvtsi2sdq (%rax), %xmm1\n",
+                &[0xf2, 0x48, 0x0f, 0x2a, 0x08][..],
+            ),
+            (
+                "vblendvps %xmm4, %xmm3, %xmm2, %xmm1\n",
+                &[0xc4, 0xe3, 0x69, 0x4a, 0xcb, 0x40][..],
+            ),
+            (
+                "pcmpistri $0x5a, %xmm2, %xmm1\n",
+                &[0x66, 0x0f, 0x3a, 0x63, 0xca, 0x5a][..],
+            ),
+            (
+                "vmaxsd (%r9,%r10,4), %xmm10, %xmm9\n",
+                &[0xc4, 0x01, 0x2b, 0x5f, 0x0c, 0x91][..],
+            ),
+            (
+                "movddup -8(%rbp), %xmm3\n",
+                &[0xf2, 0x0f, 0x12, 0x5d, 0xf8][..],
+            ),
+        ] {
+            assert_eq!(assemble(src), want, "{src}");
+        }
+    }
+
     /// `.code16` / `.code32` / `.code64` select the encoding mode of the
     /// instructions that follow, and the state carries across a section switch
     /// as it does in the assembler's input stream. Bytes measured with GNU as

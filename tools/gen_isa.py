@@ -11,7 +11,8 @@ this tool.
 
 Usage:
     tools/gen_isa.py --db /path/to/db/isa_x86.json \
-        --out src/c5/codegen/x86_64/isa_x86_table.rs
+        --out src/c5/codegen/x86_64/isa_x86_table.rs \
+        --simd-out src/c5/codegen/x86_64/isa_x86_simd_table.rs
 
 Scope: every row of the database's GP / system categories the form model can
 express. VEX/EVEX/XOP/APX encodings, address-size-prefixed rows, and operand
@@ -300,6 +301,191 @@ def sig_from(mnem, ops, enc):
     return f'{mnem} {" ".join(o["raw"] for o in ops)}'.strip()
 
 
+# The SIMD catalog: the SSE, AVX and opmask rows, legacy- or VEX-encoded.
+# XOP, EVEX, the VSIB gathers and the two-immediate SSE4a forms are outside
+# its model.
+SIMD_CATS = ('SSE SIMD', 'SSE SIMD CRYPTO_HASH', 'SSE STATE', 'AVX SIMD',
+             'AVX SIMD CRYPTO_HASH', 'AVX STATE', 'AVX512 MASK')
+SIMD_PP = {'NP': 0, '66': 1, 'F3': 2, 'F2': 3}
+SIMD_MAP = {'0F': 1, '0F38': 2, '0F3A': 3}
+# Operand roles by the row's tag: the operand indices of ModRM.reg, ModRM.rm,
+# VEX.vvvv and imm8[7:4].
+SIMD_TAGS = {'rm': ('0', '1', None, None), 'rm_': ('0', '1', None, None),
+             'mr': ('1', '0', None, None), 'rvm': ('0', '2', '1', None),
+             'rmv': ('0', '1', '2', None), 'mvr': ('2', '0', '1', None),
+             'vm': (None, '1', '0', None), 'm': (None, '0', None, None),
+             'op': (None, None, None, None), 'rvms': ('0', '2', '1', '3'),
+             'rvsm': ('0', '3', '1', '2')}
+
+
+# Database corrections, by mnemonic: the encoding's VEX field or the tag the
+# row should carry. `vmovupd` / `vmovups` have each other's SIMD prefix, and
+# `vaesimc`, `vaeskeygenassist` and `vpmovmskb` name no VEX.vvvv operand.
+SIMD_FIXES = {
+    'vmovupd': ('VEX.Lxy.NP.', 'VEX.Lxy.66.'),
+    'vmovups': ('VEX.Lxy.66.', 'VEX.Lxy.NP.'),
+    'vaesimc': ('rvm', 'rm'),
+    'vaeskeygenassist': ('rvm', 'rm'),
+    'vpmovmskb': ('rvm', 'rm'),
+}
+
+
+def simd_pattern(raw, lx, wy):
+    """The VPat of an operand spelling at vector length `lx` (16 / 32) and
+    `ry` width `wy` (4 / 8), or None outside the model."""
+    raw = re.sub(r'\[[^\]]*\]', '', raw)
+    vec = {'xmm': 16, 'ymm': 32, 'xy': lx}
+    mem = {'m8': 1, 'm16': 2, 'm32': 4, 'm64': 8, 'm128': 16, 'm256': 32,
+           'm384': 48, 'm512': 64, 'mxy': lx, 'my': wy}
+    gp = {'r32': 4, 'r64': 8, 'ry': wy}
+    a, _, b = raw.partition('/')
+    a, _, at = a.partition('@')
+    if b and b not in mem:
+        return None
+    if a in vec:
+        reg = vec[a]
+        return f'VM({reg}, {mem[b]})' if b else f'V({reg})'
+    if a in gp:
+        return f'RM({gp[a]}, {mem[b]})' if b else f'R({gp[a]})'
+    if a == 'k':
+        return f'KM({mem[b]})' if b else 'K'
+    if a in mem and not b:
+        return f'M({mem[a]})'
+    if a == 'imm8':
+        return 'Imm8'
+    return None
+
+
+ROW_ERRORS = []
+
+
+def simd_forms(d):
+    forms = []
+    for g in d['instructions']:
+        if g['category'] not in SIMD_CATS:
+            continue
+        for it in g['instructions']:
+            enc = it.get('any') or it.get('x64')
+            if enc:
+                forms += simd_row(it['inst'], enc)
+    if ROW_ERRORS:
+        sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
+    forms.sort(key=lambda f: f['mnem'])
+    return forms
+
+
+def simd_row(sig, enc):
+    mnem, ops = sig_ops(sig)
+    if mnem in SIMD_FIXES:
+        enc = enc.replace(*SIMD_FIXES[mnem])
+    tag, _, enc = enc.partition(':')
+    roles = SIMD_TAGS.get(tag.strip())
+    explicit = [o['raw'] for o in ops if not o['implicit']]
+    if roles is None or sum(1 for o in explicit if o == 'imm8') > 1:
+        return []
+    toks = enc.split()
+    vex = toks[0].startswith('VEX.')
+    if not vex and any(t.startswith(('XOP', 'EVEX')) for t in toks):
+        return []
+    lens, ws, pp, mp, rexw = [None], [None], 0, None, False
+    if vex:
+        fields = toks.pop(0).split('.')[1:]
+        lfield = fields.pop(0)
+        lens = {'Lxy': [16, 32], '128': [0], '256': [1], 'LIG': [0], 'LZ': [0],
+                'L0': [0], 'L1': [1]}.get(lfield)
+        if lens is None:
+            return []
+        if fields[0] in SIMD_PP:
+            pp = SIMD_PP[fields.pop(0)]
+        mp = SIMD_MAP.get(fields.pop(0))
+        wf = fields.pop(0)
+        ws = {'W0': [False], 'WIG': [False], 'W1': [True], 'Wy': [4, 8]}[wf]
+    else:
+        while toks and toks[0] in ('NP', '66', 'F2', 'F3', 'REX.W'):
+            t = toks.pop(0)
+            rexw |= t == 'REX.W'
+            pp = SIMD_PP.get(t, pp)
+        if toks[:1] != ['0F']:
+            return []
+        toks.pop(0)
+        mp = 1
+        if toks[:1] in (['38'], ['3A']):
+            mp = SIMD_MAP['0F' + toks.pop(0)]
+        # A legacy `ry` row is both widths, REX.W selecting the wider.
+        if any(re.match(r'^r?y\b|^ry/', o) for o in explicit):
+            ws = [4, 8]
+    opcode, ext, is4 = int(toks.pop(0), 16), None, False
+    for t in toks:
+        mo = re.match(r'^/([0-7])$', t) or re.match(r'^(?:!\(11\)|11):([01]{3}):bbb$', t)
+        if mo:
+            ext = int(mo.group(1), 2) if len(mo.group(1)) == 3 else int(mo.group(1))
+        elif t == '/is4':
+            is4 = True
+        elif t not in ('/r', 'ib') and not re.match(r'^(?:!\(11\)|11):rrr:bbb$', t):
+            return []
+    if mp is None or is4 != (roles[3] is not None):
+        return []
+    out = []
+    for l in lens:
+        for w in ws:
+            lx = l if l in (16, 32) else 16
+            wy = w if w in (4, 8) else 4
+            pats = [simd_pattern(o, lx, wy) for o in explicit]
+            if None in pats:
+                break
+            # The tag counts the implicit operands; the form lists the
+            # written ones.
+            written = [i for i, o in enumerate(ops) if not o['implicit']]
+            if any(r is not None and int(r) >= len(ops) for r in roles):
+                ROW_ERRORS.append(f'{sig}: tag {tag.strip()} names an operand it lacks')
+                break
+            idx = [r if r is None else str(written.index(int(r))) if int(r) in written
+                   else 'implicit' for r in roles]
+            if 'implicit' in idx:
+                break
+            if any(r is not None and pats[int(r)] == 'Imm8' for r in idx):
+                ROW_ERRORS.append(f'{sig}: tag {tag.strip()} puts an immediate in a register field')
+                break
+            reg, rm, vvvv, is4i = idx
+            # A memory slot is the ModRM.rm one whatever the tag says
+            # (`movntsd m64, xmm` is tagged `rm`).
+            if reg and rm and pats[int(reg)].startswith('M(') and not pats[int(rm)].startswith(('M(', 'VM', 'RM', 'KM')):
+                reg, rm = rm, reg
+            if ext is not None:
+                reg = f'EXT | {ext}'
+            out.append({
+                'mnem': mnem, 'ops': ', '.join(pats), 'vex': str(vex).lower(),
+                'pp': pp, 'map': mp, 'opcode': f'0x{opcode:02X}',
+                'l': {16: 0, 32: 1}.get(l, l or 0),
+                'w': str(w in (True, 8) or rexw).lower(),
+                'reg': reg or 'NONE', 'rm': rm or 'NONE', 'vvvv': vvvv or 'NONE',
+                'is4': is4i or 'NONE', 'src': f'{sig.strip()}  {enc.strip()}'})
+    return out
+
+
+def emit_simd(forms, out):
+    lines = [
+        '// @generated by tools/gen_isa.py from an external instruction-set',
+        '// database. Do not edit by hand; re-run the generator to update.',
+        '//',
+        '// The x86 SSE, AVX and opmask catalog interpreted by `super::simd`.',
+        '',
+        'use super::simd::{EXT, NONE, VForm, VPat::*};',
+        '',
+        '#[rustfmt::skip]',
+        'pub(crate) static FORMS: &[VForm] = &[',
+    ]
+    for f in forms:
+        lines.append(
+            f'    VForm {{ mnemonic: "{f["mnem"]}", ops: &[{f["ops"]}], '
+            f'vex: {f["vex"]}, pp: {f["pp"]}, map: {f["map"]}, opcode: {f["opcode"]}, '
+            f'l: {f["l"]}, w: {f["w"]}, reg: {f["reg"]}, rm: {f["rm"]}, '
+            f'vvvv: {f["vvvv"]}, is4: {f["is4"]} }},  // {f["src"]}')
+    lines += ['];', '']
+    open(out, 'w').write('\n'.join(lines))
+    print(f'wrote {len(forms)} forms to {out}', file=sys.stderr)
+
+
 def schema_row(it):
     """A row in the schema `main` reads: the signature under its mode key and
     the encoding under `op`. The current database puts the signature under
@@ -317,8 +503,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', required=True)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--simd-out')
     args = ap.parse_args()
     d = json.load(open(args.db))
+    if args.simd_out:
+        emit_simd(simd_forms(d), args.simd_out)
     aliases = d.get('aliases', {})
     # AT&T spellings the database does not carry; GCC inline asm uses these for
     # the accumulator sign-extends.

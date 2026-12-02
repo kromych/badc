@@ -750,6 +750,8 @@ Compile knobs:
                            checks (default).
   --c3-no-checks           C3 sources: disable runtime bounds and unwrap
                            checks.
+  --c3-test                C3 sources: synthesize a test runner executing all
+                           `@test` functions.
 
 VM-only knobs (require --interp):
   --track-pointers         Allocation tracking + use-after-free guard.

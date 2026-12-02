@@ -383,3 +383,434 @@ fn c3_tlocal_and_archive_link() {
     let run = Command::new(&bin).output().unwrap();
     assert_eq!(run.status.code(), Some(42));
 }
+
+#[test]
+fn c3_c_abi_aggregate_interop() {
+    let dir = TempDir::new("badc-cli-c3-abi");
+    let c_file = dir.join("c_side.c");
+    let c3_file = dir.join("c3_side.c3");
+
+    std::fs::write(
+        &c_file,
+        r#"
+        typedef struct { int a; int b; } PairI;
+        typedef struct { long long a; long long b; } PairL;
+        typedef struct { double x; double y; double z; } Vec3D;
+        typedef struct { float x; float y; float z; float w; } Vec4F;
+        typedef struct { long long a; long long b; long long c; long long d; } Big4;
+
+        extern PairI c3_make_pair_i(PairI p, int k);
+        extern PairL c3_add_pair_l(PairL p, PairL q);
+        extern Vec3D c3_scale_vec3(Vec3D v, double s);
+        extern Vec4F c3_add_vec4f(Vec4F a, Vec4F b);
+        extern Big4 c3_mutate_big(Big4 b, long long delta);
+
+        PairI c_roundtrip_pair_i(PairI p, int k) {
+            p.a += k;
+            p.b -= k;
+            return c3_make_pair_i(p, 2);
+        }
+
+        PairL c_roundtrip_pair_l(PairL p, PairL q) {
+            PairL r = c3_add_pair_l(p, q);
+            r.a += 1;
+            return r;
+        }
+
+        Vec3D c_roundtrip_vec3(Vec3D v, double s) {
+            Vec3D r = c3_scale_vec3(v, s);
+            r.z += 0.5;
+            return r;
+        }
+
+        Vec4F c_roundtrip_vec4f(Vec4F a, Vec4F b) {
+            return c3_add_vec4f(a, b);
+        }
+
+        Big4 c_roundtrip_big(Big4 b, long long delta) {
+            /* Mutate local copy to verify caller isolation. */
+            b.a += 100;
+            Big4 r = c3_mutate_big(b, delta);
+            r.d += 3;
+            return r;
+        }
+
+        long long c_call_cb(PairL (*cb)(PairL, int), PairL p, int k) {
+            PairL r = cb(p, k);
+            return r.a + r.b;
+        }
+        "#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        &c3_file,
+        r#"
+        struct PairI { int a; int b; }
+        struct PairL { long a; long b; }
+        struct Vec3D { double x; double y; double z; }
+        struct Vec4F { float x; float y; float z; float w; }
+        struct Big4 { long a; long b; long c; long d; }
+
+        alias PairCb = fn PairL(PairL, int);
+
+        extern fn PairI c_roundtrip_pair_i(PairI p, int k);
+        extern fn PairL c_roundtrip_pair_l(PairL p, PairL q);
+        extern fn Vec3D c_roundtrip_vec3(Vec3D v, double s);
+        extern fn Vec4F c_roundtrip_vec4f(Vec4F a, Vec4F b);
+        extern fn Big4 c_roundtrip_big(Big4 b, long delta);
+        extern fn long c_call_cb(PairCb cb, PairL p, int k);
+
+        fn PairI c3_make_pair_i(PairI p, int k) @export("c3_make_pair_i") {
+            return { p.a * k, p.b * k };
+        }
+
+        fn PairL c3_add_pair_l(PairL p, PairL q) @export("c3_add_pair_l") {
+            return { p.a + q.a, p.b + q.b };
+        }
+
+        fn Vec3D c3_scale_vec3(Vec3D v, double s) @export("c3_scale_vec3") {
+            return { v.x * s, v.y * s, v.z * s };
+        }
+
+        fn Vec4F c3_add_vec4f(Vec4F a, Vec4F b) @export("c3_add_vec4f") {
+            return { a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w };
+        }
+
+        fn Big4 c3_mutate_big(Big4 b, long delta) @export("c3_mutate_big") {
+            b.b += delta;
+            b.c += delta * 2;
+            return b;
+        }
+
+        fn PairL cb_scale(PairL p, int k) {
+            return { p.a * (long)k, p.b + (long)k };
+        }
+
+        fn int main() {
+            PairI pi = c_roundtrip_pair_i({ 10, 4 }, 3);
+            if (pi.a != 26 || pi.b != 2) return 1;
+
+            PairL pl = c_roundtrip_pair_l({ 100, 200 }, { 5, 6 });
+            if (pl.a != 106 || pl.b != 206) return 2;
+
+            Vec3D v3 = c_roundtrip_vec3({ 1.0, 2.0, 3.0 }, 2.0);
+            if ((int)(v3.x + v3.y + v3.z * 2.0) != 19) return 3;
+
+            Vec4F v4 = c_roundtrip_vec4f({ 1.0f, 2.0f, 3.0f, 4.0f }, { 4.0f, 3.0f, 2.0f, 1.0f });
+            if ((int)(v4.x + v4.y + v4.z + v4.w) != 20) return 4;
+
+            Big4 orig = { 1, 2, 3, 4 };
+            Big4 res = c_roundtrip_big(orig, 10);
+            if (orig.a != 1 || orig.b != 2) return 5;
+            if (res.a != 101 || res.b != 12 || res.c != 23 || res.d != 7) return 6;
+
+            long cb_sum = c_call_cb(&cb_scale, { 7, 5 }, 3);
+            if (cb_sum != 29) return 7;
+
+            return 42;
+        }
+        "#,
+    )
+    .unwrap();
+
+    for (tag, extra) in [("o0", vec![]), ("opt", vec!["-O", "--verify-ssa"])] {
+        let bin = exe_path(&dir, &format!("abi_{tag}"));
+        let out = badc()
+            .args(&extra)
+            .arg(&c3_file)
+            .arg(&c_file)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "C <-> C3 ABI link ({tag}) failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let run = Command::new(&bin).output().unwrap();
+        assert_eq!(
+            run.status.code(),
+            Some(42),
+            "C <-> C3 ABI run ({tag}) failed: status={:?}",
+            run.status
+        );
+    }
+}
+
+#[test]
+fn c3_test_runner_and_shared_library() {
+    let dir = TempDir::new("badc-cli-c3-test-so");
+    let test_src = dir.join("suite.c3");
+    std::fs::write(
+        &test_src,
+        r#"
+        faultdef BAD_STATE;
+        fn void test_arith() @test {
+            assert(6 * 7 == 42);
+        }
+        fn void? test_opt_ok() @test {
+            int x = 10;
+            if (x != 10) return BAD_STATE?;
+        }
+        "#,
+    )
+    .unwrap();
+
+    let runner = exe_path(&dir, "suite_runner");
+    let build = badc()
+        .args(["--c3-test", "-O", "--verify-ssa"])
+        .arg(&test_src)
+        .arg("-o")
+        .arg(&runner)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "--c3-test build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&runner).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        out.contains("c3 test: 2 passed, 0 failed"),
+        "unexpected test runner stdout: {out:?}"
+    );
+
+    // Also test failing `@test` under `--jit --c3-test`
+    let fail_src = dir.join("fail_suite.c3");
+    std::fs::write(
+        &fail_src,
+        r#"
+        faultdef EXPECTED_FAIL;
+        fn void? test_fails() @test {
+            return EXPECTED_FAIL?;
+        }
+        "#,
+    )
+    .unwrap();
+    let jfail = badc()
+        .args(["--jit", "--c3-test"])
+        .arg(&fail_src)
+        .output()
+        .unwrap();
+    assert_eq!(jfail.status.code(), Some(1));
+
+    // Shared library emission from C3 source
+    let lib_src = dir.join("libcalc.c3");
+    std::fs::write(
+        &lib_src,
+        r#"
+        module libcalc;
+        fn int c3_add_export(int a, int b) @export("c3_add_export") => a + b;
+        "#,
+    )
+    .unwrap();
+    let so_ext = if cfg!(target_os = "macos") {
+        "dylib"
+    } else if cfg!(windows) {
+        "dll"
+    } else {
+        "so"
+    };
+    let so_path = dir.join(format!("libcalc.{so_ext}"));
+    let so_out = badc()
+        .args(["--shared", "-O", "--verify-ssa"])
+        .arg(&lib_src)
+        .arg("-o")
+        .arg(&so_path)
+        .output()
+        .unwrap();
+    assert!(
+        so_out.status.success(),
+        "--shared build failed:\n{}",
+        String::from_utf8_lossy(&so_out.stderr)
+    );
+    assert!(std::fs::metadata(&so_path).unwrap().len() > 0);
+}
+
+#[test]
+fn c3_debug_dwarf_and_mixed_compile_only() {
+    let dir = TempDir::new("badc-cli-c3-dwarf-c");
+    let c3_src = dir.join("app.c3");
+    let c_src = dir.join("helper.c");
+    std::fs::write(
+        &c_src,
+        r#"
+        int c_add_ten(int x) { return x + 10; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        &c3_src,
+        r#"
+        extern fn int c_add_ten(int x);
+        fn int main() {
+            int base = 32;
+            return c_add_ten(base);
+        }
+        "#,
+    )
+    .unwrap();
+
+    // `-g -c` emits ELF object containing `.debug_line`
+    let dbg_obj = dir.join("dbg.o");
+    let dbg_out = badc()
+        .args(["-g", "-c"])
+        .arg(&c3_src)
+        .arg("-o")
+        .arg(&dbg_obj)
+        .output()
+        .unwrap();
+    assert!(
+        dbg_out.status.success(),
+        "-g -c failed:\n{}",
+        String::from_utf8_lossy(&dbg_out.stderr)
+    );
+    let dbg_bytes = std::fs::read(&dbg_obj).unwrap();
+    assert!(
+        dbg_bytes
+            .windows(b".debug_line".len())
+            .any(|w| w == b".debug_line"),
+        "expected .debug_line DWARF section in -g object"
+    );
+
+    // Mixed `-c helper.c app.c3` emits both `helper.o` and `app.o` in cwd
+    let mix_c = badc()
+        .current_dir(&*dir)
+        .arg("-c")
+        .arg(&c_src)
+        .arg(&c3_src)
+        .output()
+        .unwrap();
+    assert!(
+        mix_c.status.success(),
+        "mixed -c failed:\n{}",
+        String::from_utf8_lossy(&mix_c.stderr)
+    );
+    let obj_c = dir.join("helper.o");
+    let obj_c3 = dir.join("app.o");
+    assert!(obj_c.is_file(), "expected helper.o");
+    assert!(obj_c3.is_file(), "expected app.o");
+
+    // Link both objects into a working native executable
+    let bin = exe_path(&dir, "mixed_from_objs");
+    let link = badc()
+        .arg(&obj_c3)
+        .arg(&obj_c)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "link from mixed -c objects failed:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
+#[test]
+fn c3_stdlib_file_and_end_to_end_corpus() {
+    let dir = TempDir::new("badc-cli-c3-corpus");
+    let data_file = dir.join("sample.txt");
+    let src = dir.join("corpus.c3");
+    std::fs::write(
+        &src,
+        r#"
+        import std::io::file;
+        import std::core::dstring;
+        import std::collections::list;
+        import std::collections::map;
+
+        interface Scorer {
+            fn int score(&self);
+        }
+
+        struct Bonus (Scorer) { int base; }
+        fn int Bonus.score(&self) => self.base * 2;
+
+        struct Vec2 { int x; int y; }
+        fn Vec2 Vec2.add(self, Vec2 o) @operator(+) => { self.x + o.x, self.y + o.y };
+
+        macro void @repeat(int n; @body(int idx)) {
+            for (int i = 0; i < n; i++) @body(i);
+        }
+
+        fn int sum_va(int... xs) {
+            int s = 0;
+            foreach (x : xs) s += x;
+            return s;
+        }
+
+        fn int? run_app(char* path) {
+            DString ds;
+            ds.init(16);
+            defer ds.free();
+            ds.append_str("C3-OK:");
+            ds.append_cstr("42");
+            file::save(path, ds.str_view())!;
+
+            char[] loaded = file::load_new(path)!;
+            int file_ok = (loaded.len == 8 && loaded[0] == 'C' && loaded[7] == '2') ? 10 : 0;
+
+            List{int} nums;
+            nums.init(4);
+            defer nums.free();
+            @repeat(4; int k) {
+                nums.push(k + 1); // 1, 2, 3, 4
+            }
+
+            HashMap{int, int} hm;
+            hm.init(8);
+            defer hm.free();
+            for (usz i = 0; i < nums.len; i++) {
+                hm.set((int)i, nums[i] * 3);
+            }
+            int map_val = hm.get(2)!; // 3 * 3 = 9
+
+            Bonus b = { 5 };
+            Scorer sc = &b;
+            int sc_val = sc.score(); // 10
+
+            Vec2 v = (Vec2){ 2, 3 } + (Vec2){ 1, 2 }; // (3, 5)
+            int[<4>] sv = { 1, 2, 3, 4 };
+            int[<4>] sv2 = sv.wzyx + 1; // { 5, 4, 3, 2 }
+
+            int va = sum_va(1, 2, 3); // 6
+            // file_ok(10) + map_val(9) + sc_val(10) + v.x(3) + sv2.x(5) + va(6) - 1 = 42
+            return file_ok + map_val + sc_val + v.x + sv2.x + va - 1;
+        }
+
+        fn int main(String[] args) {
+            if (args.len < 2) return 1;
+            return run_app(args[1].ptr) ?? 2;
+        }
+        "#,
+    )
+    .unwrap();
+
+    let bin = exe_path(&dir, "corpus");
+    let build = badc()
+        .args(["-O", "--verify-ssa"])
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "corpus build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).arg(&data_file).output().unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(42),
+        "corpus run failed: status={:?}",
+        run.status
+    );
+}

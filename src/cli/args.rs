@@ -169,6 +169,9 @@ pub(crate) struct FrontEnd {
     /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
     #[cfg(feature = "c3c")]
     pub(crate) c3_no_checks: bool,
+    /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.
+    #[cfg(feature = "c3c")]
+    pub(crate) c3_test: bool,
 }
 
 /// Code-generation options for the native emitters.
@@ -1634,6 +1637,8 @@ impl Parser {
             "--c3-checks" => front.c3_no_checks = false,
             #[cfg(feature = "c3c")]
             "--c3-no-checks" => front.c3_no_checks = true,
+            #[cfg(feature = "c3c")]
+            "--c3-test" => front.c3_test = true,
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),

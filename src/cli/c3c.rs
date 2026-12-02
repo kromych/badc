@@ -256,10 +256,16 @@ fn compile_c3_sources(cli: &Cli, c3_sources: &[String], stdin: &StdinSource) -> 
     }
 
     let units: Vec<SourceUnit> = loaded.iter().map(|l| l.unit.clone()).collect();
+    let debug_sources: Vec<(String, LineMap)> = loaded
+        .iter()
+        .map(|l| (l.path.clone(), l.map.clone()))
+        .collect();
     let opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
-        .with_stdlib(!cli.front.c3_no_stdlib);
+        .with_stdlib(!cli.front.c3_no_stdlib)
+        .with_test_mode(cli.front.c3_test)
+        .with_debug_sources(debug_sources);
 
     match compile_units(&units, &opts) {
         Ok(program) => program,
@@ -395,8 +401,10 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
         );
         std::process::exit(1);
     }
-    if !inputs.sources.is_empty() {
-        eprint_diagnostic("badc: error: -c cannot mix C and C3 inputs in one invocation");
+    if !inputs.sources.is_empty() && cli.output_path.is_some() {
+        eprint_diagnostic(
+            "badc: error: -c -o cannot mix C and C3 inputs into a single output file",
+        );
         std::process::exit(1);
     }
     let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
@@ -430,6 +438,9 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
             .map(PathBuf::from)
             .unwrap_or_else(|| Path::new(src).with_extension(extension));
         write_output(&out, &bytes, cli.target, cli.quiet, false);
+    }
+    if !inputs.sources.is_empty() {
+        super::objects::compile_objects(cli, inputs, stdin);
     }
 }
 

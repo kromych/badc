@@ -25,11 +25,14 @@
 #pragma binding(msvcrt::_setmode, "_setmode")
 #pragma binding(msvcrt::_access,  "_access")
 #pragma binding(msvcrt::_commit,  "_commit")
+#pragma binding(msvcrt::_findclose, "_findclose")
 #pragma binding(msvcrt::open,     "_open")
 #pragma binding(msvcrt::lseek,    "_lseek")
+#ifndef _MSC_VER
 #pragma binding(msvcrt::mkdir,    "_mkdir")
 #pragma binding(msvcrt::rmdir,    "_rmdir")
 #pragma binding(msvcrt::chdir,    "_chdir")
+#endif
 #pragma binding(msvcrt::chmod,    "_chmod")
 #pragma binding(msvcrt::mktemp,   "_mktemp")
 
@@ -50,14 +53,17 @@ int       _isatty(int fd);
 int       _setmode(int fd, int mode);
 int       _access(const char *path, int mode);
 int       _commit(int fd);
+int       _findclose(__INTPTR_TYPE__ _FindHandle);
 // The POSIX spellings, which <unistd.h> reaches through this header.
 int       open(const char *path, int oflag, ...);
 long      lseek(int fd, long offset, int origin);
-// The CRT's directory and file calls under their POSIX names, as
-// mingw-w64 declares them here; its mkdir takes no mode.
+#ifndef _MSC_VER
+// The CRT's directory calls under their POSIX names, as mingw-w64 declares
+// them here (MSVC declares them only in <direct.h>); mkdir takes no mode.
 int       mkdir(const char *path);
 int       rmdir(const char *path);
 int       chdir(const char *path);
+#endif
 int       chmod(const char *path, int mode);
 char     *mktemp(char *templ);
 
@@ -71,5 +77,13 @@ errno_t _mktemp_s(char *_TemplateName, size_t _Size);
 
 #define _S_IREAD  0x0100
 #define _S_IWRITE 0x0080
+
+// File attribute constants returned by _findfirst / _wfindfirst.
+#define _A_NORMAL 0x00
+#define _A_RDONLY 0x01
+#define _A_HIDDEN 0x02
+#define _A_SYSTEM 0x04
+#define _A_SUBDIR 0x10
+#define _A_ARCH   0x20
 
 #endif

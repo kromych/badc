@@ -1981,6 +1981,82 @@ fn windows_stringapiset_h_imports_its_functions_from_kernel32() {
     }
 }
 
+/// `<winhttp.h>`, `<fileapi.h>`, `<sal.h>`, `<io.h>` and `<windows.h>`
+/// expose the WinHTTP, memory-status, file-operation, find-close and SAL
+/// surfaces on both Windows targets with SDK record sizes.
+#[test]
+fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
+    let winhttp_imports = [
+        ("WinHttpCrackUrl", "WinHttpCrackUrl", "winhttp.dll"),
+        ("WinHttpOpen", "WinHttpOpen", "winhttp.dll"),
+        ("WinHttpSetOption", "WinHttpSetOption", "winhttp.dll"),
+        ("WinHttpConnect", "WinHttpConnect", "winhttp.dll"),
+        ("WinHttpOpenRequest", "WinHttpOpenRequest", "winhttp.dll"),
+        ("WinHttpSendRequest", "WinHttpSendRequest", "winhttp.dll"),
+        (
+            "WinHttpReceiveResponse",
+            "WinHttpReceiveResponse",
+            "winhttp.dll",
+        ),
+        ("WinHttpQueryHeaders", "WinHttpQueryHeaders", "winhttp.dll"),
+        ("WinHttpReadData", "WinHttpReadData", "winhttp.dll"),
+        ("WinHttpCloseHandle", "WinHttpCloseHandle", "winhttp.dll"),
+    ];
+    let kernel_imports = [
+        (
+            "GlobalMemoryStatusEx",
+            "GlobalMemoryStatusEx",
+            "kernel32.dll",
+        ),
+        ("CopyFileW", "CopyFileW", "kernel32.dll"),
+        ("MoveFileW", "MoveFileW", "kernel32.dll"),
+    ];
+    let layouts = "#include <windows.h>\n\
+                   #include <winhttp.h>\n\
+                   #include <fileapi.h>\n\
+                   #include <sal.h>\n\
+                   #include <io.h>\n\
+                   #include <direct.h>\n\
+                   _Static_assert(sizeof(MEMORYSTATUSEX) == 64, \"MEMORYSTATUSEX\");\n\
+                   _Static_assert(sizeof(URL_COMPONENTS) == 104, \"URL_COMPONENTS\");\n\
+                   _Static_assert(_A_SUBDIR == 0x10, \"_A_SUBDIR\");\n\
+                   void fmt(_In_ _Printf_format_string_ const char *s, ...) { (void)s; }\n\
+                   int main(void) {\n\
+                       char buf[16];\n\
+                       (void)getcwd(buf, 16);\n\
+                       return _findclose(-1) == 0;\n\
+                   }\n";
+    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+        assert_windows_imports(target, "#include <winhttp.h>\n", &winhttp_imports);
+        assert_windows_imports(target, "#include <fileapi.h>\n", &kernel_imports);
+        assert_windows_unit_imports(
+            target,
+            layouts,
+            &[("_getcwd", "msvcrt.dll"), ("_findclose", "msvcrt.dll")],
+        );
+        // Under --msvc, <stdlib.h> exposes <limits.h> (INT_MAX) and <io.h>
+        // omits the directory calls (which live in <direct.h>), so a
+        // 2-argument POSIX mkdir macro does not collide with <io.h>.
+        let msvc_src = "#include <stdlib.h>\n\
+                        #include <direct.h>\n\
+                        #define mkdir(p, m) _mkdir(p)\n\
+                        #include <io.h>\n\
+                        _Static_assert(INT_MAX == 2147483647, \"INT_MAX\");\n\
+                        int main(void) { return mkdir(\"x\", 0755) + _findclose(-1); }\n";
+        let msvc_opts = crate::CompileOptions::default()
+            .with_msvc(true)
+            .with_no_entry_point(true);
+        let prog = crate::Compiler::with_options(msvc_src.into(), target, msvc_opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?} msvc compile: {e}"));
+        let mut native = crate::NativeOptions::new();
+        native.output_kind = crate::OutputKind::Relocatable;
+        let bytes = crate::emit_native_with_options(&prog, target, native)
+            .unwrap_or_else(|e| panic!("{target:?} msvc emit: {e}"));
+        assert!(!bytes.is_empty(), "{target:?}");
+    }
+}
+
 /// `<tchar.h>` maps the generic-text names to the wide C runtime functions
 /// under `_UNICODE`, to the `<mbstring.h>` ones under `_MBCS` (through
 /// definitions, or macros under `_MB_MAP_DIRECT`) and to the single-byte ones
@@ -6574,6 +6650,7 @@ fn a_returns_twice_call_bars_scope_sharing() {
         "a callee declared in the unit rather than through the header counts too"
     );
 }
+
 #[test]
 fn asm_renamed_and_attributed_returns_twice_calls_bar_scope_sharing() {
     let body = |decl: &str| {
@@ -6625,6 +6702,63 @@ fn asm_renamed_and_attributed_returns_twice_calls_bar_scope_sharing() {
         2,
         "trailing __attribute__((returns_twice)) must bar slot sharing"
     );
+}
+
+#[test]
+fn linux_dso_handle_on_demand_member_defines_hidden_token_only() {
+    use crate::c5::program::SymVisibility;
+    use crate::c5::symbol::Linkage;
+    use crate::c5::token::Token;
+    use crate::{CompileOptions, Compiler, Target};
+
+    let (_, body) = crate::embedded_compiler_rt()
+        .iter()
+        .find(|&&(name, _)| name == "dso_handle.c")
+        .expect("dso_handle.c registered in embedded_compiler_rt");
+
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_options(
+            (*body).to_string(),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let defined: alloc::vec::Vec<_> = program
+            .symbols
+            .iter()
+            .filter(|s| {
+                (s.is_fun_entity() || s.class == Token::Glo as i64)
+                    && s.defined_here
+                    && s.linkage == Linkage::External
+            })
+            .collect();
+        assert_eq!(
+            defined.len(),
+            1,
+            "{target:?}: dso_handle.c must define only __dso_handle so it never collides with libc_nonshared.a"
+        );
+        assert_eq!(defined[0].link_name(), "__dso_handle");
+        assert_eq!(defined[0].visibility, Some(SymVisibility::Hidden));
+    }
+
+    for target in [
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let program = Compiler::with_options(
+            (*body).to_string(),
+            target,
+            CompileOptions::default().with_no_entry_point(true),
+        )
+        .compile()
+        .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        assert!(
+            program.symbols.iter().all(|s| !s.defined_here),
+            "{target:?}: dso_handle.c must compile to an empty member off Linux"
+        );
+    }
 }
 
 /// The declarations a `for` initializer and a variable-length array block
@@ -20670,5 +20804,29 @@ fn builtin_arg_forwarding_preserves_fp_register_bank() {
                 );
             }
         }
+    }
+}
+
+/// On Darwin, `realpath` with a NULL output buffer requires the
+/// `_realpath$DARWIN_EXTSN` symbol rather than legacy `_realpath`.
+#[test]
+fn macos_realpath_binds_darwin_extsn_symbol() {
+    use crate::{CompileOptions, Compiler, Target};
+    for header in ["<stdlib.h>", "<unistd.h>"] {
+        let src = format!(
+            "#include {header}\n\
+             char *f(const char *p) {{ return realpath(p, (char *)0); }}\n"
+        );
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src, Target::MacOSAarch64, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{header}: {e}"));
+        let bound = program
+            .dylibs
+            .iter()
+            .flat_map(|d| &d.bindings)
+            .find(|b| b.local_name == "realpath")
+            .map(|b| b.real_symbol.as_str());
+        assert_eq!(bound, Some("_realpath$DARWIN_EXTSN"), "{header}");
     }
 }

@@ -1651,6 +1651,22 @@ fn dylib_reads_host_data_symbol_through_its_import_slot() {
 }
 
 #[test]
+fn realpath_resolves_relative_path_with_null_buffer() {
+    let src = "#include <stdlib.h>\n\
+               int main(void) {\n\
+                   char *p = realpath(\".\", NULL);\n\
+                   if (!p) return 1;\n\
+                   int ok = (p[0] == '/');\n\
+                   free(p);\n\
+                   return ok ? 0 : 2;\n\
+               }\n";
+    match build_and_run_outcome_bare(src, "realpath-darwin-extsn") {
+        RunOutcome::Exit(0) => {}
+        other => panic!("expected exit 0, got {other:?}"),
+    }
+}
+
+#[test]
 fn builtin_exp10_and_float_math_builtins_run() {
     let src = "double f_abs(double x) { return x < 0.0 ? -x : x; }\n\
                int main(void) {\n\

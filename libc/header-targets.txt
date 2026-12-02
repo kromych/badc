@@ -242,6 +242,8 @@ crt_externs.h	y	-	-	-	-
 xlocale.h	y	-	-	-	-
 windows.h	-	-	-	y	y
 winbase.h	-	-	-	p	p
+fileapi.h	-	-	-	y	y
+sal.h	-	-	-	y	y
 stringapiset.h	-	-	-	y	y
 intsafe.h	-	-	-	y	y
 share.h	-	-	-	y	y
@@ -286,6 +288,7 @@ ws2tcpip.h	-	-	-	y	y
 mstcpip.h	-	-	-	p	p
 mswsock.h	-	-	-	y	y
 iphlpapi.h	-	-	-	y	y
+winhttp.h	-	-	-	y	y
 ws2bth.h	-	-	-	p	p
 Rpc.h	-	-	-	y	y
 rpc.h	-	-	-	y	y

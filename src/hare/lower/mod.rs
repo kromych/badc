@@ -91,13 +91,18 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
         _ => unreachable!(),
     };
     let is_c_variadic = sig.variadism == Variadism::C;
+    let abi_row = target.abi_row(CallConv::Target);
+    let win_arm64_var = is_c_variadic && abi_row.abi().win_arm64_variadic();
     let ret_ty = sig.result;
     let ret_abi = abi::classify_return_abi(&db.unit.types, target, ret_ty);
 
     // Collect non-zero-sized ABI parameters mapped back to their HIR LocalId.
+    // Under Windows ARM64 variadic ABI, even fixed HFA parameters > 16 bytes
+    // pass by reference (like all variadic composites > 16 bytes).
     let mut abi_params: Vec<(LocalId, TypeId, ParamAbi)> = Vec::new();
     for (&lid, pinfo) in hf.params.iter().zip(&sig.params) {
-        let pabi = abi::classify_param_abi(&db.unit.types, target, pinfo.ty);
+        let pabi =
+            abi::classify_param_abi_variadic(&db.unit.types, target, pinfo.ty, win_arm64_var);
         if !matches!(pabi, ParamAbi::ZeroSized) {
             abi_params.push((lid, pinfo.ty, pabi));
         }
@@ -159,7 +164,6 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     let mut param_local_slots: Vec<i64> = vec![0; total_abi_params];
     let mut plan_aggs: Vec<Option<ArgAgg>> = vec![None; total_abi_params];
     let mut widths = ArgWidths::default();
-    let abi_row = target.abi_row(CallConv::Target);
     let int_only = is_c_variadic && abi_row.abi().variadic_int_only;
 
     for (i, &(lid, _pty, ref pabi)) in abi_params.iter().enumerate() {

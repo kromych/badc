@@ -1328,7 +1328,9 @@ impl Checker {
                 {
                     return Ok(ScopeItem::Const { ty, val });
                 }
-                let sym = self.resolve_pending(pidx)?.unwrap();
+                let Some(sym) = self.resolve_pending(pidx)? else {
+                    return self.err(loc, format!("undefined identifier '{name}'"));
+                };
                 return Ok(ScopeItem::Sym(sym));
             }
             if let Some(item) = self
@@ -1362,7 +1364,9 @@ impl Checker {
         //    - Could be a direct qualified declaration in a `.td` file (like `rt::malloc`)
         let full = ident.unparse();
         if let Some(&pidx) = self.unit_decls.get(&full) {
-            let sym = self.resolve_pending(pidx)?.unwrap();
+            let Some(sym) = self.resolve_pending(pidx)? else {
+                return self.err(loc, format!("undefined identifier '{full}'"));
+            };
             return Ok(ScopeItem::Sym(sym));
         }
 

@@ -377,9 +377,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
             }
         }
         HareMode::Object | HareMode::Listing | HareMode::Executable => {
+            let needs_pe_link = matches!(cli.mode, HareMode::Executable)
+                && matches!(cli.target, Target::WindowsX64 | Target::WindowsAarch64);
             let (output_kind, listing) = match cli.mode {
                 HareMode::Object => (OutputKind::Relocatable, false),
                 HareMode::Listing => (OutputKind::Relocatable, true),
+                HareMode::Executable if needs_pe_link => (OutputKind::Relocatable, false),
                 HareMode::Executable => (OutputKind::Executable, false),
                 _ => unreachable!(),
             };
@@ -409,18 +412,73 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 match cli.mode {
                     HareMode::Object => first.with_extension("o"),
                     HareMode::Listing => first.with_extension("s"),
+                    HareMode::Executable if needs_pe_link => PathBuf::from("a.exe"),
                     HareMode::Executable => PathBuf::from("a.out"),
                     _ => unreachable!(),
                 }
             });
+            if needs_pe_link {
+                let tmp_obj = std::env::temp_dir().join(format!(
+                    "badc-hare-pe-{}-{}.o",
+                    std::process::id(),
+                    out_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("out")
+                ));
+                if let Err(e) = std::fs::write(&tmp_obj, &emitted.image) {
+                    eprint_diagnostic(format!(
+                        "badc: hare: error: failed to write temp object '{}': {e}",
+                        tmp_obj.display()
+                    ));
+                    return 1;
+                }
+                let exe = match std::env::current_exe() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&tmp_obj);
+                        eprint_diagnostic(format!(
+                            "badc: hare: error: failed to locate badc binary: {e}"
+                        ));
+                        return 1;
+                    }
+                };
+                let link_res = std::process::Command::new(exe)
+                    .args([&format!("--target={}", cli.target.id_str()), "-o"])
+                    .arg(&out_path)
+                    .arg(&tmp_obj)
+                    .output();
+                let _ = std::fs::remove_file(&tmp_obj);
+                match link_res {
+                    Ok(o) if o.status.success() => return 0,
+                    Ok(o) => {
+                        eprint_diagnostic(format!(
+                            "badc: hare: link error: {}",
+                            String::from_utf8_lossy(&o.stderr)
+                        ));
+                        return 1;
+                    }
+                    Err(e) => {
+                        eprint_diagnostic(format!(
+                            "badc: hare: error: failed to invoke badc linker: {e}"
+                        ));
+                        return 1;
+                    }
+                }
+            }
+            let payload: &[u8] = if matches!(cli.mode, HareMode::Listing) {
+                emitted.listing.as_bytes()
+            } else {
+                &emitted.image
+            };
             if matches!(cli.mode, HareMode::Listing) && out_path.as_os_str() == "-" {
-                if let Err(e) = std::io::stdout().write_all(&emitted.image) {
+                if let Err(e) = std::io::stdout().write_all(payload) {
                     eprint_diagnostic(format!("badc: hare: error: write stdout: {e}"));
                     return 1;
                 }
                 return 0;
             }
-            if let Err(e) = std::fs::write(&out_path, &emitted.image) {
+            if let Err(e) = std::fs::write(&out_path, payload) {
                 eprint_diagnostic(format!(
                     "badc: hare: error: failed to write '{}': {e}",
                     out_path.display()

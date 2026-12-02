@@ -833,3 +833,129 @@ export fn main() void = {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_hare_windows_targets_pe_and_listing() {
+    let dir = temp_dir("hare_windows_pe");
+    let lib_dir = dir.join("wlib");
+    let app_dir = dir.join("wapp");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    std::fs::write(
+        lib_dir.join("math.ha"),
+        "export fn scale(x: int) int = x * 2 + 1;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("main.ha"),
+        r#"use wlib;
+
+@threadlocal let tls_v: i64 = 123;
+let inited: int = 0;
+@init fn setup() void = { inited = 1; };
+
+export fn main() void = {
+    assert(wlib::scale(20) == 41);
+    _ = tls_v;
+    _ = inited;
+};
+"#,
+    )
+    .unwrap();
+    let single_ha = dir.join("single.ha");
+    std::fs::write(
+        &single_ha,
+        "export fn main() void = { let x = 1 + 2; _ = x; };\n",
+    )
+    .unwrap();
+
+    for (target, pe_machine) in [("windows-x64", 0x8664u16), ("windows-aarch64", 0xAA64u16)] {
+        // 1. `-S` emits textual assembly listing (not raw binary).
+        let asm_path = dir.join(format!("{target}.s"));
+        let asm_out = Command::new(badc_bin())
+            .args([
+                "--hare",
+                "-S",
+                "-O",
+                "--verify-ssa",
+                &format!("--target={target}"),
+                "-o",
+            ])
+            .arg(&asm_path)
+            .arg(&single_ha)
+            .output()
+            .expect("emit windows listing");
+        assert!(
+            asm_out.status.success(),
+            "{target} -S failed: {}",
+            String::from_utf8_lossy(&asm_out.stderr)
+        );
+        let asm_text = std::fs::read_to_string(&asm_path).expect("listing must be valid UTF-8");
+        assert!(
+            asm_text.contains("main:"),
+            "{target} listing missing main::\n{asm_text}"
+        );
+
+        // 2. Single-file `badc --hare --target=windows-*` links a valid PE32+ executable.
+        let single_exe = dir.join(format!("single_{target}.exe"));
+        let pe1 = Command::new(badc_bin())
+            .args([
+                "--hare",
+                "-O",
+                "--verify-ssa",
+                &format!("--target={target}"),
+                "-o",
+            ])
+            .arg(&single_exe)
+            .arg(&single_ha)
+            .output()
+            .expect("emit single windows PE");
+        assert!(
+            pe1.status.success(),
+            "{target} single PE failed: {}",
+            String::from_utf8_lossy(&pe1.stderr)
+        );
+        let bytes1 = std::fs::read(&single_exe).unwrap();
+        assert_eq!(&bytes1[0..2], b"MZ", "{target} single PE missing MZ");
+        let off1 = u32::from_le_bytes(bytes1[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&bytes1[off1..off1 + 4], b"PE\0\0");
+        assert_eq!(
+            u16::from_le_bytes([bytes1[off1 + 4], bytes1[off1 + 5]]),
+            pe_machine
+        );
+
+        // 3. Multi-module `badc --hare build --target=windows-*` links a valid PE32+ executable.
+        let mm_exe = dir.join(format!("mm_{target}.exe"));
+        let pe2 = Command::new(badc_bin())
+            .args([
+                "--hare",
+                "build",
+                "-O",
+                "--verify-ssa",
+                &format!("--target={target}"),
+                "-L",
+            ])
+            .arg(&dir)
+            .arg("-o")
+            .arg(&mm_exe)
+            .arg(&app_dir)
+            .output()
+            .expect("build multi-module windows PE");
+        assert!(
+            pe2.status.success(),
+            "{target} multi-module PE failed: {}",
+            String::from_utf8_lossy(&pe2.stderr)
+        );
+        let bytes2 = std::fs::read(&mm_exe).unwrap();
+        assert_eq!(&bytes2[0..2], b"MZ", "{target} multi-module PE missing MZ");
+        let off2 = u32::from_le_bytes(bytes2[0x3C..0x40].try_into().unwrap()) as usize;
+        assert_eq!(&bytes2[off2..off2 + 4], b"PE\0\0");
+        assert_eq!(
+            u16::from_le_bytes([bytes2[off2 + 4], bytes2[off2 + 5]]),
+            pe_machine
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1512,4 +1512,174 @@ fn renders_caret_diagnostics_and_recovers_across_top_level_errors() {
         rendered.matches('^').count() >= 3,
         "expected carets for all 3 errors:\n{rendered}"
     );
+
+    // Referencing a failed top-level declaration during recovery must return
+    // a clean error instead of panicking.
+    let bad_ref = "type priv_s = struct { x: int };\nexport fn bad(a: priv_s) void = { _ = a; };\nexport fn main() void = { bad(priv_s { x = 1 }); };\n";
+    let mut ropts = CheckOptions::new(Target::LinuxX64);
+    ropts.read_env_tds = false;
+    let rerr = parse_and_check(&[("bad_ref.ha", bad_ref)], ropts)
+        .err()
+        .expect("expected non-exported type error without panicking");
+    assert_eq!(rerr.exit_code(), 4);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn windows_x64_and_aarch64_abi_and_reloc_verification() {
+    use crate::{OutputKind, emit_native_reporting};
+
+    let src = r#"
+export type s3 = struct { a: u8, b: u8, c: u8 };
+export type s8 = struct { a: u32, b: u32 };
+export type hfa2 = struct { a: f64, b: f64 };
+export type hfa3 = struct { a: f64, b: f64, c: f64 };
+export type big = struct { a: i64, b: i64, c: i64, d: i64 };
+export type tagged_t = (int | str | f64);
+
+@threadlocal let tls_init: i64 = 77;
+@threadlocal let tls_zero: i64 = 0;
+
+let init_ran: int = 0;
+let fini_ran: int = 0;
+
+@init fn do_init() void = { init_ran = 1; };
+@fini fn do_fini() void = { fini_ran = 1; };
+
+export fn ret_s3(x: s3) s3 = s3 { a = x.a + 1, b = x.b, c = x.c };
+export fn ret_s8(x: s8) s8 = s8 { a = x.a + 1, b = x.b + 2 };
+export fn ret_hfa3(x: hfa3) hfa3 = hfa3 { a = x.a + 1.0, b = x.b + 2.0, c = x.c + 3.0 };
+export fn ret_big(x: big) big = big { a = x.a + 1, b = x.b, c = x.c, d = x.d };
+export fn take_str(s: str) size = len(s);
+export fn make_tagged(k: int) tagged_t = {
+    if (k == 0) return 42;
+    if (k == 1) return "win";
+    return 3.5;
+};
+
+export fn var_callee(fixed_d: f64, fixed_h: hfa3, ...) f64 = {
+    let ap = vastart();
+    defer vaend(ap);
+    let d1 = vaarg(ap, f64);
+    let d2 = vaarg(ap, f64);
+    let p3 = vaarg(ap, s3);
+    let p8 = vaarg(ap, s8);
+    let h2 = vaarg(ap, hfa2);
+    let h3 = vaarg(ap, hfa3);
+    let s = vaarg(ap, str);
+    return fixed_d + fixed_h.a + fixed_h.c + d1 + d2
+        + (p3.a: f64) + (p8.b: f64) + h2.b + h3.b + (len(s): f64);
+};
+
+export fn call_var() f64 = {
+    let h = hfa3 { a = 1.0, b = 2.0, c = 3.0 };
+    let h2 = hfa2 { a = 4.0, b = 5.0 };
+    let p3 = s3 { a = 6, b = 7, c = 8 };
+    let p8 = s8 { a = 9, b = 10 };
+    let f: f32 = 1.5;
+    return var_callee(0.5, h, 2.5, f, p3, p8, h2, h, "hello");
+};
+
+export fn main() void = {
+    let a = ret_s3(s3 { a = 1, b = 2, c = 3 });
+    let b = ret_s8(s8 { a = 4, b = 5 });
+    let c = ret_hfa3(hfa3 { a = 1.0, b = 2.0, c = 3.0 });
+    let d = ret_big(big { a = 1, b = 2, c = 3, d = 4 });
+    let t = make_tagged(1);
+    let v = call_var() + c.a + (a.a: f64) + (b.a: f64) + (d.a: f64)
+        + (take_str("ok"): f64) + ((tls_init + tls_zero): f64);
+    _ = t;
+    _ = v;
+    _ = init_ran;
+    _ = fini_ran;
+};
+"#;
+
+    let extract_fn = |asm: &str, name: &str| -> String {
+        let header = format!("{name}:");
+        let mut out = String::new();
+        let mut active = false;
+        for line in asm.lines() {
+            if line == header {
+                active = true;
+            } else if active
+                && line.ends_with(':')
+                && !line.starts_with('.')
+                && !line.starts_with(' ')
+                && !line.starts_with('\t')
+            {
+                break;
+            }
+            if active {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    };
+
+    for (target, expected_em) in [
+        (Target::WindowsX64, 62u16),
+        (Target::WindowsAarch64, 183u16),
+    ] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("win_abi.ha", src)], opts).expect("compile win_abi");
+        // Both Windows targets keep `init_funcs` populated for PE CRT `.CRT$XCU`.
+        assert_eq!(out.program.init_funcs.len(), 2, "{target:?} init/fini");
+
+        for opt in [false, true] {
+            let emitted = emit_native_reporting(
+                out.program.clone(),
+                target,
+                NativeOptions {
+                    optimize: opt,
+                    debug_info: true,
+                    verify_ssa: true,
+                    output_kind: OutputKind::Relocatable,
+                    listing: true,
+                    ..NativeOptions::default()
+                },
+                None,
+            )
+            .expect("emit windows relocatable + listing");
+            assert_eq!(&emitted.image[0..4], b"\x7fELF");
+            let em = u16::from_le_bytes([emitted.image[18], emitted.image[19]]);
+            assert_eq!(em, expected_em, "{target:?} e_machine");
+
+            if opt {
+                let call_var_asm = extract_fn(&emitted.listing, "call_var");
+                let ret_hfa3_asm = extract_fn(&emitted.listing, "ret_hfa3");
+                if target == Target::WindowsX64 {
+                    // Win64 variadic float mirroring: xmm0->rcx, xmm2->r8, xmm3->r9.
+                    assert!(
+                        call_var_asm.contains("movq\t%xmm0, %rcx")
+                            && call_var_asm.contains("movq\t%xmm2, %r8")
+                            && call_var_asm.contains("movq\t%xmm3, %r9"),
+                        "missing Win64 variadic XMM/GPR mirrors:\n{call_var_asm}"
+                    );
+                    // First stack arg (5th arg, p3 by-ref) lands past 32-byte shadow space.
+                    assert!(
+                        call_var_asm.contains("0x20(%rsp)"),
+                        "missing Win64 shadow-space stack arg at 0x20(%rsp):\n{call_var_asm}"
+                    );
+                } else {
+                    // Windows ARM64: variadic calls pass fixed & variadic floats/HFA>16B in x0..x7
+                    // (no v0..v7 argument registers), while non-variadic ret_hfa3 uses d0..d2.
+                    assert!(
+                        call_var_asm.contains("mov\tx0, #0x3fe0000000000000")
+                            && call_var_asm.contains("mov\tx2, #0x4004000000000000")
+                            && call_var_asm.contains("mov\tx3, #0x3ff8000000000000"),
+                        "expected WinArm64 variadic floats in x0/x2/x3:\n{call_var_asm}"
+                    );
+                    assert!(
+                        ret_hfa3_asm.contains("fadd\td0, d0")
+                            && ret_hfa3_asm.contains("fadd\td1, d1")
+                            && ret_hfa3_asm.contains("fadd\td2, d2"),
+                        "expected WinArm64 non-variadic HFA in d0..d2:\n{ret_hfa3_asm}"
+                    );
+                }
+            }
+        }
+    }
 }

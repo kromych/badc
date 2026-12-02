@@ -39,6 +39,9 @@ pub struct CheckOptions {
     /// upstream `harec` 0.26.3 (whose own `hare-0.26.3` stdlib reassigns `const` locals in
     /// `math/math.ha` and `path/ext_stack.ha`).
     pub strict_const: bool,
+    /// Optional `-M <path>` module path prefix stripped from input file paths in diagnostics
+    /// and embedded `rt.abort` / `rt.fixedabort` source paths (matching upstream `harec -M`).
+    pub mod_path: Option<String>,
 }
 
 impl CheckOptions {
@@ -54,6 +57,7 @@ impl CheckOptions {
             read_env_tds: true,
             emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
             strict_const: false,
+            mod_path: None,
         }
     }
 }
@@ -355,6 +359,7 @@ impl Checker {
         Ok(HirUnit {
             ns: self.opts.ns.clone(),
             emit_native_init_funcs: self.opts.emit_native_init_funcs,
+            full_source_files: self.source_files.clone(),
             source_files: self.source_files,
             types: self.types,
             symbols: self.symbols,

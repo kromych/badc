@@ -86,6 +86,7 @@ struct HareCli {
     defines: Vec<String>,
     is_test: bool,
     main_sym: String,
+    mod_path: Option<String>,
     optimize: bool,
     verify_ssa: bool,
     dump_ssa: bool,
@@ -114,6 +115,7 @@ fn usage() -> &'static str {
        -T               Enable @test functions\n\
        -D <ident=expr>  Override constant declaration\n\
        -m <sym>         Entry symbol name (default: main)\n\
+       -M <path>        Module path prefix stripped from abort/diagnostic paths\n\
        -a <arch>        Target architecture (x86_64, aarch64)\n\
        --target=<t>     Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
        -c               Emit relocatable object file (.o)\n\
@@ -139,6 +141,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         defines: Vec::new(),
         is_test: false,
         main_sym: String::from("main"),
+        mod_path: None,
         optimize: false,
         verify_ssa: false,
         dump_ssa: false,
@@ -187,9 +190,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             }
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
             "-m" => cli.main_sym = next_val(&mut i, "-m")?,
-            "-M" => {
-                let _ = next_val(&mut i, "-M")?;
-            }
+            "-M" => cli.mod_path = Some(next_val(&mut i, "-M")?),
             "-a" => cli.target = parse_target(&next_val(&mut i, "-a")?)?,
             "--target" => cli.target = parse_target(&next_val(&mut i, "--target")?)?,
             "--" => {
@@ -217,7 +218,9 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             s if s.starts_with("-m") && s.len() > 2 => {
                 cli.main_sym = String::from(&s[2..]);
             }
-            s if s.starts_with("-M") && s.len() > 2 => {}
+            s if s.starts_with("-M") && s.len() > 2 => {
+                cli.mod_path = Some(String::from(&s[2..]));
+            }
             "-" => cli.inputs.push(PathBuf::from("-")),
             s if s.starts_with('-') => return Err(format!("unknown Hare option '{s}'")),
             path => cli.inputs.push(PathBuf::from(path)),
@@ -280,6 +283,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     opts.defines = cli.defines;
     opts.is_test = cli.is_test;
     opts.main_sym = cli.main_sym;
+    opts.mod_path = cli.mod_path;
     opts.strict_const = cli.strict_const;
     if matches!(
         cli.mode,

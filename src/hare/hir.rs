@@ -369,7 +369,10 @@ pub struct HirFunc {
 pub struct HirUnit {
     pub ns: Vec<String>,
     pub emit_native_init_funcs: bool,
+    /// Display / `-M`-stripped source file paths (used for diagnostics and `rt.abort` strings).
     pub source_files: Vec<String>,
+    /// Unstripped original source file paths (used for DWARF debug info and source excerpts).
+    pub full_source_files: Vec<String>,
     pub types: TypeStore,
     pub symbols: Vec<Symbol>,
     pub funcs: Vec<HirFunc>,

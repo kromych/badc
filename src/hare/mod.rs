@@ -39,18 +39,25 @@ pub fn parse_and_check(
 ) -> HareResult<(HirUnit, String)> {
     let mut subunits = Vec::with_capacity(sources.len());
     let mut file_names = Vec::with_capacity(sources.len());
+    let mut full_file_names = Vec::with_capacity(sources.len());
     for (i, (path, src)) in sources.iter().enumerate() {
-        file_names.push(String::from(*path));
+        full_file_names.push(String::from(*path));
+        let display = match opts.mod_path.as_deref() {
+            Some(prefix) if !prefix.is_empty() => path.strip_prefix(prefix).unwrap_or(path),
+            _ => path,
+        };
+        file_names.push(String::from(display));
         let sub = Parser::new(src, i)
             .parse_subunit(i)
-            .map_err(|e| e.with_file(*path))?;
+            .map_err(|e| e.with_file(display))?;
         subunits.push(sub);
     }
     let unit = Unit {
         ns: opts.ns.clone(),
         subunits,
     };
-    let hir = check::check_unit(&unit, file_names, opts)?;
+    let mut hir = check::check_unit(&unit, file_names, opts)?;
+    hir.full_source_files = full_file_names;
     let td = typedef::emit_typedefs(&hir);
     Ok((hir, td))
 }

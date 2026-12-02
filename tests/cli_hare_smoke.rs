@@ -541,5 +541,27 @@ export fn main() void = {
         "expected 64-bit Mach-O executable"
     );
 
+    // 6. `-M <prefix>` strips module path prefix from diagnostics and abort strings.
+    let sub_dir = dir.join("subpkg");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    let bad_m = sub_dir.join("err.ha");
+    std::fs::write(&bad_m, "export fn f() int = \"bad\";\n").unwrap();
+    let prefix = format!("{}/", dir.display());
+    let out_m = Command::new(badc_bin())
+        .args(["--hare", "-fsyntax-only", "-M", &prefix])
+        .arg(&bad_m)
+        .output()
+        .expect("run -M diagnostic");
+    assert_eq!(out_m.status.code(), Some(4));
+    let stderr_m = String::from_utf8_lossy(&out_m.stderr);
+    assert!(
+        stderr_m.contains("subpkg/err.ha:"),
+        "expected stripped subpkg/err.ha in stderr, got: {stderr_m}"
+    );
+    assert!(
+        !stderr_m.contains(&format!("{prefix}subpkg/err.ha")),
+        "did not expect unstripped prefix in stderr, got: {stderr_m}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

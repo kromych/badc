@@ -1361,3 +1361,50 @@ export fn main() void = { _ = test_main(); };
         }
     }
 }
+
+#[test]
+fn mod_path_strips_prefix_from_abort_strings_and_diagnostics() {
+    let ok_src = r#"
+export fn main() void = {
+    assert(1 == 2, "boom");
+};
+"#;
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    opts.mod_path = Some(String::from("/repo/root/"));
+    let (hir, _) = parse_and_check(&[("/repo/root/pkg/mod.ha", ok_src)], opts).expect("check ok");
+    assert_eq!(hir.source_files, vec![String::from("pkg/mod.ha")]);
+    assert_eq!(
+        hir.full_source_files,
+        vec![String::from("/repo/root/pkg/mod.ha")]
+    );
+    let prog = super::lower::lower_unit(&hir, Target::LinuxX64);
+    let data = &prog.data;
+    assert!(
+        data.windows(b"pkg/mod.ha".len())
+            .any(|w| w == b"pkg/mod.ha"),
+        "expected stripped abort path 'pkg/mod.ha' in static data"
+    );
+    assert!(
+        !data
+            .windows(b"/repo/root/pkg/mod.ha".len())
+            .any(|w| w == b"/repo/root/pkg/mod.ha"),
+        "unexpected unstripped '/repo/root/pkg/mod.ha' in static data"
+    );
+
+    // Diagnostics also report the stripped path.
+    let mut err_opts = CheckOptions::new(Target::LinuxX64);
+    err_opts.read_env_tds = false;
+    err_opts.mod_path = Some(String::from("/repo/root/"));
+    let err = parse_and_check(
+        &[("/repo/root/pkg/bad.ha", "export fn f() int = \"oops\";")],
+        err_opts,
+    )
+    .err()
+    .expect("type error");
+    let msg = format!("{err}");
+    assert!(
+        msg.starts_with("pkg/bad.ha:"),
+        "expected stripped path in diagnostic, got: {msg}"
+    );
+}

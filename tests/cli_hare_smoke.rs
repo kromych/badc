@@ -661,3 +661,175 @@ export fn main() void = {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_hare_build_run_test_multi_module() {
+    let dir = temp_dir("hare_build_driver");
+    let lib_dir = dir.join("mylib");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // Multi-module library with build-tag specificity override (`val+extra.ha` overrides `val.ha`).
+    std::fs::write(lib_dir.join("val.ha"), "export fn tag_val() int = 10;\n").unwrap();
+    std::fs::write(
+        lib_dir.join("val+extra.ha"),
+        "export fn tag_val() int = 32;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("math.ha"),
+        "export fn add_tag(x: int) int = x + tag_val();\n",
+    )
+    .unwrap();
+
+    // Application module using `mylib`, `-D` override, and `assert` (exercises fallback rt.abort).
+    std::fs::write(
+        app_dir.join("main.ha"),
+        r#"use mylib;
+
+@symbol("putchar") fn c_putchar(c: int) int;
+@symbol("exit") fn c_exit(code: int) never;
+
+def BONUS: int = 1;
+
+fn helper(x: int) int = mylib::add_tag(x) + BONUS;
+
+export fn main() void = {
+    const v = helper(30);
+    assert(v > 0);
+    // Print ASCII digit/letter encoding (65 + v - 41) for easy output check.
+    _ = c_putchar(65 + (v - 41));
+    _ = c_putchar(10);
+    if (v == 41 || v == 63 || v == 69) {
+        c_exit(0);
+    };
+    c_exit(2);
+};
+"#,
+    )
+    .unwrap();
+
+    // Test-only subunit exercising private `helper` and `mylib` alongside `export fn main()`.
+    std::fs::write(
+        app_dir.join("check+test.ha"),
+        r#"use mylib;
+
+@test fn check_default() void = {
+    assert(helper(30) == 41);
+    assert(mylib::tag_val() == 10);
+};
+"#,
+    )
+    .unwrap();
+
+    // 1. `badc --hare build` on host target and execute the resulting binary.
+    let exe = dir.join(if cfg!(windows) { "app.exe" } else { "app_bin" });
+    let build_out = Command::new(badc_bin())
+        .args(["--hare", "build", "-O", "--verify-ssa", "-L"])
+        .arg(&dir)
+        .arg("-o")
+        .arg(&exe)
+        .arg(&app_dir)
+        .output()
+        .expect("run badc --hare build");
+    assert!(
+        build_out.status.success(),
+        "badc --hare build failed: {}",
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    let run_built = Command::new(&exe).output().expect("exec built binary");
+    assert!(run_built.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_built.stdout), "A\n");
+
+    // 2. `badc --hare run` with `-T +extra` (tag override: 30 + 32 + 1 = 63 -> 'W')
+    //    and `-DBONUS:int=7` (30 + 32 + 7 = 69 -> ']').
+    let run_tag = Command::new(badc_bin())
+        .args(["--hare", "run", "-T", "+extra", "-L"])
+        .arg(&dir)
+        .arg(&app_dir)
+        .output()
+        .expect("run badc --hare run -T +extra");
+    assert!(
+        run_tag.status.success(),
+        "badc --hare run -T +extra failed: {}",
+        String::from_utf8_lossy(&run_tag.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_tag.stdout), "W\n");
+
+    let run_def = Command::new(badc_bin())
+        .args(["--hare", "run", "-T", "+extra", "-DBONUS:int=7", "-L"])
+        .arg(&dir)
+        .arg(&app_dir)
+        .output()
+        .expect("run badc --hare run -D");
+    assert!(
+        run_def.status.success(),
+        "badc --hare run -D failed: {}",
+        String::from_utf8_lossy(&run_def.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_def.stdout), "]\n");
+
+    // 3. `badc --hare test` runs `@test` functions even alongside `export fn main()`.
+    let test_out = Command::new(badc_bin())
+        .args(["--hare", "test", "-L"])
+        .arg(&dir)
+        .arg(&app_dir)
+        .output()
+        .expect("run badc --hare test");
+    assert!(
+        test_out.status.success(),
+        "badc --hare test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&test_out.stdout).contains("1 test(s) passed"),
+        "expected summary, got: {}",
+        String::from_utf8_lossy(&test_out.stdout)
+    );
+
+    // 4. Failing `@test` exits non-zero.
+    let fail_ha = dir.join("fail_test.ha");
+    std::fs::write(&fail_ha, "@test fn boom() void = { assert(false); };\n").unwrap();
+    let fail_out = Command::new(badc_bin())
+        .args(["--hare", "test"])
+        .arg(&fail_ha)
+        .output()
+        .expect("run failing hare test");
+    assert!(
+        !fail_out.status.success(),
+        "expected failing @test to exit non-zero"
+    );
+
+    // 5. Cross-compilation of upstream 48-module `cmd/hare` when cached locally.
+    let hare_root = std::path::Path::new("demos/hare/.cache/hare-0.26.3");
+    let cmd_hare = hare_root.join("cmd/hare");
+    if cmd_hare.is_dir() {
+        let elf_out = dir.join("cmd_hare_arm64");
+        let cross = Command::new(badc_bin())
+            .args([
+                "--hare",
+                "build",
+                "--target=linux-aarch64",
+                "-L",
+                hare_root.to_str().unwrap(),
+                "-o",
+            ])
+            .arg(&elf_out)
+            .arg(&cmd_hare)
+            .output()
+            .expect("cross-build cmd/hare");
+        assert!(
+            cross.status.success(),
+            "cross-build cmd/hare failed: {}",
+            String::from_utf8_lossy(&cross.stderr)
+        );
+        let elf = std::fs::read(&elf_out).unwrap();
+        assert!(elf.starts_with(b"\x7fELF"), "expected ELF64 header");
+        let e_machine = u16::from_le_bytes([elf[18], elf[19]]);
+        assert_eq!(e_machine, 183, "expected EM_AARCH64 (183)");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

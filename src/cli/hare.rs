@@ -96,7 +96,7 @@ struct HareCli {
     prog_args: Vec<String>,
 }
 
-fn parse_target(s: &str) -> Result<Target, String> {
+pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
     match s {
         "linux-x64" | "x86_64" | "x64" | "amd64" => Ok(Target::LinuxX64),
         "linux-aarch64" | "aarch64" | "arm64" => Ok(Target::LinuxAarch64),
@@ -109,6 +109,7 @@ fn parse_target(s: &str) -> Result<Target, String> {
 
 fn usage() -> &'static str {
     "Usage: badc --hare [options] <file.ha ...>\n\
+            badc --hare <build|run|test> [options] [<dir|file.ha>] [-- <args...>]\n\
      \n\
      Options:\n\
        -N <ns>          Module namespace (e.g. -N foo::bar)\n\
@@ -247,6 +248,17 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
 }
 
 pub(crate) fn run(args: &[String]) -> i32 {
+    if let Some(first) = args.first().map(String::as_str) {
+        let sub = match first {
+            "build" => Some(super::hare_build::SubCmd::Build),
+            "run" => Some(super::hare_build::SubCmd::Run),
+            "test" => Some(super::hare_build::SubCmd::Test),
+            _ => None,
+        };
+        if let Some(subcmd) = sub {
+            return super::hare_build::run(subcmd, &args[1..]);
+        }
+    }
     let cli = match parse_hare_args(args) {
         Ok(Some(c)) => c,
         Ok(None) => return 0,

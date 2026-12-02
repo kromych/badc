@@ -3567,24 +3567,28 @@ impl super::ssa::emit_common::LowerTarget for Aarch64Lower {
     /// matching reads the `base + index * scale` shape a fused node would
     /// hide, and after the divide pairing, which is what leaves `n - q*d`
     /// behind.
-    fn late_opt_passes(
-        &mut self,
-        funcs: &mut Vec<crate::c5::ir::FunctionSsa>,
-        pipeline: super::ssa::emit_common::Pipeline,
-    ) {
-        pipeline.run("passes::index_ext::run", funcs, |funcs| {
-            crate::c5::codegen::passes::index_ext::run(funcs);
-        });
-        pipeline.run("passes::mul_add::run", funcs, |funcs| {
-            crate::c5::codegen::passes::mul_add::run(funcs);
-        });
-        pipeline.run("passes::bit_field::run", funcs, |funcs| {
-            crate::c5::codegen::passes::bit_field::run(funcs);
-        });
-        pipeline.run("passes::shifted_operand::run", funcs, |funcs| {
-            crate::c5::codegen::passes::shifted_operand::run(funcs);
-        });
-    }
+    const PASSES: &'static [super::ssa::pipeline::Pass] = &[
+        super::ssa::pipeline::Pass {
+            name: "passes::index_ext::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::index_ext::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::mul_add::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::mul_add::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::bit_field::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::bit_field::run(funcs),
+        },
+        super::ssa::pipeline::Pass {
+            name: "passes::shifted_operand::run",
+            when: |_, _| true,
+            run: |_, funcs| crate::c5::codegen::passes::shifted_operand::run(funcs),
+        },
+    ];
 
     fn note_callees(&mut self, funcs: &[crate::c5::ir::FunctionSsa]) {
         self.ret_tags = (funcs.iter())

@@ -20,6 +20,7 @@ pub(crate) mod mem2reg;
 pub(crate) mod native;
 pub(crate) mod operands;
 pub(crate) mod phi_class;
+pub(crate) mod pipeline;
 pub(crate) mod pressure_order;
 pub(crate) mod reg_alloc;
 pub(crate) mod remat;

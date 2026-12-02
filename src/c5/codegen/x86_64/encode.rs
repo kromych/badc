@@ -2740,12 +2740,7 @@ impl super::ssa::emit_common::LowerTarget for X64Lower<'_> {
     const FILE_ASM_COMMENTS: crate::c5::asm::AsmComments = crate::c5::asm::AsmComments::X86;
     const WEAK_ADDR_PCREL: Option<i64> = Some(-4);
 
-    fn late_opt_passes(
-        &mut self,
-        _funcs: &mut Vec<crate::c5::ir::FunctionSsa>,
-        _pipeline: super::ssa::emit_common::Pipeline,
-    ) {
-    }
+    const PASSES: &'static [super::ssa::pipeline::Pass] = &[];
 
     fn note_callees(&mut self, funcs: &[crate::c5::ir::FunctionSsa]) {
         self.ret_tags = (funcs.iter())

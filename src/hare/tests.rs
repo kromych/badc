@@ -1048,3 +1048,67 @@ export fn main() void = { _ = counter; };
     let vm_prog = compile_source(src, Target::LinuxX64).expect("compile_source");
     assert_eq!(vm_prog.init_funcs.len(), 2);
 }
+
+#[test]
+fn enforces_strict_const_mutability_and_undefined_size_assign() {
+    let check_with = |src: &str, strict_const: bool| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        opts.strict_const = strict_const;
+        parse_and_check(&[("const_test.ha", src)], opts)
+    };
+
+    // Undefined-size lvalue assignment is always rejected (matching harec).
+    let undef_assign = r#"
+export fn f(p: *[*]int) void = {
+    *p = [1, 2];
+};
+"#;
+    assert!(check_with(undef_assign, false).is_err());
+
+    // Direct const mutations are rejected under `--strict-const`:
+    let cases = [
+        // const local reassignment
+        "export fn f() void = { const x = 1; x = 2; };",
+        // const local compound assignment
+        "export fn f() void = { const x = 1; x += 2; };",
+        // const global reassignment
+        "const g: int = 1; export fn f() void = { g = 2; };",
+        // const struct value field mutation
+        "type s = struct { a: int }; export fn f() void = { const x = s { a = 1 }; x.a = 2; };",
+        // const array value element mutation
+        "export fn f() void = { const a = [1, 2]; a[0] = 3; };",
+        // append/insert/delete on const slice header
+        "export fn f() void = { const s: []int = []; _ = append(s, 1); };",
+        "export fn f() void = { const s: []int = []; _ = insert(s[0], 1); };",
+        "export fn f() void = { const s: []int = []; delete(s[0]); };",
+    ];
+    for src in cases {
+        assert!(
+            check_with(src, true).is_err(),
+            "expected strict_const rejection for: {src}"
+        );
+    }
+
+    // Mutating through a const pointer or const slice backing store IS allowed under strict_const.
+    let allowed = r#"
+type box = struct { v: int };
+export fn f(buf: []int) void = {
+    let b = box { v = 1 };
+    const p = &b;
+    p.v = 2;
+    const x = &b.v;
+    *x = 3;
+    const sl = buf;
+    sl[0] = 4;
+};
+"#;
+    assert!(
+        check_with(allowed, true).is_ok(),
+        "mutations through const pointer/slice indirection must succeed"
+    );
+
+    // Default mode matches upstream harec 0.26.3 (needed by hare-0.26.3 math/path).
+    let upstream_compat = "export fn f() void = { const x = 1; x += 2; };";
+    assert!(check_with(upstream_compat, false).is_ok());
+}

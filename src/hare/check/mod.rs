@@ -34,6 +34,11 @@ pub struct CheckOptions {
     /// `.data.hare_init_array`/`.data.hare_fini_array`. Defaults to `false` on Linux ELF
     /// targets so objects linked with Hare's `rt` and `+libc` never run `@init`/`@fini` twice.
     pub emit_native_init_funcs: bool,
+    /// Reject mutations to `const` bindings (locals, globals, value fields/arrays, and
+    /// `append`/`insert`/`delete` on `const` slice headers). Defaults to `false` to match
+    /// upstream `harec` 0.26.3 (whose own `hare-0.26.3` stdlib reassigns `const` locals in
+    /// `math/math.ha` and `path/ext_stack.ha`).
+    pub strict_const: bool,
 }
 
 impl CheckOptions {
@@ -48,6 +53,7 @@ impl CheckOptions {
             module_tds: BTreeMap::new(),
             read_env_tds: true,
             emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
+            strict_const: false,
         }
     }
 }

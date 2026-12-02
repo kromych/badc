@@ -89,6 +89,7 @@ struct HareCli {
     optimize: bool,
     verify_ssa: bool,
     dump_ssa: bool,
+    strict_const: bool,
     inputs: Vec<PathBuf>,
     prog_args: Vec<String>,
 }
@@ -123,6 +124,7 @@ fn usage() -> &'static str {
        --interp, --vm   Execute in badc's SSA VM\n\
        --verify-ssa     Verify SSA invariants before and after optimization\n\
        --dump-ssa       Print lowered SSA IR to stderr\n\
+       --strict-const   Reject mutations to const bindings and const slices\n\
        -fsyntax-only    Parse and type-check only\n\
        -h, --help       Show this help\n"
 }
@@ -140,6 +142,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         optimize: false,
         verify_ssa: false,
         dump_ssa: false,
+        strict_const: false,
         inputs: Vec::new(),
         prog_args: Vec::new(),
     };
@@ -171,6 +174,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "-O0" => cli.optimize = false,
             "--verify-ssa" => cli.verify_ssa = true,
             "--dump-ssa" => cli.dump_ssa = true,
+            "--strict-const" => cli.strict_const = true,
             "-o" => cli.output = Some(PathBuf::from(next_val(&mut i, "-o")?)),
             "-t" => cli.typedef_out = Some(PathBuf::from(next_val(&mut i, "-t")?)),
             "-N" => {
@@ -276,6 +280,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     opts.defines = cli.defines;
     opts.is_test = cli.is_test;
     opts.main_sym = cli.main_sym;
+    opts.strict_const = cli.strict_const;
     if matches!(
         cli.mode,
         HareMode::Vm | HareMode::Jit | HareMode::Executable

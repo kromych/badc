@@ -2025,6 +2025,9 @@ impl Checker {
                 "cannot append/insert into slice of undefined-size elements",
             );
         }
+        if self.opts.strict_const && self.is_const_lvalue(&hobj) {
+            return self.err(loc, "cannot modify const slice with append/insert");
+        }
         if let Some(sref) = Self::slice_ref_of(&hobj)
             && self.active_iter_slices.contains(&sref)
         {
@@ -2121,6 +2124,9 @@ impl Checker {
         };
         if self.types.size_of(elem_ty) == SIZE_UNDEFINED {
             return self.err(loc, "cannot delete from slice of undefined-size elements");
+        }
+        if self.opts.strict_const && self.is_const_lvalue(slice_obj) {
+            return self.err(loc, "cannot delete from const slice");
         }
         if let Some(sref) = Self::slice_ref_of(slice_obj)
             && self.active_iter_slices.contains(&sref)

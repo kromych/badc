@@ -12,7 +12,7 @@ use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
     HirMatchCase, HirSwitchCase, ScopeId, SymId, SymKind, Symbol,
 };
-use super::super::types::{ArrayKind, TyKind, TypeId};
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
 use super::ty::BindingType;
 use super::{Checker, ControlScopeKind, ScopeItem};
 
@@ -306,6 +306,39 @@ impl Checker {
         }
     }
 
+    /// True if `expr` directly names immutable (`const`) storage rather than
+    /// a mutable binding or indirection through a pointer/slice.
+    pub(crate) fn is_const_lvalue(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::LocalRef(lid) => self.cur_locals[lid.0 as usize].is_const,
+            HirExprKind::GlobalRef(sid) => matches!(
+                self.symbols[sid.0 as usize].kind,
+                SymKind::Global { is_const: true, .. }
+            ),
+            HirExprKind::Field { obj, .. } | HirExprKind::TupleIndex { obj, .. } => {
+                let obj_ty = self.types.dealias(obj.ty);
+                if matches!(self.types.get(obj_ty).kind, TyKind::Pointer { .. }) {
+                    false
+                } else {
+                    self.is_const_lvalue(obj)
+                }
+            }
+            HirExprKind::Index { obj, .. } | HirExprKind::Slice { obj, .. } => {
+                let obj_ty = self.types.dealias(obj.ty);
+                if matches!(self.types.get(obj_ty).kind, TyKind::Array { .. }) {
+                    self.is_const_lvalue(obj)
+                } else {
+                    false
+                }
+            }
+            HirExprKind::Unary {
+                op: ast::UnOp::Deref,
+                ..
+            } => false,
+            _ => false,
+        }
+    }
+
     pub(crate) fn check_assign(
         &mut self,
         loc: super::super::error::Loc,
@@ -342,6 +375,12 @@ impl Checker {
         );
         if !is_lvalue {
             return self.err(targ_ast.loc, "cannot assign to non-lvalue expression");
+        }
+        if self.types.size_of(htarg.ty) == SIZE_UNDEFINED {
+            return self.err(targ_ast.loc, "cannot assign to object with undefined size");
+        }
+        if self.opts.strict_const && self.is_const_lvalue(&htarg) {
+            return self.err(targ_ast.loc, "cannot assign to const object");
         }
         let mut hval = self.check_expr(value, Some(htarg.ty))?;
         if let Some(bop) = op {

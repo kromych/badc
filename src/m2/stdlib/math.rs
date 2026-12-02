@@ -40,18 +40,24 @@ CONST
   PI_OVER_2 = 1.57079632679489661923;
 
 PROCEDURE RoundInt64(x: LONGREAL): LONGINT;
+  VAR t: LONGINT; r: LONGREAL;
 BEGIN
-  IF x >= 0.0 THEN
-    RETURN VAL(LONGINT, x + 0.5)
-  ELSE
-    RETURN -VAL(LONGINT, (-x) + 0.5)
-  END
+  IF (x >= 4503599627370496.0) OR (x <= -4503599627370496.0) THEN
+    RETURN VAL(LONGINT, x)
+  END;
+  t := VAL(LONGINT, x);
+  r := x - VAL(LONGREAL, t);
+  IF r >= 0.5 THEN
+    INC(t)
+  ELSIF r <= -0.5 THEN
+    DEC(t)
+  END;
+  RETURN t
 END RoundInt64;
 
-PROCEDURE ScalePow2Pos(x: LONGREAL; k: INTEGER): LONGREAL;
-  VAR base: LONGREAL; n: INTEGER;
+PROCEDURE ScalePow2Loop(x, base: LONGREAL; k: INTEGER): LONGREAL;
+  VAR n: INTEGER;
 BEGIN
-  base := 2.0;
   n := k;
   WHILE n > 0 DO
     IF (n MOD 2) # 0 THEN
@@ -63,24 +69,7 @@ BEGIN
     END
   END;
   RETURN x
-END ScalePow2Pos;
-
-PROCEDURE ScalePow2Neg(x: LONGREAL; k: INTEGER): LONGREAL;
-  VAR base: LONGREAL; n: INTEGER;
-BEGIN
-  base := 0.5;
-  n := k;
-  WHILE n > 0 DO
-    IF (n MOD 2) # 0 THEN
-      x := x * base
-    END;
-    n := n DIV 2;
-    IF n > 0 THEN
-      base := base * base
-    END
-  END;
-  RETURN x
-END ScalePow2Neg;
+END ScalePow2Loop;
 
 PROCEDURE ScalePow2(x: LONGREAL; k: INTEGER): LONGREAL;
 BEGIN
@@ -88,16 +77,16 @@ BEGIN
     RETURN x
   ELSIF k > 0 THEN
     IF k > 512 THEN
-      x := ScalePow2Pos(x, 512);
-      RETURN ScalePow2Pos(x, k - 512)
+      x := ScalePow2Loop(x, 2.0, 512);
+      RETURN ScalePow2Loop(x, 2.0, k - 512)
     END;
-    RETURN ScalePow2Pos(x, k)
+    RETURN ScalePow2Loop(x, 2.0, k)
   ELSE
     IF k < -512 THEN
-      x := ScalePow2Neg(x, 512);
-      RETURN ScalePow2Neg(x, -k - 512)
+      x := ScalePow2Loop(x, 0.5, 512);
+      RETURN ScalePow2Loop(x, 0.5, -k - 512)
     END;
-    RETURN ScalePow2Neg(x, -k)
+    RETURN ScalePow2Loop(x, 0.5, -k)
   END
 END ScalePow2;
 
@@ -112,6 +101,9 @@ PROCEDURE exp(x: LONGREAL): LONGREAL;
     r, poly, term: LONGREAL;
     i: INTEGER;
 BEGIN
+  IF x # x THEN
+    RETURN x
+  END;
   IF x > 709.782712893384 THEN
     RETURN 1.0E308 * 1.0E308
   END;
@@ -135,8 +127,14 @@ PROCEDURE ln(x: LONGREAL): LONGREAL;
     m, t, t2, p, sum: LONGREAL;
     i: INTEGER;
 BEGIN
+  IF x # x THEN
+    RETURN x
+  END;
   IF x <= 0.0 THEN
     RETURN -1.0E308 * 1.0E308
+  END;
+  IF x > 1.7976931348623157E308 THEN
+    RETURN x
   END;
   k := 0;
   m := x;
@@ -207,6 +205,9 @@ PROCEDURE sin(x: LONGREAL): LONGREAL;
     qf, r: LONGREAL;
     quad: INTEGER;
 BEGIN
+  IF (x # x) OR (x > 1.0E18) OR (x < -1.0E18) THEN
+    RETURN 0.0
+  END;
   q := RoundInt64(x * INV_PIO2);
   qf := VAL(LONGREAL, q);
   r := ((x - qf * PIO2_HI) - qf * PIO2_LO) - qf * PIO2_LO2;
@@ -226,6 +227,9 @@ PROCEDURE cos(x: LONGREAL): LONGREAL;
     qf, r: LONGREAL;
     quad: INTEGER;
 BEGIN
+  IF (x # x) OR (x > 1.0E18) OR (x < -1.0E18) THEN
+    RETURN 0.0
+  END;
   q := RoundInt64(x * INV_PIO2);
   qf := VAL(LONGREAL, q);
   r := ((x - qf * PIO2_HI) - qf * PIO2_LO) - qf * PIO2_LO2;
@@ -286,19 +290,23 @@ END arctan;
 
 PROCEDURE arcsin(x: LONGREAL): LONGREAL;
 BEGIN
-  IF x >= 1.0 THEN
+  IF (x # x) OR (x > 1.0) OR (x < -1.0) THEN
+    RETURN -1.0E308 * 1.0E308
+  ELSIF x = 1.0 THEN
     RETURN PI_OVER_2
-  ELSIF x <= -1.0 THEN
+  ELSIF x = -1.0 THEN
     RETURN -PI_OVER_2
   END;
-  RETURN arctan(x / sqrt(1.0 - x * x))
+  RETURN arctan(x / sqrt((1.0 - x) * (1.0 + x)))
 END arcsin;
 
 PROCEDURE arccos(x: LONGREAL): LONGREAL;
 BEGIN
-  IF x >= 1.0 THEN
+  IF (x # x) OR (x > 1.0) OR (x < -1.0) THEN
+    RETURN -1.0E308 * 1.0E308
+  ELSIF x = 1.0 THEN
     RETURN 0.0
-  ELSIF x <= -1.0 THEN
+  ELSIF x = -1.0 THEN
     RETURN pi
   ELSIF x > 0.5 THEN
     RETURN 2.0 * arctan(sqrt((1.0 - x) / (1.0 + x)))
@@ -315,10 +323,19 @@ BEGIN
     RETURN 1.0
   END;
   IF base = 0.0 THEN
+    IF exponent < 0.0 THEN
+      RETURN 1.0 / 0.0
+    END;
     RETURN 0.0
   END;
   IF base < 0.0 THEN
+    IF (exponent >= 4503599627370496.0) OR (exponent <= -4503599627370496.0) THEN
+      RETURN exp(exponent * ln(-base))
+    END;
     k := RoundInt64(exponent);
+    IF VAL(LONGREAL, k) # exponent THEN
+      RETURN -1.0E308 * 1.0E308
+    END;
     res := exp(exponent * ln(-base));
     IF (k MOD 2) # 0 THEN
       res := -res
@@ -329,12 +346,16 @@ BEGIN
 END power;
 
 PROCEDURE round(x: LONGREAL): INTEGER;
+  VAR t: LONGINT; r: LONGREAL;
 BEGIN
-  IF x >= 0.0 THEN
-    RETURN VAL(INTEGER, x + 0.5)
-  ELSE
-    RETURN -VAL(INTEGER, (-x) + 0.5)
-  END
+  t := VAL(LONGINT, x);
+  r := x - VAL(LONGREAL, t);
+  IF r >= 0.5 THEN
+    INC(t)
+  ELSIF r <= -0.5 THEN
+    DEC(t)
+  END;
+  RETURN VAL(INTEGER, t)
 END round;
 
 END LongMath.

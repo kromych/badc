@@ -113,9 +113,11 @@ BEGIN
   prev := currentCoro;
   prev^.prot := __M2RT.ProtGet();
   from := prev;
-  currentCoro := to;
-  __M2RT.ProtSet(to^.prot);
-  __M2RT.CoroSwitch(SYSTEM.ADR(prev^.ctx), SYSTEM.ADR(to^.ctx));
+  IF prev # to THEN
+    currentCoro := to;
+    __M2RT.ProtSet(to^.prot);
+    __M2RT.CoroSwitch(SYSTEM.ADR(prev^.ctx), SYSTEM.ADR(to^.ctx))
+  END;
   __M2RT.ProtSet(currentCoro^.prot)
 END TRANSFER;
 

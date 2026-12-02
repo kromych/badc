@@ -63,227 +63,89 @@ struct StdModule {
     imp: &'static str,
 }
 
+macro_rules! std_mod {
+    ($name:expr, $def:expr, $imp:expr) => {
+        StdModule {
+            name: $name,
+            def: $def,
+            imp: $imp,
+        }
+    };
+}
+
 const STD_MODULES: &[StdModule] = &[
-    StdModule {
-        name: "Storage",
-        def: STORAGE_DEF,
-        imp: STORAGE_IMP,
-    },
-    StdModule {
-        name: "IOConsts",
-        def: IOCONSTS_DEF,
-        imp: IOCONSTS_IMP,
-    },
-    StdModule {
-        name: "__M2StdIO",
-        def: M2STDIO_DEF,
-        imp: M2STDIO_IMP,
-    },
-    StdModule {
-        name: "SIOResult",
-        def: SIORESULT_DEF,
-        imp: SIORESULT_IMP,
-    },
-    StdModule {
-        name: "STextIO",
-        def: STEXTIO_DEF,
-        imp: STEXTIO_IMP,
-    },
-    StdModule {
-        name: "SWholeIO",
-        def: SWHOLEIO_DEF,
-        imp: SWHOLEIO_IMP,
-    },
-    StdModule {
-        name: "InOut",
-        def: INOUT_DEF,
-        imp: INOUT_IMP,
-    },
-    StdModule {
-        name: "Strings",
-        def: STRINGS_DEF,
-        imp: STRINGS_IMP,
-    },
-    StdModule {
-        name: "EXCEPTIONS",
-        def: EXCEPTIONS_DEF,
-        imp: EXCEPTIONS_IMP,
-    },
-    StdModule {
-        name: "M2EXCEPTION",
-        def: M2EXCEPTION_DEF,
-        imp: M2EXCEPTION_IMP,
-    },
-    StdModule {
-        name: "LongMath",
-        def: math::LONGMATH_DEF,
-        imp: math::LONGMATH_IMP,
-    },
-    StdModule {
-        name: "RealMath",
-        def: math::REALMATH_DEF,
-        imp: math::REALMATH_IMP,
-    },
-    StdModule {
-        name: "MathLib0",
-        def: math::MATHLIB0_DEF,
-        imp: math::MATHLIB0_IMP,
-    },
-    StdModule {
-        name: "__M2RealConv",
-        def: real_io::M2REALCONV_DEF,
-        imp: real_io::M2REALCONV_IMP,
-    },
-    StdModule {
-        name: "SLongIO",
-        def: real_io::SLONGIO_DEF,
-        imp: real_io::SLONGIO_IMP,
-    },
-    StdModule {
-        name: "SRealIO",
-        def: real_io::SREALIO_DEF,
-        imp: real_io::SREALIO_IMP,
-    },
-    StdModule {
-        name: "RealInOut",
-        def: real_io::REALINOUT_DEF,
-        imp: real_io::REALINOUT_IMP,
-    },
-    StdModule {
-        name: "ChanConsts",
-        def: chan_io::CHANCONSTS_DEF,
-        imp: chan_io::CHANCONSTS_IMP,
-    },
-    StdModule {
-        name: "__M2Chan",
-        def: chan_io::M2CHAN_DEF,
-        imp: chan_io::M2CHAN_IMP,
-    },
-    StdModule {
-        name: "IOChan",
-        def: chan_io::IOCHAN_DEF,
-        imp: chan_io::IOCHAN_IMP,
-    },
-    StdModule {
-        name: "StdChans",
-        def: chan_io::STDCHANS_DEF,
-        imp: chan_io::STDCHANS_IMP,
-    },
-    StdModule {
-        name: "StreamFile",
-        def: chan_io::STREAMFILE_DEF,
-        imp: chan_io::STREAMFILE_IMP,
-    },
-    StdModule {
-        name: "TextIO",
-        def: chan_io::TEXTIO_DEF,
-        imp: chan_io::TEXTIO_IMP,
-    },
-    StdModule {
-        name: "WholeIO",
-        def: chan_io::WHOLEIO_DEF,
-        imp: chan_io::WHOLEIO_IMP,
-    },
-    StdModule {
-        name: "RawIO",
-        def: chan_io::RAWIO_DEF,
-        imp: chan_io::RAWIO_IMP,
-    },
-    StdModule {
-        name: "ProgramArgs",
-        def: chan_io::PROGRAMARGS_DEF,
-        imp: chan_io::PROGRAMARGS_IMP,
-    },
-    StdModule {
-        name: "IOResult",
-        def: extra::IORESULT_DEF,
-        imp: extra::IORESULT_IMP,
-    },
-    StdModule {
-        name: "ConvTypes",
-        def: extra::CONVTYPES_DEF,
-        imp: extra::CONVTYPES_IMP,
-    },
-    StdModule {
-        name: "WholeStr",
-        def: extra::WHOLESTR_DEF,
-        imp: extra::WHOLESTR_IMP,
-    },
-    StdModule {
-        name: "LongStr",
-        def: extra::LONGSTR_DEF,
-        imp: extra::LONGSTR_IMP,
-    },
-    StdModule {
-        name: "RealStr",
-        def: extra::REALSTR_DEF,
-        imp: extra::REALSTR_IMP,
-    },
-    StdModule {
-        name: "LongComplexMath",
-        def: extra::LONGCOMPLEXMATH_DEF,
-        imp: extra::LONGCOMPLEXMATH_IMP,
-    },
-    StdModule {
-        name: "ComplexMath",
-        def: extra::COMPLEXMATH_DEF,
-        imp: extra::COMPLEXMATH_IMP,
-    },
-    StdModule {
-        name: "ASCII",
-        def: extra::ASCII_DEF,
-        imp: extra::ASCII_IMP,
-    },
-    StdModule {
-        name: "COROUTINES",
-        def: coro::COROUTINES_DEF,
-        imp: coro::COROUTINES_IMP,
-    },
-    StdModule {
-        name: "SysClock",
-        def: iso_std::SYSCLOCK_DEF,
-        imp: iso_std::SYSCLOCK_IMP,
-    },
-    StdModule {
-        name: "TERMINATION",
-        def: iso_std::TERMINATION_DEF,
-        imp: iso_std::TERMINATION_IMP,
-    },
-    StdModule {
-        name: "CharClass",
-        def: iso_std::CHARCLASS_DEF,
-        imp: iso_std::CHARCLASS_IMP,
-    },
-    StdModule {
-        name: "Terminal",
-        def: iso_std::TERMINAL_DEF,
-        imp: iso_std::TERMINAL_IMP,
-    },
-    StdModule {
-        name: "Processes",
-        def: iso_std::PROCESSES_DEF,
-        imp: iso_std::PROCESSES_IMP,
-    },
-    StdModule {
-        name: "LongIO",
-        def: real_io::LONGIO_DEF,
-        imp: real_io::LONGIO_IMP,
-    },
-    StdModule {
-        name: "RealIO",
-        def: real_io::REALIO_DEF,
-        imp: real_io::REALIO_IMP,
-    },
-    StdModule {
-        name: "SeqFile",
-        def: chan_io::SEQFILE_DEF,
-        imp: chan_io::SEQFILE_IMP,
-    },
-    StdModule {
-        name: "RndFile",
-        def: chan_io::RNDFILE_DEF,
-        imp: chan_io::RNDFILE_IMP,
-    },
+    std_mod!("Storage", STORAGE_DEF, STORAGE_IMP),
+    std_mod!("IOConsts", IOCONSTS_DEF, IOCONSTS_IMP),
+    std_mod!("__M2StdIO", M2STDIO_DEF, M2STDIO_IMP),
+    std_mod!("SIOResult", SIORESULT_DEF, SIORESULT_IMP),
+    std_mod!("STextIO", STEXTIO_DEF, STEXTIO_IMP),
+    std_mod!("SWholeIO", SWHOLEIO_DEF, SWHOLEIO_IMP),
+    std_mod!("InOut", INOUT_DEF, INOUT_IMP),
+    std_mod!("Strings", STRINGS_DEF, STRINGS_IMP),
+    std_mod!("EXCEPTIONS", EXCEPTIONS_DEF, EXCEPTIONS_IMP),
+    std_mod!("M2EXCEPTION", M2EXCEPTION_DEF, M2EXCEPTION_IMP),
+    std_mod!("LongMath", math::LONGMATH_DEF, math::LONGMATH_IMP),
+    std_mod!("RealMath", math::REALMATH_DEF, math::REALMATH_IMP),
+    std_mod!("MathLib0", math::MATHLIB0_DEF, math::MATHLIB0_IMP),
+    std_mod!(
+        "__M2RealConv",
+        real_io::M2REALCONV_DEF,
+        real_io::M2REALCONV_IMP
+    ),
+    std_mod!("SLongIO", real_io::SLONGIO_DEF, real_io::SLONGIO_IMP),
+    std_mod!("SRealIO", real_io::SREALIO_DEF, real_io::SREALIO_IMP),
+    std_mod!("RealInOut", real_io::REALINOUT_DEF, real_io::REALINOUT_IMP),
+    std_mod!(
+        "ChanConsts",
+        chan_io::CHANCONSTS_DEF,
+        chan_io::CHANCONSTS_IMP
+    ),
+    std_mod!("__M2Chan", chan_io::M2CHAN_DEF, chan_io::M2CHAN_IMP),
+    std_mod!("IOChan", chan_io::IOCHAN_DEF, chan_io::IOCHAN_IMP),
+    std_mod!("StdChans", chan_io::STDCHANS_DEF, chan_io::STDCHANS_IMP),
+    std_mod!(
+        "StreamFile",
+        chan_io::STREAMFILE_DEF,
+        chan_io::STREAMFILE_IMP
+    ),
+    std_mod!("TextIO", chan_io::TEXTIO_DEF, chan_io::TEXTIO_IMP),
+    std_mod!("WholeIO", chan_io::WHOLEIO_DEF, chan_io::WHOLEIO_IMP),
+    std_mod!("RawIO", chan_io::RAWIO_DEF, chan_io::RAWIO_IMP),
+    std_mod!(
+        "ProgramArgs",
+        chan_io::PROGRAMARGS_DEF,
+        chan_io::PROGRAMARGS_IMP
+    ),
+    std_mod!("IOResult", extra::IORESULT_DEF, extra::IORESULT_IMP),
+    std_mod!("ConvTypes", extra::CONVTYPES_DEF, extra::CONVTYPES_IMP),
+    std_mod!("WholeStr", extra::WHOLESTR_DEF, extra::WHOLESTR_IMP),
+    std_mod!("LongStr", extra::LONGSTR_DEF, extra::LONGSTR_IMP),
+    std_mod!("RealStr", extra::REALSTR_DEF, extra::REALSTR_IMP),
+    std_mod!(
+        "LongComplexMath",
+        extra::LONGCOMPLEXMATH_DEF,
+        extra::LONGCOMPLEXMATH_IMP
+    ),
+    std_mod!(
+        "ComplexMath",
+        extra::COMPLEXMATH_DEF,
+        extra::COMPLEXMATH_IMP
+    ),
+    std_mod!("ASCII", extra::ASCII_DEF, extra::ASCII_IMP),
+    std_mod!("COROUTINES", coro::COROUTINES_DEF, coro::COROUTINES_IMP),
+    std_mod!("SysClock", iso_std::SYSCLOCK_DEF, iso_std::SYSCLOCK_IMP),
+    std_mod!(
+        "TERMINATION",
+        iso_std::TERMINATION_DEF,
+        iso_std::TERMINATION_IMP
+    ),
+    std_mod!("CharClass", iso_std::CHARCLASS_DEF, iso_std::CHARCLASS_IMP),
+    std_mod!("Terminal", iso_std::TERMINAL_DEF, iso_std::TERMINAL_IMP),
+    std_mod!("Processes", iso_std::PROCESSES_DEF, iso_std::PROCESSES_IMP),
+    std_mod!("LongIO", real_io::LONGIO_DEF, real_io::LONGIO_IMP),
+    std_mod!("RealIO", real_io::REALIO_DEF, real_io::REALIO_IMP),
+    std_mod!("SeqFile", chan_io::SEQFILE_DEF, chan_io::SEQFILE_IMP),
+    std_mod!("RndFile", chan_io::RNDFILE_DEF, chan_io::RNDFILE_IMP),
 ];
 
 pub fn is_stdlib_module(name: &str) -> bool {
@@ -295,53 +157,64 @@ fn find_std_module(name: &str) -> Option<&'static StdModule> {
 }
 
 pub fn collect_unit_imports(unit: &CompilationUnit, out: &mut Vec<String>) {
-    fn push_imports(imports: &[Import], out: &mut Vec<String>, needs_coro: &mut bool) {
+    fn push_imports(
+        imports: &[Import],
+        out: &mut Vec<String>,
+        imports_system: &mut bool,
+        needs_coro: &mut bool,
+    ) {
         for imp in imports {
             if let Some(from) = &imp.from {
                 out.push(from.name.clone());
-                if from.name == "SYSTEM"
-                    && imp.names.iter().any(|n| {
+                if from.name == "SYSTEM" {
+                    *imports_system = true;
+                    if imp.names.iter().any(|n| {
                         matches!(
                             n.name.as_str(),
                             "NEWPROCESS" | "TRANSFER" | "IOTRANSFER" | "LISTEN"
                         )
-                    })
-                {
-                    *needs_coro = true;
+                    }) {
+                        *needs_coro = true;
+                    }
                 }
             } else {
                 for n in &imp.names {
+                    if n.name == "SYSTEM" {
+                        *imports_system = true;
+                    }
                     out.push(n.name.clone());
                 }
             }
         }
     }
 
+    let mut imports_system = false;
     let mut needs_coro = false;
     match &unit.kind {
-        UnitKind::Definition(dm) => push_imports(&dm.imports, out, &mut needs_coro),
+        UnitKind::Definition(dm) => {
+            push_imports(&dm.imports, out, &mut imports_system, &mut needs_coro);
+        }
         UnitKind::Implementation(mu) | UnitKind::Program(mu) => {
-            push_imports(&mu.imports, out, &mut needs_coro);
+            push_imports(&mu.imports, out, &mut imports_system, &mut needs_coro);
         }
     }
     for d in &unit.arena.decls {
         if let DeclKind::LocalModule(lm) = &d.kind {
-            push_imports(&lm.imports, out, &mut needs_coro);
+            push_imports(&lm.imports, out, &mut imports_system, &mut needs_coro);
         }
     }
-    if !needs_coro {
+    if imports_system && !needs_coro {
         let is_coro_name =
             |n: &str| matches!(n, "NEWPROCESS" | "TRANSFER" | "IOTRANSFER" | "LISTEN");
         for s in &unit.arena.stmts {
-            if let StmtKind::Call { callee, .. } = &s.kind {
-                let last_name = match callee.selectors.last() {
-                    Some(Selector::Field(ident)) => ident.name.as_str(),
-                    _ => callee.base.name.as_str(),
-                };
-                if is_coro_name(last_name) {
-                    needs_coro = true;
-                    break;
-                }
+            if let StmtKind::Call { callee, .. } = &s.kind
+                && callee.base.name == "SYSTEM"
+                && callee.selectors.len() == 1
+                && let Selector::Field(ident) = &callee.selectors[0]
+                && is_coro_name(ident.name.as_str())
+            {
+                needs_coro = true;
+                break;
             }
         }
     }
@@ -582,11 +455,11 @@ END SIOResult.
 const SIORESULT_IMP: &str = "
 IMPLEMENTATION MODULE SIOResult;
 FROM IOConsts IMPORT ReadResults;
-IMPORT __M2StdIO;
+IMPORT IOResult, StdChans;
 
 PROCEDURE ReadResult(): ReadResults;
 BEGIN
-  RETURN __M2StdIO.GetResult()
+  RETURN IOResult.ReadResult(StdChans.InChan())
 END ReadResult;
 
 END SIOResult.
@@ -610,139 +483,46 @@ END STextIO.
 
 const STEXTIO_IMP: &str = "
 IMPLEMENTATION MODULE STextIO;
-FROM IOConsts IMPORT ReadResults;
-IMPORT __M2RT, __M2StdIO;
+IMPORT TextIO, StdChans;
 
 PROCEDURE ReadChar(VAR ch: CHAR);
-  VAR c: INTEGER;
 BEGIN
-  c := __M2StdIO.Peek();
-  IF c < 0 THEN
-    __M2StdIO.SetResult(endOfInput)
-  ELSIF __M2StdIO.IsEOL(c) THEN
-    __M2StdIO.SetResult(endOfLine)
-  ELSE
-    __M2StdIO.Drop();
-    ch := CHR(c);
-    __M2StdIO.SetResult(allRight)
-  END
+  TextIO.ReadChar(StdChans.InChan(), ch)
 END ReadChar;
 
 PROCEDURE SkipLine;
-  VAR c: INTEGER;
 BEGIN
-  LOOP
-    c := __M2StdIO.Get();
-    IF c < 0 THEN
-      __M2StdIO.SetResult(endOfInput);
-      RETURN
-    ELSIF c = 10 THEN
-      __M2StdIO.SetResult(allRight);
-      RETURN
-    ELSIF c = 13 THEN
-      IF __M2StdIO.Peek() = 10 THEN
-        __M2StdIO.Drop()
-      END;
-      __M2StdIO.SetResult(allRight);
-      RETURN
-    END
-  END
+  TextIO.SkipLine(StdChans.InChan())
 END SkipLine;
 
 PROCEDURE ReadString(VAR s: ARRAY OF CHAR);
-  VAR
-    i, cap: CARDINAL;
-    c: INTEGER;
 BEGIN
-  i := 0;
-  cap := HIGH(s) + 1;
-  LOOP
-    IF i >= cap THEN EXIT END;
-    c := __M2StdIO.Peek();
-    IF (c < 0) OR __M2StdIO.IsEOL(c) THEN EXIT END;
-    __M2StdIO.Drop();
-    s[i] := CHR(c);
-    INC(i)
-  END;
-  IF i < cap THEN
-    s[i] := 0C
-  END;
-  IF i > 0 THEN
-    __M2StdIO.SetResult(allRight)
-  ELSIF __M2StdIO.Peek() < 0 THEN
-    __M2StdIO.SetResult(endOfInput)
-  ELSE
-    __M2StdIO.SetResult(endOfLine)
-  END
+  TextIO.ReadString(StdChans.InChan(), s)
 END ReadString;
 
 PROCEDURE ReadRestLine(VAR s: ARRAY OF CHAR);
-  VAR c: INTEGER;
 BEGIN
-  ReadString(s);
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c < 0) OR __M2StdIO.IsEOL(c) THEN EXIT END;
-    __M2StdIO.Drop()
-  END
+  TextIO.ReadRestLine(StdChans.InChan(), s)
 END ReadRestLine;
 
 PROCEDURE ReadToken(VAR s: ARRAY OF CHAR);
-  VAR
-    i, cap: CARDINAL;
-    c: INTEGER;
 BEGIN
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c = 32) OR (c = 9) THEN
-      __M2StdIO.Drop()
-    ELSE
-      EXIT
-    END
-  END;
-  i := 0;
-  cap := HIGH(s) + 1;
-  IF c < 0 THEN
-    s[0] := 0C;
-    __M2StdIO.SetResult(endOfInput);
-    RETURN
-  ELSIF __M2StdIO.IsEOL(c) THEN
-    s[0] := 0C;
-    __M2StdIO.SetResult(endOfLine);
-    RETURN
-  END;
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c <= 32) THEN EXIT END;
-    __M2StdIO.Drop();
-    IF i < cap THEN
-      s[i] := CHR(c);
-      INC(i)
-    END
-  END;
-  IF i < cap THEN
-    s[i] := 0C
-  END;
-  __M2StdIO.SetResult(allRight)
+  TextIO.ReadToken(StdChans.InChan(), s)
 END ReadToken;
 
 PROCEDURE WriteChar(ch: CHAR);
 BEGIN
-  __M2RT.PutChar(VAL(INTEGER, ORD(ch)))
+  TextIO.WriteChar(StdChans.OutChan(), ch)
 END WriteChar;
 
 PROCEDURE WriteLn;
 BEGIN
-  __M2RT.PutChar(10)
+  TextIO.WriteLn(StdChans.OutChan())
 END WriteLn;
 
 PROCEDURE WriteString(s: ARRAY OF CHAR);
-  VAR i: CARDINAL;
 BEGIN
-  FOR i := 0 TO HIGH(s) DO
-    IF s[i] = 0C THEN RETURN END;
-    __M2RT.PutChar(VAL(INTEGER, ORD(s[i])))
-  END
+  TextIO.WriteString(StdChans.OutChan(), s)
 END WriteString;
 
 END STextIO.
@@ -761,167 +541,26 @@ END SWholeIO.
 
 const SWHOLEIO_IMP: &str = "
 IMPLEMENTATION MODULE SWholeIO;
-FROM IOConsts IMPORT ReadResults;
-IMPORT __M2RT, __M2StdIO;
-
-PROCEDURE SkipSpaces(): INTEGER;
-  VAR c: INTEGER;
-BEGIN
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c = 32) OR (c = 9) THEN
-      __M2StdIO.Drop()
-    ELSE
-      RETURN c
-    END
-  END
-END SkipSpaces;
+IMPORT WholeIO, StdChans;
 
 PROCEDURE ReadInt(VAR int: INTEGER);
-  VAR
-    c: INTEGER;
-    neg, overflow: BOOLEAN;
-    digits: CARDINAL;
-    acc, limit, d: LONGINT;
 BEGIN
-  c := SkipSpaces();
-  IF c < 0 THEN
-    __M2StdIO.SetResult(endOfInput);
-    RETURN
-  ELSIF __M2StdIO.IsEOL(c) THEN
-    __M2StdIO.SetResult(endOfLine);
-    RETURN
-  END;
-  neg := FALSE;
-  IF c = 45 THEN
-    neg := TRUE;
-    __M2StdIO.Drop()
-  ELSIF c = 43 THEN
-    __M2StdIO.Drop()
-  END;
-  acc := 0;
-  digits := 0;
-  overflow := FALSE;
-  IF neg THEN
-    limit := 2147483648
-  ELSE
-    limit := 2147483647
-  END;
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c < 48) OR (c > 57) THEN EXIT END;
-    __M2StdIO.Drop();
-    INC(digits);
-    d := VAL(LONGINT, c - 48);
-    IF acc > (limit - d) DIV 10 THEN
-      overflow := TRUE
-    ELSE
-      acc := acc * 10 + d
-    END
-  END;
-  IF digits = 0 THEN
-    __M2StdIO.SetResult(wrongFormat)
-  ELSIF overflow THEN
-    __M2StdIO.SetResult(outOfRange)
-  ELSE
-    IF neg THEN
-      int := VAL(INTEGER, -acc)
-    ELSE
-      int := VAL(INTEGER, acc)
-    END;
-    __M2StdIO.SetResult(allRight)
-  END
+  WholeIO.ReadInt(StdChans.InChan(), int)
 END ReadInt;
 
 PROCEDURE ReadCard(VAR card: CARDINAL);
-  VAR
-    c: INTEGER;
-    overflow: BOOLEAN;
-    digits: CARDINAL;
-    acc, limit, d: LONGCARD;
 BEGIN
-  c := SkipSpaces();
-  IF c < 0 THEN
-    __M2StdIO.SetResult(endOfInput);
-    RETURN
-  ELSIF __M2StdIO.IsEOL(c) THEN
-    __M2StdIO.SetResult(endOfLine);
-    RETURN
-  END;
-  acc := 0;
-  digits := 0;
-  overflow := FALSE;
-  limit := 4294967295;
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c < 48) OR (c > 57) THEN EXIT END;
-    __M2StdIO.Drop();
-    INC(digits);
-    d := VAL(LONGCARD, c - 48);
-    IF acc > (limit - d) DIV 10 THEN
-      overflow := TRUE
-    ELSE
-      acc := acc * 10 + d
-    END
-  END;
-  IF digits = 0 THEN
-    __M2StdIO.SetResult(wrongFormat)
-  ELSIF overflow THEN
-    __M2StdIO.SetResult(outOfRange)
-  ELSE
-    card := VAL(CARDINAL, acc);
-    __M2StdIO.SetResult(allRight)
-  END
+  WholeIO.ReadCard(StdChans.InChan(), card)
 END ReadCard;
 
-PROCEDURE WriteUnsigned(val: LONGCARD; width: CARDINAL; neg: BOOLEAN);
-  VAR
-    buf: ARRAY [0..31] OF CHAR;
-    len, total, i: CARDINAL;
-    d: LONGCARD;
-BEGIN
-  len := 0;
-  IF val = 0 THEN
-    buf[0] := '0';
-    len := 1
-  ELSE
-    WHILE val > 0 DO
-      d := val MOD 10;
-      buf[len] := CHR(48 + VAL(CARDINAL, d));
-      INC(len);
-      val := val DIV 10
-    END
-  END;
-  total := len;
-  IF neg THEN INC(total) END;
-  WHILE total < width DO
-    __M2RT.PutChar(32);
-    INC(total)
-  END;
-  IF neg THEN
-    __M2RT.PutChar(45)
-  END;
-  i := len;
-  WHILE i > 0 DO
-    DEC(i);
-    __M2RT.PutChar(VAL(INTEGER, ORD(buf[i])))
-  END
-END WriteUnsigned;
-
 PROCEDURE WriteInt(int: INTEGER; width: CARDINAL);
-  VAR v: LONGINT;
 BEGIN
-  v := VAL(LONGINT, int);
-  IF v < 0 THEN
-    WriteUnsigned(VAL(LONGCARD, -v), width, TRUE)
-  ELSE
-    WriteUnsigned(VAL(LONGCARD, v), width, FALSE)
-  END
+  WholeIO.WriteInt(StdChans.OutChan(), int, width)
 END WriteInt;
 
 PROCEDURE WriteCard(card: CARDINAL; width: CARDINAL);
 BEGIN
-  WriteUnsigned(VAL(LONGCARD, card), width, FALSE)
+  WholeIO.WriteCard(StdChans.OutChan(), card, width)
 END WriteCard;
 
 END SWholeIO.
@@ -955,12 +594,12 @@ END InOut.
 
 const INOUT_IMP: &str = "
 IMPLEMENTATION MODULE InOut;
-IMPORT __M2RT;
+IMPORT __M2RT, __M2StdIO;
 
 PROCEDURE Read(VAR ch: CHAR);
   VAR c: INTEGER;
 BEGIN
-  c := __M2RT.GetChar();
+  c := __M2StdIO.Get();
   IF c < 0 THEN
     ch := 0C;
     Done := FALSE
@@ -974,7 +613,7 @@ PROCEDURE SkipWS(): INTEGER;
   VAR c: INTEGER;
 BEGIN
   LOOP
-    c := __M2RT.GetChar();
+    c := __M2StdIO.Get();
     IF (c < 0) OR (c > 32) THEN
       RETURN c
     END
@@ -1000,7 +639,7 @@ BEGIN
       s[i] := CHR(c);
       INC(i)
     END;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   IF i < cap THEN
     s[i] := 0C
@@ -1029,9 +668,9 @@ BEGIN
   neg := FALSE;
   IF c = 45 THEN
     neg := TRUE;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   ELSIF c = 43 THEN
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   acc := 0;
   digits := 0;
@@ -1049,11 +688,11 @@ BEGIN
     ELSE
       acc := acc * 10 + d
     END;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   WHILE c > 32 DO
     bad := TRUE;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   IF c < 0 THEN
     termCH := 0C
@@ -1097,11 +736,11 @@ BEGIN
     ELSE
       acc := acc * 10 + d
     END;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   WHILE c > 32 DO
     bad := TRUE;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   IF c < 0 THEN
     termCH := 0C
@@ -1320,12 +959,19 @@ BEGIN
 END Equal;
 
 PROCEDURE Extract(source: ARRAY OF CHAR; startIndex, numberToExtract: CARDINAL; VAR destination: ARRAY OF CHAR);
-  VAR i, srcLen, dstCap: CARDINAL;
+  VAR i, srcLen, dstCap, avail: CARDINAL;
 BEGIN
   srcLen := LENGTH(source);
   dstCap := HIGH(destination) + 1;
+  IF startIndex >= srcLen THEN
+    IF dstCap > 0 THEN
+      destination[0] := 0C
+    END;
+    RETURN
+  END;
+  avail := srcLen - startIndex;
   i := 0;
-  WHILE (i < numberToExtract) AND (startIndex + i < srcLen) AND (i < dstCap) DO
+  WHILE (i < numberToExtract) AND (i < avail) AND (i < dstCap) DO
     destination[i] := source[startIndex + i];
     INC(i)
   END;
@@ -1343,7 +989,7 @@ BEGIN
   END;
   dstCap := HIGH(stringVar) + 1;
   i := startIndex;
-  IF startIndex + numberToDelete >= len THEN
+  IF numberToDelete >= len - startIndex THEN
     stringVar[startIndex] := 0C;
     RETURN
   END;
@@ -1370,8 +1016,8 @@ BEGIN
     RETURN
   END;
   dstCap := HIGH(destination) + 1;
-  IF startIndex + srcLen < dstCap THEN
-    IF dstLen + srcLen < dstCap THEN
+  IF srcLen < dstCap - startIndex THEN
+    IF srcLen < dstCap - dstLen THEN
       newLen := dstLen + srcLen
     ELSE
       newLen := dstCap
@@ -1387,7 +1033,7 @@ BEGIN
     END
   END;
   i := 0;
-  WHILE (i < srcLen) AND (startIndex + i < dstCap) DO
+  WHILE (i < srcLen) AND (i < dstCap - startIndex) DO
     destination[startIndex + i] := source[i];
     INC(i)
   END

@@ -235,8 +235,7 @@ IMPORT ConvTypes, __M2RealConv;
 
 PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: LONGREAL; VAR res: ConvResults);
   VAR
-    i, j, len, st: CARDINAL;
-    buf: ARRAY [0..127] OF CHAR;
+    i, len, st: CARDINAL;
     v: LONGREAL;
 BEGIN
   len := LENGTH(str);
@@ -248,14 +247,7 @@ BEGIN
     res := ConvTypes.strEmpty;
     RETURN
   END;
-  j := 0;
-  WHILE (i < len) & (j < 126) DO
-    buf[j] := str[i];
-    INC(i);
-    INC(j)
-  END;
-  buf[j] := 0C;
-  __M2RealConv.ParseReal(buf, v, st);
+  __M2RealConv.ParseReal(str, v, st);
   IF st = 0 THEN
     real := v;
     res := ConvTypes.strAllRight
@@ -314,7 +306,11 @@ PROCEDURE StrToReal(str: ARRAY OF CHAR; VAR real: REAL; VAR res: ConvResults);
 BEGIN
   LongStr.StrToReal(str, v, res);
   IF res = ConvTypes.strAllRight THEN
-    real := VAL(REAL, v)
+    IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
+      res := ConvTypes.strOutOfRange
+    ELSE
+      real := VAL(REAL, v)
+    END
   END
 END StrToReal;
 
@@ -379,21 +375,22 @@ PROCEDURE arg(z: LONGCOMPLEX): LONGREAL;
 BEGIN
   x := RE(z);
   y := IM(z);
-  IF x > 0.0 THEN
-    RETURN LongMath.arctan(y / x)
-  ELSIF x < 0.0 THEN
-    IF y >= 0.0 THEN
+  IF (x = 0.0) & (y = 0.0) THEN
+    RETURN 0.0
+  END;
+  IF ABS(x) >= ABS(y) THEN
+    IF x > 0.0 THEN
+      RETURN LongMath.arctan(y / x)
+    ELSIF y >= 0.0 THEN
       RETURN LongMath.arctan(y / x) + LongMath.pi
     ELSE
       RETURN LongMath.arctan(y / x) - LongMath.pi
     END
   ELSE
     IF y > 0.0 THEN
-      RETURN LongMath.pi * 0.5
-    ELSIF y < 0.0 THEN
-      RETURN -LongMath.pi * 0.5
+      RETURN LongMath.pi * 0.5 - LongMath.arctan(x / y)
     ELSE
-      RETURN 0.0
+      RETURN -LongMath.pi * 0.5 - LongMath.arctan(x / y)
     END
   END
 END arg;
@@ -440,36 +437,63 @@ PROCEDURE power(base: LONGCOMPLEX; exponent: LONGREAL): LONGCOMPLEX;
 BEGIN
   IF exponent = 0.0 THEN RETURN one END;
   r := ABS(base);
-  IF r = 0.0 THEN RETURN zero END;
+  IF r = 0.0 THEN
+    IF exponent < 0.0 THEN
+      RETURN CMPLX(LONGCOMPLEX, 1.0 / 0.0, 0.0)
+    END;
+    RETURN zero
+  END;
   RETURN polarToComplex(LongMath.power(r, exponent), arg(base) * exponent)
 END power;
 
+PROCEDURE SinhCosh(y: LONGREAL; VAR sh, ch: LONGREAL);
+  VAR absY, ep, em, half: LONGREAL;
+BEGIN
+  absY := ABS(y);
+  IF absY > 20.0 THEN
+    half := LongMath.exp(absY - 0.69314718055994530942);
+    ch := half;
+    IF y < 0.0 THEN
+      sh := -half
+    ELSE
+      sh := half
+    END
+  ELSE
+    ep := LongMath.exp(absY);
+    em := 1.0 / ep;
+    ch := (ep + em) * 0.5;
+    sh := (ep - em) * 0.5;
+    IF y < 0.0 THEN
+      sh := -sh
+    END
+  END
+END SinhCosh;
+
 PROCEDURE sin(z: LONGCOMPLEX): LONGCOMPLEX;
-  VAR x, y, ep, em, sh, ch: LONGREAL;
+  VAR x, sh, ch: LONGREAL;
 BEGIN
   x := RE(z);
-  y := IM(z);
-  ep := LongMath.exp(y);
-  em := 1.0 / ep;
-  sh := (ep - em) * 0.5;
-  ch := (ep + em) * 0.5;
+  SinhCosh(IM(z), sh, ch);
   RETURN CMPLX(LONGCOMPLEX, LongMath.sin(x) * ch, LongMath.cos(x) * sh)
 END sin;
 
 PROCEDURE cos(z: LONGCOMPLEX): LONGCOMPLEX;
-  VAR x, y, ep, em, sh, ch: LONGREAL;
+  VAR x, sh, ch: LONGREAL;
 BEGIN
   x := RE(z);
-  y := IM(z);
-  ep := LongMath.exp(y);
-  em := 1.0 / ep;
-  sh := (ep - em) * 0.5;
-  ch := (ep + em) * 0.5;
+  SinhCosh(IM(z), sh, ch);
   RETURN CMPLX(LONGCOMPLEX, LongMath.cos(x) * ch, -LongMath.sin(x) * sh)
 END cos;
 
 PROCEDURE tan(z: LONGCOMPLEX): LONGCOMPLEX;
+  VAR y: LONGREAL;
 BEGIN
+  y := IM(z);
+  IF y > 20.0 THEN
+    RETURN CMPLX(LONGCOMPLEX, 0.0, 1.0)
+  ELSIF y < -20.0 THEN
+    RETURN CMPLX(LONGCOMPLEX, 0.0, -1.0)
+  END;
   RETURN sin(z) / cos(z)
 END tan;
 

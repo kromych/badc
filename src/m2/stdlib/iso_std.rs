@@ -371,7 +371,32 @@ VAR
   handlers: ARRAY [0..MAX_SOURCES - 1] OF ProcessId;
   attached: ARRAY [0..MAX_SOURCES - 1] OF BOOLEAN;
   excSource: EXCEPTIONS.ExceptionSource;
+  pendingFreeWs: SYSTEM.ADDRESS;
+  pendingFreeSize: CARDINAL;
   initIdx: CARDINAL;
+
+PROCEDURE ReapPending;
+  VAR ws: SYSTEM.ADDRESS; sz: CARDINAL;
+BEGIN
+  IF pendingFreeWs # NIL THEN
+    ws := pendingFreeWs;
+    sz := pendingFreeSize;
+    pendingFreeWs := NIL;
+    pendingFreeSize := 0;
+    Storage.DEALLOCATE(ws, sz)
+  END
+END ReapPending;
+
+PROCEDURE HasLiveOther(): BOOLEAN;
+  VAR i: CARDINAL;
+BEGIN
+  FOR i := 0 TO MAX_PROCS - 1 DO
+    IF (procs[i].state = ST_SUSPENDED) OR (procs[i].state = ST_WAITING) THEN
+      RETURN TRUE
+    END
+  END;
+  RETURN FALSE
+END HasLiveOther;
 
 PROCEDURE RaiseExc(e: ProcessesExceptions);
 BEGIN
@@ -411,18 +436,24 @@ END PickNext;
 PROCEDURE TransferTo(next: ProcessId);
   VAR prev: ProcessId;
 BEGIN
-  IF (next = NIL) OR (next = current) THEN
+  IF next = NIL THEN
+    RETURN
+  END;
+  IF next = current THEN
+    current^.state := ST_RUNNING;
     RETURN
   END;
   prev := current;
   current := next;
   current^.state := ST_RUNNING;
-  COROUTINES.TRANSFER(prev^.coro, next^.coro)
+  COROUTINES.TRANSFER(prev^.coro, next^.coro);
+  ReapPending
 END TransferTo;
 
 PROCEDURE ProcTrampoline;
   VAR b: Body;
 BEGIN
+  ReapPending;
   b := current^.body;
   b();
   StopMe
@@ -437,6 +468,12 @@ PROCEDURE Create(procBody: Body; extraSpace: CARDINAL;
     ws: SYSTEM.ADDRESS;
     p: ProcessId;
 BEGIN
+  ReapPending;
+  IF (procBody = NIL) OR (extraSpace > MAX(CARDINAL) - BASE_STACK) THEN
+    procId := NIL;
+    RaiseExc(processError);
+    RETURN
+  END;
   found := FALSE;
   i := 1;
   WHILE (i < MAX_PROCS) & ~found DO
@@ -484,12 +521,31 @@ BEGIN
 END Start;
 
 PROCEDURE StopMe;
-  VAR next: ProcessId;
+  VAR
+    next: ProcessId;
+    i: CARDINAL;
 BEGIN
+  FOR i := 0 TO MAX_SOURCES - 1 DO
+    IF attached[i] & (handlers[i] = current) THEN
+      Detach(i)
+    END
+  END;
   current^.state := ST_STOPPED;
   next := PickNext();
   IF next = NIL THEN
+    IF HasLiveOther() THEN
+      current^.state := ST_RUNNING;
+      RaiseExc(passiveProgram);
+      RETURN
+    END;
     HALT(0)
+  END;
+  IF current^.workspace # NIL THEN
+    ReapPending;
+    pendingFreeWs := current^.workspace;
+    pendingFreeSize := current^.wsSize;
+    current^.workspace := NIL;
+    current^.wsSize := 0
   END;
   TransferTo(next)
 END StopMe;
@@ -637,6 +693,8 @@ END ProcessesException;
 
 BEGIN
   EXCEPTIONS.AllocateSource(excSource);
+  pendingFreeWs := NIL;
+  pendingFreeSize := 0;
   FOR initIdx := 0 TO MAX_PROCS - 1 DO
     procs[initIdx].slot := initIdx;
     procs[initIdx].state := ST_FREE;
@@ -654,5 +712,12 @@ BEGIN
   procs[0].coro := COROUTINES.CURRENT();
   current := SYSTEM.ADR(procs[0]);
   rrCursor := 0
+FINALLY
+  ReapPending;
+  FOR initIdx := 1 TO MAX_PROCS - 1 DO
+    IF (procs[initIdx].workspace # NIL) & (SYSTEM.ADR(procs[initIdx]) # current) THEN
+      Storage.DEALLOCATE(procs[initIdx].workspace, procs[initIdx].wsSize)
+    END
+  END
 END Processes.
 ";

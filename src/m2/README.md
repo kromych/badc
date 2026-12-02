@@ -180,7 +180,7 @@ For library-only Modula-2 compilation without a program `MODULE`, call
 Each stage is also exposed under `badc::m2`:
 
 - `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` -> `LexOutput` (`tokens`, `pragmas`, `errors`, `line_map`)
-- `parse(source)` / `parse_with_options(source, ParseOptions)` / `parse_recovering(source, options)` -> arena-backed `CompilationUnit`
+- `parse(source)` / `parse_with_options(source, ParseOptions)` -> `Result<CompilationUnit, Vec<ParseError>>`; `parse_recovering(source, options)` -> `ParseOutput` (`unit`, `errors`, `pragmas`, `line_map`)
 - `dump_ast(&unit)` -> deterministic S-expression dump of the AST
 - `resolve_stdlib_modules(defs, impls, main)` / `resolve_stdlib_modules_opt(defs, impls, main)` -> bundled stdlib modules referenced transitively
 - `analyze_unit(&unit)` / `analyze_modules(defs, impls, main)` / `analyze_modules_opt(defs, impls, main)` -> `TypedProgram`
@@ -200,8 +200,9 @@ When `CompileOptions::use_stdlib` is enabled (the default; disable with
 modules (41 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
-external library dependencies. `COROUTINES` is also loaded automatically when a
-program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
+external library dependencies when compiled with `--m2-no-checks` and without
+`HALT` (default runtime checks and `HALT` bind `exit`). `COROUTINES` is also
+loaded automatically when a program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
 
 External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism
 (`libSystem.B.dylib` on macOS, `libc.so.6` on Linux, `msvcrt.dll` on Windows,
@@ -211,7 +212,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 |---|---|
 | `Storage` | `ALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)`, `DEALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)` (sets `addr := NIL`), `Available(amount: CARDINAL): BOOLEAN` |
 | `InOut` | `CONST EOL = 12C`, `VAR Done: BOOLEAN`, `VAR termCH: CHAR`, `Read`, `ReadString`, `ReadInt`, `ReadCard`, `Write`, `WriteLn`, `WriteString`, `WriteInt`, `WriteCard`, `WriteOct`, `WriteHex` |
-| `Terminal` | PIM console I/O: `Read`, `BusyRead`, `ReadAgain`, `Write`, `WriteLn`, `WriteString` |
+| `Terminal` | PIM console I/O: `Read`, `BusyRead` (non-blocking stub returning `0C` unless `ReadAgain` buffered a character), `ReadAgain`, `Write`, `WriteLn`, `WriteString` |
 | `RealInOut` | `VAR Done: BOOLEAN`, `ReadReal`, `WriteReal`, `WriteFixPt` |
 | `ASCII` | 7-bit ASCII control constants (`nul`..`del`, `cr`, `lf`, `ht`, `tab`, `nl`, `EOL`, `esc`, etc.) |
 | `CharClass` | ISO character predicates: `IsNumeric`, `IsLetter`, `IsUpper`, `IsLower`, `IsControl`, `IsWhiteSpace` |
@@ -228,10 +229,10 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `SLongIO` | `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`LONGREAL`) |
 | `ChanConsts` | `TYPE ChanFlags`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `interactive`, `echo` |
 | `IOChan` | `TYPE ChanId` (opaque), `InvalidChan`, `ReadResult`, `CurrentFlags`, `Flush`, `Look`, `Skip`, `SkipLook`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite` |
-| `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan`, `InChan`, `OutChan`, `ErrChan`, `NullChan` |
+| `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan` (aliases `StdOutChan`), `InChan`, `OutChan`, `ErrChan` (aliases `OutChan`), `NullChan` |
 | `StreamFile` | `TYPE ChanId`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `Open`, `Close`, `IsStreamFile` |
 | `SeqFile` | ISO sequential file channels: `OpenWrite`, `OpenAppend`, `OpenRead`, `IsSeqFile`, `Reread`, `Rewrite`, `Close` |
-| `RndFile` | ISO random-access file channels: `FilePos`, `OpenOld`, `OpenClean`, `IsRndFile`, `IsRndFileException`, `StartPos`, `CurrentPos`, `EndPos`, `NewPos`, `SetPos`, `Close` |
+| `RndFile` | ISO random-access file channels: `FilePos`, `OpenOld`, `OpenClean`, `IsRndFile`, `IsRndFileException` (returns `FALSE`), `StartPos`, `CurrentPos`, `EndPos`, `NewPos`, `SetPos`, `Close` |
 | `TextIO` | Channel-based `ReadChar`, `ReadRestLine`, `ReadString`, `ReadToken`, `SkipLine`, `WriteChar`, `WriteLn`, `WriteString` |
 | `WholeIO` | Channel-based `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
 | `RealIO` | Channel-based `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`REAL`) |
@@ -368,9 +369,10 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
   enclosing declarations), and out-of-order `TYPE`, `CONST`, and `VAR`
   declarations (including deferred inline `POINTER TO RECORD ... END` targets).
 - Opaque types declared in a `DEFINITION MODULE` and completed in the matching
-  `IMPLEMENTATION MODULE` (must complete to a pointer type; dereferencing is
-  permitted inside the implementing module and opaque outside; `NIL` assignment
-  and equality comparisons are permitted on unresolved opaque types).
+  `IMPLEMENTATION MODULE` (pointer completions allow dereferencing inside the
+  implementing module and remain opaque outside; scalar completions such as
+  `IOChan.ChanId = LONGCARD` are also supported; `NIL` assignment and equality
+  comparisons are permitted on opaque types).
 - Definition and implementation modules are ordered topologically by imports;
   `BEGIN` initializers run in dependency order before the program body (or via
   init constructors when linked under C `main`), and `FINALLY` finalizers run

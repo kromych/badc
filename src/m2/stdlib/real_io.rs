@@ -56,14 +56,17 @@ PROCEDURE ParseReal(s: ARRAY OF CHAR; VAR val: LONGREAL; VAR status: CARDINAL);
     i, len: CARDINAL;
     neg, expNeg, hasExp: BOOLEAN;
     digits, expDigits: CARDINAL;
-    mant: LONGCARD;
+    mant, m18: LONGCARD;
     sigCount: CARDINAL;
-    exp10, expPart: INTEGER;
-    d: CARDINAL;
+    exp10, expPart, sciExp: INTEGER;
+    d, sc: CARDINAL;
     ch: CHAR;
 BEGIN
   len := LENGTH(s);
   i := 0;
+  WHILE (i < len) & ((s[i] = ' ') OR (s[i] = 11C)) DO
+    INC(i)
+  END;
   IF i >= len THEN
     status := 1;
     RETURN
@@ -88,7 +91,7 @@ BEGIN
       mant := mant * 10 + VAL(LONGCARD, d);
       INC(sigCount)
     ELSE
-      INC(exp10)
+      IF exp10 < 10000 THEN INC(exp10) END
     END;
     INC(i)
   END;
@@ -98,7 +101,7 @@ BEGIN
       d := ORD(s[i]) - 48;
       INC(digits);
       IF (sigCount = 0) & (d = 0) THEN
-        DEC(exp10)
+        IF exp10 > -10000 THEN DEC(exp10) END
       ELSIF sigCount < 18 THEN
         mant := mant * 10 + VAL(LONGCARD, d);
         INC(sigCount);
@@ -153,16 +156,36 @@ BEGIN
     RETURN
   END;
   exp10 := exp10 + expPart;
-  IF exp10 + VAL(INTEGER, sigCount) > 309 THEN
+  sciExp := exp10 + VAL(INTEGER, sigCount) - 1;
+  IF sciExp > 308 THEN
     status := 2;
     RETURN
   END;
-  IF exp10 + VAL(INTEGER, sigCount) < -324 THEN
+  IF sciExp < -324 THEN
     val := 0.0;
+    IF neg THEN val := -0.0 END;
     status := 0;
     RETURN
   END;
-  val := ScalePow10(VAL(LONGREAL, mant), exp10);
+  IF sciExp = 308 THEN
+    m18 := mant;
+    sc := sigCount;
+    WHILE sc < 18 DO
+      m18 := m18 * 10;
+      INC(sc)
+    END;
+    IF m18 > 179769313486231580 THEN
+      status := 2;
+      RETURN
+    END;
+    IF m18 >= 179769313486231570 THEN
+      val := 1.7976931348623157E308
+    ELSE
+      val := (VAL(LONGREAL, mant) / Pow10Pos(VAL(INTEGER, sigCount) - 1)) * 1.0E308
+    END
+  ELSE
+    val := ScalePow10(VAL(LONGREAL, mant), exp10)
+  END;
   IF neg THEN
     val := -val
   END;
@@ -225,15 +248,15 @@ BEGIN
   e := 0;
   m := x;
   WHILE m >= 1.0E100 DO
-    m := m * 1.0E-100;
+    m := m / 1.0E100;
     INC(e, 100)
   END;
   WHILE m >= 1.0E10 DO
-    m := m * 1.0E-10;
+    m := m / 1.0E10;
     INC(e, 10)
   END;
   WHILE m >= 10.0 DO
-    m := m * 0.1;
+    m := m / 10.0;
     INC(e)
   END;
   WHILE m < 1.0E-100 DO
@@ -417,12 +440,17 @@ END FormatEng;
 PROCEDURE FormatFixed(x: LONGREAL; place: INTEGER; VAR out: ARRAY OF CHAR);
   VAR
     pos, i, totalDigs: CARDINAL;
-    e, totalI, k: INTEGER;
+    e, k: INTEGER;
+    totalL, maxPlace: LONGINT;
     m: LONGREAL;
     digs: ARRAY [0..23] OF CARDINAL;
     neg: BOOLEAN;
 BEGIN
   IF IsSpecial(x, out) THEN RETURN END;
+  maxPlace := VAL(LONGINT, HIGH(out)) + 2;
+  IF VAL(LONGINT, place) > maxPlace THEN
+    place := VAL(INTEGER, maxPlace)
+  END;
   pos := 0;
   neg := x < 0.0;
   IF neg THEN x := -x END;
@@ -438,9 +466,9 @@ BEGIN
     RETURN
   END;
   e := Normalize10(x, m);
-  totalI := e + 1 + place;
-  IF totalI <= 0 THEN
-    IF (totalI = 0) & (m >= 5.0) THEN
+  totalL := VAL(LONGINT, e) + 1 + VAL(LONGINT, place);
+  IF totalL <= 0 THEN
+    IF (totalL = 0) & (m >= 5.0) THEN
       IF neg THEN PutCh(out, pos, '-') END;
       IF place > 0 THEN
         PutCh(out, pos, '0');
@@ -468,10 +496,10 @@ BEGIN
     FinishStr(out, pos);
     RETURN
   END;
-  IF totalI > 17 THEN
+  IF totalL > 17 THEN
     totalDigs := 17
   ELSE
-    totalDigs := VAL(CARDINAL, totalI)
+    totalDigs := VAL(CARDINAL, totalL)
   END;
   ExtractDigits(m, totalDigs, digs, e);
   IF neg THEN PutCh(out, pos, '-') END;
@@ -562,146 +590,31 @@ END SLongIO.
 
 pub(super) const SLONGIO_IMP: &str = "
 IMPLEMENTATION MODULE SLongIO;
-FROM IOConsts IMPORT ReadResults;
-IMPORT __M2RT, __M2StdIO, __M2RealConv;
-
-PROCEDURE SkipSpaces(): INTEGER;
-  VAR c: INTEGER;
-BEGIN
-  LOOP
-    c := __M2StdIO.Peek();
-    IF (c = 32) OR (c = 9) THEN
-      __M2StdIO.Drop()
-    ELSE
-      RETURN c
-    END
-  END
-END SkipSpaces;
-
-PROCEDURE WritePadded(s: ARRAY OF CHAR; width: CARDINAL);
-  VAR len, i: CARDINAL;
-BEGIN
-  len := LENGTH(s);
-  i := len;
-  WHILE i < width DO
-    __M2RT.PutChar(32);
-    INC(i)
-  END;
-  i := 0;
-  WHILE i < len DO
-    __M2RT.PutChar(VAL(INTEGER, ORD(s[i])));
-    INC(i)
-  END
-END WritePadded;
+IMPORT LongIO, StdChans;
 
 PROCEDURE ReadReal(VAR real: LONGREAL);
-  VAR
-    c: INTEGER;
-    buf: ARRAY [0..127] OF CHAR;
-    n, st: CARDINAL;
-    v: LONGREAL;
 BEGIN
-  c := SkipSpaces();
-  IF c < 0 THEN
-    __M2StdIO.SetResult(endOfInput);
-    RETURN
-  ELSIF __M2StdIO.IsEOL(c) THEN
-    __M2StdIO.SetResult(endOfLine);
-    RETURN
-  END;
-  n := 0;
-  IF (c = 43) OR (c = 45) THEN
-    buf[n] := CHR(c);
-    INC(n);
-    __M2StdIO.Drop();
-    c := __M2StdIO.Peek()
-  END;
-  WHILE (c >= 48) & (c <= 57) DO
-    IF n < 126 THEN
-      buf[n] := CHR(c);
-      INC(n)
-    END;
-    __M2StdIO.Drop();
-    c := __M2StdIO.Peek()
-  END;
-  IF c = 46 THEN
-    IF n < 126 THEN
-      buf[n] := '.';
-      INC(n)
-    END;
-    __M2StdIO.Drop();
-    c := __M2StdIO.Peek();
-    WHILE (c >= 48) & (c <= 57) DO
-      IF n < 126 THEN
-        buf[n] := CHR(c);
-        INC(n)
-      END;
-      __M2StdIO.Drop();
-      c := __M2StdIO.Peek()
-    END
-  END;
-  IF (c = 69) OR (c = 101) THEN
-    IF n < 126 THEN
-      buf[n] := 'E';
-      INC(n)
-    END;
-    __M2StdIO.Drop();
-    c := __M2StdIO.Peek();
-    IF (c = 43) OR (c = 45) THEN
-      IF n < 126 THEN
-        buf[n] := CHR(c);
-        INC(n)
-      END;
-      __M2StdIO.Drop();
-      c := __M2StdIO.Peek()
-    END;
-    WHILE (c >= 48) & (c <= 57) DO
-      IF n < 126 THEN
-        buf[n] := CHR(c);
-        INC(n)
-      END;
-      __M2StdIO.Drop();
-      c := __M2StdIO.Peek()
-    END
-  END;
-  buf[n] := 0C;
-  __M2RealConv.ParseReal(buf, v, st);
-  IF st = 0 THEN
-    real := v;
-    __M2StdIO.SetResult(allRight)
-  ELSIF st = 2 THEN
-    __M2StdIO.SetResult(outOfRange)
-  ELSE
-    __M2StdIO.SetResult(wrongFormat)
-  END
+  LongIO.ReadReal(StdChans.InChan(), real)
 END ReadReal;
 
 PROCEDURE WriteFloat(real: LONGREAL; sigFigs: CARDINAL; width: CARDINAL);
-  VAR buf: ARRAY [0..127] OF CHAR;
 BEGIN
-  __M2RealConv.FormatFloat(real, sigFigs, buf);
-  WritePadded(buf, width)
+  LongIO.WriteFloat(StdChans.OutChan(), real, sigFigs, width)
 END WriteFloat;
 
 PROCEDURE WriteEng(real: LONGREAL; sigFigs: CARDINAL; width: CARDINAL);
-  VAR buf: ARRAY [0..127] OF CHAR;
 BEGIN
-  __M2RealConv.FormatEng(real, sigFigs, buf);
-  WritePadded(buf, width)
+  LongIO.WriteEng(StdChans.OutChan(), real, sigFigs, width)
 END WriteEng;
 
 PROCEDURE WriteFixed(real: LONGREAL; place: INTEGER; width: CARDINAL);
-  VAR buf: ARRAY [0..127] OF CHAR;
 BEGIN
-  __M2RealConv.FormatFixed(real, place, buf);
-  WritePadded(buf, width)
+  LongIO.WriteFixed(StdChans.OutChan(), real, place, width)
 END WriteFixed;
 
 PROCEDURE WriteReal(real: LONGREAL; width: CARDINAL);
-  VAR buf: ARRAY [0..127] OF CHAR;
 BEGIN
-  __M2RealConv.FormatReal(real, width, buf);
-  WritePadded(buf, width)
+  LongIO.WriteReal(StdChans.OutChan(), real, width)
 END WriteReal;
 
 END SLongIO.
@@ -721,36 +634,31 @@ END SRealIO.
 
 pub(super) const SREALIO_IMP: &str = "
 IMPLEMENTATION MODULE SRealIO;
-FROM IOConsts IMPORT ReadResults;
-IMPORT SLongIO, SIOResult;
+IMPORT RealIO, StdChans;
 
 PROCEDURE ReadReal(VAR real: REAL);
-  VAR v: LONGREAL;
 BEGIN
-  SLongIO.ReadReal(v);
-  IF SIOResult.ReadResult() = allRight THEN
-    real := VAL(REAL, v)
-  END
+  RealIO.ReadReal(StdChans.InChan(), real)
 END ReadReal;
 
 PROCEDURE WriteFloat(real: REAL; sigFigs: CARDINAL; width: CARDINAL);
 BEGIN
-  SLongIO.WriteFloat(VAL(LONGREAL, real), sigFigs, width)
+  RealIO.WriteFloat(StdChans.OutChan(), real, sigFigs, width)
 END WriteFloat;
 
 PROCEDURE WriteEng(real: REAL; sigFigs: CARDINAL; width: CARDINAL);
 BEGIN
-  SLongIO.WriteEng(VAL(LONGREAL, real), sigFigs, width)
+  RealIO.WriteEng(StdChans.OutChan(), real, sigFigs, width)
 END WriteEng;
 
 PROCEDURE WriteFixed(real: REAL; place: INTEGER; width: CARDINAL);
 BEGIN
-  SLongIO.WriteFixed(VAL(LONGREAL, real), place, width)
+  RealIO.WriteFixed(StdChans.OutChan(), real, place, width)
 END WriteFixed;
 
 PROCEDURE WriteReal(real: REAL; width: CARDINAL);
 BEGIN
-  SLongIO.WriteReal(VAL(LONGREAL, real), width)
+  RealIO.WriteReal(StdChans.OutChan(), real, width)
 END WriteReal;
 
 END SRealIO.
@@ -771,7 +679,7 @@ END RealInOut.
 
 pub(super) const REALINOUT_IMP: &str = "
 IMPLEMENTATION MODULE RealInOut;
-IMPORT __M2RT, __M2RealConv, SLongIO;
+IMPORT __M2StdIO, __M2RealConv, SLongIO;
 
 PROCEDURE ReadReal(VAR x: REAL);
   VAR
@@ -781,7 +689,7 @@ PROCEDURE ReadReal(VAR x: REAL);
     v: LONGREAL;
 BEGIN
   LOOP
-    c := __M2RT.GetChar();
+    c := __M2StdIO.Get();
     IF (c < 0) OR (c > 32) THEN EXIT END
   END;
   IF c < 0 THEN
@@ -794,11 +702,11 @@ BEGIN
       buf[n] := CHR(c);
       INC(n)
     END;
-    c := __M2RT.GetChar()
+    c := __M2StdIO.Get()
   END;
   buf[n] := 0C;
   __M2RealConv.ParseReal(buf, v, st);
-  IF st = 0 THEN
+  IF (st = 0) & (v <= 3.4028234663852886E38) & (v >= -3.4028234663852886E38) THEN
     x := VAL(REAL, v);
     Done := TRUE
   ELSE
@@ -966,7 +874,7 @@ BEGIN
 END WriteEng;
 
 PROCEDURE WriteFixed(cid: IOChan.ChanId; real: LONGREAL; place: INTEGER; width: CARDINAL);
-  VAR buf: ARRAY [0..127] OF CHAR;
+  VAR buf: ARRAY [0..511] OF CHAR;
 BEGIN
   __M2RealConv.FormatFixed(real, place, buf);
   WritePadded(cid, buf, width)
@@ -997,15 +905,20 @@ END RealIO.
 
 pub(super) const REALIO_IMP: &str = "
 IMPLEMENTATION MODULE RealIO;
+FROM SYSTEM IMPORT CAST;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, LongIO;
+IMPORT IOChan, LongIO, __M2Chan;
 
 PROCEDURE ReadReal(cid: IOChan.ChanId; VAR real: REAL);
   VAR v: LONGREAL;
 BEGIN
   LongIO.ReadReal(cid, v);
   IF IOChan.ReadResult(cid) = allRight THEN
-    real := VAL(REAL, v)
+    IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
+      __M2Chan.SetResult(CAST(LONGCARD, cid), outOfRange)
+    ELSE
+      real := VAL(REAL, v)
+    END
   END
 END ReadReal;
 

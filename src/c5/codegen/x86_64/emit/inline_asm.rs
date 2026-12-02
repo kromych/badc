@@ -223,6 +223,7 @@ fn encode_x86_asm_section_code(
     goto_block: &dyn Fn(u8) -> Option<u32>,
     op_reg: &[Option<u8>],
     operands: &[super::super::ir::AsmOperand],
+    basic: bool,
 ) -> Result<alloc::vec::Vec<crate::c5::asm::AsmError>, crate::c5::asm::AsmErrors> {
     use super::super::ir::Inst;
     use crate::c5::asm::AsmSectionTarget;
@@ -285,7 +286,7 @@ fn encode_x86_asm_section_code(
                 addr_of: &addr_of,
                 form: &form,
                 fold: &f,
-                file_scope: false,
+                file_scope: basic,
             };
             crate::c5::asm::encode_code_item(&mut li.item, li.line, &mut errors, |text| {
                 encode_one_x86_section_insn(text, &mut mode, &operand_target, goto_block, &refs)
@@ -1877,6 +1878,7 @@ fn prepare_template(
             &goto_block,
             &op_reg,
             &asm.operands,
+            asm.basic,
         ) {
             Ok(w) => warnings.extend(w.into_iter().map(|e| (e.code, e.text))),
             Err(m) => return fail(alloc::string::String::from(m)),
@@ -1886,7 +1888,12 @@ fn prepare_template(
         Some(ex) => (ex.code, ex.blocks),
         None => (alloc::string::String::from(text), alloc::vec::Vec::new()),
     };
-    let insns = match super::asm::parse_template(code.as_bytes()) {
+    let parsed = if asm.basic {
+        super::asm::parse_file_template(code.as_bytes())
+    } else {
+        super::asm::parse_template(code.as_bytes())
+    };
+    let insns = match parsed {
         Ok(i) => i,
         Err(m) => return fail(m),
     };

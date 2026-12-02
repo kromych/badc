@@ -2071,6 +2071,9 @@ pub(crate) struct AsmBlock {
     /// A `"memory"` clobber was listed: an ordering barrier for memory
     /// accesses (C practice for `asm volatile("" ::: "memory")`).
     pub clobber_memory: bool,
+    /// A basic asm statement, with no operand lists: its template reaches the
+    /// assembler without substitution (`%k1` is an opmask register).
+    pub basic: bool,
 }
 
 /// The register class operand `i` of `operands` takes: a matching input

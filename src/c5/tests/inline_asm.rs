@@ -37,6 +37,32 @@ fn a_call_to_a_local_label_is_a_rel32_near_call() {
 }
 
 /// Classify an output constraint for an x86_64 target.
+/// A basic asm statement's template reaches the assembler unsubstituted
+/// (GCC manual, "Basic Asm"), so its `%k1` is the opmask register; in
+/// extended asm the register is `%%k1` and `%k0` is operand 0's 32-bit form.
+/// Both encode `kmovq %rax, %k1` as clang does.
+#[cfg(feature = "native-emit")]
+#[test]
+fn a_basic_asm_template_is_not_substituted() {
+    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+    let src = "void f(void) { __asm__ volatile(\"kmovq %rax,%k1\"); }\n\
+               void g(int x) { __asm__ volatile(\"kmovq %%rax,%%k1\" :: \"r\"(x)); }\n";
+    let copts = CompileOptions {
+        no_entry_point: true,
+        ..Default::default()
+    };
+    let program = Compiler::with_options(String::from(src), Target::LinuxX64, copts)
+        .compile()
+        .expect("compile");
+    let opts = NativeOptions {
+        output_kind: OutputKind::Relocatable,
+        ..Default::default()
+    };
+    let obj = crate::emit_native_with_options(&program, Target::LinuxX64, opts).expect("emit");
+    let kmovq = [0xC4, 0xE1, 0xFB, 0x92, 0xC8];
+    assert_eq!(obj.windows(5).filter(|w| *w == kmovq).count(), 2);
+}
+
 fn out(cstr: &str) -> Option<(AsmConstraint, bool)> {
     crate::Compiler::parse_asm_constraint(cstr, true, 0, true)
 }
@@ -166,6 +192,7 @@ fn sp_block(template: &str) -> crate::c5::ir::AsmBlock {
         clobber_regs: 0,
         clobber_fp_regs: 0,
         clobber_memory: true,
+        basic: false,
     }
 }
 

@@ -1836,6 +1836,7 @@ impl Compiler {
         let mut clobbers_sp = false;
         let mut sp_outputs: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
         let sp = if self.target.is_aarch64() { 31 } else { 4 };
+        let basic = self.lex.tk == ')';
         let mut n_outputs = 0usize;
         let mut label_ids: alloc::vec::Vec<super::super::ast::LabelId> = alloc::vec::Vec::new();
         let mut label_names: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
@@ -2268,6 +2269,7 @@ impl Compiler {
             clobber_regs,
             clobber_fp_regs,
             clobber_memory,
+            basic,
         };
         // A declared stack-pointer change is a warning, not an error.
         if clobbers_sp || sp_outputs.iter().any(|&i| block.names_operand(i)) {

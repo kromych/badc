@@ -1848,6 +1848,9 @@ pub(super) struct DeclAttrs {
     pub is_naked: bool,
     /// `_Noreturn` / `noreturn` (C11 6.7.4), the keyword or the attribute.
     pub noreturn: bool,
+    /// GNU `__attribute__((returns_twice))`: the callee may return more than
+    /// once into the caller's frame (like `setjmp`).
+    pub returns_twice: bool,
     /// `address_space(N)`: non-generic address space number for DWARF.
     pub addr_space: Option<u32>,
 }

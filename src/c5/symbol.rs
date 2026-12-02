@@ -84,6 +84,11 @@ pub(crate) struct Symbol {
     /// end.
     pub is_noreturn: bool,
 
+    /// True for a function declared with `__attribute__((returns_twice))`.
+    /// Calls to it mark the caller's `FunctionSsa::has_returns_twice_call`,
+    /// just like direct or asm-label-renamed calls to the `setjmp` family.
+    pub is_returns_twice: bool,
+
     /// Set on a `Token::Glo` symbol declared with the
     /// `_Thread_local` storage class (C11). Drives the TLS
     /// lowering paths in the per-target writers: ELF .tdata /
@@ -934,6 +939,19 @@ impl Symbol {
         self.asm_name.as_deref().unwrap_or(&self.name)
     }
 
+    /// True when calling this symbol may return more than once into the
+    /// caller's frame: declared `__attribute__((returns_twice))`, or naming
+    /// a known returns-twice routine either directly or through a GNU
+    /// `asm("...")` label rename.
+    pub(crate) fn is_returns_twice_callee(&self) -> bool {
+        self.is_returns_twice
+            || crate::c5::ir::returns_twice_fn_name(&self.name)
+            || self
+                .asm_name
+                .as_deref()
+                .is_some_and(crate::c5::ir::returns_twice_fn_name)
+    }
+
     /// Assembler name of the definition this unit emits. Equals
     /// [`Self::link_name`] except for an inline definition, whose body is
     /// private to the unit while the identifier stays an external
@@ -1015,6 +1033,7 @@ impl crate::c5::layout::DataOffsets for Symbol {
             fn_type: _,
             binding_slot: _,
             is_noreturn: _,
+            is_returns_twice: _,
             is_thread_local,
             asm_register: _,
             is_global_register: _,

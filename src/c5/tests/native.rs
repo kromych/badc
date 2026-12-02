@@ -1649,3 +1649,65 @@ fn dylib_reads_host_data_symbol_through_its_import_slot() {
     );
     assert_eq!(call_fn, 0xbeef, "the call import returned {call_fn:#x}");
 }
+
+#[test]
+fn asm_renamed_setjmp_preserves_locals_across_longjmp() {
+    let cases = [
+        (
+            "asm-label",
+            "#pragma dylib(libc, \"/usr/lib/libSystem.B.dylib\")\n\
+             #pragma binding(libc::custom_setjmp, \"_setjmp\")\n\
+             extern int custom_setjmp(jmp_buf env) __asm__(\"_setjmp\");",
+        ),
+        (
+            "returns-twice-attr",
+            "#pragma dylib(libc, \"/usr/lib/libSystem.B.dylib\")\n\
+             #pragma binding(libc::custom_setjmp, \"_setjmp\")\n\
+             __attribute__((returns_twice)) extern int custom_setjmp(jmp_buf env);",
+        ),
+    ];
+    for (kind, decl) in cases {
+        let src = format!(
+            "#include <setjmp.h>\n\
+             #include <string.h>\n\
+             typedef struct {{ const char *ptr; long len; }} Slice;\n\
+             {decl}\n\
+             static jmp_buf g_env;\n\
+             static Slice g_seen;\n\
+             static void trap_handler(Slice s) {{ g_seen = s; longjmp(g_env, 1); }}\n\
+             static void (*g_handler)(Slice) = trap_handler;\n\
+             static int check(Slice expected) {{\n\
+                 if (custom_setjmp(g_env) == 0) {{\n\
+                     g_handler((Slice){{ \"OVERWRITTEN!\", 12 }});\n\
+                     __builtin_trap();\n\
+                 }}\n\
+                 if (expected.len != 5) return 1;\n\
+                 if (memcmp(expected.ptr, \"hello\", 5) != 0) return 2;\n\
+                 if (g_seen.len != 12) return 3;\n\
+                 return 0;\n\
+             }}\n\
+             int main(void) {{\n\
+                 return check((Slice){{ \"hello\", 5 }});\n\
+             }}\n"
+        );
+        for optimize in [false, true] {
+            let program = Compiler::with_options(
+                src.clone(),
+                Target::MacOSAarch64,
+                crate::CompileOptions::default().with_optimize(optimize),
+            )
+            .compile()
+            .expect("compile");
+            let opts = if optimize {
+                NativeOptions::new().with_optimize().with_verify_ssa()
+            } else {
+                NativeOptions::new()
+            };
+            let tag = format!("returns-twice-{kind}-{}", if optimize { "O" } else { "O0" });
+            match emit_sign_run(&program, &tag, opts) {
+                RunOutcome::Exit(0) => {}
+                other => panic!("{kind} optimize={optimize}: expected exit 0, got {other:?}"),
+            }
+        }
+    }
+}

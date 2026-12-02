@@ -38,6 +38,7 @@ struct AttrFlags {
     maybe_unused: bool,
     thread_local: bool,
     noreturn: bool,
+    returns_twice: bool,
     dllexport: bool,
     dllimport: bool,
     aligned: bool,
@@ -69,6 +70,7 @@ impl AttrFlags {
         self.maybe_unused |= other.maybe_unused;
         self.thread_local |= other.thread_local;
         self.noreturn |= other.noreturn;
+        self.returns_twice |= other.returns_twice;
         self.dllexport |= other.dllexport;
         self.dllimport |= other.dllimport;
         self.always_inline |= other.always_inline;
@@ -1100,8 +1102,9 @@ impl Compiler {
     /// flags that take an operand must be read back before the next name.
     fn note_attribute_name(&self, f: &mut AttrFlags) {
         use crate::c5::attr::{Attr, attribute};
-        // The bare `noreturn` spelling lexes as the <stdnoreturn.h>
-        // keyword token, not an identifier; both name this attribute.
+        // With <stdnoreturn.h> in scope, `noreturn` expands to `_Noreturn`,
+        // which lexes as `Token::Noreturn`; accept it alongside the plain
+        // identifier spelling.
         if self.lex.tk == Token::Noreturn {
             f.noreturn = true;
             return;
@@ -1116,6 +1119,7 @@ impl Compiler {
             Attr::Packed => f.packed = true,
             Attr::Unused => f.maybe_unused = true,
             Attr::Noreturn => f.noreturn = true,
+            Attr::ReturnsTwice => f.returns_twice = true,
             Attr::ThreadLocal => f.thread_local = true,
             Attr::Dllexport => f.dllexport = true,
             Attr::Dllimport => f.dllimport = true,
@@ -1582,6 +1586,9 @@ impl Compiler {
         }
         if attrs.noreturn {
             self.pending.attrs.noreturn = true;
+        }
+        if attrs.returns_twice {
+            self.pending.attrs.returns_twice = true;
         }
         if attrs.dllexport {
             self.pending.attrs.dllexport = true;

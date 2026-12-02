@@ -6574,6 +6574,58 @@ fn a_returns_twice_call_bars_scope_sharing() {
         "a callee declared in the unit rather than through the header counts too"
     );
 }
+#[test]
+fn asm_renamed_and_attributed_returns_twice_calls_bar_scope_sharing() {
+    let body = |decl: &str| {
+        alloc::format!(
+            r#"
+        typedef long jmp_buf[32];
+        {decl}
+        void sink(unsigned *p);
+        jmp_buf env;
+        void twice(void)
+        {{
+            if (custom_sj(env)) return;
+            {{ unsigned a = 1; sink(&a); }}
+            {{ unsigned b = 2; sink(&b); }}
+        }}
+        int main(void) {{ return 0; }}
+    "#
+        )
+    };
+    assert_eq!(
+        coalesced_locals(&body("int custom_sj(jmp_buf env);"), "twice", true),
+        1,
+        "plain callee allows disjoint scopes to share a stack slot"
+    );
+    assert_eq!(
+        coalesced_locals(
+            &body("extern int custom_sj(jmp_buf env) __asm__(\"_setjmp\");"),
+            "twice",
+            true
+        ),
+        2,
+        "asm-label rename to a returns-twice symbol must bar slot sharing"
+    );
+    assert_eq!(
+        coalesced_locals(
+            &body("__attribute__((returns_twice)) int custom_sj(jmp_buf env);"),
+            "twice",
+            true
+        ),
+        2,
+        "leading __attribute__((returns_twice)) must bar slot sharing"
+    );
+    assert_eq!(
+        coalesced_locals(
+            &body("int custom_sj(jmp_buf env) __attribute__((returns_twice));"),
+            "twice",
+            true
+        ),
+        2,
+        "trailing __attribute__((returns_twice)) must bar slot sharing"
+    );
+}
 
 /// The declarations a `for` initializer and a variable-length array block
 /// own are not stated as ending, so their storage keeps the whole

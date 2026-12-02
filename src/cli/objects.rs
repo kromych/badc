@@ -263,6 +263,63 @@ fn write_members(out: &mut String, s: &badc::StructDef) {
     }
 }
 
+/// Compile a slice of C sources into archive members and their defined global symbols.
+pub(crate) fn compile_c_archive_members(
+    cli: &Cli,
+    sources: &[String],
+    stdin: &StdinSource,
+) -> Vec<(badc::ArchiveMember, Vec<String>)> {
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let stdin_src = stdin.for_sources(sources);
+    let reloc_opts =
+        cli.codegen
+            .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
+    let mut cfg = CompileCfg::new(cli, reloc_opts, sources, stdin_src.as_deref());
+    // `--export-all` widens an image's dynamic symbol table; a
+    // relocatable object exports what its source declares.
+    cfg.export_all = false;
+    // `--ar` bundles objects; archive assembly has no dependency output.
+    cfg.deps = None;
+    cfg.dep_output = None;
+    // Compile every source (concurrently under `--jobs`), folding the
+    // member bytes + defined-symbol index in source order. The member
+    // name is the input's file stem with a `.o` suffix, matching a
+    // plain `-c` per-source output.
+    let workers = worker_count(cli.jobs, sources.len());
+    let compiled = compile_units(sources, workers, |_, src| {
+        let (mut log, res) = compile_object_tu(src, &cfg);
+        match res {
+            Ok(bytes) => match native_defined_globals(&bytes, src, cli.target) {
+                Ok(defined) => (log, Ok((bytes, defined))),
+                Err(e) => {
+                    log.diag(cfg.stderr_is_tty, e);
+                    (log, Err(()))
+                }
+            },
+            Err(()) => (log, Err(())),
+        }
+    });
+    compiled
+        .into_iter()
+        .enumerate()
+        .map(|(i, (bytes, defined))| {
+            let base = std::path::Path::new(&sources[i])
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("tu{i}"));
+            (
+                badc::ArchiveMember {
+                    name: format!("{base}.o"),
+                    bytes,
+                },
+                defined,
+            )
+        })
+        .collect()
+}
+
 /// `--ar` mode: bundle each `.c` input (compiled to a native
 /// relocatable object) plus any passed-in `.o` into a single
 /// SysV `ar` archive named by `-o`. Member bytes are the
@@ -292,47 +349,11 @@ pub(crate) fn build_archive(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
         eprint_diagnostic("badc: error: --ar requires at least one input");
         std::process::exit(1);
     }
-    let stdin_src = stdin.for_sources(sources);
-    let reloc_opts =
-        cli.codegen
-            .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
-    let mut cfg = CompileCfg::new(cli, reloc_opts, sources, stdin_src.as_deref());
-    // `--export-all` widens an image's dynamic symbol table; a
-    // relocatable object exports what its source declares.
-    cfg.export_all = false;
-    // `--ar` bundles objects; archive assembly has no dependency output.
-    cfg.deps = None;
-    cfg.dep_output = None;
     let mut members: Vec<badc::ArchiveMember> = Vec::with_capacity(total_inputs);
     let mut sym_index: Vec<(usize, Vec<String>)> = Vec::with_capacity(total_inputs);
-    // Compile every source (concurrently under `--jobs`), folding the
-    // member bytes + defined-symbol index in source order. The member
-    // name is the input's file stem with a `.o` suffix, matching a
-    // plain `-c` per-source output.
-    let workers = worker_count(cli.jobs, sources.len());
-    let compiled = compile_units(sources, workers, |_, src| {
-        let (mut log, res) = compile_object_tu(src, &cfg);
-        match res {
-            Ok(bytes) => match native_defined_globals(&bytes, src, cli.target) {
-                Ok(defined) => (log, Ok((bytes, defined))),
-                Err(e) => {
-                    log.diag(cfg.stderr_is_tty, e);
-                    (log, Err(()))
-                }
-            },
-            Err(()) => (log, Err(())),
-        }
-    });
-    for (i, (bytes, defined)) in compiled.into_iter().enumerate() {
-        let base = std::path::Path::new(&sources[i])
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("tu{i}"));
+    for (member, defined) in compile_c_archive_members(cli, sources, stdin) {
         sym_index.push((members.len(), defined));
-        members.push(badc::ArchiveMember {
-            name: format!("{base}.o"),
-            bytes,
-        });
+        members.push(member);
     }
     for (i, obj_path) in objects.iter().enumerate() {
         let base = std::path::Path::new(obj_path)

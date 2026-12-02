@@ -153,7 +153,8 @@ Multi-TU knobs:
   --ld <args>              As the first argument: run the GNU ld
                            surface on the rest, as badc does when named
                            `ld` / `*-ld`.
-  --sysroot=<dir>          The root holding the target's headers and
+  --sysroot=<dir>, -isysroot <dir>
+                           The root holding the target's headers and
                            libraries. Its standard include directories
                            are probed after the bundled headers, its
                            standard library directories after -L. For
@@ -278,7 +279,8 @@ Compile knobs:
                            executable unless it binds a shared-library
                            symbol.
 
-  --target=<spec>          Pick the binary format (one of
+  --target=<spec>, -target <spec>
+                           Pick the binary format (one of
                            macos-aarch64, linux-aarch64, linux-x64,
                            windows-x64, windows-arm64). Defaults to
                            the host. --interp compiles for the target
@@ -519,6 +521,9 @@ Compile knobs:
                            auto-vectorization; -ftree-vectorize,
                            -f(no-)tree-loop-vectorize, and
                            -f(no-)tree-slp-vectorize toggle each part.
+  -fno-strict-aliasing     Accepted; badc never assumes type-based aliasing.
+  -fno-fast-math           Accepted; badc keeps IEEE floating-point rules
+                           and resets -ffp-contract=fast to on.
   -fPIC, -fpic             Emit a position-independent `-c` object: a
   -fPIE, -fpie             switch table takes the label-difference form,
                            so no absolute relocation reaches the object.

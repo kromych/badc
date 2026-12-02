@@ -125,6 +125,9 @@ struct Memory {
     /// addresses are exempt from the allocations check since
     /// frames come and go on every call.
     stack_base: usize,
+    /// Exclusive upper bound of the active stack region (initialized to
+    /// `heap_base`; swapped per coroutine when `CoroSwitch` is active).
+    stack_limit: usize,
     /// Per-allocation registry; populated for every `malloc`
     /// regardless of `track_pointers` so the lists stay
     /// consistent across feature toggles.
@@ -234,6 +237,7 @@ impl Memory {
             heap_base,
             heap_top: heap_base,
             stack_base: data_end,
+            stack_limit: heap_base,
             allocations: Vec::new(),
             next_alloc_id: 1,
             track_pointers: false,
@@ -461,11 +465,11 @@ impl Memory {
         })?;
         // Frames must stay inside [stack_base, heap_base); a frame
         // written past heap_base would zero live heap allocations.
-        if next > self.heap_base {
+        if next > self.stack_limit {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: stack overflow: frame of {frame_bytes} bytes exceeds the \
                  {}-byte stack region",
-                self.heap_base - self.stack_base,
+                self.stack_limit - self.stack_base,
             )));
         }
         // Zero the new frame's bytes so undefined reads observe
@@ -491,11 +495,11 @@ impl Memory {
                 self.stack_top,
             ))
         })?;
-        if next > self.heap_base {
+        if next > self.stack_limit {
             return Err(C5Error::Runtime(format!(
                 "vm_ssa: stack overflow: aligned frame region of {bytes} bytes exceeds \
                  the {}-byte stack region",
-                self.heap_base - self.stack_base,
+                self.stack_limit - self.stack_base,
             )));
         }
         for b in &mut self.bytes[self.stack_top..next] {
@@ -962,6 +966,17 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     let (data_with_argv, argc, argv_addr) = stage_argv(data, args);
     let mut mem = Memory::new(&data_with_argv, stdio, target).with_track_pointers(track_pointers);
     mem.sve_vl_bytes = sve_vl_bytes;
+    let uses_coro = funcs.iter().any(|f| {
+        f.insts.iter().any(|i| {
+            matches!(
+                i,
+                Inst::Intrinsic { kind, .. }
+                    if *kind == crate::c5::op::Intrinsic::CoroInit as i64
+                        || *kind == crate::c5::op::Intrinsic::CoroSwitch as i64
+            )
+        })
+    });
+    let mut coro_rt = CoroRuntime::default();
     // `__attribute__((constructor))` functions run before the entry, in
     // the native `.init_array` order the caller already sorted. An
     // `exit()` from a constructor short-circuits to the exit status.
@@ -969,7 +984,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         let ctor = prog
             .lookup(pc)
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: no constructor at ent_pc {pc}")))?;
-        if let Err(e) = run_func(&prog, &mut mem, host, CallLink::entry(ctor), &[], &[]) {
+        let res = if uses_coro {
+            run_coro_entry(&prog, &mut mem, host, &mut coro_rt, ctor, &[])
+        } else {
+            run_func(&prog, &mut mem, host, CallLink::entry(ctor), &[], &[])
+        };
+        if let Err(e) = res {
             return match exit_status_of(&e) {
                 Some(status) => Ok(status),
                 None => Err(e),
@@ -987,7 +1007,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
     } else {
         &entry_args
     };
-    let status = match run_func(&prog, &mut mem, host, CallLink::entry(entry), slice, &[]) {
+    let entry_res = if uses_coro {
+        run_coro_entry(&prog, &mut mem, host, &mut coro_rt, entry, slice)
+    } else {
+        run_func(&prog, &mut mem, host, CallLink::entry(entry), slice, &[])
+    };
+    let status = match entry_res {
         Err(e) => match exit_status_of(&e) {
             Some(status) => status,
             None => return Err(e),
@@ -1001,7 +1026,12 @@ pub(super) fn run_program_with_args_tracked<H: Host>(
         let dtor = prog
             .lookup(pc)
             .ok_or_else(|| C5Error::Runtime(format!("vm_ssa: no destructor at ent_pc {pc}")))?;
-        if let Err(e) = run_func(&prog, &mut mem, host, CallLink::entry(dtor), &[], &[]) {
+        let res = if uses_coro {
+            run_coro_entry(&prog, &mut mem, host, &mut coro_rt, dtor, &[])
+        } else {
+            run_func(&prog, &mut mem, host, CallLink::entry(dtor), &[], &[])
+        };
+        if let Err(e) = res {
             match exit_status_of(&e) {
                 Some(s) => return Ok(s),
                 None => return Err(e),
@@ -1844,6 +1874,375 @@ fn run_func<H: Host>(
         mem.ctfe_memo.insert((func.ent_pc, args.to_vec()), val);
     }
     result
+}
+
+struct CoroFrame<'a> {
+    frame: Frame<'a>,
+    prev_block: Option<u32>,
+    inst_pos: usize,
+    pending_call: Option<(ValueId, usize, Option<u32>, i64)>,
+}
+
+struct CoroState<'a> {
+    frames: Vec<CoroFrame<'a>>,
+    stack_base: usize,
+    stack_top: usize,
+    stack_limit: usize,
+}
+
+#[derive(Default)]
+struct CoroRuntime<'a> {
+    coros: alloc::collections::BTreeMap<usize, CoroState<'a>>,
+}
+
+fn push_coro_frame<'a>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    link: CallLink,
+    args: &[i64],
+    arg_aggs: &[Option<u32>],
+) -> Result<CoroFrame<'a>, C5Error> {
+    let func = &prog.funcs[link.func_idx];
+    let locals = func.locals.max(0) as usize;
+    let n_params = func.n_params.max(args.len());
+    let frame_bytes = (locals + n_params) * 8;
+    let stack_base = mem.alloc_frame(frame_bytes + Memory::FRAME_RECORD_BYTES)?;
+    let record = stack_base + frame_bytes;
+    mem.write_bytes(record, &(link.caller_record as u64).to_le_bytes())?;
+    mem.write_bytes(record + 8, &link.return_address.to_le_bytes())?;
+    let realign_base = if func.over_aligned.is_empty() {
+        0
+    } else {
+        mem.alloc_aligned_frame(
+            func.frame_align as usize,
+            func.realign_region_bytes as usize,
+        )?
+    };
+    let frame = Frame {
+        func,
+        regs: alloc::vec![i64::MIN; func.insts.len()],
+        is_addr: Vec::new(),
+        arg_is_addr: Vec::new(),
+        stack_base,
+        record,
+        func_idx: link.func_idx,
+        frame_bytes,
+        locals,
+        realign_base,
+        block_idx: 0,
+        vregs: alloc::collections::BTreeMap::new(),
+        sregs: alloc::collections::BTreeMap::new(),
+        sve_args: core::mem::take(&mut mem.sve_args),
+    };
+    for (i, &v) in args.iter().enumerate() {
+        if let Some(Some(idx)) = func.param_aggs.get(i).copied() {
+            let size = func.agg_descs[idx as usize].size as usize;
+            let slot = func.param_local_slots[i];
+            let dst = frame.slot_addr(slot).ok_or_else(|| {
+                C5Error::Runtime(format!(
+                    "vm_ssa: aggregate parameter {i}: slot {slot} out of range"
+                ))
+            })?;
+            if arg_aggs.get(i).copied().flatten().is_some() {
+                mem.copy_within(dst, v as usize, size)?;
+            } else {
+                let bytes = v.to_le_bytes();
+                mem.write_bytes(dst, &bytes[..size.min(bytes.len())])?;
+            }
+            continue;
+        }
+        let addr = stack_base + (locals + i) * 8;
+        mem.write_bytes(addr, &v.to_le_bytes())?;
+    }
+    Ok(CoroFrame {
+        frame,
+        prev_block: None,
+        inst_pos: 0,
+        pending_call: None,
+    })
+}
+
+fn run_coro_entry<'a, H: Host>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    host: &mut H,
+    rt: &mut CoroRuntime<'a>,
+    entry_idx: usize,
+    args: &[i64],
+) -> Result<i64, C5Error> {
+    let entry_cf = push_coro_frame(prog, mem, CallLink::entry(entry_idx), args, &[])?;
+    let mut active = CoroState {
+        frames: alloc::vec![entry_cf],
+        stack_base: mem.stack_base,
+        stack_top: mem.stack_top,
+        stack_limit: mem.stack_limit,
+    };
+    let mut phi_updates: Vec<(u32, i64)> = Vec::new();
+    'outer: loop {
+        let cf = active
+            .frames
+            .last_mut()
+            .expect("coro runner always has an active frame");
+        let block_range = cf.frame.func.blocks[cf.frame.block_idx].inst_range.clone();
+        if cf.inst_pos == 0
+            && let Some(pred) = cf.prev_block
+        {
+            phi_updates.clear();
+            for v in block_range.clone() {
+                if let Inst::Phi { incoming, .. } = &cf.frame.func.insts[v as usize] {
+                    let val = incoming
+                        .iter()
+                        .find(|&&(b, _)| b == pred)
+                        .map(|&(_, src)| {
+                            if src == super::super::ir::NO_VALUE {
+                                0
+                            } else {
+                                cf.frame.regs[src as usize]
+                            }
+                        })
+                        .unwrap_or(0);
+                    phi_updates.push((v, val));
+                } else {
+                    break;
+                }
+            }
+            for &(v, val) in &phi_updates {
+                cf.frame.regs[v as usize] = val;
+            }
+        }
+        let block_len = (block_range.end - block_range.start) as usize;
+        while cf.inst_pos < block_len {
+            let v = block_range.start + cf.inst_pos as u32;
+            match &cf.frame.func.insts[v as usize] {
+                Inst::Call {
+                    target_pc, call, ..
+                } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    let callee = prog.lookup(*target_pc).ok_or_else(|| {
+                        C5Error::Runtime(format!("vm_ssa: Call: no function at ent_pc {target_pc}"))
+                    })?;
+                    let mut arg_vals =
+                        collect_call_args(&cf.frame, mem, args, arg_aggs, *fixed_args)?;
+                    let copies = pass_sve_args(&cf.frame, mem, args, &mut arg_vals)?;
+                    let link = cf.frame.link_to(callee, v);
+                    cf.inst_pos += 1;
+                    cf.pending_call = Some((v, copies, *ret_agg, *ret_slot_local));
+                    let next_cf = push_coro_frame(prog, mem, link, &arg_vals, arg_aggs)?;
+                    active.frames.push(next_cf);
+                    continue 'outer;
+                }
+                Inst::CallIndirect { target, call, .. } => {
+                    let CallOperands {
+                        arg_aggs,
+                        args,
+                        fixed_args,
+                        ret_agg,
+                        ret_slot_local,
+                        ..
+                    } = &**call;
+                    let raw = cf.frame.regs[*target as usize];
+                    if raw & IMPORT_ADDR_TAG != 0 {
+                        let name = prog.binding_name(raw & !IMPORT_ADDR_TAG)?;
+                        let lib_call = LibraryCall {
+                            name,
+                            ret_agg: *ret_agg,
+                            ret_slot_local: *ret_slot_local,
+                        };
+                        cf.frame.regs[v as usize] =
+                            call_library(prog, mem, host, &cf.frame, v, lib_call, args)?;
+                        cf.inst_pos += 1;
+                        continue;
+                    }
+                    let callee = function_at(prog, raw)?;
+                    let mut arg_vals =
+                        collect_call_args(&cf.frame, mem, args, arg_aggs, *fixed_args)?;
+                    let copies = pass_sve_args(&cf.frame, mem, args, &mut arg_vals)?;
+                    let link = cf.frame.link_to(callee, v);
+                    cf.inst_pos += 1;
+                    cf.pending_call = Some((v, copies, *ret_agg, *ret_slot_local));
+                    let next_cf = push_coro_frame(prog, mem, link, &arg_vals, arg_aggs)?;
+                    active.frames.push(next_cf);
+                    continue 'outer;
+                }
+                Inst::Intrinsic { kind, args }
+                    if *kind == crate::c5::op::Intrinsic::CoroInit as i64 =>
+                {
+                    if args.len() != 4 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroInit expects 4 args".to_string(),
+                        ));
+                    }
+                    let ctx_ptr = cf.frame.regs[args[0] as usize] as usize;
+                    let entry_raw = cf.frame.regs[args[1] as usize];
+                    let work_size = (cf.frame.regs[args[3] as usize] as usize).max(65_536);
+                    let callee = function_at(prog, entry_raw)?;
+                    let sbase = mem.heap_alloc(work_size as u64);
+                    if sbase == 0 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroInit out of heap memory for stack".to_string(),
+                        ));
+                    }
+                    let saved = (mem.stack_base, mem.stack_top, mem.stack_limit);
+                    mem.stack_base = sbase;
+                    mem.stack_top = sbase;
+                    mem.stack_limit = sbase + work_size;
+                    let init_cf = push_coro_frame(prog, mem, CallLink::entry(callee), &[], &[]);
+                    let new_top = mem.stack_top;
+                    (mem.stack_base, mem.stack_top, mem.stack_limit) = saved;
+                    let init_cf = init_cf?;
+                    rt.coros.insert(
+                        ctx_ptr,
+                        CoroState {
+                            frames: alloc::vec![init_cf],
+                            stack_base: sbase,
+                            stack_top: new_top,
+                            stack_limit: sbase + work_size,
+                        },
+                    );
+                    cf.inst_pos += 1;
+                    continue;
+                }
+                Inst::Intrinsic { kind, args }
+                    if *kind == crate::c5::op::Intrinsic::CoroSwitch as i64 =>
+                {
+                    if args.len() != 2 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroSwitch expects 2 args".to_string(),
+                        ));
+                    }
+                    let from_ctx = cf.frame.regs[args[0] as usize] as usize;
+                    let to_ctx = cf.frame.regs[args[1] as usize] as usize;
+                    cf.inst_pos += 1;
+                    if from_ctx != to_ctx {
+                        active.stack_base = mem.stack_base;
+                        active.stack_top = mem.stack_top;
+                        active.stack_limit = mem.stack_limit;
+                        let next = rt.coros.remove(&to_ctx).ok_or_else(|| {
+                            C5Error::Runtime(format!(
+                                "vm_ssa: CoroSwitch target 0x{to_ctx:x} is not an initialized coroutine"
+                            ))
+                        })?;
+                        let prev = core::mem::replace(&mut active, next);
+                        rt.coros.insert(from_ctx, prev);
+                        mem.stack_base = active.stack_base;
+                        mem.stack_top = active.stack_top;
+                        mem.stack_limit = active.stack_limit;
+                    }
+                    continue 'outer;
+                }
+                _ => {
+                    run_inst(prog, mem, host, &mut cf.frame, v)?;
+                    cf.inst_pos += 1;
+                }
+            }
+        }
+        let term = cf.frame.func.blocks[cf.frame.block_idx].terminator;
+        match term {
+            Terminator::Return(rv) => {
+                let r = rv.map_or(0, |rv| {
+                    if let Some(bytes) = cf.frame.sregs.get(&rv) {
+                        mem.sve_ret = bytes.clone();
+                    }
+                    cf.frame.regs[rv as usize]
+                });
+                let sb = cf.frame.stack_base;
+                mem.release_frame(sb);
+                active.frames.pop();
+                if active.frames.is_empty() {
+                    return Ok(r);
+                }
+                let caller = active.frames.last_mut().unwrap();
+                if let Some((call_v, copies, ret_agg, ret_slot)) = caller.pending_call.take() {
+                    mem.release_frame(copies);
+                    caller.frame.regs[call_v as usize] =
+                        finish_agg_return(&caller.frame, mem, ret_agg, ret_slot, r)?;
+                }
+            }
+            Terminator::Jmp(target) => {
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = target as usize;
+                cf.inst_pos = 0;
+            }
+            Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            } => {
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = if cf.frame.regs[cond as usize] == 0 {
+                    target as usize
+                } else {
+                    fall_through as usize
+                };
+                cf.inst_pos = 0;
+            }
+            Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => {
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = if cf.frame.regs[cond as usize] != 0 {
+                    target as usize
+                } else {
+                    fall_through as usize
+                };
+                cf.inst_pos = 0;
+            }
+            Terminator::GotoIndirect { target } => {
+                let raw = cf.frame.regs[target as usize];
+                let Some(block) = label_block(cf.frame.func, cf.frame.func_idx, raw) else {
+                    return Err(C5Error::Runtime(format!(
+                        "vm_ssa: goto *: 0x{raw:x} is not the address of a label in this function"
+                    )));
+                };
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = block;
+                cf.inst_pos = 0;
+            }
+            Terminator::JumpTable { idx, table } => {
+                let i = cf.frame.regs[idx as usize] as u64 as usize;
+                let Some(&t) = cf
+                    .frame
+                    .func
+                    .jump_tables
+                    .get(table as usize)
+                    .and_then(|tbl| tbl.get(i))
+                else {
+                    return Err(C5Error::Runtime(alloc::format!(
+                        "vm_ssa: JumpTable index {i} out of range"
+                    )));
+                };
+                cf.prev_block = Some(cf.frame.block_idx as u32);
+                cf.frame.block_idx = t as usize;
+                cf.inst_pos = 0;
+            }
+            Terminator::TailExt(_) => {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: Terminator::TailExt not implemented".to_string(),
+                ));
+            }
+            Terminator::AsmGoto { .. } => {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: asm goto is not supported by the interpreter".to_string(),
+                ));
+            }
+            Terminator::Unreachable => {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: the program trapped (`__builtin_trap`, a trapping check, or \
+                     an unreachable point reached)"
+                        .to_string(),
+                ));
+            }
+        }
+    }
 }
 
 /// Materialize a call's result. For a host-ABI aggregate return,
@@ -5382,6 +5781,9 @@ fn run_intrinsic(
         }
         Intrinsic::SetjmpAArch64 | Intrinsic::LongjmpAArch64 => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} is AArch64-specific and not supported here",
+        ))),
+        Intrinsic::CoroInit | Intrinsic::CoroSwitch => Err(C5Error::Runtime(format!(
+            "vm_ssa: Intrinsic::{intr:?} requires coroutine execution mode",
         ))),
         Intrinsic::Fma | Intrinsic::Fmaf => Err(C5Error::Runtime(format!(
             "vm_ssa: Intrinsic::{intr:?} lowers to Inst::Fma, not Inst::Intrinsic",

@@ -1902,7 +1902,9 @@ pub(crate) fn naked_refusal(
                     Some(I::VaStart | I::VaArg | I::VaEnd | I::VaCopy) => {
                         "a naked function has no frame for its variable arguments"
                     }
-                    Some(I::SetjmpAArch64 | I::LongjmpAArch64) => CALL,
+                    Some(I::SetjmpAArch64 | I::LongjmpAArch64 | I::CoroInit | I::CoroSwitch) => {
+                        CALL
+                    }
                     Some(I::ReturnAddress) => {
                         "a naked function has no frame record to read a return address from"
                     }

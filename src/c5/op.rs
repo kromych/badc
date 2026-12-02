@@ -332,6 +332,14 @@ pub enum Intrinsic {
     /// high. The interpreter answers for its own functions from their
     /// recorded hash and with 0 for any other address.
     FunctionPrefix = 103,
+    /// `coro_init(ctx_ptr, entry_fn, work_ptr, work_size)` -- initialize a
+    /// stackful coroutine context buffer so switching to it enters `entry_fn`
+    /// with a 16-byte-aligned stack inside `[work_ptr, work_ptr + work_size)`.
+    CoroInit = 104,
+    /// `coro_switch(from_ctx, to_ctx)` -- save callee-saved state, SP, and
+    /// resume PC into `from_ctx`, restore them from `to_ctx`, and transfer
+    /// control. Returns when another coroutine switches back to `from_ctx`.
+    CoroSwitch = 105,
 }
 
 /// The low half of [`Intrinsic::FunctionPrefix`] for a function that
@@ -506,6 +514,8 @@ impl Intrinsic {
             101 => Some(Intrinsic::SveSt1W),
             102 => Some(Intrinsic::SveSt1D),
             103 => Some(Intrinsic::FunctionPrefix),
+            104 => Some(Intrinsic::CoroInit),
+            105 => Some(Intrinsic::CoroSwitch),
             _ => None,
         }
     }
@@ -670,6 +680,8 @@ impl Intrinsic {
                 | Intrinsic::VaStart
                 | Intrinsic::AllocaSave
                 | Intrinsic::AllocaRestore
+                | Intrinsic::CoroInit
+                | Intrinsic::CoroSwitch
         )
     }
 }

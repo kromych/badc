@@ -78,6 +78,8 @@ pub(super) fn emit_intrinsic(
         I::AllocaRestore => emit_alloca_restore(code, args, alloc, frame, scratch),
         I::SetjmpAArch64 => emit_setjmp(code, args, dst, alloc, frame, scratch),
         I::LongjmpAArch64 => emit_longjmp(code, args, alloc, frame, scratch),
+        I::CoroInit => emit_coro_init(code, args, alloc, frame),
+        I::CoroSwitch => emit_coro_switch(code, args, alloc, frame),
         // fma / fmaf lower to Inst::Fma at the call site, so they never
         // reach the Inst::Intrinsic dispatch.
         I::Fma | I::Fmaf => fail("intrinsic: fma / fmaf lower to Inst::Fma, not Inst::Intrinsic"),
@@ -224,7 +226,13 @@ pub(super) fn intrinsic_keeps_frame(intrinsic: crate::c5::op::Intrinsic, abi: su
         | I::FuncletFrame
         | I::EstablisherFrame => true,
         // sp moves for the rest of the function, or to another frame.
-        I::Alloca | I::AllocaSave | I::AllocaRestore | I::SetjmpAArch64 | I::LongjmpAArch64 => true,
+        I::Alloca
+        | I::AllocaSave
+        | I::AllocaRestore
+        | I::SetjmpAArch64
+        | I::LongjmpAArch64
+        | I::CoroInit
+        | I::CoroSwitch => true,
         I::SveVlBytes
         | I::SvePlBytes
         | I::SveLoadZ
@@ -484,6 +492,97 @@ fn emit_longjmp(
     emit(code, enc_subs_imm(Reg(31), Reg(17), 0));
     emit(code, enc_cinc(scratch.third(frame), Reg(17), Cond::Eq));
     emit(code, enc_br(pc_at));
+    Ok(())
+}
+
+/// Initialize a 192-byte AArch64 coroutine context at `args[0]` (`ctx`)
+/// pointing at `args[1]` (`entry_fn`) with stack inside `[args[2], args[2] + args[3])`.
+fn emit_coro_init(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
+    if args.len() != 4 {
+        return fail("CoroInit: expected 4 args");
+    }
+    let Some(work_r) = materialize_int(code, place_of(alloc, args[2]), Reg(16), frame) else {
+        return fail("CoroInit: workspace not int reg / spill");
+    };
+    if work_r.0 != 16 {
+        emit_mov_reg(code, Reg(16), work_r);
+    }
+    let Some(size_r) = materialize_int(code, place_of(alloc, args[3]), Reg(17), frame) else {
+        return fail("CoroInit: size not int reg / spill");
+    };
+    emit(code, super::encode::enc_add_reg(Reg(16), Reg(16), size_r));
+    emit(code, super::encode::enc_lsr_imm(Reg(16), Reg(16), 4));
+    emit(code, super::encode::enc_lsl_imm(Reg(16), Reg(16), 4));
+    let Some(ctx_r) = materialize_int(code, place_of(alloc, args[0]), Reg(17), frame) else {
+        return fail("CoroInit: ctx not int reg / spill");
+    };
+    if ctx_r.0 != 17 {
+        emit_mov_reg(code, Reg(17), ctx_r);
+    }
+    // Zero callee-saved slots x19..x30 and d8..d15.
+    for off in (0..176u32).step_by(8) {
+        emit(code, enc_str_imm(Reg(31), Reg(17), off));
+    }
+    emit(code, enc_str_imm(Reg(16), Reg(17), 96));
+    let Some(entry_r) = materialize_int(code, place_of(alloc, args[1]), Reg(16), frame) else {
+        return fail("CoroInit: entry not int reg / spill");
+    };
+    emit(code, enc_str_imm(entry_r, Reg(17), 104));
+    Ok(())
+}
+
+/// Switch from coroutine context `args[0]` (`from_ctx`) to `args[1]` (`to_ctx`).
+/// Saves/restores x19..x30, sp, resume pc, and d8..d15; leaves x18 untouched.
+fn emit_coro_switch(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
+    if args.len() != 2 {
+        return fail("CoroSwitch: expected 2 args");
+    }
+    let Some(from_r) = materialize_int(code, place_of(alloc, args[0]), Reg(16), frame) else {
+        return fail("CoroSwitch: from_ctx not int reg / spill");
+    };
+    if from_r.0 != 16 {
+        emit_mov_reg(code, Reg(16), from_r);
+    }
+    let Some(to_r) = materialize_int(code, place_of(alloc, args[1]), Reg(17), frame) else {
+        return fail("CoroSwitch: to_ctx not int reg / spill");
+    };
+    if to_r.0 != 17 {
+        emit_mov_reg(code, Reg(17), to_r);
+    }
+    let [tmp0, tmp1] = borrow_regs::<2>(&[], frame.fixed_regs, "`coro_switch`")?;
+    for i in 0..10u8 {
+        emit(code, enc_str_imm(Reg(19 + i), Reg(16), u32::from(i) * 8));
+    }
+    emit(code, enc_str_imm(Reg(29), Reg(16), 80));
+    emit(code, enc_str_imm(Reg(30), Reg(16), 88));
+    emit(code, enc_add_imm(tmp0, Reg(31), 0));
+    emit(code, enc_str_imm(tmp0, Reg(16), 96));
+    let adr_at = code.len();
+    emit(code, super::encode::enc_adr(tmp0, 0));
+    emit(code, enc_str_imm(tmp0, Reg(16), 104));
+    for i in 0..8u8 {
+        emit(code, enc_str_d_imm(8 + i, Reg(16), 112 + u32::from(i) * 8));
+    }
+
+    for i in 0..10u8 {
+        emit(code, enc_ldr_imm(Reg(19 + i), Reg(17), u32::from(i) * 8));
+    }
+    emit(code, enc_ldr_imm(Reg(29), Reg(17), 80));
+    emit(code, enc_ldr_imm(Reg(30), Reg(17), 88));
+    emit(code, enc_ldr_imm(tmp0, Reg(17), 96));
+    emit(code, enc_add_imm(Reg(31), tmp0, 0));
+    emit(code, enc_ldr_imm(tmp1, Reg(17), 104));
+    for i in 0..8u8 {
+        emit(code, enc_ldr_d_imm(8 + i, Reg(17), 112 + u32::from(i) * 8));
+    }
+    emit(code, enc_br(tmp1));
+    let end_at = code.len();
+    super::encode::patch(
+        code,
+        adr_at,
+        super::encode::enc_adr(tmp0, (end_at - adr_at) as i32),
+    );
+    code.note_branch();
     Ok(())
 }
 

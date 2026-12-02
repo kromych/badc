@@ -5222,6 +5222,7 @@ pub(crate) fn is_setjmp_barrier(inst: &Inst) -> bool {
         inst,
         Inst::Intrinsic { kind, .. }
             if *kind == crate::c5::op::Intrinsic::SetjmpAArch64 as i64
+                || *kind == crate::c5::op::Intrinsic::CoroSwitch as i64
     )
 }
 

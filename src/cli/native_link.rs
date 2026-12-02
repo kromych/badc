@@ -39,7 +39,7 @@ pub(crate) fn link_image(cli: &Cli, inputs: Inputs, stdin: &StdinSource) {
     link_image_inner(cli, inputs, stdin, Vec::new(), None);
 }
 
-#[allow(dead_code)]
+#[cfg(feature = "modula2")]
 pub(crate) fn link_image_with_prebuilt(
     cli: &Cli,
     inputs: Inputs,

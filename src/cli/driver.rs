@@ -262,6 +262,15 @@ fn dispatch(cli: Cli) {
     }
     inputs.resolve_libraries(&cli);
     inputs.fall_back_to_stdin();
+    #[cfg(feature = "modula2")]
+    if inputs
+        .sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_modula2())
+    {
+        let stdin = StdinSource::default();
+        return super::m2::run_modula2(&cli, inputs, &stdin);
+    }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it
     // rather than run nothing.

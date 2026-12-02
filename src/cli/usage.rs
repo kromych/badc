@@ -1,4 +1,6 @@
-pub(crate) const USAGE: &str = "\
+macro_rules! base_usage {
+    () => {
+        "\
 usage: badc [options] <input...> [program-args...]
        badc [options] -    [program-args...]   (read source from stdin)
        cat foo.c | badc [options]              (same -- stdin auto-detected
@@ -753,4 +755,25 @@ Mutually exclusive: --interp / --jit / --shared /
 --list-symbols / --dump-headers / --install all pick the output
 mode; only one applies. --track-pointers and --trace require
 --interp. -o has no effect under --interp / --list-symbols /
---dump-headers / --install.";
+--dump-headers / --install."
+    };
+}
+
+#[cfg(not(feature = "modula2"))]
+pub(crate) const USAGE: &str = base_usage!();
+
+#[cfg(feature = "modula2")]
+pub(crate) const USAGE: &str = concat!(
+    base_usage!(),
+    "\n\n\
+Modula-2 options (enabled by the `modula2` feature):\n\
+  .mod / .def              Modula-2 program, implementation, and definition\n\
+                           modules (Windows PE .def files stay objects).\n\
+  -x modula2 | m2 | modula2-iso | modula2-pim\n\
+                           Force Modula-2 language (and optional dialect).\n\
+  --m2-dialect=iso|pim     Select ISO/IEC 10514-1 (default) or PIM dialect.\n\
+  --m2-no-stdlib           Disable bundled Modula-2 stdlib modules.\n\
+  --m2-checks              Enable Modula-2 runtime checks (default).\n\
+  --m2-no-checks           Disable Modula-2 runtime bounds/range/NIL/div checks.\n\
+  -I <dir>                 Search <dir> for imported .def / .mod modules."
+);

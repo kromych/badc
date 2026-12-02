@@ -1,0 +1,1060 @@
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("badc-m2-cli-{}-{}-{}", tag, std::process::id(), id));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
+        let p = self.path.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).expect("create parent dir");
+        }
+        std::fs::write(&p, content).expect("write file");
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn badc_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_badc")
+}
+
+fn run_with_stdin(program: &str, args: &[&str], stdin_data: &str) -> std::process::Output {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn command");
+    if !stdin_data.is_empty() {
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(stdin_data.as_bytes())
+            .expect("write stdin");
+    }
+    child.wait_with_output().expect("wait command")
+}
+
+#[test]
+fn cli_modula2_interp_jit_and_native_io_with_storage() {
+    let dir = TempDir::new("io-storage");
+    let src = "
+MODULE Demo;
+FROM Storage IMPORT ALLOCATE, DEALLOCATE;
+FROM InOut IMPORT Done, ReadInt, WriteString, WriteInt, WriteLn;
+IMPORT Strings;
+
+TYPE
+  NodePtr = POINTER TO Node;
+  Node = RECORD
+    val: INTEGER;
+    next: NodePtr;
+  END;
+
+PROCEDURE ExitWith(code: INTEGER);
+BEGIN
+  HALT(code)
+END ExitWith;
+
+VAR
+  head, cur, tmp: NodePtr;
+  n, i, v, sum: INTEGER;
+  label: ARRAY [0..31] OF CHAR;
+BEGIN
+  ReadInt(n);
+  IF ~Done THEN ExitWith(1) END;
+  head := NIL;
+  FOR i := 1 TO n DO
+    ReadInt(v);
+    IF ~Done THEN ExitWith(2) END;
+    NEW(cur);
+    cur^.val := v;
+    cur^.next := head;
+    head := cur
+  END;
+  sum := 0;
+  cur := head;
+  WHILE cur # NIL DO
+    sum := sum + cur^.val;
+    tmp := cur^.next;
+    DISPOSE(cur);
+    cur := tmp
+  END;
+  Strings.Assign('sum=', label);
+  WriteString(label);
+  WriteInt(sum, 1);
+  WriteLn;
+  ExitWith(sum)
+END Demo.
+";
+    let mod_path = dir.write("Demo.mod", src);
+    let mod_str = mod_path.to_str().unwrap();
+    let input = "4 10 20 30 15\n";
+
+    // --interp with --track-pointers
+    let out = run_with_stdin(
+        badc_bin(),
+        &["--interp", "--track-pointers", mod_str],
+        input,
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(75),
+        "interp stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "sum=75\n");
+
+    // --jit -O0 and --jit -O
+    for extra in [&[][..], &["-O", "--verify-ssa"][..]] {
+        let mut args = vec!["--jit"];
+        args.extend_from_slice(extra);
+        args.push(mod_str);
+        let out = run_with_stdin(badc_bin(), &args, input);
+        assert_eq!(
+            out.status.code(),
+            Some(75),
+            "jit {:?} stderr: {}",
+            extra,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "sum=75\n");
+    }
+
+    // Native executable on host
+    let exe_path = dir.path.join("demo_bin");
+    let exe_str = exe_path.to_str().unwrap();
+    let compile_out = Command::new(badc_bin())
+        .args(["-O", "--verify-ssa", mod_str, "-o", exe_str])
+        .output()
+        .expect("compile native");
+    assert!(
+        compile_out.status.success(),
+        "native compile failed: {}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let run_out = run_with_stdin(exe_str, &[], input);
+    assert_eq!(
+        run_out.status.code(),
+        Some(75),
+        "native run stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "sum=75\n");
+}
+
+#[test]
+fn cli_modula2_multi_module_explicit_and_include_discovery() {
+    let dir = TempDir::new("multimod");
+    let def_path = dir.write(
+        "lib/Calc.def",
+        "
+DEFINITION MODULE Calc;
+PROCEDURE Square(x: INTEGER): INTEGER;
+END Calc.
+",
+    );
+    let imp_path = dir.write(
+        "lib/Calc.mod",
+        "
+IMPLEMENTATION MODULE Calc;
+PROCEDURE Square(x: INTEGER): INTEGER;
+BEGIN
+  RETURN x * x
+END Square;
+END Calc.
+",
+    );
+    let main_path = dir.write(
+        "App.mod",
+        "
+MODULE App;
+FROM Calc IMPORT Square;
+IMPORT STextIO, SWholeIO;
+VAR r: INTEGER;
+BEGIN
+  r := Square(9);
+  STextIO.WriteString('sq=');
+  SWholeIO.WriteInt(r, 1);
+  STextIO.WriteLn;
+  HALT(r)
+END App.
+",
+    );
+    let inc_dir = dir.path.join("lib");
+
+    // Explicit .def + .mod + main .mod compiled to native executable and executed
+    let exe_path = dir.path.join("app_bin");
+    let compile_out = Command::new(badc_bin())
+        .args([
+            "-O",
+            def_path.to_str().unwrap(),
+            imp_path.to_str().unwrap(),
+            main_path.to_str().unwrap(),
+            "-o",
+            exe_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("explicit multi-module native build");
+    assert!(
+        compile_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+    let out = Command::new(&exe_path).output().expect("run multi-mod exe");
+    assert_eq!(
+        out.status.code(),
+        Some(81),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "sq=81\n");
+
+    // Auto-discovery via -I
+    let out = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-I",
+            inc_dir.to_str().unwrap(),
+            main_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("-I discovery jit");
+    assert_eq!(
+        out.status.code(),
+        Some(81),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "sq=81\n");
+}
+
+#[test]
+fn cli_modula2_cross_targets_objects_listing_stdin_and_dialects() {
+    let dir = TempDir::new("modes");
+    let src = "
+MODULE Modes;
+FROM InOut IMPORT WriteString, WriteInt, WriteLn;
+BEGIN
+  WriteString('ok=');
+  WriteInt(42, 1);
+  WriteLn;
+  HALT(42)
+END Modes.
+";
+    let mod_path = dir.write("Modes.mod", src);
+    let mod_str = mod_path.to_str().unwrap();
+
+    // All 5 targets produce non-empty native executables (including Windows PE via runtime link).
+    for (target, out_name) in [
+        ("linux-x64", "out_linux_x64"),
+        ("linux-aarch64", "out_linux_a64"),
+        ("macos-aarch64", "out_macos_a64"),
+        ("windows-x64", "out_win_x64.exe"),
+        ("windows-aarch64", "out_win_a64.exe"),
+    ] {
+        let out_path = dir.path.join(out_name);
+        let out = Command::new(badc_bin())
+            .args([
+                "-O",
+                &format!("--target={target}"),
+                mod_str,
+                "-o",
+                out_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("cross-compile");
+        assert!(
+            out.status.success(),
+            "target {target} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let meta = std::fs::metadata(&out_path).expect("output exists");
+        assert!(meta.len() > 0, "empty output for {target}");
+    }
+
+    // -c object emit
+    let obj_path = dir.path.join("Modes.o");
+    let out = Command::new(badc_bin())
+        .args(["-c", mod_str, "-o", obj_path.to_str().unwrap()])
+        .output()
+        .expect("-c");
+    assert!(out.status.success());
+    assert!(std::fs::metadata(&obj_path).unwrap().len() > 0);
+
+    // -S assembly listing to stdout
+    let out = Command::new(badc_bin())
+        .args(["-S", mod_str, "-o", "-"])
+        .output()
+        .expect("-S");
+    assert!(out.status.success());
+    assert!(!out.stdout.is_empty());
+
+    // -fsyntax-only
+    let out = Command::new(badc_bin())
+        .args(["-fsyntax-only", mod_str])
+        .output()
+        .expect("-fsyntax-only");
+    assert!(out.status.success());
+
+    // --m2-dialect=pim with bundled InOut
+    let out = Command::new(badc_bin())
+        .args(["--m2-dialect=pim", "--jit", mod_str])
+        .output()
+        .expect("pim jit");
+    assert_eq!(out.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok=42\n");
+
+    // -x modula2 - reading from stdin
+    let out = run_with_stdin(badc_bin(), &["--jit", "-x", "modula2", "-"], src);
+    assert_eq!(out.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok=42\n");
+
+    // Syntax error exits non-zero with formatted diagnostic.
+    let bad_path = dir.write("Bad.mod", "MODULE Bad; BEGIN x := ; END Bad.");
+    let out = Command::new(badc_bin())
+        .args(["-fsyntax-only", bad_path.to_str().unwrap()])
+        .output()
+        .expect("bad mod");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Bad.mod"), "stderr: {stderr}");
+}
+
+#[test]
+fn cli_modula2_mixed_c_object_and_archive_linking() {
+    let dir = TempDir::new("mixed-c");
+    let def_path = dir.write(
+        "CBridge.def",
+        "
+DEFINITION MODULE CBridge;
+PROCEDURE c_mul_add(a, b, c: INTEGER): INTEGER;
+PROCEDURE c_scale(x: LONGREAL; k: INTEGER): LONGREAL;
+END CBridge.
+",
+    );
+    let helper_c = dir.write(
+        "helper.c",
+        "
+int c_mul_add(int a, int b, int c) {
+    return a * b + c;
+}
+",
+    );
+    let extra_c = dir.write(
+        "extra.c",
+        "
+double c_scale(double x, int k) {
+    return x * (double)k;
+}
+",
+    );
+    let main_mod = dir.write(
+        "Main.mod",
+        "
+MODULE Main;
+IMPORT CBridge, STextIO, SWholeIO, SLongIO;
+VAR
+  n: INTEGER;
+  v: LONGREAL;
+BEGIN
+  n := CBridge.c_mul_add(6, 7, 3);
+  v := CBridge.c_scale(2.5, 4);
+  STextIO.WriteString('n=');
+  SWholeIO.WriteInt(n, 1);
+  STextIO.WriteString(' v=');
+  SLongIO.WriteFixed(v, 1, 1);
+  STextIO.WriteLn;
+  HALT(n + VAL(INTEGER, v))
+END Main.
+",
+    );
+
+    // Build static archive libextra.a from extra.c using badc --ar.
+    let lib_a = dir.path.join("libextra.a");
+    let ar_out = Command::new(badc_bin())
+        .args([
+            "--ar",
+            "-O",
+            "-o",
+            lib_a.to_str().unwrap(),
+            extra_c.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build archive");
+    assert!(
+        ar_out.status.success(),
+        "ar stderr: {}",
+        String::from_utf8_lossy(&ar_out.stderr)
+    );
+
+    // Single-command mixed C + static archive + Modula-2 native link!
+    let exe_path = dir.path.join("mixed_app");
+    let link_out = Command::new(badc_bin())
+        .args([
+            "-O",
+            "--verify-ssa",
+            helper_c.to_str().unwrap(),
+            lib_a.to_str().unwrap(),
+            def_path.to_str().unwrap(),
+            main_mod.to_str().unwrap(),
+            "-o",
+            exe_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mixed link");
+    assert!(
+        link_out.status.success(),
+        "mixed link stderr: {}",
+        String::from_utf8_lossy(&link_out.stderr)
+    );
+
+    let run_out = Command::new(&exe_path).output().expect("run mixed exe");
+    assert_eq!(
+        run_out.status.code(),
+        Some(55),
+        "mixed run stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "n=45 v=10.0\n");
+
+    // Cross-compile mixed C + Modula-2 to linux-x64 and windows-x64.
+    for (target, out_name) in [
+        ("linux-x64", "mixed_linux"),
+        ("windows-x64", "mixed_win.exe"),
+    ] {
+        let out_path = dir.path.join(out_name);
+        let out = Command::new(badc_bin())
+            .args([
+                "-O",
+                &format!("--target={target}"),
+                helper_c.to_str().unwrap(),
+                extra_c.to_str().unwrap(),
+                def_path.to_str().unwrap(),
+                main_mod.to_str().unwrap(),
+                "-o",
+                out_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("cross mixed link");
+        assert!(
+            out.status.success(),
+            "cross mixed {target} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(std::fs::metadata(&out_path).unwrap().len() > 0);
+    }
+}
+
+#[test]
+fn cli_modula2_program_args_math_and_streamfile() {
+    let dir = TempDir::new("args-file");
+    let src = "
+MODULE ArgsFile;
+IMPORT ProgramArgs, StreamFile, TextIO, WholeIO, LongMath, SLongIO, STextIO, Strings;
+FROM ChanConsts IMPORT OpenResults;
+
+VAR
+  outPath, word: ARRAY [0..255] OF CHAR;
+  cid: StreamFile.ChanId;
+  res: OpenResults;
+  n: INTEGER;
+  root: LONGREAL;
+BEGIN
+  IF ~ProgramArgs.IsArgPresent() THEN HALT(1) END;
+  TextIO.ReadRestLine(ProgramArgs.ArgChan(), outPath);
+  ProgramArgs.NextArg;
+  IF ~ProgramArgs.IsArgPresent() THEN HALT(2) END;
+  WholeIO.ReadInt(ProgramArgs.ArgChan(), n);
+  ProgramArgs.NextArg;
+  IF ~ProgramArgs.IsArgPresent() THEN HALT(3) END;
+  TextIO.ReadToken(ProgramArgs.ArgChan(), word);
+
+  StreamFile.Open(cid, outPath, StreamFile.write + StreamFile.old + StreamFile.text, res);
+  IF res # opened THEN HALT(4) END;
+  TextIO.WriteString(cid, word);
+  TextIO.WriteChar(cid, ':');
+  WholeIO.WriteInt(cid, n * 2, 1);
+  TextIO.WriteLn(cid);
+  StreamFile.Close(cid);
+
+  root := LongMath.sqrt(VAL(LONGREAL, n));
+  STextIO.WriteString(word);
+  STextIO.WriteChar('=');
+  SLongIO.WriteFixed(root, 2, 1);
+  STextIO.WriteLn;
+  HALT(n)
+END ArgsFile.
+";
+    let mod_path = dir.write("ArgsFile.mod", src);
+    let mod_str = mod_path.to_str().unwrap();
+
+    // --interp with program args
+    let f1 = dir.path.join("out_interp.txt");
+    let out = Command::new(badc_bin())
+        .args(["--interp", mod_str, f1.to_str().unwrap(), "25", "m2"])
+        .output()
+        .expect("interp args");
+    assert_eq!(
+        out.status.code(),
+        Some(25),
+        "interp stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "m2=5.00\n");
+    assert_eq!(std::fs::read_to_string(&f1).unwrap(), "m2:50\n");
+
+    // --jit -O with program args
+    let f2 = dir.path.join("out_jit.txt");
+    let out = Command::new(badc_bin())
+        .args(["--jit", "-O", mod_str, f2.to_str().unwrap(), "25", "jit"])
+        .output()
+        .expect("jit args");
+    assert_eq!(
+        out.status.code(),
+        Some(25),
+        "jit stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "jit=5.00\n");
+    assert_eq!(std::fs::read_to_string(&f2).unwrap(), "jit:50\n");
+
+    // Native executable with program args
+    let exe_path = dir.path.join("args_file_bin");
+    let build = Command::new(badc_bin())
+        .args(["-O", mod_str, "-o", exe_path.to_str().unwrap()])
+        .output()
+        .expect("build native args");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let f3 = dir.path.join("out_native.txt");
+    let run = Command::new(&exe_path)
+        .args([f3.to_str().unwrap(), "25", "nat"])
+        .output()
+        .expect("run native args");
+    assert_eq!(
+        run.status.code(),
+        Some(25),
+        "native stderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "nat=5.00\n");
+    assert_eq!(std::fs::read_to_string(&f3).unwrap(), "nat:50\n");
+}
+
+#[test]
+fn cli_modula2_exceptions_and_runtime_checks_flags() {
+    let dir = TempDir::new("checks");
+    let exc_mod = dir.write(
+        "ExcCli.mod",
+        "
+MODULE ExcCli;
+IMPORT M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+PROCEDURE Touch(i: INTEGER): INTEGER;
+  VAR a: ARRAY [0..3] OF INTEGER;
+BEGIN
+  a[i] := 1;
+  RETURN 10
+EXCEPT
+  IF M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = indexException) THEN
+    RETURN 42
+  END;
+  RETURN 99
+END Touch;
+BEGIN
+  HALT(Touch(10))
+END ExcCli.
+",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--jit", "-O", exc_mod.to_str().unwrap()])
+        .output()
+        .expect("exc jit");
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "exc stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let subrange_mod = dir.write(
+        "SubrangeCli.mod",
+        "
+MODULE SubrangeCli;
+TYPE Small = [1..10];
+VAR s: Small; x: INTEGER;
+BEGIN
+  x := 99;
+  s := x;
+  HALT(42)
+END SubrangeCli.
+",
+    );
+    // Default (--m2-checks) traps with exit status 1.
+    let out = Command::new(badc_bin())
+        .args(["--jit", subrange_mod.to_str().unwrap()])
+        .output()
+        .expect("checks default");
+    assert_eq!(out.status.code(), Some(1));
+
+    // --m2-no-checks skips the subrange trap and exits 42.
+    let out = Command::new(badc_bin())
+        .args(["--m2-no-checks", "--jit", subrange_mod.to_str().unwrap()])
+        .output()
+        .expect("no-checks");
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "no-checks stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn cli_modula2_mixed_c_jit_interp_and_c_owned_main() {
+    let dir = TempDir::new("mixed_all");
+
+    // 1. Modula-2 main calling a C helper under --interp and --jit -O.
+    let helper_c = dir.write(
+        "c_helper.c",
+        "int add_scaled(int a, int b) { return a * 10 + b; }\n",
+    );
+    let bridge_def = dir.write(
+        "CBridge.def",
+        "
+DEFINITION MODULE CBridge;
+PROCEDURE add_scaled(a, b: INTEGER): INTEGER;
+END CBridge.
+",
+    );
+    let m2_main = dir.write(
+        "M2Main.mod",
+        "
+MODULE M2Main;
+IMPORT CBridge, SWholeIO, STextIO;
+VAR r: INTEGER;
+BEGIN
+  r := CBridge.add_scaled(4, 7);
+  SWholeIO.WriteInt(r, 1);
+  STextIO.WriteLn;
+  HALT(r)
+END M2Main.
+",
+    );
+    for args in [
+        vec![
+            "--interp",
+            bridge_def.to_str().unwrap(),
+            m2_main.to_str().unwrap(),
+            helper_c.to_str().unwrap(),
+        ],
+        vec![
+            "--jit",
+            "-O",
+            bridge_def.to_str().unwrap(),
+            m2_main.to_str().unwrap(),
+            helper_c.to_str().unwrap(),
+        ],
+    ] {
+        let out = Command::new(badc_bin())
+            .args(&args)
+            .output()
+            .expect("m2 main + c helper");
+        assert_eq!(
+            out.status.code(),
+            Some(47),
+            "args={args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "47\n");
+    }
+
+    // 2. C main calling a Modula-2 library with BEGIN initializer and FINALLY finalizer.
+    let lib_def = dir.write(
+        "M2Lib.def",
+        "
+DEFINITION MODULE M2Lib;
+PROCEDURE Accum(x: INTEGER): INTEGER;
+END M2Lib.
+",
+    );
+    let lib_mod = dir.write(
+        "M2Lib.mod",
+        "
+IMPLEMENTATION MODULE M2Lib;
+IMPORT STextIO;
+VAR base: INTEGER;
+PROCEDURE Accum(x: INTEGER): INTEGER;
+BEGIN
+  base := base + x;
+  RETURN base
+END Accum;
+BEGIN
+  base := 30
+FINALLY
+  STextIO.WriteString('M2FIN');
+  STextIO.WriteLn
+END M2Lib.
+",
+    );
+    let c_main = dir.write(
+        "c_main.c",
+        "
+#include <stdio.h>
+extern int M2Lib__Accum(int x);
+int main(int argc, char **argv) {
+    int v = M2Lib__Accum(12);
+    printf(\"v=%d argc=%d\\n\", v, argc);
+    fflush(stdout);
+    return v;
+}
+",
+    );
+    // Single-command --interp and --jit -O with C main + Modula-2 library + CLI arg!
+    for mode in ["--interp", "--jit"] {
+        let mut args = vec![mode];
+        if mode == "--jit" {
+            args.push("-O");
+        }
+        args.push(c_main.to_str().unwrap());
+        args.push(lib_def.to_str().unwrap());
+        args.push(lib_mod.to_str().unwrap());
+        args.push("extra_arg");
+        let out = Command::new(badc_bin())
+            .args(&args)
+            .output()
+            .expect("c main + m2 lib in-process");
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "mode={mode} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "v=42 argc=2\nM2FIN\n",
+            "mode={mode} stdout mismatch"
+        );
+    }
+
+    // Single-command native link with C main + Modula-2 library.
+    let exe = dir.path.join("c_calls_m2");
+    let build = Command::new(badc_bin())
+        .args([
+            "-O",
+            c_main.to_str().unwrap(),
+            lib_def.to_str().unwrap(),
+            lib_mod.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build native c main + m2 lib");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe)
+        .arg("extra_arg")
+        .output()
+        .expect("run native c main + m2 lib");
+    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "v=42 argc=2\nM2FIN\n");
+
+    // 3. Standalone library compilation: -fsyntax-only, -S, and -c (auto-discovering M2Lib.def) + link!
+    let syn = Command::new(badc_bin())
+        .args(["-fsyntax-only", lib_mod.to_str().unwrap()])
+        .output()
+        .expect("library syntax-only");
+    assert!(
+        syn.status.success(),
+        "syntax-only stderr: {}",
+        String::from_utf8_lossy(&syn.stderr)
+    );
+    let asm_out = dir.path.join("M2Lib.s");
+    let asm = Command::new(badc_bin())
+        .args([
+            "-S",
+            lib_mod.to_str().unwrap(),
+            "-o",
+            asm_out.to_str().unwrap(),
+        ])
+        .output()
+        .expect("library -S");
+    assert!(
+        asm.status.success(),
+        "-S stderr: {}",
+        String::from_utf8_lossy(&asm.stderr)
+    );
+    assert!(!std::fs::read_to_string(&asm_out).unwrap().is_empty());
+
+    let lib_obj = dir.path.join("M2Lib.o");
+    let obj_build = Command::new(badc_bin())
+        .args([
+            "-c",
+            "-O",
+            lib_mod.to_str().unwrap(),
+            "-o",
+            lib_obj.to_str().unwrap(),
+        ])
+        .output()
+        .expect("library -c");
+    assert!(
+        obj_build.status.success(),
+        "-c stderr: {}",
+        String::from_utf8_lossy(&obj_build.stderr)
+    );
+    let exe2 = dir.path.join("c_links_m2_obj");
+    let link = Command::new(badc_bin())
+        .args([
+            "-O",
+            c_main.to_str().unwrap(),
+            lib_obj.to_str().unwrap(),
+            "-o",
+            exe2.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link c main + M2Lib.o");
+    assert!(
+        link.status.success(),
+        "link stderr: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run2 = Command::new(&exe2)
+        .arg("extra_arg")
+        .output()
+        .expect("run linked c + M2Lib.o");
+    assert_eq!(run2.status.code(), Some(42));
+    assert_eq!(
+        String::from_utf8_lossy(&run2.stdout),
+        "v=42 argc=2\nM2FIN\n"
+    );
+}
+
+#[test]
+fn cli_modula2_coroutines_and_overflow_checks_end_to_end() {
+    let dir = TempDir::new("coro_ovf");
+    let coro_mod = dir.write(
+        "CoroCli.mod",
+        "
+MODULE CoroCli;
+IMPORT COROUTINES, SYSTEM, STextIO, SWholeIO;
+
+VAR
+  m, w: COROUTINES.COROUTINE;
+  ws: ARRAY [0..16383] OF SYSTEM.LOC;
+  n: INTEGER;
+
+PROCEDURE Worker;
+BEGIN
+  n := n + 20;
+  COROUTINES.TRANSFER(w, m);
+  n := n + 22;
+  COROUTINES.TRANSFER(w, m)
+END Worker;
+
+BEGIN
+  n := 0;
+  COROUTINES.NEWCOROUTINE(Worker, SYSTEM.ADR(ws), SIZE(ws), w, 1);
+  COROUTINES.TRANSFER(m, w);
+  COROUTINES.TRANSFER(m, w);
+  SWholeIO.WriteInt(n, 1);
+  STextIO.WriteLn;
+  HALT(n)
+END CoroCli.
+",
+    );
+
+    for args in [
+        vec!["--interp", coro_mod.to_str().unwrap()],
+        vec!["--jit", "-O", coro_mod.to_str().unwrap()],
+    ] {
+        let out = Command::new(badc_bin())
+            .args(&args)
+            .output()
+            .expect("coro cli");
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "args={args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    }
+
+    let coro_exe = dir.path.join("coro_bin");
+    let build = Command::new(badc_bin())
+        .args([
+            "-O",
+            coro_mod.to_str().unwrap(),
+            "-o",
+            coro_exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build coro native");
+    assert!(
+        build.status.success(),
+        "coro native stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&coro_exe).output().expect("run coro native");
+    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+
+    let ovf_mod = dir.write(
+        "OvfCli.mod",
+        "
+MODULE OvfCli;
+VAR x: INTEGER;
+BEGIN
+  x := MAX(INTEGER);
+  x := x + 1;
+  HALT(55)
+END OvfCli.
+",
+    );
+    // Default traps overflow with exit status 1.
+    let trap = Command::new(badc_bin())
+        .args(["--jit", ovf_mod.to_str().unwrap()])
+        .output()
+        .expect("ovf default");
+    assert_eq!(trap.status.code(), Some(1));
+    // --m2-no-checks lets two's complement wrap proceed and exits 55.
+    let wrap = Command::new(badc_bin())
+        .args(["--m2-no-checks", "--jit", ovf_mod.to_str().unwrap()])
+        .output()
+        .expect("ovf no-checks");
+    assert_eq!(wrap.status.code(), Some(55));
+}
+
+#[test]
+fn cli_modula2_foreign_c_and_variadic_ffi() {
+    let dir = TempDir::new("foreign_var");
+    let var_c = dir.write(
+        "var_sum.c",
+        "
+#include <stdarg.h>
+int sum_ints(int n, ...) {
+    va_list ap;
+    int total = 0;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) {
+        total += va_arg(ap, int);
+    }
+    va_end(ap);
+    return total;
+}
+",
+    );
+    let c_def = dir.write(
+        "CPrint.def",
+        "
+DEFINITION MODULE FOR \"C\" CPrint;
+PROCEDURE printf(fmt: ARRAY OF CHAR; ...): INTEGER;
+END CPrint.
+",
+    );
+    let foreign_def = dir.write(
+        "VarSum.def",
+        "
+FOREIGN MODULE VarSum;
+PROCEDURE sum_ints(n: INTEGER; ...): INTEGER;
+END VarSum.
+",
+    );
+    let main_mod = dir.write(
+        "UseForeign.mod",
+        "
+MODULE UseForeign;
+IMPORT CPrint, VarSum;
+VAR r: INTEGER; x: REAL;
+BEGIN
+  x := 2.5;
+  r := VarSum.sum_ints(3, 10, 12, 20);
+  CPrint.printf('r=%d x=%.1f%c', r, x, 10);
+  HALT(r)
+END UseForeign.
+",
+    );
+
+    for args in [
+        vec![
+            "--interp",
+            c_def.to_str().unwrap(),
+            foreign_def.to_str().unwrap(),
+            main_mod.to_str().unwrap(),
+            var_c.to_str().unwrap(),
+        ],
+        vec![
+            "--jit",
+            "-O",
+            c_def.to_str().unwrap(),
+            foreign_def.to_str().unwrap(),
+            main_mod.to_str().unwrap(),
+            var_c.to_str().unwrap(),
+        ],
+    ] {
+        let out = Command::new(badc_bin())
+            .args(&args)
+            .output()
+            .expect("foreign var");
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "args={args:?} stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "r=42 x=2.5\n");
+    }
+
+    let exe = dir.path.join("foreign_var_bin");
+    let build = Command::new(badc_bin())
+        .args([
+            "-O",
+            c_def.to_str().unwrap(),
+            foreign_def.to_str().unwrap(),
+            main_mod.to_str().unwrap(),
+            var_c.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("build foreign var");
+    assert!(
+        build.status.success(),
+        "build stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run foreign var");
+    assert_eq!(run.status.code(), Some(42));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "r=42 x=2.5\n");
+}

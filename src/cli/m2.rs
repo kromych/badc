@@ -1,0 +1,661 @@
+use std::collections::BTreeSet;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+
+use badc::m2::{
+    CompilationUnit, Dialect, LineMap, ParseError, ParseOptions, UnitKind, analyze_modules_opt,
+    is_stdlib_module, lower_to_program_with_options, parse_with_options,
+    resolve_stdlib_modules_opt, stdlib::collect_unit_imports,
+};
+use badc::{
+    BinaryFormat, Compiler, NativeOptions, OnDemandSources, Vm, emit_native_with_options,
+    jit_run_with_options, jit_run_with_sources, parse_native_elf,
+};
+
+use super::args::Cli;
+use super::diag::{colorize_diagnostic, eprint_diagnostic, eprint_error, rendered};
+use super::inputs::{Inputs, LinkInput, StdinSource};
+use super::options::Mode;
+use super::output::{post_write_native, write_output};
+use super::paths::default_output_path;
+
+fn read_source_text(path: &Path) -> Result<String, std::io::Error> {
+    let bytes = std::fs::read(path)?;
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(s),
+        Err(e) => Ok(e.into_bytes().into_iter().map(char::from).collect()),
+    }
+}
+
+/// Distinguish a Modula-2 `DEFINITION MODULE` (or `FOREIGN MODULE`) `.def` file
+/// from a Windows PE module-definition file by inspecting its first non-comment
+/// keyword.
+pub(crate) fn is_modula2_def_file(path: &str) -> bool {
+    let Ok(text) = read_source_text(Path::new(path)) else {
+        return false;
+    };
+    let bytes = text.as_bytes();
+    let mut i = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'(' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'(' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b')' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if b == b'<' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'>') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    let rest = &text[i..];
+    for kw in ["DEFINITION", "FOREIGN"] {
+        if let Some(after) = rest.strip_prefix(kw) {
+            return after.is_empty()
+                || after.as_bytes()[0].is_ascii_whitespace()
+                || after.starts_with("(*");
+        }
+    }
+    false
+}
+
+struct LoadedUnit {
+    path: String,
+    source: String,
+    line_map: LineMap,
+    unit: CompilationUnit,
+}
+
+fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &LineMap) {
+    let tty = std::io::stderr().is_terminal();
+    for err in errors {
+        let diag = err.to_diagnostic(file, source, line_map);
+        eprintln!("{}", rendered(&diag, tty));
+    }
+}
+
+fn load_and_parse(path: &str, source: String, opts: ParseOptions) -> LoadedUnit {
+    let line_map = LineMap::new(&source);
+    match parse_with_options(&source, opts) {
+        Ok(unit) => LoadedUnit {
+            path: path.to_string(),
+            source,
+            line_map,
+            unit,
+        },
+        Err(errs) => {
+            print_m2_errors(&errs, path, &source, &line_map);
+            std::process::exit(1);
+        }
+    }
+}
+
+fn find_module_file(search_dirs: &[PathBuf], mod_name: &str, ext: &str) -> Option<PathBuf> {
+    let lower = mod_name.to_ascii_lowercase();
+    for dir in search_dirs {
+        let exact = dir.join(format!("{mod_name}.{ext}"));
+        if exact.is_file() {
+            return Some(exact);
+        }
+        if lower != mod_name {
+            let low = dir.join(format!("{lower}.{ext}"));
+            if low.is_file() {
+                return Some(low);
+            }
+        }
+    }
+    None
+}
+
+fn select_dialect(cli: &Cli, sources: &[String]) -> Dialect {
+    let mut dialect = cli.front.m2_dialect;
+    for s in sources {
+        if let Some(d) = cli.front.source_kind(s).m2_dialect() {
+            dialect = d;
+        }
+    }
+    dialect
+}
+
+pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
+    let mut m2_sources: Vec<String> = Vec::new();
+    let mut non_m2_sources: Vec<String> = Vec::new();
+    let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
+    for src in &inputs.sources {
+        if cli.front.source_kind(src).is_modula2() {
+            m2_sources.push(src.clone());
+            old_to_new.push(None);
+        } else {
+            old_to_new.push(Some(non_m2_sources.len()));
+            non_m2_sources.push(src.clone());
+        }
+    }
+    let has_c_sources = !non_m2_sources.is_empty();
+    let has_binary_inputs =
+        !inputs.objects.is_empty() || !inputs.archives.is_empty() || !inputs.shared_libs.is_empty();
+    let has_asm = non_m2_sources
+        .iter()
+        .any(|s| cli.front.source_kind(s).is_asm());
+    let has_mixed = has_c_sources || has_binary_inputs;
+
+    let in_process = matches!(cli.mode, Mode::Interp | Mode::Jit);
+    if in_process && (has_binary_inputs || has_asm) {
+        eprint_diagnostic(
+            "badc: error: mixing Modula-2 with assembly, object, archive, or library inputs requires native executable linking",
+        );
+        std::process::exit(1);
+    }
+    if has_mixed && (cli.syntax_only || cli.compile_only) {
+        eprint_diagnostic(
+            "badc: error: mixing Modula-2 with C, assembly, object, archive, or library inputs requires linking or --interp/--jit",
+        );
+        std::process::exit(1);
+    }
+    if has_mixed && !in_process && cli.mode != Mode::NativeExecutable {
+        eprint_diagnostic(
+            "badc: error: mixing Modula-2 with C, assembly, object, archive, or library inputs requires native executable linking or --interp/--jit",
+        );
+        std::process::exit(1);
+    }
+
+    let dialect = select_dialect(cli, &m2_sources);
+    let use_stdlib = !cli.front.m2_no_stdlib;
+    let parse_opts = ParseOptions {
+        dialect,
+        ..ParseOptions::default()
+    };
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: PathBuf| {
+        if !search_dirs.contains(&dir) {
+            search_dirs.push(dir);
+        }
+    };
+    for s in &m2_sources {
+        if s != "-"
+            && let Some(parent) = Path::new(s).parent()
+        {
+            let p = if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            };
+            push_dir(p);
+        }
+    }
+    for inc in &cli.front.include_paths {
+        push_dir(PathBuf::from(inc));
+    }
+
+    let mut def_units: Vec<LoadedUnit> = Vec::new();
+    let mut impl_units: Vec<LoadedUnit> = Vec::new();
+    let mut main_units: Vec<LoadedUnit> = Vec::new();
+    let mut loaded_defs: BTreeSet<String> = BTreeSet::new();
+    let mut loaded_impls: BTreeSet<String> = BTreeSet::new();
+    let mut import_queue: Vec<String> = Vec::new();
+
+    for src_path in &m2_sources {
+        let contents = if src_path == "-" {
+            stdin.read()
+        } else {
+            match read_source_text(Path::new(src_path)) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: cannot read `{src_path}`: {e}"));
+                    std::process::exit(1);
+                }
+            }
+        };
+        let loaded = load_and_parse(src_path, contents, parse_opts);
+        collect_unit_imports(&loaded.unit, &mut import_queue);
+        match &loaded.unit.kind {
+            UnitKind::Definition(dm) => {
+                loaded_defs.insert(dm.name.name.clone());
+                def_units.push(loaded);
+            }
+            UnitKind::Implementation(im) => {
+                import_queue.push(im.name.name.clone());
+                loaded_impls.insert(im.name.name.clone());
+                impl_units.push(loaded);
+            }
+            UnitKind::Program(_) => main_units.push(loaded),
+        }
+    }
+
+    // Auto-discover imported non-stdlib modules from source and `-I` directories.
+    let mut seen_imports: BTreeSet<String> = BTreeSet::new();
+    let mut q_idx = 0usize;
+    while q_idx < import_queue.len() {
+        let mod_name = import_queue[q_idx].clone();
+        q_idx += 1;
+        if !seen_imports.insert(mod_name.clone()) {
+            continue;
+        }
+        if mod_name == "SYSTEM" || mod_name == "__M2RT" {
+            continue;
+        }
+        if use_stdlib && is_stdlib_module(&mod_name) {
+            continue;
+        }
+        if !loaded_defs.contains(&mod_name)
+            && let Some(def_path) = find_module_file(&search_dirs, &mod_name, "def")
+        {
+            let path_str = def_path.to_string_lossy().into_owned();
+            let text = match read_source_text(&def_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
+                    std::process::exit(1);
+                }
+            };
+            let loaded = load_and_parse(&path_str, text, parse_opts);
+            collect_unit_imports(&loaded.unit, &mut import_queue);
+            loaded_defs.insert(mod_name.clone());
+            def_units.push(loaded);
+        }
+        if !loaded_impls.contains(&mod_name)
+            && let Some(imp_path) = find_module_file(&search_dirs, &mod_name, "mod")
+        {
+            let path_str = imp_path.to_string_lossy().into_owned();
+            let text = match read_source_text(&imp_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: cannot read `{path_str}`: {e}"));
+                    std::process::exit(1);
+                }
+            };
+            let loaded = load_and_parse(&path_str, text, parse_opts);
+            if matches!(loaded.unit.kind, UnitKind::Implementation(_)) {
+                collect_unit_imports(&loaded.unit, &mut import_queue);
+                loaded_impls.insert(mod_name.clone());
+                impl_units.push(loaded);
+            }
+        }
+    }
+
+    if main_units.len() > 1 {
+        eprint_diagnostic(format!(
+            "badc: error: expected at most one program MODULE, found {}",
+            main_units.len()
+        ));
+        std::process::exit(1);
+    }
+    let main_loaded = main_units.pop();
+    if main_loaded.is_none() && !cli.syntax_only && !cli.compile_only && !has_mixed {
+        eprint_diagnostic(
+            "badc: error: no program MODULE found (provide a program MODULE, a C input defining main, or -c / -S / -fsyntax-only)",
+        );
+        std::process::exit(1);
+    }
+    let primary_path = main_loaded
+        .as_ref()
+        .or_else(|| impl_units.first())
+        .or_else(|| def_units.first())
+        .map(|u| u.path.clone())
+        .unwrap_or_else(|| String::from("<modula2>"));
+
+    let raw_defs: Vec<CompilationUnit> = def_units.iter().map(|u| u.unit.clone()).collect();
+    let raw_impls: Vec<CompilationUnit> = impl_units.iter().map(|u| u.unit.clone()).collect();
+    let main_unit_ref = main_loaded.as_ref().map(|m| &m.unit);
+    let (std_defs, std_impls) = if use_stdlib {
+        match resolve_stdlib_modules_opt(&raw_defs, &raw_impls, main_unit_ref) {
+            Ok(pair) => pair,
+            Err(errs) => {
+                let empty_map = LineMap::new("");
+                print_m2_errors(&errs, "<stdlib>", "", &empty_map);
+                std::process::exit(1);
+            }
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let mut def_refs: Vec<&CompilationUnit> = Vec::with_capacity(std_defs.len() + def_units.len());
+    for u in &std_defs {
+        def_refs.push(u);
+    }
+    for u in &def_units {
+        def_refs.push(&u.unit);
+    }
+    let mut impl_refs: Vec<&CompilationUnit> =
+        Vec::with_capacity(std_impls.len() + impl_units.len());
+    for u in &std_impls {
+        impl_refs.push(u);
+    }
+    for u in &impl_units {
+        impl_refs.push(&u.unit);
+    }
+
+    let typed = match analyze_modules_opt(&def_refs, &impl_refs, main_unit_ref) {
+        Ok(t) => t,
+        Err(errs) => {
+            if let Some(u) = main_loaded
+                .as_ref()
+                .or_else(|| impl_units.first())
+                .or_else(|| def_units.first())
+            {
+                print_m2_errors(&errs, &u.path, &u.source, &u.line_map);
+            } else {
+                let empty_map = LineMap::new("");
+                print_m2_errors(&errs, &primary_path, "", &empty_map);
+            }
+            std::process::exit(1);
+        }
+    };
+
+    if cli.syntax_only {
+        return;
+    }
+
+    let program = lower_to_program_with_options(&typed, cli.target, !cli.front.m2_no_checks);
+
+    let argv0 = main_loaded
+        .as_ref()
+        .map(|m| m.path.clone())
+        .or_else(|| non_m2_sources.first().cloned())
+        .unwrap_or_else(|| primary_path.clone());
+    let mut prog_args: Vec<String> = vec![argv0];
+    if inputs.prog_args_start < cli.positional.len() {
+        prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
+    }
+
+    if in_process {
+        let (primary_prog, extra_progs) = if non_m2_sources.is_empty() {
+            (program, Vec::new())
+        } else {
+            let run_macro = match cli.mode {
+                Mode::Jit => "__BADC_JIT__",
+                _ => "__BADC_INTERP__",
+            };
+            let stderr_is_tty = std::io::stderr().is_terminal();
+            let mut all_progs = vec![program];
+            for c_path in &non_m2_sources {
+                let contents = if c_path == "-" {
+                    stdin.read()
+                } else {
+                    match std::fs::read_to_string(c_path) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprint_diagnostic(format!("badc: error: cannot read `{c_path}`: {e}"));
+                            std::process::exit(1);
+                        }
+                    }
+                };
+                let base_opts = cli.front.compile_options(c_path);
+                let mut defines = vec![(run_macro.to_string(), "1".to_string())];
+                defines.extend(base_opts.defines.iter().cloned());
+                let copts = base_opts
+                    .with_defines(defines)
+                    .with_no_entry_point(true)
+                    .with_track_includes(cli.front.show_includes);
+                let compiler = Compiler::with_options(contents, cli.target, copts);
+                let c_prog = match compiler.compile() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprint_error("", &e);
+                        std::process::exit(1);
+                    }
+                };
+                for line in &c_prog.notes {
+                    eprintln!("{}", colorize_diagnostic(line, stderr_is_tty));
+                }
+                for d in &c_prog.warnings {
+                    eprintln!("{}", rendered(d, stderr_is_tty));
+                }
+                if c_prog
+                    .warnings
+                    .iter()
+                    .any(|d| d.level == badc::diag::Level::Error)
+                {
+                    eprint_diagnostic("badc: error: warnings treated as errors");
+                    std::process::exit(1);
+                }
+                all_progs.push(c_prog);
+            }
+            let mut entry_prog = None;
+            let mut extras = Vec::new();
+            for p in all_progs {
+                if p.entry_name.is_some() {
+                    if entry_prog.is_some() {
+                        eprint_diagnostic(
+                            "badc: error: multiple main() definitions across C and Modula-2 inputs",
+                        );
+                        std::process::exit(1);
+                    }
+                    entry_prog = Some(p);
+                } else {
+                    extras.push(p);
+                }
+            }
+            let Some(primary) = entry_prog else {
+                eprint_diagnostic(
+                    "badc: error: no main() entry point defined across C and Modula-2 inputs",
+                );
+                std::process::exit(1);
+            };
+            (primary, extras)
+        };
+
+        let make_sources = |target: badc::Target, extras: Vec<badc::Program>| {
+            let run_macro = match cli.mode {
+                Mode::Jit => "__BADC_JIT__",
+                _ => "__BADC_INTERP__",
+            };
+            let base = super::native_link::embedded_compile_options(cli, "on-demand.c");
+            let mut defines = vec![(run_macro.to_string(), "1".to_string())];
+            defines.extend(base.defines.iter().cloned());
+            OnDemandSources::new(target, base.with_defines(defines))
+                .with_required(cli.link.required.clone())
+                .with_programs(extras)
+        };
+
+        if cli.mode == Mode::Interp {
+            let mut vm = if extra_progs.is_empty() {
+                Vm::new(primary_prog).with_args(prog_args)
+            } else {
+                let sources = make_sources(primary_prog.target, extra_progs);
+                Vm::with_sources(primary_prog, badc::StdHost::default(), &sources)
+                    .with_args(prog_args)
+            };
+            if cli.track_pointers {
+                vm = vm.with_pointer_tracking();
+            }
+            if cli.trace {
+                vm = vm.with_trace();
+            }
+            match vm.run() {
+                Ok(res) => {
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                    let _ = std::io::stderr().flush();
+                    std::process::exit(res as i32);
+                }
+                Err(e) => {
+                    eprint_diagnostic(e);
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        let mut jit_opts = NativeOptions::new()
+            .with_inline_cap(cli.codegen.inline_cap)
+            .with_diag(cli.front.diag.clone());
+        jit_opts.fixed_regs = cli.codegen.fixed_regs;
+        jit_opts.frame_larger_than = cli.codegen.frame_larger_than;
+        jit_opts.dump_ssa = cli.codegen.dump_ssa;
+        if cli.codegen.verify_ssa {
+            jit_opts = jit_opts.with_verify_ssa();
+        }
+        if cli.front.optimize {
+            jit_opts = jit_opts.with_optimize();
+        }
+        let tty = std::io::stderr().is_terminal();
+        let mut report = |d: &badc::diag::Diagnostic| {
+            eprintln!("{}", rendered(d, tty));
+        };
+        let res = if extra_progs.is_empty() {
+            jit_run_with_options(&primary_prog, &prog_args, jit_opts, &mut report)
+        } else {
+            let sources = make_sources(badc::Target::host(), extra_progs);
+            jit_run_with_sources(&primary_prog, &prog_args, jit_opts, &sources, &mut report)
+        };
+        match res {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprint_diagnostic(e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if cli.compile_only {
+        let mut reloc_opts =
+            cli.codegen
+                .relocatable_options(cli.front.optimize, true, &cli.front.diag);
+        reloc_opts.listing = cli.assembly;
+        let bytes = match badc::emit_native_reporting(program, cli.target, reloc_opts, None) {
+            Ok(emit) => {
+                if cli.assembly {
+                    emit.listing.into_bytes()
+                } else {
+                    emit.image
+                }
+            }
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        };
+        let ext = if cli.assembly { "s" } else { "o" };
+        if let Some(out) = cli.output_path.as_deref() {
+            if cli.assembly && out == Path::new("-") {
+                use std::io::Write;
+                if let Err(e) = std::io::stdout().write_all(&bytes) {
+                    eprint_diagnostic(format!("badc: error: failed to write the listing: {e}"));
+                    std::process::exit(1);
+                }
+                return;
+            }
+            write_output(out, &bytes, cli.target, cli.quiet, false);
+        } else {
+            let out = Path::new(&primary_path)
+                .with_extension(ext)
+                .file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| Path::new(&primary_path).with_extension(ext));
+            write_output(&out, &bytes, cli.target, cli.quiet, false);
+        }
+        return;
+    }
+
+    if cli.mode == Mode::NativeExecutable {
+        if has_mixed || cli.target.binary_format() == BinaryFormat::Pe {
+            let placed =
+                cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
+            let reloc_opts =
+                cli.codegen
+                    .relocatable_options(cli.front.optimize, !placed, &cli.front.diag);
+            let bytes = match emit_native_with_options(&program, cli.target, reloc_opts) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: {e}"));
+                    std::process::exit(1);
+                }
+            };
+            let mut m2_obj = match parse_native_elf(&bytes) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: error: parse Modula-2 object: {e}"));
+                    std::process::exit(1);
+                }
+            };
+            m2_obj.source = primary_path.clone();
+
+            let mut remapped = Vec::with_capacity(inputs.ordered.len());
+            for item in core::mem::take(&mut inputs.ordered) {
+                match item {
+                    LinkInput::Source(old_idx) => {
+                        if let Some(new_idx) = old_to_new.get(old_idx).copied().flatten() {
+                            remapped.push(LinkInput::Source(new_idx));
+                        }
+                    }
+                    other => remapped.push(other),
+                }
+            }
+            let default_stem = main_loaded
+                .as_ref()
+                .map(|m| m.path.clone())
+                .or_else(|| non_m2_sources.first().cloned())
+                .unwrap_or_else(|| primary_path.clone());
+            inputs.sources = non_m2_sources;
+            inputs.ordered = remapped;
+            super::native_link::link_image_with_prebuilt(
+                cli,
+                inputs,
+                stdin,
+                vec![m2_obj],
+                Some(&default_stem),
+            );
+            return;
+        }
+
+        let mut opts = NativeOptions::new()
+            .with_inline_cap(cli.codegen.inline_cap)
+            .with_diag(cli.front.diag.clone());
+        opts.fixed_regs = cli.codegen.fixed_regs;
+        opts.frame_larger_than = cli.codegen.frame_larger_than;
+        opts.dump_ssa = cli.codegen.dump_ssa;
+        if cli.codegen.verify_ssa {
+            opts = opts.with_verify_ssa();
+        }
+        if cli.front.optimize {
+            opts = opts.with_optimize();
+        }
+
+        let bytes = match emit_native_with_options(&program, cli.target, opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        };
+
+        let out = cli
+            .output_path
+            .clone()
+            .unwrap_or_else(|| default_output_path(&primary_path, cli.target, cli.mode));
+        write_output(&out, &bytes, cli.target, cli.quiet, true);
+        post_write_native(&out, cli.target, &cli.front.diag, cli.quiet);
+        return;
+    }
+
+    eprint_diagnostic(format!(
+        "badc: error: mode {} is not supported for Modula-2 inputs",
+        cli.mode.flag_name()
+    ));
+    std::process::exit(1);
+}

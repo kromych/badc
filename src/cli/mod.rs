@@ -26,6 +26,8 @@ mod diag;
 mod driver;
 mod dump;
 mod inputs;
+#[cfg(feature = "modula2")]
+mod m2;
 mod native_link;
 mod objects;
 mod options;

@@ -527,6 +527,10 @@ impl Inputs {
             let kind = match ext {
                 _ if a == "-" || cli.front.languages.contains_key(a) => InputKind::Source,
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
+                #[cfg(feature = "modula2")]
+                "mod" => InputKind::Source,
+                #[cfg(feature = "modula2")]
+                "def" if super::m2::is_modula2_def_file(a) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,

@@ -163,6 +163,12 @@ pub(crate) struct FrontEnd {
     /// report, resolved by the driver from `SOURCE_DATE_EPOCH` or the
     /// clock once per invocation.
     pub(crate) translation_time: Option<i64>,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_dialect: badc::m2::Dialect,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_stdlib: bool,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_checks: bool,
 }
 
 /// Code-generation options for the native emitters.
@@ -834,13 +840,40 @@ fn selector(sel: &str, arg: &str) -> Result<Option<badc::diag::Selector>, ParseE
 /// what to write and what to exit with.
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
+    #[cfg(feature = "modula2")]
+    let is_m2_arg = |a: &str| {
+        !a.starts_with('-')
+            && match std::path::Path::new(a).extension().and_then(|s| s.to_str()) {
+                Some("mod") => true,
+                Some("def") => super::m2::is_modula2_def_file(a),
+                _ => false,
+            }
+    };
+    #[cfg(feature = "modula2")]
+    let has_m2_input = argv
+        .iter()
+        .skip(1)
+        .take_while(|a| a.as_str() != "--")
+        .any(|a| is_m2_arg(a));
     let mut iter = argv.into_iter().peekable();
     p.positional.push(iter.next().unwrap_or_default());
     while let Some(arg) = iter.next() {
         // A `--jit` / `--interp` program takes everything after its input,
         // as `tcc -run` does, and `--` ends badc's arguments in any mode.
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
-        if arg == "--" || (runs && p.positional.len() > 1) {
+        #[cfg(feature = "modula2")]
+        let more_m2_input = has_m2_input
+            && !arg.starts_with('-')
+            && (is_m2_arg(&arg)
+                || matches!(
+                    std::path::Path::new(&arg)
+                        .extension()
+                        .and_then(|s| s.to_str()),
+                    Some("c" | "i")
+                ));
+        #[cfg(not(feature = "modula2"))]
+        let more_m2_input = false;
+        if arg == "--" || (runs && p.positional.len() > 1 && !more_m2_input) {
             if arg != "--" {
                 p.program_args_from = Some(p.positional.len());
                 p.positional.push(arg);
@@ -1006,6 +1039,14 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "cpp-output" => SourceKind::C { preprocessed: true },
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
+        #[cfg(feature = "modula2")]
+        "modula2" | "m2" | "modula2-iso" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Iso),
+        },
+        #[cfg(feature = "modula2")]
+        "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        },
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1850,6 +1891,23 @@ impl Parser {
             s if s.starts_with("--target=") => {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=iso" => self.front.m2_dialect = badc::m2::Dialect::Iso,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
+            #[cfg(feature = "modula2")]
+            s if s.starts_with("--m2-dialect=") => {
+                return Err(ParseError::diag(format!(
+                    "badc: error: unknown Modula-2 dialect `{}` (expected `iso` or `pim`)",
+                    &s["--m2-dialect=".len()..]
+                )));
+            }
+            #[cfg(feature = "modula2")]
+            "--m2-no-stdlib" => self.front.m2_no_stdlib = true,
+            #[cfg(feature = "modula2")]
+            "--m2-checks" => self.front.m2_no_checks = false,
+            #[cfg(feature = "modula2")]
+            "--m2-no-checks" => self.front.m2_no_checks = true,
             // The x86 code-mode selectors. `-m16` and `-m32` both put
             // the object out as ELFCLASS32 / EM_386; the encoding mode
             // itself comes from `.code16` / `.code32` in the source.

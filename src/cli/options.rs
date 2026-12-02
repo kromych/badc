@@ -88,8 +88,16 @@ impl Mode {
 /// preprocessor run first; `.s` is assembler taken verbatim.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceKind {
-    C { preprocessed: bool },
-    Asm { preprocess: bool },
+    C {
+        preprocessed: bool,
+    },
+    Asm {
+        preprocess: bool,
+    },
+    #[cfg(feature = "modula2")]
+    Modula2 {
+        dialect: Option<badc::m2::Dialect>,
+    },
 }
 
 impl SourceKind {
@@ -102,6 +110,8 @@ impl SourceKind {
             "i" => SourceKind::C { preprocessed: true },
             "s" => SourceKind::Asm { preprocess: false },
             "S" | "sx" => SourceKind::Asm { preprocess: true },
+            #[cfg(feature = "modula2")]
+            "mod" | "def" => SourceKind::Modula2 { dialect: None },
             _ => SourceKind::C {
                 preprocessed: false,
             },
@@ -114,6 +124,19 @@ impl SourceKind {
 
     pub(crate) fn is_preprocessed(self) -> bool {
         matches!(self, SourceKind::C { preprocessed: true })
+    }
+
+    #[cfg(feature = "modula2")]
+    pub(crate) fn is_modula2(self) -> bool {
+        matches!(self, SourceKind::Modula2 { .. })
+    }
+
+    #[cfg(feature = "modula2")]
+    pub(crate) fn m2_dialect(self) -> Option<badc::m2::Dialect> {
+        match self {
+            SourceKind::Modula2 { dialect } => dialect,
+            _ => None,
+        }
     }
 }
 

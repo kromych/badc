@@ -347,6 +347,31 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The Q = 1 trn1 / trn2 rows take 2D (the database's lack it), the scalar
+/// saturating rows place their fixed size in `sz`, and the vector usdot's
+/// second source is the first's arrangement. The words are the assembler's.
+#[test]
+fn trn_saturating_and_usdot_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let d3 = [v(1, 3, true), v(2, 3, true), v(3, 3, true)];
+    assert_eq!(enc("trn1", &d3), 0x4EC3_2841);
+    assert_eq!(enc("trn2", &d3), 0x4EC3_6841);
+    let b = |num| Opnd::VScalar { num, size: 0 };
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    assert_eq!(enc("sqadd", &[b(1), b(2), b(3)]), 0x5E23_0C41);
+    assert_eq!(enc("uqsub", &[h(1), h(2), h(3)]), 0x7E63_2C41);
+    assert_eq!(enc("sqabs", &[d(1), d(2)]), 0x5EE0_7841);
+    let dot = [v(1, 2, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("usdot", &dot), 0x0E83_9C41);
+    let sp = Opnd::Mem {
+        base: 31,
+        off: -32,
+        pre: true,
+    };
+    assert_eq!(enc("stp", &[Opnd::QReg(1), Opnd::QReg(2), sp]), 0xADBF_0BE1);
+}
+
 /// The SIMD&FP register pairs and the dot products by a group element. The
 /// words are the assembler's.
 #[test]

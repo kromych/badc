@@ -557,6 +557,11 @@ for _m, _op in (('sqdmlal', '0011'), ('sqdmlsl', '0111')):
 for _m, _q in (('bfmlalb', '0'), ('bfmlalt', '1')):
     DB_FIXES[(f'{_m} Vx.4S, Vn.8H, Vm.H[#idx]', f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|1|Rn|Rx')] = (
         None, f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|0|Rn|Rx')
+# The vector usdot rows name the second source `Vm.tb`, with no pair list:
+# it is the first source's arrangement.
+for _q, _a, _b in (('0', '2S', '8B'), ('1', '4S', '16B')):
+    DB_FIXES[(f'usdot Vx.{_a}, Vn.{_b}, Vm.tb', f'0{_q}001110|10|0|Rm|10011|1|Rn|Rx')] = (
+        f'usdot Vx.{_a}, Vn.{_b}, Vm.{_b}', None)
 # The vector sqdmull rows are shipped with sqdmulh's opcode (10110 1, not
 # 11010 0).
 DB_FIXES[('sqdmull Vd.ta, Vn.tb, Vm.tb', '00001110|sz|1|Rm|10110|1|Rn|Rd')] = (
@@ -1387,8 +1392,10 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     elif t_ops or tb_ops:
         return ('residual', 'a .t operand without an sz field')
     if asimd and 'sz' in fl and 'sz' not in consumed and not t_ops and not tb_ops:
-        # Fixed arrangements of one element size over an sz field: the size.
-        vsizes = {int(m.group(1)) for o in ops if (m := re.fullmatch(r'Vec\((\d), \w+\)', o))}
+        # Fixed arrangements or scalar registers of one element size over an
+        # sz field: the size.
+        vsizes = {int(m.group(2)) for o in ops
+                  if (m := re.fullmatch(r'(Vec|Fpr)\((\d)(, \w+)?\)', o))}
         width, shift = fl['sz']
         if len(vsizes) == 1 and width == 2:
             base |= vsizes.pop() << shift
@@ -1437,6 +1444,14 @@ def fix_long_indexed(inst, op):
     return inst, op
 
 
+# Rows whose arrangement list leaves out one the instruction takes, by row:
+# the Q = 1 trn1 / trn2 rows lack 2D.
+ARR_FIXES = {
+    (f'{_m} Vd.t, Vn.t, Vm.t', f'01001110|sz|0|Rm|0{_op}|0|Rn|Rd'): '16B 8H 4S 2D'
+    for _m, _op in (('trn1', '0101'), ('trn2', '1101'))
+}
+
+
 def fix_lane1(inst):
     """The one-register lane rows are shipped as an element (`ld1 Vx.B[#idx]`);
     the lane is written `{Vx.B}[i]`, a list."""
@@ -1464,7 +1479,8 @@ def load_rows(db):
             inst, op = it['inst'], it['op']
             # The vector-length and element-count rows read the GP model.
             sve = not gp and not asimd and not SVE_SCALAR_ROW(inst)
-            meta = {'sve': sve, 'asimd': asimd, 't': SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
+            meta = {'sve': sve, 'asimd': asimd,
+                    't': ARR_FIXES.get((inst, op)) or SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
                     'ta': it.get('ta'), 'tb': it.get('tb'), 'tatb': it.get('ta.tb')}
             if inst in EXCLUDED_ROWS or UNDEFINED_ROW(inst):
                 continue

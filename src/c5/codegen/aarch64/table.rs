@@ -710,17 +710,6 @@ fn fp_ldst_reg(mnem: &str, rt: &Opnd) -> Option<(u8, u32, u32, u32)> {
     })
 }
 
-/// Register number and `opc` selector (s 0, d 1, q 2) of a SIMD register-pair
-/// transfer operand; `None` for a non-FP operand.
-fn fp_pair_reg(o: &Opnd) -> Option<(u8, u8)> {
-    Some(match *o {
-        Opnd::VReg { num, is_d: false } => (num, 0),
-        Opnd::VReg { num, is_d: true } => (num, 1),
-        Opnd::QReg(num) => (num, 2),
-        _ => return None,
-    })
-}
-
 /// Encode one A64 instruction to its 32-bit word. Operand order is the written
 /// (assembly) order. `OptLsl` slots may be omitted by the caller (a missing
 /// trailing shift defaults to 0). An operand list the hand-written forms
@@ -1058,44 +1047,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // The mixed-sign dot product `usdot Vd.2s|4s, Vn.8b|16b, Vm.8b|16b`, and by
-    // element `Vm.4b[i]` (an s element, H:L the index, M Vm's high bit).
-    if mnemonic == "usdot"
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: 2,
-                q,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: 0,
-                q: q1,
-            },
-            m,
-        ] = *ops
-        && q == q1
-    {
-        let word = match m {
-            Opnd::VecReg {
-                num: rm,
-                size: 0,
-                q: q2,
-            } if q2 == q => 0x0E80_9C00 | (u32::from(rm) << 16),
-            Opnd::VecElem {
-                num: rm,
-                size: 2,
-                index: i @ 0..=3,
-            } => {
-                0x0F80_F000
-                    | (u32::from(i & 1) << 21)
-                    | (u32::from(rm) << 16)
-                    | (u32::from(i >> 1) << 11)
-            }
-            _ => return Err(String::from("inline asm: bad `usdot` operands")),
-        };
-        return Ok(word | (u32::from(q) << 30) | (u32::from(rn) << 5) | u32::from(rd));
-    }
     // The reciprocal exponent `frecpx Rd, Rn`, scalar only: sz (bit 22)
     // selects the d view.
     if mnemonic == "frecpx"
@@ -1116,9 +1067,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     let three_same = match mnemonic {
         "add" => Some((0x0E20_8400u32, 0u32, 0u8, 3u8, Some(3u8))),
         "sub" => Some((0x0E20_8400, 1, 0, 3, Some(3))),
-        "sqadd" => Some((0x0E20_0C00, 0, 0, 3, Some(2))),
-        "uqadd" => Some((0x0E20_0C00, 1, 0, 3, Some(2))),
-        "uqsub" => Some((0x0E20_2C00, 1, 0, 3, Some(2))),
         _ => None,
     };
     if let Some((op_base, u, _, _, Some(lo))) = three_same
@@ -1180,104 +1128,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD register-pair load/store `<ldp|stp> <St1|Dt1|Qt1>, <t2>, [Xn|SP..]`.
-    // `opc` selects the register view and the scale (4 << opc); the addressing
-    // mode sits at bit 23 (post-index 1, signed offset 2, pre-index 3) and the
-    // load bit at 22. Byte-identical to GNU as: `ldp q0, q1, [x2, #16]` is
-    // 0xAD408440 and `stp d2, d3, [x2, #-16]!` is 0x6DBF0C42.
-    if let ("ldp" | "stp", [t1, t2, mem, rest @ ..]) = (mnemonic, ops)
-        && let Some((rt, opc)) = fp_pair_reg(t1)
-        && let Some((rt2, opc2)) = fp_pair_reg(t2)
-    {
-        if opc != opc2 {
-            return Err(String::from("inline asm: register-pair widths differ"));
-        }
-        let (rn, off, mode) = match (mem, rest) {
-            (
-                Opnd::Mem {
-                    base,
-                    off,
-                    pre: true,
-                },
-                [],
-            ) => (*base, *off, 3u32),
-            (
-                Opnd::Mem {
-                    base,
-                    off: 0,
-                    pre: false,
-                },
-                [Opnd::Imm(n)],
-            ) => (*base, *n, 1),
-            (
-                Opnd::Mem {
-                    base,
-                    off,
-                    pre: false,
-                },
-                [],
-            ) => (*base, *off, 2),
-            _ => {
-                return Err(format!(
-                    "inline asm: no A64 encoding for `{mnemonic}` with these operands"
-                ));
-            }
-        };
-        let scale = 4i64 << opc;
-        if off % scale != 0 || !(-64..=63).contains(&(off / scale)) {
-            return Err(format!(
-                "inline asm: `{mnemonic}` offset {off} is not a signed 7-bit multiple of {scale}"
-            ));
-        }
-        let imm7 = ((off / scale) as u32) & 0x7F;
-        let load = u32::from(mnemonic == "ldp");
-        return Ok(0x2C00_0000
-            | ((opc as u32) << 30)
-            | (mode << 23)
-            | (load << 22)
-            | (imm7 << 15)
-            | ((rt2 as u32) << 10)
-            | ((rn as u32) << 5)
-            | (rt as u32));
-    }
-    // SIMD permute `<trn1|trn2> Vd.T, Vn.T, Vm.T`, one
-    // arrangement. size at bit 22, Q at 30; each op's base word carries its
-    // opcode. The .1d arrangement (size 3 without Q) is reserved.
-    if let Some(base) = match mnemonic {
-        "trn1" => Some(0x0E00_2800),
-        "trn2" => Some(0x0E00_6800),
-        _ => None,
-    } && let [
-        Opnd::VecReg { num: rd, size, q },
-        Opnd::VecReg {
-            num: rn,
-            size: s1,
-            q: q1,
-        },
-        Opnd::VecReg {
-            num: rm,
-            size: s2,
-            q: q2,
-        },
-    ] = *ops
-    {
-        if size != s1 || size != s2 || q != q1 || q != q2 {
-            return Err(String::from(
-                "inline asm: vector permute arrangements differ",
-            ));
-        }
-        if size == 3 && !q {
-            return Err(String::from(
-                "inline asm: vector permute .1d is reserved (use .2d)",
-            ));
-        }
-        return Ok(base
-            | (if q { 1u32 << 30 } else { 0 })
-            | ((size as u32) << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
     // SIMD shift left long by the element width `shll{2} Vd.<Ta>, Vn.<Tb>,
     // #esize`: size (bit 22) is the source element, the destination one size
     // wider and 128-bit; the `2` form reads the source's upper half.
@@ -1304,63 +1154,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (u32::from(ss) << 22)
             | (u32::from(rn) << 5)
             | u32::from(rd));
-    }
-    // SIMD two-register misc (one source): the saturating sqabs/sqneg and
-    // suqadd/usqadd. Each base word bakes U and the opcode; `lo..=hi` bounds
-    // the element size, and the last entry is the smallest size of the
-    // scalar form.
-    let misc = match mnemonic {
-        "sqabs" => Some((0x0E20_7800, 0, 3, Some(3))),
-        "sqneg" => Some((0x2E20_7800, 0, 3, Some(3))),
-        "suqadd" => Some((0x0E20_3800, 0, 3, Some(0))),
-        "usqadd" => Some((0x2E20_3800, 0, 3, Some(0))),
-        _ => None,
-    };
-    // The scalar form `Rd, Rn` over the s or d view (bits 30 and 28 set), from
-    // the element size `scalar` up, where the instruction has one.
-    if let Some((base, _, _, Some(lo))) = misc
-        && let [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::VReg { num: rn, is_d: b },
-        ] = *ops
-        && is_d == b
-    {
-        let size = if is_d { 3u32 } else { 2 };
-        if size < lo as u32 {
-            return Err(format!("inline asm: `{mnemonic}` has no s-register form"));
-        }
-        return Ok(base | 0x5000_0000 | (size << 22) | ((rn as u32) << 5) | (rd as u32));
-    }
-    if let Some((base, lo, hi, _)) = misc
-        && let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-        ] = *ops
-    {
-        if size != s1 || q != q1 {
-            return Err(String::from(
-                "inline asm: vector 1-source arrangements differ",
-            ));
-        }
-        if size < lo || size > hi {
-            return Err(String::from(
-                "inline asm: element size invalid for this vector op",
-            ));
-        }
-        if size == 3 && !q {
-            return Err(String::from(
-                "inline asm: .1d arrangement is reserved (use .2d)",
-            ));
-        }
-        return Ok(base
-            | (if q { 1u32 << 30 } else { 0 })
-            | ((size as u32) << 22)
-            | ((rn as u32) << 5)
-            | (rd as u32));
     }
     // SIMD element to GP register, zero-extended: `umov Rd, Vn.T[i]`, also
     // spelled `mov`. imm5 = (index << (size+1)) | (1<<size) carries element

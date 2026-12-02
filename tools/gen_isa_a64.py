@@ -737,8 +737,8 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     logm = re.match(r'(?:LogicalImm|ImmLogical)\((\w+), ([01])\)', im or '')
     widem = re.match(r'ImmWide(?:Inv)?\((\w+), (\w+), ([01])\)', im or '')
     # `ImmBFM(immr, imms)` tags the base bfm/ubfm/sbfm, whose two immediates are
-    # the raw immr/imms fields (unlike the ImmBFX/ImmBFIZ aliases, whose written
-    # lsb/width are value-transformed and stay unexpressible).
+    # the raw immr/imms fields; the aliases' written lsb / width are the
+    # `Bitfield` field's.
     bfmm = re.match(r'ImmBFM\(', im or '')
     i, rd_width, width, sp = 0, None, None, 0
     t_ops, tb_ops = [], []
@@ -1239,6 +1239,19 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 return ('residual', 'FP immediate fields')
             ops.append('FImm8')
             i += 1
+            continue
+        if t == '#lsb' and i + 1 < len(toks) and toks[i + 1] == '#width' and \
+                fl.get('immr') == (6, 16) and fl.get('imms') == (6, 10):
+            # A bitfield alias of the bfm family: the written lsb and width
+            # become immr and imms, by whether it inserts or extracts.
+            insert = heads[0] in ('bfi', 'bfc', 'sbfiz', 'ubfiz')
+            if not insert and heads[0] not in ('bfxil', 'sbfx', 'ubfx'):
+                return ('residual', 'an lsb / width pair of no bitfield alias')
+            consumed.update(('immr', 'imms'))
+            ops += ['Imm', 'Imm']
+            fields.append(f'Bitfield {{ op: {i}, insert: {"true" if insert else "false"}, '
+                          f'wide: {"true" if base >> 31 else "false"} }}')
+            i += 2
             continue
         if asimd and t == '#fbits' and (
                 fm := re.fullmatch(r'ASimdFBitsScaleImm\(fbits, (32|64)\)', im)):

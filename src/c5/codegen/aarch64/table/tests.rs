@@ -347,6 +347,21 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The bitfield aliases of the bfm family: an extract's immr = lsb and imms
+/// = lsb + width - 1, an insert's immr = -lsb modulo the register size and
+/// imms = width - 1, the field within the register. The words are the
+/// assembler's.
+#[test]
+fn bitfield_aliases_encode_as_the_assembler_does() {
+    let imm = Opnd::Imm;
+    assert_eq!(enc("ubfx", &[w(1), w(2), imm(4), imm(8)]), 0x5304_2C41);
+    assert_eq!(enc("sbfiz", &[x(1), x(2), imm(60), imm(4)]), 0x9344_0C41);
+    assert_eq!(enc("bfi", &[w(1), w(2), imm(0), imm(32)]), 0x3300_7C41);
+    assert_eq!(enc("bfxil", &[x(1), x(2), imm(63), imm(1)]), 0xB37F_FC41);
+    assert_eq!(enc("bfc", &[w(1), imm(8), imm(4)]), 0x3318_0FE1);
+    assert!(encode("ubfx", &[w(1), w(2), imm(30), imm(4)]).is_err());
+}
+
 /// `ins` and its `mov` spelling between elements (the source index in imm4,
 /// above as many zeros as the element size), `frecpx` (the database's rows
 /// carry a second source) and `sm3tt2b` (its element written `Vm.4[i]`).
@@ -3897,6 +3912,7 @@ mod differential {
             | Field::ImmIsElems { op, .. }
             | Field::ElemIndexIs { op, .. }
             | Field::FBitsScale { op, .. }
+            | Field::Bitfield { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
@@ -3964,6 +3980,13 @@ mod differential {
                 2 => alloc::vec![None, lsl(8), lsl(24)],
                 _ => alloc::vec![None],
             };
+        }
+        // A bitfield alias's width slot follows its lsb slot.
+        if f.fields
+            .iter()
+            .any(|fl| matches!(*fl, Field::Bitfield { op, .. } if op as usize + 1 == idx))
+        {
+            return [1i64, 8, 16].iter().map(|&v| imm(v)).collect();
         }
         // The add/sub-immediate shift slot is named by its value field, not by
         // a field of its own.
@@ -4111,6 +4134,7 @@ mod differential {
             Some(Field::ModImm { .. }) => alloc::vec![imm(0x5A), imm(0), imm(0xFF)],
             Some(Field::ElemIndexIs { index, .. }) => alloc::vec![imm(i64::from(index))],
             Some(Field::FBitsScale { max, .. }) => alloc::vec![imm(1), imm(i64::from(max))],
+            Some(Field::Bitfield { .. }) => [0i64, 4, 8].iter().map(|&v| imm(v)).collect(),
             Some(Field::ImmIsElems { vop, count, .. }) => {
                 alloc::vec![imm(i64::from(count) << sz[vop as usize])]
             }

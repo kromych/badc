@@ -209,6 +209,11 @@ pub(crate) enum Field {
     },
     /// An element index the form fixes (`fmov Vd.D[1], Xn`).
     ElemIndexIs { op: u8, index: u8 },
+    /// A bitfield alias's written `#lsb, #width` (operands `op` and `op + 1`)
+    /// as the bfm family's immr (bit 16) and imms (bit 10): an extract keeps
+    /// immr = lsb, imms = lsb + width - 1; an insert sets immr = -lsb modulo
+    /// the register size (64 when `wide`), imms = width - 1.
+    Bitfield { op: u8, insert: bool, wide: bool },
     /// The fraction bits of a fixed-point conversion between a general and
     /// an FP register, 1 to `max`, as `scale` (bits 10..15) = 64 - fbits.
     FBitsScale { op: u8, max: u8 },
@@ -882,45 +887,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     {
         return Ok(0x2A00_03E0 | ((rn as u32) << 16) | (rd as u32));
     }
-    // Bitfield extract / insert aliases of sbfm/bfm/ubfm: the written
-    // `Xd, Xn, #lsb, #width` becomes immr/imms. Extract (ubfx/sbfx/bfxil) keeps
-    // immr=lsb, imms=lsb+width-1; insert (ubfiz/sbfiz/bfi) sets immr=-lsb mod
-    // regsize, imms=width-1. The register width picks the field-mask bit N.
-    if let "ubfx" | "sbfx" | "bfxil" | "ubfiz" | "sbfiz" | "bfi" = mnemonic {
-        let [
-            Opnd::Reg { num: rd, is64, .. },
-            Opnd::Reg {
-                num: rn, is64: n2, ..
-            },
-            Opnd::Imm(lsb),
-            Opnd::Imm(width),
-        ] = *ops
-        else {
-            return Err(String::from("inline asm: bad bitfield operands"));
-        };
-        if is64 != n2 {
-            return Err(String::from("inline asm: bitfield operand widths differ"));
-        }
-        let regsize = if is64 { 64i64 } else { 32 };
-        if lsb < 0 || width < 1 || lsb >= regsize || lsb + width > regsize {
-            return Err(String::from("inline asm: bitfield lsb/width out of range"));
-        }
-        let (opc, insert): (u32, bool) = match mnemonic {
-            "sbfx" => (0, false),
-            "sbfiz" => (0, true),
-            "bfxil" => (1, false),
-            "bfi" => (1, true),
-            "ubfx" => (2, false),
-            _ => (2, true), // ubfiz
-        };
-        let (immr, imms) = if insert {
-            (((regsize - lsb) % regsize) as u32, (width - 1) as u32)
-        } else {
-            (lsb as u32, (lsb + width - 1) as u32)
-        };
-        let base = 0x1300_0000u32 | (opc << 29) | if is64 { 0x8040_0000 } else { 0 };
-        return Ok(base | (immr << 16) | (imms << 10) | ((rn as u32) << 5) | (rd as u32));
-    }
     // `mov` is an alias whose expansion is value-dependent, so the generator
     // omits it. A register move is `orr Rd, xzr, Rm`; a small immediate is
     // `movz Rd, #imm`. The width comes from the resolved destination register.
@@ -1468,6 +1434,19 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 if imm(ops[op as usize])? != value {
                     return Err(format!("inline asm: the immediate must be #{value}"));
                 }
+            }
+            Field::Bitfield { op, insert, wide } => {
+                let (lsb, width) = (imm(ops[op as usize])?, imm(ops[op as usize + 1])?);
+                let size = if wide { 64 } else { 32 };
+                if lsb < 0 || width < 1 || lsb >= size || lsb + width > size {
+                    return Err(String::from("inline asm: bitfield lsb/width out of range"));
+                }
+                let (immr, imms) = if insert {
+                    ((size - lsb) % size, width - 1)
+                } else {
+                    (lsb, lsb + width - 1)
+                };
+                word |= (immr as u32) << 16 | (imms as u32) << 10;
             }
             Field::FBitsScale { op, max } => {
                 let fbits = imm(ops[op as usize])?;

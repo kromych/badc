@@ -347,6 +347,25 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The memory copy and set family (FEAT_MOPS): `[Xd]!`, `[Xs]!` and `Xn!`
+/// written back, the three registers distinct and none of the pointers or
+/// the size register 31, while a set's value may be xzr. The words are the
+/// assembler's.
+#[test]
+fn memory_copy_and_set_encode_as_the_assembler_does() {
+    let wb = |base: u8| Opnd::Mem {
+        base,
+        off: 0,
+        pre: true,
+    };
+    assert_eq!(enc("cpyfp", &[wb(1), wb(2), Opnd::RegWb(3)]), 0x1902_0461);
+    assert_eq!(enc("setp", &[wb(1), Opnd::RegWb(2), x(31)]), 0x19DF_0441);
+    assert_eq!(enc("cpyfen", &[wb(4), wb(5), Opnd::RegWb(6)]), 0x1985_C4C4);
+    assert!(encode("cpyfp", &[wb(1), wb(1), Opnd::RegWb(3)]).is_err());
+    assert!(encode("cpyfp", &[wb(1), wb(2), Opnd::RegWb(31)]).is_err());
+    assert!(encode("setp", &[wb(31), Opnd::RegWb(2), x(3)]).is_err());
+}
+
 /// The bitfield aliases of the bfm family: an extract's immr = lsb and imms
 /// = lsb + width - 1, an insert's immr = -lsb modulo the register size and
 /// imms = width - 1, the field within the register. The words are the
@@ -4348,6 +4367,10 @@ mod differential {
                                 txt.push(match (pre, off) {
                                     (false, 0) => alloc::format!("[{bt}]"),
                                     (false, _) => alloc::format!("[{bt}, #{off}]"),
+                                    // A writeback with no offset (`cpyfp [x1]!`).
+                                    (true, _) if mem_off(f, i).is_none() => {
+                                        alloc::format!("[{bt}]!")
+                                    }
                                     (true, _) => alloc::format!("[{bt}, #{off}]!"),
                                 });
                                 ops.push(Opnd::Mem { base: b, off, pre });
@@ -4407,6 +4430,10 @@ mod differential {
                                 let t = ['b', 'h', 's', 'd', 'q'][usize::from(size)];
                                 txt.push(alloc::format!("v{n}.{lanes}{t}"));
                                 ops.push(Opnd::VecReg { num: n, size, q });
+                            }
+                            A64Op::XWb => {
+                                txt.push(alloc::format!("x{n}!"));
+                                ops.push(Opnd::RegWb(n));
                             }
                             A64Op::Fpr(k) => {
                                 txt.push(alloc::format!("{}{n}", sve_t(k)));

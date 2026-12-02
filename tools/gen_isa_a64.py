@@ -1072,6 +1072,18 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
+        if (mm := re.fullmatch(r'\[X([ds])\]!|X(n)!', t)):
+            # The memory copy / set family's written-back pointers and size:
+            # `[Xd]!`, `[Xs]!` (a pre-index with no offset) and `Xn!`.
+            fname = REG_FIELD[mm.group(1) or mm.group(2)]
+            fv = fl.get(fname)
+            if fv is None or fv[0] != 5 or fname in consumed:
+                return ('residual', f'writeback register field {fname}')
+            consumed.add(fname)
+            ops.append('MemPre' if mm.group(1) else 'XWb')
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            i += 1
+            continue
         if (mm := re.fullmatch(
                 r'\[Xn(\|SP)?(?:, #(\w+)(?:\*(\d+))?)?\]([!@]?)', t)):
             # A memory reference: the base feeds Rn, an optional immediate
@@ -1432,6 +1444,11 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         if len(vsizes) == 1 and width == 2:
             base |= vsizes.pop() << shift
             consumed.add('sz')
+    if toks[:1] == ('[Xd]!',) or toks[:1] == ['[Xd]!']:
+        # The three registers are distinct, and none of the pointers or the
+        # size is register 31; a set's value may be xzr.
+        fields.append(f'Distinct {{ a: 0b{(1 << len(ops)) - 1:b} }}')
+        fields.append(f'NoZr {{ a: 0b{0b111 if ops[1] == "MemPre" else 0b11:b} }}')
     left = set(fl) - consumed - {'n', 'sop'}
     if left:
         return ('residual', 'unmapped fields: ' + ','.join(sorted(left)))

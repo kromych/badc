@@ -47,6 +47,9 @@ pub(super) enum ValueBuiltin {
     Abs(Option<Ty>),
     /// `T (T)` over a real floating type: the operand with its sign clear.
     FAbs(i64),
+    /// `T (T)` over a real floating type: `10^x`, lowered through `pow` /
+    /// `powf` / `powl` so targets without an `exp10` library symbol link.
+    Exp10(i64),
 }
 
 impl ValueBuiltin {
@@ -79,6 +82,9 @@ impl ValueBuiltin {
             "__builtin_fabs" => Self::FAbs(double),
             "__builtin_fabsf" => Self::FAbs(float),
             "__builtin_fabsl" => Self::FAbs(double | LONG_DOUBLE_BIT),
+            "__builtin_exp10" => Self::Exp10(double),
+            "__builtin_exp10f" => Self::Exp10(float),
+            "__builtin_exp10l" => Self::Exp10(double | LONG_DOUBLE_BIT),
             _ => return None,
         })
     }
@@ -158,7 +164,7 @@ impl Compiler {
             // Each operand keeps its type until the pair's common type is known.
             ValueBuiltin::Compare(_) => (alloc::vec![Value(Ty::Double as i64); 2], 2),
             ValueBuiltin::Abs(ty) => (alloc::vec![Value(self.abs_operand_ty(ty))], 1),
-            ValueBuiltin::FAbs(ty) => (alloc::vec![Value(ty)], 1),
+            ValueBuiltin::FAbs(ty) | ValueBuiltin::Exp10(ty) => (alloc::vec![Value(ty)], 1),
         }
     }
 
@@ -346,6 +352,20 @@ impl Compiler {
                 (self.ast_int_abs(x, ty), ty)
             }
             (ValueBuiltin::FAbs(ty), &[Arg::Value(x)]) => (self.ast_fp_abs(x, ty), ty),
+            (ValueBuiltin::Exp10(ty), &[Arg::Value(x)]) => {
+                let ten = self.ast_node(Expr::FloatLit {
+                    bits: 10.0f64.to_bits(),
+                    ty,
+                });
+                let library = if ty == Ty::Float as i64 {
+                    "powf"
+                } else if (ty & LONG_DOUBLE_BIT) != 0 {
+                    "powl"
+                } else {
+                    "pow"
+                };
+                return self.emit_builtin_libcall(library, &[ten, x], ty);
+            }
             _ => unreachable!("`{name}` operands follow its parameters"),
         };
         // The value is never an array, whatever an operand decayed from.
@@ -588,6 +608,20 @@ impl Compiler {
             }
             ValueBuiltin::FAbs(ty) => match args[0] {
                 ConstVal::Float { val, .. } => ConstVal::Float { val: val.abs(), ty },
+                _ => {
+                    let text = format!("argument 1 of `{name}` is not an arithmetic constant");
+                    return Err(self.compile_err(Code::INVALID_ARGUMENTS, text));
+                }
+            },
+            ValueBuiltin::Exp10(ty) => match args[0] {
+                ConstVal::Float { val, .. } => {
+                    let out = if ty == Ty::Float as i64 {
+                        f64::from(libm::powf(10.0, val as f32))
+                    } else {
+                        libm::pow(10.0, val)
+                    };
+                    ConstVal::Float { val: out, ty }
+                }
                 _ => {
                     let text = format!("argument 1 of `{name}` is not an arithmetic constant");
                     return Err(self.compile_err(Code::INVALID_ARGUMENTS, text));

@@ -1651,6 +1651,49 @@ fn dylib_reads_host_data_symbol_through_its_import_slot() {
 }
 
 #[test]
+fn builtin_exp10_and_float_math_builtins_run() {
+    let src = "double f_abs(double x) { return x < 0.0 ? -x : x; }\n\
+               int main(void) {\n\
+                   volatile double d = 2.0;\n\
+                   volatile float f = 3.0f;\n\
+                   volatile long double ld = 1.0L;\n\
+                   if (f_abs(__builtin_exp10(d) - 100.0) > 1e-9) return 1;\n\
+                   if (f_abs((double)__builtin_exp10f(f) - 1000.0) > 1e-3) return 2;\n\
+                   if (f_abs((double)__builtin_exp10l(ld) - 10.0) > 1e-9) return 3;\n\
+                   volatile float z = 0.0f;\n\
+                   volatile float eight = 8.0f;\n\
+                   volatile float val = 2.75f;\n\
+                   float ip = 0.0f;\n\
+                   float frac = __builtin_modff(val, &ip);\n\
+                   if (f_abs((double)__builtin_coshf(z) - 1.0) > 1e-6) return 4;\n\
+                   if (f_abs((double)__builtin_sinhf(z)) > 1e-6) return 5;\n\
+                   if (f_abs((double)__builtin_tanhf(z)) > 1e-6) return 6;\n\
+                   if (f_abs((double)__builtin_log2f(eight) - 3.0) > 1e-6) return 7;\n\
+                   if (__builtin_lrintf(val) != 3) return 8;\n\
+                   if (__builtin_llrintf(val) != 3) return 9;\n\
+                   if (__builtin_lroundf(val) != 3) return 10;\n\
+                   if (__builtin_llroundf(val) != 3) return 11;\n\
+                   if (f_abs((double)ip - 2.0) > 1e-6 || f_abs((double)frac - 0.75) > 1e-6) return 12;\n\
+                   return 0;\n\
+               }\n";
+    let program = Compiler::with_options(
+        src.to_string(),
+        Target::MacOSAarch64,
+        crate::CompileOptions::default().with_optimize(true),
+    )
+    .compile()
+    .expect("compile");
+    match emit_sign_run(
+        &program,
+        "builtin-exp10-float-math",
+        NativeOptions::new().with_optimize().with_verify_ssa(),
+    ) {
+        RunOutcome::Exit(0) => {}
+        other => panic!("expected exit 0, got {other:?}"),
+    }
+}
+
+#[test]
 fn asm_renamed_setjmp_preserves_locals_across_longjmp() {
     let cases = [
         (

@@ -3184,8 +3184,14 @@ fn upper_clears(
     let wide_values: Vec<ValueId> = (0..func.insts.len() as ValueId)
         .filter(|&v| wide(v))
         .collect();
+    // A phi's value is in its register when the block is entered: the
+    // predecessors' edge moves put it there.
     let wide_in: Vec<bool> = (0..n)
-        .map(|b| wide_values.iter().any(|&v| live.live_in(b as BlockId, v)))
+        .map(|b| {
+            let phi = |i: u32| matches!(func.insts[i as usize], Inst::Phi { .. });
+            wide_values.iter().any(|&v| live.live_in(b as BlockId, v))
+                || (func.blocks[b].inst_range.clone()).any(|i| phi(i) && wide(i))
+        })
         .collect();
     let mut preds = alloc::vec![Vec::new(); n];
     for (b, blk) in func.blocks.iter().enumerate() {

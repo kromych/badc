@@ -5950,7 +5950,7 @@ Disassembly of section .text:
                	vmovups	(%r10), %ymm5
                	callq	<addr>
                	incq	%rbx
-               	vzeroupper
+               	nop
                	cmpl	$0x96, %ebx
                	jge	<addr>
                	movq	<rip>, %rax # <addr>
@@ -6007,7 +6007,7 @@ Disassembly of section .text:
                	imulq	%r11, %rax
                	movq	%rax, %rcx
                	shrq	$0x3c, %rcx
-               	nop
+               	nopl	(%rax)
                	cmpl	$0x5, %ecx
                	jae	<addr>
                	leaq	<rip>, %rdx # <addr>
@@ -7640,7 +7640,6 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	jmp	<addr>
                	incq	%r15
-               	vzeroupper
                	cmpl	$0x4, %r15d
                	jl	<addr>
                	vzeroupper

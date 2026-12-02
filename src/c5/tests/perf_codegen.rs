@@ -7197,6 +7197,40 @@ fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
     }
 }
 
+/// x86-64: a vector loop's accumulator is a phi of 256 bits, which its
+/// predecessors' edge moves have set when the loop header is entered: no
+/// `vzeroupper` stands inside a loop running 256-bit code, where it would
+/// clear the upper lanes of the running sum on every iteration.
+#[test]
+fn no_upper_clear_falls_inside_a_vector_loop() {
+    const SRC: &str = "int sum(const int *a, int n) {\n\
+        int s = 0;\n\
+        for (int i = 0; i < n; i++) s += a[i];\n\
+        return s;\n}\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "sum"));
+        assert!(insns.iter().any(|i| i.l256), "{target:?}: no 256-bit code");
+        for back in insns
+            .iter()
+            .filter(|i| (i.is_jcc() || i.is_jmp()) && i.target() < i.at)
+        {
+            let body = insns
+                .iter()
+                .filter(|i| (back.target()..back.at).contains(&i.at));
+            let (wide, clear) = body.fold((false, None), |(w, c), i| {
+                (w || i.l256, c.or((i.vex && i.op == 0x0F77).then_some(i.at)))
+            });
+            assert!(
+                !(wide && clear.is_some()),
+                "{target:?}: vzeroupper at {:#x} in the 256-bit loop {:#x}..{:#x}",
+                clear.unwrap_or(0),
+                back.target(),
+                back.at
+            );
+        }
+    }
+}
+
 /// AArch64: a select's zero arm is `xzr`: no register holds the constant
 /// and no instruction sets it, so each function is the compare, the
 /// `csel` reading `xzr`, and the return, with the subtraction ahead.

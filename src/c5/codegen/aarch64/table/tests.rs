@@ -347,6 +347,29 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The fixed-point conversions between a general and an FP register (scale =
+/// 64 - fbits, fbits 1 to the general register's width) and the scalar `dup`
+/// of an element, the `mov` spelling's form. The words are the assembler's.
+#[test]
+fn fixed_point_and_scalar_dup_rows_encode_as_the_assembler_does() {
+    let (s, d) = (
+        |num| Opnd::VReg { num, is_d: false },
+        |num| Opnd::VReg { num, is_d: true },
+    );
+    let imm = Opnd::Imm;
+    assert_eq!(enc("scvtf", &[s(0), w(0), imm(1)]), 0x1E02_FC00);
+    assert_eq!(enc("fcvtzs", &[x(8), d(8), imm(2)]), 0x9E58_F908);
+    assert_eq!(enc("ucvtf", &[d(3), w(4), imm(32)]), 0x1E43_8083);
+    assert_eq!(enc("fcvtzu", &[x(3), s(4), imm(64)]), 0x9E19_0083);
+    assert!(encode("ucvtf", &[d(3), w(4), imm(33)]).is_err());
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("mov", &[d(19), e(0, 3, 1)]), 0x5E18_0413);
+    assert_eq!(
+        enc("dup", &[Opnd::VScalar { num: 1, size: 0 }, e(2, 0, 15)]),
+        0x5E1F_0441
+    );
+}
+
 /// `umov` of a word or doubleword element and `ins` from a general register,
 /// rows the database lacks, and their `mov` spellings: the umov alias is
 /// defined for a word or doubleword alone. The words are the assembler's.
@@ -3836,6 +3859,7 @@ mod differential {
             | Field::ModImm { op, .. }
             | Field::ImmIsElems { op, .. }
             | Field::ElemIndexIs { op, .. }
+            | Field::FBitsScale { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
@@ -4049,6 +4073,7 @@ mod differential {
             }
             Some(Field::ModImm { .. }) => alloc::vec![imm(0x5A), imm(0), imm(0xFF)],
             Some(Field::ElemIndexIs { index, .. }) => alloc::vec![imm(i64::from(index))],
+            Some(Field::FBitsScale { max, .. }) => alloc::vec![imm(1), imm(i64::from(max))],
             Some(Field::ImmIsElems { vop, count, .. }) => {
                 alloc::vec![imm(i64::from(count) << sz[vop as usize])]
             }

@@ -1231,6 +1231,16 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops.append('FImm8')
             i += 1
             continue
+        if asimd and t == '#fbits' and (
+                fm := re.fullmatch(r'ASimdFBitsScaleImm\(fbits, (32|64)\)', im)):
+            # A fixed-point conversion's fraction bits, as 64 - fbits.
+            if fl.get('scale') != (6, 10):
+                return ('residual', 'fraction bits not scale:6 at 10')
+            consumed.add('scale')
+            ops.append('Imm')
+            fields.append(f'FBitsScale {{ op: {i}, max: {fm.group(1)} }}')
+            i += 1
+            continue
         if asimd and t == '#0':
             # A compare against zero: the literal, no field.
             ops.append('Zero')
@@ -1469,9 +1479,9 @@ def fix_lane4_post(inst, op):
 
 
 # ASIMD rows the database does not carry, in its notation: `umov` of a word
-# or doubleword element and `ins` from a general register, which it lists
-# only as `mov` aliases or not at all. imm5 is the element's one-hot size
-# above its index.
+# or doubleword element, `ins` from a general register and the scalar `dup`
+# of an element, which it lists only as `mov` aliases or not at all. imm5 is
+# the element's one-hot size above its index.
 ASIMD_EXTRA_ROWS = [
     ('umov Wd, Vn.S[#idx]', '00001110|00|0|idx:2|100|00111|1|Rn|Rd'),
     ('umov Xd, Vn.D[#idx]', '01001110|00|0|idx:1|1000|00111|1|Rn|Rd'),
@@ -1479,6 +1489,10 @@ ASIMD_EXTRA_ROWS = [
     ('ins Vd.H[#idx], Wn', '01001110|00|0|idx:3|10|00011|1|Rn|Rd'),
     ('ins Vd.S[#idx], Wn', '01001110|00|0|idx:2|100|00011|1|Rn|Rd'),
     ('ins Vd.D[#idx], Xn', '01001110|00|0|idx:1|1000|00011|1|Rn|Rd'),
+    ('dup Bd, Vn.B[#idx]', '01011110|00|0|idx:4|1|00000|1|Rn|Rd'),
+    ('dup Hd, Vn.H[#idx]', '01011110|00|0|idx:3|10|00000|1|Rn|Rd'),
+    ('dup Sd, Vn.S[#idx]', '01011110|00|0|idx:2|100|00000|1|Rn|Rd'),
+    ('dup Dd, Vn.D[#idx]', '01011110|00|0|idx:1|1000|00000|1|Rn|Rd'),
 ]
 
 

@@ -376,6 +376,10 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "dup", ops: &[Zs(3), X], base: 0x05E03800, sp: 0x02, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // dup Zd.D, Xn|SP
     Form { mnemonic: "dup", ops: &[Zt, ZtElem], base: 0x05202000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, SveDupIndex { op: 1, lo: 16, hi: 22 }, SveSizeAgree { a: 0b11, sizes: 0b11111 }] },  // dup Zd.t, Zn.t[#idx]
     Form { mnemonic: "dup", ops: &[Zt, Imm, OptLsl], base: 0x2538C000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, SveImm8 { op: 1, shift_op: 2, signed: true, zop: 0 }, SveSize { a: 0b1, b: 0b0, shift: 22, sizes: [0x00, 0x01, 0x02, 0x03] }] },  // dup Zd.t, #imm, {lsl #n}
+    Form { mnemonic: "dup", ops: &[Fpr(0), VecElem(0)], base: 0x5E010400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, SveIndex { op: 1, lo: 17, lo_w: 4, hi: 0, hi_w: 0 }] },  // dup Bd, Vn.B[#idx]
+    Form { mnemonic: "dup", ops: &[Fpr(1), VecElem(1)], base: 0x5E020400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, SveIndex { op: 1, lo: 18, lo_w: 3, hi: 0, hi_w: 0 }] },  // dup Hd, Vn.H[#idx]
+    Form { mnemonic: "dup", ops: &[Fpr(2), VecElem(2)], base: 0x5E040400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, SveIndex { op: 1, lo: 19, lo_w: 2, hi: 0, hi_w: 0 }] },  // dup Sd, Vn.S[#idx]
+    Form { mnemonic: "dup", ops: &[Fpr(3), VecElem(3)], base: 0x5E080400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, SveIndex { op: 1, lo: 20, lo_w: 1, hi: 0, hi_w: 0 }] },  // dup Dd, Vn.D[#idx]
     Form { mnemonic: "dupm", ops: &[Zt, Imm], base: 0x05C00000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, SveLogicalImm { op: 1, zop: 0, invert: false }, SveSizeAgree { a: 0b1, sizes: 0b1111 }] },  // dupm Zd.t, #imm
     Form { mnemonic: "eon", ops: &[W, W, W, OptShift], base: 0x4A200000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, Reg { op: 2, shift: 16 }, Shift { op: 3, is64: false, ror: true }] },  // eon Wd, Wn, Wm, {sop #n}
     Form { mnemonic: "eon", ops: &[X, X, X, OptShift], base: 0xCA200000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, Reg { op: 2, shift: 16 }, Shift { op: 3, is64: true, ror: true }] },  // eon Xd, Xn, Xm, {sop #n}
@@ -733,6 +737,10 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "fcvtzs", ops: &[Vec(2, false), Vec(2, false)], base: 0x0EA1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Vd.2S, Vn.2S
     Form { mnemonic: "fcvtzs", ops: &[Vec(2, true), Vec(2, true)], base: 0x4EA1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Vd.4S, Vn.4S
     Form { mnemonic: "fcvtzs", ops: &[Vec(3, true), Vec(3, true)], base: 0x4EE1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Vd.2D, Vn.2D
+    Form { mnemonic: "fcvtzs", ops: &[W, Fpr(2), Imm], base: 0x1E180000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzs Wd, Sn, #fbits
+    Form { mnemonic: "fcvtzs", ops: &[X, Fpr(2), Imm], base: 0x9E180000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzs Xd, Sn, #fbits
+    Form { mnemonic: "fcvtzs", ops: &[W, Fpr(3), Imm], base: 0x1E580000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzs Wd, Dn, #fbits
+    Form { mnemonic: "fcvtzs", ops: &[X, Fpr(3), Imm], base: 0x9E580000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzs Xd, Dn, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Fpr(2), Fpr(2), Imm], base: 0x5F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Sd, Sn, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Fpr(3), Fpr(3), Imm], base: 0x5F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Dd, Dn, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Vec(2, false), Vec(2, false), Imm], base: 0x0F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Vd.2S, Vn.2S, #fbits
@@ -743,6 +751,8 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "fcvtzs", ops: &[Fpr(1), Fpr(1)], base: 0x5EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Hd, Hn
     Form { mnemonic: "fcvtzs", ops: &[Vec(1, false), Vec(1, false)], base: 0x0EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Vd.4H, Vn.4H
     Form { mnemonic: "fcvtzs", ops: &[Vec(1, true), Vec(1, true)], base: 0x4EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzs Vd.8H, Vn.8H
+    Form { mnemonic: "fcvtzs", ops: &[W, Fpr(1), Imm], base: 0x1ED80000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzs Wd, Hn, #fbits
+    Form { mnemonic: "fcvtzs", ops: &[X, Fpr(1), Imm], base: 0x9ED80000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzs Xd, Hn, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Fpr(1), Fpr(1), Imm], base: 0x5F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Hd, Hn, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Vec(1, false), Vec(1, false), Imm], base: 0x0F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Vd.4H, Vn.4H, #fbits
     Form { mnemonic: "fcvtzs", ops: &[Vec(1, true), Vec(1, true), Imm], base: 0x4F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzs Vd.8H, Vn.8H, #fbits
@@ -762,6 +772,10 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "fcvtzu", ops: &[Vec(2, false), Vec(2, false)], base: 0x2EA1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Vd.2S, Vn.2S
     Form { mnemonic: "fcvtzu", ops: &[Vec(2, true), Vec(2, true)], base: 0x6EA1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Vd.4S, Vn.4S
     Form { mnemonic: "fcvtzu", ops: &[Vec(3, true), Vec(3, true)], base: 0x6EE1B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Vd.2D, Vn.2D
+    Form { mnemonic: "fcvtzu", ops: &[W, Fpr(2), Imm], base: 0x1E190000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzu Wd, Sn, #fbits
+    Form { mnemonic: "fcvtzu", ops: &[X, Fpr(2), Imm], base: 0x9E190000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzu Xd, Sn, #fbits
+    Form { mnemonic: "fcvtzu", ops: &[W, Fpr(3), Imm], base: 0x1E590000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzu Wd, Dn, #fbits
+    Form { mnemonic: "fcvtzu", ops: &[X, Fpr(3), Imm], base: 0x9E590000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzu Xd, Dn, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Fpr(2), Fpr(2), Imm], base: 0x7F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Sd, Sn, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Fpr(3), Fpr(3), Imm], base: 0x7F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Dd, Dn, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Vec(2, false), Vec(2, false), Imm], base: 0x2F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Vd.2S, Vn.2S, #fbits
@@ -772,6 +786,8 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "fcvtzu", ops: &[Fpr(1), Fpr(1)], base: 0x7EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Hd, Hn
     Form { mnemonic: "fcvtzu", ops: &[Vec(1, false), Vec(1, false)], base: 0x2EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Vd.4H, Vn.4H
     Form { mnemonic: "fcvtzu", ops: &[Vec(1, true), Vec(1, true)], base: 0x6EF9B800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // fcvtzu Vd.8H, Vn.8H
+    Form { mnemonic: "fcvtzu", ops: &[W, Fpr(1), Imm], base: 0x1ED90000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // fcvtzu Wd, Hn, #fbits
+    Form { mnemonic: "fcvtzu", ops: &[X, Fpr(1), Imm], base: 0x9ED90000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // fcvtzu Xd, Hn, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Fpr(1), Fpr(1), Imm], base: 0x7F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Hd, Hn, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Vec(1, false), Vec(1, false), Imm], base: 0x2F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Vd.4H, Vn.4H, #fbits
     Form { mnemonic: "fcvtzu", ops: &[Vec(1, true), Vec(1, true), Imm], base: 0x6F00FC00, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // fcvtzu Vd.8H, Vn.8H, #fbits
@@ -2216,11 +2232,15 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "sbfm", ops: &[W, W, Imm, Imm], base: 0x13000000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, UImm { op: 2, shift: 16, width: 6 }, UImm { op: 3, shift: 10, width: 6 }] },  // sbfm Wd, Wn, #immr, #imms
     Form { mnemonic: "sbfm", ops: &[X, X, Imm, Imm], base: 0x93400000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, UImm { op: 2, shift: 16, width: 6 }, UImm { op: 3, shift: 10, width: 6 }] },  // sbfm Xd, Xn, #immr, #imms
     Form { mnemonic: "scvtf", ops: &[Fpr(2), W], base: 0x1E220000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Sd, Wn
+    Form { mnemonic: "scvtf", ops: &[Fpr(2), W, Imm], base: 0x1E020000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // scvtf Sd, Wn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(2), X], base: 0x9E220000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Sd, Xn
+    Form { mnemonic: "scvtf", ops: &[Fpr(2), X, Imm], base: 0x9E020000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // scvtf Sd, Xn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(2), Fpr(2)], base: 0x5E21D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Sd, Sn
     Form { mnemonic: "scvtf", ops: &[Fpr(2), Fpr(2), Imm], base: 0x5F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // scvtf Sd, Sn, #bits
     Form { mnemonic: "scvtf", ops: &[Fpr(3), W], base: 0x1E620000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Dd, Wn
+    Form { mnemonic: "scvtf", ops: &[Fpr(3), W, Imm], base: 0x1E420000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // scvtf Dd, Wn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(3), X], base: 0x9E620000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Dd, Xn
+    Form { mnemonic: "scvtf", ops: &[Fpr(3), X, Imm], base: 0x9E420000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // scvtf Dd, Xn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(3), Fpr(3)], base: 0x5E61D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Dd, Dn
     Form { mnemonic: "scvtf", ops: &[Fpr(3), Fpr(3), Imm], base: 0x5F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // scvtf Dd, Dn, #bits
     Form { mnemonic: "scvtf", ops: &[Vec(2, false), Vec(2, false)], base: 0x0E21D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Vd.2S, Vn.2S
@@ -2230,7 +2250,9 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "scvtf", ops: &[Vec(2, true), Vec(2, true), Imm], base: 0x4F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // scvtf Vd.4S, Vn.4S, #fbits
     Form { mnemonic: "scvtf", ops: &[Vec(3, true), Vec(3, true), Imm], base: 0x4F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // scvtf Vd.2D, Vn.2D, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(1), W], base: 0x1EE20000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Hd, Wn
+    Form { mnemonic: "scvtf", ops: &[Fpr(1), W, Imm], base: 0x1EC20000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // scvtf Hd, Wn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(1), X], base: 0x9EE20000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Hd, Xn
+    Form { mnemonic: "scvtf", ops: &[Fpr(1), X, Imm], base: 0x9EC20000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // scvtf Hd, Xn, #fbits
     Form { mnemonic: "scvtf", ops: &[Fpr(1), Fpr(1)], base: 0x5E79D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Hd, Hn
     Form { mnemonic: "scvtf", ops: &[Fpr(1), Fpr(1), Imm], base: 0x5F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // scvtf Hd, Hn, #bits
     Form { mnemonic: "scvtf", ops: &[Vec(1, false), Vec(1, false)], base: 0x0E79D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // scvtf Vd.4H, Vn.4H
@@ -3159,11 +3181,15 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "ubfm", ops: &[W, W, Imm, Imm], base: 0x53000000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, UImm { op: 2, shift: 16, width: 6 }, UImm { op: 3, shift: 10, width: 6 }] },  // ubfm Wd, Wn, #immr, #imms
     Form { mnemonic: "ubfm", ops: &[X, X, Imm, Imm], base: 0xD3400000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, UImm { op: 2, shift: 16, width: 6 }, UImm { op: 3, shift: 10, width: 6 }] },  // ubfm Xd, Xn, #immr, #imms
     Form { mnemonic: "ucvtf", ops: &[Fpr(2), W], base: 0x1E230000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Sd, Wn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(2), W, Imm], base: 0x1E030000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // ucvtf Sd, Wn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(2), X], base: 0x9E230000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Sd, Xn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(2), X, Imm], base: 0x9E030000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // ucvtf Sd, Xn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(2), Fpr(2)], base: 0x7E21D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Sd, Sn
     Form { mnemonic: "ucvtf", ops: &[Fpr(2), Fpr(2), Imm], base: 0x7F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // ucvtf Sd, Sn, #bits
     Form { mnemonic: "ucvtf", ops: &[Fpr(3), W], base: 0x1E630000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Dd, Wn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(3), W, Imm], base: 0x1E430000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // ucvtf Dd, Wn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(3), X], base: 0x9E630000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Dd, Xn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(3), X, Imm], base: 0x9E430000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // ucvtf Dd, Xn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(3), Fpr(3)], base: 0x7E61D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Dd, Dn
     Form { mnemonic: "ucvtf", ops: &[Fpr(3), Fpr(3), Imm], base: 0x7F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // ucvtf Dd, Dn, #bits
     Form { mnemonic: "ucvtf", ops: &[Vec(2, false), Vec(2, false)], base: 0x2E21D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Vd.2S, Vn.2S
@@ -3173,7 +3199,9 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnemonic: "ucvtf", ops: &[Vec(2, true), Vec(2, true), Imm], base: 0x6F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // ucvtf Vd.4S, Vn.4S, #fbits
     Form { mnemonic: "ucvtf", ops: &[Vec(3, true), Vec(3, true), Imm], base: 0x6F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // ucvtf Vd.2D, Vn.2D, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(1), W], base: 0x1EE30000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Hd, Wn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(1), W, Imm], base: 0x1EC30000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 32 }] },  // ucvtf Hd, Wn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(1), X], base: 0x9EE30000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Hd, Xn
+    Form { mnemonic: "ucvtf", ops: &[Fpr(1), X, Imm], base: 0x9EC30000, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, FBitsScale { op: 2, max: 64 }] },  // ucvtf Hd, Xn, #fbits
     Form { mnemonic: "ucvtf", ops: &[Fpr(1), Fpr(1)], base: 0x7E79D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Hd, Hn
     Form { mnemonic: "ucvtf", ops: &[Fpr(1), Fpr(1), Imm], base: 0x7F00E400, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }, VecShiftImm { op: 2, vop: 0, left: false }] },  // ucvtf Hd, Hn, #bits
     Form { mnemonic: "ucvtf", ops: &[Vec(1, false), Vec(1, false)], base: 0x2E79D800, sp: 0x00, fields: &[Reg { op: 0, shift: 0 }, Reg { op: 1, shift: 5 }] },  // ucvtf Vd.4H, Vn.4H

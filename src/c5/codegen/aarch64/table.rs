@@ -209,6 +209,9 @@ pub(crate) enum Field {
     },
     /// An element index the form fixes (`fmov Vd.D[1], Xn`).
     ElemIndexIs { op: u8, index: u8 },
+    /// The fraction bits of a fixed-point conversion between a general and
+    /// an FP register, 1 to `max`, as `scale` (bits 10..15) = 64 - fbits.
+    FBitsScale { op: u8, max: u8 },
     /// An immediate of `count` elements of slot `vop`'s size, written out
     /// (a replicating load's post-index amount).
     ImmIsElems { op: u8, vop: u8, count: u8 },
@@ -877,176 +880,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         }
         return Ok(base | ((rs as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
-    // SIMD conversions between integer and FP lanes of one width: the vector
-    // `Vd.T, Vn.T` (T = 2s/4s/2d) and the scalar `Rd, Rn` over the s or d
-    // view (bits 30 and 28 set); sz (bit 22) selects double. A `#fbits`
-    // operand makes the fixed-point form, whose immh:immb is 2 * esize -
-    // fbits.
-    if let Some((base, fixed)) = match mnemonic {
-        "scvtf" => Some((0x0E21_D800u32, Some(0x0F00_E400u32))),
-        "ucvtf" => Some((0x2E21_D800, Some(0x2F00_E400))),
-        "fcvtzs" => Some((0x0EA1_B800, Some(0x0F00_FC00))),
-        "fcvtzu" => Some((0x2EA1_B800, Some(0x2F00_FC00))),
-        _ => None,
-    } && let Some((rd, rn, size, q, fbits)) = match *ops {
-        [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecReg {
-                num: rn,
-                size: s1,
-                q: q1,
-            },
-            ref rest @ ..,
-        ] if size == s1 && q == q1 => Some((rd, rn, size, Some(q), rest.first().copied())),
-        [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::VReg { num: rn, is_d: d1 },
-            ref rest @ ..,
-        ] if is_d == d1 => Some((rd, rn, 2 + u8::from(is_d), None, rest.first().copied())),
-        _ => None,
-    } {
-        if size < 2 || (size == 3 && q == Some(false)) {
-            return Err(String::from(
-                "inline asm: vector conversions take 2s/4s/2d on both sides",
-            ));
-        }
-        let form = match q {
-            Some(q) => u32::from(q) << 30,
-            None => 0x5000_0000,
-        };
-        let esize = 8i64 << size;
-        let word = match (fbits, fixed) {
-            (None, _) => base | if size == 3 { 0x40_0000 } else { 0 },
-            (Some(Opnd::Imm(f)), Some(fixed)) if (1..=esize).contains(&f) => {
-                fixed | ((2 * esize - f) as u32) << 16
-            }
-            _ => return Err(format!("inline asm: bad `{mnemonic}` fraction bits")),
-        };
-        return Ok(word | form | (u32::from(rn) << 5) | u32::from(rd));
-    }
-    // Integer -> FP: `scvtf|ucvtf Vd, Rn`. sf (bit 31) is the integer width,
-    // the type bit (22) the FP width, bit 16 selects unsigned.
-    if let Some(uns) = match mnemonic {
-        "scvtf" => Some(0u32),
-        "ucvtf" => Some(0x1_0000),
-        _ => None,
-    } {
-        // Fixed point `Vd, Rn, #fbits`: `scale` (bits 15..10) is 64 - fbits.
-        if let [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::Reg { num: rn, is64, .. },
-            Opnd::Imm(fbits),
-        ] = *ops
-        {
-            if !(1..=if is64 { 64 } else { 32 }).contains(&fbits) {
-                return Err(String::from("inline asm: bad scvtf/ucvtf fraction bits"));
-            }
-            let base = if is64 { 0x8000_0000u32 } else { 0 }
-                | 0x1E02_0000
-                | if is_d { 0x40_0000 } else { 0 }
-                | uns;
-            let scale = (64 - fbits) as u32;
-            return Ok(base | (scale << 10) | ((rn as u32) << 5) | (rd as u32));
-        }
-        let [
-            Opnd::VReg { num: rd, is_d },
-            Opnd::Reg { num: rn, is64, .. },
-        ] = *ops
-        else {
-            return Err(String::from("inline asm: bad scvtf/ucvtf operands"));
-        };
-        let base = if is64 { 0x8000_0000u32 } else { 0 }
-            | 0x1E22_0000
-            | if is_d { 0x40_0000 } else { 0 }
-            | uns;
-        return Ok(base | ((rn as u32) << 5) | (rd as u32));
-    }
-    // FP -> integer, rounding toward zero: `fcvtzs|fcvtzu Rd, Vn`.
-    if let Some(uns) = match mnemonic {
-        "fcvtzs" => Some(0u32),
-        "fcvtzu" => Some(0x1_0000),
-        _ => None,
-    } {
-        if let [
-            Opnd::Reg { num: rd, is64, .. },
-            Opnd::VReg { num: rn, is_d },
-            Opnd::Imm(fbits),
-        ] = *ops
-        {
-            if !(1..=if is64 { 64 } else { 32 }).contains(&fbits) {
-                return Err(String::from("inline asm: bad fcvtzs/fcvtzu fraction bits"));
-            }
-            let base = if is64 { 0x8000_0000u32 } else { 0 }
-                | 0x1E18_0000
-                | if is_d { 0x40_0000 } else { 0 }
-                | uns;
-            let scale = (64 - fbits) as u32;
-            return Ok(base | (scale << 10) | ((rn as u32) << 5) | (rd as u32));
-        }
-        let [
-            Opnd::Reg { num: rd, is64, .. },
-            Opnd::VReg { num: rn, is_d },
-        ] = *ops
-        else {
-            return Err(String::from("inline asm: bad fcvtzs/fcvtzu operands"));
-        };
-        let base = if is64 { 0x8000_0000u32 } else { 0 }
-            | 0x1E38_0000
-            | if is_d { 0x40_0000 } else { 0 }
-            | uns;
-        return Ok(base | ((rn as u32) << 5) | (rd as u32));
-    }
-    // SIMD `dup Vd.T, Rn`: broadcast a GP register into every lane. The imm5
-    // field carries the element size as a one-hot bit. Valid targets are
-    // 8b/16b/4h/8h/2s/4s/2d; the single-lane .1d is not a broadcast target.
-    // The element form `dup Bd|Hd|Sd|Dd, Vn.T[i]` is handled with its `mov`
-    // spelling below, so a non-GP source falls through rather than erroring.
-    if mnemonic == "dup"
-        && let [Opnd::VecReg { num: rd, size, q }, Opnd::Reg { num: rn, .. }] = *ops
-    {
-        if size > 3 || (size == 3 && !q) {
-            return Err(String::from(
-                "inline asm: bad dup arrangement (8b/16b/4h/8h/2s/4s/2d)",
-            ));
-        }
-        let imm5 = 1u32 << size;
-        return Ok((if q { 1u32 << 30 } else { 0 })
-            | 0x0E00_0C00
-            | (imm5 << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD `dup Vd.T, Vn.Ts[i]`: broadcast one lane across the destination.
-    // Same imm5 encoding as the scalar `dup Bd|Hd|Sd|Dd, Vn.T[i]` below but
-    // with a vector destination, so Q comes from the arrangement. The
-    // destination element size must equal the source's; .1d is not a target.
-    if mnemonic == "dup"
-        && let [
-            Opnd::VecReg { num: rd, size, q },
-            Opnd::VecElem {
-                num: rn,
-                size: esize,
-                index,
-            },
-        ] = *ops
-    {
-        if size != esize {
-            return Err(String::from(
-                "inline asm: dup arrangement must name the source element size",
-            ));
-        }
-        if size > 3 || (size == 3 && !q) {
-            return Err(String::from(
-                "inline asm: bad dup arrangement (8b/16b/4h/8h/2s/4s/2d)",
-            ));
-        }
-        let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
-        return Ok((if q { 1u32 << 30 } else { 0 })
-            | 0x0E00_0400
-            | (imm5 << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
     // The reciprocal exponent `frecpx Rd, Rn`, scalar only: sz (bit 22)
     // selects the d view.
     if mnemonic == "frecpx"
@@ -1157,13 +990,19 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     }
     // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
     // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` is
-    // ins.
+    // ins; `mov Bd|Hd|Sd|Dd, Vn.T[i]` is the scalar dup.
     if mnemonic == "mov" {
         match *ops {
             [Opnd::Reg { .. }, Opnd::VecElem { size: 2 | 3, .. }] => {
                 return encode_catalog("umov", ops);
             }
             [Opnd::VecElem { .. }, Opnd::Reg { .. }] => return encode_catalog("ins", ops),
+            [
+                Opnd::VScalar { .. } | Opnd::VReg { .. },
+                Opnd::VecElem { .. },
+            ] => {
+                return encode_catalog("dup", ops);
+            }
             _ => {}
         }
     }
@@ -1191,35 +1030,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
         let imm4 = (index2 as u32) << size;
         return Ok(0x6E00_0400 | (imm5 << 16) | (imm4 << 11) | ((rn as u32) << 5) | (rd as u32));
-    }
-    // SIMD element to scalar: `mov Bd|Hd|Sd|Dd, Vn.T[i]`, the `dup` element
-    // alias. imm5 carries the element size and lane; the destination view must
-    // name the same element size. Byte-identical to GNU as: `mov d19, v0.d[1]`
-    // is 0x5E180413.
-    if let "mov" | "dup" = mnemonic
-        && let [dst, src] = ops
-        && let Opnd::VecElem {
-            num: rn,
-            size,
-            index,
-        } = *src
-        && let Some(dsize) = match *dst {
-            Opnd::VScalar { size: s, .. } => Some(s),
-            Opnd::VReg { is_d, .. } => Some(if is_d { 3 } else { 2 }),
-            _ => None,
-        }
-    {
-        let rd = match *dst {
-            Opnd::VScalar { num, .. } | Opnd::VReg { num, .. } => num,
-            _ => unreachable!("guarded by the size match"),
-        };
-        if dsize != size {
-            return Err(String::from(
-                "inline asm: scalar destination must name the source element size",
-            ));
-        }
-        let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
-        return Ok(0x5E00_0400 | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
     }
     // System operation: `dc`/`ic`/`tlbi`/`at`/`sys <op>{, Xt}`. The op is a base
     // word; the Rt field takes the register operand or xzr (31) when absent.
@@ -1959,6 +1769,13 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 if imm(ops[op as usize])? != value {
                     return Err(format!("inline asm: the immediate must be #{value}"));
                 }
+            }
+            Field::FBitsScale { op, max } => {
+                let fbits = imm(ops[op as usize])?;
+                if !(1..=i64::from(max)).contains(&fbits) {
+                    return Err(format!("inline asm: the fraction bits must be 1 to {max}"));
+                }
+                word |= ((64 - fbits) as u32) << 10;
             }
             Field::ElemIndexIs { op, index } => {
                 if !matches!(ops[op as usize], Opnd::VecElem { index: i, .. } if i == index) {

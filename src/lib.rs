@@ -137,6 +137,7 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 pub const OUTPUT_MARKER: &str = version_line!();
 
 pub mod c5;
+pub mod hare;
 
 pub use c5::diag;
 

@@ -230,6 +230,12 @@ GATING_DEMOS = (
     # Driven over a pty pair standing in for the serial port, against a
     # host-cc reference. 5 s on the x86_64 box.
     ("demos/picocom/smoke.py", POSIX),
+    # The Hare 0.26.3 toolchain (harec + QBE) compiled by badc at -O0 and
+    # -O against a host-cc reference, then self-assembled and self-linked
+    # through badc -c and badc --ld over double-quoted GAS symbols and an
+    # INSERT linker script. Executes harec's suite and the bootstrapped
+    # hare driver on Linux; cross-assembles and links Linux ELF64 on macOS.
+    ("demos/hare/smoke.py", POSIX),
 )
 
 # Out of the roster, measured on the boxes rather than assumed:

@@ -58,7 +58,7 @@ only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
     coroutines, nasm, qemu at -O0 and at -O (`qemu@O`), edk2, symcrypt
     (Linux lanes), bearssl, bzip2, kissfft, gui_hello, nt_loader, systeminformer (Windows
     lanes), kernel,
-    tinycc, chibicc, uemacs, picocom, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`
+    tinycc, chibicc, uemacs, picocom, hare, tcl. Each entry names the lane kinds it runs on, and `scripts/run_demos.py`
     runs the lane's set concurrently; `run_demos.py --lane linux|windows|macos`
     runs the gate's set for that kind. An entry `path@config` runs a smoke in a
     configuration the runner's `DEMO_ENV` and `DEMO_ARGS` define; the

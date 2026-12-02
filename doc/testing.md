@@ -320,7 +320,7 @@ build comparisons from the Linux runners.
 | `feature combos` | Linux x86-64 | builds with the default features, with `--no-default-features --lib`, and with `--all-features` |
 | `snapshots clean` | Linux x86-64 | `scripts/snapshots.py --check` |
 | `perf comparison` | Linux x86-64 and ARM64, Windows x64 and ARM64 | the benchmarks and the compile-throughput check |
-| demo suites | per demo | Tcl, OpenSSL (C and assembly), libmill, libdill, coroutines, uemacs, picocom, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
+| demo suites | per demo | Tcl, OpenSSL (C and assembly), libmill, libdill, coroutines, uemacs, picocom, Hare, GNU Screen, Vim, CPython, nasm, yasm, edk2 |
 | `ovmf` | Linux x86-64 and ARM64 | OVMF and AAVMF firmware built with badc |
 | `qemu` | Linux x86-64 and ARM64, at `-O0` and `-O` | QEMU built and linked by badc, booting Linux through that firmware |
 | `kernel` | Linux x86-64 and ARM64 | a Linux `defconfig` kernel compiled and linked by badc and booted on the badc-built QEMU; see [the kernel page](linux-kernel.md) |
@@ -386,7 +386,7 @@ At this commit they are OpenSSL on Linux, one configuration per
 architecture alternating between runs (`OPENSSL_ASSIGNMENTS`), Tcl, edk2, QEMU at `-O0` and at `-O`, BearSSL,
 SQLite, Lua, miniz, Monocypher, stb, TweetNaCl, QuickJS, raylib, curl,
 libmill, libdill, coroutines, nasm, bzip2, kissfft, gui_hello, nt_loader,
-the demo kernel, TinyCC, chibicc, uemacs, and picocom; each runs on the
+the demo kernel, TinyCC, chibicc, uemacs, picocom, and Hare; each runs on the
 systems it supports. A machine without `qemu-system-<arch>` compiles and links
 the kernel without booting it, and says so in its summary.
 

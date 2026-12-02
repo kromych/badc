@@ -283,6 +283,18 @@ including the x86 instruction tables whose Python generator runs under the
 badc-built CPython: a badc-built interpreter emits the tables a badc-built
 assembler is then compiled from. See [`yasm/README.md`](./yasm/README.md).
 
+## hare/
+
+Builds the [Hare](https://harelang.org/) toolchain -- `harec` 0.26.3 (20 C11
+units) and QBE 1.3 (32 C99 units) -- with badc at -O0 and -O, checks
+byte-identical compiler and backend output against a host-`cc` reference over
+QBE's 76-test suite and harec's 39-test suite, self-assembles and self-links
+all 39 harec test binaries and the 48-module `hare` 0.26.3 driver through
+`badc -c` and `badc --ld --gc-sections -z noexecstack -T rt/hare.sc` for both
+x86-64 and AArch64, and on Linux executes harec's full 39-test suite plus
+`hare run` and the standard library's `hare test`. POSIX only. See
+[`hare/README.md`](./hare/README.md).
+
 ## qemu/
 
 Builds the [QEMU](https://www.qemu.org/) 11.1.2 system emulator with badc --

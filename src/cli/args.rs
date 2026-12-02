@@ -163,6 +163,12 @@ pub(crate) struct FrontEnd {
     /// report, resolved by the driver from `SOURCE_DATE_EPOCH` or the
     /// clock once per invocation.
     pub(crate) translation_time: Option<i64>,
+    /// `--c3-no-stdlib`: disable bundled C3 stdlib auto-loading.
+    #[cfg(feature = "c3c")]
+    pub(crate) c3_no_stdlib: bool,
+    /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
+    #[cfg(feature = "c3c")]
+    pub(crate) c3_no_checks: bool,
 }
 
 /// Code-generation options for the native emitters.
@@ -1006,6 +1012,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "cpp-output" => SourceKind::C { preprocessed: true },
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
+        #[cfg(feature = "c3c")]
+        "c3" | "c3i" => SourceKind::C3,
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1620,6 +1628,12 @@ impl Parser {
             // The MSVC identity: `_MSC_VER` and the rest, `__STDC__` left
             // undefined as cl leaves it.
             "--msvc" => front.msvc = true,
+            #[cfg(feature = "c3c")]
+            "--c3-no-stdlib" => front.c3_no_stdlib = true,
+            #[cfg(feature = "c3c")]
+            "--c3-checks" => front.c3_no_checks = false,
+            #[cfg(feature = "c3c")]
+            "--c3-no-checks" => front.c3_no_checks = true,
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),

@@ -4,8 +4,9 @@ usage: badc [options] <input...> [program-args...]
        cat foo.c | badc [options]              (same -- stdin auto-detected
                                                 when not a terminal)
 
-Inputs are positional and may mix `.c` sources, `.s` / `.S`
-assembly sources, c5 `.o` objects, and `.a` archives. A single
+Inputs are positional and may mix `.c` sources, `.c3` / `.c3i` C3
+sources, `.s` / `.S` assembly sources, c5 `.o` objects, and `.a`
+archives. A single
 `.c` input compiles and emits a binary directly; two or more
 inputs (or any `-l` / `-L` / `-c` flag) run through the cross-TU
 linker. `.i` is C that is preprocessed already: its line markers
@@ -13,8 +14,8 @@ and pragmas apply and nothing in it is expanded again. `.S` (and
 `.sx`) run through the preprocessor with `__ASSEMBLER__`
 predefined before being assembled; `.s` is assembled verbatim.
 `-x <language>` names the language of the
-inputs after it instead -- `c`, `cpp-output`, `assembler` or
-`assembler-with-cpp` -- until the next `-x`; `-x none` returns to
+inputs after it instead -- `c`, `cpp-output`, `c3`, `c3i`, `assembler`
+or `assembler-with-cpp` -- until the next `-x`; `-x none` returns to
 the suffix.
 
 Output mode -- pick at most one (defaults to a native binary):
@@ -744,6 +745,11 @@ Compile knobs:
                            states: default, hidden, protected or
                            internal. A hidden one stays out of a
                            shared library's exports.
+  --c3-no-stdlib           C3 sources: disable bundled C3 stdlib modules.
+  --c3-checks              C3 sources: enable runtime bounds and unwrap
+                           checks (default).
+  --c3-no-checks           C3 sources: disable runtime bounds and unwrap
+                           checks.
 
 VM-only knobs (require --interp):
   --track-pointers         Allocation tracking + use-after-free guard.

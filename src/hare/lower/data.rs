@@ -1,0 +1,795 @@
+//! Static data, TLS, relocation, symbol table, and Hare init/fini/test section emission.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::Target;
+use crate::c5::program::{CodeReloc, DataReloc, ExternDataReloc, InitFunc, Program};
+use crate::c5::symbol::{Linkage, Symbol as C5Symbol};
+use crate::c5::token::Token as C5Token;
+
+use super::super::ast::Variadism;
+use super::super::hir::{ConstVal, HirUnit, SliceBase, SymId, SymKind};
+use super::super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore, align_up};
+use super::abi;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GlobalLoc {
+    Data { offset: u64, c5_sym: u32 },
+    Tls { offset: u64, c5_sym: u32 },
+    Extern { c5_sym: u32, threadlocal: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FuncRefInfo {
+    pub ent_pc: usize,
+}
+
+pub(crate) struct DataBuilder<'a> {
+    pub unit: &'a HirUnit,
+    pub program: Program,
+    pub globals: BTreeMap<SymId, GlobalLoc>,
+    pub funcs: BTreeMap<SymId, FuncRefInfo>,
+    pub fn_by_link: BTreeMap<String, FuncRefInfo>,
+    pub next_extern_pc: usize,
+    str_cache: BTreeMap<Vec<u8>, u64>,
+    path_str_cache: BTreeMap<usize, u64>,
+    anon_idx: u32,
+}
+
+impl<'a> DataBuilder<'a> {
+    pub(crate) fn new(unit: &'a HirUnit, target: Target) -> Self {
+        let mut program = empty_program(target);
+        program.source_files = unit.source_files.clone();
+        if let Some(first) = unit.source_files.first() {
+            program.source_path = first.clone();
+        }
+        // Reserve offset 0..8 so no valid static object aliases NULL (0) in the VM.
+        program.data.resize(8, 0);
+        program.data_object_starts.push(0);
+
+        let n_defined = unit.funcs.len();
+        let next_extern_pc = 2 * n_defined + 2;
+
+        let mut db = Self {
+            unit,
+            program,
+            globals: BTreeMap::new(),
+            funcs: BTreeMap::new(),
+            fn_by_link: BTreeMap::new(),
+            next_extern_pc,
+            str_cache: BTreeMap::new(),
+            path_str_cache: BTreeMap::new(),
+            anon_idx: 0,
+        };
+        db.register_functions();
+        db.register_globals();
+        db.populate_global_inits();
+        db.emit_hare_sections();
+        db
+    }
+
+    fn alloc_c5_sym(&mut self, sym: C5Symbol) -> u32 {
+        let idx = self.program.symbols.len() as u32;
+        self.program.symbols.push(sym);
+        idx
+    }
+
+    fn register_functions(&mut self) {
+        // Assign dense ent_pcs (1, 3, 5, ...) to every defined function.
+        let mut next_def_pc: usize = 1;
+        let defined_set: BTreeMap<SymId, usize> = self
+            .unit
+            .funcs
+            .iter()
+            .map(|hf| {
+                let pc = next_def_pc;
+                next_def_pc += 2;
+                (hf.sym, pc)
+            })
+            .collect();
+
+        for sym in &self.unit.symbols {
+            let SymKind::Func {
+                ty,
+                flags,
+                defined_here,
+            } = sym.kind
+            else {
+                continue;
+            };
+            let is_c_variadic = matches!(
+                self.unit.types.get(self.unit.types.dealias(ty)).kind,
+                TyKind::Func(ref sig) if sig.variadism == Variadism::C
+            );
+            let is_main = self.unit.main_sym == Some(sym.id);
+            if defined_here {
+                let Some(&ent_pc) = defined_set.get(&sym.id) else {
+                    continue;
+                };
+                let mut c5s = C5Symbol {
+                    name: sym.link_name.clone(),
+                    class: C5Token::Fun as i64,
+                    val: ent_pc as i64,
+                    defined_here: true,
+                    linkage: if sym.exported || is_main {
+                        Linkage::External
+                    } else {
+                        Linkage::Internal
+                    },
+                    is_used: flags.init || flags.fini || flags.test || is_main,
+                    ..C5Symbol::default()
+                };
+                c5s.fn_type.params.variadic = is_c_variadic;
+                c5s.fn_type.params.prototyped = true;
+                let _ = self.alloc_c5_sym(c5s);
+                let info = FuncRefInfo { ent_pc };
+                self.funcs.insert(sym.id, info);
+                self.fn_by_link.insert(sym.link_name.clone(), info);
+                if is_main {
+                    self.program.entry_pc = ent_pc;
+                    self.program.entry_name = Some(sym.link_name.clone());
+                }
+            } else {
+                let info = self.ensure_extern_fn(&sym.link_name, is_c_variadic);
+                self.funcs.insert(sym.id, info);
+            }
+        }
+    }
+
+    pub(crate) fn ensure_extern_fn(&mut self, link_name: &str, is_c_variadic: bool) -> FuncRefInfo {
+        if let Some(&existing) = self.fn_by_link.get(link_name) {
+            return existing;
+        }
+        let pc = self.next_extern_pc;
+        self.next_extern_pc += 1;
+        let mut c5s = C5Symbol {
+            name: String::from(link_name),
+            class: C5Token::Fun as i64,
+            val: pc as i64,
+            defined_here: false,
+            linkage: Linkage::External,
+            ..C5Symbol::default()
+        };
+        c5s.fn_type.params.variadic = is_c_variadic;
+        c5s.fn_type.params.prototyped = true;
+        let _ = self.alloc_c5_sym(c5s);
+        self.program
+            .extern_function_imports
+            .push((pc, String::from(link_name)));
+        let info = FuncRefInfo { ent_pc: pc };
+        self.fn_by_link.insert(String::from(link_name), info);
+        info
+    }
+
+    pub(crate) fn runtime_fn(&mut self, name: &str) -> FuncRefInfo {
+        self.ensure_extern_fn(name, false)
+    }
+
+    fn register_globals(&mut self) {
+        for sym in &self.unit.symbols {
+            let SymKind::Global {
+                ty,
+                is_const,
+                threadlocal,
+                defined_here,
+                ..
+            } = sym.kind
+            else {
+                continue;
+            };
+            if !defined_here {
+                let c5s = C5Symbol {
+                    name: sym.link_name.clone(),
+                    class: C5Token::Glo as i64,
+                    val: 0,
+                    defined_here: false,
+                    linkage: Linkage::External,
+                    is_thread_local: threadlocal,
+                    storage_is_const: is_const,
+                    ..C5Symbol::default()
+                };
+                let c5_sym = self.alloc_c5_sym(c5s);
+                self.globals.insert(
+                    sym.id,
+                    GlobalLoc::Extern {
+                        c5_sym,
+                        threadlocal,
+                    },
+                );
+                continue;
+            }
+            let raw_sz = self.unit.types.size_of(ty);
+            let sz = if raw_sz == SIZE_UNDEFINED || raw_sz == 0 {
+                1
+            } else {
+                raw_sz
+            };
+            let al = self.unit.types.align_of(ty).max(1);
+            let (offset, c5_sym) = if threadlocal {
+                let off = self.alloc_tls_bytes(sz, al);
+                let c5s = C5Symbol {
+                    name: sym.link_name.clone(),
+                    class: C5Token::Glo as i64,
+                    val: off as i64,
+                    defined_here: true,
+                    linkage: if sym.exported {
+                        Linkage::External
+                    } else {
+                        Linkage::Internal
+                    },
+                    data_byte_size: sz as i64,
+                    data_align: al as i64,
+                    is_thread_local: true,
+                    storage_is_const: is_const,
+                    ..C5Symbol::default()
+                };
+                let idx = self.alloc_c5_sym(c5s);
+                (off, idx)
+            } else {
+                let off = self.alloc_data_bytes(sz, al, false);
+                let c5s = C5Symbol {
+                    name: sym.link_name.clone(),
+                    class: C5Token::Glo as i64,
+                    val: off as i64,
+                    defined_here: true,
+                    linkage: if sym.exported {
+                        Linkage::External
+                    } else {
+                        Linkage::Internal
+                    },
+                    data_byte_size: sz as i64,
+                    data_align: al as i64,
+                    storage_is_const: is_const,
+                    ..C5Symbol::default()
+                };
+                let idx = self.alloc_c5_sym(c5s);
+                (off, idx)
+            };
+            self.globals.insert(
+                sym.id,
+                if threadlocal {
+                    GlobalLoc::Tls { offset, c5_sym }
+                } else {
+                    GlobalLoc::Data { offset, c5_sym }
+                },
+            );
+        }
+    }
+
+    fn populate_global_inits(&mut self) {
+        let entries: Vec<(SymId, TypeId, bool, ConstVal)> = self
+            .unit
+            .symbols
+            .iter()
+            .filter_map(|sym| match &sym.kind {
+                SymKind::Global {
+                    ty,
+                    threadlocal,
+                    defined_here: true,
+                    init: Some(cv),
+                    ..
+                } => Some((sym.id, *ty, *threadlocal, cv.clone())),
+                _ => None,
+            })
+            .collect();
+
+        for (sym_id, ty, tls, cv) in entries {
+            let off = match self.globals.get(&sym_id) {
+                Some(&GlobalLoc::Data { offset, .. }) | Some(&GlobalLoc::Tls { offset, .. }) => {
+                    offset
+                }
+                _ => continue,
+            };
+            self.write_const_val(off, ty, &cv, tls);
+            if tls {
+                let sz = self.unit.types.size_of(ty);
+                if sz != SIZE_UNDEFINED {
+                    let end = (off + sz) as usize;
+                    if end > self.program.tls_init_size {
+                        self.program.tls_init_size = end;
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_hare_sections(&mut self) {
+        let special: Vec<(SymId, String, String, bool, bool, bool)> = self
+            .unit
+            .symbols
+            .iter()
+            .filter_map(|sym| match sym.kind {
+                SymKind::Func {
+                    flags,
+                    defined_here: true,
+                    ..
+                } if flags.init || flags.fini || flags.test => Some((
+                    sym.id,
+                    sym.ident.unparse(),
+                    sym.link_name.clone(),
+                    flags.init,
+                    flags.fini,
+                    flags.test,
+                )),
+                _ => None,
+            })
+            .collect();
+
+        for (i, (sym_id, disp_name, link_name, is_init, is_fini, is_test)) in
+            special.into_iter().enumerate()
+        {
+            let Some(&finfo) = self.funcs.get(&sym_id) else {
+                continue;
+            };
+            if is_init {
+                let off = self.alloc_data_bytes(8, 8, false);
+                self.program.code_relocs.push(CodeReloc {
+                    data_offset: off,
+                    target_ent_pc: finfo.ent_pc as u64,
+                    addend: 0,
+                });
+                let c5s = C5Symbol {
+                    name: format!(".hare_init.{i}"),
+                    class: C5Token::Glo as i64,
+                    val: off as i64,
+                    defined_here: true,
+                    linkage: Linkage::Internal,
+                    data_byte_size: 8,
+                    data_align: 8,
+                    section_name: Some(String::from(".data.hare_init_array")),
+                    is_used: true,
+                    ..C5Symbol::default()
+                };
+                self.alloc_c5_sym(c5s);
+                self.program.init_funcs.push(InitFunc {
+                    name: link_name.clone(),
+                    ent_pc: finfo.ent_pc,
+                    priority: None,
+                    is_destructor: false,
+                });
+            }
+            if is_fini {
+                let off = self.alloc_data_bytes(8, 8, false);
+                self.program.code_relocs.push(CodeReloc {
+                    data_offset: off,
+                    target_ent_pc: finfo.ent_pc as u64,
+                    addend: 0,
+                });
+                let c5s = C5Symbol {
+                    name: format!(".hare_fini.{i}"),
+                    class: C5Token::Glo as i64,
+                    val: off as i64,
+                    defined_here: true,
+                    linkage: Linkage::Internal,
+                    data_byte_size: 8,
+                    data_align: 8,
+                    section_name: Some(String::from(".data.hare_fini_array")),
+                    is_used: true,
+                    ..C5Symbol::default()
+                };
+                self.alloc_c5_sym(c5s);
+                self.program.init_funcs.push(InitFunc {
+                    name: link_name.clone(),
+                    ent_pc: finfo.ent_pc,
+                    priority: None,
+                    is_destructor: true,
+                });
+            }
+            if is_test {
+                // struct { name: str, func: *fn() void } (32 bytes on 64-bit).
+                let off = self.alloc_data_bytes(32, 8, false);
+                self.write_str_at(off, disp_name.as_bytes(), false);
+                self.program.code_relocs.push(CodeReloc {
+                    data_offset: off + 24,
+                    target_ent_pc: finfo.ent_pc as u64,
+                    addend: 0,
+                });
+                let c5s = C5Symbol {
+                    name: format!(".hare_test.{i}"),
+                    class: C5Token::Glo as i64,
+                    val: off as i64,
+                    defined_here: true,
+                    linkage: Linkage::Internal,
+                    data_byte_size: 32,
+                    data_align: 8,
+                    section_name: Some(String::from(".data.hare_test_array")),
+                    is_used: true,
+                    ..C5Symbol::default()
+                };
+                self.alloc_c5_sym(c5s);
+            }
+        }
+    }
+
+    pub(crate) fn alloc_data_bytes(&mut self, size: u64, align: u64, is_const_anon: bool) -> u64 {
+        let align = align.max(1);
+        let cur = self.program.data.len() as u64;
+        let aligned = align_up(cur, align);
+        if aligned > cur {
+            self.program.data.resize(aligned as usize, 0);
+            self.program
+                .data_pad_ranges
+                .push((cur as i64, aligned as i64));
+        }
+        if align > 8 {
+            self.program.data_align = self.program.data_align.max(align as usize);
+            self.program
+                .data_align_marks
+                .push((aligned as i64, align as i64));
+        }
+        let end = aligned + size;
+        self.program.data.resize(end as usize, 0);
+        self.program.data_object_starts.push(aligned as i64);
+        if is_const_anon && size > 0 {
+            self.program
+                .const_data_ranges
+                .push((aligned as i64, end as i64));
+        }
+        aligned
+    }
+
+    fn alloc_tls_bytes(&mut self, size: u64, align: u64) -> u64 {
+        let align = align.max(1);
+        let cur = self.program.tls_data.len() as u64;
+        let aligned = align_up(cur, align);
+        if align > self.program.tls_align as u64 {
+            self.program.tls_align = align as usize;
+        }
+        let end = aligned + size;
+        self.program.tls_data.resize(end as usize, 0);
+        aligned
+    }
+
+    pub(crate) fn intern_string_bytes(&mut self, bytes: &[u8]) -> u64 {
+        if let Some(&off) = self.str_cache.get(bytes) {
+            return off;
+        }
+        let size = (bytes.len() as u64).max(1);
+        let off = self.alloc_data_bytes(size, 1, true);
+        if !bytes.is_empty() {
+            let start = off as usize;
+            self.program.data[start..start + bytes.len()].copy_from_slice(bytes);
+        }
+        self.str_cache.insert(bytes.to_vec(), off);
+        off
+    }
+
+    /// Intern a 24-byte `str` object in static data for a source file path (`*str` for `rt.abort`).
+    pub(crate) fn intern_source_path_str(&mut self, file_idx: usize) -> u64 {
+        if let Some(&off) = self.path_str_cache.get(&file_idx) {
+            return off;
+        }
+        let path = self
+            .unit
+            .source_files
+            .get(file_idx)
+            .map(String::as_str)
+            .unwrap_or("<unknown>");
+        let off = self.alloc_data_bytes(24, 8, false);
+        self.write_str_at(off, path.as_bytes(), false);
+        self.path_str_cache.insert(file_idx, off);
+        off
+    }
+
+    /// Stage an anonymous immutable constant object in `.data` and return its offset.
+    pub(crate) fn stage_const_object(&mut self, ty: TypeId, cv: &ConstVal) -> u64 {
+        let sz = self.unit.types.size_of(ty);
+        let size = if sz == SIZE_UNDEFINED || sz == 0 {
+            1
+        } else {
+            sz
+        };
+        let align = self.unit.types.align_of(ty).max(1);
+        let off = self.alloc_data_bytes(size, align, false);
+        self.write_const_val(off, ty, cv, false);
+        off
+    }
+
+    fn write_bytes(&mut self, off: u64, bytes: &[u8], tls: bool) {
+        let dst = if tls {
+            &mut self.program.tls_data
+        } else {
+            &mut self.program.data
+        };
+        let s = off as usize;
+        let e = s + bytes.len();
+        if e <= dst.len() {
+            dst[s..e].copy_from_slice(bytes);
+        }
+    }
+
+    fn emit_data_reloc(
+        &mut self,
+        slot: u64,
+        target: u64,
+        anchor: u64,
+        sym: Option<u32>,
+        tls: bool,
+    ) {
+        self.write_bytes(slot, &target.to_le_bytes(), tls);
+        let r = DataReloc {
+            data_offset: slot,
+            target_offset: target,
+            target_anchor: anchor,
+            target_sym: sym,
+        };
+        if tls {
+            self.program.tls_data_relocs.push(r);
+        } else {
+            self.program.data_relocs.push(r);
+        }
+    }
+
+    fn emit_code_reloc(&mut self, slot: u64, target_ent_pc: u64, addend: i64, tls: bool) {
+        let r = CodeReloc {
+            data_offset: slot,
+            target_ent_pc,
+            addend,
+        };
+        if tls {
+            self.program.tls_code_relocs.push(r);
+        } else {
+            self.program.code_relocs.push(r);
+        }
+    }
+
+    fn emit_extern_data_reloc(&mut self, slot: u64, name: String, addend: i64, tls: bool) {
+        let r = ExternDataReloc {
+            data_offset: slot,
+            symbol_name: name,
+            addend,
+        };
+        if tls {
+            self.program.tls_extern_data_relocs.push(r);
+        } else {
+            self.program.extern_data_relocs.push(r);
+        }
+    }
+
+    fn write_str_at(&mut self, off: u64, bytes: &[u8], tls: bool) {
+        if bytes.is_empty() {
+            self.write_bytes(off, &[0u8; 24], tls);
+            return;
+        }
+        let data_off = self.intern_string_bytes(bytes);
+        let len = bytes.len() as u64;
+        self.emit_data_reloc(off, data_off, data_off, None, tls);
+        self.write_bytes(off + 8, &len.to_le_bytes(), tls);
+        self.write_bytes(off + 16, &len.to_le_bytes(), tls);
+    }
+
+    pub(crate) fn write_const_val(&mut self, off: u64, ty: TypeId, cv: &ConstVal, tls: bool) {
+        if abi::is_zero_sized(&self.unit.types, ty) || matches!(cv, ConstVal::Undefined) {
+            return;
+        }
+        let d = self.unit.types.enum_storage(ty);
+        match cv {
+            ConstVal::Bool(b) => self.write_bytes(off, &[*b as u8], tls),
+            ConstVal::Int(n) => {
+                let sz = self.unit.types.size_of(d);
+                write_int_sized(self, off, *n as u64, sz, tls);
+            }
+            ConstVal::Uint(n) => {
+                let sz = self.unit.types.size_of(d);
+                write_int_sized(self, off, *n, sz, tls);
+            }
+            ConstVal::Rune(r) => {
+                let sz = self.unit.types.size_of(d);
+                write_int_sized(self, off, *r as u64, sz, tls);
+            }
+            ConstVal::Float(f) => {
+                if d == TypeId::F32 {
+                    self.write_bytes(off, &(*f as f32).to_bits().to_le_bytes(), tls);
+                } else {
+                    self.write_bytes(off, &f.to_bits().to_le_bytes(), tls);
+                }
+            }
+            ConstVal::Null => self.write_bytes(off, &0u64.to_le_bytes(), tls),
+            ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined => {}
+            ConstVal::Str(bytes) => self.write_str_at(off, bytes, tls),
+            ConstVal::Addr { sym, offset } => {
+                if let Some(&loc) = self.globals.get(sym) {
+                    match loc {
+                        GlobalLoc::Data {
+                            offset: base,
+                            c5_sym,
+                        } => {
+                            let target = (base as i64).wrapping_add(*offset) as u64;
+                            self.emit_data_reloc(off, target, base, Some(c5_sym), tls);
+                        }
+                        GlobalLoc::Tls {
+                            offset: base,
+                            c5_sym,
+                        } => {
+                            let target = (base as i64).wrapping_add(*offset) as u64;
+                            self.emit_data_reloc(off, target, base, Some(c5_sym), tls);
+                        }
+                        GlobalLoc::Extern { c5_sym, .. } => {
+                            let name = self.program.symbols[c5_sym as usize].name.clone();
+                            self.emit_extern_data_reloc(off, name, *offset, tls);
+                        }
+                    }
+                } else if let Some(&finfo) = self.funcs.get(sym) {
+                    self.emit_code_reloc(off, finfo.ent_pc as u64, *offset, tls);
+                }
+            }
+            ConstVal::Array(elems) => {
+                if let TyKind::Array { elem, .. } = self.unit.types.get(d).kind {
+                    let esz = self.unit.types.size_of(elem);
+                    if esz != 0 && esz != SIZE_UNDEFINED {
+                        for (i, el) in elems.iter().enumerate() {
+                            self.write_const_val(off + (i as u64) * esz, elem, el, tls);
+                        }
+                    }
+                }
+            }
+            ConstVal::Slice {
+                base,
+                start,
+                len,
+                cap,
+            } => {
+                let elem_ty = match self.unit.types.get(d).kind {
+                    TyKind::Slice(e) => e,
+                    _ => TypeId::U8,
+                };
+                let esz = {
+                    let s = self.unit.types.size_of(elem_ty);
+                    if s == SIZE_UNDEFINED { 0 } else { s }
+                };
+                let eal = self.unit.types.align_of(elem_ty).max(1);
+                match base {
+                    SliceBase::Inline(elems) => {
+                        if !elems.is_empty() && esz > 0 {
+                            let total = (elems.len() as u64) * esz;
+                            let arr_off = self.alloc_data_bytes(total, eal, false);
+                            self.anon_idx += 1;
+                            for (i, el) in elems.iter().enumerate() {
+                                self.write_const_val(
+                                    arr_off + (i as u64) * esz,
+                                    elem_ty,
+                                    el,
+                                    false,
+                                );
+                            }
+                            let target = arr_off + (*start) * esz;
+                            self.emit_data_reloc(off, target, arr_off, None, tls);
+                        } else {
+                            self.write_bytes(off, &0u64.to_le_bytes(), tls);
+                        }
+                    }
+                    SliceBase::Global { sym, offset } => {
+                        let byte_off = (*offset) + (*start) * esz;
+                        if let Some(&loc) = self.globals.get(sym) {
+                            match loc {
+                                GlobalLoc::Data {
+                                    offset: gbase,
+                                    c5_sym,
+                                }
+                                | GlobalLoc::Tls {
+                                    offset: gbase,
+                                    c5_sym,
+                                } => {
+                                    self.emit_data_reloc(
+                                        off,
+                                        gbase + byte_off,
+                                        gbase,
+                                        Some(c5_sym),
+                                        tls,
+                                    );
+                                }
+                                GlobalLoc::Extern { c5_sym, .. } => {
+                                    let name = self.program.symbols[c5_sym as usize].name.clone();
+                                    self.emit_extern_data_reloc(off, name, byte_off as i64, tls);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.write_bytes(off + 8, &len.to_le_bytes(), tls);
+                self.write_bytes(off + 16, &cap.to_le_bytes(), tls);
+            }
+            ConstVal::Struct(fields) | ConstVal::Tuple(fields) => {
+                for (foff, fty, fval) in fields {
+                    self.write_const_val(off + *foff, *fty, fval, tls);
+                }
+            }
+            ConstVal::Tagged { tag, val } => {
+                let tag_hash = self.unit.types.hash_of(*tag);
+                self.write_bytes(off, &tag_hash.to_le_bytes(), tls);
+                if !abi::is_zero_sized(&self.unit.types, *tag) {
+                    let poff = self.unit.types.tagged_payload_offset(*tag);
+                    self.write_const_val(off + poff, *tag, val, tls);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn types(&self) -> &TypeStore {
+        &self.unit.types
+    }
+}
+
+fn write_int_sized(db: &mut DataBuilder<'_>, off: u64, val: u64, sz: u64, tls: bool) {
+    match sz {
+        1 => db.write_bytes(off, &[val as u8], tls),
+        2 => db.write_bytes(off, &(val as u16).to_le_bytes(), tls),
+        4 => db.write_bytes(off, &(val as u32).to_le_bytes(), tls),
+        _ => db.write_bytes(off, &val.to_le_bytes(), tls),
+    }
+}
+
+fn empty_program(target: Target) -> Program {
+    Program {
+        target,
+        data: Vec::new(),
+        file_asm: Vec::new(),
+        asm_weak_names: Vec::new(),
+        asm_global_names: Vec::new(),
+        asm_visibility: Vec::new(),
+        variant_pcs: Vec::new(),
+        asm_unit: false,
+        asm_file_names: Vec::new(),
+        asm_idents: Vec::new(),
+        data_align: 8,
+        image_align_error: None,
+        data_ro_len: 0,
+        data_relro_len: 0,
+        zero_fill_len: 0,
+        data_object_starts: Vec::new(),
+        const_data_ranges: Vec::new(),
+        data_pad_ranges: Vec::new(),
+        data_align_marks: Vec::new(),
+        entry_pc: 0,
+        warnings: Vec::new(),
+        diag_control: Default::default(),
+        notes: Vec::new(),
+        tls_data: Vec::new(),
+        tls_init_size: 0,
+        tls_zero_fill_len: 0,
+        tls_align: 8,
+        data_relocs: Vec::new(),
+        extern_data_relocs: Vec::new(),
+        code_relocs: Vec::new(),
+        sys_trampolines: Vec::new(),
+        bind_trampoline_slots: false,
+        weak_refs_by_name: false,
+        interposable_refs: false,
+        no_plt_calls: false,
+        fp_contract_fast: false,
+        tls_data_relocs: Vec::new(),
+        tls_extern_data_relocs: Vec::new(),
+        tls_code_relocs: Vec::new(),
+        exports: Vec::new(),
+        exported_objects: Vec::new(),
+        dylibs: Vec::new(),
+        dllmain_pc: None,
+        source_files: Vec::new(),
+        source_path: String::new(),
+        variables: Vec::new(),
+        structs: Vec::new(),
+        typedefs: Vec::new(),
+        prototypes: Vec::new(),
+        enums: Vec::new(),
+        entry_name: None,
+        entry_pragma: None,
+        default_libs: Vec::new(),
+        linker_directives: Vec::new(),
+        auto_includes: Vec::new(),
+        freestanding: false,
+        x86_features: crate::c5::X86Features::NONE,
+        no_fp_regs: false,
+        strlen_folds: false,
+        subsystem: None,
+        finished_functions: Vec::new(),
+        symbols: Vec::new(),
+        synthetic_ssa_funcs: Vec::new(),
+        user_ssa_funcs: Vec::new(),
+        extern_function_imports: Vec::new(),
+        init_funcs: Vec::new(),
+        function_aliases: Vec::new(),
+    }
+}

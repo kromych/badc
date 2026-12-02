@@ -1,0 +1,703 @@
+//! Lower a type-checked Hare [`HirUnit`] directly to a `badc` SSA [`Program`].
+
+pub(crate) mod abi;
+pub(crate) mod data;
+mod expr;
+mod stmt;
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::Target;
+use crate::c5::codegen::ssa::build::SsaBuilder;
+use crate::c5::codegen::{ArgAgg, ArgPlacement, CallConv, plan_param_regs_aggs};
+use crate::c5::ir::{ArgWidths, BinOp as SsaBinOp, FpMask, FunctionSsa, LoadKind, ValueId};
+use crate::c5::program::Program;
+
+use super::ast::Variadism;
+use super::error::Loc;
+use super::hir::{FixedAbort, HirExpr, HirFunc, HirUnit, LocalId, ScopeId, SymKind};
+use super::types::{SIZE_UNDEFINED, TyKind, TypeId, TypeStore};
+use abi::{ParamAbi, ReturnAbi};
+use data::DataBuilder;
+
+/// Lower a checked Hare HIR unit into a `badc` [`Program`] populated with
+/// `FunctionSsa` entries ready for the middle-end optimizer, native codegen,
+/// JIT, or VM.
+pub fn lower_unit(unit: &HirUnit, target: Target) -> Program {
+    let mut db = DataBuilder::new(unit, target);
+    let mut ssa_funcs = Vec::with_capacity(unit.funcs.len());
+    for hf in &unit.funcs {
+        let f = lower_function(&mut db, hf, target);
+        ssa_funcs.push(f);
+    }
+    db.program.user_ssa_funcs = ssa_funcs;
+    db.program
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LocalStorage {
+    ZeroSized,
+    /// Single-cell scalar local slot (negative frame slot offset).
+    Scalar {
+        slot: i64,
+        ty: TypeId,
+    },
+    /// Multi-cell aggregate stack slot (most-negative frame slot offset).
+    Aggregate {
+        slot: i64,
+        ty: TypeId,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EvalVal {
+    Void,
+    Scalar(ValueId),
+    /// Address of an aggregate value in memory (stack slot or global).
+    Addr(ValueId),
+}
+
+pub(crate) struct ScopeLower {
+    pub id: ScopeId,
+    pub break_bb: Option<u32>,
+    pub continue_bb: Option<u32>,
+    pub yield_bb: Option<u32>,
+    pub result_slot: Option<(i64, TypeId)>,
+    pub defers: Vec<HirExpr>,
+}
+
+pub(crate) struct FuncLowerer<'a, 'b> {
+    pub db: &'a mut DataBuilder<'b>,
+    pub b: SsaBuilder,
+    pub target: Target,
+    pub ret_ty: TypeId,
+    pub ret_abi: ReturnAbi,
+    pub locals: Vec<LocalStorage>,
+    pub scopes: Vec<ScopeLower>,
+    pub last_param_slot: Option<i64>,
+}
+
+fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> FunctionSsa {
+    let sym = &db.unit.symbols[hf.sym.0 as usize];
+    let finfo = db.funcs[&hf.sym];
+    let fn_ty = match sym.kind {
+        SymKind::Func { ty, .. } => ty,
+        _ => unreachable!(),
+    };
+    let sig = match &db.unit.types.get(db.unit.types.dealias(fn_ty)).kind {
+        TyKind::Func(s) => s.clone(),
+        _ => unreachable!(),
+    };
+    let is_c_variadic = sig.variadism == Variadism::C;
+    let ret_ty = sig.result;
+    let ret_abi = abi::classify_return_abi(&db.unit.types, target, ret_ty);
+
+    // Collect non-zero-sized ABI parameters mapped back to their HIR LocalId.
+    let mut abi_params: Vec<(LocalId, TypeId, ParamAbi)> = Vec::new();
+    for (&lid, pinfo) in hf.params.iter().zip(&sig.params) {
+        let pabi = abi::classify_param_abi(&db.unit.types, target, pinfo.ty);
+        if !matches!(pabi, ParamAbi::ZeroSized) {
+            abi_params.push((lid, pinfo.ty, pabi));
+        }
+    }
+
+    let hidden_outptr = matches!(ret_abi, ReturnAbi::AggOutPtr { .. });
+    let shift = usize::from(hidden_outptr);
+    let total_abi_params = shift + abi_params.len();
+
+    let mut b = SsaBuilder::new(finfo.ent_pc, total_abi_params, is_c_variadic);
+    b.set_name(sym.link_name.clone());
+    b.set_end_pc(finfo.ent_pc + 1);
+    b.set_conv(CallConv::Target);
+
+    // Configure return ABI on builder.
+    match &ret_abi {
+        ReturnAbi::Void => b.set_ret_is_fp(false),
+        ReturnAbi::Scalar { is_fp, .. } => b.set_ret_is_fp(*is_fp),
+        ReturnAbi::AggRegs(desc) => {
+            let idx = b.intern_agg_desc(desc.clone());
+            b.set_ret_agg(idx);
+            b.set_ret_is_fp(false);
+        }
+        ReturnAbi::AggIndirect(desc) => {
+            let idx = b.intern_agg_desc(desc.clone());
+            b.set_ret_agg(idx);
+            b.set_ret_is_fp(false);
+            let slot = b.alloc_synthetic_local();
+            b.set_indirect_result_slot(slot);
+        }
+        ReturnAbi::AggOutPtr { .. } => b.set_ret_is_fp(false),
+    }
+
+    // Allocate frame slots for every local variable in the function.
+    let mut locals = Vec::with_capacity(hf.locals.len());
+    for lv in &hf.locals {
+        if abi::is_zero_sized(&db.unit.types, lv.ty) {
+            locals.push(LocalStorage::ZeroSized);
+        } else if abi::is_aggregate(&db.unit.types, lv.ty) {
+            let sz = db.unit.types.size_of(lv.ty) as i64;
+            let al = db.unit.types.align_of(lv.ty).max(1) as u32;
+            let slot = b.alloc_synthetic_struct(sz, i64::from(al));
+            locals.push(LocalStorage::Aggregate { slot, ty: lv.ty });
+        } else {
+            let slot = b.alloc_synthetic_local();
+            locals.push(LocalStorage::Scalar { slot, ty: lv.ty });
+        }
+    }
+
+    // Plan incoming parameters and wire up ParamRef / param_aggs / entry copies.
+    let mut param_aggs: Vec<Option<u32>> = vec![None; total_abi_params];
+    let mut param_local_slots: Vec<i64> = vec![0; total_abi_params];
+    let mut plan_aggs: Vec<Option<ArgAgg>> = vec![None; total_abi_params];
+    let mut widths = ArgWidths::default();
+    let abi_row = target.abi_row(CallConv::Target);
+    let int_only = is_c_variadic && abi_row.abi().variadic_int_only;
+
+    for (i, &(lid, _pty, ref pabi)) in abi_params.iter().enumerate() {
+        let abi_idx = shift + i;
+        match pabi {
+            ParamAbi::AggInRegs(desc) => {
+                plan_aggs[abi_idx] = Some(ArgAgg::new(desc, abi_row.abi()));
+                let idx = b.intern_agg_desc(desc.clone());
+                param_aggs[abi_idx] = Some(idx);
+                if let LocalStorage::Aggregate { slot, .. } = locals[lid.0 as usize] {
+                    param_local_slots[abi_idx] = slot;
+                }
+            }
+            ParamAbi::Scalar { is_fp, width, .. } => {
+                if *is_fp && !int_only {
+                    b.mark_param_fp(abi_idx);
+                }
+                widths.set(abi_idx, u32::from(*width));
+            }
+            ParamAbi::AggByRef { .. } | ParamAbi::ZeroSized => {}
+        }
+    }
+    if param_aggs.iter().any(Option::is_some) {
+        b.set_param_aggs(param_aggs.clone(), param_local_slots);
+    }
+    b.set_param_widths(widths);
+
+    let plan = plan_param_regs_aggs(
+        total_abi_params,
+        b.param_fp_mask(),
+        abi_row.abi(),
+        &plan_aggs,
+        widths,
+    );
+
+    // Seed ParamRef for register-passed params before any entry mcpy can clobber regs.
+    let mut incoming_refs: Vec<Option<ValueId>> = vec![None; abi_params.len()];
+    if !is_c_variadic {
+        for (i, &(_lid, _pty, ref pabi)) in abi_params.iter().enumerate() {
+            let abi_idx = shift + i;
+            match pabi {
+                ParamAbi::Scalar {
+                    load_kind,
+                    is_fp,
+                    is_f32,
+                    ..
+                } => {
+                    if *is_fp {
+                        if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::FpReg(_))) {
+                            let pr = b.param_ref(abi_idx as u32, *load_kind);
+                            let pr = if *is_f32 { b.mark_f32(pr) } else { pr };
+                            incoming_refs[i] = Some(pr);
+                        }
+                    } else if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_)))
+                    {
+                        let ref_kind = match *load_kind {
+                            LoadKind::I8 | LoadKind::I16 | LoadKind::I32 => *load_kind,
+                            _ => LoadKind::I64,
+                        };
+                        incoming_refs[i] = Some(b.param_ref(abi_idx as u32, ref_kind));
+                    }
+                }
+                ParamAbi::AggByRef { .. } => {
+                    if matches!(plan.placements.get(abi_idx), Some(ArgPlacement::IntReg(_))) {
+                        incoming_refs[i] = Some(b.param_ref(abi_idx as u32, LoadKind::I64));
+                    }
+                }
+                ParamAbi::AggInRegs(_) | ParamAbi::ZeroSized => {}
+            }
+        }
+    }
+
+    // Store / copy every incoming parameter into its local storage slot.
+    let mut last_param_slot = None;
+    for (i, &(lid, _pty, ref pabi)) in abi_params.iter().enumerate() {
+        let abi_idx = shift + i;
+        let arg_slot = 2 + abi_idx as i64;
+        last_param_slot = Some(arg_slot);
+        match (pabi, locals[lid.0 as usize]) {
+            (
+                ParamAbi::Scalar {
+                    load_kind,
+                    store_kind,
+                    is_f32,
+                    ..
+                },
+                LocalStorage::Scalar { slot, .. },
+            ) => {
+                let v = match incoming_refs[i] {
+                    Some(pr) => pr,
+                    None => {
+                        let loaded = b.load_local(arg_slot, *load_kind);
+                        if *is_f32 { b.mark_f32(loaded) } else { loaded }
+                    }
+                };
+                b.store_local(slot, v, *store_kind);
+            }
+            (ParamAbi::AggByRef { size, align }, LocalStorage::Aggregate { slot, .. }) => {
+                let src_ptr = match incoming_refs[i] {
+                    Some(pr) => pr,
+                    None => b.load_local(arg_slot, LoadKind::I64),
+                };
+                let dst = b.local_addr(slot);
+                b.mcpy(dst, src_ptr, *size, *align);
+            }
+            (ParamAbi::AggInRegs(_), _) | (ParamAbi::ZeroSized, _) => {
+                // Backend wrote incoming aggregate registers straight into local_slot.
+            }
+            _ => {}
+        }
+    }
+
+    let mut fl = FuncLowerer {
+        db,
+        b,
+        target,
+        ret_ty,
+        ret_abi,
+        locals,
+        scopes: Vec::new(),
+        last_param_slot,
+    };
+
+    // Function-level scope for top-level defers.
+    fl.scopes.push(ScopeLower {
+        id: ScopeId(u32::MAX),
+        break_bb: None,
+        continue_bb: None,
+        yield_bb: None,
+        result_slot: None,
+        defers: Vec::new(),
+    });
+
+    let body_val = fl.lower_expr(&hf.body);
+    if fl.b.is_block_open() {
+        fl.emit_return_val(body_val, hf.body.ty);
+    }
+    fl.scopes.pop();
+    fl.b.close_dead_blocks();
+    fl.b.place_region_members();
+    fl.b.finish()
+}
+
+impl<'a, 'b> FuncLowerer<'a, 'b> {
+    pub(crate) fn ts(&self) -> &TypeStore {
+        self.db.types()
+    }
+
+    pub(crate) fn alloc_temp_for(&mut self, ty: TypeId) -> Option<i64> {
+        if abi::is_zero_sized(self.ts(), ty) {
+            return None;
+        }
+        if abi::is_aggregate(self.ts(), ty) {
+            let sz = self.ts().size_of(ty) as i64;
+            let al = self.ts().align_of(ty).max(1) as i64;
+            Some(self.b.alloc_synthetic_struct(sz, al))
+        } else {
+            Some(self.b.alloc_synthetic_local())
+        }
+    }
+
+    pub(crate) fn write_val_to_addr(&mut self, dst: ValueId, val: EvalVal, ty: TypeId) {
+        if abi::is_zero_sized(self.ts(), ty) {
+            return;
+        }
+        if abi::is_aggregate(self.ts(), ty) {
+            let sz = self.ts().size_of(ty) as i64;
+            let al = self.ts().align_of(ty).max(1) as u32;
+            match val {
+                EvalVal::Addr(src) => {
+                    if sz > 0 {
+                        self.b.mcpy(dst, src, sz, al);
+                    }
+                }
+                EvalVal::Void => {
+                    if sz > 0 {
+                        self.b.mzero(dst, sz, al);
+                    }
+                }
+                EvalVal::Scalar(v) => {
+                    let sk = abi::store_kind(self.ts(), ty);
+                    self.b.store(dst, v, sk);
+                }
+            }
+        } else if let EvalVal::Scalar(v) = val {
+            let sk = abi::store_kind(self.ts(), ty);
+            self.b.store(dst, v, sk);
+        }
+    }
+
+    pub(crate) fn read_val_from_addr(&mut self, addr: ValueId, ty: TypeId) -> EvalVal {
+        if abi::is_zero_sized(self.ts(), ty) {
+            return EvalVal::Void;
+        }
+        if abi::is_aggregate(self.ts(), ty) {
+            EvalVal::Addr(addr)
+        } else {
+            let lk = abi::load_kind(self.ts(), ty);
+            let v = self.b.load(addr, lk);
+            let v = if abi::is_f32(self.ts(), ty) {
+                self.b.mark_f32(v)
+            } else {
+                v
+            };
+            EvalVal::Scalar(v)
+        }
+    }
+
+    pub(crate) fn store_val_to_slot(&mut self, slot: i64, val: EvalVal, ty: TypeId) {
+        if abi::is_zero_sized(self.ts(), ty) {
+            return;
+        }
+        if abi::is_aggregate(self.ts(), ty) {
+            let dst = self.b.local_addr(slot);
+            self.write_val_to_addr(dst, val, ty);
+        } else if let EvalVal::Scalar(v) = val {
+            let sk = abi::store_kind(self.ts(), ty);
+            self.b.store_local(slot, v, sk);
+        }
+    }
+
+    pub(crate) fn load_val_from_slot(&mut self, slot: i64, ty: TypeId) -> EvalVal {
+        if abi::is_zero_sized(self.ts(), ty) {
+            return EvalVal::Void;
+        }
+        if abi::is_aggregate(self.ts(), ty) {
+            EvalVal::Addr(self.b.local_addr(slot))
+        } else {
+            let lk = abi::load_kind(self.ts(), ty);
+            let v = self.b.load_local(slot, lk);
+            let v = if abi::is_f32(self.ts(), ty) {
+                self.b.mark_f32(v)
+            } else {
+                v
+            };
+            EvalVal::Scalar(v)
+        }
+    }
+
+    pub(crate) fn materialize_addr(&mut self, val: EvalVal, ty: TypeId) -> ValueId {
+        match val {
+            EvalVal::Addr(a) => a,
+            EvalVal::Scalar(v) => {
+                let slot = self.b.alloc_synthetic_local();
+                let sk = abi::store_kind(self.ts(), ty);
+                self.b.store_local(slot, v, sk);
+                self.b.local_addr(slot)
+            }
+            EvalVal::Void => self.b.imm(0),
+        }
+    }
+
+    pub(crate) fn as_scalar(&mut self, val: EvalVal) -> ValueId {
+        match val {
+            EvalVal::Scalar(v) => v,
+            EvalVal::Addr(a) => a,
+            EvalVal::Void => self.b.imm(0),
+        }
+    }
+
+    /// Normalize a scalar value to the exact bit width / signedness of `ty` (wrapping).
+    pub(crate) fn normalize_scalar(&mut self, v: ValueId, ty: TypeId) -> ValueId {
+        let d = self.ts().enum_storage(ty);
+        match self.ts().get(d).kind {
+            super::types::TyKind::Prim(super::ast::PrimType::Bool) => {
+                let z = self.b.imm(0);
+                self.b.binop(SsaBinOp::Ne, v, z)
+            }
+            super::types::TyKind::Prim(super::ast::PrimType::I8) => self.b.extend(v, LoadKind::I8),
+            super::types::TyKind::Prim(super::ast::PrimType::I16) => {
+                self.b.extend(v, LoadKind::I16)
+            }
+            super::types::TyKind::Prim(super::ast::PrimType::I32 | super::ast::PrimType::Int) => {
+                self.b.extend(v, LoadKind::I32)
+            }
+            super::types::TyKind::Prim(super::ast::PrimType::U8) => {
+                self.b.binop_imm(SsaBinOp::And, v, 0xFF)
+            }
+            super::types::TyKind::Prim(super::ast::PrimType::U16) => {
+                self.b.binop_imm(SsaBinOp::And, v, 0xFFFF)
+            }
+            super::types::TyKind::Prim(
+                super::ast::PrimType::U32 | super::ast::PrimType::Uint | super::ast::PrimType::Rune,
+            ) => self.b.binop_imm(SsaBinOp::And, v, 0xFFFF_FFFF),
+            _ => v,
+        }
+    }
+
+    /// Run defers from innermost scope down to (and including) `stop_idx`.
+    pub(crate) fn run_defers_down_to(&mut self, stop_idx: usize) {
+        let top = self.scopes.len();
+        for i in (stop_idx..top).rev() {
+            let defers = self.scopes[i].defers.clone();
+            for d in defers.into_iter().rev() {
+                if !self.b.is_block_open() {
+                    break;
+                }
+                let _ = self.lower_expr(&d);
+            }
+        }
+    }
+
+    pub(crate) fn emit_return_val(&mut self, val: EvalVal, _val_ty: TypeId) {
+        // Save return value to a temp before running defers so defers cannot clobber it.
+        let saved = match (&self.ret_abi, val) {
+            (ReturnAbi::Void, _) => None,
+            (ReturnAbi::Scalar { .. }, EvalVal::Scalar(v)) => {
+                let slot = self.b.alloc_synthetic_local();
+                let sk = abi::store_kind(self.ts(), self.ret_ty);
+                self.b.store_local(slot, v, sk);
+                Some((slot, false))
+            }
+            (
+                ReturnAbi::AggRegs(_) | ReturnAbi::AggIndirect(_) | ReturnAbi::AggOutPtr { .. },
+                EvalVal::Addr(addr),
+            ) => {
+                let sz = self.ts().size_of(self.ret_ty) as i64;
+                let al = self.ts().align_of(self.ret_ty).max(1) as u32;
+                let slot = self.b.alloc_synthetic_struct(sz, i64::from(al));
+                let dst = self.b.local_addr(slot);
+                if sz > 0 {
+                    self.b.mcpy(dst, addr, sz, al);
+                }
+                Some((slot, true))
+            }
+            _ => None,
+        };
+
+        self.run_defers_down_to(0);
+        if !self.b.is_block_open() {
+            return;
+        }
+
+        match self.ret_abi.clone() {
+            ReturnAbi::Void => self.b.return_none(),
+            ReturnAbi::Scalar {
+                load_kind, is_f32, ..
+            } => {
+                let v = match saved {
+                    Some((slot, false)) => {
+                        let loaded = self.b.load_local(slot, load_kind);
+                        if is_f32 {
+                            self.b.mark_f32(loaded)
+                        } else {
+                            loaded
+                        }
+                    }
+                    _ => self.b.imm(0),
+                };
+                self.b.return_(v);
+            }
+            ReturnAbi::AggRegs(_) | ReturnAbi::AggIndirect(_) => {
+                let addr = match saved {
+                    Some((slot, true)) => self.b.local_addr(slot),
+                    _ => {
+                        let sz = self.ts().size_of(self.ret_ty) as i64;
+                        let al = self.ts().align_of(self.ret_ty).max(1) as i64;
+                        let slot = self.b.alloc_synthetic_struct(sz, al);
+                        let a = self.b.local_addr(slot);
+                        if sz > 0 {
+                            self.b.mzero(a, sz, al as u32);
+                        }
+                        a
+                    }
+                };
+                self.b.return_(addr);
+            }
+            ReturnAbi::AggOutPtr { size, align } => {
+                let out_ptr = self.b.load_local(2, LoadKind::I64);
+                if let Some((slot, true)) = saved {
+                    let src = self.b.local_addr(slot);
+                    if size > 0 {
+                        self.b.mcpy(out_ptr, src, size, align);
+                    }
+                }
+                self.b.return_(out_ptr);
+            }
+        }
+    }
+
+    // ---- Runtime helper call emitters ----
+
+    pub(crate) fn emit_abort_fixed(&mut self, loc: Loc, code: FixedAbort) {
+        let finfo = self.db.runtime_fn("rt.abort_fixed");
+        let path_off = self.db.intern_source_path_str(loc.file) as i64;
+        let path_ptr = self.b.imm_data(path_off);
+        let line = self.b.imm(loc.line as i64);
+        let col = self.b.imm(loc.col as i64);
+        let reason = self.b.imm(code as i64);
+        self.b.call(
+            finfo.ent_pc,
+            vec![path_ptr, line, col, reason],
+            4,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        self.b.unreachable();
+    }
+
+    pub(crate) fn emit_abort_msg(&mut self, loc: Loc, msg_addr: ValueId) {
+        let finfo = self.db.runtime_fn("rt.abort");
+        let path_off = self.db.intern_source_path_str(loc.file) as i64;
+        let path_ptr = self.b.imm_data(path_off);
+        let line = self.b.imm(loc.line as i64);
+        let col = self.b.imm(loc.col as i64);
+        let str_pabi = abi::classify_param_abi(self.ts(), self.target, TypeId::STR);
+        let (msg_arg, msg_agg) = match str_pabi {
+            ParamAbi::AggInRegs(desc) => {
+                let idx = self.b.intern_agg_desc(desc);
+                (msg_addr, Some(idx))
+            }
+            ParamAbi::AggByRef { size, align } => {
+                let tmp = self.b.alloc_synthetic_struct(size, i64::from(align));
+                let dst = self.b.local_addr(tmp);
+                self.b.mcpy(dst, msg_addr, size, align);
+                (dst, None)
+            }
+            _ => (msg_addr, None),
+        };
+        let call = self.b.call(
+            finfo.ent_pc,
+            vec![path_ptr, line, col, msg_arg],
+            4,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        if let Some(idx) = msg_agg {
+            self.b
+                .set_call_arg_aggs(call, vec![None, None, None, Some(idx)]);
+        }
+        self.b.unreachable();
+    }
+
+    pub(crate) fn emit_rt_malloc(&mut self, bytes: ValueId) -> ValueId {
+        let finfo = self.db.runtime_fn("rt.malloc");
+        self.b.call(
+            finfo.ent_pc,
+            vec![bytes],
+            1,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        )
+    }
+
+    pub(crate) fn emit_rt_free(&mut self, ptr: ValueId) {
+        let finfo = self.db.runtime_fn("rt.free");
+        self.b.call(
+            finfo.ent_pc,
+            vec![ptr],
+            1,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    pub(crate) fn emit_rt_ensure(&mut self, slice_ptr: ValueId, elem_sz: u64) -> ValueId {
+        let finfo = self.db.runtime_fn("rt.ensure");
+        let sz = self.b.imm(elem_sz as i64);
+        let v = self.b.call(
+            finfo.ent_pc,
+            vec![slice_ptr, sz],
+            2,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        self.b.binop_imm(SsaBinOp::And, v, 0xFF)
+    }
+
+    pub(crate) fn emit_rt_unensure(&mut self, slice_ptr: ValueId, elem_sz: u64) {
+        let finfo = self.db.runtime_fn("rt.unensure");
+        let sz = self.b.imm(elem_sz as i64);
+        self.b.call(
+            finfo.ent_pc,
+            vec![slice_ptr, sz],
+            2,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    pub(crate) fn emit_rt_memcpy(&mut self, dst: ValueId, src: ValueId, amt: ValueId) {
+        let finfo = self.db.runtime_fn("rt.memcpy");
+        self.b.call(
+            finfo.ent_pc,
+            vec![dst, src, amt],
+            3,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    pub(crate) fn emit_rt_memmove(&mut self, dst: ValueId, src: ValueId, amt: ValueId) {
+        let finfo = self.db.runtime_fn("rt.memmove");
+        self.b.call(
+            finfo.ent_pc,
+            vec![dst, src, amt],
+            3,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+    }
+
+    pub(crate) fn emit_rt_strcmp(&mut self, a_addr: ValueId, b_addr: ValueId) -> ValueId {
+        let finfo = self.db.runtime_fn("rt.strcmp");
+        let str_pabi = abi::classify_param_abi(self.ts(), self.target, TypeId::STR);
+        let (a_arg, b_arg, aggs) = match str_pabi {
+            ParamAbi::AggInRegs(desc) => {
+                let i0 = self.b.intern_agg_desc(desc.clone());
+                let i1 = self.b.intern_agg_desc(desc);
+                (a_addr, b_addr, Some(vec![Some(i0), Some(i1)]))
+            }
+            ParamAbi::AggByRef { size, align } => {
+                let t0 = self.b.alloc_synthetic_struct(size, i64::from(align));
+                let d0 = self.b.local_addr(t0);
+                self.b.mcpy(d0, a_addr, size, align);
+                let t1 = self.b.alloc_synthetic_struct(size, i64::from(align));
+                let d1 = self.b.local_addr(t1);
+                self.b.mcpy(d1, b_addr, size, align);
+                (d0, d1, None)
+            }
+            _ => (a_addr, b_addr, None),
+        };
+        let call = self.b.call(
+            finfo.ent_pc,
+            vec![a_arg, b_arg],
+            2,
+            false,
+            FpMask::EMPTY,
+            CallConv::Target,
+        );
+        if let Some(a) = aggs {
+            self.b.set_call_arg_aggs(call, a);
+        }
+        self.b.binop_imm(SsaBinOp::And, call, 0xFF)
+    }
+
+    pub(crate) fn elem_size_of(&self, ty: TypeId) -> u64 {
+        let s = self.ts().size_of(ty);
+        if s == SIZE_UNDEFINED { 0 } else { s }
+    }
+}

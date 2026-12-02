@@ -1250,237 +1250,6 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 }
                 word |= ((option as u32) << 13) | ((amount as u32) << 10);
             }
-            Field::SvePattern { op, shift } => {
-                let p = match ops.get(op as usize) {
-                    None => 31,
-                    Some(Opnd::SvePattern(p)) => *p,
-                    Some(_) => return Err(String::from("inline asm: SVE pattern expected")),
-                };
-                word |= (p as u32 & 31) << shift;
-            }
-            Field::SveMul { op, shift } => {
-                let m = match ops.get(op as usize) {
-                    None => 1,
-                    Some(Opnd::SveMul(m)) => *m,
-                    Some(_) => return Err(String::from("inline asm: `mul #imm` expected")),
-                };
-                if !(1..=16).contains(&m) {
-                    return Err(String::from("inline asm: multiplier out of range 1 to 16"));
-                }
-                word |= ((m - 1) as u32) << shift;
-            }
-            Field::SameReg { op, first } => {
-                if reg(ops[op as usize])? != reg(ops[first as usize])? {
-                    return Err(format!(
-                        "inline asm: operand {} must be the same register as operand {}",
-                        op + 1,
-                        first + 1
-                    ));
-                }
-            }
-            Field::PLow { op, shift } => {
-                let num = reg(ops[op as usize])?;
-                if num > 7 {
-                    return Err(String::from(
-                        "inline asm: the governing predicate must be p0 to p7",
-                    ));
-                }
-                word |= u32::from(num) << shift;
-            }
-            Field::PredMerge { op, shift } => {
-                if let Opnd::PRegQ { merge: true, .. } = ops[op as usize] {
-                    word |= 1 << shift;
-                }
-            }
-            Field::VecSize {
-                a, b, shift, width, ..
-            } => {
-                // `sizes_agree` admitted the form.
-                let size = vec_size(a, b, ops).unwrap_or(0);
-                if width > 0 {
-                    word |= u32::from(size - if width == 1 { 2 } else { 0 }) << shift;
-                }
-            }
-            Field::VecEsize { vop } => {
-                word |= (8u32 << elem_size(ops[vop as usize]).unwrap_or(0)) << 16;
-            }
-            Field::ImmIsElems { op, vop, count } => {
-                let value = i64::from(count) << elem_size(ops[vop as usize]).unwrap_or(0);
-                if imm(ops[op as usize])? != value {
-                    return Err(format!("inline asm: the immediate must be #{value}"));
-                }
-            }
-            Field::Distinct { a } => {
-                let regs: alloc::vec::Vec<u8> = (0..ops.len())
-                    .filter(|&i| a >> i & 1 != 0)
-                    .map(|i| reg(ops[i]))
-                    .collect::<Result<_, _>>()?;
-                if (1..regs.len()).any(|k| regs[..k].contains(&regs[k])) {
-                    return Err(String::from(
-                        "inline asm: the operands must be distinct registers",
-                    ));
-                }
-            }
-            Field::RegPair { op } => {
-                let (first, second) = (reg(ops[op as usize])?, reg(ops[op as usize + 1])?);
-                if first % 2 != 0 || second != first + 1 {
-                    return Err(String::from(
-                        "inline asm: a register pair is an even register and its successor",
-                    ));
-                }
-            }
-            Field::NoZr { a } => {
-                for i in (0..ops.len()).filter(|&i| a >> i & 1 != 0) {
-                    if reg(ops[i])? == 31 {
-                        return Err(String::from(
-                            "inline asm: a 64-bit integer register is needed here",
-                        ));
-                    }
-                }
-            }
-            Field::Bitfield { op, insert, wide } => {
-                let (lsb, width) = (imm(ops[op as usize])?, imm(ops[op as usize + 1])?);
-                let size = if wide { 64 } else { 32 };
-                if lsb < 0 || width < 1 || lsb >= size || lsb + width > size {
-                    return Err(String::from("inline asm: bitfield lsb/width out of range"));
-                }
-                let (immr, imms) = if insert {
-                    ((size - lsb) % size, width - 1)
-                } else {
-                    (lsb, lsb + width - 1)
-                };
-                word |= (immr as u32) << 16 | (imms as u32) << 10;
-            }
-            Field::FBitsScale { op, max } => {
-                let fbits = imm(ops[op as usize])?;
-                if !(1..=i64::from(max)).contains(&fbits) {
-                    return Err(format!("inline asm: the fraction bits must be 1 to {max}"));
-                }
-                word |= ((64 - fbits) as u32) << 10;
-            }
-            Field::ElemIndexIs { op, index } => {
-                if !matches!(ops[op as usize], Opnd::VecElem { index: i, .. } if i == index) {
-                    return Err(format!("inline asm: the element index must be {index}"));
-                }
-            }
-            Field::ModImm {
-                op,
-                shift_op,
-                vop,
-                kind,
-            } => {
-                let size = elem_size(ops[vop as usize]).unwrap_or(0);
-                word |= mod_imm(
-                    kind,
-                    size,
-                    imm(ops[op as usize])?,
-                    ops.get(shift_op as usize),
-                )?;
-            }
-            Field::ImmIs { op, value } => {
-                if imm(ops[op as usize])? != i64::from(value) {
-                    return Err(format!("inline asm: the immediate must be #{value}"));
-                }
-            }
-            Field::VecShiftImm { op, vop, left } => {
-                let esize = 8i64 << elem_size(ops[vop as usize]).unwrap_or(0);
-                let shift = imm(ops[op as usize])?;
-                let range = if left { 0..esize } else { 1..esize + 1 };
-                if !range.contains(&shift) {
-                    return Err(format!(
-                        "inline asm: the shift must be {} to {}",
-                        range.start,
-                        range.end - 1
-                    ));
-                }
-                word |= (if left {
-                    esize + shift
-                } else {
-                    2 * esize - shift
-                } as u32)
-                    << 16;
-            }
-            Field::SveSize { a, b, shift, sizes } => {
-                // `sizes_agree` admitted the form.
-                word |= sve_size_code(a, b, sizes, ops).unwrap_or(0) << shift;
-            }
-            Field::SveShiftImm {
-                op,
-                zop,
-                left,
-                lo,
-                hi,
-            } => {
-                let esize = 8i64 << sve_size(1 << zop, ops).unwrap_or(0);
-                let shift = imm(ops[op as usize])?;
-                let range = if left { 0..esize } else { 1..esize + 1 };
-                if !range.contains(&shift) {
-                    return Err(format!(
-                        "inline asm: the shift must be {} to {}",
-                        range.start,
-                        range.end - 1
-                    ));
-                }
-                let v = if left {
-                    esize + shift
-                } else {
-                    2 * esize - shift
-                } as u32;
-                word |= (v & 31) << lo | (v >> 5) << hi;
-            }
-            Field::SveLogicalImm { op, zop, invert } => {
-                let bits = 8u32 << sve_size(1 << zop, ops).unwrap_or(0);
-                let v = imm(ops[op as usize])?;
-                let fits = bits == 64 || matches!(v >> bits, 0 | -1);
-                let mut rep = if bits == 64 {
-                    v as u64
-                } else {
-                    v as u64 & ((1 << bits) - 1)
-                };
-                let mut width = bits;
-                while width < 64 {
-                    rep |= rep << width;
-                    width *= 2;
-                }
-                let enc = encode_logical_imm(if invert { !rep } else { rep }, true)
-                    .filter(|_| fits)
-                    .ok_or_else(|| String::from("inline asm: not a logical immediate"))?;
-                word |= enc << 5;
-            }
-            Field::SveFpPair {
-                op,
-                shift,
-                zero,
-                one,
-            } => {
-                let code = match ops[op as usize] {
-                    Opnd::FpImm(c) => c,
-                    _ => 0xFF,
-                };
-                if code != zero && code != one {
-                    return Err(String::from(
-                        "inline asm: the floating-point immediate is not one of the form's two",
-                    ));
-                }
-                word |= u32::from(code == one) << shift;
-            }
-            Field::VfpImm8 { op, shift } => {
-                let Opnd::FpImm(code) = ops[op as usize] else {
-                    return Err(String::from(
-                        "inline asm: an 8-bit floating-point constant expected",
-                    ));
-                };
-                word |= u32::from(code) << shift;
-            }
-            Field::VfpImm8Split { op } => {
-                let Opnd::FpImm(code) = ops[op as usize] else {
-                    return Err(String::from(
-                        "inline asm: an 8-bit floating-point constant expected",
-                    ));
-                };
-                word |= u32::from(code >> 5) << 16 | u32::from(code & 31) << 5;
-            }
-            Field::SveSizeAgree { .. } => {}
             Field::ZLow { op, shift, width } => {
                 let num = reg(ops[op as usize])?;
                 if num >> width != 0 {
@@ -1490,6 +1259,51 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                     ));
                 }
                 word |= u32::from(num) << shift;
+            }
+            Field::SvePattern { .. }
+            | Field::SveMul { .. }
+            | Field::PLow { .. }
+            | Field::PredMerge { .. }
+            | Field::SveSize { .. }
+            | Field::SveShiftImm { .. }
+            | Field::SveLogicalImm { .. }
+            | Field::SveFpPair { .. }
+            | Field::SveSizeAgree { .. }
+            | Field::SveDupIndex { .. }
+            | Field::SveMemVl { .. }
+            | Field::SveZMem { .. }
+            | Field::SveZMemReg { .. }
+            | Field::SveMemReg { .. }
+            | Field::SveImm8 { .. } => word |= pack_sve(*field, ops)?,
+            Field::SameReg { op, first } => {
+                if reg(ops[op as usize])? != reg(ops[first as usize])? {
+                    return Err(format!(
+                        "inline asm: operand {} must be the same register as operand {}",
+                        op + 1,
+                        first + 1
+                    ));
+                }
+            }
+            Field::VecSize { .. }
+            | Field::VecShiftImm { .. }
+            | Field::VecEsize { .. }
+            | Field::ModImm { .. }
+            | Field::ElemIndexIs { .. }
+            | Field::ImmIs { .. }
+            | Field::ImmIsElems { .. }
+            | Field::FBitsScale { .. }
+            | Field::Bitfield { .. }
+            | Field::Distinct { .. }
+            | Field::NoZr { .. }
+            | Field::RegPair { .. }
+            | Field::VfpImm8Split { .. } => word |= pack_simd(*field, ops)?,
+            Field::VfpImm8 { op, shift } => {
+                let Opnd::FpImm(code) = ops[op as usize] else {
+                    return Err(String::from(
+                        "inline asm: an 8-bit floating-point constant expected",
+                    ));
+                };
+                word |= u32::from(code) << shift;
             }
             Field::SveIndex {
                 op,
@@ -1513,19 +1327,6 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 }
                 word |= (index & ((1 << lo_w) - 1)) << lo | (index >> lo_w) << hi;
             }
-            Field::SveDupIndex { op, lo, hi } => {
-                let Opnd::ZElem { size, index, .. } = ops[op as usize] else {
-                    return Err(String::from("inline asm: an indexed vector expected"));
-                };
-                if u32::from(index) >= 64 >> size {
-                    return Err(format!(
-                        "inline asm: the index must be 0 to {}",
-                        (64 >> size) - 1
-                    ));
-                }
-                let v = u32::from(index) << (size + 1) | 1 << size;
-                word |= (v & 31) << lo | (v >> 5) << hi;
-            }
             Field::SplitImm {
                 op,
                 lo,
@@ -1543,104 +1344,351 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 let v = v as u32;
                 word |= (v & ((1 << lo_w) - 1)) << lo | (v >> lo_w) << hi;
             }
-            Field::SveMemVl { op, shift, scale } => {
-                let (base, off) = match ops[op as usize] {
-                    Opnd::MemVl { base, off } => (base, off),
-                    Opnd::Mem { base, .. } => (base, 0),
-                    _ => return Err(String::from("inline asm: SVE address expected")),
-                };
-                let scale = i64::from(scale);
-                if off % scale != 0 || !(-8..=7).contains(&(off / scale)) {
-                    return Err(format!(
-                        "inline asm: the offset must be a multiple of {scale} from {} to {} vector lengths",
-                        -8 * scale,
-                        7 * scale
-                    ));
-                }
-                word |= u32::from(base) << 5 | ((off / scale) as u32 & 0xF) << shift;
+        }
+    }
+    Ok(word)
+}
+
+/// The SVE fields of [`pack`]: the bits they place, or the rule the
+/// operands break.
+fn pack_sve(field: Field, ops: &[Opnd]) -> Result<u32, String> {
+    let mut word = 0u32;
+    match field {
+        Field::SvePattern { op, shift } => {
+            let p = match ops.get(op as usize) {
+                None => 31,
+                Some(Opnd::SvePattern(p)) => *p,
+                Some(_) => return Err(String::from("inline asm: SVE pattern expected")),
+            };
+            word |= (p as u32 & 31) << shift;
+        }
+        Field::SveMul { op, shift } => {
+            let m = match ops.get(op as usize) {
+                None => 1,
+                Some(Opnd::SveMul(m)) => *m,
+                Some(_) => return Err(String::from("inline asm: `mul #imm` expected")),
+            };
+            if !(1..=16).contains(&m) {
+                return Err(String::from("inline asm: multiplier out of range 1 to 16"));
             }
-            Field::SveZMem { op, msz } => {
-                let Opnd::ZMem { base, off, .. } = ops[op as usize] else {
-                    return Err(String::from("inline asm: a vector base expected"));
-                };
-                let scale = 1i64 << msz;
-                if off % scale != 0 || !(0..=31).contains(&(off / scale)) {
-                    return Err(format!(
-                        "inline asm: the offset must be a multiple of {scale} from 0 to {}",
-                        31 * scale
-                    ));
-                }
-                word |= u32::from(base) << 5 | ((off / scale) as u32) << 16;
+            word |= ((m - 1) as u32) << shift;
+        }
+        Field::PLow { op, shift } => {
+            let num = reg(ops[op as usize])?;
+            if num > 7 {
+                return Err(String::from(
+                    "inline asm: the governing predicate must be p0 to p7",
+                ));
             }
-            Field::SveZMemReg { op, msz, xs } => {
-                let Opnd::ZMemReg {
-                    base,
-                    index,
-                    ext,
-                    amount,
-                    ..
-                } = ops[op as usize]
-                else {
-                    return Err(String::from("inline asm: a vector index expected"));
-                };
-                if amount.is_some_and(|a| a != msz) {
-                    return Err(format!("inline asm: the index shift must be #{msz}"));
-                }
-                word |= u32::from(base) << 5 | u32::from(index) << 16 | u32::from(ext == 3) << xs;
-            }
-            Field::SveMemReg { op, msz, xzr } => {
-                let Opnd::MemReg {
-                    base,
-                    index,
-                    option: 3,
-                    shift,
-                } = ops[op as usize]
-                else {
-                    return Err(String::from("inline asm: SVE index must be `lsl`"));
-                };
-                if shift.unwrap_or(0) != msz || (index == 31 && !xzr) {
-                    return Err(format!(
-                        "inline asm: SVE index must be an X register shifted by lsl #{msz}"
-                    ));
-                }
-                word |= u32::from(base) << 5 | u32::from(index) << 16;
-            }
-            Field::SveImm8 {
-                op,
-                shift_op,
-                signed,
-                zop,
-            } => {
-                let v = imm(ops[op as usize])?;
-                let byte = matches!(ops[zop as usize], Opnd::ZReg { size: Some(0), .. });
-                let fits = |v: i64| {
-                    if signed {
-                        (-128..=127).contains(&v)
-                    } else {
-                        (0..=255).contains(&v)
-                    }
-                };
-                let sh = match ops.get(shift_op as usize) {
-                    None => !fits(v) && v & 0xFF == 0 && fits(v >> 8),
-                    Some(Opnd::Lsl(0)) => false,
-                    Some(Opnd::Lsl(8)) => true,
-                    Some(_) => {
-                        return Err(String::from(
-                            "inline asm: the SVE immediate shift must be lsl #0 or #8",
-                        ));
-                    }
-                };
-                let v = if sh && ops.get(shift_op as usize).is_none() {
-                    v >> 8
-                } else {
-                    v
-                };
-                if !fits(v) || (sh && byte) {
-                    return Err(String::from("inline asm: SVE immediate out of range"));
-                }
-                word |= ((v as u32 & 0xFF) << 5) | (u32::from(sh) << 13);
+            word |= u32::from(num) << shift;
+        }
+        Field::PredMerge { op, shift } => {
+            if let Opnd::PRegQ { merge: true, .. } = ops[op as usize] {
+                word |= 1 << shift;
             }
         }
+        Field::SveSize { a, b, shift, sizes } => {
+            // `sizes_agree` admitted the form.
+            word |= sve_size_code(a, b, sizes, ops).unwrap_or(0) << shift;
+        }
+        Field::SveShiftImm {
+            op,
+            zop,
+            left,
+            lo,
+            hi,
+        } => {
+            let esize = 8i64 << sve_size(1 << zop, ops).unwrap_or(0);
+            let shift = imm(ops[op as usize])?;
+            let range = if left { 0..esize } else { 1..esize + 1 };
+            if !range.contains(&shift) {
+                return Err(format!(
+                    "inline asm: the shift must be {} to {}",
+                    range.start,
+                    range.end - 1
+                ));
+            }
+            let v = if left {
+                esize + shift
+            } else {
+                2 * esize - shift
+            } as u32;
+            word |= (v & 31) << lo | (v >> 5) << hi;
+        }
+        Field::SveLogicalImm { op, zop, invert } => {
+            let bits = 8u32 << sve_size(1 << zop, ops).unwrap_or(0);
+            let v = imm(ops[op as usize])?;
+            let fits = bits == 64 || matches!(v >> bits, 0 | -1);
+            let mut rep = if bits == 64 {
+                v as u64
+            } else {
+                v as u64 & ((1 << bits) - 1)
+            };
+            let mut width = bits;
+            while width < 64 {
+                rep |= rep << width;
+                width *= 2;
+            }
+            let enc = encode_logical_imm(if invert { !rep } else { rep }, true)
+                .filter(|_| fits)
+                .ok_or_else(|| String::from("inline asm: not a logical immediate"))?;
+            word |= enc << 5;
+        }
+        Field::SveFpPair {
+            op,
+            shift,
+            zero,
+            one,
+        } => {
+            let code = match ops[op as usize] {
+                Opnd::FpImm(c) => c,
+                _ => 0xFF,
+            };
+            if code != zero && code != one {
+                return Err(String::from(
+                    "inline asm: the floating-point immediate is not one of the form's two",
+                ));
+            }
+            word |= u32::from(code == one) << shift;
+        }
+        Field::SveSizeAgree { .. } => {}
+        Field::SveDupIndex { op, lo, hi } => {
+            let Opnd::ZElem { size, index, .. } = ops[op as usize] else {
+                return Err(String::from("inline asm: an indexed vector expected"));
+            };
+            if u32::from(index) >= 64 >> size {
+                return Err(format!(
+                    "inline asm: the index must be 0 to {}",
+                    (64 >> size) - 1
+                ));
+            }
+            let v = u32::from(index) << (size + 1) | 1 << size;
+            word |= (v & 31) << lo | (v >> 5) << hi;
+        }
+        Field::SveMemVl { op, shift, scale } => {
+            let (base, off) = match ops[op as usize] {
+                Opnd::MemVl { base, off } => (base, off),
+                Opnd::Mem { base, .. } => (base, 0),
+                _ => return Err(String::from("inline asm: SVE address expected")),
+            };
+            let scale = i64::from(scale);
+            if off % scale != 0 || !(-8..=7).contains(&(off / scale)) {
+                return Err(format!(
+                    "inline asm: the offset must be a multiple of {scale} from {} to {} vector lengths",
+                    -8 * scale,
+                    7 * scale
+                ));
+            }
+            word |= u32::from(base) << 5 | ((off / scale) as u32 & 0xF) << shift;
+        }
+        Field::SveZMem { op, msz } => {
+            let Opnd::ZMem { base, off, .. } = ops[op as usize] else {
+                return Err(String::from("inline asm: a vector base expected"));
+            };
+            let scale = 1i64 << msz;
+            if off % scale != 0 || !(0..=31).contains(&(off / scale)) {
+                return Err(format!(
+                    "inline asm: the offset must be a multiple of {scale} from 0 to {}",
+                    31 * scale
+                ));
+            }
+            word |= u32::from(base) << 5 | ((off / scale) as u32) << 16;
+        }
+        Field::SveZMemReg { op, msz, xs } => {
+            let Opnd::ZMemReg {
+                base,
+                index,
+                ext,
+                amount,
+                ..
+            } = ops[op as usize]
+            else {
+                return Err(String::from("inline asm: a vector index expected"));
+            };
+            if amount.is_some_and(|a| a != msz) {
+                return Err(format!("inline asm: the index shift must be #{msz}"));
+            }
+            word |= u32::from(base) << 5 | u32::from(index) << 16 | u32::from(ext == 3) << xs;
+        }
+        Field::SveMemReg { op, msz, xzr } => {
+            let Opnd::MemReg {
+                base,
+                index,
+                option: 3,
+                shift,
+            } = ops[op as usize]
+            else {
+                return Err(String::from("inline asm: SVE index must be `lsl`"));
+            };
+            if shift.unwrap_or(0) != msz || (index == 31 && !xzr) {
+                return Err(format!(
+                    "inline asm: SVE index must be an X register shifted by lsl #{msz}"
+                ));
+            }
+            word |= u32::from(base) << 5 | u32::from(index) << 16;
+        }
+        Field::SveImm8 {
+            op,
+            shift_op,
+            signed,
+            zop,
+        } => {
+            let v = imm(ops[op as usize])?;
+            let byte = matches!(ops[zop as usize], Opnd::ZReg { size: Some(0), .. });
+            let fits = |v: i64| {
+                if signed {
+                    (-128..=127).contains(&v)
+                } else {
+                    (0..=255).contains(&v)
+                }
+            };
+            let sh = match ops.get(shift_op as usize) {
+                None => !fits(v) && v & 0xFF == 0 && fits(v >> 8),
+                Some(Opnd::Lsl(0)) => false,
+                Some(Opnd::Lsl(8)) => true,
+                Some(_) => {
+                    return Err(String::from(
+                        "inline asm: the SVE immediate shift must be lsl #0 or #8",
+                    ));
+                }
+            };
+            let v = if sh && ops.get(shift_op as usize).is_none() {
+                v >> 8
+            } else {
+                v
+            };
+            if !fits(v) || (sh && byte) {
+                return Err(String::from("inline asm: SVE immediate out of range"));
+            }
+            word |= ((v as u32 & 0xFF) << 5) | (u32::from(sh) << 13);
+        }
+        _ => {}
+    }
+    Ok(word)
+}
+
+/// The SIMD&FP and register-constraint fields of [`pack`]: the bits they
+/// place, or the rule the operands break.
+fn pack_simd(field: Field, ops: &[Opnd]) -> Result<u32, String> {
+    let mut word = 0u32;
+    match field {
+        Field::VecSize {
+            a, b, shift, width, ..
+        } => {
+            // `sizes_agree` admitted the form.
+            let size = vec_size(a, b, ops).unwrap_or(0);
+            if width > 0 {
+                word |= u32::from(size - if width == 1 { 2 } else { 0 }) << shift;
+            }
+        }
+        Field::VecEsize { vop } => {
+            word |= (8u32 << elem_size(ops[vop as usize]).unwrap_or(0)) << 16;
+        }
+        Field::ImmIsElems { op, vop, count } => {
+            let value = i64::from(count) << elem_size(ops[vop as usize]).unwrap_or(0);
+            if imm(ops[op as usize])? != value {
+                return Err(format!("inline asm: the immediate must be #{value}"));
+            }
+        }
+        Field::Distinct { a } => {
+            let regs: alloc::vec::Vec<u8> = (0..ops.len())
+                .filter(|&i| a >> i & 1 != 0)
+                .map(|i| reg(ops[i]))
+                .collect::<Result<_, _>>()?;
+            if (1..regs.len()).any(|k| regs[..k].contains(&regs[k])) {
+                return Err(String::from(
+                    "inline asm: the operands must be distinct registers",
+                ));
+            }
+        }
+        Field::RegPair { op } => {
+            let (first, second) = (reg(ops[op as usize])?, reg(ops[op as usize + 1])?);
+            if first % 2 != 0 || second != first + 1 {
+                return Err(String::from(
+                    "inline asm: a register pair is an even register and its successor",
+                ));
+            }
+        }
+        Field::NoZr { a } => {
+            for i in (0..ops.len()).filter(|&i| a >> i & 1 != 0) {
+                if reg(ops[i])? == 31 {
+                    return Err(String::from(
+                        "inline asm: a 64-bit integer register is needed here",
+                    ));
+                }
+            }
+        }
+        Field::Bitfield { op, insert, wide } => {
+            let (lsb, width) = (imm(ops[op as usize])?, imm(ops[op as usize + 1])?);
+            let size = if wide { 64 } else { 32 };
+            if lsb < 0 || width < 1 || lsb >= size || lsb + width > size {
+                return Err(String::from("inline asm: bitfield lsb/width out of range"));
+            }
+            let (immr, imms) = if insert {
+                ((size - lsb) % size, width - 1)
+            } else {
+                (lsb, lsb + width - 1)
+            };
+            word |= (immr as u32) << 16 | (imms as u32) << 10;
+        }
+        Field::FBitsScale { op, max } => {
+            let fbits = imm(ops[op as usize])?;
+            if !(1..=i64::from(max)).contains(&fbits) {
+                return Err(format!("inline asm: the fraction bits must be 1 to {max}"));
+            }
+            word |= ((64 - fbits) as u32) << 10;
+        }
+        Field::ElemIndexIs { op, index } => {
+            if !matches!(ops[op as usize], Opnd::VecElem { index: i, .. } if i == index) {
+                return Err(format!("inline asm: the element index must be {index}"));
+            }
+        }
+        Field::ModImm {
+            op,
+            shift_op,
+            vop,
+            kind,
+        } => {
+            let size = elem_size(ops[vop as usize]).unwrap_or(0);
+            word |= mod_imm(
+                kind,
+                size,
+                imm(ops[op as usize])?,
+                ops.get(shift_op as usize),
+            )?;
+        }
+        Field::ImmIs { op, value } => {
+            if imm(ops[op as usize])? != i64::from(value) {
+                return Err(format!("inline asm: the immediate must be #{value}"));
+            }
+        }
+        Field::VecShiftImm { op, vop, left } => {
+            let esize = 8i64 << elem_size(ops[vop as usize]).unwrap_or(0);
+            let shift = imm(ops[op as usize])?;
+            let range = if left { 0..esize } else { 1..esize + 1 };
+            if !range.contains(&shift) {
+                return Err(format!(
+                    "inline asm: the shift must be {} to {}",
+                    range.start,
+                    range.end - 1
+                ));
+            }
+            word |= (if left {
+                esize + shift
+            } else {
+                2 * esize - shift
+            } as u32)
+                << 16;
+        }
+        Field::VfpImm8Split { op } => {
+            let Opnd::FpImm(code) = ops[op as usize] else {
+                return Err(String::from(
+                    "inline asm: an 8-bit floating-point constant expected",
+                ));
+            };
+            word |= u32::from(code >> 5) << 16 | u32::from(code & 31) << 5;
+        }
+        _ => {}
     }
     Ok(word)
 }

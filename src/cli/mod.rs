@@ -25,6 +25,7 @@ mod deps;
 mod diag;
 mod driver;
 mod dump;
+mod hare;
 mod inputs;
 mod native_link;
 mod objects;

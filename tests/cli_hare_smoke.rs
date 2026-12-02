@@ -1,0 +1,322 @@
+//! CLI end-to-end tests for `badc --hare` and direct `.ha` inputs.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn badc_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_badc"))
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("badc_hare_cli_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("mkdir");
+    d
+}
+
+#[test]
+fn cli_hare_help_and_version() {
+    let out = Command::new(badc_bin())
+        .args(["--hare", "--help"])
+        .output()
+        .expect("run badc --hare --help");
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Usage: badc --hare"));
+}
+
+#[test]
+fn cli_hare_jit_vm_and_listing() {
+    let dir = temp_dir("jit_vm");
+    let src = dir.join("calc.ha");
+    std::fs::write(
+        &src,
+        r#"
+fn fib(n: int) int = {
+    if (n <= 1) return n;
+    return fib(n - 1) + fib(n - 2);
+};
+export fn main() int = fib(9);
+"#,
+    )
+    .expect("write calc.ha");
+
+    // 1. Direct `.ha` invocation with `--vm`
+    let vm = Command::new(badc_bin())
+        .arg(&src)
+        .arg("--vm")
+        .output()
+        .expect("run vm");
+    assert_eq!(vm.status.code(), Some(34), "fib(9) == 34 in VM");
+
+    // 2. `badc --hare --jit -O --verify-ssa`
+    let jit = Command::new(badc_bin())
+        .args(["--hare", "--jit", "-O", "--verify-ssa"])
+        .arg(&src)
+        .output()
+        .expect("run jit");
+    assert_eq!(jit.status.code(), Some(34), "fib(9) == 34 in JIT");
+
+    // 3. `badc --hare -S --target=linux-x64 -o -`
+    let asm = Command::new(badc_bin())
+        .args(["--hare", "-S", "--target=linux-x64", "-o", "-"])
+        .arg(&src)
+        .output()
+        .expect("run -S");
+    assert!(
+        asm.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&asm.stderr)
+    );
+    let asm_txt = String::from_utf8_lossy(&asm.stdout);
+    assert!(
+        asm_txt.contains("main"),
+        "expected main in assembly listing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_hare_multi_module_object_and_ld_link() {
+    let dir = temp_dir("multimod");
+    let lib_ha = dir.join("math.ha");
+    let lib_td = dir.join("math.td");
+    let lib_o = dir.join("math.o");
+    let app_ha = dir.join("app.ha");
+    let app_o = dir.join("app.o");
+    let exe = dir.join("app.elf");
+
+    std::fs::write(
+        &lib_ha,
+        r#"
+export def FACTOR: int = 3;
+export fn triple_plus(x: int, add: int = 1) int = x * FACTOR + add;
+"#,
+    )
+    .expect("write math.ha");
+
+    std::fs::write(
+        &app_ha,
+        r#"
+use math;
+export @symbol("_start") fn start() int = math::triple_plus(13);
+"#,
+    )
+    .expect("write app.ha");
+
+    // Compile `math` module to Linux x64 ELF64 `.o` + `.td`.
+    let out1 = Command::new(badc_bin())
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=linux-x64",
+            "-N",
+            "math",
+            "-t",
+        ])
+        .arg(&lib_td)
+        .arg("-o")
+        .arg(&lib_o)
+        .arg(&lib_ha)
+        .output()
+        .expect("compile math");
+    assert!(
+        out1.status.success(),
+        "compile math failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    assert!(std::fs::read(&lib_o).unwrap().starts_with(b"\x7fELF"));
+    let td_text = std::fs::read_to_string(&lib_td).unwrap();
+    assert!(td_text.contains("export def math::FACTOR: int = 3;"));
+
+    // Compile `app` importing `math` via HARE_TD_math.
+    let out2 = Command::new(badc_bin())
+        .env("HARE_TD_math", &lib_td)
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=linux-x64",
+            "-o",
+        ])
+        .arg(&app_o)
+        .arg(&app_ha)
+        .output()
+        .expect("compile app");
+    assert!(
+        out2.status.success(),
+        "compile app failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+
+    // Link both objects into a static ELF64 executable using `badc --ld`.
+    let link = Command::new(badc_bin())
+        .args(["--ld", "--gc-sections", "-z", "noexecstack", "-o"])
+        .arg(&exe)
+        .arg(&app_o)
+        .arg(&lib_o)
+        .output()
+        .expect("link with badc --ld");
+    assert!(
+        link.status.success(),
+        "badc --ld failed: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let elf = std::fs::read(&exe).unwrap();
+    assert!(elf.starts_with(b"\x7fELF"));
+    assert_eq!(elf[16], 2, "expected ET_EXEC");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_hare_links_upstream_rt_and_harec_test_if_cached() {
+    let root = PathBuf::from("demos/hare/.cache/harec-0.26.3");
+    if !root.exists() {
+        return;
+    }
+    let dir = temp_dir("upstream_link");
+    let rt_td = dir.join("rt.td");
+    let rt_o = dir.join("rt.o");
+    let start_o = dir.join("start.o");
+    let sys_o = dir.join("syscall.o");
+    let tm_td = dir.join("testmod.td");
+    let tm_o = dir.join("testmod.o");
+    let test_o = dir.join("00-literals.o");
+    let exe = dir.join("00-literals.elf");
+
+    let rt_ha: Vec<PathBuf> = [
+        "rt/abort.ha",
+        "rt/compile.ha",
+        "rt/cstrings.ha",
+        "rt/ensure.ha",
+        "rt/initfini.ha",
+        "rt/memcpy.ha",
+        "rt/memmove.ha",
+        "rt/memset.ha",
+        "rt/strcmp.ha",
+        "rt/+linux/errno.ha",
+        "rt/+linux/syscalls.ha",
+        "rt/+linux/start.ha",
+        "rt/malloc.ha",
+        "rt/+linux/syscallno+x86_64.ha",
+        "rt/+linux/segmalloc.ha",
+    ]
+    .iter()
+    .map(|p| root.join(p))
+    .collect();
+
+    // 1. Compile Hare `rt` module via `badc --hare`.
+    let out = Command::new(badc_bin())
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=linux-x64",
+            "-N",
+            "rt",
+            "-t",
+        ])
+        .arg(&rt_td)
+        .arg("-o")
+        .arg(&rt_o)
+        .args(&rt_ha)
+        .output()
+        .expect("compile rt");
+    assert!(
+        out.status.success(),
+        "compile rt failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Assemble `rt/+linux/start+x86_64.s` and `syscall+x86_64.s` with `badc -c`.
+    for (src, obj) in [
+        ("rt/+linux/start+x86_64.s", &start_o),
+        ("rt/+linux/syscall+x86_64.s", &sys_o),
+    ] {
+        let out = Command::new(badc_bin())
+            .args(["--target=linux-x64", "-c", "-o"])
+            .arg(obj)
+            .arg(root.join(src))
+            .output()
+            .expect("assemble rt asm");
+        assert!(
+            out.status.success(),
+            "assemble {src} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 3. Compile `testmod` via `badc --hare`.
+    let out = Command::new(badc_bin())
+        .env("HARE_TD_rt", &rt_td)
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=linux-x64",
+            "-N",
+            "testmod",
+            "-t",
+        ])
+        .arg(&tm_td)
+        .arg("-o")
+        .arg(&tm_o)
+        .arg(root.join("testmod/measurement.ha"))
+        .arg(root.join("testmod/testmod.ha"))
+        .output()
+        .expect("compile testmod");
+    assert!(
+        out.status.success(),
+        "compile testmod failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 4. Compile `tests/00-literals.ha` via `badc --hare`.
+    let out = Command::new(badc_bin())
+        .env("HARE_TD_rt", &rt_td)
+        .env("HARE_TD_testmod", &tm_td)
+        .args([
+            "--hare",
+            "-c",
+            "-O",
+            "--verify-ssa",
+            "--target=linux-x64",
+            "-o",
+        ])
+        .arg(&test_o)
+        .arg(root.join("tests/00-literals.ha"))
+        .output()
+        .expect("compile 00-literals.ha");
+    assert!(
+        out.status.success(),
+        "compile 00-literals.ha failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 5. Link everything with `badc --ld` and Hare's `rt/hare.sc` linker script!
+    let link = Command::new(badc_bin())
+        .args(["--ld", "--gc-sections", "-z", "noexecstack", "-T"])
+        .arg(root.join("rt/hare.sc"))
+        .arg("-o")
+        .arg(&exe)
+        .args([&test_o, &tm_o, &rt_o, &start_o, &sys_o])
+        .output()
+        .expect("link 00-literals.elf");
+    assert!(
+        link.status.success(),
+        "badc --ld link of 00-literals failed: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let elf = std::fs::read(&exe).unwrap();
+    assert!(elf.starts_with(b"\x7fELF"));
+    assert_eq!(elf[16], 2, "expected ET_EXEC");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

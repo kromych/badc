@@ -14,8 +14,8 @@ use hashbrown::HashMap;
 use super::{
     Att, EM_AARCH64, EmittedReloc, FinalSym, LdsEmit, LdsLinker, MODULE, Piece, SHF_EXECINSTR,
     SHF_MERGE, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC,
-    STT_NOTYPE, STT_OBJECT, STT_SECTION, STV_DEFAULT, STV_HIDDEN, STV_INTERNAL, STV_PROTECTED,
-    ScriptSym, SecFate, SymIndex, machine_uses_rela,
+    STT_NOTYPE, STT_OBJECT, STT_SECTION, STT_TLS, STV_DEFAULT, STV_HIDDEN, STV_INTERNAL,
+    STV_PROTECTED, ScriptSym, SecFate, SymIndex, machine_uses_rela,
 };
 
 /// Name of a synthesized file symbol: the input's base name,
@@ -379,7 +379,12 @@ impl<'a> LdsLinker<'a> {
                 let i = self.insec_index(obj_i, sec);
                 match self.fates[i] {
                     SecFate::Placed { out } => {
-                        let value = self.resolve_sym_prevpass(obj_i, sym_i, 0)?;
+                        let mut value = self.resolve_sym_prevpass(obj_i, sym_i, 0)?;
+                        if sym.kind() == STT_TLS
+                            && let Some((tls_start, _, _)) = self.tls_block()
+                        {
+                            value = value.wrapping_sub(tls_start);
+                        }
                         let shndx = if self.outs[out].removed {
                             SHN_ABS
                         } else {

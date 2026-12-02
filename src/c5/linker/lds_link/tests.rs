@@ -8133,6 +8133,169 @@ fn insert_before_and_after_augment_the_default_script() {
     }
 }
 
+#[test]
+fn script_link_emits_pt_tls_and_applies_local_exec_relocs() {
+    use crate::c5::object::elf_abi::{PT_TLS, SHF_TLS, STT_TLS};
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_TLSLE_ADD_TPREL_HI12, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32,
+        R_X86_64_TPOFF64,
+    };
+
+    let script = parse_linker_script(&default_script(false)).expect("parses");
+
+    // x86_64: Variant II places static TLS block just below TP.
+    // `.tdata` (8B, align 8) + `.tbss` (16B, align 8) -> memsz=24, align=8.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=.tbss, 4=_start, 5=tls_init, 6=tls_bss.
+    let x64_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &[0u8; 16],
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &[0u8; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 16)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .sym("tls_bss", STB_GLOBAL, STT_TLS, 2, 8, 8)
+        .reloc(0, 0, 5, R_X86_64_TPOFF32, 0)
+        .reloc(0, 4, 6, R_X86_64_TPOFF32, 0)
+        .reloc(0, 8, 6, R_X86_64_TPOFF64, 0)
+        .build(EM_X86_64);
+    let opts = LdsOptions {
+        gc_sections: true,
+        exec_stack: Some(false),
+        ..LdsOptions::default()
+    };
+    let res = link_with_script(
+        &script,
+        alloc::vec![parse_lds_object("x64.o", x64_raw).expect("parses")],
+        &opts,
+    )
+    .expect("x64 tls links");
+    let phdrs = image_phdrs(&res.image);
+    let pt_tls = phdrs
+        .iter()
+        .find(|p| p.p_type == PT_TLS)
+        .expect("PT_TLS emitted");
+    assert_eq!(pt_tls.p_filesz, 8);
+    assert_eq!(pt_tls.p_memsz, 24);
+    assert_eq!(pt_tls.p_align, 8);
+    let text_a = section_addr(&res.image, ".text").expect(".text");
+    let text_off = section_file_off(&res.image, text_a);
+    let text = &res.image[text_off..text_off + 16];
+    let tpoff_init = i32::from_le_bytes(text[0..4].try_into().unwrap());
+    let tpoff_bss = i32::from_le_bytes(text[4..8].try_into().unwrap());
+    let tpoff_bss64 = i64::from_le_bytes(text[8..16].try_into().unwrap());
+    assert_eq!(tpoff_init, -24);
+    assert_eq!(tpoff_bss, -8);
+    assert_eq!(tpoff_bss64, -8);
+
+    // aarch64: Variant I places static TLS block after 16-byte TCB.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=.tbss, 4=_start, 5=tls_init, 6=tls_bss.
+    let add_hi: u32 = 0x9140_0000;
+    let add_lo: u32 = 0x9100_0000;
+    let mut a64_code = Vec::new();
+    a64_code.extend_from_slice(&add_hi.to_le_bytes());
+    a64_code.extend_from_slice(&add_lo.to_le_bytes());
+    a64_code.extend_from_slice(&add_lo.to_le_bytes());
+    let a64_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &a64_code,
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &[0u8; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 12)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .sym("tls_bss", STB_GLOBAL, STT_TLS, 2, 8, 8)
+        .reloc(0, 0, 6, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0)
+        .reloc(0, 4, 6, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0)
+        .reloc(0, 8, 5, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0)
+        .build(EM_AARCH64);
+    let res_a64 = link_with_script(
+        &script,
+        alloc::vec![parse_lds_object("a64.o", a64_raw).expect("parses")],
+        &opts,
+    )
+    .expect("a64 tls links");
+    let a64_text_a = section_addr(&res_a64.image, ".text").expect(".text");
+    let a64_off = section_file_off(&res_a64.image, a64_text_a);
+    let a64_text = &res_a64.image[a64_off..a64_off + 12];
+    let w0 = u32::from_le_bytes(a64_text[0..4].try_into().unwrap());
+    let w1 = u32::from_le_bytes(a64_text[4..8].try_into().unwrap());
+    let w2 = u32::from_le_bytes(a64_text[8..12].try_into().unwrap());
+    // tls_bss is at offset 16 (8B tdata + 8B in tbss) -> 16 (TCB) + 16 = 32;
+    // tls_init is at offset 0 -> 16 (TCB) + 0 = 16.
+    assert_eq!((w0 >> 10) & 0xfff, 0);
+    assert_eq!((w1 >> 10) & 0xfff, 32);
+    assert_eq!((w2 >> 10) & 0xfff, 16);
+
+    // Local-exec TLS relocations are rejected when building a shared object.
+    // Sym indices: 0=NULL, 1=.text, 2=.tdata, 3=f, 4=tls_v.
+    let shared_script = parse_linker_script(&default_script(true)).expect("parses");
+    let shared_opts = LdsOptions {
+        emit: LdsEmit::Dyn,
+        shared: true,
+        ..LdsOptions::default()
+    };
+    let a64_shared_raw = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &a64_code,
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sym("f", STB_GLOBAL, STT_FUNC, 0, 0, 8)
+        .sym("tls_v", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .reloc(0, 0, 4, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0)
+        .build(EM_AARCH64);
+    let err = link_with_script(
+        &shared_script,
+        alloc::vec![parse_lds_object("sh.o", a64_shared_raw).expect("parses")],
+        &shared_opts,
+    )
+    .expect_err("TLSLE rejected in shared object");
+    let msg = format!("{err}");
+    assert!(msg.contains("shared object"), "got: {msg}");
+}
+
 /// The NUL-terminated string at `off` of a string table, empty past it.
 fn strz(tab: &[u8], off: usize) -> String {
     let Some(rest) = tab.get(off..) else {

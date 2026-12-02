@@ -16,8 +16,8 @@ use hashbrown::HashSet;
 use super::{
     Att, ChunkSrc, EM_386, EM_AARCH64, EM_X86_64, LdsLinker, Piece, Placement, SHF_ALLOC,
     SHF_EXCLUDE, SHF_EXECINSTR, SHF_GROUP, SHF_INFO_LINK, SHF_LINK_ORDER, SHF_MERGE, SHF_STRINGS,
-    SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB, STT_NOTYPE,
-    STV_PROTECTED, ScriptSym, Stmt, Val, align_up,
+    SHF_TLS, SHT_NOBITS, SHT_NOTE, SHT_PROGBITS, SHT_REL, SHT_RELA, SHT_RELR, SHT_STRTAB,
+    STT_NOTYPE, STV_PROTECTED, ScriptSym, Stmt, Val, align_up,
 };
 
 /// The fill pattern for a numeric fill value: the value's big-endian
@@ -304,7 +304,11 @@ impl<'a> LdsLinker<'a> {
         }
 
         if alloc {
-            self.dot = start + size;
+            // An allocated NOBITS TLS section (`.tbss`) occupies space inside
+            // `PT_TLS` only and does not advance the non-TLS address space of
+            // the enclosing `PT_LOAD` segment.
+            let is_tbss = self.outs[oi].shtype == SHT_NOBITS && self.outs[oi].flags & SHF_TLS != 0;
+            self.dot = if is_tbss { saved_dot } else { start + size };
             // LMA.
             let lma = if let Some(at) = &at {
                 let v = self.eval_with_dot(at, start).v;

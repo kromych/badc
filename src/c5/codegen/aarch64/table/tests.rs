@@ -347,6 +347,45 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The vector `sqdmull` rows (the database's carry sqdmulh's opcode), a
+/// fixed arrangement over an `sz` field (`cnt`, `rev16`), `shll`'s written
+/// element width, the `sxtl` / `uxtl` aliases' size-only immh, and the
+/// 128-bit `pmull` element. The words are the assembler's.
+#[test]
+fn long_and_fixed_size_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let imm = Opnd::Imm;
+    assert_eq!(
+        enc("sqdmull", &[v(1, 3, true), v(2, 2, false), v(3, 2, false)]),
+        0x0EA3_D041
+    );
+    assert_eq!(
+        enc("sqdmull2", &[v(1, 2, true), v(2, 1, true), v(3, 1, true)]),
+        0x4E63_D041
+    );
+    assert_eq!(enc("cnt", &[v(1, 0, true), v(2, 0, true)]), 0x4E20_5841);
+    assert_eq!(enc("rev16", &[v(1, 0, false), v(2, 0, false)]), 0x0E20_1841);
+    assert_eq!(
+        enc("shll", &[v(1, 2, true), v(2, 1, false), imm(16)]),
+        0x2E61_3841
+    );
+    assert_eq!(
+        enc("shll2", &[v(1, 1, true), v(2, 0, true), imm(8)]),
+        0x6E21_3841
+    );
+    assert!(encode("shll", &[v(1, 2, true), v(2, 1, false), imm(8)]).is_err());
+    assert_eq!(enc("sxtl", &[v(1, 3, true), v(2, 2, false)]), 0x0F20_A441);
+    assert_eq!(enc("uxtl2", &[v(1, 1, true), v(2, 0, true)]), 0x6F08_A441);
+    assert_eq!(
+        enc("pmull", &[v(1, 4, true), v(2, 3, false), v(3, 3, false)]),
+        0x0EE3_E041
+    );
+    assert_eq!(
+        enc("pmull2", &[v(1, 1, true), v(2, 0, true), v(3, 0, true)]),
+        0x4E23_E041
+    );
+}
+
 /// The by-element forms: the index in its low and high parts (L, or L:M,
 /// and H), a halfword element's register in four bits, and the database's
 /// 4S fmla / fmls / fmul (D size), vector sqdmlal / sqdmlsl (bit 28) and
@@ -3570,6 +3609,7 @@ mod differential {
             | Field::SveImm8 { op, .. }
             | Field::SveShiftImm { op, .. }
             | Field::VecShiftImm { op, .. }
+            | Field::ImmIs { op, .. }
             | Field::SveLogicalImm { op, .. }
             | Field::SveFpPair { op, .. }
             | Field::VfpImm8 { op, .. }
@@ -3760,6 +3800,7 @@ mod differential {
                 [-128i64, -1, 127, -256].iter().map(|&v| imm(v)).collect()
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
+            Some(Field::ImmIs { value, .. }) => alloc::vec![imm(i64::from(value))],
             Some(
                 Field::SveShiftImm { zop: vop, left, .. } | Field::VecShiftImm { vop, left, .. },
             ) => {
@@ -4026,7 +4067,7 @@ mod differential {
                             A64Op::Vec(_, q) | A64Op::Vt(q) => {
                                 let size = sz[i];
                                 let lanes = (64u32 << u8::from(q)) >> (3 + size);
-                                let t = ['b', 'h', 's', 'd'][usize::from(size)];
+                                let t = ['b', 'h', 's', 'd', 'q'][usize::from(size)];
                                 txt.push(alloc::format!("v{n}.{lanes}{t}"));
                                 ops.push(Opnd::VecReg { num: n, size, q });
                             }

@@ -189,6 +189,11 @@ pub(crate) enum Field {
     /// A SIMD shift amount in `immh:immb` (bits 16..22) of the element size
     /// of slot `vop`: `esize + n` left, `2 * esize - n` right.
     VecShiftImm { op: u8, vop: u8, left: bool },
+    /// `immh:immb` holding the element size of slot `vop` alone: the left
+    /// shift by 0 of an alias (`sxtl`, `uxtl`).
+    VecEsize { vop: u8 },
+    /// An immediate the form fixes, written out (`shll`'s element width).
+    ImmIs { op: u8, value: u8 },
     /// The base at bit 5 and the signed 4-bit offset at `shift` of an
     /// [`A64Op::MemVl`] operand, in multiples of `scale` vector lengths.
     SveMemVl { op: u8, shift: u8, scale: u8 },
@@ -1213,7 +1218,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "sqadd" => Some((0x0E20_0C00, 0, 0, 3, Some(2))),
         "uqadd" => Some((0x0E20_0C00, 1, 0, 3, Some(2))),
         "uqsub" => Some((0x0E20_2C00, 1, 0, 3, Some(2))),
-        "addp" => Some((0x0E20_BC00, 0, 0, 3, None)),
         _ => None,
     };
     if let Some((op_base, u, _, _, Some(lo))) = three_same
@@ -1406,45 +1410,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD lengthening `<sxtl|uxtl>{2} Vd.<Ta>, Vn.<Tb>`, the sshll / ushll
-    // of shift 0: immh:immb is the source element size, the destination one
-    // size wider and 128-bit; the `2` form reads the source's upper half.
-    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
-        && let Some(u) = match wmnem {
-            "sxtl" => Some(0),
-            "uxtl" => Some(1),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-        ] = *ops
-    {
-        if ds != ss + 1 || ss > 2 || !dq {
-            return Err(String::from(
-                "inline asm: widening shift destination must be one element size wider and 128-bit",
-            ));
-        }
-        if sq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form reads a 128-bit source; the base form a 64-bit one",
-            ));
-        }
-        return Ok(0x0F00_A400
-            | (u << 29)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((8u32 << ss) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
     // SIMD shift left long by the element width `shll{2} Vd.<Ta>, Vn.<Tb>,
     // #esize`: size (bit 22) is the source element, the destination one size
     // wider and 128-bit; the `2` form reads the source's upper half.
@@ -1575,13 +1540,10 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (rd as u32));
     }
     // SIMD two-register misc (one source): the saturating sqabs/sqneg and
-    // suqadd/usqadd, popcount cnt and rev16. Each base word bakes U and the
-    // opcode; `lo..=hi` bounds the element size (byte-only for cnt/rev16, all
-    // sizes for the others), and the last entry is the smallest size of the
-    // scalar form, where there is one.
+    // suqadd/usqadd. Each base word bakes U and the opcode; `lo..=hi` bounds
+    // the element size, and the last entry is the smallest size of the
+    // scalar form.
     let misc = match mnemonic {
-        "rev16" => Some((0x0E20_1800, 0, 0, None)),
-        "cnt" => Some((0x0E20_5800, 0, 0, None)),
         "sqabs" => Some((0x0E20_7800, 0, 3, Some(3))),
         "sqneg" => Some((0x2E20_7800, 0, 3, Some(3))),
         "suqadd" => Some((0x0E20_3800, 0, 3, Some(0))),
@@ -1631,206 +1593,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         return Ok(base
             | (if q { 1u32 << 30 } else { 0 })
             | ((size as u32) << 22)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // The pairwise sum of a 2-lane doubleword vector into a scalar, `addp Dd,
-    // Vn.2d`.
-    if mnemonic == "addp"
-        && let [
-            Opnd::VReg {
-                num: rd,
-                is_d: true,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: 3,
-                q: true,
-            },
-        ] = *ops
-    {
-        return Ok(0x5EF1_B800 | ((rn as u32) << 5) | (rd as u32));
-    }
-    // SIMD widening three-register (long) `Vd.<2T>, Vn.<T>, Vm.<T>`: the sum,
-    // difference, product, or multiply-accumulate of two narrow vectors into a
-    // vector whose element is twice as wide. size (bit 22) is the SOURCE width;
-    // the `2` mnemonic reads the top half of 128-bit sources (Q at 30). U at 29
-    // selects the unsigned op.
-    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((base, u)) = match wmnem {
-            "sqdmull" => Some((0x0E20_D000, 0)),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: ms,
-                q: mq,
-            },
-        ] = *ops
-    {
-        if ss != ms || sq != mq {
-            return Err(String::from(
-                "inline asm: widening source arrangements differ",
-            ));
-        }
-        if !dq || ds != ss + 1 || ss > 2 {
-            return Err(String::from(
-                "inline asm: widening destination must be one element size wider (8h/4s/2d)",
-            ));
-        }
-        if sq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form reads 128-bit sources; the base form reads 64-bit",
-            ));
-        }
-        return Ok(base
-            | (u << 29)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((ss as u32) << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD widening multiply by element `Vd.<2T>, Vn.<T>, Vm.Ts[i]`: the same
-    // widening products against one broadcast element of Vm. size (23..22) is
-    // the source width and Q (30) the `2` form, as in the vector arm; opcode
-    // (15..12) and U (29) name the operation. The element index is split across
-    // H (11), L (21) and M (20): H:L:M for a halfword element, whose Vm is
-    // bounded to v0..v15, and H:L for a word element, whose M carries Vm's high
-    // bit.
-    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((opcode, u)) = match wmnem {
-            "sqdmull" => Some((0b1011, 0)),
-            _ => None,
-        }
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-            Opnd::VecElem {
-                num: rm,
-                size: ms,
-                index,
-            },
-        ] = *ops
-    {
-        if ss != ms {
-            return Err(String::from(
-                "inline asm: widening by-element source and element sizes differ",
-            ));
-        }
-        if !dq || ds != ss + 1 || !(1..=2).contains(&ss) {
-            return Err(String::from(
-                "inline asm: widening by-element destination must be .4s (halfword sources) \
-                 or .2d (word sources)",
-            ));
-        }
-        if sq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form reads 128-bit sources; the base form reads 64-bit",
-            ));
-        }
-        if index >= (16u8 >> ss) {
-            return Err(String::from("inline asm: lane index out of range"));
-        }
-        if ss == 1 && rm > 15 {
-            return Err(String::from(
-                "inline asm: a halfword element selects Vm from v0..v15",
-            ));
-        }
-        let (l, h, mbit) = if ss == 1 {
-            (
-                ((index >> 1) & 1) as u32,
-                ((index >> 2) & 1) as u32,
-                (index & 1) as u32,
-            )
-        } else {
-            (
-                (index & 1) as u32,
-                ((index >> 1) & 1) as u32,
-                ((rm >> 4) & 1) as u32,
-            )
-        };
-        return Ok(0x0F00_0000
-            | (u << 29)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((ss as u32) << 22)
-            | (l << 21)
-            | (mbit << 20)
-            | (((rm & 0xF) as u32) << 16)
-            | (opcode << 12)
-            | (h << 11)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // Polynomial (carryless) multiply long `pmull|pmull2 Vd, Vn, Vm`: the byte
-    // form widens .8b/.16b to .8h, the dword form widens .1d/.2d to .1q (used
-    // for GHASH). pmull2 (Q=1) reads the upper-half source lanes. The size field
-    // is the source width; the destination is one element class wider.
-    if let "pmull" | "pmull2" = mnemonic
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: ds,
-                q: dq,
-            },
-            Opnd::VecReg {
-                num: rn,
-                size: ss,
-                q: sq,
-            },
-            Opnd::VecReg {
-                num: rm,
-                size: ms,
-                q: mq,
-            },
-        ] = *ops
-    {
-        let upper = mnemonic == "pmull2";
-        if ss != ms || sq != mq {
-            return Err(String::from("inline asm: pmull source arrangements differ"));
-        }
-        if sq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form reads 128-bit sources; the base form reads 64-bit",
-            ));
-        }
-        let want_dst = match ss {
-            0 => (1u8, true),
-            3 => (4, true),
-            _ => {
-                return Err(String::from(
-                    "inline asm: pmull source must be .8b/.16b or .1d/.2d",
-                ));
-            }
-        };
-        if (ds, dq) != want_dst {
-            return Err(String::from(
-                "inline asm: pmull destination must be .8h (byte source) or .1q (dword source)",
-            ));
-        }
-        return Ok(0x0E20_E000
-            | (if upper { 1u32 << 30 } else { 0 })
-            | ((ss as u32) << 22)
-            | ((rm as u32) << 16)
             | ((rn as u32) << 5)
             | (rd as u32));
     }
@@ -2927,6 +2689,14 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 let size = vec_size(a, b, ops).unwrap_or(0);
                 if width > 0 {
                     word |= u32::from(size - if width == 1 { 2 } else { 0 }) << shift;
+                }
+            }
+            Field::VecEsize { vop } => {
+                word |= (8u32 << elem_size(ops[vop as usize]).unwrap_or(0)) << 16;
+            }
+            Field::ImmIs { op, value } => {
+                if imm(ops[op as usize])? != i64::from(value) {
+                    return Err(format!("inline asm: the immediate must be #{value}"));
                 }
             }
             Field::VecShiftImm { op, vop, left } => {

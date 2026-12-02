@@ -538,6 +538,12 @@ for _m, _op in (('sqdmlal', '0011'), ('sqdmlsl', '0111')):
 for _m, _q in (('bfmlalb', '0'), ('bfmlalt', '1')):
     DB_FIXES[(f'{_m} Vx.4S, Vn.8H, Vm.H[#idx]', f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|1|Rn|Rx')] = (
         None, f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|0|Rn|Rx')
+# The vector sqdmull rows are shipped with sqdmulh's opcode (10110 1, not
+# 11010 0).
+DB_FIXES[('sqdmull Vd.ta, Vn.tb, Vm.tb', '00001110|sz|1|Rm|10110|1|Rn|Rd')] = (
+    None, '00001110|sz|1|Rm|11010|0|Rn|Rd')
+DB_FIXES[('sqdmull2 Vd.ta, Vn.tb, Vm.tb', '01001110|sz|1|Rm|10110|1|Rn|Rd')] = (
+    None, '01001110|sz|1|Rm|11010|0|Rn|Rd')
 # The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
 for _q in '01':
     DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
@@ -666,10 +672,10 @@ REG_FIELD = {'d': 'Rd', 'n': 'Rn', 'm': 'Rm', 'a': 'Ra', 's': 'Rs',
 
 def vec_arrangement(a):
     """`8B` .. `2D` -> (element size log2, Q), or (None, None)."""
-    m = re.fullmatch(r'(\d+)([BHSD])', a)
+    m = re.fullmatch(r'(\d+)([BHSDQ])', a)
     if not m:
         return None, None
-    size = 'BHSD'.index(m.group(2))
+    size = 'BHSDQ'.index(m.group(2))
     bits = int(m.group(1)) << (3 + size)
     return (size, bits == 128) if bits in (64, 128) else (None, None)
 
@@ -810,7 +816,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops.append(f'VecElem({"BHSD".index(m.group(2))})')
             i += 1
             continue
-        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSD])', t)):
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSDQ])', t)):
             # A SIMD vector register: the form's arrangement, its Q the base
             # word's bit 30, or a fixed one.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
@@ -1096,6 +1102,12 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops.append('Zero')
             i += 1
             continue
+        if asimd and (m := re.fullmatch(r'#(\d+)', t)):
+            # An immediate the form fixes, written out (`shll ..., #8`).
+            ops.append('Imm')
+            fields.append(f'ImmIs {{ op: {i}, value: {m.group(1)} }}')
+            i += 1
+            continue
         # ImmPRF tags prfm's prefetch-op slot, a raw 5-bit code.
         if (m := re.fullmatch(r'#(\w+)', t0)) and (
                 not im or bfmm or im.startswith('ImmPRF')) and t0 != '#pattern':
@@ -1195,7 +1207,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         # double one), the shift immediate's, or the row's one.
         pairs = meta.get('tatb') or meta.get('t') or ''
         if tb_ops:
-            arr = [tuple(vec_arrangement(x) for x in p.split('.')) for p in pairs.split()]
+            arr = [tuple(vec_arrangement(x) for x in p.split('.')) for p in pairs.split() if p != '~']
             if not arr or any(len(p) != 2 or None in (p[0][0], p[1][0]) for p in arr):
                 return ('residual', 'arrangement pairs')
             qa, qb = {p[0][1] for p in arr}, {p[1][1] for p in arr}
@@ -1219,6 +1231,11 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             narrow, wide = t_ops, []
             sizes = sorted({sz for sz, _ in arr})
         a, b = sum(1 << k for k in narrow), sum(1 << k for k in wide)
+        if 'immh' in fl and 'immh' not in consumed and fl.get('immh') == (4, 19) \
+                and base >> 16 & 7 == 0 and tb_ops:
+            # The shift by 0 of an alias: immh:immb is the element size.
+            consumed.add('immh')
+            fields.append('VecEsize { vop: VOP }')
         shifted = any('vop: VOP' in f for f in fields)
         fields = [f.replace('vop: VOP', f'vop: {narrow[0]}') for f in fields]
         if 'sz' in fl:
@@ -1240,6 +1257,13 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                           f'sizes: 0b{sum(1 << k for k in sizes):04b} }}')
     elif t_ops or tb_ops:
         return ('residual', 'a .t operand without an sz field')
+    if asimd and 'sz' in fl and 'sz' not in consumed and not t_ops and not tb_ops:
+        # Fixed arrangements of one element size over an sz field: the size.
+        vsizes = {int(m.group(1)) for o in ops if (m := re.fullmatch(r'Vec\((\d), \w+\)', o))}
+        width, shift = fl['sz']
+        if len(vsizes) == 1 and width == 2:
+            base |= vsizes.pop() << shift
+            consumed.add('sz')
     left = set(fl) - consumed - {'n', 'sop'}
     if left:
         return ('residual', 'unmapped fields: ' + ','.join(sorted(left)))

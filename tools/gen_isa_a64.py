@@ -288,6 +288,8 @@ EXCLUDED_ROWS = {
     # No such form: FCVTXN has the double source only.
     'fcvtx2 Vd.4S, Vn.8H',
     'fcvtx Vd.4S, Vn.4H',
+    # CRn and CRm are written `cN`, not immediates.
+    'sysp #op1, #CRn, #CRm, #op2, 2x{Xt}+',
     # No such form: MVNI has no 64-bit scalar.
     'mvni Dd, #imm, {lsl #n}',
 }
@@ -721,6 +723,9 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     pointer (the row's `|SP` / `|WSP` marks); 31 is the zero register
     everywhere else. `meta` marks an SVE row and carries its element sizes."""
     meta = meta or {}
+    # A general register pair, `2x{Xs}+`, is written out as two registers.
+    toks = [x for t in toks for x in (
+        [t[3:5], t[3:5] + '+1'] if re.fullmatch(r'2x\{[WX][sdt]\}\+', t) else [t])]
     sve = meta.get('sve', False)
     asimd = meta.get('asimd', False)
     if 'mov' in heads and not (sve and not (len(toks) > 1 and toks[1].startswith('#'))):
@@ -1070,6 +1075,12 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             consumed.add('Rm')
             ops.append('RegAny')
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            i += 1
+            continue
+        if re.fullmatch(r'[WX][sdt]\+1', t):
+            # A pair's second register: the first's successor, in no field.
+            ops.append(t[0])
+            fields.append(f'RegPair {{ op: {i - 1} }}')
             i += 1
             continue
         if (mm := re.fullmatch(r'\[X([ds])\]!|X(n)!', t)):
@@ -1444,7 +1455,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
         if len(vsizes) == 1 and width == 2:
             base |= vsizes.pop() << shift
             consumed.add('sz')
-    if toks[:1] == ('[Xd]!',) or toks[:1] == ['[Xd]!']:
+    if toks[:1] == ['[Xd]!']:
         # The three registers are distinct, and none of the pointers or the
         # size is register 31; a set's value may be xzr.
         fields.append(f'Distinct {{ a: 0b{(1 << len(ops)) - 1:b} }}')

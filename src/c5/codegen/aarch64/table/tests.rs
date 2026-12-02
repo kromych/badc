@@ -347,6 +347,27 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The compare-and-swap pair writes both registers of each pair: an even
+/// register and its successor, the successor in no field. The words are the
+/// assembler's.
+#[test]
+fn compare_and_swap_pairs_encode_as_the_assembler_does() {
+    let mem = |base: u8| Opnd::Mem {
+        base,
+        off: 0,
+        pre: false,
+    };
+    assert_eq!(enc("casp", &[x(0), x(1), x(2), x(3), mem(4)]), 0x4820_7C82);
+    let sp = Opnd::Mem {
+        base: 31,
+        off: 0,
+        pre: false,
+    };
+    assert_eq!(enc("caspal", &[w(6), w(7), w(8), w(9), sp]), 0x0866_FFE8);
+    assert!(encode("casp", &[x(1), x(2), x(4), x(5), mem(6)]).is_err());
+    assert!(encode("casp", &[x(0), x(2), x(4), x(5), mem(6)]).is_err());
+}
+
 /// The memory copy and set family (FEAT_MOPS): `[Xd]!`, `[Xs]!` and `Xn!`
 /// written back, the three registers distinct and none of the pointers or
 /// the size register 31, while a set's value may be xzr. The words are the
@@ -3870,6 +3891,16 @@ mod differential {
         });
         if let Some(first) = tied {
             return slot_num(f, regs, first);
+        }
+        // A register pair: an even register, then its successor.
+        for fl in f.fields {
+            match *fl {
+                Field::RegPair { op } if op as usize == i => return regs[i % 4] & !1,
+                Field::RegPair { op } if op as usize + 1 == i => {
+                    return slot_num(f, regs, op as usize) + 1;
+                }
+                _ => {}
+            }
         }
         let mut n = regs[i % 4] + 4 * (i / 4) as u8;
         for fl in f.fields {

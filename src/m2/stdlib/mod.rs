@@ -1,6 +1,7 @@
 mod chan_io;
 mod coro;
 mod extra;
+mod iso_std;
 mod math;
 mod real_io;
 
@@ -45,6 +46,15 @@ pub const STDLIB_MODULE_NAMES: &[&str] = &[
     "LongComplexMath",
     "ASCII",
     "COROUTINES",
+    "SysClock",
+    "TERMINATION",
+    "CharClass",
+    "Terminal",
+    "Processes",
+    "LongIO",
+    "RealIO",
+    "SeqFile",
+    "RndFile",
 ];
 
 struct StdModule {
@@ -229,6 +239,51 @@ const STD_MODULES: &[StdModule] = &[
         def: coro::COROUTINES_DEF,
         imp: coro::COROUTINES_IMP,
     },
+    StdModule {
+        name: "SysClock",
+        def: iso_std::SYSCLOCK_DEF,
+        imp: iso_std::SYSCLOCK_IMP,
+    },
+    StdModule {
+        name: "TERMINATION",
+        def: iso_std::TERMINATION_DEF,
+        imp: iso_std::TERMINATION_IMP,
+    },
+    StdModule {
+        name: "CharClass",
+        def: iso_std::CHARCLASS_DEF,
+        imp: iso_std::CHARCLASS_IMP,
+    },
+    StdModule {
+        name: "Terminal",
+        def: iso_std::TERMINAL_DEF,
+        imp: iso_std::TERMINAL_IMP,
+    },
+    StdModule {
+        name: "Processes",
+        def: iso_std::PROCESSES_DEF,
+        imp: iso_std::PROCESSES_IMP,
+    },
+    StdModule {
+        name: "LongIO",
+        def: real_io::LONGIO_DEF,
+        imp: real_io::LONGIO_IMP,
+    },
+    StdModule {
+        name: "RealIO",
+        def: real_io::REALIO_DEF,
+        imp: real_io::REALIO_IMP,
+    },
+    StdModule {
+        name: "SeqFile",
+        def: chan_io::SEQFILE_DEF,
+        imp: chan_io::SEQFILE_IMP,
+    },
+    StdModule {
+        name: "RndFile",
+        def: chan_io::RNDFILE_DEF,
+        imp: chan_io::RNDFILE_IMP,
+    },
 ];
 
 pub fn is_stdlib_module(name: &str) -> bool {
@@ -246,7 +301,10 @@ pub fn collect_unit_imports(unit: &CompilationUnit, out: &mut Vec<String>) {
                 out.push(from.name.clone());
                 if from.name == "SYSTEM"
                     && imp.names.iter().any(|n| {
-                        matches!(n.name.as_str(), "NEWPROCESS" | "TRANSFER" | "IOTRANSFER")
+                        matches!(
+                            n.name.as_str(),
+                            "NEWPROCESS" | "TRANSFER" | "IOTRANSFER" | "LISTEN"
+                        )
                     })
                 {
                     *needs_coro = true;
@@ -272,7 +330,8 @@ pub fn collect_unit_imports(unit: &CompilationUnit, out: &mut Vec<String>) {
         }
     }
     if !needs_coro {
-        let is_coro_name = |n: &str| matches!(n, "NEWPROCESS" | "TRANSFER" | "IOTRANSFER");
+        let is_coro_name =
+            |n: &str| matches!(n, "NEWPROCESS" | "TRANSFER" | "IOTRANSFER" | "LISTEN");
         for s in &unit.arena.stmts {
             if let StmtKind::Call { callee, .. } = &s.kind {
                 let last_name = match callee.selectors.last() {

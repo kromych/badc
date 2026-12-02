@@ -2518,3 +2518,487 @@ END EdgeSuite.
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
 }
+
+#[test]
+fn exec_float_complex_traps_and_pim_edges() {
+    let src = r#"
+<* +USE_NEW_PATH *>
+MODULE FloatAndPimEdges;
+IMPORT M2EXCEPTION;
+FROM SYSTEM IMPORT ADDRESS;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+CONST
+  HexDigits = "0123456789ABCDEF";
+  NullCardPtr = CardPtr(NIL);
+
+TYPE
+  CardPtr = POINTER TO CARDINAL;
+  MyShort = SHORTREAL;
+  HexArr = ARRAY [0..HIGH(HexDigits)] OF CHAR;
+
+PROCEDURE TrapRealDivZero(): BOOLEAN;
+  VAR a, b, c: REAL;
+BEGIN
+  a := 5.0;
+  b := 0.0;
+  c := a / b;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = realDivException)
+END TrapRealDivZero;
+
+PROCEDURE TrapLongRealDivZero(): BOOLEAN;
+  VAR a, b, c: LONGREAL;
+BEGIN
+  a := 5.0;
+  b := 0.0;
+  c := a / b;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = realDivException)
+END TrapLongRealDivZero;
+
+PROCEDURE TrapRealOverflow(): BOOLEAN;
+  VAR a, b, c: REAL;
+BEGIN
+  a := 1.0E30;
+  b := 1.0E30;
+  c := a * b;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = realValueException)
+END TrapRealOverflow;
+
+PROCEDURE TrapRealNarrowOverflow(): BOOLEAN;
+  VAR big: LONGREAL;
+      small: REAL;
+BEGIN
+  big := 1.0E100;
+  small := big;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = realValueException)
+END TrapRealNarrowOverflow;
+
+PROCEDURE TrapTruncOverflow(): BOOLEAN;
+  VAR big: LONGREAL;
+      n: INTEGER;
+BEGIN
+  big := 1.0E20;
+  n := TRUNC(big);
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = realValueException)
+END TrapTruncOverflow;
+
+PROCEDURE TrapComplexDivZero(): BOOLEAN;
+  VAR z1, z2, z3: LONGCOMPLEX;
+BEGIN
+  z1 := CMPLX(1.0, 2.0);
+  z2 := CMPLX(0.0, 0.0);
+  z3 := z1 / z2;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = complexDivException)
+END TrapComplexDivZero;
+
+PROCEDURE TrapComplexOverflow(): BOOLEAN;
+  VAR z1, z2, z3: COMPLEX;
+BEGIN
+  z1 := CMPLX(COMPLEX, 1.0E30, 0.0);
+  z2 := CMPLX(COMPLEX, 1.0E30, 0.0);
+  z3 := z1 * z2;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = complexValueException)
+END TrapComplexOverflow;
+
+PROCEDURE TrapConstNullDeref(): BOOLEAN;
+  VAR x: CARDINAL;
+BEGIN
+  x := NullCardPtr^;
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() &
+         (M2EXCEPTION.M2Exception() = invalidLocation)
+END TrapConstNullDeref;
+
+VAR
+  score: INTEGER;
+  sr: SHORTREAL;
+  lr: LONGREAL;
+  a1: ARRAY [0..1] OF REAL;
+  a2: ARRAY [0..1] OF MyShort;
+  ha: HexArr;
+  bs: BITSET;
+  p1, p2, p3: ADDRESS;
+BEGIN
+  score := 0;
+  IF TrapRealDivZero() THEN INC(score, 1) END;
+  IF TrapLongRealDivZero() THEN INC(score, 1) END;
+  IF TrapRealOverflow() THEN INC(score, 1) END;
+  IF TrapRealNarrowOverflow() THEN INC(score, 1) END;
+  IF TrapTruncOverflow() THEN INC(score, 1) END;
+  IF TrapComplexDivZero() THEN INC(score, 1) END;
+  IF TrapComplexOverflow() THEN INC(score, 1) END;
+  IF TrapConstNullDeref() THEN INC(score, 1) END;
+
+  (* SHORTREAL, REAL -> LONGREAL widening, structural array assign *)
+  sr := 2.5;
+  lr := sr;
+  a2[0] := 1.25;
+  a2[1] := 3.75;
+  a1 := a2;
+  IF (lr = 2.5) & (a1[0] = 1.25) & (a1[1] = 3.75) THEN INC(score, 1) END;
+
+  (* HIGH(const_str), ADDRESS arithmetic, CASE on scalar BITSET *)
+  ha := HexArr { HexDigits };
+  p1 := VAL(ADDRESS, 42);
+  p2 := VAL(ADDRESS, 5);
+  p3 := (p1 DIV p2) * p2 + (p1 MOD p2);
+  bs := BITSET{1, 3};
+  CASE bs OF
+    BITSET{}: |
+    BITSET{1, 3}:
+      IF (ha[15] = 'F') & (p3 = p1) THEN INC(score, 1) END
+  END;
+
+<* IF USE_NEW_PATH & BADC THEN *>
+  INC(score, 1);
+<* ELSE *>
+  HALT(99);
+<* END *>
+
+  HALT(score)
+END FloatAndPimEdges.
+"#;
+    run_all_backends(src, 11);
+
+    // With runtime_checks = false, IEEE-754 division by zero produces +Inf without trapping.
+    let unchecked_src = "
+MODULE UncheckedFp;
+VAR a, b, c: LONGREAL;
+BEGIN
+  a := 1.0;
+  b := 0.0;
+  c := a / b;
+  IF c > 1.0E300 THEN HALT(77) END;
+  HALT(1)
+END UncheckedFp.
+";
+    let prog = compile_with_options(
+        unchecked_src,
+        CompileOptions::default().with_runtime_checks(false),
+    )
+    .expect("compile unchecked fp");
+    assert_eq!(Vm::new(prog.clone()).run().expect("vm") as i32, 77);
+    assert_eq!(jit_run(&prog, &[]).expect("jit"), 77);
+}
+
+#[test]
+fn exec_sysclock_termination_charclass_terminal_and_listen() {
+    // 1. SysClock + CharClass + SYSTEM.LISTEN + TERMINATION (normal exit -> IsTerminating=TRUE, HasHalted=FALSE).
+    let norm_src = "
+MODULE StdCheckNorm;
+IMPORT SysClock, CharClass, TERMINATION, STextIO;
+FROM SYSTEM IMPORT LISTEN;
+
+VAR
+  dt, bad: SysClock.DateTime;
+  ok: BOOLEAN;
+BEGIN
+  ok := ~TERMINATION.IsTerminating() & ~TERMINATION.HasHalted();
+  IF ~SysClock.CanGetClock() OR SysClock.CanSetClock() THEN ok := FALSE END;
+  SysClock.GetClock(dt);
+  IF ~SysClock.IsValidDateTime(dt) OR (dt.year < 2020) THEN ok := FALSE END;
+
+  (* Leap-year checks in IsValidDateTime *)
+  bad := dt;
+  bad.year := 2024; bad.month := 2; bad.day := 29;
+  IF ~SysClock.IsValidDateTime(bad) THEN ok := FALSE END;
+  bad.year := 2023; bad.month := 2; bad.day := 29;
+  IF SysClock.IsValidDateTime(bad) THEN ok := FALSE END;
+  bad.year := 1900; bad.month := 2; bad.day := 29;
+  IF SysClock.IsValidDateTime(bad) THEN ok := FALSE END;
+  bad.year := 2000; bad.month := 2; bad.day := 29;
+  IF ~SysClock.IsValidDateTime(bad) THEN ok := FALSE END;
+
+  (* CharClass *)
+  IF ~CharClass.IsNumeric('7') OR CharClass.IsNumeric('a') THEN ok := FALSE END;
+  IF ~CharClass.IsUpper('Z') OR ~CharClass.IsLower('m') OR ~CharClass.IsLetter('Q') THEN ok := FALSE END;
+  IF ~CharClass.IsControl(0C) OR ~CharClass.IsControl(177C) OR CharClass.IsControl(' ') THEN ok := FALSE END;
+  IF ~CharClass.IsWhiteSpace(' ') OR ~CharClass.IsWhiteSpace(11C) OR CharClass.IsWhiteSpace('x') THEN ok := FALSE END;
+
+  (* PIM SYSTEM.LISTEN (both 0-arg and 1-arg forms) *)
+  LISTEN;
+  LISTEN(0);
+
+  IF ~ok THEN HALT(1) END
+FINALLY
+  IF ~TERMINATION.IsTerminating() OR TERMINATION.HasHalted() THEN
+    HALT(2)
+  END
+END StdCheckNorm.
+";
+    let prog = compile(norm_src).expect("compile norm_src");
+    // Run on JIT & VM (default host has real clock).
+    assert_eq!(jit_run(&prog, &[]).expect("jit norm"), 0);
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        assert_eq!(
+            jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("jit -O norm"),
+            0
+        );
+    }
+
+    // Verify TERMINATION + Terminal I/O output via VM with SharedBufHost (note: SharedBufHost
+    // returns host.time() default, so test TERMINATION & Terminal directly on SharedBufHost).
+    let term_halt_src = "
+MODULE TermHaltDemo;
+IMPORT TERMINATION, Terminal;
+
+VAR
+  ch1, ch2, ch3: CHAR;
+BEGIN
+  IF ~TERMINATION.IsTerminating() & ~TERMINATION.HasHalted() THEN
+    Terminal.WriteString('B:')
+  END;
+  Terminal.Read(ch1);
+  Terminal.ReadAgain;
+  Terminal.BusyRead(ch2);
+  Terminal.Read(ch3);
+  Terminal.Write(ch1);
+  Terminal.Write(ch2);
+  Terminal.Write(ch3);
+  Terminal.WriteLn;
+  HALT(0)
+FINALLY
+  IF TERMINATION.IsTerminating() & TERMINATION.HasHalted() THEN
+    Terminal.WriteString('HALTED')
+  END
+END TermHaltDemo.
+";
+    let hprog = compile(term_halt_src).expect("compile term_halt_src");
+    let (host, out) = SharedBufHost::new("AZ");
+    let rc = Vm::with_host(hprog.clone(), host)
+        .run()
+        .expect("vm term_halt") as i32;
+    assert_eq!(rc, 0);
+    assert_eq!(
+        alloc::string::String::from_utf8(out.borrow().clone()).unwrap(),
+        "B:AAZ\nHALTED"
+    );
+
+    let term_norm_src = "
+MODULE TermNormDemo;
+IMPORT TERMINATION, Terminal;
+BEGIN
+  IF ~TERMINATION.IsTerminating() & ~TERMINATION.HasHalted() THEN
+    Terminal.WriteString('RUN:')
+  END
+FINALLY
+  IF TERMINATION.IsTerminating() & ~TERMINATION.HasHalted() THEN
+    Terminal.WriteString('DONE')
+  END
+END TermNormDemo.
+";
+    let nprog = compile(term_norm_src).expect("compile term_norm_src");
+    let (host2, out2) = SharedBufHost::new("");
+    let rc2 = Vm::with_host(nprog, host2).run().expect("vm term_norm") as i32;
+    assert_eq!(rc2, 0);
+    assert_eq!(
+        alloc::string::String::from_utf8(out2.borrow().clone()).unwrap(),
+        "RUN:DONE"
+    );
+}
+
+#[test]
+fn exec_realio_longio_seqfile_rndfile_and_processes() {
+    let dir = std::env::temp_dir().join(alloc::format!("badc_m2_isostd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let seq_path = dir.join("seq.txt").to_str().unwrap().replace('\\', "/");
+    let rnd_path = dir.join("rnd.bin").to_str().unwrap().replace('\\', "/");
+
+    let src = alloc::format!(
+        "
+MODULE IsoStdSuite;
+IMPORT IOChan, SeqFile, RndFile, TextIO, RealIO, LongIO, RawIO, Processes, SYSTEM;
+FROM IOConsts IMPORT ReadResults;
+FROM ChanConsts IMPORT OpenResults;
+
+TYPE
+  Rec = RECORD
+    id: INTEGER;
+    val: INTEGER;
+  END;
+  IntPtr = POINTER TO INTEGER;
+
+VAR
+  cid: IOChan.ChanId;
+  res: OpenResults;
+  r1, r2: REAL;
+  d1, d2: LONGREAL;
+  rec, got: Rec;
+  p0, p1, pEnd: RndFile.FilePos;
+  score: INTEGER;
+
+  pMain, pHigh, pLow, pSw: Processes.ProcessId;
+  order, swVal, highArg: INTEGER;
+  info: Processes.Parameter;
+
+PROCEDURE HighWorker;
+  VAR ip: IntPtr;
+BEGIN
+  ip := Processes.MyParam();
+  order := order * 10 + ip^;
+  Processes.Reschedule;
+  order := order * 10 + 3;
+  Processes.StopMe
+END HighWorker;
+
+PROCEDURE LowWorker;
+BEGIN
+  order := order * 10 + 4;
+  Processes.Activate(pMain);
+  Processes.StopMe
+END LowWorker;
+
+PROCEDURE SwitchWorker;
+  VAR ip: IntPtr;
+BEGIN
+  ip := Processes.MyParam();
+  INC(ip^, 100);
+  Processes.Switch(pMain, info);
+  Processes.StopMe
+END SwitchWorker;
+
+PROCEDURE CatchPassive(): BOOLEAN;
+BEGIN
+  Processes.SuspendMe;
+  RETURN FALSE
+EXCEPT
+  RETURN Processes.IsProcessesException() &
+         (Processes.ProcessesException() = Processes.passiveProgram)
+END CatchPassive;
+
+BEGIN
+  score := 0;
+
+  (* 1. SeqFile + RealIO + LongIO + Reread + OpenAppend *)
+  SeqFile.OpenWrite(cid, '{seq_path}', SeqFile.write + SeqFile.old + SeqFile.text, res);
+  IF (res # opened) OR ~SeqFile.IsSeqFile(cid) THEN HALT(1) END;
+  RealIO.WriteFixed(cid, 3.25, 2, 1);
+  TextIO.WriteChar(cid, ' ');
+  LongIO.WriteFloat(cid, -12.5, 4, 1);
+  TextIO.WriteLn(cid);
+  SeqFile.Reread(cid);
+  RealIO.ReadReal(cid, r1);
+  LongIO.ReadReal(cid, d1);
+  IF (r1 = 3.25) & (d1 = -12.5) THEN INC(score, 10) END;
+  SeqFile.Close(cid);
+
+  SeqFile.OpenAppend(cid, '{seq_path}', SeqFile.write + SeqFile.text, res);
+  IF res # opened THEN HALT(2) END;
+  RealIO.WriteReal(cid, 7.5, 1);
+  TextIO.WriteLn(cid);
+  SeqFile.Close(cid);
+
+  SeqFile.OpenRead(cid, '{seq_path}', SeqFile.read + SeqFile.text, res);
+  IF res # opened THEN HALT(3) END;
+  RealIO.ReadReal(cid, r2);
+  LongIO.ReadReal(cid, d2);
+  TextIO.SkipLine(cid);
+  RealIO.ReadReal(cid, r1);
+  IF (r2 = 3.25) & (d2 = -12.5) & (r1 = 7.5) THEN INC(score, 10) END;
+  SeqFile.Close(cid);
+
+  (* 2. RndFile + RawIO random-access seek/overwrite/EndPos *)
+  RndFile.OpenClean(cid, '{rnd_path}', RndFile.write + RndFile.old + RndFile.raw, res);
+  IF (res # opened) OR ~RndFile.IsRndFile(cid) THEN HALT(4) END;
+  rec.id := 1; rec.val := 111; RawIO.Write(cid, rec);
+  rec.id := 2; rec.val := 222; RawIO.Write(cid, rec);
+  rec.id := 3; rec.val := 333; RawIO.Write(cid, rec);
+  p0 := RndFile.StartPos(cid);
+  pEnd := RndFile.EndPos(cid);
+  p1 := RndFile.NewPos(cid, 1, SIZE(Rec), p0);
+  RndFile.SetPos(cid, p1);
+  rec.id := 2; rec.val := 999; RawIO.Write(cid, rec);
+  IF (pEnd = VAL(RndFile.FilePos, 3 * SIZE(Rec))) & (RndFile.CurrentPos(cid) = VAL(RndFile.FilePos, 2 * SIZE(Rec))) THEN
+    INC(score, 10)
+  END;
+  RndFile.Close(cid);
+
+  RndFile.OpenOld(cid, '{rnd_path}', RndFile.read + RndFile.raw, res);
+  IF res # opened THEN HALT(5) END;
+  RndFile.SetPos(cid, RndFile.NewPos(cid, 1, SIZE(Rec), RndFile.StartPos(cid)));
+  RawIO.Read(cid, got);
+  IF (got.id = 2) & (got.val = 999) THEN INC(score, 10) END;
+  RndFile.Close(cid);
+
+  (* 3. ISO Processes: Create/Start/Urgency/Reschedule/SuspendMeAndActivate/Switch/Attach/passiveProgram *)
+  pMain := Processes.Me();
+  order := 1;
+  highArg := 2;
+  Processes.Create(LowWorker, 4096, 0, NIL, pLow);
+  Processes.Start(HighWorker, 4096, 5, SYSTEM.ADR(highArg), pHigh);
+  IF (order = 123) & (Processes.UrgencyOf(pHigh) = 5) & (Processes.UrgencyOf(pLow) = 0) THEN
+    INC(score, 10)
+  END;
+  Processes.SuspendMeAndActivate(pLow);
+  IF order = 1234 THEN INC(score, 10) END;
+
+  swVal := 23;
+  info := SYSTEM.ADR(swVal);
+  Processes.Create(SwitchWorker, 4096, 0, NIL, pSw);
+  Processes.Switch(pSw, info);
+  IF swVal = 123 THEN INC(score, 10) END;
+
+  Processes.Attach(3);
+  IF Processes.IsAttached(3) & (Processes.Handler(3) = pMain) THEN INC(score, 5) END;
+  Processes.Detach(3);
+  IF ~Processes.IsAttached(3) & (Processes.Handler(3) = NIL) THEN INC(score, 5) END;
+
+  IF CatchPassive() THEN INC(score, 10) END;
+
+  HALT(score)
+END IsoStdSuite.
+"
+    );
+
+    run_all_backends(&src, 90);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-x86_64",
+        feature = "target-aarch64"
+    ))]
+    for target in [
+        Target::MacOSAarch64,
+        Target::LinuxAarch64,
+        Target::WindowsAarch64,
+        Target::LinuxX64,
+        Target::WindowsX64,
+    ] {
+        let prog = compile_with_options(&src, CompileOptions::for_target(target))
+            .unwrap_or_else(|e| panic!("isostd compile for {target:?} failed: {e:?}"));
+        let opts = NativeOptions {
+            output_kind: crate::c5::OutputKind::Relocatable,
+            ..NativeOptions::new().with_optimize().with_verify_ssa()
+        };
+        let bytes = crate::c5::emit_native_with_options(&prog, target, opts)
+            .unwrap_or_else(|e| panic!("isostd emit_native for {target:?} failed: {e}"));
+        assert!(!bytes.is_empty(), "empty binary for {target:?}");
+    }
+}

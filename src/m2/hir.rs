@@ -112,6 +112,7 @@ pub struct TypedProgram {
     pub uses_exceptions: bool,
     pub uses_args: bool,
     pub uses_protection: bool,
+    pub uses_termination: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -237,6 +238,9 @@ pub enum ExternPrim {
     ProtGet,
     ProtSet,
     M2Trap,
+    Time,
+    TermIsTerminating,
+    TermHasHalted,
 }
 
 #[derive(Debug, Clone)]

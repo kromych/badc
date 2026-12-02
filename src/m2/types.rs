@@ -563,8 +563,23 @@ impl TypeTable {
             (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => true,
             (M2TypeKind::Int { .. }, M2TypeKind::Int { .. }) => true,
             (M2TypeKind::Real(_), M2TypeKind::RealLit) => true,
+            (M2TypeKind::Real(_), M2TypeKind::Real(_)) => true,
             (M2TypeKind::Complex(_), M2TypeKind::ComplexLit) => true,
             (M2TypeKind::Char, M2TypeKind::StringLit { len: 0 | 1 }) => true,
+            (
+                M2TypeKind::Array {
+                    low: la,
+                    len: na,
+                    elem: ea,
+                    ..
+                },
+                M2TypeKind::Array {
+                    low: lb,
+                    len: nb,
+                    elem: eb,
+                    ..
+                },
+            ) if la == lb && na == nb && self.same_type(*ea, *eb) => true,
             (M2TypeKind::Array { len, elem, .. }, M2TypeKind::Char)
                 if self.base_type(*elem) == self.ty_char && *len >= 1 =>
             {
@@ -606,6 +621,10 @@ impl TypeTable {
             (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => Some(a),
             (M2TypeKind::RealLit, M2TypeKind::Real(_)) => Some(b),
             (M2TypeKind::Real(_), M2TypeKind::RealLit) => Some(a),
+            (M2TypeKind::Real(RealWidth::F32), M2TypeKind::Real(RealWidth::F64))
+            | (M2TypeKind::Real(RealWidth::F64), M2TypeKind::Real(RealWidth::F32)) => {
+                Some(self.ty_longreal)
+            }
             (
                 M2TypeKind::Int {
                     width: wa,
@@ -629,6 +648,7 @@ impl TypeTable {
             }
             (M2TypeKind::Address, M2TypeKind::Int { .. } | M2TypeKind::IntLit) => Some(a),
             (M2TypeKind::Int { .. } | M2TypeKind::IntLit, M2TypeKind::Address) => Some(b),
+            (M2TypeKind::Address, M2TypeKind::Address) => Some(a),
             _ => None,
         }
     }

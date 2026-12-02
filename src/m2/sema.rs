@@ -64,6 +64,7 @@ enum Builtin {
     SysNewProcess,
     SysTransfer,
     SysIOTransfer,
+    SysListen,
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +236,7 @@ pub fn analyze_modules_opt(
             uses_exceptions: sema.uses_exceptions,
             uses_args: sema.uses_args,
             uses_protection: sema.uses_protection,
+            uses_termination: sema.uses_termination,
         })
     } else {
         Err(sema.errors)
@@ -257,6 +259,7 @@ struct Sema {
     uses_exceptions: bool,
     uses_args: bool,
     uses_protection: bool,
+    uses_termination: bool,
     current_module_priority: Option<i64>,
     foreign_def_mode: bool,
     defer_inline_pointers: bool,
@@ -275,6 +278,7 @@ impl Sema {
         universe.insert(String::from("SHORTCARD"), Sym::Type(types.ty_shortcard));
         universe.insert(String::from("CARDINAL"), Sym::Type(types.ty_cardinal));
         universe.insert(String::from("LONGCARD"), Sym::Type(types.ty_longcard));
+        universe.insert(String::from("SHORTREAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("REAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("LONGREAL"), Sym::Type(types.ty_longreal));
         universe.insert(String::from("COMPLEX"), Sym::Type(types.ty_complex));
@@ -348,6 +352,7 @@ impl Sema {
             uses_exceptions: false,
             uses_args: false,
             uses_protection: false,
+            uses_termination: false,
             current_module_priority: None,
             foreign_def_mode: false,
             defer_inline_pointers: false,
@@ -459,6 +464,7 @@ impl Sema {
             String::from("IOTRANSFER"),
             Sym::Builtin(Builtin::SysIOTransfer),
         );
+        items.insert(String::from("LISTEN"), Sym::Builtin(Builtin::SysListen));
         items.insert(String::from("VAL"), Sym::Builtin(Builtin::Val));
         self.modules[mid].items = items;
     }
@@ -497,6 +503,9 @@ impl Sema {
             ("ProtGet", ExternPrim::ProtGet),
             ("ProtSet", ExternPrim::ProtSet),
             ("M2Trap", ExternPrim::M2Trap),
+            ("Time", ExternPrim::Time),
+            ("TermIsTerminating", ExternPrim::TermIsTerminating),
+            ("TermHasHalted", ExternPrim::TermHasHalted),
         ] {
             items.insert(String::from(name), Sym::Extern(prim));
         }
@@ -3225,11 +3234,14 @@ impl Sema {
                 }
                 let tid = self.resolve_type_or_var_type(unit, args[0]);
                 let resolved = self.types.resolve_opaque(tid);
-                if let M2TypeKind::Array { len, .. } = self.types.get(resolved).kind {
-                    return (
-                        ConstVal::Int(len.saturating_sub(1) as i128),
-                        self.types.ty_cardinal,
-                    );
+                match self.types.get(resolved).kind {
+                    M2TypeKind::Array { len, .. } | M2TypeKind::StringLit { len } => {
+                        return (
+                            ConstVal::Int(len.saturating_sub(1) as i128),
+                            self.types.ty_cardinal,
+                        );
+                    }
+                    _ => {}
                 }
                 self.error(
                     ErrorKind::Type,
@@ -3560,6 +3572,12 @@ impl Sema {
                 ws[0] = bits;
                 (ConstVal::WideSet(ws), dst)
             }
+        } else if self.types.is_pointer(dst) {
+            match v {
+                ConstVal::Nil => (ConstVal::Nil, dst),
+                ConstVal::Int(n) => (ConstVal::Int(n), dst),
+                other => (ConstVal::Int(self.const_to_ord(&other, span)), dst),
+            }
         } else {
             let n = match v {
                 ConstVal::Real(r) => r as i128,
@@ -3686,7 +3704,12 @@ impl Sema {
                 else_body,
             } => {
                 let sel = self.check_expr(unit, *expr, None);
-                if !self.types.is_ordinal(sel.ty) && sel.ty != self.types.ty_error {
+                let is_scalar_set = matches!(
+                    self.types.get(self.types.resolve_opaque(sel.ty)).kind,
+                    M2TypeKind::Set { words: 1, .. }
+                );
+                if !self.types.is_ordinal(sel.ty) && !is_scalar_set && sel.ty != self.types.ty_error
+                {
                     self.error(
                         ErrorKind::Type,
                         sel.span,
@@ -3700,14 +3723,23 @@ impl Sema {
                         match lbl {
                             CaseLabel::Single(e) => {
                                 let (v, _) = self.eval_const_expr(unit, *e);
-                                let n = self.const_to_ord(&v, unit.expr(*e).span);
+                                let n = match v {
+                                    ConstVal::Set(bits) if is_scalar_set => bits as i128,
+                                    _ => self.const_to_ord(&v, unit.expr(*e).span),
+                                };
                                 labels.push((n, n));
                             }
                             CaseLabel::Range { low, high, span } => {
                                 let (lv, _) = self.eval_const_expr(unit, *low);
                                 let (hv, _) = self.eval_const_expr(unit, *high);
-                                let lo = self.const_to_ord(&lv, *span);
-                                let hi = self.const_to_ord(&hv, *span);
+                                let lo = match lv {
+                                    ConstVal::Set(bits) if is_scalar_set => bits as i128,
+                                    _ => self.const_to_ord(&lv, *span),
+                                };
+                                let hi = match hv {
+                                    ConstVal::Set(bits) if is_scalar_set => bits as i128,
+                                    _ => self.const_to_ord(&hv, *span),
+                                };
                                 if lo > hi {
                                     self.error(
                                         ErrorKind::Semantic,
@@ -4274,6 +4306,49 @@ impl Sema {
                 };
                 TypedStmtKind::Seq(alloc::vec![attach_stmt, transfer_stmt])
             }
+            Builtin::SysListen => {
+                if args.len() > 1 {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "SYSTEM.LISTEN expects 0 or 1 arguments",
+                    );
+                    return None;
+                }
+                let Some(coro_mid) = self.module_by_name.get("COROUTINES").copied() else {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "SYSTEM.LISTEN requires COROUTINES runtime support",
+                    );
+                    return None;
+                };
+                let Some(Sym::Proc(listen_pid)) =
+                    self.modules[coro_mid].items.get("LISTEN").cloned()
+                else {
+                    return None;
+                };
+                let prot_ty = self.procs[listen_pid.index()].params[0].ty;
+                let prot_arg = if let Some(&arg_id) = args.first() {
+                    let e = self.check_expr(unit, arg_id, Some(prot_ty));
+                    self.coerce(e, prot_ty)
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::Int(0),
+                        ty: prot_ty,
+                        line,
+                        span,
+                    }
+                };
+                TypedStmtKind::Call {
+                    callee: Callee::Direct {
+                        proc: listen_pid,
+                        static_link: StaticLinkSource::None,
+                    },
+                    args: alloc::vec![TypedArg::Value(prot_arg)],
+                    return_ty: self.types.ty_void,
+                }
+            }
             _ => {
                 self.error(
                     ErrorKind::Type,
@@ -4415,6 +4490,14 @@ impl Sema {
                 params: alloc::vec![vp(self.types.ty_cardinal)],
                 return_type: None,
             },
+            ExternPrim::Time => ProcSig {
+                params: Vec::new(),
+                return_type: Some(self.types.ty_longint),
+            },
+            ExternPrim::TermIsTerminating | ExternPrim::TermHasHalted => ProcSig {
+                params: Vec::new(),
+                return_type: Some(self.types.ty_boolean),
+            },
         }
     }
 
@@ -4442,6 +4525,12 @@ impl Sema {
                     }
                     if matches!(prim, ExternPrim::ProtGet | ExternPrim::ProtSet) {
                         self.uses_protection = true;
+                    }
+                    if matches!(
+                        prim,
+                        ExternPrim::TermIsTerminating | ExternPrim::TermHasHalted
+                    ) {
+                        self.uses_termination = true;
                     }
                     return Some((Callee::Extern(prim), self.extern_prim_sig(prim)));
                 }
@@ -5020,7 +5109,27 @@ impl Sema {
                     return None;
                 }
             }
-            base_lv = Some(self.sym_to_lvalue(sym, d.base.span, line)?);
+            if let Sym::Const { ref val, ty } = sym
+                && let Some(Selector::Deref { span: deref_span }) = d.selectors.get(sel_start)
+                && self.types.is_pointer(ty)
+            {
+                let deref_span = *deref_span;
+                sel_start += 1;
+                let ptr_expr = self.const_to_expr(val.clone(), ty, d.base.span, line);
+                let target_ty = match self.types.get(self.types.resolve_opaque(ty)).kind {
+                    M2TypeKind::Pointer { target } => target,
+                    M2TypeKind::Address => self.types.ty_byte,
+                    _ => self.types.ty_error,
+                };
+                base_lv = Some(TypedLValue {
+                    kind: TypedLValueKind::Deref(Box::new(ptr_expr)),
+                    ty: target_ty,
+                    line,
+                    span: d.base.span.merge(deref_span),
+                });
+            } else {
+                base_lv = Some(self.sym_to_lvalue(sym, d.base.span, line)?);
+            }
         }
 
         let mut lv = base_lv?;

@@ -65,6 +65,12 @@ struct ArgsStateOffsets {
     argv: i64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TermStateOffsets {
+    terminating: i64,
+    halted: i64,
+}
+
 pub fn lower_to_program(typed: &TypedProgram, target: Target) -> Program {
     lower_to_program_with_options(typed, target, true)
 }
@@ -102,6 +108,7 @@ struct ModuleIrGen<'a> {
     exc_state: Option<ExcStateOffsets>,
     args_state: Option<ArgsStateOffsets>,
     prot_level: Option<i64>,
+    term_state: Option<TermStateOffsets>,
 }
 
 impl<'a> ModuleIrGen<'a> {
@@ -126,6 +133,7 @@ impl<'a> ModuleIrGen<'a> {
             exc_state: None,
             args_state: None,
             prot_level: None,
+            term_state: None,
         }
     }
 
@@ -155,6 +163,14 @@ impl<'a> ModuleIrGen<'a> {
         }
         if self.typed.uses_protection {
             self.prot_level = Some(self.alloc_data(&[0u8; 8], 8, false));
+        }
+        if self.typed.uses_termination {
+            let terminating = self.alloc_data(&[0u8; 8], 8, false);
+            let halted = self.alloc_data(&[0u8; 8], 8, false);
+            self.term_state = Some(TermStateOffsets {
+                terminating,
+                halted,
+            });
         }
     }
 
@@ -216,6 +232,7 @@ impl<'a> ModuleIrGen<'a> {
             ),
             ExternPrim::FSeek => ("fseek", Some(i32_ty), alloc::vec![ptr_ty, i64_ty, i32_ty]),
             ExternPrim::FTell => ("ftell", Some(i64_ty), alloc::vec![ptr_ty]),
+            ExternPrim::Time => ("time", Some(i64_ty), alloc::vec![ptr_ty]),
             _ => unreachable!("inline primitive has no libc binding"),
         };
         if let Some(&idx) = self.extern_bindings.get(local_name) {
@@ -797,6 +814,11 @@ impl<'a> ModuleIrGen<'a> {
             }
             fgen.b.switch_to(fini_block);
             fgen.emit_restore_prot();
+            if let Some(ts) = fgen.module.term_state {
+                let one = fgen.b.imm(1);
+                let t_addr = fgen.b.imm_data(ts.terminating);
+                fgen.b.store(t_addr, one, StoreKind::I8);
+            }
             for &fin_pid in fgen.module.typed.finally_procs.iter().rev() {
                 let pc = Self::ent_pc_of(fin_pid);
                 fgen.b
@@ -1061,6 +1083,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             self.b.store_local(exit_slot, one, StoreKind::I32);
             self.b.jmp(fini_block);
         } else {
+            if let Some(ts) = self.module.term_state {
+                let one = self.b.imm(1);
+                let t_addr = self.b.imm_data(ts.terminating);
+                self.b.store(t_addr, one, StoreKind::I8);
+            }
             if !self.module.typed.finally_procs.contains(&self.proc.id) {
                 for &fin_pid in self.module.typed.finally_procs.iter().rev() {
                     let pc = ModuleIrGen::ent_pc_of(fin_pid);
@@ -1451,6 +1478,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     self.b.store(a, z, StoreKind::I8);
                     let h = self.b.imm_data(es.handling);
                     self.b.store(h, z, StoreKind::I8);
+                }
+                if let Some(ts) = self.module.term_state {
+                    let one = self.b.imm(1);
+                    let h_addr = self.b.imm_data(ts.halted);
+                    self.b.store(h_addr, one, StoreKind::I8);
+                    let t_addr = self.b.imm_data(ts.terminating);
+                    self.b.store(t_addr, one, StoreKind::I8);
                 }
                 if let Some((exit_slot, fini_block)) = self.main_exit {
                     self.b.store_local(exit_slot, code, StoreKind::I32);
@@ -2485,19 +2519,44 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedBinaryOp::RealAdd => {
                 let r = self.b.binop(BinOp::Fadd, lv, rv);
-                if is_f32 { self.b.mark_f32(r) } else { r }
+                let r = if is_f32 { self.b.mark_f32(r) } else { r };
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(r, is_f32, 7, "real addition overflow");
+                }
+                r
             }
             TypedBinaryOp::RealSub => {
                 let r = self.b.binop(BinOp::Fsub, lv, rv);
-                if is_f32 { self.b.mark_f32(r) } else { r }
+                let r = if is_f32 { self.b.mark_f32(r) } else { r };
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(r, is_f32, 7, "real subtraction overflow");
+                }
+                r
             }
             TypedBinaryOp::RealMul => {
                 let r = self.b.binop(BinOp::Fmul, lv, rv);
-                if is_f32 { self.b.mark_f32(r) } else { r }
+                let r = if is_f32 { self.b.mark_f32(r) } else { r };
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(r, is_f32, 7, "real multiplication overflow");
+                }
+                r
             }
             TypedBinaryOp::RealDiv => {
+                if self.module.runtime_checks {
+                    let zero = if is_f32 {
+                        self.b.imm_f32(0.0f32.to_bits())
+                    } else {
+                        self.b.imm(0.0f64.to_bits() as i64)
+                    };
+                    let nz = self.b.binop(BinOp::Fne, rv, zero);
+                    self.emit_guard(nz, 8, "real division by zero");
+                }
                 let r = self.b.binop(BinOp::Fdiv, lv, rv);
-                if is_f32 { self.b.mark_f32(r) } else { r }
+                let r = if is_f32 { self.b.mark_f32(r) } else { r };
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(r, is_f32, 7, "real division overflow");
+                }
+                r
             }
             TypedBinaryOp::SetUnion => self.b.binop(BinOp::Or, lv, rv),
             TypedBinaryOp::SetDiff => {
@@ -2745,6 +2804,15 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let b2 = fop(self.b, BinOp::Fmul, br, br);
                 let bi2 = fop(self.b, BinOp::Fmul, bi, bi);
                 let denom = fop(self.b, BinOp::Fadd, b2, bi2);
+                if self.module.runtime_checks {
+                    let zero = if is_f32 {
+                        self.b.imm_f32(0.0f32.to_bits())
+                    } else {
+                        self.b.imm(0.0f64.to_bits() as i64)
+                    };
+                    let nz = self.b.binop(BinOp::Fne, denom, zero);
+                    self.emit_guard(nz, 10, "complex division by zero");
+                }
                 let t1 = fop(self.b, BinOp::Fmul, ar, br);
                 let t2 = fop(self.b, BinOp::Fmul, ai, bi);
                 let n1 = fop(self.b, BinOp::Fadd, t1, t2);
@@ -2758,6 +2826,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             _ => unreachable!(),
         };
+        if self.module.runtime_checks {
+            self.emit_fp_finite_check(rr, is_f32, 9, "complex arithmetic overflow");
+            self.emit_fp_finite_check(ri, is_f32, 9, "complex arithmetic overflow");
+        }
         self.b.store(dst_addr, rr, sk);
         let dst_im = self.b.binop_imm(BinOp::Add, dst_addr, step);
         self.b.store(dst_im, ri, sk);
@@ -3273,7 +3345,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         let to_real = self.types().real_width(to);
         match (from_real, to_real) {
             (Some(RealWidth::F32), Some(RealWidth::F64)) => self.b.fp_widen_to_f64(v),
-            (Some(RealWidth::F64), Some(RealWidth::F32)) => self.b.fp_narrow_to_f32(v),
+            (Some(RealWidth::F64), Some(RealWidth::F32)) => {
+                let r = self.b.fp_narrow_to_f32(v);
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(r, true, 7, "real narrowing overflow");
+                }
+                r
+            }
             (Some(_), Some(_)) => v,
             (Some(rw), None) => {
                 let wide = if rw == RealWidth::F32 {
@@ -3281,6 +3359,31 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 } else {
                     v
                 };
+                if self.module.runtime_checks {
+                    self.emit_fp_finite_check(wide, false, 7, "non-finite real conversion");
+                    if let Some((width, signed)) = self.int_kind(to) {
+                        let (lo_gt, lo_val, hi_lt) = match (width, signed) {
+                            (IntWidth::I8, true) => (true, -129.0f64, 128.0f64),
+                            (IntWidth::I8, false) => (true, -1.0f64, 256.0f64),
+                            (IntWidth::I16, true) => (true, -32769.0f64, 32768.0f64),
+                            (IntWidth::I16, false) => (true, -1.0f64, 65536.0f64),
+                            (IntWidth::I32, true) => (true, -2147483649.0f64, 2147483648.0f64),
+                            (IntWidth::I32, false) => (true, -1.0f64, 4294967296.0f64),
+                            (IntWidth::I64, true) => {
+                                (false, -9223372036854775808.0f64, 9223372036854775808.0f64)
+                            }
+                            (IntWidth::I64, false) => (true, -1.0f64, 18446744073709551616.0f64),
+                        };
+                        let lo_c = self.b.imm(lo_val.to_bits() as i64);
+                        let hi_c = self.b.imm(hi_lt.to_bits() as i64);
+                        let c_lo =
+                            self.b
+                                .binop(if lo_gt { BinOp::Fgt } else { BinOp::Fge }, wide, lo_c);
+                        let c_hi = self.b.binop(BinOp::Flt, wide, hi_c);
+                        let ok = self.b.binop(BinOp::And, c_lo, c_hi);
+                        self.emit_guard(ok, 7, "real-to-integer conversion out of range");
+                    }
+                }
                 let kind = if self.types().is_signed_int(to) {
                     FpCastKind::FpToInt
                 } else {
@@ -3321,6 +3424,19 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
             }
         }
+    }
+
+    fn emit_fp_finite_check(
+        &mut self,
+        val: ValueId,
+        is_f32: bool,
+        trap_code: u32,
+        msg: &'static str,
+    ) {
+        let diff = self.b.binop(BinOp::Fsub, val, val);
+        let diff = if is_f32 { self.b.mark_f32(diff) } else { diff };
+        let ok = self.b.binop(BinOp::Feq, diff, diff);
+        self.emit_guard(ok, trap_code, msg);
     }
 
     fn int_kind(&self, ty: M2TypeId) -> Option<(IntWidth, bool)> {
@@ -3777,11 +3893,21 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 }
                 return self.b.imm(0);
             }
+            ExternPrim::TermIsTerminating => {
+                let ts = self.module.term_state.expect("term state");
+                let addr = self.b.imm_data(ts.terminating);
+                return self.b.load(addr, LoadKind::U8);
+            }
+            ExternPrim::TermHasHalted => {
+                let ts = self.module.term_state.expect("term state");
+                let addr = self.b.imm_data(ts.halted);
+                return self.b.load(addr, LoadKind::U8);
+            }
             _ => {}
         }
 
         let idx = self.module.ensure_extern_binding(prim);
-        if prim == ExternPrim::Fflush && arg_vals.is_empty() {
+        if (prim == ExternPrim::Fflush || prim == ExternPrim::Time) && arg_vals.is_empty() {
             arg_vals.push(self.b.imm(0));
         }
         let call = self.b.call_ext(idx, arg_vals, FpMask::EMPTY, false);
@@ -3794,7 +3920,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             | ExternPrim::FflushStream
             | ExternPrim::FClose
             | ExternPrim::FGetC
-            | ExternPrim::FTell => {
+            | ExternPrim::FTell
+            | ExternPrim::Time => {
                 widths.set(0, 8);
             }
             ExternPrim::PutChar | ExternPrim::Exit => {

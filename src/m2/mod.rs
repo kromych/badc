@@ -35,7 +35,7 @@ pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
 pub use irgen::{lower_to_program, lower_to_program_with_options};
-pub use lexer::{LexOutput, lex};
+pub use lexer::{LexOutput, lex, lex_with_defines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,

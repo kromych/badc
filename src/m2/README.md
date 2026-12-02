@@ -95,8 +95,11 @@ Modula-2 CLI options:
 - `--m2-no-stdlib`: disable automatic loading of the bundled Modula-2 standard
   library modules.
 - `--m2-checks` / `--m2-no-checks`: enable (default) or disable runtime bounds,
-  subrange, `NIL`-dereference, `CASE`, missing-`RETURN`, integer divide-by-zero,
-  integer overflow (`wholeValueException`), and module priority checks.
+  subrange, `NIL`-dereference, `CASE`, missing-`RETURN`, integer and
+  floating-point/complex divide-by-zero (`wholeDivException`, `realDivException`,
+  `complexDivException`), integer and floating-point/complex overflow
+  (`wholeValueException`, `realValueException`, `complexValueException`), and
+  module priority checks.
 - `-I <dir>`: search `<dir>` (alongside the input files' directories) to
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
@@ -174,7 +177,7 @@ For library-only Modula-2 compilation without a program `MODULE`, call
 
 Each stage is also exposed under `badc::m2`:
 
-- `lex(source, dialect)` -> `LexOutput` (`tokens`, `pragmas`, `errors`, `line_map`)
+- `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` -> `LexOutput` (`tokens`, `pragmas`, `errors`, `line_map`)
 - `parse(source)` / `parse_with_options(source, ParseOptions)` / `parse_recovering(source, options)` -> arena-backed `CompilationUnit`
 - `dump_ast(&unit)` -> deterministic S-expression dump of the AST
 - `resolve_stdlib_modules(defs, impls, main)` / `resolve_stdlib_modules_opt(defs, impls, main)` -> bundled stdlib modules referenced transitively
@@ -192,11 +195,11 @@ or `to_c5_error(&errors, file, source, &line_map)`, which maps onto existing
 
 When `CompileOptions::use_stdlib` is enabled (the default; disable with
 `CompileOptions::with_stdlib(false)` or `--m2-no-stdlib`), imported standard
-modules (32 public modules) are loaded on demand in ISO mode (so PIM programs
+modules (41 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
 external library dependencies. `COROUTINES` is also loaded automatically when a
-program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER}`.
+program uses PIM `SYSTEM.{NEWPROCESS, TRANSFER, IOTRANSFER, LISTEN}`.
 
 External calls bind through `badc`'s `CallExt` / `DylibSpec` mechanism
 (`libSystem.B.dylib` on macOS, `libc.so.6` on Linux, `msvcrt.dll` on Windows,
@@ -206,8 +209,10 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 |---|---|
 | `Storage` | `ALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)`, `DEALLOCATE(VAR addr: ADDRESS; amount: CARDINAL)` (sets `addr := NIL`), `Available(amount: CARDINAL): BOOLEAN` |
 | `InOut` | `CONST EOL = 12C`, `VAR Done: BOOLEAN`, `VAR termCH: CHAR`, `Read`, `ReadString`, `ReadInt`, `ReadCard`, `Write`, `WriteLn`, `WriteString`, `WriteInt`, `WriteCard`, `WriteOct`, `WriteHex` |
+| `Terminal` | PIM console I/O: `Read`, `BusyRead`, `ReadAgain`, `Write`, `WriteLn`, `WriteString` |
 | `RealInOut` | `VAR Done: BOOLEAN`, `ReadReal`, `WriteReal`, `WriteFixPt` |
 | `ASCII` | 7-bit ASCII control constants (`nul`..`del`, `cr`, `lf`, `ht`, `tab`, `nl`, `EOL`, `esc`, etc.) |
+| `CharClass` | ISO character predicates: `IsNumeric`, `IsLetter`, `IsUpper`, `IsLower`, `IsControl`, `IsWhiteSpace` |
 | `IOConsts` | `TYPE ReadResults = (notKnown, allRight, outOfRange, wrongFormat, endOfLine, endOfInput)` |
 | `IOResult` | `TYPE ReadResults = IOConsts.ReadResults`, `ReadResult(cid: IOChan.ChanId): ReadResults` |
 | `SIOResult` | `ReadResult(): IOConsts.ReadResults` |
@@ -223,10 +228,16 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `IOChan` | `TYPE ChanId` (opaque), `InvalidChan`, `ReadResult`, `CurrentFlags`, `Flush`, `Look`, `Skip`, `SkipLook`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite` |
 | `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan`, `InChan`, `OutChan`, `ErrChan`, `NullChan` |
 | `StreamFile` | `TYPE ChanId`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `Open`, `Close`, `IsStreamFile` |
+| `SeqFile` | ISO sequential file channels: `OpenWrite`, `OpenAppend`, `OpenRead`, `IsSeqFile`, `Reread`, `Rewrite`, `Close` |
+| `RndFile` | ISO random-access file channels: `FilePos`, `OpenOld`, `OpenClean`, `IsRndFile`, `IsRndFileException`, `StartPos`, `CurrentPos`, `EndPos`, `NewPos`, `SetPos`, `Close` |
 | `TextIO` | Channel-based `ReadChar`, `ReadRestLine`, `ReadString`, `ReadToken`, `SkipLine`, `WriteChar`, `WriteLn`, `WriteString` |
 | `WholeIO` | Channel-based `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
+| `RealIO` | Channel-based `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`REAL`) |
+| `LongIO` | Channel-based `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`LONGREAL`) |
 | `RawIO` | Channel-based `Read(cid, VAR to: ARRAY OF SYSTEM.LOC)`, `Write(cid, from: ARRAY OF SYSTEM.LOC)` |
 | `ProgramArgs` | ISO `ArgChan`, `IsArgPresent`, `NextArg`, plus `ArgCount(): CARDINAL`, `GetArg(index: CARDINAL; VAR arg: ARRAY OF CHAR): CARDINAL` |
+| `SysClock` | ISO calendar clock: `DateTime`, `CanGetClock`, `CanSetClock`, `IsValidDateTime`, `GetClock`, `SetClock` |
+| `TERMINATION` | ISO termination queries: `IsTerminating`, `HasHalted` |
 | `Strings` | `TYPE CompareResults = (less, equal, greater)`, `Length`, `Assign`, `Concat`, `Append`, `Compare`, `Equal`, `Extract`, `Delete`, `Insert`, `FindNext`, `Capitalize` |
 | `LongMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`LONGREAL`) |
 | `RealMath` | `CONST pi`, `exp1`, `sqrt`, `exp`, `ln`, `sin`, `cos`, `tan`, `arcsin`, `arccos`, `arctan`, `power`, `round` (`REAL`) |
@@ -236,6 +247,7 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `EXCEPTIONS` | `TYPE ExceptionSource` (opaque), `ExceptionNumber = CARDINAL`, `AllocateSource`, `RAISE`, `CurrentNumber`, `GetMessage`, `IsCurrentSource`, `IsExceptionalExecution` |
 | `M2EXCEPTION` | `TYPE M2Exceptions = (indexException, rangeException, caseSelectException, invalidLocation, functionException, wholeValueException, wholeDivException, realValueException, realDivException, complexValueException, complexDivException, protException, sysException, coException, exException)`, `M2Exception`, `IsM2Exception` |
 | `COROUTINES` | `TYPE COROUTINE` (opaque), `INTERRUPTSOURCE = CARDINAL`, `PROTECTION = [0..32767]`, `NEWCOROUTINE`, `TRANSFER`, `IOTRANSFER`, `ATTACH`, `DETACH`, `IsATTACHED`, `HANDLER`, `CURRENT`, `LISTEN`, `PROT` |
+| `Processes` | ISO cooperative processes: `ProcessId`, `Parameter`, `Body`, `Urgency`, `Sources`, `ProcessesExceptions`, `Create`, `Start`, `StopMe`, `SuspendMe`, `Activate`, `SuspendMeAndActivate`, `Switch`, `Wait`, `Reschedule`, `Attach`, `Detach`, `IsAttached`, `Handler`, `Me`, `MyParam`, `UrgencyOf`, `ProcessesException`, `IsProcessesException` |
 
 `LongMath`, `RealMath`, `MathLib0`, `ComplexMath`, and `LongComplexMath` use
 hardware `sqrt`/`sqrtf` SSA intrinsics plus pure IEEE-754 double-precision
@@ -307,7 +319,7 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 |---|---|---|
 | Extra keywords (`EXCEPT`, `FINALLY`, `FORWARD`, `PACKEDSET`, `REM`, `RETRY`) | Reserved keywords | Ordinary identifiers |
 | Underscores in identifiers | Allowed | Rejected |
-| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas` | Rejected |
+| Pragmas `<* ... *>` | Lexed into `LexOutput::pragmas`; evaluates conditional `<* IF / ELSIF / ELSE / END *>`, `<* +FLAG / -FLAG *>`, and `<* DEFINE / SET *>` | Rejected |
 | Alternative tokens `(: :)`, `(! !)`, `!`, `@` | Accepted (`[ ]`, `{ }`, `\|`, `^`) | Rejected (`&`, `~`, `<>` accepted in both) |
 | Multi-dimensional open arrays (`ARRAY OF ARRAY OF T`) | Accepted | Rejected |
 | Constructor repetition (`n BY expr`) | Accepted | Rejected |
@@ -362,7 +374,7 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 | `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
 | `CARDINAL`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
 | `LONGCARD`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
-| `REAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
+| `REAL`, `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
 | `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
 | `COMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
 | `LONGCOMPLEX`, `SYSTEM.COMPLEX64` | 16 | 8 | ISO pair of `LONGREAL` (`re`, `im`) |
@@ -464,14 +476,18 @@ Composite and user-defined types:
   via `CompileOptions::with_runtime_checks(false)` or `--m2-no-checks`),
   fixed/open array indexing (`indexException`), subrange assignments and ordinal
   `INC`/`DEC` (`rangeException`), `NIL`-pointer dereferences (`invalidLocation`),
-  `DIV`/`MOD`/`REM` by zero (`wholeDivException`), unmatched `CASE` without
-  `ELSE` (`caseSelectException`), functions falling off the end without `RETURN`
-  (`functionException`), module protection violations (`protException`), invalid
-  coroutine workspaces (`coException`), and integer arithmetic/conversion
+  `DIV`/`MOD`/`REM`/integer `/` by zero (`wholeDivException`), unmatched `CASE`
+  without `ELSE` (`caseSelectException`), functions falling off the end without
+  `RETURN` (`functionException`), module protection violations (`protException`),
+  invalid coroutine workspaces (`coException`), integer arithmetic/conversion
   overflows (`wholeValueException` on signed/unsigned `+`, `-`, `*`, unary `-`,
-  `ABS`, `INT_MIN DIV -1`, integer `INC`/`DEC`, and narrowing or sign-changing
-  integer conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY`
-  blocks and exit with status `1` when uncaught).
+  `ABS`, `INT_MIN DIV -1`, `INT_MIN / -1`, integer `INC`/`DEC`, and narrowing or
+  sign-changing integer conversions), and floating-point/complex checks
+  (`realDivException` and `complexDivException` on division by zero;
+  `realValueException` and `complexValueException` on non-finite overflow,
+  `LONGREAL -> REAL` narrowing overflow, and out-of-range real-to-integer
+  conversions) raise the corresponding `M2EXCEPTION` (or run `FINALLY` blocks
+  and exit with status `1` when uncaught).
 
 ### Coroutines and Module Priorities
 
@@ -482,7 +498,13 @@ Composite and user-defined types:
   and all five native targets (AArch64 and x86-64). Returning from a coroutine
   body terminates cleanly with `HALT(1)`.
 - **PIM `SYSTEM` coroutines**: `SYSTEM.PROCESS`, `SYSTEM.NEWPROCESS`,
-  `SYSTEM.TRANSFER`, and `SYSTEM.IOTRANSFER` delegate to the same runtime.
+  `SYSTEM.TRANSFER`, `SYSTEM.IOTRANSFER`, and `SYSTEM.LISTEN` delegate to the
+  same runtime.
+- **ISO `Processes`**: cooperative urgency-based processes (`Create`, `Start`,
+  `StopMe`, `SuspendMe`, `Activate`, `SuspendMeAndActivate`, `Switch`, `Wait`,
+  `Reschedule`, `Attach`, `Detach`, `IsAttached`, `Handler`, `Me`, `MyParam`,
+  `UrgencyOf`, `ProcessesException`, `IsProcessesException`) built on
+  `COROUTINES` and `Storage`.
 - **Module protection (`MODULE M [prio];`)**: module priority expressions are
   evaluated at compile time and enforced at runtime on procedure entry. Calling
   into a module whose priority is lower than the current protection level raises
@@ -509,7 +531,7 @@ Composite and user-defined types:
   - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
     aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
     `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
-    (scalar and wide sets), `NEWPROCESS`, `TRANSFER`, `IOTRANSFER`.
+    (scalar and wide sets), `NEWPROCESS`, `TRANSFER`, `IOTRANSFER`, `LISTEN`.
 
 ### Program Entry, `HALT`, and Target Output
 

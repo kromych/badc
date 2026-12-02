@@ -484,6 +484,12 @@ impl<'a> Parser<'a> {
     fn parse_export(&mut self) -> Result<Export, ()> {
         let start = self.expect(TokenKind::Export)?.span;
         let qualified = self.eat(TokenKind::Qualified).is_some();
+        if !qualified
+            && self.at(TokenKind::Ident)
+            && self.current().span.slice(self.source) == "UNQUALIFIED"
+        {
+            self.advance();
+        }
         let names = self.parse_ident_list()?;
         let end = self.expect(TokenKind::Semicolon)?.span;
         Ok(Export {

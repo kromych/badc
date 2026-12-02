@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -8,6 +9,34 @@ use super::token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 
 const MAX_LEX_ERRORS: usize = 64;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PragmaVal {
+    Undef,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+impl PragmaVal {
+    fn as_bool(&self) -> bool {
+        match self {
+            PragmaVal::Undef => false,
+            PragmaVal::Bool(b) => *b,
+            PragmaVal::Int(n) => *n != 0,
+            PragmaVal::Str(s) => !s.is_empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CondFrame {
+    parent_active: bool,
+    branch_taken: bool,
+    active: bool,
+    seen_else: bool,
+    open_span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct LexOutput {
     pub tokens: Vec<Token>,
@@ -16,6 +45,10 @@ pub struct LexOutput {
 }
 
 pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
+    lex_with_defines(source, dialect, &[])
+}
+
+pub fn lex_with_defines(source: &str, dialect: Dialect, defines: &[(String, String)]) -> LexOutput {
     if source.len() > u32::MAX as usize {
         return LexOutput {
             tokens: alloc::vec![Token::new(TokenKind::Eof, Span::new(0, 0))],
@@ -28,6 +61,33 @@ pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
         };
     }
 
+    let mut pragma_env = BTreeMap::new();
+    pragma_env.insert(String::from("BADC"), PragmaVal::Bool(true));
+    pragma_env.insert(
+        String::from("ISO"),
+        PragmaVal::Bool(dialect == Dialect::Iso),
+    );
+    pragma_env.insert(
+        String::from("M2ISO"),
+        PragmaVal::Bool(dialect == Dialect::Iso),
+    );
+    pragma_env.insert(
+        String::from("PIM"),
+        PragmaVal::Bool(dialect == Dialect::Pim),
+    );
+    for (k, v) in defines {
+        let val = if v.is_empty() || v.eq_ignore_ascii_case("TRUE") {
+            PragmaVal::Bool(true)
+        } else if v.eq_ignore_ascii_case("FALSE") {
+            PragmaVal::Bool(false)
+        } else if let Ok(n) = v.parse::<i64>() {
+            PragmaVal::Int(n)
+        } else {
+            PragmaVal::Str(v.clone())
+        };
+        pragma_env.insert(k.clone(), val);
+    }
+
     let mut lexer = Lexer {
         source,
         bytes: source.as_bytes(),
@@ -36,6 +96,8 @@ pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
         tokens: Vec::new(),
         pragmas: Vec::new(),
         errors: Vec::new(),
+        cond_stack: Vec::new(),
+        pragma_env,
     };
     lexer.run();
     LexOutput {
@@ -53,11 +115,21 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     pragmas: Vec<Pragma>,
     errors: Vec<ParseError>,
+    cond_stack: Vec<CondFrame>,
+    pragma_env: BTreeMap<String, PragmaVal>,
 }
 
 impl<'a> Lexer<'a> {
+    fn is_active(&self) -> bool {
+        self.cond_stack.last().is_none_or(|f| f.active)
+    }
+
     fn run(&mut self) {
         while self.pos < self.bytes.len() {
+            if !self.is_active() {
+                self.skip_inactive();
+                continue;
+            }
             self.skip_whitespace();
             if self.pos >= self.bytes.len() {
                 break;
@@ -256,9 +328,42 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
+        while let Some(frame) = self.cond_stack.pop() {
+            self.push_error(
+                ErrorKind::Lex,
+                frame.open_span,
+                "unterminated conditional pragma '<* IF ... *>'",
+            );
+        }
         let eof = self.bytes.len() as u32;
         self.tokens
             .push(Token::new(TokenKind::Eof, Span::new(eof, eof)));
+    }
+
+    fn skip_inactive(&mut self) {
+        while self.pos < self.bytes.len() && !self.is_active() {
+            let b = self.bytes[self.pos];
+            if b == 0x1A {
+                self.pos = self.bytes.len();
+                return;
+            }
+            if b == b'(' && self.peek(1) == Some(b'*') {
+                self.scan_comment();
+            } else if b == b'<' && self.peek(1) == Some(b'*') {
+                self.scan_pragma();
+            } else if b == b'\'' || b == b'"' {
+                let q = b;
+                self.pos += 1;
+                while let Some(&c) = self.bytes.get(self.pos) {
+                    self.pos += 1;
+                    if c == q || c == b'\n' || c == b'\r' {
+                        break;
+                    }
+                }
+            } else {
+                self.pos += 1;
+            }
+        }
     }
 
     fn peek(&self, ahead: usize) -> Option<u8> {
@@ -544,10 +649,16 @@ impl<'a> Lexer<'a> {
             if self.bytes[self.pos] == b'*' && self.peek(1) == Some(b'>') {
                 let body_end = self.pos;
                 self.pos += 2;
-                self.pragmas.push(Pragma {
-                    text: String::from(&self.source[body_start..body_end]),
-                    span: Span::new(start as u32, self.pos as u32),
-                });
+                let span = Span::new(start as u32, self.pos as u32);
+                let body = &self.source[body_start..body_end];
+                let was_active = self.is_active();
+                let is_cond = self.handle_pragma_directive(body, span);
+                if was_active || is_cond {
+                    self.pragmas.push(Pragma {
+                        text: String::from(body),
+                        span,
+                    });
+                }
                 return;
             }
             self.pos += 1;
@@ -557,5 +668,350 @@ impl<'a> Lexer<'a> {
             Span::new(start as u32, self.pos as u32),
             "unterminated pragma",
         );
+    }
+
+    fn handle_pragma_directive(&mut self, body: &str, span: Span) -> bool {
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut p = PragmaParser::new(trimmed, &self.pragma_env);
+        let Some(first) = p.peek_word() else {
+            // Handle `<* +FLAG *>` / `<* -FLAG *>` when active.
+            if self.is_active() {
+                if let Some(rest) = trimmed.strip_prefix('+') {
+                    let name = rest.trim();
+                    if is_pragma_ident(name) {
+                        self.pragma_env
+                            .insert(String::from(name), PragmaVal::Bool(true));
+                    }
+                } else if let Some(rest) = trimmed.strip_prefix('-') {
+                    let name = rest.trim();
+                    if is_pragma_ident(name) {
+                        self.pragma_env
+                            .insert(String::from(name), PragmaVal::Bool(false));
+                    }
+                }
+            }
+            return false;
+        };
+
+        if first.eq_ignore_ascii_case("IF") {
+            p.consume_word();
+            let parent_active = self.is_active();
+            let cond = if parent_active {
+                p.parse_expr().as_bool()
+            } else {
+                false
+            };
+            self.cond_stack.push(CondFrame {
+                parent_active,
+                branch_taken: cond,
+                active: parent_active && cond,
+                seen_else: false,
+                open_span: span,
+            });
+            return true;
+        }
+        if first.eq_ignore_ascii_case("ELSIF") {
+            p.consume_word();
+            let Some(top) = self.cond_stack.last_mut() else {
+                self.push_error(
+                    ErrorKind::Lex,
+                    span,
+                    "unexpected '<* ELSIF ... *>' without matching '<* IF *>'",
+                );
+                return true;
+            };
+            if top.seen_else {
+                top.active = false;
+                self.push_error(
+                    ErrorKind::Lex,
+                    span,
+                    "unexpected '<* ELSIF ... *>' after '<* ELSE *>'",
+                );
+                return true;
+            }
+            let cond = if top.parent_active && !top.branch_taken {
+                p.parse_expr().as_bool()
+            } else {
+                false
+            };
+            top.active = top.parent_active && !top.branch_taken && cond;
+            if top.active {
+                top.branch_taken = true;
+            }
+            return true;
+        }
+        if first.eq_ignore_ascii_case("ELSE") {
+            let Some(top) = self.cond_stack.last_mut() else {
+                self.push_error(
+                    ErrorKind::Lex,
+                    span,
+                    "unexpected '<* ELSE *>' without matching '<* IF *>'",
+                );
+                return true;
+            };
+            if top.seen_else {
+                top.active = false;
+                self.push_error(ErrorKind::Lex, span, "duplicate '<* ELSE *>' pragma");
+                return true;
+            }
+            top.seen_else = true;
+            top.active = top.parent_active && !top.branch_taken;
+            if top.active {
+                top.branch_taken = true;
+            }
+            return true;
+        }
+        if first.eq_ignore_ascii_case("END") {
+            if self.cond_stack.pop().is_none() {
+                self.push_error(
+                    ErrorKind::Lex,
+                    span,
+                    "unexpected '<* END *>' without matching '<* IF *>'",
+                );
+            }
+            return true;
+        }
+
+        if self.is_active() {
+            // Support `<* DEFINE NAME = expr *>`, `<* SET NAME = expr *>`,
+            // `<* NAME = expr *>`, and `<* NAME := expr *>`.
+            if first.eq_ignore_ascii_case("DEFINE") || first.eq_ignore_ascii_case("SET") {
+                p.consume_word();
+                if let Some(name) = p.consume_word() {
+                    let name = String::from(name);
+                    if p.eat_str(":=") || p.eat_str("=") {
+                        let val = p.parse_expr();
+                        self.pragma_env.insert(name, val);
+                    } else {
+                        self.pragma_env.insert(name, PragmaVal::Bool(true));
+                    }
+                }
+            } else {
+                let name = String::from(p.consume_word().unwrap_or(""));
+                if !name.is_empty() && (p.eat_str(":=") || p.eat_str("=")) {
+                    let val = p.parse_expr();
+                    if val != PragmaVal::Undef {
+                        self.pragma_env.insert(name, val);
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn is_pragma_ident(s: &str) -> bool {
+    let mut chars = s.bytes();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+struct PragmaParser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    env: &'a BTreeMap<String, PragmaVal>,
+}
+
+impl<'a> PragmaParser<'a> {
+    fn new(src: &'a str, env: &'a BTreeMap<String, PragmaVal>) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            env,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek_word(&mut self) -> Option<&'a str> {
+        self.skip_ws();
+        let start = self.pos;
+        let &first = self.bytes.get(start)?;
+        if !(first.is_ascii_alphabetic() || first == b'_') {
+            return None;
+        }
+        let mut end = start + 1;
+        while let Some(&b) = self.bytes.get(end) {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        Some(&self.src[start..end])
+    }
+
+    fn consume_word(&mut self) -> Option<&'a str> {
+        let w = self.peek_word()?;
+        self.pos += w.len();
+        Some(w)
+    }
+
+    fn eat_word_ci(&mut self, kw: &str) -> bool {
+        if let Some(w) = self.peek_word()
+            && w.eq_ignore_ascii_case(kw)
+        {
+            self.pos += w.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_str(&mut self, s: &str) -> bool {
+        self.skip_ws();
+        if self.src[self.pos..].starts_with(s) {
+            self.pos += s.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_expr(&mut self) -> PragmaVal {
+        let mut lhs = self.parse_and();
+        while self.eat_word_ci("OR") {
+            let rhs = self.parse_and();
+            lhs = PragmaVal::Bool(lhs.as_bool() || rhs.as_bool());
+        }
+        lhs
+    }
+
+    fn parse_and(&mut self) -> PragmaVal {
+        let mut lhs = self.parse_not();
+        while self.eat_word_ci("AND") || self.eat_str("&") {
+            let rhs = self.parse_not();
+            lhs = PragmaVal::Bool(lhs.as_bool() && rhs.as_bool());
+        }
+        lhs
+    }
+
+    fn parse_not(&mut self) -> PragmaVal {
+        if self.eat_word_ci("NOT") || self.eat_str("~") {
+            return PragmaVal::Bool(!self.parse_not().as_bool());
+        }
+        self.parse_cmp()
+    }
+
+    fn parse_cmp(&mut self) -> PragmaVal {
+        let lhs = self.parse_primary();
+        let op = if self.eat_str("<=") {
+            Some("<=")
+        } else if self.eat_str(">=") {
+            Some(">=")
+        } else if self.eat_str("<>") || self.eat_str("#") {
+            Some("#")
+        } else if self.eat_str("=") {
+            Some("=")
+        } else if self.eat_str("<") {
+            Some("<")
+        } else if self.eat_str(">") {
+            Some(">")
+        } else {
+            None
+        };
+        let Some(op) = op else {
+            return lhs;
+        };
+        let rhs = self.parse_primary();
+        let res = match (&lhs, &rhs) {
+            (PragmaVal::Int(a), PragmaVal::Int(b)) => match op {
+                "=" => a == b,
+                "#" => a != b,
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                ">=" => a >= b,
+                _ => false,
+            },
+            (PragmaVal::Str(a), PragmaVal::Str(b)) => match op {
+                "=" => a == b,
+                "#" => a != b,
+                "<" => a < b,
+                "<=" => a <= b,
+                ">" => a > b,
+                ">=" => a >= b,
+                _ => false,
+            },
+            (PragmaVal::Bool(a), PragmaVal::Bool(b)) => match op {
+                "=" => a == b,
+                "#" => a != b,
+                _ => false,
+            },
+            _ => op == "#",
+        };
+        PragmaVal::Bool(res)
+    }
+
+    fn parse_primary(&mut self) -> PragmaVal {
+        self.skip_ws();
+        if self.eat_str("(") {
+            let v = self.parse_expr();
+            self.eat_str(")");
+            return v;
+        }
+        if let Some(&q @ (b'"' | b'\'')) = self.bytes.get(self.pos) {
+            self.pos += 1;
+            let start = self.pos;
+            while let Some(&b) = self.bytes.get(self.pos) {
+                if b == q {
+                    let s = &self.src[start..self.pos];
+                    self.pos += 1;
+                    return PragmaVal::Str(String::from(s));
+                }
+                self.pos += 1;
+            }
+            return PragmaVal::Str(String::from(&self.src[start..self.pos]));
+        }
+        let neg = self.eat_str("-");
+        if matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+            let start = self.pos;
+            while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            let n = self.src[start..self.pos].parse::<i64>().unwrap_or(0);
+            return PragmaVal::Int(if neg { -n } else { n });
+        }
+        if let Some(w) = self.consume_word() {
+            if w.eq_ignore_ascii_case("TRUE") {
+                return PragmaVal::Bool(true);
+            }
+            if w.eq_ignore_ascii_case("FALSE") {
+                return PragmaVal::Bool(false);
+            }
+            if w.eq_ignore_ascii_case("DEFINED") {
+                let has_paren = self.eat_str("(");
+                let name = self.consume_word().unwrap_or("");
+                if has_paren {
+                    self.eat_str(")");
+                }
+                return PragmaVal::Bool(
+                    self.env
+                        .get(name)
+                        .is_some_and(|v| !matches!(v, PragmaVal::Undef)),
+                );
+            }
+            if w.eq_ignore_ascii_case("THEN") {
+                return PragmaVal::Undef;
+            }
+            return self.env.get(w).cloned().unwrap_or(PragmaVal::Undef);
+        }
+        PragmaVal::Undef
     }
 }

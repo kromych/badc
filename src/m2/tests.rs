@@ -856,3 +856,78 @@ fn ast_spans_stop_before_delimiters() {
     };
     assert_eq!(elsifs[0].span.slice(src), "ELSIF b THEN y := 2");
 }
+
+#[test]
+fn lex_conditional_pragmas() {
+    // Active/inactive IF/ELSIF/ELSE/END, nested conditionals, +FLAG/-FLAG,
+    // DEFINE/SET, DEFINED(...), and skipping invalid syntax in false branches.
+    let src = r#"
+<* +FEAT_A *>
+<* DEFINE VER = "99" *>
+MODULE CondDemo;
+CONST
+<* IF VER = "99" AND FEAT_A THEN *>
+  A = 10;
+<* ELSE *>
+  @@@ invalid tokens ignored inside skipped branch
+  <* IF TRUE THEN *>
+    B = 999;
+  <* END *>
+<* END *>
+<* -FEAT_A *>
+<* IF FEAT_A THEN *>
+  C = 1;
+<* ELSIF DEFINED(VER) & (VER # "98") & BADC THEN *>
+  C = 20;
+<* ELSE *>
+  C = 30;
+<* END *>
+<* IF XDSV = "99" THEN *>
+  D = 1;
+<* ELSE *>
+  D = 30;
+<* END *>
+END CondDemo.
+"#;
+    let unit = parse_ok(src);
+    let UnitKind::Program(m) = &unit.kind else {
+        panic!("expected program");
+    };
+    assert_eq!(m.block.decls.len(), 3);
+    let names: Vec<&str> = m
+        .block
+        .decls
+        .iter()
+        .map(|&d| match &unit.decl(d).kind {
+            DeclKind::Const(c) => c.name.name.as_str(),
+            _ => panic!("expected const"),
+        })
+        .collect();
+    assert_eq!(names, alloc::vec!["A", "C", "D"]);
+
+    // lex_with_defines overrides conditional branch selection.
+    let def_src =
+        "MODULE M; CONST <* IF TARGET = 'custom' THEN *> X = 1; <* ELSE *> Y = 2; <* END *> END M.";
+    let out = lex_with_defines(
+        def_src,
+        Dialect::Iso,
+        &[(
+            alloc::string::String::from("TARGET"),
+            alloc::string::String::from("custom"),
+        )],
+    );
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let idents: Vec<&str> = out
+        .tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Ident)
+        .map(|t| t.span.slice(def_src))
+        .collect();
+    assert_eq!(idents, alloc::vec!["M", "X", "M"]);
+
+    // Unterminated <* IF *> and stray <* END *> report clean lex errors.
+    let bad1 = lex("MODULE M; <* IF TRUE THEN *> END M.", Dialect::Iso);
+    assert!(!bad1.errors.is_empty());
+    let bad2 = lex("MODULE M; <* END *> END M.", Dialect::Iso);
+    assert!(!bad2.errors.is_empty());
+}

@@ -54,12 +54,17 @@ FROM IOConsts IMPORT ReadResults;
 FROM ChanConsts IMPORT FlagSet;
 
 PROCEDURE AllocFile(fp: ADDRESS; flags: FlagSet): LONGCARD;
+PROCEDURE AllocFileTagged(fp: ADDRESS; flags: FlagSet; tag: CARDINAL): LONGCARD;
 PROCEDURE AllocStd(isOut: BOOLEAN): LONGCARD;
 PROCEDURE AllocMem(): LONGCARD;
 PROCEDURE SetMemData(slot: LONGCARD; ptr: ADDRESS; len: CARDINAL);
 PROCEDURE CloseSlot(slot: LONGCARD);
 PROCEDURE IsFileSlot(slot: LONGCARD): BOOLEAN;
+PROCEDURE IsFileTag(slot: LONGCARD; tag: CARDINAL): BOOLEAN;
+PROCEDURE SeekSlot(slot: LONGCARD; offset: LONGINT; whence: INTEGER): INTEGER;
+PROCEDURE TellSlot(slot: LONGCARD): LONGINT;
 PROCEDURE GetFlags(slot: LONGCARD): FlagSet;
+PROCEDURE SetFlags(slot: LONGCARD; flags: FlagSet);
 PROCEDURE GetResult(slot: LONGCARD): ReadResults;
 PROCEDURE SetResult(slot: LONGCARD; r: ReadResults);
 PROCEDURE Peek(slot: LONGCARD): INTEGER;
@@ -92,6 +97,7 @@ TYPE
   BytePtr = POINTER TO CHAR;
   SlotRec = RECORD
     kind: CARDINAL;
+    tag: CARDINAL;
     fp: ADDRESS;
     flags: FlagSet;
     hasPeek: BOOLEAN;
@@ -121,13 +127,14 @@ BEGIN
   RETURN 0
 END FindFree;
 
-PROCEDURE AllocFile(fp: ADDRESS; flags: FlagSet): LONGCARD;
+PROCEDURE AllocFileTagged(fp: ADDRESS; flags: FlagSet; tag: CARDINAL): LONGCARD;
   VAR s: LONGCARD; idx: CARDINAL;
 BEGIN
   s := FindFree();
   IF s = 0 THEN RETURN 0 END;
   idx := VAL(CARDINAL, s);
   slots[idx].kind := KIND_FILE;
+  slots[idx].tag := tag;
   slots[idx].fp := fp;
   slots[idx].flags := flags;
   slots[idx].hasPeek := FALSE;
@@ -136,6 +143,11 @@ BEGIN
   slots[idx].memPos := 0;
   slots[idx].memLen := 0;
   RETURN s
+END AllocFileTagged;
+
+PROCEDURE AllocFile(fp: ADDRESS; flags: FlagSet): LONGCARD;
+BEGIN
+  RETURN AllocFileTagged(fp, flags, 0)
 END AllocFile;
 
 PROCEDURE AllocStd(isOut: BOOLEAN): LONGCARD;
@@ -215,11 +227,49 @@ BEGIN
   RETURN Valid(slot) & (slots[VAL(CARDINAL, slot)].kind = KIND_FILE)
 END IsFileSlot;
 
+PROCEDURE IsFileTag(slot: LONGCARD; tag: CARDINAL): BOOLEAN;
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN FALSE END;
+  idx := VAL(CARDINAL, slot);
+  RETURN (slots[idx].kind = KIND_FILE) & (slots[idx].tag = tag)
+END IsFileTag;
+
+PROCEDURE SeekSlot(slot: LONGCARD; offset: LONGINT; whence: INTEGER): INTEGER;
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN -1 END;
+  idx := VAL(CARDINAL, slot);
+  IF (slots[idx].kind # KIND_FILE) OR (slots[idx].fp = NIL) THEN RETURN -1 END;
+  slots[idx].hasPeek := FALSE;
+  slots[idx].res := notKnown;
+  RETURN __M2RT.FSeek(slots[idx].fp, offset, whence)
+END SeekSlot;
+
+PROCEDURE TellSlot(slot: LONGCARD): LONGINT;
+  VAR idx: CARDINAL; pos: LONGINT;
+BEGIN
+  IF ~Valid(slot) THEN RETURN -1 END;
+  idx := VAL(CARDINAL, slot);
+  IF (slots[idx].kind # KIND_FILE) OR (slots[idx].fp = NIL) THEN RETURN -1 END;
+  pos := __M2RT.FTell(slots[idx].fp);
+  IF (pos > 0) & slots[idx].hasPeek & (slots[idx].peekVal >= 0) THEN
+    DEC(pos)
+  END;
+  RETURN pos
+END TellSlot;
+
 PROCEDURE GetFlags(slot: LONGCARD): FlagSet;
 BEGIN
   IF ~Valid(slot) THEN RETURN FlagSet{} END;
   RETURN slots[VAL(CARDINAL, slot)].flags
 END GetFlags;
+
+PROCEDURE SetFlags(slot: LONGCARD; flags: FlagSet);
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  slots[VAL(CARDINAL, slot)].flags := flags
+END SetFlags;
 
 PROCEDURE GetResult(slot: LONGCARD): ReadResults;
   VAR idx: CARDINAL;
@@ -1176,4 +1226,384 @@ BEGIN
   curIdx := 1;
   LoadCurrent()
 END ProgramArgs.
+";
+
+pub(super) const SEQFILE_DEF: &str = "
+DEFINITION MODULE SeqFile;
+IMPORT IOChan, ChanConsts;
+
+TYPE
+  ChanId = IOChan.ChanId;
+  FlagSet = ChanConsts.FlagSet;
+  OpenResults = ChanConsts.OpenResults;
+
+CONST
+  read = ChanConsts.read;
+  write = ChanConsts.write;
+  old = ChanConsts.old;
+  text = ChanConsts.text;
+  raw = ChanConsts.raw;
+
+PROCEDURE OpenWrite(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE OpenAppend(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE OpenRead(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE IsSeqFile(cid: ChanId): BOOLEAN;
+PROCEDURE Reread(cid: ChanId);
+PROCEDURE Rewrite(cid: ChanId);
+PROCEDURE Close(VAR cid: ChanId);
+
+END SeqFile.
+";
+
+pub(super) const SEQFILE_IMP: &str = "
+IMPLEMENTATION MODULE SeqFile;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
+FROM ChanConsts IMPORT ChanFlags;
+IMPORT ChanConsts, IOChan, __M2RT, __M2Chan;
+
+CONST
+  TAG_SEQ = 1;
+
+PROCEDURE CopyPath(name: ARRAY OF CHAR; VAR pathBuf: ARRAY OF CHAR): CARDINAL;
+  VAR i, lim: CARDINAL;
+BEGIN
+  lim := HIGH(name) + 1;
+  IF lim > HIGH(pathBuf) THEN lim := HIGH(pathBuf) END;
+  i := 0;
+  WHILE (i < lim) & (name[i] # 0C) DO
+    pathBuf[i] := name[i];
+    INC(i)
+  END;
+  pathBuf[i] := 0C;
+  RETURN i
+END CopyPath;
+
+PROCEDURE OpenWrite(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    fp, probe: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF CopyPath(name, pathBuf) = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+  IF ~(oldFlag IN flags) THEN
+    modeBuf := 'rb';
+    probe := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+    IF probe # NIL THEN
+      rc := __M2RT.FClose(probe);
+      res := ChanConsts.fileExists;
+      RETURN
+    END
+  END;
+  modeBuf := 'w+b';
+  fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+  IF fp = NIL THEN
+    res := ChanConsts.otherProblem;
+    RETURN
+  END;
+  INCL(flags, writeFlag);
+  slot := __M2Chan.AllocFileTagged(fp, flags, TAG_SEQ);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END OpenWrite;
+
+PROCEDURE OpenAppend(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    fp: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF CopyPath(name, pathBuf) = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+  modeBuf := 'a+b';
+  fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+  IF fp = NIL THEN
+    res := ChanConsts.otherProblem;
+    RETURN
+  END;
+  INCL(flags, writeFlag);
+  slot := __M2Chan.AllocFileTagged(fp, flags, TAG_SEQ);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END OpenAppend;
+
+PROCEDURE OpenRead(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    fp: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF CopyPath(name, pathBuf) = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+  modeBuf := 'rb';
+  fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+  IF fp = NIL THEN
+    res := ChanConsts.noSuchFile;
+    RETURN
+  END;
+  INCL(flags, readFlag);
+  slot := __M2Chan.AllocFileTagged(fp, flags, TAG_SEQ);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END OpenRead;
+
+PROCEDURE IsSeqFile(cid: ChanId): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsFileTag(CAST(LONGCARD, cid), TAG_SEQ)
+END IsSeqFile;
+
+PROCEDURE Reread(cid: ChanId);
+  VAR slot: LONGCARD; rc: INTEGER; f: FlagSet;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  __M2Chan.FlushSlot(slot);
+  rc := __M2Chan.SeekSlot(slot, 0, 0);
+  f := __M2Chan.GetFlags(slot);
+  INCL(f, readFlag);
+  __M2Chan.SetFlags(slot, f)
+END Reread;
+
+PROCEDURE Rewrite(cid: ChanId);
+  VAR slot: LONGCARD; rc: INTEGER; f: FlagSet;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  __M2Chan.FlushSlot(slot);
+  rc := __M2Chan.SeekSlot(slot, 0, 0);
+  f := __M2Chan.GetFlags(slot);
+  INCL(f, writeFlag);
+  __M2Chan.SetFlags(slot, f)
+END Rewrite;
+
+PROCEDURE Close(VAR cid: ChanId);
+BEGIN
+  __M2Chan.CloseSlot(CAST(LONGCARD, cid));
+  cid := IOChan.InvalidChan()
+END Close;
+
+END SeqFile.
+";
+
+pub(super) const RNDFILE_DEF: &str = "
+DEFINITION MODULE RndFile;
+IMPORT IOChan, ChanConsts;
+
+TYPE
+  ChanId = IOChan.ChanId;
+  FlagSet = ChanConsts.FlagSet;
+  OpenResults = ChanConsts.OpenResults;
+  FilePos = LONGINT;
+
+CONST
+  read = ChanConsts.read;
+  write = ChanConsts.write;
+  old = ChanConsts.old;
+  text = ChanConsts.text;
+  raw = ChanConsts.raw;
+
+PROCEDURE OpenOld(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE OpenClean(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE IsRndFile(cid: ChanId): BOOLEAN;
+PROCEDURE IsRndFileException(): BOOLEAN;
+PROCEDURE StartPos(cid: ChanId): FilePos;
+PROCEDURE CurrentPos(cid: ChanId): FilePos;
+PROCEDURE EndPos(cid: ChanId): FilePos;
+PROCEDURE NewPos(cid: ChanId; chunks: INTEGER; chunkSize: CARDINAL; fromPos: FilePos): FilePos;
+PROCEDURE SetPos(cid: ChanId; pos: FilePos);
+PROCEDURE Close(VAR cid: ChanId);
+
+END RndFile.
+";
+
+pub(super) const RNDFILE_IMP: &str = "
+IMPLEMENTATION MODULE RndFile;
+FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
+FROM ChanConsts IMPORT ChanFlags;
+IMPORT ChanConsts, IOChan, __M2RT, __M2Chan;
+
+CONST
+  TAG_RND = 2;
+
+PROCEDURE CopyPath(name: ARRAY OF CHAR; VAR pathBuf: ARRAY OF CHAR): CARDINAL;
+  VAR i, lim: CARDINAL;
+BEGIN
+  lim := HIGH(name) + 1;
+  IF lim > HIGH(pathBuf) THEN lim := HIGH(pathBuf) END;
+  i := 0;
+  WHILE (i < lim) & (name[i] # 0C) DO
+    pathBuf[i] := name[i];
+    INC(i)
+  END;
+  pathBuf[i] := 0C;
+  RETURN i
+END CopyPath;
+
+PROCEDURE OpenOld(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    fp: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF CopyPath(name, pathBuf) = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+  IF writeFlag IN flags THEN
+    modeBuf := 'r+b'
+  ELSE
+    modeBuf := 'rb'
+  END;
+  fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+  IF fp = NIL THEN
+    res := ChanConsts.noSuchFile;
+    RETURN
+  END;
+  IF ~(readFlag IN flags) & ~(writeFlag IN flags) THEN
+    INCL(flags, readFlag)
+  END;
+  slot := __M2Chan.AllocFileTagged(fp, flags, TAG_RND);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END OpenOld;
+
+PROCEDURE OpenClean(VAR cid: ChanId; name: ARRAY OF CHAR; flags: FlagSet; VAR res: OpenResults);
+  VAR
+    pathBuf: ARRAY [0..1023] OF CHAR;
+    modeBuf: ARRAY [0..7] OF CHAR;
+    fp, probe: ADDRESS;
+    slot: LONGCARD;
+    rc: INTEGER;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF CopyPath(name, pathBuf) = 0 THEN
+    res := ChanConsts.wrongNameFormat;
+    RETURN
+  END;
+  IF ~(oldFlag IN flags) THEN
+    modeBuf := 'rb';
+    probe := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+    IF probe # NIL THEN
+      rc := __M2RT.FClose(probe);
+      res := ChanConsts.fileExists;
+      RETURN
+    END
+  END;
+  modeBuf := 'w+b';
+  fp := __M2RT.FOpen(ADR(pathBuf[0]), ADR(modeBuf[0]));
+  IF fp = NIL THEN
+    res := ChanConsts.otherProblem;
+    RETURN
+  END;
+  INCL(flags, writeFlag);
+  slot := __M2Chan.AllocFileTagged(fp, flags, TAG_RND);
+  IF slot = 0 THEN
+    rc := __M2RT.FClose(fp);
+    res := ChanConsts.tooManyOpen;
+    RETURN
+  END;
+  cid := CAST(ChanId, slot);
+  res := ChanConsts.opened
+END OpenClean;
+
+PROCEDURE IsRndFile(cid: ChanId): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsFileTag(CAST(LONGCARD, cid), TAG_RND)
+END IsRndFile;
+
+PROCEDURE IsRndFileException(): BOOLEAN;
+BEGIN
+  RETURN FALSE
+END IsRndFileException;
+
+PROCEDURE StartPos(cid: ChanId): FilePos;
+BEGIN
+  RETURN 0
+END StartPos;
+
+PROCEDURE CurrentPos(cid: ChanId): FilePos;
+  VAR pos: FilePos;
+BEGIN
+  pos := __M2Chan.TellSlot(CAST(LONGCARD, cid));
+  IF pos < 0 THEN RETURN 0 END;
+  RETURN pos
+END CurrentPos;
+
+PROCEDURE EndPos(cid: ChanId): FilePos;
+  VAR
+    slot: LONGCARD;
+    saved, endP: FilePos;
+    rc: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  __M2Chan.FlushSlot(slot);
+  saved := __M2Chan.TellSlot(slot);
+  rc := __M2Chan.SeekSlot(slot, 0, 2);
+  endP := __M2Chan.TellSlot(slot);
+  IF saved >= 0 THEN
+    rc := __M2Chan.SeekSlot(slot, saved, 0)
+  END;
+  IF endP < 0 THEN RETURN 0 END;
+  RETURN endP
+END EndPos;
+
+PROCEDURE NewPos(cid: ChanId; chunks: INTEGER; chunkSize: CARDINAL; fromPos: FilePos): FilePos;
+  VAR p: FilePos;
+BEGIN
+  p := fromPos + VAL(FilePos, chunks) * VAL(FilePos, chunkSize);
+  IF p < 0 THEN RETURN 0 END;
+  RETURN p
+END NewPos;
+
+PROCEDURE SetPos(cid: ChanId; pos: FilePos);
+  VAR slot: LONGCARD; rc: INTEGER;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  __M2Chan.FlushSlot(slot);
+  rc := __M2Chan.SeekSlot(slot, pos, 0)
+END SetPos;
+
+PROCEDURE Close(VAR cid: ChanId);
+BEGIN
+  __M2Chan.CloseSlot(CAST(LONGCARD, cid));
+  cid := IOChan.InvalidChan()
+END Close;
+
+END RndFile.
 ";

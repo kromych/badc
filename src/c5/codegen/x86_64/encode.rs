@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use super::super::error::C5Error;
 use super::super::program::Program;
+use super::simd::SMnem;
 use super::table::Mnem;
 use super::text as t;
 use super::{AddrPart, Build, GotFixup, NativeOptions, Target};
@@ -146,6 +147,46 @@ fn sib(scale: u8, index: u8, base: u8) -> u8 {
 /// A 64-bit register as a table-encoder operand.
 fn rw(r: Reg, width: u8) -> super::table::Opnd {
     super::table::Opnd::Reg { num: r.0, width }
+}
+
+/// An xmm register as a SIMD-catalog operand.
+fn vx(r: Reg) -> super::asm::Concrete {
+    super::asm::Concrete::Reg {
+        reg: super::asm::XMM_BASE + r.0,
+        size: crate::c5::ir::AsmRegSize::Quad,
+    }
+}
+
+/// A ymm register as a SIMD-catalog operand.
+fn vy(r: Reg) -> super::asm::Concrete {
+    super::asm::Concrete::Reg {
+        reg: super::asm::YMM_BASE + r.0,
+        size: crate::c5::ir::AsmRegSize::Quad,
+    }
+}
+
+/// A 64-bit general register as a SIMD-catalog operand.
+fn vq(r: Reg) -> super::asm::Concrete {
+    super::asm::Concrete::Reg {
+        reg: r.0,
+        size: crate::c5::ir::AsmRegSize::Quad,
+    }
+}
+
+/// `[base + disp]` as a SIMD-catalog operand.
+fn vm(base: Reg, disp: i32) -> super::asm::Concrete {
+    super::asm::Concrete::Mem {
+        base: base.0,
+        index: None,
+        scale: 1,
+        disp,
+        size: crate::c5::ir::AsmRegSize::Quad,
+    }
+}
+
+/// An imm8 as a SIMD-catalog operand.
+fn vi(imm: u8) -> super::asm::Concrete {
+    super::asm::Concrete::Imm(imm.into())
 }
 
 /// A `[base + disp]` memory reference of the given width, as a table operand.
@@ -1084,11 +1125,7 @@ pub(crate) fn emit_lock_alu_mem_imm(
 /// an XMM register. Encoding: `66 REX.W 0F 6E /r`.
 pub(crate) fn emit_movq_xmm_r(code: &mut CodeBuf, xmm: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    emit_byte(code, rex(true, xmm.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x6E);
-    emit_byte(code, modrm(0b11, xmm.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Movq, &[vx(xmm), vq(src)]);
     code.describe(at, || {
         format!("movq {}, {}", t::gpr(src.0, 8), t::xmm(xmm.0))
     });
@@ -1099,11 +1136,7 @@ pub(crate) fn emit_movq_xmm_r(code: &mut CodeBuf, xmm: Reg, src: Reg) {
 /// XMM source, the `r/m` carries the destination GPR).
 pub(crate) fn emit_movq_r_xmm(code: &mut CodeBuf, dst: Reg, xmm: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    emit_byte(code, rex(true, xmm.high(), false, dst.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x7E);
-    emit_byte(code, modrm(0b11, xmm.lo(), dst.lo()));
+    super::simd::encode_into(code, SMnem::Movq, &[vq(dst), vx(xmm)]);
     code.describe(at, || {
         format!("movq {}, {}", t::xmm(xmm.0), t::gpr(dst.0, 8))
     });
@@ -1114,13 +1147,7 @@ pub(crate) fn emit_movq_r_xmm(code: &mut CodeBuf, dst: Reg, xmm: Reg) {
 /// `F2 0F 10 /r`.
 pub(crate) fn emit_movsd_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32) {
     let at = code.len();
-    emit_byte(code, 0xF2);
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x10);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movsd, &[vx(xmm), vm(base, disp)]);
     code.describe(at, || {
         format!("movsd {}, {}", t::mem_at(base.0, disp), t::xmm(xmm.0))
     });
@@ -1273,13 +1300,7 @@ impl Mem {
 /// an XMM register. Encoding: `F2 0F 11 /r`.
 pub(crate) fn emit_movsd_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF2);
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x11);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movsd, &[vm(base, disp), vx(xmm)]);
     code.describe(at, || {
         format!("movsd {}, {}", t::xmm(xmm.0), t::mem_at(base.0, disp))
     });
@@ -1292,12 +1313,7 @@ pub(crate) fn emit_movsd_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: 
 /// Encoding: `0F 11 /r`.
 pub(crate) fn emit_movups_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: Reg) {
     let at = code.len();
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x11);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movups, &[vm(base, disp), vx(xmm)]);
     code.describe(at, || {
         format!("movups {}, {}", t::xmm(xmm.0), t::mem_at(base.0, disp))
     });
@@ -1308,12 +1324,7 @@ pub(crate) fn emit_movups_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm:
 /// Encoding: `0F 10 /r`.
 pub(crate) fn emit_movups_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32) {
     let at = code.len();
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x10);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movups, &[vx(xmm), vm(base, disp)]);
     code.describe(at, || {
         format!("movups {}, {}", t::mem_at(base.0, disp), t::xmm(xmm.0))
     });
@@ -1326,13 +1337,7 @@ pub(crate) fn emit_movups_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp:
 /// Encoding: `66 0F 28 /r`.
 pub(crate) fn emit_movapd_xmm_xmm(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x28);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Movapd, &[vx(dst), vx(src)]);
     code.describe(at, || {
         format!("movapd {}, {}", t::xmm(src.0), t::xmm(dst.0))
     });
@@ -1411,12 +1416,7 @@ pub(crate) fn emit_addss(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// sets EFLAGS. Encoding: `0F 2E /r` (no mandatory prefix).
 pub(crate) fn emit_ucomiss(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     let at = code.len();
-    if lhs.high() || rhs.high() {
-        emit_byte(code, rex(false, lhs.high(), false, rhs.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2E);
-    emit_byte(code, modrm(0b11, lhs.lo(), rhs.lo()));
+    super::simd::encode_into(code, SMnem::Ucomiss, &[vx(lhs), vx(rhs)]);
     code.describe(at, || {
         format!("ucomiss {}, {}", t::xmm(rhs.0), t::xmm(lhs.0))
     });
@@ -1459,15 +1459,7 @@ pub(crate) fn emit_sqrtss(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// bit 3 to suppress the precision exception.
 pub(crate) fn emit_roundsd(code: &mut CodeBuf, dst: Reg, src: Reg, imm: u8) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x3A);
-    emit_byte(code, 0x0B);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    emit_byte(code, imm);
+    super::simd::encode_into(code, SMnem::Roundsd, &[vx(dst), vx(src), vi(imm)]);
     code.describe(at, || {
         format!(
             "roundsd {}, {}, {}",
@@ -1482,15 +1474,7 @@ pub(crate) fn emit_roundsd(code: &mut CodeBuf, dst: Reg, src: Reg, imm: u8) {
 /// 0A /r ib`.
 pub(crate) fn emit_roundss(code: &mut CodeBuf, dst: Reg, src: Reg, imm: u8) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x3A);
-    emit_byte(code, 0x0A);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    emit_byte(code, imm);
+    super::simd::encode_into(code, SMnem::Roundss, &[vx(dst), vx(src), vi(imm)]);
     code.describe(at, || {
         format!(
             "roundss {}, {}, {}",
@@ -1506,16 +1490,15 @@ pub(crate) fn emit_roundss(code: &mut CodeBuf, dst: Reg, src: Reg, imm: u8) {
 /// `VEX.LIG.66.0F3A.WIG 0A` (single) / `0B` (double) `/r ib`.
 pub(crate) fn emit_vex_round(code: &mut CodeBuf, is_f32: bool, dst: Reg, a: Reg, b: Reg, imm: u8) {
     let at = code.len();
-    let v = !(((a.high() as u8) << 3) | a.lo()) & 0xF;
-    emit_byte(code, 0xC4);
-    emit_byte(
+    super::simd::encode_into(
         code,
-        (u8::from(!dst.high()) << 7) | (1 << 6) | (u8::from(!b.high()) << 5) | 0b00011,
+        if is_f32 {
+            SMnem::Vroundss
+        } else {
+            SMnem::Vroundsd
+        },
+        &[vx(dst), vx(a), vx(b), vi(imm)],
     );
-    emit_byte(code, (v << 3) | 0b01);
-    emit_byte(code, if is_f32 { 0x0A } else { 0x0B });
-    emit_byte(code, modrm(0b11, dst.lo(), b.lo()));
-    emit_byte(code, imm);
     code.describe(at, || {
         format!(
             "vrounds{} {}, {}, {}, {}",
@@ -1533,13 +1516,7 @@ pub(crate) fn emit_vex_round(code: &mut CodeBuf, is_f32: bool, dst: Reg, a: Reg,
 /// `FNEG` (we XOR with the sign-bit mask in another XMM).
 pub(crate) fn emit_xorpd(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x57);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Xorpd, &[vx(dst), vx(src)]);
     code.describe(at, || format!("xorpd {}, {}", t::xmm(src.0), t::xmm(dst.0)));
 }
 
@@ -1547,12 +1524,7 @@ pub(crate) fn emit_xorpd(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// too. Encoding: `0F 2F /r`.
 pub(crate) fn emit_comiss(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     let at = code.len();
-    if lhs.high() || rhs.high() {
-        emit_byte(code, rex(false, lhs.high(), false, rhs.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2F);
-    emit_byte(code, modrm(0b11, lhs.lo(), rhs.lo()));
+    super::simd::encode_into(code, SMnem::Comiss, &[vx(lhs), vx(rhs)]);
     code.describe(at, || {
         format!("comiss {}, {}", t::xmm(rhs.0), t::xmm(lhs.0))
     });
@@ -1562,13 +1534,7 @@ pub(crate) fn emit_comiss(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
 /// too. Encoding: `66 0F 2F /r`.
 pub(crate) fn emit_comisd(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if lhs.high() || rhs.high() {
-        emit_byte(code, rex(false, lhs.high(), false, rhs.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2F);
-    emit_byte(code, modrm(0b11, lhs.lo(), rhs.lo()));
+    super::simd::encode_into(code, SMnem::Comisd, &[vx(lhs), vx(rhs)]);
     code.describe(at, || {
         format!("comisd {}, {}", t::xmm(rhs.0), t::xmm(lhs.0))
     });
@@ -1578,13 +1544,7 @@ pub(crate) fn emit_comisd(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
 /// sets EFLAGS. Encoding: `66 0F 2E /r`.
 pub(crate) fn emit_ucomisd(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     let at = code.len();
-    emit_byte(code, 0x66);
-    if lhs.high() || rhs.high() {
-        emit_byte(code, rex(false, lhs.high(), false, rhs.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2E);
-    emit_byte(code, modrm(0b11, lhs.lo(), rhs.lo()));
+    super::simd::encode_into(code, SMnem::Ucomisd, &[vx(lhs), vx(rhs)]);
     code.describe(at, || {
         format!("ucomisd {}, {}", t::xmm(rhs.0), t::xmm(lhs.0))
     });
@@ -1679,18 +1639,14 @@ pub(crate) fn emit_vex_0f(code: &mut CodeBuf, reg: Reg, vvvv: Reg, rm: Reg, pp: 
 /// merge on Intel cores.
 pub(crate) fn emit_vxorps_zero(code: &mut CodeBuf, x: Reg) {
     let at = code.len();
-    emit_vex_0f(code, x, x, x, 0, false);
-    emit_byte(code, 0x57);
-    emit_byte(code, modrm(0b11, x.lo(), x.lo()));
+    super::simd::encode_into(code, SMnem::Vxorps, &[vx(x), vx(x), vx(x)]);
     code.describe(at, || format!("vxorps {0}, {0}, {0}", t::xmm(x.0)));
 }
 
 /// `VMOVUPS xmm, m128`: `VEX.128.0F 10 /r`.
 pub(crate) fn emit_vmovups_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32) {
     let at = code.len();
-    emit_vex_0f(code, xmm, Reg(0), base, 0, false);
-    emit_byte(code, 0x10);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Vmovups, &[vx(xmm), vm(base, disp)]);
     code.describe(at, || {
         format!("vmovups {}, {}", t::mem_at(base.0, disp), t::xmm(xmm.0))
     });
@@ -1699,9 +1655,7 @@ pub(crate) fn emit_vmovups_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp
 /// `VMOVUPS m128, xmm`: `VEX.128.0F 11 /r`.
 pub(crate) fn emit_vmovups_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: Reg) {
     let at = code.len();
-    emit_vex_0f(code, xmm, Reg(0), base, 0, false);
-    emit_byte(code, 0x11);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Vmovups, &[vm(base, disp), vx(xmm)]);
     code.describe(at, || {
         format!("vmovups {}, {}", t::xmm(xmm.0), t::mem_at(base.0, disp))
     });
@@ -1710,9 +1664,7 @@ pub(crate) fn emit_vmovups_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm
 /// `VMOVUPS ymm, m256`: `VEX.256.0F 10 /r`.
 pub(crate) fn emit_vmovups_ymm_mem(code: &mut CodeBuf, ymm: Reg, base: Reg, disp: i32) {
     let at = code.len();
-    emit_vex_0f(code, ymm, Reg(0), base, 0, true);
-    emit_byte(code, 0x10);
-    emit_modrm_mem(code, ymm, base, disp);
+    super::simd::encode_into(code, SMnem::Vmovups, &[vy(ymm), vm(base, disp)]);
     code.describe(at, || {
         format!(
             "vmovups {}, {}",
@@ -1725,9 +1677,7 @@ pub(crate) fn emit_vmovups_ymm_mem(code: &mut CodeBuf, ymm: Reg, base: Reg, disp
 /// `VMOVUPS m256, ymm`: `VEX.256.0F 11 /r`.
 pub(crate) fn emit_vmovups_mem_ymm(code: &mut CodeBuf, base: Reg, disp: i32, ymm: Reg) {
     let at = code.len();
-    emit_vex_0f(code, ymm, Reg(0), base, 0, true);
-    emit_byte(code, 0x11);
-    emit_modrm_mem(code, ymm, base, disp);
+    super::simd::encode_into(code, SMnem::Vmovups, &[vm(base, disp), vy(ymm)]);
     code.describe(at, || {
         format!(
             "vmovups {}, {}",
@@ -1740,9 +1690,7 @@ pub(crate) fn emit_vmovups_mem_ymm(code: &mut CodeBuf, base: Reg, disp: i32, ymm
 /// `VMOVAPS ymm, ymm`: `VEX.256.0F 28 /r`.
 pub(crate) fn emit_vmovaps_ymm_ymm(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_vex_0f(code, dst, Reg(0), src, 0, true);
-    emit_byte(code, 0x28);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Vmovaps, &[vy(dst), vy(src)]);
     code.describe(at, || {
         format!("vmovaps {}, {}", t::vreg(src.0, 32), t::vreg(dst.0, 32))
     });
@@ -1751,9 +1699,7 @@ pub(crate) fn emit_vmovaps_ymm_ymm(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// `VMOVAPS xmm, xmm`: `VEX.128.0F 28 /r`.
 pub(crate) fn emit_vmovaps_xmm_xmm(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_vex_0f(code, dst, Reg(0), src, 0, false);
-    emit_byte(code, 0x28);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Vmovaps, &[vx(dst), vx(src)]);
     code.describe(at, || {
         format!("vmovaps {}, {}", t::xmm(src.0), t::xmm(dst.0))
     });
@@ -1762,14 +1708,7 @@ pub(crate) fn emit_vmovaps_xmm_xmm(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// `VMOVQ xmm, r64`, which clears bits 64..256: `VEX.128.66.0F.W1 6E /r`.
 pub(crate) fn emit_vmovq_xmm_r(code: &mut CodeBuf, xmm: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xC4);
-    emit_byte(
-        code,
-        (u8::from(!xmm.high()) << 7) | (1 << 6) | (u8::from(!src.high()) << 5) | 0b00001,
-    );
-    emit_byte(code, 0x80 | (0xF << 3) | 0b01);
-    emit_byte(code, 0x6E);
-    emit_byte(code, modrm(0b11, xmm.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Vmovq, &[vx(xmm), vq(src)]);
     code.describe(at, || {
         format!("vmovq {}, {}", t::gpr(src.0, 8), t::xmm(xmm.0))
     });
@@ -1915,11 +1854,7 @@ pub(crate) fn emit_rorx(code: &mut CodeBuf, w64: bool, dst: Reg, src: Reg, imm: 
 /// Encoding: `F2 REX.W 0F 2A /r`.
 pub(crate) fn emit_cvtsi2sd(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF2);
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2A);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvtsi2sd, &[vx(dst), vq(src)]);
     code.describe(at, || {
         format!("cvtsi2sd {}, {}", t::gpr(src.0, 8), t::xmm(dst.0))
     });
@@ -1929,11 +1864,7 @@ pub(crate) fn emit_cvtsi2sd(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// Encoding: `F2 REX.W 0F 2C /r`.
 pub(crate) fn emit_cvttsd2si(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF2);
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2C);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvttsd2si, &[vq(dst), vx(src)]);
     code.describe(at, || {
         format!("cvttsd2si {}, {}", t::xmm(src.0), t::gpr(dst.0, 8))
     });
@@ -1944,11 +1875,7 @@ pub(crate) fn emit_cvttsd2si(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// (C99 6.3.1.4, one rounding) that avoids `cvtsi2sd` + `cvtsd2ss`.
 pub(crate) fn emit_cvtsi2ss(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF3);
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2A);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvtsi2ss, &[vx(dst), vq(src)]);
     code.describe(at, || {
         format!("cvtsi2ss {}, {}", t::gpr(src.0, 8), t::xmm(dst.0))
     });
@@ -1959,11 +1886,7 @@ pub(crate) fn emit_cvtsi2ss(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// that avoids widening the `float` to double first.
 pub(crate) fn emit_cvttss2si(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF3);
-    emit_byte(code, rex(true, dst.high(), false, src.high()));
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x2C);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvttss2si, &[vq(dst), vx(src)]);
     code.describe(at, || {
         format!("cvttss2si {}, {}", t::xmm(src.0), t::gpr(dst.0, 8))
     });
@@ -1975,12 +1898,7 @@ pub(crate) fn emit_cvttss2si(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// convert carries on the destination's prior upper bits.
 pub(crate) fn emit_xorps(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x57);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Xorps, &[vx(dst), vx(src)]);
     code.describe(at, || format!("xorps {}, {}", t::xmm(src.0), t::xmm(dst.0)));
 }
 
@@ -1990,13 +1908,7 @@ pub(crate) fn emit_xorps(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// out of its 4-byte storage before the widening `cvtss2sd`.
 pub(crate) fn emit_movss_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32) {
     let at = code.len();
-    emit_byte(code, 0xF3);
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x10);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movss, &[vx(xmm), vm(base, disp)]);
     code.describe(at, || {
         format!("movss {}, {}", t::mem_at(base.0, disp), t::xmm(xmm.0))
     });
@@ -2008,13 +1920,7 @@ pub(crate) fn emit_movss_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: 
 /// this for the final narrowed store.
 pub(crate) fn emit_movss_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF3);
-    if xmm.high() || base.high() {
-        emit_byte(code, rex(false, xmm.high(), false, base.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x11);
-    emit_modrm_mem(code, xmm, base, disp);
+    super::simd::encode_into(code, SMnem::Movss, &[vm(base, disp), vx(xmm)]);
     code.describe(at, || {
         format!("movss {}, {}", t::xmm(xmm.0), t::mem_at(base.0, disp))
     });
@@ -2025,13 +1931,7 @@ pub(crate) fn emit_movss_mem_xmm(code: &mut CodeBuf, base: Reg, disp: i32, xmm: 
 /// is bit-exact for every finite source value.
 pub(crate) fn emit_cvtss2sd(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF3);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x5A);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvtss2sd, &[vx(dst), vx(src)]);
     code.describe(at, || {
         format!("cvtss2sd {}, {}", t::xmm(src.0), t::xmm(dst.0))
     });
@@ -2044,13 +1944,7 @@ pub(crate) fn emit_cvtss2sd(code: &mut CodeBuf, dst: Reg, src: Reg) {
 /// store.
 pub(crate) fn emit_cvtsd2ss(code: &mut CodeBuf, dst: Reg, src: Reg) {
     let at = code.len();
-    emit_byte(code, 0xF2);
-    if dst.high() || src.high() {
-        emit_byte(code, rex(false, dst.high(), false, src.high()));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, 0x5A);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    super::simd::encode_into(code, SMnem::Cvtsd2ss, &[vx(dst), vx(src)]);
     code.describe(at, || {
         format!("cvtsd2ss {}, {}", t::xmm(src.0), t::xmm(dst.0))
     });

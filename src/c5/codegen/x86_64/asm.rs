@@ -197,9 +197,8 @@ pub(crate) enum Mnemonic {
         name: &'static str,
         src: AsmRegSize,
     },
-    /// An SSE / AVX / opmask instruction of the SIMD catalog
-    /// ([`super::simd`]), by its catalog spelling.
-    Simd(&'static str),
+    /// An SSE / AVX / opmask instruction of the SIMD catalog ([`super::simd`]).
+    Simd(super::simd::SMnem),
 }
 
 /// One symbolic operand of a template instruction.
@@ -2395,7 +2394,7 @@ fn resolve_evex(
 /// the map is 0F; else the 3-byte form (C4).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_vex(
-    code: &mut Vec<u8>,
+    code: &mut impl super::table::Bytes,
     r: bool,
     x: bool,
     b: bool,
@@ -2456,7 +2455,7 @@ pub(super) fn disp8_of(disp: i32, n: i32) -> Option<i8> {
 /// caller. rbp / r13 (rm=101) have no mod=00 form (that means RIP-relative),
 /// so a zero displacement still encodes as disp8=0 there; rsp / r12 (rm=100)
 /// take a no-index SIB byte. `n` is the disp8 scale (see [`disp8_of`]).
-fn modrm_mem(code: &mut Vec<u8>, reg: u8, base: u8, disp: i32, n: i32) {
+fn modrm_mem(code: &mut impl super::table::Bytes, reg: u8, base: u8, disp: i32, n: i32) {
     let rm = base & 7;
     let d8 = disp8_of(disp, n);
     let mod_: u8 = if disp == 0 && rm != 5 {
@@ -2549,7 +2548,7 @@ impl MemRm {
     /// where that encoding is not RIP-relative.
     pub(super) fn emit(
         self,
-        code: &mut Vec<u8>,
+        code: &mut impl super::table::Bytes,
         mode: super::table::Mode,
         addr: u8,
         reg: u8,
@@ -2577,7 +2576,7 @@ impl MemRm {
     /// RIP-relative and the long-mode absolute form (mod=00, r/m=100, SIB
     /// base=101 index=100) take a disp32 whatever the tuple type, so `n` does
     /// not reach them.
-    pub(super) fn emit_scaled(self, code: &mut Vec<u8>, reg: u8, n: i32) {
+    pub(super) fn emit_scaled(self, code: &mut impl super::table::Bytes, reg: u8, n: i32) {
         match (self.base, self.index) {
             (Some(base), None) => modrm_mem(code, reg, base, self.disp, n),
             (base, Some((index, scale))) => modrm_sib(code, reg, base, index, scale, self.disp, n),
@@ -2600,7 +2599,7 @@ impl MemRm {
 /// encoding, so it takes a disp8 of zero. `n` is the disp8 scale (see
 /// [`disp8_of`]).
 fn modrm_sib(
-    code: &mut Vec<u8>,
+    code: &mut impl super::table::Bytes,
     reg: u8,
     base: Option<u8>,
     index: u8,
@@ -3315,9 +3314,9 @@ fn encode_bespoke(
         }
         Mnemonic::Evex(f) => super::evex::encode(code, f, ops),
         // AT&T lists the operands in the reverse of the catalog's Intel order.
-        Mnemonic::Simd(name) => {
+        Mnemonic::Simd(m) => {
             let intel: Vec<Concrete> = ops.iter().rev().copied().collect();
-            super::simd::encode(code, mode, addr, name, &intel, suffix.map(|s| s.bytes()))
+            super::simd::encode(code, mode, addr, m, &intel, suffix.map(|s| s.bytes()))
         }
         Mnemonic::In | Mnemonic::Out => {
             // AT&T `in port, acc` / `out acc, port`. The accumulator
@@ -3373,7 +3372,8 @@ fn encode_bespoke(
                     if (MMX_BASE..MMX_BASE + 8).contains(&reg) || (XMM_BASE..XMM_BASE + 16).contains(&reg))
             };
             if vector(&src) || vector(&dst) {
-                return super::simd::encode(code, mode, addr, "movq", &[dst, src], None);
+                let movq = super::simd::SMnem::Movq;
+                return super::simd::encode(code, mode, addr, movq, &[dst, src], None);
             }
             {
                 let class = |c: &Concrete| -> Option<(u8, u8)> {
@@ -4645,10 +4645,7 @@ mod tests {
         for tmpl in rejected {
             let text = core::str::from_utf8(tmpl).unwrap();
             let e = mode_asm_bytes(super::super::table::Mode::Bits64, tmpl).expect_err(text);
-            assert!(
-                e.contains("`movq` takes ("),
-                "{text}: {e}"
-            );
+            assert!(e.contains("`movq` takes ("), "{text}: {e}");
         }
     }
 

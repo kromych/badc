@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::asm::{
     Concrete, MASK_BASE, MMX_BASE, MemRm, XMM_BASE, YMM_BASE, emit_vex, modrm_reg, rex,
 };
-use super::table::Mode;
+use super::table::{Bytes, InsnBuf, Mode};
 
 /// One operand slot of a form, in Intel order, with its widths in bytes: a
 /// vector (mm 8, xmm 16, ymm 32), general or opmask register, memory, or a register
@@ -51,25 +51,34 @@ pub(crate) struct VForm {
     pub is4: u8,
 }
 
-pub(crate) fn forms(name: &str) -> &'static [VForm] {
-    let t = super::isa_x86_simd_table::FORMS;
-    let lo = t.partition_point(|f| f.mnemonic < name);
-    let n = t[lo..].partition_point(|f| f.mnemonic == name);
-    &t[lo..lo + n]
+pub(crate) use super::isa_x86_simd_table::SMnem;
+use super::isa_x86_simd_table::{EVEX_FIRST, FORMS, SMNEMS, START};
+
+impl SMnem {
+    pub(crate) fn forms(self) -> &'static [VForm] {
+        let i = self as usize;
+        &FORMS[START[i] as usize..START[i + 1] as usize]
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        self.forms()[0].mnemonic
+    }
 }
 
-/// The catalog's spelling of `name`. A VEX form whose bare name the reference
+/// The catalog mnemonic spelled `name`.
+pub(crate) fn by_name(name: &str) -> Option<SMnem> {
+    let i = SMNEMS.partition_point(|m| m.name() < name);
+    SMNEMS.get(i).copied().filter(|m| m.name() == name)
+}
+
+/// The mnemonic `name` selects. A VEX form whose bare name the reference
 /// assemblers encode as EVEX is not one; under `{vex}` ([`vex_mnemonic`]) it is.
-pub(crate) fn mnemonic(name: &str) -> Option<&'static str> {
-    let evex_first = super::isa_x86_simd_table::EVEX_FIRST.contains(&name);
-    forms(name)
-        .first()
-        .filter(|_| !evex_first)
-        .map(|f| f.mnemonic)
+pub(crate) fn mnemonic(name: &str) -> Option<SMnem> {
+    by_name(name).filter(|_| !EVEX_FIRST.contains(&name))
 }
 
-pub(crate) fn vex_mnemonic(name: &str) -> Option<&'static str> {
-    forms(name).iter().find(|f| f.vex).map(|f| f.mnemonic)
+pub(crate) fn vex_mnemonic(name: &str) -> Option<SMnem> {
+    by_name(name).filter(|m| m.forms().iter().any(|f| f.vex))
 }
 
 fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
@@ -79,14 +88,14 @@ fn in_bank(o: &Concrete, base: u8, count: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn takes_mask(name: &str) -> bool {
-    forms(name)
+pub(crate) fn takes_mask(m: SMnem) -> bool {
+    m.forms()
         .iter()
         .any(|f| f.ops.iter().any(|p| matches!(p, VPat::K | VPat::KM(_))))
 }
 
 pub(crate) fn length_suffixed(name: &str) -> bool {
-    !forms(&format!("{name}x")).is_empty()
+    by_name(&format!("{name}x")).is_some()
 }
 
 /// An operand as known before its references resolve: a register, memory,
@@ -110,11 +119,12 @@ fn shape_fits(p: VPat, sh: &Option<Shape>) -> bool {
 /// does, and one would if each refused operand were a kind AVX-512 added --
 /// memory or a general register for a vector, an index vector or memory for
 /// an immediate where every form reads one and an EVEX row reads none.
-pub(crate) fn evex_only(name: &str, shapes: &[Option<Shape>]) -> bool {
+pub(crate) fn evex_only(m: SMnem, shapes: &[Option<Shape>]) -> bool {
+    let name = m.name();
     if super::evex::op(name, false).is_none() {
         return false;
     }
-    let fs = forms(name);
+    let fs = m.forms();
     let arity = || fs.iter().filter(|f| f.ops.len() == shapes.len());
     let imm_only = arity().all(|f| f.ops.contains(&VPat::Imm8)) && super::evex::has_unled_row(name);
     let added = |p: VPat, sh: &Option<Shape>| match (p, sh) {
@@ -133,7 +143,7 @@ pub(crate) fn evex_only(name: &str, shapes: &[Option<Shape>]) -> bool {
             .any(|f| all(f, &|p, sh| shape_fits(p, sh) || added(p, sh)))
 }
 
-fn forms_text(name: &str) -> String {
+fn forms_text(m: SMnem) -> String {
     let bits = |b: u8| u32::from(b) * 8;
     let vec = |b: u8| match b {
         8 => "mm",
@@ -151,7 +161,7 @@ fn forms_text(name: &str) -> String {
         VPat::Imm8 => String::from("imm8"),
     };
     let mut seen: Vec<String> = Vec::new();
-    for f in forms(name) {
+    for f in m.forms() {
         let s = f
             .ops
             .iter()
@@ -201,17 +211,42 @@ fn mem_width(p: VPat) -> Option<u8> {
     }
 }
 
-/// Encode `name` over `ops`, in Intel order. A `width` an AT&T suffix states
+/// Encode `m` over `ops`, in Intel order. A `width` an AT&T suffix states
 /// sizes the general-register slot; then the shortest encoding wins, then one
 /// without W (`movq m64, xmm` is `66 0F D6`), then database order.
 pub(crate) fn encode(
     code: &mut Vec<u8>,
     mode: Mode,
     addr: u8,
-    name: &str,
+    m: SMnem,
     ops: &[Concrete],
     width: Option<u8>,
 ) -> Result<(), String> {
+    code.extend_from_slice(encode_best(mode, addr, m, ops, width)?.as_slice());
+    Ok(())
+}
+
+/// [`encode`] for the native emitter, whose operands are a form the catalog
+/// has: a failure is a codegen invariant violation and panics.
+pub(crate) fn encode_into(
+    code: &mut super::super::ssa::code_buf::CodeBuf,
+    m: SMnem,
+    ops: &[Concrete],
+) {
+    match encode_best(Mode::Bits64, 8, m, ops, None) {
+        Ok(b) => code.extend_from_slice(b.as_slice()),
+        Err(e) => panic!("native emit: {e}"),
+    }
+}
+
+fn encode_best(
+    mode: Mode,
+    addr: u8,
+    m: SMnem,
+    ops: &[Concrete],
+    width: Option<u8>,
+) -> Result<InsnBuf, String> {
+    let name = m.name();
     let fits =
         |f: &&VForm| f.ops.len() == ops.len() && f.ops.iter().zip(ops).all(|(&p, o)| matches(p, o));
     let stated = |f: &&VForm| {
@@ -221,43 +256,39 @@ pub(crate) fn encode(
             _ => true,
         })
     };
-    let all: Vec<&VForm> = forms(name).iter().filter(fits).collect();
-    if all.is_empty() {
-        return Err(format!("inline asm: `{name}` takes {}", forms_text(name)));
+    let sized = || m.forms().iter().filter(fits).filter(stated);
+    if !m.forms().iter().any(|f| fits(&f)) {
+        return Err(format!("inline asm: `{name}` takes {}", forms_text(m)));
     }
-    let sized: Vec<&VForm> = all.iter().copied().filter(stated).collect();
-    if sized.is_empty() {
+    if sized().next().is_none() {
         return Err(format!(
             "inline asm: the size suffix of `{name}` disagrees with its operands"
         ));
     }
-    let lengths = |fs: &[&VForm]| fs.iter().map(|f| f.l).fold(0u8, |m, l| m | 1 << l);
-    if width.is_none() && lengths(&sized) == 3 {
+    if width.is_none() && sized().fold(0u8, |a, f| a | 1 << f.l) == 3 {
         return Err(format!(
             "inline asm: `{name}` with a memory operand needs its vector length: `{name}x` or `{name}y`"
         ));
     }
-    let mut best: Option<((usize, bool), Vec<u8>)> = None;
-    let mut err = None;
-    for f in &sized {
-        let mut buf = Vec::new();
+    let mut best: Option<((usize, bool), InsnBuf)> = None;
+    let mut err = String::new();
+    for f in sized() {
+        let mut buf = InsnBuf::new();
         match encode_form(&mut buf, mode, addr, name, f, ops) {
-            Ok(()) if best.as_ref().is_none_or(|(k, _)| (buf.len(), f.w) < *k) => {
-                best = Some(((buf.len(), f.w), buf));
+            Ok(()) => {
+                let key = (buf.as_slice().len(), f.w);
+                if best.as_ref().is_none_or(|(k, _)| key < *k) {
+                    best = Some((key, buf));
+                }
             }
-            Ok(()) => {}
-            Err(e) => err = Some(e),
+            Err(e) => err = e,
         }
     }
-    let bytes = best
-        .map(|(_, b)| b)
-        .ok_or_else(|| err.unwrap_or_default())?;
-    code.extend_from_slice(&bytes);
-    Ok(())
+    best.map(|(_, b)| b).ok_or(err)
 }
 
 fn encode_form(
-    code: &mut Vec<u8>,
+    code: &mut impl Bytes,
     mode: Mode,
     addr: u8,
     name: &str,

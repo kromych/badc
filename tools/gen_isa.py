@@ -513,6 +513,31 @@ def emit_simd(forms, out):
             f'l: {f["l"]}, w: {f["w"]}, reg: {f["reg"]}, rm: {f["rm"]}, '
             f'vvvv: {f["vvvv"]}, is4: {f["is4"]} }},  // {f["src"]}')
     lines += ['];', '']
+    names = []
+    for f in forms:
+        if not names or names[-1] != f['mnem']:
+            names.append(f['mnem'])
+    start, at = [], 0
+    for n in names:
+        start.append(at)
+        at += sum(1 for f in forms if f['mnem'] == n)
+    start.append(at)
+    lines.append('/// Every mnemonic of [`FORMS`], in its order.')
+    lines.append('#[derive(Debug, Clone, Copy, PartialEq, Eq)]')
+    lines.append('pub(crate) enum SMnem {')
+    lines += [f'    {n[0].upper() + n[1:]},' for n in names]
+    lines += ['}', '']
+    lines.append('/// [`SMnem`]\'s variants, in order.')
+    lines.append('#[rustfmt::skip]')
+    lines.append('pub(crate) static SMNEMS: &[SMnem] = &[')
+    lines += [f'    SMnem::{n[0].upper() + n[1:]},' for n in names]
+    lines += ['];', '']
+    lines.append('/// Where each [`SMnem`]\'s forms start in [`FORMS`]; the next entry ends them.')
+    lines.append('#[rustfmt::skip]')
+    lines.append('pub(crate) static START: &[u16] = &[')
+    for i in range(0, len(start), 16):
+        lines.append('    ' + ', '.join(str(x) for x in start[i:i + 16]) + ',')
+    lines += ['];', '']
     lines.append('/// VEX forms the bare name does not select; `{vex}` does.')
     lines.append('pub(crate) static EVEX_FIRST: &[&str] = &[')
     names = {f['mnem'] for f in forms}

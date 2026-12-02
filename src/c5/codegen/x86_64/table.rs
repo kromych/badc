@@ -669,18 +669,40 @@ fn reg_num(o: Opnd) -> u8 {
 /// emitter appends the finished bytes to its output, and shortest-wins compares
 /// candidates on the stack.
 #[derive(Clone, Copy)]
-struct InsnBuf {
+pub(crate) struct InsnBuf {
     data: [u8; 15],
     len: u8,
 }
 
 impl InsnBuf {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         InsnBuf {
             data: [0; 15],
             len: 0,
         }
     }
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.data[..self.len as usize]
+    }
+}
+
+/// Where an encoder writes an instruction's bytes: a heap buffer, or the
+/// fixed one an instruction fits in.
+pub(crate) trait Bytes {
+    fn push(&mut self, b: u8);
+    fn extend_from_slice(&mut self, bs: &[u8]);
+}
+
+impl Bytes for Vec<u8> {
+    fn push(&mut self, b: u8) {
+        Vec::push(self, b);
+    }
+    fn extend_from_slice(&mut self, bs: &[u8]) {
+        Vec::extend_from_slice(self, bs);
+    }
+}
+
+impl Bytes for InsnBuf {
     fn push(&mut self, b: u8) {
         self.data[self.len as usize] = b;
         self.len += 1;
@@ -689,9 +711,6 @@ impl InsnBuf {
         let n = self.len as usize;
         self.data[n..n + bs.len()].copy_from_slice(bs);
         self.len += bs.len() as u8;
-    }
-    fn as_slice(&self) -> &[u8] {
-        &self.data[..self.len as usize]
     }
 }
 

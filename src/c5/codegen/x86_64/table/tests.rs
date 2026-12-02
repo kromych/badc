@@ -1998,7 +1998,8 @@ mod differential {
                         }
                         _ => String::from(f.mnemonic),
                     };
-                    let r = simd::encode(&mut code, Mode::Bits64, 8, &name, &ops, width);
+                    let m = simd::by_name(&name).expect("a catalog mnemonic");
+                    let r = simd::encode(&mut code, Mode::Bits64, 8, m, &ops, width);
                     match r.and_then(|()| disasm(&code)) {
                         Ok(got) if agrees(&got, &intent) => t.0 += 1,
                         other => {

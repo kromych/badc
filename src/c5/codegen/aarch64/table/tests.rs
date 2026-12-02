@@ -347,6 +347,24 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// `umov` of a word or doubleword element and `ins` from a general register,
+/// rows the database lacks, and their `mov` spellings: the umov alias is
+/// defined for a word or doubleword alone. The words are the assembler's.
+#[test]
+fn element_moves_encode_as_the_assembler_does() {
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    assert_eq!(enc("umov", &[w(1), e(2, 2, 3)]), 0x0E1C_3C41);
+    assert_eq!(enc("umov", &[x(1), e(2, 3, 1)]), 0x4E18_3C41);
+    assert_eq!(enc("ins", &[e(1, 1, 2), w(3)]), 0x4E0A_1C61);
+    assert_eq!(enc("ins", &[e(1, 3, 1), x(3)]), 0x4E18_1C61);
+    assert_eq!(enc("mov", &[w(0), e(1, 2, 1)]), 0x0E0C_3C20);
+    assert_eq!(enc("mov", &[x(0), e(1, 3, 1)]), 0x4E18_3C20);
+    assert_eq!(enc("mov", &[e(0, 0, 1), w(1)]), 0x4E03_1C20);
+    assert_eq!(enc("mov", &[e(0, 3, 1), x(1)]), 0x4E18_1C20);
+    assert!(encode("mov", &[w(0), e(1, 0, 1)]).is_err());
+    assert!(encode("mov", &[w(0), e(1, 1, 1)]).is_err());
+}
+
 /// The Q = 1 trn1 / trn2 rows take 2D (the database's lack it), the scalar
 /// saturating rows place their fixed size in `sz`, and the vector usdot's
 /// second source is the first's arrangement. The words are the assembler's.

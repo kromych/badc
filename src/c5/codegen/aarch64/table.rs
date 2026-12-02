@@ -1155,28 +1155,17 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (u32::from(rn) << 5)
             | u32::from(rd));
     }
-    // SIMD element to GP register, zero-extended: `umov Rd, Vn.T[i]`, also
-    // spelled `mov`. imm5 = (index << (size+1)) | (1<<size) carries element
-    // size and lane; the destination width is fixed by the element (X for d,
-    // W otherwise), Q following.
-    if let "umov" | "mov" = mnemonic
-        && let [
-            Opnd::Reg { num: rd, is64, .. },
-            Opnd::VecElem {
-                num: rn,
-                size,
-                index,
-            },
-        ] = *ops
-    {
-        if is64 != (size == 3) {
-            return Err(String::from(
-                "inline asm: umov destination width must match the element (X for d, W otherwise)",
-            ));
+    // The element moves' `mov` spellings: `mov Wd, Vn.S[i]` and `mov Xd,
+    // Vn.D[i]` are umov, of a word or doubleword alone; `mov Vd.T[i], Rn` is
+    // ins.
+    if mnemonic == "mov" {
+        match *ops {
+            [Opnd::Reg { .. }, Opnd::VecElem { size: 2 | 3, .. }] => {
+                return encode_catalog("umov", ops);
+            }
+            [Opnd::VecElem { .. }, Opnd::Reg { .. }] => return encode_catalog("ins", ops),
+            _ => {}
         }
-        let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
-        let q = if is64 { 1u32 << 30 } else { 0 };
-        return Ok(0x0E00_3C00 | q | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
     }
     // SIMD element to SIMD element: `ins Vd.T[i], Vn.T[j]` (also spelled
     // `mov`). imm5 carries the destination element size and lane, imm4 the
@@ -1231,27 +1220,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         }
         let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
         return Ok(0x5E00_0400 | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
-    // GP register to SIMD element: `ins Vd.T[i], Rn` (also spelled `mov`). The
-    // vector register is 128-bit so Q is fixed; imm5 carries element size and
-    // lane. The source width follows the element (X for d, W otherwise).
-    if let "ins" | "mov" = mnemonic
-        && let [
-            Opnd::VecElem {
-                num: rd,
-                size,
-                index,
-            },
-            Opnd::Reg { num: rn, is64, .. },
-        ] = *ops
-    {
-        if is64 != (size == 3) {
-            return Err(String::from(
-                "inline asm: ins source width must match the element (X for d, W otherwise)",
-            ));
-        }
-        let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
-        return Ok(0x4E00_1C00 | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
     }
     // System operation: `dc`/`ic`/`tlbi`/`at`/`sys <op>{, Xt}`. The op is a base
     // word; the Rt field takes the register operand or xzr (31) when absent.

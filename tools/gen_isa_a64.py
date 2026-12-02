@@ -1468,9 +1468,25 @@ def fix_lane4_post(inst, op):
     return op
 
 
+# ASIMD rows the database does not carry, in its notation: `umov` of a word
+# or doubleword element and `ins` from a general register, which it lists
+# only as `mov` aliases or not at all. imm5 is the element's one-hot size
+# above its index.
+ASIMD_EXTRA_ROWS = [
+    ('umov Wd, Vn.S[#idx]', '00001110|00|0|idx:2|100|00111|1|Rn|Rd'),
+    ('umov Xd, Vn.D[#idx]', '01001110|00|0|idx:1|1000|00111|1|Rn|Rd'),
+    ('ins Vd.B[#idx], Wn', '01001110|00|0|idx:4|1|00011|1|Rn|Rd'),
+    ('ins Vd.H[#idx], Wn', '01001110|00|0|idx:3|10|00011|1|Rn|Rd'),
+    ('ins Vd.S[#idx], Wn', '01001110|00|0|idx:2|100|00011|1|Rn|Rd'),
+    ('ins Vd.D[#idx], Xn', '01001110|00|0|idx:1|1000|00011|1|Rn|Rd'),
+]
+
+
 def load_rows(db):
     rows = []
-    for g in json.load(open(db))['instructions']:
+    groups = json.load(open(db))['instructions']
+    groups.append({'category': 'ASIMD', 'data': [{'inst': i, 'op': o} for i, o in ASIMD_EXTRA_ROWS]})
+    for g in groups:
         gp = 'GP' in g['category']
         asimd = g['category'].startswith('ASIMD')
         if not gp and not asimd and not g['category'].startswith('SVE'):

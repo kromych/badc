@@ -137,6 +137,8 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 pub const OUTPUT_MARKER: &str = version_line!();
 
 pub mod c5;
+#[cfg(feature = "modula2")]
+pub mod m2;
 
 pub use c5::diag;
 

@@ -150,6 +150,11 @@ assembler = ["inline-asm"]
 # caps entirely and the allocator always sees the full register file.
 # Pulls in `std` for the env-var knobs and the thread-local override.
 codegen_test = ["std"]
+# Opt-in Modula-2 frontend (`badc::m2`: lexer, parser, semantic
+# analyzer, and SSA IR lowering onto `Program`). Excluded from both
+# `default` and `full` so callers must enable it explicitly. Works
+# under `--no-default-features --features modula2` (`no_std + alloc`).
+modula2 = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

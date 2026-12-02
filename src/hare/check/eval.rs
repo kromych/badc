@@ -72,7 +72,7 @@ impl Checker {
                 auto_deref: false,
             } => {
                 let v = self.eval_const(obj)?;
-                self.extract_const_field(&v, *offset, expr.loc)
+                self.extract_const_field(&v, *offset, expr.ty, expr.loc)
             }
             HirExprKind::TupleIndex {
                 obj,
@@ -80,7 +80,7 @@ impl Checker {
                 auto_deref: false,
             } => {
                 let v = self.eval_const(obj)?;
-                self.extract_const_field(&v, *offset, expr.loc)
+                self.extract_const_field(&v, *offset, expr.ty, expr.loc)
             }
             HirExprKind::Index { obj, index, .. } => {
                 let arr = self.eval_const(obj)?;
@@ -281,29 +281,11 @@ impl Checker {
                 _ => return self.err(expr.loc, "invalid operator on float"),
             });
         }
-        // Pointer/null equality
+        // Pointer equality is not a constant expression in Hare.
         if matches!(&lv, ConstVal::Null | ConstVal::Addr { .. })
-            && matches!(&rv, ConstVal::Null | ConstVal::Addr { .. })
+            || matches!(&rv, ConstVal::Null | ConstVal::Addr { .. })
         {
-            let eq = match (&lv, &rv) {
-                (ConstVal::Null, ConstVal::Null) => true,
-                (
-                    ConstVal::Addr {
-                        sym: s1,
-                        offset: o1,
-                    },
-                    ConstVal::Addr {
-                        sym: s2,
-                        offset: o2,
-                    },
-                ) => s1 == s2 && o1 == o2,
-                _ => false,
-            };
-            return match op {
-                BinOp::Eq => Ok(ConstVal::Bool(eq)),
-                BinOp::Ne => Ok(ConstVal::Bool(!eq)),
-                _ => self.err(expr.loc, "invalid operator on pointers"),
-            };
+            return self.err(expr.loc, "cannot compare pointers at compile time");
         }
         // Integer / rune / enum ops
         let (Some(a), Some(b)) = (super::const_to_i128(&lv), super::const_to_i128(&rv)) else {
@@ -327,6 +309,10 @@ impl Checker {
                 if b == 0 {
                     return self.err(expr.loc, "division by zero in constant expression");
                 }
+                if signed && b == -1 && self.types.int_bounds(lhs.ty).is_some_and(|(lo, _)| a == lo)
+                {
+                    return self.err(expr.loc, "signed division overflow in constant expression");
+                }
                 let q = if signed {
                     a.wrapping_div(b)
                 } else {
@@ -337,6 +323,10 @@ impl Checker {
             BinOp::Mod => {
                 if b == 0 {
                     return self.err(expr.loc, "modulo by zero in constant expression");
+                }
+                if signed && b == -1 && self.types.int_bounds(lhs.ty).is_some_and(|(lo, _)| a == lo)
+                {
+                    return self.err(expr.loc, "signed modulo overflow in constant expression");
                 }
                 let r = if signed {
                     a.wrapping_rem(b)
@@ -375,7 +365,20 @@ impl Checker {
         let td = self.types.dealias(target);
         if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
             if let ConstVal::Tagged { .. } = &v {
-                return Ok(v);
+                if self.types.tagged_direct_member(target, value.ty).is_some() {
+                    let tag = self.types.tagged_direct_member(target, value.ty).unwrap();
+                    return Ok(ConstVal::Tagged {
+                        tag,
+                        val: Box::new(v),
+                    });
+                }
+                if self.types.tagged_subset_compat(target, value.ty) {
+                    return Ok(v);
+                }
+                return self.err(
+                    expr.loc,
+                    "cannot narrow tagged union with ':' at compile time",
+                );
             }
             let tag = self
                 .types
@@ -391,8 +394,11 @@ impl Checker {
                 val: Box::new(inner),
             });
         }
-        if let ConstVal::Tagged { val, .. } = v {
-            return Ok(*val);
+        if let ConstVal::Tagged { .. } = v {
+            return self.err(
+                expr.loc,
+                "cannot cast from tagged union at compile time; use 'as'",
+            );
         }
         self.cast_const_val(v, value.ty, target, expr.loc)
     }
@@ -407,6 +413,32 @@ impl Checker {
         let td = self.types.enum_storage(to_ty);
         if matches!(v, ConstVal::Undefined) {
             return Ok(ConstVal::Undefined);
+        }
+        if let TyKind::Array {
+            elem: to_elem,
+            kind: ArrayKind::Bounded(tn),
+        } = self.types.get(td).kind
+            && let ConstVal::Array(mut elems) = v
+        {
+            let from_elem = match self.types.get(self.types.dealias(from_ty)).kind {
+                TyKind::Array { elem, .. } => elem,
+                _ => to_elem,
+            };
+            if from_elem != to_elem {
+                let mut casted = Vec::with_capacity(elems.len());
+                for el in elems {
+                    casted.push(self.cast_const_val(el, from_elem, to_elem, loc)?);
+                }
+                elems = casted;
+            }
+            if (elems.len() as u64) < tn
+                && let Some(last) = elems.last().cloned()
+            {
+                while (elems.len() as u64) < tn {
+                    elems.push(last.clone());
+                }
+            }
+            return Ok(ConstVal::Array(elems));
         }
         if matches!(self.types.get(td).kind, TyKind::Slice(_)) {
             match v {
@@ -520,8 +552,6 @@ impl Checker {
                     || self.types.dealias_keep_error(tag) == self.types.dealias_keep_error(target);
                 Ok(ConstVal::Bool(matched))
             }
-            ConstVal::Null => Ok(ConstVal::Bool(self.types.dealias(target) == TypeId::NULL)),
-            ConstVal::Addr { .. } => Ok(ConstVal::Bool(self.types.dealias(target) != TypeId::NULL)),
             _ => self.err(expr.loc, "cannot evaluate 'is' at compile time"),
         }
     }
@@ -566,6 +596,7 @@ impl Checker {
         &self,
         val: &ConstVal,
         offset: u64,
+        field_ty: TypeId,
         loc: super::super::error::Loc,
     ) -> HareResult<ConstVal> {
         let fields = match val {
@@ -577,12 +608,59 @@ impl Checker {
                 return Ok(fv.clone());
             }
             if *off < offset
-                && let Ok(inner) = self.extract_const_field(fv, offset - *off, loc)
+                && let Ok(inner) = self.extract_const_field(fv, offset - *off, field_ty, loc)
             {
                 return Ok(inner);
             }
         }
-        Ok(ConstVal::Int(0))
+        Ok(self.default_const_val(field_ty))
+    }
+
+    fn default_const_val(&self, ty: TypeId) -> ConstVal {
+        let d = self.types.dealias(ty);
+        match self.types.get(d).kind.clone() {
+            TyKind::Prim(p) => match p {
+                super::super::ast::PrimType::Bool => ConstVal::Bool(false),
+                super::super::ast::PrimType::F32 | super::super::ast::PrimType::F64 => {
+                    ConstVal::Float(0.0)
+                }
+                super::super::ast::PrimType::Rune => ConstVal::Rune(0),
+                super::super::ast::PrimType::Str => ConstVal::Str(Vec::new()),
+                super::super::ast::PrimType::Void => ConstVal::Void,
+                super::super::ast::PrimType::Done => ConstVal::Done,
+                super::super::ast::PrimType::Nomem => ConstVal::Nomem,
+                super::super::ast::PrimType::Null => ConstVal::Null,
+                _ if self.types.is_signed(d) => ConstVal::Int(0),
+                _ => ConstVal::Uint(0),
+            },
+            TyKind::Enum { storage, .. } => self.default_const_val(storage),
+            TyKind::Pointer { .. } => ConstVal::Null,
+            TyKind::Slice(_) => ConstVal::Slice {
+                base: SliceBase::Inline(Vec::new()),
+                start: 0,
+                len: 0,
+                cap: 0,
+            },
+            TyKind::Array {
+                elem,
+                kind: ArrayKind::Bounded(n),
+            } => {
+                let mut elems = Vec::with_capacity(n as usize);
+                let def_el = self.default_const_val(elem);
+                for _ in 0..n {
+                    elems.push(def_el.clone());
+                }
+                ConstVal::Array(elems)
+            }
+            TyKind::Tuple(elems) => ConstVal::Tuple(
+                elems
+                    .into_iter()
+                    .map(|e| (e.offset, e.ty, self.default_const_val(e.ty)))
+                    .collect(),
+            ),
+            TyKind::Struct { .. } | TyKind::Union { .. } => ConstVal::Struct(Vec::new()),
+            _ => ConstVal::Int(0),
+        }
     }
 
     fn eval_const_slice(

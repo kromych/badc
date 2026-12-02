@@ -399,6 +399,53 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         let from_d = self.ts().dealias(init.ty);
         let (matched, extracted) = match self.ts().get(from_d).kind.clone() {
+            TyKind::Pointer { nullable, referent }
+                if matches!(
+                    self.ts().get(self.ts().dealias(referent)).kind,
+                    TyKind::Tagged(_)
+                ) =>
+            {
+                let p = self.as_scalar(init_v);
+                if self.ts().dealias(expected_ty) == TypeId::NULL {
+                    let z = self.b.imm(0);
+                    let ok = self.b.binop(SsaBinOp::Eq, p, z);
+                    (ok, IfLetExtract::Ptr(p))
+                } else {
+                    let want = match self.ts().get(self.ts().dealias(expected_ty)).kind {
+                        TyKind::Pointer { referent: r2, .. } => r2,
+                        _ => expected_ty,
+                    };
+                    let ok = if nullable {
+                        let ok_slot = self.b.alloc_synthetic_local();
+                        let z = self.b.imm(0);
+                        self.b.store_local(ok_slot, z, StoreKind::I64);
+                        let nn_bb = self.b.new_block();
+                        let done_bb = self.b.new_block();
+                        let nn = self.b.binop(SsaBinOp::Ne, p, z);
+                        self.b.branch_zero(nn, done_bb, nn_bb);
+                        self.b.switch_to(nn_bb);
+                        let m = if self.ts().dealias(want) == self.ts().dealias(referent) {
+                            self.b.imm(1)
+                        } else {
+                            self.emit_tag_matches(p, referent, want)
+                        };
+                        self.b.store_local(ok_slot, m, StoreKind::I64);
+                        self.b.jmp(done_bb);
+                        self.b.switch_to(done_bb);
+                        self.b.load_local(ok_slot, LoadKind::I64)
+                    } else if self.ts().dealias(want) == self.ts().dealias(referent) {
+                        self.b.imm(1)
+                    } else {
+                        self.emit_tag_matches(p, referent, want)
+                    };
+                    let ptr_val = if self.ts().dealias(want) == self.ts().dealias(referent) {
+                        p
+                    } else {
+                        self.tagged_member_ptr(p, referent, want)
+                    };
+                    (ok, IfLetExtract::Ptr(ptr_val))
+                }
+            }
             TyKind::Pointer { nullable: true, .. } => {
                 let p = self.as_scalar(init_v);
                 let z = self.b.imm(0);
@@ -411,8 +458,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             TyKind::Tagged(_) => {
                 let addr = self.materialize_addr(init_v, init.ty);
-                let tag = self.b.load(addr, LoadKind::U32);
-                let ok = self.emit_tag_matches(tag, init.ty, expected_ty);
+                let ok = self.emit_tag_matches(addr, init.ty, expected_ty);
                 (ok, IfLetExtract::Tagged(addr))
             }
             _ => (self.b.imm(1), IfLetExtract::Val(init_v)),
@@ -593,9 +639,15 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let iv = self.lower_expr(&it.source);
                 if self.b.is_block_open() {
                     let addr = self.materialize_addr(iv, it.source.ty);
-                    let tag = self.b.load(addr, LoadKind::U32);
-                    let done_h = self.b.imm(self.ts().hash_of(TypeId::DONE) as i64);
-                    let is_done = self.b.binop(SsaBinOp::Eq, tag, done_h);
+                    let done_member = match &self.ts().get(self.ts().dealias(it.source.ty)).kind {
+                        TyKind::Tagged(ms) => ms
+                            .iter()
+                            .copied()
+                            .find(|&m| self.ts().dealias(m) == TypeId::DONE)
+                            .unwrap_or(TypeId::DONE),
+                        _ => TypeId::DONE,
+                    };
+                    let is_done = self.emit_tag_matches(addr, it.source.ty, done_member);
                     let bind_bb = self.b.new_block();
                     self.b.branch_nonzero(is_done, else_bb, bind_bb);
                     self.b.switch_to(bind_bb);
@@ -827,21 +879,25 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         let vd = self.ts().dealias(value.ty);
         enum MatchScrut {
-            Tagged {
-                addr: ValueId,
-                tag: ValueId,
-                ty: TypeId,
-            },
-            PtrTagged {
-                ptr: ValueId,
-                tag: ValueId,
-                referent: TypeId,
-            },
-            NullablePtr {
-                ptr: ValueId,
-            },
+            Tagged { addr: ValueId, ty: TypeId },
+            PtrTagged { ptr: ValueId, referent: TypeId },
+            NullablePtr { ptr: ValueId },
+            NullablePtrTagged { ptr: ValueId, referent: TypeId },
         }
         let scrut = match self.ts().get(vd).kind {
+            TyKind::Pointer {
+                nullable: true,
+                referent,
+            } if matches!(
+                self.ts().get(self.ts().dealias(referent)).kind,
+                TyKind::Tagged(_)
+            ) =>
+            {
+                MatchScrut::NullablePtrTagged {
+                    ptr: self.as_scalar(mv),
+                    referent,
+                }
+            }
             TyKind::Pointer { nullable: true, .. } => MatchScrut::NullablePtr {
                 ptr: self.as_scalar(mv),
             },
@@ -850,17 +906,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 referent,
             } => {
                 let ptr = self.as_scalar(mv);
-                let tag = self.b.load(ptr, LoadKind::U32);
-                MatchScrut::PtrTagged { ptr, tag, referent }
+                MatchScrut::PtrTagged { ptr, referent }
             }
             _ => {
                 let addr = self.materialize_addr(mv, value.ty);
-                let tag = self.b.load(addr, LoadKind::U32);
-                MatchScrut::Tagged {
-                    addr,
-                    tag,
-                    ty: value.ty,
-                }
+                MatchScrut::Tagged { addr, ty: value.ty }
             }
         };
 
@@ -893,13 +943,40 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         self.b.binop(SsaBinOp::Ne, ptr, z)
                     }
                 }
-                MatchScrut::Tagged { tag, ty, .. } => self.emit_tag_matches(tag, ty, cty),
-                MatchScrut::PtrTagged { tag, referent, .. } => {
+                MatchScrut::NullablePtrTagged { ptr, referent } => {
+                    let z = self.b.imm(0);
+                    if self.ts().dealias(cty) == TypeId::NULL {
+                        self.b.binop(SsaBinOp::Eq, ptr, z)
+                    } else {
+                        let want = match self.ts().get(self.ts().dealias(cty)).kind {
+                            TyKind::Pointer { referent: r2, .. } => r2,
+                            _ => cty,
+                        };
+                        if self.ts().dealias(want) == self.ts().dealias(referent) {
+                            self.b.binop(SsaBinOp::Ne, ptr, z)
+                        } else {
+                            let ok_slot = self.b.alloc_synthetic_local();
+                            self.b.store_local(ok_slot, z, StoreKind::I64);
+                            let nn_bb = self.b.new_block();
+                            let after_bb = self.b.new_block();
+                            let nn = self.b.binop(SsaBinOp::Ne, ptr, z);
+                            self.b.branch_zero(nn, after_bb, nn_bb);
+                            self.b.switch_to(nn_bb);
+                            let m = self.emit_tag_matches(ptr, referent, want);
+                            self.b.store_local(ok_slot, m, StoreKind::I64);
+                            self.b.jmp(after_bb);
+                            self.b.switch_to(after_bb);
+                            self.b.load_local(ok_slot, LoadKind::I64)
+                        }
+                    }
+                }
+                MatchScrut::Tagged { addr, ty } => self.emit_tag_matches(addr, ty, cty),
+                MatchScrut::PtrTagged { ptr, referent } => {
                     let want = match self.ts().get(self.ts().dealias(cty)).kind {
                         TyKind::Pointer { referent: r2, .. } => r2,
                         _ => cty,
                     };
-                    self.emit_tag_matches(tag, referent, want)
+                    self.emit_tag_matches(ptr, referent, want)
                 }
             };
             let next_check = self.b.new_block();
@@ -923,30 +1000,22 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                             EvalVal::Scalar(ptr)
                         }
                     }
-                    MatchScrut::Tagged { addr, ty, .. } => self.extract_tagged_value(addr, ty, cty),
-                    MatchScrut::PtrTagged { ptr, referent, .. } => {
-                        if abi::is_zero_sized(self.ts(), cty) {
+                    MatchScrut::Tagged { addr, ty } => self.extract_tagged_value(addr, ty, cty),
+                    MatchScrut::PtrTagged { ptr, referent }
+                    | MatchScrut::NullablePtrTagged { ptr, referent } => {
+                        if abi::is_zero_sized(self.ts(), cty)
+                            || self.ts().dealias(cty) == TypeId::NULL
+                        {
                             EvalVal::Void
                         } else {
                             let want = match self.ts().get(self.ts().dealias(cty)).kind {
                                 TyKind::Pointer { referent: r2, .. } => r2,
                                 _ => cty,
                             };
-                            if matches!(
-                                self.ts().get(self.ts().dealias(want)).kind,
-                                TyKind::Tagged(_)
-                            ) {
+                            if self.ts().dealias(want) == self.ts().dealias(referent) {
                                 EvalVal::Scalar(ptr)
                             } else {
-                                let matched = self
-                                    .ts()
-                                    .tagged_select_subtype(referent, want, false)
-                                    .or_else(|| {
-                                        self.ts().tagged_select_subtype(referent, want, true)
-                                    })
-                                    .unwrap_or(want);
-                                let poff = self.ts().tagged_payload_offset(matched) as i64;
-                                EvalVal::Scalar(self.b.binop_imm(SsaBinOp::Add, ptr, poff))
+                                EvalVal::Scalar(self.tagged_member_ptr(ptr, referent, want))
                             }
                         }
                     }
@@ -1102,55 +1171,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return;
         }
         if matches!(self.ts().get(to_d).kind, TyKind::Tagged(_)) {
-            if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
+            let direct_member = self.ts().tagged_direct_member(to_ty, from_ty);
+            if direct_member.is_none()
+                && matches!(self.ts().get(from_d).kind, TyKind::Tagged(_))
+                && (self.ts().tagged_subset_compat(to_ty, from_ty)
+                    || self.ts().tagged_subset_compat(from_ty, to_ty))
+            {
                 let src = self.materialize_addr(val, from_ty);
-                let dst = self.b.local_addr(slot);
-                let ssz = self.ts().size_of(from_ty) as i64;
-                let dsz = self.ts().size_of(to_ty) as i64;
-                let sal = self.ts().align_of(from_ty).max(1) as u32;
-                let dal = self.ts().align_of(to_ty).max(1) as u32;
-                if sal == dal {
-                    let cp = ssz.min(dsz);
-                    if cp > 0 {
-                        self.b.mcpy(dst, src, cp, dal);
-                    }
-                } else {
-                    let tag = self.b.load(src, LoadKind::U32);
-                    self.b.store(dst, tag, StoreKind::I32);
-                    let members = match &self.ts().get(from_d).kind {
-                        TyKind::Tagged(ms) => ms.clone(),
-                        _ => Vec::new(),
-                    };
-                    let done_bb = self.b.new_block();
-                    for m in members {
-                        if abi::is_zero_sized(self.ts(), m) {
-                            continue;
-                        }
-                        let mh = self.b.imm(self.ts().hash_of(m) as i64);
-                        let eq = self.b.binop(SsaBinOp::Eq, tag, mh);
-                        let cp_bb = self.b.new_block();
-                        let nxt_bb = self.b.new_block();
-                        self.b.branch_zero(eq, nxt_bb, cp_bb);
-                        self.b.switch_to(cp_bb);
-                        let poff = self.ts().tagged_payload_offset(m) as i64;
-                        let sp = self.b.binop_imm(SsaBinOp::Add, src, poff);
-                        let dp = self.b.binop_imm(SsaBinOp::Add, dst, poff);
-                        let msz = self.ts().size_of(m) as i64;
-                        let mal = self.ts().align_of(m).max(1) as u32;
-                        if msz > 0 {
-                            self.b.mcpy(dp, sp, msz, mal);
-                        }
-                        self.b.jmp(done_bb);
-                        self.b.switch_to(nxt_bb);
-                    }
-                    self.b.jmp(done_bb);
-                    self.b.switch_to(done_bb);
-                }
+                let copied = self.copy_tagged_to_tagged(src, from_ty, to_ty);
+                self.store_val_to_slot(slot, copied, to_ty);
                 return;
             }
-            let matched = self
-                .ts()
-                .tagged_select_subtype(to_ty, from_ty, true)
+            let matched = direct_member
+                .or_else(|| self.ts().tagged_select_subtype(to_ty, from_ty, true))
                 .unwrap_or(from_ty);
             let dst = self.b.local_addr(slot);
             let tag = self.b.imm(self.ts().hash_of(matched) as i64);
@@ -1158,12 +1191,23 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             if !abi::is_zero_sized(self.ts(), matched) {
                 let poff = self.ts().tagged_payload_offset(matched) as i64;
                 let paddr = self.b.binop_imm(SsaBinOp::Add, dst, poff);
-                let coerced = if abi::is_zero_sized(self.ts(), from_ty) && from_d == TypeId::NULL {
-                    EvalVal::Scalar(self.b.imm(0))
+                let md = self.ts().dealias(matched);
+                if md != from_d && matches!(self.ts().get(md).kind, TyKind::Tagged(_)) {
+                    let msz = self.ts().size_of(matched) as i64;
+                    let mal = self.ts().align_of(matched).max(1) as i64;
+                    let sub_slot = self.b.alloc_synthetic_struct(msz, mal);
+                    self.store_coerced_to_slot(sub_slot, val, from_ty, matched);
+                    let sub_addr = self.b.local_addr(sub_slot);
+                    self.b.mcpy(paddr, sub_addr, msz, mal as u32);
                 } else {
-                    val
-                };
-                self.write_val_to_addr(paddr, coerced, matched);
+                    let coerced =
+                        if abi::is_zero_sized(self.ts(), from_ty) && from_d == TypeId::NULL {
+                            EvalVal::Scalar(self.b.imm(0))
+                        } else {
+                            val
+                        };
+                    self.write_val_to_addr(paddr, coerced, matched);
+                }
             }
             return;
         }
@@ -1171,6 +1215,13 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if from_d == TypeId::NULL && matches!(self.ts().get(to_d).kind, TyKind::Pointer { .. }) {
             let z = self.b.imm(0);
             self.b.store_local(slot, z, StoreKind::I64);
+            return;
+        }
+        // Tagged union reduced to a member / nullable pointer (e.g. `(*int | nullable *int)` -> `nullable *int`).
+        if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
+            let src = self.materialize_addr(val, from_ty);
+            let extracted = self.extract_tagged_value(src, from_ty, to_ty);
+            self.store_val_to_slot(slot, extracted, to_ty);
             return;
         }
         // Fallback: direct store.

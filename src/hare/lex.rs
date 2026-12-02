@@ -303,9 +303,19 @@ impl<'a> Lexer<'a> {
                 }
                 _ => {}
             }
-            self.read_digits(&mut exp_str, 10, loc)?;
+            while let Some(b) = self.peek_byte() {
+                if b.is_ascii_digit() {
+                    self.bump_byte();
+                    exp_str.push(b as char);
+                } else {
+                    break;
+                }
+            }
             if exp_str.is_empty() {
                 return self.err(loc, "expected exponent digits");
+            }
+            if self.peek_byte() == Some(b'_') {
+                return self.err(loc, "unexpected '_' in numeric exponent");
             }
         } else if base == 16 && is_float {
             return self.err(loc, "hexadecimal float requires exponent");

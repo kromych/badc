@@ -237,13 +237,16 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
             if esz == 0 || esz == SIZE_UNDEFINED {
                 return;
             }
-            // Cap flattening for huge arrays (> 64 bytes always classify as MEMORY/by-ref).
-            if esz.saturating_mul(n) > 64 {
+            let total = esz.saturating_mul(n);
+            // Large arrays (> 64 bytes) always classify as MEMORY/by-ref, but
+            // `AggDesc.fields` must still cover the full byte span because the
+            // inliner (`agg_pieces`) copies returned aggregates by their fields.
+            if total > 64 {
                 out.push(FlatField {
                     offset: base_off,
-                    size: 8,
+                    size: total.min(u64::from(u32::MAX)) as u32,
                     kind: ScalarKind::Int,
-                    align: 8,
+                    align: (ts.align_of(elem).clamp(1, 16)) as u32,
                     single_fp_vector: false,
                 });
                 return;

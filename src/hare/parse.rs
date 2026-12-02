@@ -112,7 +112,12 @@ impl<'a> Parser<'a> {
     fn parse_ident(&mut self, first: Option<String>) -> HareResult<(Ident, bool)> {
         let mut parts = Vec::new();
         let mut have_seg = false;
+        let mut total_len = 0usize;
         if let Some(s) = first {
+            total_len += s.len();
+            if total_len > 255 {
+                return self.err(self.lex.loc(), "identifier exceeds maximum length");
+            }
             parts.push(s);
             have_seg = true;
         }
@@ -127,12 +132,20 @@ impl<'a> Parser<'a> {
                         });
                         break;
                     }
+                    total_len += s.len();
+                    if total_len > 255 {
+                        return self.err(tok.loc, "identifier exceeds maximum length");
+                    }
                     parts.push(s);
                     have_seg = true;
                 }
                 TokenKind::DoubleColon => {
                     if !have_seg {
                         return self.err(tok.loc, "unexpected '::' in identifier");
+                    }
+                    total_len += 1;
+                    if total_len > 255 {
+                        return self.err(tok.loc, "identifier exceeds maximum length");
                     }
                     have_seg = false;
                 }

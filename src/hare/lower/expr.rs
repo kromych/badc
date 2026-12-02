@@ -324,6 +324,47 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let slot = self.b.alloc_synthetic_struct(sz, al);
                 return EvalVal::Addr(self.b.local_addr(slot));
             }
+            // Inline slice constants (e.g. default parameters like `x: []int = [1, 2]`)
+            // need a fresh mutable backing array on the stack on every evaluation.
+            if let ConstVal::Slice {
+                base: super::super::hir::SliceBase::Inline(elems),
+                start,
+                len,
+                cap,
+            } = cv
+                && !elems.is_empty()
+                && let TyKind::Slice(elem_ty) = self.ts().get(self.ts().dealias(ty)).kind
+            {
+                let esz = self.elem_size_of(elem_ty);
+                let eal = self.ts().align_of(elem_ty).max(1) as u32;
+                let arr_bytes = (elems.len() as u64 * esz) as i64;
+                let arr_ptr = if arr_bytes > 0 {
+                    let off = self.db.stage_const_object(ty, cv) as i64;
+                    let hdr_src = self.b.imm_data(off);
+                    let data_src = self.b.load(hdr_src, LoadKind::I64);
+                    let arr_slot = self.b.alloc_synthetic_struct(arr_bytes, i64::from(eal));
+                    let arr_dst = self.b.local_addr(arr_slot);
+                    self.b.mcpy(arr_dst, data_src, arr_bytes, eal);
+                    if *start > 0 {
+                        self.b
+                            .binop_imm(SsaBinOp::Add, arr_dst, (*start * esz) as i64)
+                    } else {
+                        arr_dst
+                    }
+                } else {
+                    self.b.imm(0)
+                };
+                let hdr_slot = self.b.alloc_synthetic_struct(24, 8);
+                let hdr_dst = self.b.local_addr(hdr_slot);
+                self.b.store(hdr_dst, arr_ptr, StoreKind::I64);
+                let lv = self.b.imm(*len as i64);
+                let cv_v = self.b.imm(*cap as i64);
+                let la = self.b.binop_imm(SsaBinOp::Add, hdr_dst, 8);
+                let ca = self.b.binop_imm(SsaBinOp::Add, hdr_dst, 16);
+                self.b.store(la, lv, StoreKind::I64);
+                self.b.store(ca, cv_v, StoreKind::I64);
+                return EvalVal::Addr(hdr_dst);
+            }
             let off = self.db.stage_const_object(ty, cv) as i64;
             let src = self.b.imm_data(off);
             let sz = self.ts().size_of(ty) as i64;
@@ -946,18 +987,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             {
                 let v = self.lower_expr(value);
                 let ptr = self.as_scalar(v);
-                let tag_val = self.b.load(ptr, LoadKind::U32);
                 let want = match self.ts().get(self.ts().dealias(target)).kind {
                     TyKind::Pointer { referent: r2, .. } => r2,
                     _ => target,
                 };
-                self.emit_tag_matches(tag_val, referent, want)
+                self.emit_tag_matches(ptr, referent, want)
             }
             TyKind::Tagged(_) => {
                 let v = self.lower_expr(value);
                 let addr = self.materialize_addr(v, value.ty);
-                let tag_val = self.b.load(addr, LoadKind::U32);
-                self.emit_tag_matches(tag_val, value.ty, target)
+                self.emit_tag_matches(addr, value.ty, target)
             }
             _ => self.b.imm(1),
         }
@@ -965,17 +1004,24 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
     pub(crate) fn emit_tag_matches(
         &mut self,
-        tag_val: ValueId,
+        addr: ValueId,
         tagged_ty: TypeId,
         target: TypeId,
     ) -> ValueId {
+        let tag_val = self.b.load(addr, LoadKind::U32);
+        // 1. Direct member of `tagged_ty` (exact match first, then unambiguous error-stripped).
+        if let Some(m) = self.ts().tagged_direct_member(tagged_ty, target) {
+            let hv = self.b.imm(self.ts().hash_of(m) as i64);
+            return self.b.binop(SsaBinOp::Eq, tag_val, hv);
+        }
+        // 2. Subset tagged union whose members are all direct members of `tagged_ty`.
         let td = self.ts().dealias(target);
-        if let TyKind::Tagged(sub_members) = self.ts().get(td).kind.clone() {
+        if self.ts().tagged_subset_compat(tagged_ty, target)
+            && let TyKind::Tagged(sub_members) = self.ts().get(td).kind.clone()
+        {
             let mut acc: Option<ValueId> = None;
             for m in sub_members {
-                let h = self.ts().hash_of(m) as i64;
-                let hv = self.b.imm(h);
-                let eq = self.b.binop(SsaBinOp::Eq, tag_val, hv);
+                let eq = self.emit_tag_matches(addr, tagged_ty, m);
                 acc = Some(match acc {
                     Some(prev) => self.b.binop(SsaBinOp::Or, prev, eq),
                     None => eq,
@@ -983,13 +1029,32 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
             return acc.unwrap_or_else(|| self.b.imm(0));
         }
+        // 3. Subtype member (may itself be a nested tagged-union alias requiring recursion).
         let matched = self
             .ts()
             .tagged_select_subtype(tagged_ty, target, false)
             .or_else(|| self.ts().tagged_select_subtype(tagged_ty, target, true))
             .unwrap_or(target);
         let hv = self.b.imm(self.ts().hash_of(matched) as i64);
-        self.b.binop(SsaBinOp::Eq, tag_val, hv)
+        let outer_ok = self.b.binop(SsaBinOp::Eq, tag_val, hv);
+        let md = self.ts().dealias(matched);
+        if md != td && matches!(self.ts().get(md).kind, TyKind::Tagged(_)) {
+            let ok_slot = self.b.alloc_synthetic_local();
+            let z = self.b.imm(0);
+            self.b.store_local(ok_slot, z, StoreKind::I64);
+            let inner_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.branch_zero(outer_ok, done_bb, inner_bb);
+            self.b.switch_to(inner_bb);
+            let poff = self.ts().tagged_payload_offset(matched) as i64;
+            let inner_addr = self.b.binop_imm(SsaBinOp::Add, addr, poff);
+            let inner_ok = self.emit_tag_matches(inner_addr, matched, target);
+            self.b.store_local(ok_slot, inner_ok, StoreKind::I64);
+            self.b.jmp(done_bb);
+            self.b.switch_to(done_bb);
+            return self.b.load_local(ok_slot, LoadKind::I64);
+        }
+        outer_ok
     }
 
     fn lower_type_assert(&mut self, loc: Loc, value: &HirExpr, target: TypeId) -> EvalVal {
@@ -1021,40 +1086,57 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             {
                 let v = self.lower_expr(value);
                 let ptr = self.as_scalar(v);
-                let tag_val = self.b.load(ptr, LoadKind::U32);
                 let want = match self.ts().get(self.ts().dealias(target)).kind {
                     TyKind::Pointer { referent: r2, .. } => r2,
                     _ => target,
                 };
-                let ok = self.emit_tag_matches(tag_val, referent, want);
+                let ok = self.emit_tag_matches(ptr, referent, want);
                 self.emit_assert_cond_fixed(loc, ok, FixedAbort::TypeAssertion);
                 if abi::is_zero_sized(self.ts(), target) {
                     EvalVal::Void
-                } else if matches!(
-                    self.ts().get(self.ts().dealias(want)).kind,
-                    TyKind::Tagged(_)
-                ) {
-                    EvalVal::Scalar(ptr)
                 } else {
-                    let matched = self
-                        .ts()
-                        .tagged_select_subtype(referent, want, false)
-                        .or_else(|| self.ts().tagged_select_subtype(referent, want, true))
-                        .unwrap_or(want);
-                    let poff = self.ts().tagged_payload_offset(matched) as i64;
-                    EvalVal::Scalar(self.b.binop_imm(SsaBinOp::Add, ptr, poff))
+                    EvalVal::Scalar(self.tagged_member_ptr(ptr, referent, want))
                 }
             }
             TyKind::Tagged(_) => {
                 let v = self.lower_expr(value);
                 let addr = self.materialize_addr(v, value.ty);
-                let tag_val = self.b.load(addr, LoadKind::U32);
-                let ok = self.emit_tag_matches(tag_val, value.ty, target);
+                let ok = self.emit_tag_matches(addr, value.ty, target);
                 self.emit_assert_cond_fixed(loc, ok, FixedAbort::TypeAssertion);
                 self.extract_tagged_value(addr, value.ty, target)
             }
             _ => self.lower_expr(value),
         }
+    }
+
+    pub(crate) fn tagged_member_ptr(
+        &mut self,
+        addr: ValueId,
+        from_tagged: TypeId,
+        want: TypeId,
+    ) -> ValueId {
+        if let Some(m) = self.ts().tagged_direct_member(from_tagged, want) {
+            let poff = self.ts().tagged_payload_offset(m) as i64;
+            return self.b.binop_imm(SsaBinOp::Add, addr, poff);
+        }
+        let wd = self.ts().dealias(want);
+        if self.ts().tagged_subset_compat(from_tagged, want)
+            && matches!(self.ts().get(wd).kind, TyKind::Tagged(_))
+        {
+            return addr;
+        }
+        let matched = self
+            .ts()
+            .tagged_select_subtype(from_tagged, want, false)
+            .or_else(|| self.ts().tagged_select_subtype(from_tagged, want, true))
+            .unwrap_or(want);
+        let poff = self.ts().tagged_payload_offset(matched) as i64;
+        let paddr = self.b.binop_imm(SsaBinOp::Add, addr, poff);
+        let md = self.ts().dealias(matched);
+        if md != wd && matches!(self.ts().get(md).kind, TyKind::Tagged(_)) {
+            return self.tagged_member_ptr(paddr, matched, want);
+        }
+        paddr
     }
 
     pub(crate) fn extract_tagged_value(
@@ -1066,8 +1148,15 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if abi::is_zero_sized(self.ts(), target) {
             return EvalVal::Void;
         }
+        if let Some(matched) = self.ts().tagged_direct_member(from_tagged, target) {
+            let poff = self.ts().tagged_payload_offset(matched);
+            let paddr = self.b.binop_imm(SsaBinOp::Add, addr, poff as i64);
+            return self.read_val_from_addr(paddr, target);
+        }
         let td = self.ts().dealias(target);
-        if matches!(self.ts().get(td).kind, TyKind::Tagged(_)) {
+        if self.ts().tagged_subset_compat(from_tagged, target)
+            && matches!(self.ts().get(td).kind, TyKind::Tagged(_))
+        {
             return self.copy_tagged_to_tagged(addr, from_tagged, target);
         }
         let matched = self
@@ -1077,10 +1166,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             .unwrap_or(target);
         let poff = self.ts().tagged_payload_offset(matched);
         let paddr = self.b.binop_imm(SsaBinOp::Add, addr, poff as i64);
+        let md = self.ts().dealias(matched);
+        if md != td && matches!(self.ts().get(md).kind, TyKind::Tagged(_)) {
+            return self.extract_tagged_value(paddr, matched, target);
+        }
         self.read_val_from_addr(paddr, target)
     }
 
-    fn copy_tagged_to_tagged(
+    pub(crate) fn copy_tagged_to_tagged(
         &mut self,
         src_addr: ValueId,
         src_ty: TypeId,
@@ -1149,7 +1242,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         // Cast into tagged union.
         if matches!(self.ts().get(to_d).kind, TyKind::Tagged(_)) {
-            if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
+            let direct_member = self.ts().tagged_direct_member(target, from_ty);
+            if direct_member.is_none()
+                && matches!(self.ts().get(from_d).kind, TyKind::Tagged(_))
+                && (self.ts().tagged_subset_compat(target, from_ty)
+                    || self.ts().tagged_subset_compat(from_ty, target))
+            {
                 let v = self.lower_expr(value);
                 if !self.b.is_block_open() {
                     return EvalVal::Void;
@@ -1157,9 +1255,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let addr = self.materialize_addr(v, from_ty);
                 return self.copy_tagged_to_tagged(addr, from_ty, target);
             }
-            let matched = self
-                .ts()
-                .tagged_select_subtype(target, from_ty, true)
+            let matched = direct_member
+                .or_else(|| self.ts().tagged_select_subtype(target, from_ty, true))
                 .unwrap_or(from_ty);
             let v = if self.ts().dealias(matched) != from_d {
                 self.lower_value_cast(value, matched)
@@ -2108,13 +2205,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let res = self
             .b
             .intrinsic(Intrinsic::VaArg as i64, vec![ap_addr, packed]);
-        if is_agg {
-            EvalVal::Addr(res)
-        } else if abi::is_f32(self.ts(), ty) {
-            EvalVal::Scalar(self.b.mark_f32(res))
-        } else {
-            EvalVal::Scalar(self.normalize_scalar(res, ty))
-        }
+        // `Intrinsic::VaArg` returns a pointer to the argument slot; load scalar or
+        // return address for aggregates.
+        self.read_val_from_addr(res, ty)
     }
 
     pub(crate) fn emit_assert_cond_fixed(&mut self, loc: Loc, cond: ValueId, code: FixedAbort) {

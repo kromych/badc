@@ -236,6 +236,11 @@ impl Checker {
                     return self.err(ap.loc, "vaarg first argument must be valist");
                 }
                 let tid = self.resolve_type(ty)?;
+                if self.types.size_of(tid) == SIZE_UNDEFINED
+                    || self.types.dealias(tid) == TypeId::NEVER
+                {
+                    return self.err(ty.loc, "vaarg type must have defined size");
+                }
                 Ok(HirExpr {
                     loc,
                     ty: tid,
@@ -420,8 +425,22 @@ impl Checker {
         expand: bool,
         hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
-        let elem_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => Some(elem),
+        let elem_hint = hint.and_then(|h| match &self.types.get(self.types.dealias(h)).kind {
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => Some(*elem),
+            TyKind::Tagged(ms) => {
+                let mut found: Option<TypeId> = None;
+                for &m in ms {
+                    if let TyKind::Array { elem, .. } | TyKind::Slice(elem) =
+                        self.types.get(self.types.dealias(m)).kind
+                    {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(elem);
+                    }
+                }
+                found
+            }
             _ => None,
         });
         if elems.is_empty() {
@@ -458,6 +477,13 @@ impl Checker {
                 self.types.default_concrete(acc)
             }
         };
+        if elem_ty == TypeId::NULL
+            || self.types.dealias(elem_ty) == TypeId::NEVER
+            || self.types.size_of(elem_ty) == 0
+            || self.types.size_of(elem_ty) == SIZE_UNDEFINED
+        {
+            return self.err(loc, "invalid array element type");
+        }
         for item in &mut checked {
             self.coerce_in_place(item, elem_ty)?;
         }
@@ -468,6 +494,9 @@ impl Checker {
             ArrayKind::Bounded(n)
         };
         let arr_ty = self.types.mk_array(elem_ty, arr_kind);
+        if self.types.layout_overflows(arr_ty) {
+            return self.err(loc, "type is too big");
+        }
         Ok(HirExpr {
             loc,
             ty: arr_ty,
@@ -520,11 +549,20 @@ impl Checker {
                 self.coerce_in_place(&mut he, target)?;
             } else {
                 self.lower_flexible_expr(&mut he);
+                if he.ty == TypeId::NULL {
+                    return self.err(e.loc, "cannot infer tuple element type from null");
+                }
+            }
+            if he.ty != TypeId::NEVER && self.types.size_of(he.ty) == SIZE_UNDEFINED {
+                return self.err(e.loc, "tuple element type has undefined size");
             }
             elem_tys.push(he.ty);
             checked.push(he);
         }
         let tup_ty = self.types.mk_tuple(elem_tys);
+        if !diverges && self.types.layout_overflows(tup_ty) {
+            return self.err(loc, "type is too big");
+        }
         let offsets: Vec<u64> = match &self.types.get(tup_ty).kind {
             TyKind::Tuple(ts) => ts.iter().map(|t| t.offset).collect(),
             _ => unreachable!(),
@@ -555,18 +593,21 @@ impl Checker {
                 _ => return self.err(loc, format!("'{}' is not a type", ident.unparse())),
             };
             let deal = self.types.dealias(struct_ty);
-            if !matches!(
-                self.types.get(deal).kind,
-                TyKind::Struct { .. } | TyKind::Union { .. }
-            ) {
+            let is_struct = matches!(self.types.get(deal).kind, TyKind::Struct { .. });
+            if !is_struct && !matches!(self.types.get(deal).kind, TyKind::Union { .. }) {
                 return self.err(
                     loc,
                     format!("'{}' is not a struct or union", ident.unparse()),
                 );
             }
             let mut out = Vec::with_capacity(fields.len());
+            let mut seen_names = alloc::collections::BTreeSet::new();
+            let mut covered_embed_offsets = alloc::collections::BTreeSet::new();
             for f in fields {
                 if let Some(fname) = &f.name {
+                    if !seen_names.insert(fname.clone()) {
+                        return self.err(f.loc, format!("duplicate struct field '{fname}'"));
+                    }
                     let Some((off, fty)) = self.types.find_field(struct_ty, fname) else {
                         return self.err(
                             f.loc,
@@ -588,8 +629,26 @@ impl Checker {
                                 "cannot match embedded field initializer",
                             )
                         })?;
+                    let mut emb_names = Vec::new();
+                    super::ty::collect_struct_field_names(&self.types, val.ty, &mut emb_names);
+                    for en in emb_names {
+                        if !seen_names.insert(en.clone()) {
+                            return self.err(f.loc, format!("duplicate struct field '{en}'"));
+                        }
+                    }
+                    covered_embed_offsets.insert(off);
                     out.push((off, val));
                 }
+            }
+            if is_struct && !undefined {
+                self.check_struct_init_completeness(
+                    loc,
+                    struct_ty,
+                    0,
+                    autofill,
+                    &seen_names,
+                    &covered_embed_offsets,
+                )?;
             }
             let _ = hint;
             return Ok(HirExpr {
@@ -602,10 +661,22 @@ impl Checker {
             });
         }
 
-        // Anonymous struct literal: `struct { a: int = 1, b = 2 }`
+        // Anonymous struct literal: `struct { a: int = 1, b: str = "x" }`
         let mut raw_fields = Vec::with_capacity(fields.len());
         let mut checked = Vec::with_capacity(fields.len());
+        let mut seen_names = alloc::collections::BTreeSet::new();
         for f in fields {
+            if let Some(ref name) = f.name {
+                if f.ty.is_none() {
+                    return self.err(
+                        f.loc,
+                        format!("anonymous struct field '{name}' requires an explicit type"),
+                    );
+                }
+                if name != "_" && !seen_names.insert(name.clone()) {
+                    return self.err(f.loc, format!("duplicate struct member '{name}'"));
+                }
+            }
             let fhint = match &f.ty {
                 Some(t) => Some(self.resolve_type(t)?),
                 None => None,
@@ -618,10 +689,16 @@ impl Checker {
                 }
                 None => self.lower_flexible_expr(&mut val),
             };
+            if self.types.has_undefined_align(fty) {
+                return self.err(f.loc, "struct field has undefined alignment");
+            }
             raw_fields.push((f.name.clone(), fty));
             checked.push(val);
         }
         let sty = self.types.mk_struct(false, raw_fields);
+        if self.types.layout_overflows(sty) {
+            return self.err(loc, "type is too big");
+        }
         let offsets: Vec<u64> = match &self.types.get(sty).kind {
             TyKind::Struct { fields: fls, .. } => fls.iter().map(|f| f.offset).collect(),
             _ => unreachable!(),
@@ -635,6 +712,66 @@ impl Checker {
                 autofill_zero: false,
             },
         })
+    }
+
+    fn check_struct_init_completeness(
+        &self,
+        loc: Loc,
+        struct_ty: TypeId,
+        base_off: u64,
+        autofill: bool,
+        seen_names: &alloc::collections::BTreeSet<String>,
+        covered_embed_offsets: &alloc::collections::BTreeSet<u64>,
+    ) -> HareResult<()> {
+        let TyKind::Struct { fields, .. } =
+            self.types.get(self.types.dealias(struct_ty)).kind.clone()
+        else {
+            return Ok(());
+        };
+        for f in &fields {
+            let abs_off = base_off + f.offset;
+            if let Some(ref name) = f.name {
+                if name == "_" {
+                    if autofill && !self.type_has_default(f.ty) {
+                        return self.err(loc, "struct field '_' has no default value");
+                    }
+                    continue;
+                }
+                if seen_names.contains(name) {
+                    continue;
+                }
+                if !autofill {
+                    return self.err(loc, format!("missing initializer for field '{name}'"));
+                }
+                if !self.type_has_default(f.ty) {
+                    return self.err(
+                        loc,
+                        format!("field '{name}' has no default value for autofill"),
+                    );
+                }
+            } else {
+                if covered_embed_offsets.contains(&abs_off) {
+                    continue;
+                }
+                match self.types.get(self.types.dealias(f.ty)).kind {
+                    TyKind::Struct { .. } => {
+                        self.check_struct_init_completeness(
+                            loc,
+                            f.ty,
+                            abs_off,
+                            autofill,
+                            seen_names,
+                            covered_embed_offsets,
+                        )?;
+                    }
+                    TyKind::Union { .. } => {
+                        // Embedded union members are optional in struct literals in Hare.
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     fn find_embedded_offset(&self, struct_ty: TypeId, target_ty: TypeId) -> Option<u64> {
@@ -772,11 +909,28 @@ impl Checker {
             return self.err(index.loc, "array/slice index must be an integer");
         }
         self.promote_operand_in_place(&mut hidx, TypeId::SIZE)?;
-        let (elem_ty, bounds_checked) = match self.types.get(self.types.dealias(hobj.ty)).kind {
-            TyKind::Slice(e) => (e, true),
-            TyKind::Array { elem, kind } => (elem, !matches!(kind, ArrayKind::Unbounded)),
-            _ => return self.err(loc, "cannot index non-array/slice value"),
-        };
+        let (elem_ty, bounds_checked, arr_len) =
+            match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Slice(e) => (e, true, None),
+                TyKind::Array { elem, kind } => match kind {
+                    ArrayKind::Bounded(n) | ArrayKind::Expandable(n) => (elem, true, Some(n)),
+                    ArrayKind::Unbounded => (elem, false, None),
+                },
+                _ => return self.err(loc, "cannot index non-array/slice value"),
+            };
+        if self.types.size_of(elem_ty) == SIZE_UNDEFINED {
+            return self.err(
+                loc,
+                "cannot index array or slice of undefined-size elements",
+            );
+        }
+        if let Some(n) = arr_len
+            && let Ok(cv) = self.eval_const(&hidx)
+            && let Some(iv) = super::const_to_i128(&cv)
+            && (iv < 0 || (iv as u64) >= n)
+        {
+            return self.err(index.loc, "array index out of bounds");
+        }
         Ok(HirExpr {
             loc,
             ty: elem_ty,
@@ -813,11 +967,20 @@ impl Checker {
         } else {
             hobj
         };
-        let (elem_ty, unbounded) = match self.types.get(self.types.dealias(hobj.ty)).kind {
-            TyKind::Slice(e) => (e, false),
-            TyKind::Array { elem, kind } => (elem, matches!(kind, ArrayKind::Unbounded)),
+        let (elem_ty, unbounded, arr_len) = match self.types.get(self.types.dealias(hobj.ty)).kind {
+            TyKind::Slice(e) => (e, false, None),
+            TyKind::Array { elem, kind } => match kind {
+                ArrayKind::Unbounded => (elem, true, None),
+                ArrayKind::Bounded(n) | ArrayKind::Expandable(n) => (elem, false, Some(n)),
+            },
             _ => return self.err(loc, "cannot slice non-array/slice value"),
         };
+        if start.is_some() && self.types.size_of(elem_ty) == SIZE_UNDEFINED {
+            return self.err(
+                loc,
+                "cannot use start index on slice of undefined-size elements",
+            );
+        }
         if unbounded && end.is_none() {
             return self.err(loc, "slicing an unbounded array requires an end index");
         }
@@ -843,6 +1006,31 @@ impl Checker {
             }
             None => None,
         };
+        let s_const = hstart
+            .as_deref()
+            .and_then(|e| self.eval_const(e).ok())
+            .and_then(|v| super::const_to_i128(&v));
+        let e_const = hend
+            .as_deref()
+            .and_then(|e| self.eval_const(e).ok())
+            .and_then(|v| super::const_to_i128(&v));
+        if let (Some(sv), Some(ev)) = (s_const, e_const)
+            && sv > ev
+        {
+            return self.err(loc, "slice start index exceeds end index");
+        }
+        if let Some(n) = arr_len {
+            if let Some(sv) = s_const
+                && (sv < 0 || (sv as u64) > n)
+            {
+                return self.err(loc, "slice start index out of bounds");
+            }
+            if let Some(ev) = e_const
+                && (ev < 0 || (ev as u64) > n)
+            {
+                return self.err(loc, "slice end index out of bounds");
+            }
+        }
         let slice_ty = self.types.mk_slice(elem_ty);
         Ok(HirExpr {
             loc,
@@ -865,13 +1053,44 @@ impl Checker {
     ) -> HareResult<HirExpr> {
         match op {
             UnOp::Addr => {
-                let op_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
-                    TyKind::Pointer { referent, .. } => Some(referent),
-                    TyKind::Slice(_) => Some(h),
-                    _ => None,
+                let ptr_hint =
+                    hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
+                        TyKind::Pointer { referent, .. }
+                            if self.types.dealias(referent) != TypeId::OPAQUE =>
+                        {
+                            Some(referent)
+                        }
+                        _ => None,
+                    });
+                let op_hint = ptr_hint.or_else(|| {
+                    hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
+                        TyKind::Slice(_) => Some(h),
+                        _ => None,
+                    })
                 });
                 let mut hop = self.check_expr(operand, op_hint)?;
-                self.lower_flexible_expr(&mut hop);
+                if let Some(ph) = ptr_hint {
+                    if self.types.is_flexible(hop.ty) {
+                        if let Some(promoted) = self.types.promote_flexible(hop.ty, ph) {
+                            self.retype_flexible(&mut hop, promoted)?;
+                        } else {
+                            self.lower_flexible_expr(&mut hop);
+                        }
+                    } else if self.types.dealias(hop.ty) == self.types.dealias(ph) {
+                        hop.ty = ph;
+                    }
+                } else {
+                    self.lower_flexible_expr(&mut hop);
+                }
+                if hop.ty == TypeId::NULL
+                    || self.types.dealias(hop.ty) == TypeId::NEVER
+                    || self.types.size_of(hop.ty) == 0
+                {
+                    return self.err(
+                        loc,
+                        "cannot take address of zero-sized, null, or never value",
+                    );
+                }
                 let pty = self.types.mk_pointer(hop.ty, false);
                 Ok(HirExpr {
                     loc,
@@ -1109,6 +1328,30 @@ impl Checker {
                 ),
             );
         };
+        let cd = self.types.dealias(common);
+        let is_int_op = matches!(
+            op,
+            BinOp::Mod | BinOp::Band | BinOp::Bor | BinOp::Bxor | BinOp::Shl | BinOp::Shr
+        );
+        let c_ok = if is_int_op {
+            self.types.is_integer(cd)
+        } else {
+            self.types.is_numeric(cd)
+                || (matches!(op, BinOp::Eq | BinOp::Ne)
+                    && matches!(
+                        self.types.get(cd).kind,
+                        TyKind::Prim(ast::PrimType::Rune) | TyKind::Rconst(_)
+                    ))
+        };
+        if !c_ok {
+            return self.err(
+                loc,
+                format!(
+                    "invalid operand type '{}' for binary operator",
+                    self.types.format_type(common)
+                ),
+            );
+        }
         if is_cmp && self.types.is_flexible(common) {
             common = self.types.default_concrete(common);
         }
@@ -1202,69 +1445,7 @@ impl Checker {
                 })
             }
             CastKind::Assert | CastKind::Test => {
-                let from_d = self.types.dealias(hval.ty);
-                let ok = match self.types.get(from_d).kind {
-                    TyKind::Tagged(_) => {
-                        self.types
-                            .tagged_select_subtype(hval.ty, target, false)
-                            .is_some()
-                            || self
-                                .types
-                                .tagged_select_subtype(hval.ty, target, true)
-                                .is_some()
-                            || self.types.tagged_subset_compat(hval.ty, target)
-                    }
-                    TyKind::Pointer {
-                        nullable: true,
-                        referent,
-                    } => {
-                        let td = self.types.dealias(target);
-                        td == TypeId::NULL
-                            || matches!(
-                                self.types.get(td).kind,
-                                TyKind::Pointer { nullable: false, referent: r2 }
-                                if self.types.dealias(r2) == self.types.dealias(referent)
-                            )
-                    }
-                    TyKind::Pointer {
-                        nullable: false,
-                        referent,
-                    } if matches!(
-                        self.types.get(self.types.dealias(referent)).kind,
-                        TyKind::Tagged(_)
-                    ) =>
-                    {
-                        let td = self.types.dealias(target);
-                        if self.types.size_of(td) == 0 {
-                            self.types
-                                .tagged_select_subtype(referent, target, false)
-                                .is_some()
-                                || self
-                                    .types
-                                    .tagged_select_subtype(referent, target, true)
-                                    .is_some()
-                        } else if let TyKind::Pointer {
-                            nullable: false,
-                            referent: r2,
-                        } = self.types.get(td).kind
-                        {
-                            self.types.dealias(r2) == self.types.dealias(referent)
-                                || self
-                                    .types
-                                    .tagged_select_subtype(referent, r2, false)
-                                    .is_some()
-                                || self
-                                    .types
-                                    .tagged_select_subtype(referent, r2, true)
-                                    .is_some()
-                                || self.types.tagged_subset_compat(referent, r2)
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                };
-                if !ok {
+                if !self.is_valid_type_test(hval.ty, target) {
                     return self.err(
                         loc,
                         format!(
@@ -1331,7 +1512,20 @@ impl Checker {
                 "cannot use error propagation on type with no error members",
             );
         }
+        if oks.is_empty() {
+            return self.err(
+                loc,
+                "cannot use error propagation/assertion on type with no non-error members",
+            );
+        }
         if !abort {
+            if self
+                .scopes
+                .iter()
+                .any(|s| s.kind == super::ControlScopeKind::Defer)
+            {
+                return self.err(loc, "cannot use error propagation in defer expression");
+            }
             for &e in &errs {
                 if !self.types.is_assignable(self.cur_ret_ty, e) {
                     return self.err(
@@ -1617,7 +1811,18 @@ impl Checker {
         hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
         let unwrapped_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
-            TyKind::Tagged(ref ms) => ms.iter().copied().find(|&m| m != TypeId::NOMEM),
+            TyKind::Tagged(ref ms) => {
+                let mut found = None;
+                for &m in ms {
+                    if m != TypeId::NOMEM {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(m);
+                    }
+                }
+                found
+            }
             _ => Some(h),
         });
         let nomem_err = TypeId::NOMEM;
@@ -1632,12 +1837,43 @@ impl Checker {
                     None => (None, None),
                 };
                 let mut hinit = self.check_expr(init, obj_hint)?;
-                let elem_ty = match exact_target {
-                    Some(t) => {
+                let elem_ty = if hinit.ty == TypeId::UNDEFINED {
+                    let Some(t) = exact_target else {
+                        return self.err(loc, "cannot infer @undefined type without type hint");
+                    };
+                    hinit.ty = t;
+                    t
+                } else if matches!(
+                    self.types.get(self.types.dealias(hinit.ty)).kind,
+                    TyKind::Array {
+                        kind: ArrayKind::Expandable(_),
+                        ..
+                    }
+                ) {
+                    let Some(t) = exact_target else {
+                        return self.err(
+                            loc,
+                            "cannot infer expandable array length without type hint",
+                        );
+                    };
+                    self.coerce_in_place(&mut hinit, t)?;
+                    t
+                } else if self.types.is_flexible(hinit.ty) {
+                    if let Some(t) = exact_target
+                        && self.types.flexible_fits(t, hinit.ty)
+                    {
                         self.coerce_in_place(&mut hinit, t)?;
                         t
+                    } else {
+                        self.lower_flexible_expr(&mut hinit)
                     }
-                    None => self.lower_flexible_expr(&mut hinit),
+                } else if let Some(t) = exact_target
+                    && self.types.dealias(hinit.ty) == self.types.dealias(t)
+                {
+                    self.coerce_in_place(&mut hinit, t)?;
+                    t
+                } else {
+                    hinit.ty
                 };
                 let ptr_ty = self.types.mk_pointer(elem_ty, false);
                 let res_ty = self.types.mk_tagged(vec![ptr_ty, nomem_err]);
@@ -1655,8 +1891,21 @@ impl Checker {
             AllocKind::Copy => {
                 let mut hinit = self.check_expr(init, unwrapped_hint)?;
                 let elem_ty = match self.types.get(self.types.dealias(hinit.ty)).kind {
-                    TyKind::Slice(e) | TyKind::Array { elem: e, .. } => e,
-                    _ => return self.err(loc, "alloc(x...) requires array or slice"),
+                    TyKind::Slice(e) => e,
+                    TyKind::Array {
+                        elem,
+                        kind: ArrayKind::Bounded(_),
+                    } => elem,
+                    TyKind::Array {
+                        kind: ArrayKind::Expandable(_),
+                        ..
+                    } => {
+                        return self.err(
+                            loc,
+                            "cannot use expandable array with alloc(x...) copy syntax",
+                        );
+                    }
+                    _ => return self.err(loc, "alloc(x...) requires bounded array or slice"),
                 };
                 let slice_ty = self.types.mk_slice(elem_ty);
                 if matches!(
@@ -1716,6 +1965,11 @@ impl Checker {
         ) {
             return self.err(loc, "free() requires a pointer, slice, or string");
         }
+        if let Some(sref) = Self::slice_ref_of(&h)
+            && self.active_iter_slices.contains(&sref)
+        {
+            return self.err(loc, "cannot free slice while iterating over it");
+        }
         Ok(HirExpr {
             loc,
             ty: TypeId::VOID,
@@ -1765,6 +2019,17 @@ impl Checker {
         let TyKind::Slice(elem_ty) = self.types.get(self.types.dealias(hobj.ty)).kind else {
             return self.err(loc, "append/insert target must be a slice");
         };
+        if self.types.size_of(elem_ty) == SIZE_UNDEFINED {
+            return self.err(
+                loc,
+                "cannot append/insert into slice of undefined-size elements",
+            );
+        }
+        if let Some(sref) = Self::slice_ref_of(&hobj)
+            && self.active_iter_slices.contains(&sref)
+        {
+            return self.err(loc, "cannot modify slice while iterating over it");
+        }
         let val_hint = if is_multi || length.is_some() {
             Some(self.types.mk_slice(elem_ty))
         } else {
@@ -1773,13 +2038,37 @@ impl Checker {
         let mut hval = self.check_expr(value, val_hint)?;
         if is_multi {
             let slice_ty = self.types.mk_slice(elem_ty);
-            if matches!(
+            if !matches!(
                 self.types.get(self.types.dealias(hval.ty)).kind,
-                TyKind::Array { .. }
+                TyKind::Slice(_)
+                    | TyKind::Array {
+                        kind: ArrayKind::Bounded(_),
+                        ..
+                    }
             ) {
-                self.coerce_in_place(&mut hval, slice_ty)?;
+                return self.err(
+                    value.loc,
+                    "append/insert with '...' requires a bounded array or slice",
+                );
             }
-        } else if length.is_none() {
+            self.coerce_in_place(&mut hval, slice_ty)?;
+        } else if length.is_some() {
+            let TyKind::Array {
+                elem: ve,
+                kind: ArrayKind::Expandable(_),
+            } = self.types.get(self.types.dealias(hval.ty)).kind
+            else {
+                return self.err(
+                    value.loc,
+                    "append/insert with length requires an expandable array literal",
+                );
+            };
+            if self.types.strip_error(ve) != self.types.strip_error(elem_ty)
+                && !self.types.is_assignable(elem_ty, ve)
+            {
+                return self.err(value.loc, "incompatible element type in append/insert");
+            }
+        } else {
             self.coerce_in_place(&mut hval, elem_ty)?;
         }
         let hlen = match length {
@@ -1818,14 +2107,25 @@ impl Checker {
 
     fn check_delete(&mut self, loc: Loc, expr: &ast::Expr, is_static: bool) -> HareResult<HirExpr> {
         let hexpr = self.check_expr(expr, None)?;
-        if !matches!(
-            hexpr.kind,
-            HirExprKind::Index { .. } | HirExprKind::Slice { .. }
-        ) {
-            return self.err(
-                loc,
-                "delete() requires a slice indexing or slicing expression",
-            );
+        let slice_obj = match &hexpr.kind {
+            HirExprKind::Index { obj, .. } | HirExprKind::Slice { obj, .. } => obj,
+            _ => {
+                return self.err(
+                    loc,
+                    "delete() requires a slice indexing or slicing expression",
+                );
+            }
+        };
+        let TyKind::Slice(elem_ty) = self.types.get(self.types.dealias(slice_obj.ty)).kind else {
+            return self.err(loc, "delete() target must be a slice");
+        };
+        if self.types.size_of(elem_ty) == SIZE_UNDEFINED {
+            return self.err(loc, "cannot delete from slice of undefined-size elements");
+        }
+        if let Some(sref) = Self::slice_ref_of(slice_obj)
+            && self.active_iter_slices.contains(&sref)
+        {
+            return self.err(loc, "cannot delete from slice while iterating over it");
         }
         Ok(HirExpr {
             loc,
@@ -1944,7 +2244,14 @@ impl Checker {
             if matches!(self.types.get(td).kind, TyKind::Tagged(_))
                 && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty, true)
             {
-                self.retype_flexible(expr, sub)?;
+                if matches!(
+                    self.types.get(self.types.dealias(sub)).kind,
+                    TyKind::Tagged(_)
+                ) {
+                    self.coerce_in_place(expr, sub)?;
+                } else {
+                    self.retype_flexible(expr, sub)?;
+                }
                 let inner = expr.clone();
                 *expr = HirExpr {
                     loc: inner.loc,
@@ -2005,28 +2312,5 @@ impl Checker {
             expr.ty = target;
         }
         Ok(())
-    }
-
-    pub(crate) fn coerce_binding_type(
-        &mut self,
-        declared: TypeId,
-        init: &mut HirExpr,
-    ) -> HareResult<TypeId> {
-        // Contextual `[_]T` represented as ArrayKind::Unbounded in binding context
-        if let TyKind::Array {
-            elem,
-            kind: ArrayKind::Unbounded,
-        } = self.types.get(self.types.dealias(declared)).kind
-            && let TyKind::Array {
-                kind: ArrayKind::Bounded(n),
-                ..
-            } = self.types.get(self.types.dealias(init.ty)).kind
-        {
-            let concrete = self.types.mk_array(elem, ArrayKind::Bounded(n));
-            self.coerce_in_place(init, concrete)?;
-            return Ok(concrete);
-        }
-        self.coerce_in_place(init, declared)?;
-        Ok(declared)
     }
 }

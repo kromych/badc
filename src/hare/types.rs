@@ -237,11 +237,20 @@ fn hash_const_val(mut h: u32, v: &ConstVal) -> u32 {
     }
 }
 
-pub fn align_up(val: u64, align: u64) -> u64 {
+pub fn checked_align_up(val: u64, align: u64) -> Option<u64> {
     if align <= 1 {
-        return val;
+        return Some(val);
     }
-    val.div_ceil(align) * align
+    let rem = val % align;
+    if rem == 0 {
+        Some(val)
+    } else {
+        val.checked_add(align - rem)
+    }
+}
+
+pub fn align_up(val: u64, align: u64) -> u64 {
+    checked_align_up(val, align).unwrap_or(SIZE_UNDEFINED)
 }
 
 impl TypeStore {
@@ -255,15 +264,17 @@ impl TypeStore {
             Target::LinuxAarch64 => 32,
             Target::MacOSAarch64 | Target::WindowsX64 | Target::WindowsAarch64 => 8,
         };
+        // Storage discriminant numbers match upstream harec `enum type_storage`
+        // so tagged-union type hashes are ABI-identical (with `void` hashing to 0).
         let builtins: &[(TyKind, u64, u64, u8)] = &[
             (TyKind::Prim(PrimType::Bool), 1, 1, 0),
             (TyKind::Prim(PrimType::Done), 0, 0, 1),
             (TyKind::Prim(PrimType::F32), 4, 4, 2),
             (TyKind::Prim(PrimType::F64), 8, 8, 3),
-            (TyKind::Prim(PrimType::I8), 1, 1, 4),
-            (TyKind::Prim(PrimType::I16), 2, 2, 5),
-            (TyKind::Prim(PrimType::I32), 4, 4, 6),
-            (TyKind::Prim(PrimType::I64), 8, 8, 7),
+            (TyKind::Prim(PrimType::I8), 1, 1, 7),
+            (TyKind::Prim(PrimType::I16), 2, 2, 4),
+            (TyKind::Prim(PrimType::I32), 4, 4, 5),
+            (TyKind::Prim(PrimType::I64), 8, 8, 6),
             (TyKind::Prim(PrimType::Int), 4, 4, 8),
             (TyKind::Prim(PrimType::Never), 0, 0, 9),
             (TyKind::Prim(PrimType::Nomem), 0, 0, 10),
@@ -272,23 +283,28 @@ impl TypeStore {
             (TyKind::Prim(PrimType::Rune), 4, 4, 13),
             (TyKind::Prim(PrimType::Size), 8, 8, 14),
             (TyKind::Prim(PrimType::Str), 24, 8, 15),
-            (TyKind::Prim(PrimType::U8), 1, 1, 16),
-            (TyKind::Prim(PrimType::U16), 2, 2, 17),
-            (TyKind::Prim(PrimType::U32), 4, 4, 18),
-            (TyKind::Prim(PrimType::U64), 8, 8, 19),
+            (TyKind::Prim(PrimType::U8), 1, 1, 19),
+            (TyKind::Prim(PrimType::U16), 2, 2, 16),
+            (TyKind::Prim(PrimType::U32), 4, 4, 17),
+            (TyKind::Prim(PrimType::U64), 8, 8, 18),
             (TyKind::Prim(PrimType::Uint), 4, 4, 20),
             (TyKind::Prim(PrimType::Uintptr), 8, 8, 21),
-            (TyKind::Prim(PrimType::Void), 0, 0, 22),
-            (TyKind::Prim(PrimType::Valist), valist_sz, 8, 23),
-            (TyKind::Undefined, 0, 0, 24),
-            (TyKind::Invalid, 0, 0, 25),
+            (TyKind::Prim(PrimType::Void), 0, 0, 23),
+            (TyKind::Prim(PrimType::Valist), valist_sz, 8, 34),
+            (TyKind::Undefined, 0, 0, 22),
+            (TyKind::Invalid, 0, 0, 39),
         ];
         for (kind, size, align, tag) in builtins {
+            let hash = if matches!(kind, TyKind::Prim(PrimType::Void)) {
+                0
+            } else {
+                fnv1a_byte(FNV_INIT, *tag)
+            };
             s.entries.push(TyEntry {
                 kind: kind.clone(),
                 size: *size,
                 align: *align,
-                hash: fnv1a_byte(FNV_INIT, *tag),
+                hash,
             });
         }
         s
@@ -360,7 +376,7 @@ impl TypeStore {
     }
 
     pub fn mk_alias(&mut self, ident: Ident, exported: bool) -> TypeId {
-        let hash = fnv1a_ident(fnv1a_byte(FNV_INIT, 36), &ident);
+        let hash = fnv1a_ident(fnv1a_byte(FNV_INIT, 24), &ident);
         self.push(TyEntry {
             kind: TyKind::Alias {
                 ident,
@@ -404,7 +420,7 @@ impl TypeStore {
     ) -> TypeId {
         let sz = self.size_of(storage);
         let al = self.align_of(storage);
-        let h0 = fnv1a_u32(fnv1a_byte(FNV_INIT, 38), self.hash_of(storage));
+        let h0 = fnv1a_u32(fnv1a_byte(FNV_INIT, 26), self.hash_of(storage));
         let hash = fnv1a_ident(h0, &ident);
         self.push(TyEntry {
             kind: TyKind::Enum {
@@ -425,20 +441,20 @@ impl TypeStore {
         }
         let sz = self.size_of(inner);
         let al = self.align_of(inner);
-        let hash = fnv1a_u32(fnv1a_byte(FNV_INIT, 50), self.hash_of(inner));
+        let hash = fnv1a_u32(fnv1a_byte(FNV_INIT, 38), self.hash_of(inner));
         self.intern_structural(TyKind::Error(inner), sz, al, hash)
     }
 
     pub fn mk_pointer(&mut self, referent: TypeId, nullable: bool) -> TypeId {
         let h = fnv1a_u32(
-            fnv1a_byte(fnv1a_byte(FNV_INIT, 40), u8::from(nullable)),
+            fnv1a_byte(fnv1a_byte(FNV_INIT, 28), u8::from(nullable)),
             self.hash_of(referent),
         );
         self.intern_structural(TyKind::Pointer { nullable, referent }, 8, 8, h)
     }
 
     pub fn mk_slice(&mut self, elem: TypeId) -> TypeId {
-        let h = fnv1a_u32(fnv1a_byte(FNV_INIT, 41), self.hash_of(elem));
+        let h = fnv1a_u32(fnv1a_byte(FNV_INIT, 29), self.hash_of(elem));
         self.intern_structural(TyKind::Slice(elem), 24, 8, h)
     }
 
@@ -464,7 +480,7 @@ impl TypeStore {
                 (sz, n, 2u32)
             }
         };
-        let mut h = fnv1a_byte(FNV_INIT, 37);
+        let mut h = fnv1a_byte(FNV_INIT, 25);
         h = fnv1a_u32(h, self.hash_of(elem));
         h = fnv1a_u64(h, len_val);
         h = fnv1a_u32(h, ktag);
@@ -495,7 +511,7 @@ impl TypeStore {
                 size: fsz,
             });
             if !undefined {
-                off += fsz;
+                off = off.saturating_add(fsz);
             }
         }
         let align = if packed {
@@ -514,7 +530,7 @@ impl TypeStore {
         } else {
             off
         };
-        let mut h = fnv1a_byte(FNV_INIT, 42);
+        let mut h = fnv1a_byte(FNV_INIT, 30);
         h = fnv1a_byte(h, u8::from(packed));
         for f in &fields {
             if let Some(n) = &f.name {
@@ -554,7 +570,7 @@ impl TypeStore {
         } else {
             align_up(max_size, max_align)
         };
-        let mut h = fnv1a_byte(FNV_INIT, 45);
+        let mut h = fnv1a_byte(FNV_INIT, 33);
         for f in &fields {
             if let Some(n) = &f.name {
                 h = fnv1a_str(h, n);
@@ -583,7 +599,7 @@ impl TypeStore {
             }
             items.push(TupleElem { ty, offset: off });
             if !undefined {
-                off += fsz;
+                off = off.saturating_add(fsz);
             }
         }
         let size = if undefined {
@@ -591,7 +607,7 @@ impl TypeStore {
         } else {
             align_up(off, max_align)
         };
-        let mut h = fnv1a_byte(FNV_INIT, 44);
+        let mut h = fnv1a_byte(FNV_INIT, 32);
         for it in &items {
             h = fnv1a_u32(h, self.hash_of(it.ty));
         }
@@ -609,6 +625,7 @@ impl TypeStore {
             return flat[0];
         }
         let mut max_payload_align = 0u64;
+        let mut max_end = 0u64;
         let mut max_payload_size = 0u64;
         let mut undefined = false;
         for &m in &flat {
@@ -616,8 +633,14 @@ impl TypeStore {
             let al = self.align_of(m);
             if sz == SIZE_UNDEFINED {
                 undefined = true;
-            } else if sz > max_payload_size {
-                max_payload_size = sz;
+            } else {
+                if sz > max_payload_size {
+                    max_payload_size = sz;
+                }
+                let end = align_up(4, al.max(1)).saturating_add(sz);
+                if end > max_end {
+                    max_end = end;
+                }
             }
             if al > max_payload_align {
                 max_payload_align = al;
@@ -629,10 +652,9 @@ impl TypeStore {
         } else if max_payload_size == 0 {
             4
         } else {
-            let payload_off = align_up(4, max_payload_align.max(1));
-            align_up(payload_off + max_payload_size, align)
+            align_up(max_end, align)
         };
-        let mut h = fnv1a_byte(FNV_INIT, 43);
+        let mut h = fnv1a_byte(FNV_INIT, 31);
         for &m in &flat {
             h = fnv1a_u32(h, self.hash_of(m));
         }
@@ -650,7 +672,7 @@ impl TypeStore {
     }
 
     pub fn mk_func(&mut self, sig: FuncSig) -> TypeId {
-        let mut h = fnv1a_byte(FNV_INIT, 39);
+        let mut h = fnv1a_byte(FNV_INIT, 27);
         h = fnv1a_u32(h, self.hash_of(sig.result));
         h = fnv1a_byte(h, sig.variadism as u8);
         for p in &sig.params {
@@ -668,7 +690,7 @@ impl TypeStore {
             kind: TyKind::IconConst { min, max },
             size: 0,
             align: 0,
-            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 48), id),
+            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 36), id),
         })
     }
 
@@ -678,7 +700,7 @@ impl TypeStore {
             kind: TyKind::Fconst,
             size: 0,
             align: 0,
-            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 47), id),
+            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 35), id),
         })
     }
 
@@ -688,7 +710,7 @@ impl TypeStore {
             kind: TyKind::Rconst(ch),
             size: 0,
             align: 0,
-            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 49), id),
+            hash: fnv1a_u32(fnv1a_byte(FNV_INIT, 37), id),
         })
     }
 
@@ -913,6 +935,27 @@ impl TypeStore {
         sub.iter().all(|m| sup.contains(m))
     }
 
+    /// Return the direct member of `tagged` matching `target` (exact match first,
+    /// then unambiguous error-stripped match).
+    pub fn tagged_direct_member(&self, tagged: TypeId, target: TypeId) -> Option<TypeId> {
+        let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
+            return None;
+        };
+        if let Some(&m) = members.iter().find(|&&m| m == target) {
+            return Some(m);
+        }
+        let mut found = None;
+        for &m in members {
+            if self.strip_error(m) == self.strip_error(target) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(m);
+            }
+        }
+        found
+    }
+
     pub fn tagged_select_subtype(
         &self,
         tagged: TypeId,
@@ -922,53 +965,33 @@ impl TypeStore {
         let TyKind::Tagged(members) = &self.get(self.dealias(tagged)).kind else {
             return None;
         };
-        // Exact match first
+        let mut nassign = 0usize;
+        let mut selected = None;
         for &m in members {
             if m == subtype {
                 return Some(m);
             }
-            if strip && self.strip_error(m) == self.strip_error(subtype) {
-                return Some(m);
-            }
-        }
-        // Dealiased match if unambiguous
-        let mut found = None;
-        for &m in members {
-            let eq = if strip {
-                self.dealias(m) == self.dealias(subtype)
-            } else {
-                self.dealias_keep_error(m) == self.dealias_keep_error(subtype)
-            };
-            if eq {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(m);
-            }
-        }
-        if found.is_some() {
-            return found;
-        }
-        // Assignable match if unique
-        let mut found = None;
-        let mut ambig = false;
-        for &m in members {
             if self.is_assignable(m, subtype) {
-                if found.is_some() {
-                    ambig = true;
-                    break;
-                }
-                found = Some(m);
+                selected = Some(m);
+                nassign += 1;
             }
         }
-        if ambig && self.is_flexible(subtype) {
+        if strip {
+            let stripped = self.strip_error(subtype);
+            for &m in members {
+                if self.strip_error(m) == stripped {
+                    return Some(m);
+                }
+            }
+        }
+        if nassign == 1 {
+            return selected;
+        }
+        if nassign > 1 && self.is_flexible(subtype) {
             let def = self.default_concrete(subtype);
             return self.tagged_select_subtype(tagged, def, strip);
         }
-        if ambig {
-            return None;
-        }
-        found
+        None
     }
 
     pub fn is_assignable(&self, to_orig: TypeId, from_orig: TypeId) -> bool {
@@ -1060,13 +1083,26 @@ impl TypeStore {
                 if self.struct_subtype(to_sec, from_sec) {
                     return true;
                 }
-                if self.dealias(to_sec) == TypeId::OPAQUE {
+                if to_sec == TypeId::OPAQUE {
                     return true;
                 }
-                if matches!(self.get(self.dealias(to_sec)).kind, TyKind::Array { .. }) {
-                    return self.is_assignable(to_sec, from_sec);
+                if let (
+                    &TyKind::Array { elem: te, kind: tk },
+                    &TyKind::Array { elem: fe, kind: fk },
+                ) = (
+                    &self.get(self.dealias(to_sec)).kind,
+                    &self.get(self.dealias(from_sec)).kind,
+                ) {
+                    let elem_ok = self.strip_error(te) == self.strip_error(fe);
+                    let len_ok = match (tk, fk) {
+                        (ArrayKind::Unbounded, _) => true,
+                        (ArrayKind::Bounded(tn), ArrayKind::Bounded(fn_)) => tn == fn_,
+                        (ArrayKind::Bounded(tn), ArrayKind::Expandable(fn_)) => tn >= fn_,
+                        _ => false,
+                    };
+                    return elem_ok && len_ok;
                 }
-                to_sec == from_sec || self.dealias(to_sec) == self.dealias(from_sec)
+                to_sec == from_sec
             }
             _ => false,
         }
@@ -1095,7 +1131,7 @@ impl TypeStore {
         };
         let te = self.strip_error(to_elem);
         let fe = self.strip_error(from_elem);
-        self.dealias(te) == TypeId::OPAQUE || te == fe || self.dealias(te) == self.dealias(fe)
+        te == TypeId::OPAQUE || te == fe || (self.is_flexible(fe) && self.flexible_fits(te, fe))
     }
 
     fn array_assignable(&self, to_elem: TypeId, to_kind: ArrayKind, from: TypeId) -> bool {
@@ -1106,14 +1142,14 @@ impl TypeStore {
         else {
             return false;
         };
-        let same_elem = to_elem == from_elem || self.dealias(to_elem) == self.dealias(from_elem);
+        let same_elem = to_elem == from_elem
+            || (self.is_flexible(from_elem) && self.flexible_fits(to_elem, from_elem));
         if !same_elem {
             return false;
         }
         match (to_kind, from_kind) {
             (ArrayKind::Bounded(tn), ArrayKind::Expandable(fn_)) => tn >= fn_,
             (ArrayKind::Bounded(tn), ArrayKind::Bounded(fn_)) => tn == fn_,
-            (ArrayKind::Unbounded, _) => true,
             _ => false,
         }
     }
@@ -1259,9 +1295,13 @@ impl TypeStore {
                 }
                 _ => false,
             },
-            TyKind::Array { .. } => {
-                matches!(self.get(to_d).kind, TyKind::Array { .. } | TyKind::Slice(_))
-            }
+            TyKind::Array { .. } => matches!(
+                self.get(to_d).kind,
+                TyKind::Array {
+                    kind: ArrayKind::Bounded(_),
+                    ..
+                } | TyKind::Slice(_)
+            ),
             _ => false,
         };
         ok.then_some(to_orig)
@@ -1271,26 +1311,33 @@ impl TypeStore {
         if a == b {
             return Some(a);
         }
-        if self.is_flexible(a) && self.is_flexible(b) {
-            return match (self.get(a).kind.clone(), self.get(b).kind.clone()) {
-                (
-                    TyKind::IconConst { min: a0, max: a1 },
-                    TyKind::IconConst { min: b0, max: b1 },
-                ) => Some(self.mk_iconst(a0.min(b0), a1.max(b1))),
-                (TyKind::Fconst, TyKind::Fconst) => Some(a),
-                (TyKind::Rconst(_), TyKind::Rconst(_)) => Some(a),
-                (TyKind::Rconst(ch), TyKind::IconConst { min, max })
-                | (TyKind::IconConst { min, max }, TyKind::Rconst(ch)) => {
-                    Some(self.mk_iconst(min.min(ch as i128), max.max(ch as i128)))
-                }
-                _ => None,
-            };
+        if self.is_flexible(a) || self.is_flexible(b) {
+            return self.promote_flexible(a, b);
         }
-        if self.is_flexible(a) {
-            return self.flexible_fits(b, a).then_some(b);
+        let da = self.dealias(a);
+        let db = self.dealias(b);
+        if da == db {
+            let a_alias = matches!(self.get(a).kind, TyKind::Alias { .. });
+            let b_alias = matches!(self.get(b).kind, TyKind::Alias { .. });
+            if a_alias && b_alias {
+                return None;
+            }
+            if a_alias {
+                return Some(a);
+            }
+            if b_alias {
+                return Some(b);
+            }
+            if matches!(self.get(a).kind, TyKind::Error(_)) {
+                return Some(a);
+            }
+            return Some(b);
         }
-        if self.is_flexible(b) {
-            return self.flexible_fits(a, b).then_some(a);
+        if self.is_enum(db) && da == self.enum_storage(db) {
+            return Some(b);
+        }
+        if self.is_enum(da) && db == self.enum_storage(da) {
+            return Some(a);
         }
         let ad = self.enum_storage(a);
         let bd = self.enum_storage(b);
@@ -1383,10 +1430,16 @@ impl TypeStore {
             if let TyKind::Pointer { nullable, referent } = self.get(self.dealias(m)).kind {
                 let mut merged = false;
                 for &idx in &ptr_indices {
-                    if let TyKind::Pointer {
-                        nullable: other_null,
-                        referent: other_ref,
-                    } = self.get(self.dealias(kept[idx])).kind
+                    if kept[idx] == m {
+                        merged = true;
+                        break;
+                    }
+                    if kept[idx] == self.dealias(kept[idx])
+                        && m == self.dealias(m)
+                        && let TyKind::Pointer {
+                            nullable: other_null,
+                            referent: other_ref,
+                        } = self.get(kept[idx]).kind
                         && self.hash_of(referent) == self.hash_of(other_ref)
                         && (nullable || other_null)
                     {
@@ -1562,6 +1615,177 @@ impl TypeStore {
                 break;
             }
         }
+    }
+
+    /// Returns true if `ty` has undefined alignment (`opaque`, `fn(...)`, `never`).
+    pub fn has_undefined_align(&self, ty: TypeId) -> bool {
+        let d = self.dealias(ty);
+        matches!(
+            self.get(d).kind,
+            TyKind::Func(_) | TyKind::Prim(PrimType::Opaque | PrimType::Never)
+        )
+    }
+
+    /// Returns true if computing the byte size of `id` overflows `size` (`usize::MAX`).
+    pub fn layout_overflows(&self, id: TypeId) -> bool {
+        match &self.get(id).kind {
+            TyKind::Alias {
+                target: Some(t), ..
+            }
+            | TyKind::Error(t) => self.layout_overflows(*t),
+            TyKind::Array {
+                elem,
+                kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
+            } => {
+                let esz = self.size_of(*elem);
+                if esz == SIZE_UNDEFINED {
+                    return false;
+                }
+                esz.checked_mul(*n).is_none_or(|s| s == SIZE_UNDEFINED)
+            }
+            TyKind::Struct { packed, fields } => {
+                let mut off = 0u64;
+                let mut max_al = if *packed { 1u64 } else { 0u64 };
+                for f in fields {
+                    let fsz = self.size_of(f.ty);
+                    let fal = if *packed { 1 } else { self.align_of(f.ty) };
+                    if fsz == SIZE_UNDEFINED {
+                        return false;
+                    }
+                    if !*packed && fal > 1 {
+                        let Some(aoff) = checked_align_up(off, fal) else {
+                            return true;
+                        };
+                        off = aoff;
+                    }
+                    if fal > max_al {
+                        max_al = fal;
+                    }
+                    let Some(next) = off.checked_add(fsz) else {
+                        return true;
+                    };
+                    if next == SIZE_UNDEFINED {
+                        return true;
+                    }
+                    off = next;
+                }
+                if !*packed && max_al > 1 {
+                    checked_align_up(off, max_al).is_none_or(|s| s == SIZE_UNDEFINED)
+                } else {
+                    false
+                }
+            }
+            TyKind::Union { fields } => {
+                let mut max_sz = 0u64;
+                let mut max_al = 0u64;
+                for f in fields {
+                    let fsz = self.size_of(f.ty);
+                    let fal = self.align_of(f.ty);
+                    if fsz == SIZE_UNDEFINED {
+                        return false;
+                    }
+                    max_sz = max_sz.max(fsz);
+                    max_al = max_al.max(fal);
+                }
+                checked_align_up(max_sz, max_al).is_none_or(|s| s == SIZE_UNDEFINED)
+            }
+            TyKind::Tuple(elems) => {
+                let mut off = 0u64;
+                let mut max_al = 0u64;
+                for el in elems {
+                    let fsz = self.size_of(el.ty);
+                    let fal = self.align_of(el.ty);
+                    if fsz == SIZE_UNDEFINED {
+                        return false;
+                    }
+                    if fal > 1 {
+                        let Some(aoff) = checked_align_up(off, fal) else {
+                            return true;
+                        };
+                        off = aoff;
+                    }
+                    max_al = max_al.max(fal);
+                    let Some(next) = off.checked_add(fsz) else {
+                        return true;
+                    };
+                    if next == SIZE_UNDEFINED {
+                        return true;
+                    }
+                    off = next;
+                }
+                checked_align_up(off, max_al).is_none_or(|s| s == SIZE_UNDEFINED)
+            }
+            TyKind::Tagged(members) => {
+                let mut max_al = 0u64;
+                let mut max_end = 0u64;
+                let mut has_payload = false;
+                for &m in members {
+                    let sz = self.size_of(m);
+                    let al = self.align_of(m);
+                    if sz == SIZE_UNDEFINED {
+                        return false;
+                    }
+                    if sz > 0 {
+                        has_payload = true;
+                        let Some(poff) = checked_align_up(4, al.max(1)) else {
+                            return true;
+                        };
+                        let Some(end) = poff.checked_add(sz) else {
+                            return true;
+                        };
+                        if end == SIZE_UNDEFINED {
+                            return true;
+                        }
+                        max_end = max_end.max(end);
+                    }
+                    max_al = max_al.max(al);
+                }
+                if !has_payload {
+                    return false;
+                }
+                let align = max_al.max(4);
+                checked_align_up(max_end, align).is_none_or(|s| s == SIZE_UNDEFINED)
+            }
+            _ => false,
+        }
+    }
+
+    /// Hare `promote_flexible` (for `-D` defines, `alloc`, `if`, etc.): promotes two
+    /// types where at least one is flexible. Two flexible types of different storage
+    /// (`iconst` vs `rconst`) do NOT promote to each other.
+    pub fn promote_flexible(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        if self.is_flexible(a) && self.is_flexible(b) {
+            return match (self.get(a).kind.clone(), self.get(b).kind.clone()) {
+                (
+                    TyKind::IconConst { min: a0, max: a1 },
+                    TyKind::IconConst { min: b0, max: b1 },
+                ) => Some(self.mk_iconst(a0.min(b0), a1.max(b1))),
+                (TyKind::Fconst, TyKind::Fconst) => Some(a),
+                (TyKind::Rconst(_), TyKind::Rconst(_)) => Some(a),
+                _ => None,
+            };
+        }
+        let (concrete, flex) = if self.is_flexible(a) {
+            (b, a)
+        } else if self.is_flexible(b) {
+            (a, b)
+        } else {
+            return (a == b).then_some(a);
+        };
+        if let TyKind::Tagged(ms) = self.get(self.dealias(concrete)).kind.clone() {
+            let mut found = None;
+            for m in ms {
+                if let Some(p) = self.promote_flexible(m, flex) {
+                    if found.is_some() {
+                        let def = self.default_concrete(flex);
+                        return self.is_assignable(concrete, def).then_some(def);
+                    }
+                    found = Some(p);
+                }
+            }
+            return found;
+        }
+        self.flexible_fits(concrete, flex).then_some(concrete)
     }
 
     pub fn format_type(&self, ty: TypeId) -> String {

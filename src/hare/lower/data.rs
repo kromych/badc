@@ -416,10 +416,10 @@ impl<'a> DataBuilder<'a> {
         }
         if align > 8 {
             self.program.data_align = self.program.data_align.max(align as usize);
-            self.program
-                .data_align_marks
-                .push((aligned as i64, align as i64));
         }
+        self.program
+            .data_align_marks
+            .push((aligned as i64, align as i64));
         let end = aligned + size;
         self.program.data.resize(end as usize, 0);
         self.program.data_object_starts.push(aligned as i64);

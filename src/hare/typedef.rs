@@ -273,7 +273,24 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                 format!("{n}")
             }
         }
-        ConstVal::Float(f) => format!("{f:?}"),
+        ConstVal::Float(f) => {
+            let d = ts.dealias(ty);
+            let suffix = if d == TypeId::F32 {
+                "f32"
+            } else if d == TypeId::F64 {
+                "f64"
+            } else {
+                ""
+            };
+            if f.is_nan() {
+                format!("0.0{suffix} / 0.0{suffix}")
+            } else if f.is_infinite() {
+                let sign = if f.is_sign_negative() { "-" } else { "" };
+                format!("{sign}1.0{suffix} / 0.0{suffix}")
+            } else {
+                format!("{f:?}{suffix}")
+            }
+        }
         ConstVal::Rune(r) => format!("'\\U{:08x}'", r),
         ConstVal::Str(bytes) => {
             let mut s = String::from("\"");
@@ -332,8 +349,55 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
         ConstVal::Tagged { tag, val } => {
             format!("({}: {})", emit_const(ts, val, *tag), emit_type(ts, *tag))
         }
-        ConstVal::Struct(_) | ConstVal::Slice { .. } | ConstVal::Addr { .. } => {
-            String::from("@undefined")
+        ConstVal::Struct(items) => {
+            let d = ts.dealias(ty);
+            if let TyKind::Struct { fields, .. } = &ts.get(d).kind {
+                let is_alias = matches!(ts.get(ty).kind, TyKind::Alias { exported: true, .. });
+                let mut s = if is_alias {
+                    format!("{} {{ ", emit_type(ts, ty))
+                } else {
+                    String::from("struct { ")
+                };
+                let mut first = true;
+                for f in fields {
+                    let Some(val) = items
+                        .iter()
+                        .find(|(off, _, _)| *off == f.offset)
+                        .map(|(_, _, v)| v)
+                    else {
+                        continue;
+                    };
+                    if !first {
+                        s.push_str(", ");
+                    }
+                    first = false;
+                    if let Some(name) = &f.name {
+                        if is_alias {
+                            s.push_str(&format!("{name} = {}", emit_const(ts, val, f.ty)));
+                        } else {
+                            s.push_str(&format!(
+                                "{name}: {} = {}",
+                                emit_type(ts, f.ty),
+                                emit_const(ts, val, f.ty)
+                            ));
+                        }
+                    } else {
+                        s.push_str(&emit_const(ts, val, f.ty));
+                    }
+                }
+                if is_alias {
+                    if !first {
+                        s.push_str(", ");
+                    }
+                    s.push_str("... }");
+                } else {
+                    s.push_str(" }");
+                }
+                s
+            } else {
+                String::from("@undefined")
+            }
         }
+        ConstVal::Slice { .. } | ConstVal::Addr { .. } => String::from("@undefined"),
     }
 }

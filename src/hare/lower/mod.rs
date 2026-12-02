@@ -73,6 +73,7 @@ pub(crate) struct FuncLowerer<'a, 'b> {
     pub target: Target,
     pub ret_ty: TypeId,
     pub ret_abi: ReturnAbi,
+    pub is_main: bool,
     pub locals: Vec<LocalStorage>,
     pub scopes: Vec<ScopeLower>,
     pub last_param_slot: Option<i64>,
@@ -264,12 +265,14 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
         }
     }
 
+    let is_main = db.unit.main_sym == Some(hf.sym);
     let mut fl = FuncLowerer {
         db,
         b,
         target,
         ret_ty,
         ret_abi,
+        is_main,
         locals,
         scopes: Vec::new(),
         last_param_slot,
@@ -486,7 +489,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
 
         match self.ret_abi.clone() {
-            ReturnAbi::Void => self.b.return_none(),
+            ReturnAbi::Void => {
+                if self.is_main {
+                    let z = self.b.imm(0);
+                    self.b.return_(z);
+                } else {
+                    self.b.return_none();
+                }
+            }
             ReturnAbi::Scalar {
                 load_kind, is_f32, ..
             } => {

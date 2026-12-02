@@ -15,7 +15,7 @@ use super::ast::{self, Decl, DeclKind, Ident, ImportMode, Subunit, Unit};
 use super::error::{ErrorKind, HareError, HareResult, Loc};
 use super::hir::{ConstVal, HirFunc, HirUnit, LocalId, LocalVar, ScopeId, SymId, SymKind, Symbol};
 use super::parse::Parser;
-use super::types::{TyKind, TypeId, TypeStore};
+use super::types::{ArrayKind, TyKind, TypeId, TypeStore};
 
 #[derive(Debug, Clone)]
 pub struct CheckOptions {
@@ -103,7 +103,14 @@ pub(crate) enum ControlScopeKind {
     Loop,
     Switch,
     Match,
+    Defer,
     Func,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IterSliceRef {
+    Local(LocalId),
+    Global(SymId),
 }
 
 pub struct Checker {
@@ -122,6 +129,7 @@ pub struct Checker {
     pub(crate) in_indirect_depth: u32,
     pub(crate) scan_only: bool,
     pub(crate) overrides: BTreeMap<String, Decl>,
+    pub(crate) resolved_defines: BTreeMap<String, (TypeId, ConstVal)>,
     pub(crate) fn_defaults: BTreeMap<SymId, Vec<Option<ast::Expr>>>,
     pub(crate) anon_counter: u32,
     pub(crate) funcs: Vec<HirFunc>,
@@ -131,6 +139,7 @@ pub struct Checker {
     pub(crate) cur_ret_ty: TypeId,
     pub(crate) cur_locals: Vec<LocalVar>,
     pub(crate) scopes: Vec<ControlScope>,
+    pub(crate) active_iter_slices: Vec<IterSliceRef>,
     pub(crate) next_scope_id: u32,
 }
 
@@ -169,6 +178,7 @@ impl Checker {
             in_indirect_depth: 0,
             scan_only: false,
             overrides,
+            resolved_defines: BTreeMap::new(),
             fn_defaults: BTreeMap::new(),
             anon_counter: 0,
             funcs: Vec::new(),
@@ -176,6 +186,7 @@ impl Checker {
             cur_ret_ty: TypeId::VOID,
             cur_locals: Vec::new(),
             scopes: Vec::new(),
+            active_iter_slices: Vec::new(),
             next_scope_id: 0,
         })
     }
@@ -255,10 +266,37 @@ impl Checker {
 
     fn check_root(mut self, unit: &Unit) -> HareResult<HirUnit> {
         self.load_subunits_imports(&unit.subunits)?;
+        self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
 
-        // Resolve all top-level declarations (types, globals, constants, function prototypes).
+        // Reject `-D` defines shadowing non-`def` declarations (e.g. `const`, `let`, `fn`, `type`).
+        for (name, &pidx) in &self.unit_decls {
+            if !matches!(self.pending[pidx].decl.kind, DeclKind::Const { .. })
+                && self
+                    .lookup_cli_define(&self.pending[pidx].decl.kind)
+                    .is_some()
+            {
+                let loc = self.pending[pidx].decl.loc;
+                return self.err(
+                    loc,
+                    format!("declaration '{name}' cannot be shadowed by -D define"),
+                );
+            }
+        }
+
+        // Pass 1: resolve all type declarations before constants/globals/functions so
+        // pre-aliased forward references (e.g. `nullable *reader` in `vtable`) always
+        // have their target populated before initializers inspect them.
         let n_pending = self.pending.len();
+        for i in 0..n_pending {
+            if matches!(self.pending[i].decl.kind, DeclKind::Type { .. }) {
+                self.resolve_pending(i)?;
+            }
+        }
+        self.resolve_all_pending_enums()?;
+        self.types.recompute_layouts();
+
+        // Pass 2: resolve remaining top-level declarations (globals, constants, function prototypes).
         for i in 0..n_pending {
             self.resolve_pending(i)?;
         }
@@ -275,7 +313,7 @@ impl Checker {
             }
         }
 
-        // Check all function bodies.
+        // Check all function bodies (always check `@test` bodies; emit them only with `-T`).
         for i in 0..n_pending {
             let is_fn = matches!(
                 self.pending[i].decl.kind,
@@ -295,12 +333,11 @@ impl Checker {
                 } => (flags, proto, body),
                 _ => unreachable!(),
             };
-            if flags.test && !self.opts.is_test {
-                continue;
-            }
             self.cur_subunit = sub_idx;
             let hf = self.check_func_body(sym_id, flags, &proto, &body)?;
-            self.funcs.push(hf);
+            if !flags.test || self.opts.is_test {
+                self.funcs.push(hf);
+            }
         }
 
         Ok(HirUnit {
@@ -312,6 +349,108 @@ impl Checker {
             main_sym: self.main_sym,
             imports: self.imports_used,
         })
+    }
+
+    fn resolve_cli_defines(&mut self) -> HareResult<()> {
+        let overrides: Vec<(String, Decl)> = self
+            .overrides
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (key, decl) in overrides {
+            let DeclKind::Const { ty, init, .. } = &decl.kind else {
+                continue;
+            };
+            let (final_ty, val) = self.eval_const_decl(decl.loc, ty.as_ref(), init)?;
+            self.resolved_defines.insert(key, (final_ty, val));
+        }
+        Ok(())
+    }
+
+    fn lookup_cli_define(&self, kind: &DeclKind) -> Option<(TypeId, ConstVal)> {
+        if self.scan_only {
+            return None;
+        }
+        let ident = decl_ident(kind);
+        let key = ident.unparse();
+        let full_key = if self.opts.ns.is_empty() {
+            key.clone()
+        } else {
+            ident.with_prefix(&self.opts.ns).unparse()
+        };
+        self.resolved_defines
+            .get(&full_key)
+            .or_else(|| self.resolved_defines.get(&key))
+            .cloned()
+    }
+
+    fn eval_const_decl(
+        &mut self,
+        loc: Loc,
+        ty: Option<&ast::TypeExpr>,
+        init: &ast::Expr,
+    ) -> HareResult<(TypeId, ConstVal)> {
+        let binding = match ty {
+            Some(t) => Some(self.resolve_type_binding_kind(t)?),
+            None => None,
+        };
+        let hint = match binding {
+            Some(ty::BindingType::Concrete(t)) => Some(t),
+            Some(ty::BindingType::ContextualArray(elem)) => {
+                Some(self.types.mk_array(elem, ArrayKind::Unbounded))
+            }
+            None => None,
+        };
+        let mut hexpr = self.check_expr(init, hint)?;
+        let final_ty = match binding {
+            Some(ty::BindingType::Concrete(t)) => {
+                if self.types.size_of(t) == super::types::SIZE_UNDEFINED {
+                    return self.err(loc, "cannot define constant of undefined size");
+                }
+                self.coerce_in_place(&mut hexpr, t)?;
+                t
+            }
+            Some(ty::BindingType::ContextualArray(elem)) => {
+                let id_dealias = self.types.dealias(hexpr.ty);
+                let TyKind::Array {
+                    kind: ArrayKind::Bounded(n),
+                    ..
+                } = self.types.get(id_dealias).kind
+                else {
+                    return self.err(init.loc, "cannot infer array length from non-array type");
+                };
+                let concrete = self.types.mk_array(elem, ArrayKind::Bounded(n));
+                if !self.types.is_assignable(concrete, hexpr.ty)
+                    && self.types.dealias(hexpr.ty) != concrete
+                {
+                    return self.err(
+                        init.loc,
+                        "initializer is not assignable to contextual array",
+                    );
+                }
+                hexpr.ty = concrete;
+                concrete
+            }
+            None => {
+                if hexpr.ty == TypeId::UNDEFINED {
+                    return self.err(init.loc, "cannot infer type from @undefined");
+                }
+                if let TyKind::Array {
+                    elem,
+                    kind: ArrayKind::Bounded(0),
+                } = self.types.get(hexpr.ty).kind
+                    && elem == TypeId::VOID
+                {
+                    return self.err(init.loc, "cannot infer type of empty array literal");
+                }
+                hexpr.ty
+            }
+        };
+        if self.types.dealias(final_ty) == TypeId::NEVER {
+            return self.err(loc, "cannot declare constant of type never");
+        }
+        let val = self.eval_const(&hexpr)?;
+        Ok((final_ty, val))
     }
 
     fn load_subunits_imports(&mut self, subunits: &[Subunit]) -> HareResult<()> {
@@ -326,6 +465,9 @@ impl Checker {
                 match &imp.mode {
                     ImportMode::Normal => {
                         let local_name = String::from(imp.ident.last());
+                        if imp.ident.0.len() > 1 {
+                            map.insert(imp.ident.unparse(), ScopeItem::Module(mod_exports.clone()));
+                        }
                         map.insert(local_name, ScopeItem::Module(mod_exports));
                     }
                     ImportMode::Alias(alias) => {
@@ -409,9 +551,17 @@ impl Checker {
         self.register_top_decls(subs)?;
         let n = self.pending.len();
         for i in 0..n {
+            if matches!(self.pending[i].decl.kind, DeclKind::Type { .. }) {
+                self.resolve_pending(i)?;
+            }
+        }
+        self.resolve_all_pending_enums()?;
+        self.types.recompute_layouts();
+        for i in 0..n {
             self.resolve_pending(i)?;
         }
         self.resolve_all_pending_enums()?;
+        self.types.recompute_layouts();
         let mut exports = BTreeMap::new();
         for &pidx in self.unit_decls.values() {
             if let Some(sym_id) = self.pending[pidx].sym {
@@ -466,26 +616,10 @@ impl Checker {
                 if !is_special_fn && self.unit_decls.contains_key(&key) {
                     return self.err(decl.loc, format!("duplicate declaration '{key}'"));
                 }
-                // Apply `-D` override on matching constant declarations.
-                let mut decl_eff = decl.clone();
-                if matches!(decl_eff.kind, DeclKind::Const { .. }) {
-                    let full_key = if self.opts.ns.is_empty() {
-                        key.clone()
-                    } else {
-                        ident.with_prefix(&self.opts.ns).unparse()
-                    };
-                    if let Some(over) = self
-                        .overrides
-                        .get(&full_key)
-                        .or_else(|| self.overrides.get(&key))
-                    {
-                        decl_eff.kind = over.kind.clone();
-                    }
-                }
                 let pidx = self.pending.len();
                 self.pending.push(PendingDecl {
                     subunit_idx: sidx,
-                    decl: decl_eff,
+                    decl: decl.clone(),
                     state: ResolveState::Unresolved,
                     sym: None,
                     pre_alias: None,
@@ -502,7 +636,10 @@ impl Checker {
         match self.pending[pidx].state {
             ResolveState::Resolved => return Ok(self.pending[pidx].sym),
             ResolveState::Resolving => {
-                if let Some(sym) = self.pending[pidx].sym {
+                if self.in_indirect_depth > 0
+                    && matches!(self.pending[pidx].decl.kind, DeclKind::Type { .. })
+                    && let Some(sym) = self.pending[pidx].sym
+                {
                     return Ok(Some(sym));
                 }
                 let loc = self.pending[pidx].decl.loc;
@@ -531,32 +668,55 @@ impl Checker {
                 if let ast::TypeKind::Enum { storage, variants } = &ty.kind {
                     let sym_id = self.register_enum_decl(
                         pidx,
-                        full_ident,
+                        full_ident.clone(),
                         decl.exported,
                         *storage,
                         variants,
                     )?;
+                    self.check_hosted_main_non_fn(decl.loc, decl.exported, &full_ident, None)?;
                     return Ok(sym_id);
                 }
-                let (alias_id, sym_id) = self.ensure_pre_alias(pidx, full_ident, decl.exported);
+                let (alias_id, sym_id) =
+                    self.ensure_pre_alias(pidx, full_ident.clone(), decl.exported);
                 if let Some((sz, al)) = self.pre_size_type_ast(ty) {
                     self.types.set_alias_size_align(alias_id, sz, al);
                 }
                 let target_ty = self.resolve_type(ty)?;
+                if self.types.dealias(target_ty) == TypeId::NEVER {
+                    return self.err(decl.loc, "cannot create type alias of never");
+                }
                 self.types.set_alias_target(alias_id, target_ty);
+                if decl.exported && !self.scan_only {
+                    self.check_exported_type(decl.loc, target_ty)?;
+                }
+                self.check_hosted_main_non_fn(decl.loc, decl.exported, &full_ident, None)?;
                 Ok(sym_id)
             }
             DeclKind::Const { ty, init, .. } => {
-                let hint = match ty {
-                    Some(t) => Some(self.resolve_type_binding(t)?),
-                    None => None,
-                };
-                let mut hexpr = self.check_expr(init, hint)?;
-                let final_ty = match hint {
-                    Some(t) => self.coerce_binding_type(t, &mut hexpr)?,
-                    None => hexpr.ty,
-                };
-                let val = self.eval_const(&hexpr)?;
+                let (mut final_ty, mut val) = self.eval_const_decl(decl.loc, ty.as_ref(), init)?;
+                if let Some((def_ty, def_val)) = self.lookup_cli_define(&decl.kind) {
+                    if self.types.is_flexible(final_ty) || self.types.is_flexible(def_ty) {
+                        let Some(promoted) = self.types.promote_flexible(final_ty, def_ty) else {
+                            return self.err(
+                                decl.loc,
+                                "constant is shadowed by -D define of incompatible type",
+                            );
+                        };
+                        final_ty = promoted;
+                        val = def_val;
+                    } else if final_ty != def_ty {
+                        return self.err(
+                            decl.loc,
+                            "constant is shadowed by -D define of incompatible type",
+                        );
+                    } else {
+                        val = def_val;
+                    }
+                }
+                if decl.exported && !self.scan_only {
+                    self.check_exported_type(decl.loc, final_ty)?;
+                }
+                self.check_hosted_main_non_fn(decl.loc, decl.exported, &full_ident, None)?;
                 Ok(self.alloc_sym(Symbol {
                     id: SymId(0),
                     ident: full_ident.clone(),
@@ -574,8 +734,15 @@ impl Checker {
                 init,
                 ..
             } => {
-                let hint = match ty {
-                    Some(t) => Some(self.resolve_type_binding(t)?),
+                let binding = match ty {
+                    Some(t) => Some(self.resolve_type_binding_kind(t)?),
+                    None => None,
+                };
+                let hint = match binding {
+                    Some(ty::BindingType::Concrete(t)) => Some(t),
+                    Some(ty::BindingType::ContextualArray(elem)) => {
+                        Some(self.types.mk_array(elem, ArrayKind::Unbounded))
+                    }
                     None => None,
                 };
                 let link_name = self.make_link_name(&full_ident, symbol.as_deref(), decl.exported);
@@ -586,23 +753,83 @@ impl Checker {
                         (t, None)
                     } else {
                         let mut hexpr = self.check_expr(init_ast, hint)?;
-                        let t = match hint {
-                            Some(ht) => self.coerce_binding_type(ht, &mut hexpr)?,
-                            None => self.lower_flexible_expr(&mut hexpr),
+                        let t = match binding {
+                            Some(ty::BindingType::Concrete(ht)) => {
+                                if self.types.size_of(ht) == super::types::SIZE_UNDEFINED {
+                                    return self.err(
+                                        decl.loc,
+                                        "cannot initialize object of undefined size",
+                                    );
+                                }
+                                self.coerce_in_place(&mut hexpr, ht)?;
+                                ht
+                            }
+                            Some(ty::BindingType::ContextualArray(elem)) => {
+                                let id_d = self.types.dealias(hexpr.ty);
+                                let TyKind::Array {
+                                    kind: ArrayKind::Bounded(n),
+                                    ..
+                                } = self.types.get(id_d).kind
+                                else {
+                                    return self.err(
+                                        init_ast.loc,
+                                        "cannot infer array length from non-array type",
+                                    );
+                                };
+                                let concrete = self.types.mk_array(elem, ArrayKind::Bounded(n));
+                                self.coerce_in_place(&mut hexpr, concrete)?;
+                                concrete
+                            }
+                            None => {
+                                if matches!(hexpr.ty, TypeId::NULL | TypeId::UNDEFINED) {
+                                    return self.err(
+                                        init_ast.loc,
+                                        "cannot infer global type from null or @undefined",
+                                    );
+                                }
+                                if let TyKind::Array {
+                                    elem,
+                                    kind: ArrayKind::Bounded(0),
+                                } = self.types.get(hexpr.ty).kind
+                                    && elem == TypeId::VOID
+                                {
+                                    return self.err(
+                                        init_ast.loc,
+                                        "cannot infer type of empty array literal",
+                                    );
+                                }
+                                self.lower_flexible_expr(&mut hexpr)
+                            }
                         };
                         let cv = self.eval_const(&hexpr)?;
                         (t, Some(cv))
                     }
                 } else {
-                    let t = hint.ok_or_else(|| {
-                        HareError::new(
-                            ErrorKind::Check,
-                            decl.loc,
-                            "extern global declaration requires a type",
-                        )
-                    })?;
-                    (t, None)
+                    match binding {
+                        Some(ty::BindingType::Concrete(t)) => (t, None),
+                        Some(ty::BindingType::ContextualArray(_)) => {
+                            return self.err(
+                                decl.loc,
+                                "context-defined array declaration requires an initializer",
+                            );
+                        }
+                        None => {
+                            return self.err(decl.loc, "extern global declaration requires a type");
+                        }
+                    }
                 };
+                if self.types.dealias(final_ty) == TypeId::NEVER {
+                    return self.err(decl.loc, "cannot declare global of type never");
+                }
+                if decl.exported && !self.scan_only {
+                    self.check_exported_type(decl.loc, final_ty)?;
+                }
+                self.check_hosted_main_non_fn(
+                    decl.loc,
+                    decl.exported,
+                    &full_ident,
+                    symbol.as_deref(),
+                )?;
                 Ok(self.alloc_sym(Symbol {
                     id: SymId(0),
                     ident: full_ident,
@@ -625,17 +852,38 @@ impl Checker {
                 body,
                 ..
             } => {
+                if flags.init || flags.fini || flags.test {
+                    if body.is_none() {
+                        return self.err(
+                            decl.loc,
+                            "@init, @fini, and @test functions must have a body",
+                        );
+                    }
+                    if proto.variadism != ast::Variadism::None {
+                        return self.err(
+                            decl.loc,
+                            "@init, @fini, and @test functions cannot be variadic",
+                        );
+                    }
+                }
                 let fn_ty = self.resolve_func_type(proto)?;
-                let is_main = !self.scan_only
-                    && decl.exported
-                    && body.is_some()
-                    && !flags.init
-                    && !flags.fini
-                    && !flags.test
-                    && self.is_main_ident(&full_ident);
+                let claims_main = self.check_hosted_main_fn(
+                    decl.loc,
+                    decl.exported,
+                    &full_ident,
+                    symbol.as_deref(),
+                    *flags,
+                    proto,
+                    fn_ty,
+                    body.is_some(),
+                )?;
+                if decl.exported && !self.scan_only {
+                    self.check_exported_type(decl.loc, fn_ty)?;
+                }
+                let is_main = claims_main && body.is_some();
                 let link_name = if let Some(s) = symbol {
                     s.clone()
-                } else if is_main {
+                } else if claims_main {
                     self.opts.main_sym.clone()
                 } else {
                     self.make_link_name(&full_ident, None, decl.exported || body.is_none())
@@ -665,6 +913,129 @@ impl Checker {
             }
             DeclKind::StaticAssert { .. } => unreachable!(),
         }
+    }
+
+    fn check_exported_type(&self, loc: Loc, ty: TypeId) -> HareResult<()> {
+        let mut visited = alloc::collections::BTreeSet::new();
+        self.check_exported_type_rec(loc, ty, &mut visited)
+    }
+
+    fn check_exported_type_rec(
+        &self,
+        loc: Loc,
+        ty: TypeId,
+        visited: &mut alloc::collections::BTreeSet<TypeId>,
+    ) -> HareResult<()> {
+        if !visited.insert(ty) {
+            return Ok(());
+        }
+        match &self.types.get(ty).kind {
+            TyKind::Alias { exported, .. } | TyKind::Enum { exported, .. } => {
+                if !exported {
+                    return self.err(
+                        loc,
+                        format!(
+                            "cannot use unexported type '{}' in exported declaration",
+                            self.types.format_type(ty)
+                        ),
+                    );
+                }
+            }
+            TyKind::Array { elem, .. }
+            | TyKind::Slice(elem)
+            | TyKind::Error(elem)
+            | TyKind::Pointer { referent: elem, .. } => {
+                self.check_exported_type_rec(loc, *elem, visited)?;
+            }
+            TyKind::Func(sig) => {
+                for p in &sig.params {
+                    self.check_exported_type_rec(loc, p.ty, visited)?;
+                }
+                self.check_exported_type_rec(loc, sig.result, visited)?;
+            }
+            TyKind::Struct { fields, .. } | TyKind::Union { fields } => {
+                for f in fields {
+                    self.check_exported_type_rec(loc, f.ty, visited)?;
+                }
+            }
+            TyKind::Tagged(ms) => {
+                for &m in ms {
+                    self.check_exported_type_rec(loc, m, visited)?;
+                }
+            }
+            TyKind::Tuple(elems) => {
+                for el in elems {
+                    self.check_exported_type_rec(loc, el.ty, visited)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check_hosted_main_non_fn(
+        &self,
+        loc: Loc,
+        exported: bool,
+        full_ident: &Ident,
+        symbol: Option<&str>,
+    ) -> HareResult<()> {
+        if self.scan_only || !exported || self.opts.main_sym.is_empty() || !self.opts.ns.is_empty()
+        {
+            return Ok(());
+        }
+        let claims = match symbol {
+            Some(s) => s == self.opts.main_sym,
+            None => self.is_main_ident(full_ident),
+        };
+        if claims {
+            return self.err(loc, "main declaration must be an exported function");
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_hosted_main_fn(
+        &self,
+        loc: Loc,
+        exported: bool,
+        full_ident: &Ident,
+        symbol: Option<&str>,
+        flags: ast::FuncFlags,
+        proto: &ast::FuncType,
+        fn_ty: TypeId,
+        has_body: bool,
+    ) -> HareResult<bool> {
+        if self.scan_only || self.opts.main_sym.is_empty() || !self.opts.ns.is_empty() {
+            return Ok(false);
+        }
+        if flags.init || flags.fini || flags.test {
+            return Ok(false);
+        }
+        if !exported {
+            if has_body && symbol.is_none() && self.is_main_ident(full_ident) {
+                return self.err(loc, "main function must be exported");
+            }
+            return Ok(false);
+        }
+        let claims = match symbol {
+            Some(s) => s == self.opts.main_sym,
+            None => self.is_main_ident(full_ident),
+        };
+        if !claims {
+            return Ok(false);
+        }
+        if !proto.params.is_empty() || proto.variadism != ast::Variadism::None {
+            return self.err(loc, "main function must take no parameters");
+        }
+        let ret_ty = match &self.types.get(fn_ty).kind {
+            TyKind::Func(sig) => sig.result,
+            _ => TypeId::INVALID,
+        };
+        if ret_ty != TypeId::VOID {
+            return self.err(loc, "main function must return void");
+        }
+        Ok(true)
     }
 
     pub(crate) fn ensure_pre_alias(
@@ -881,6 +1252,12 @@ impl Checker {
                 }
             }
             if let Some(&pidx) = self.unit_decls.get(name) {
+                if self.pending[pidx].state == ResolveState::Resolving
+                    && matches!(self.pending[pidx].decl.kind, DeclKind::Const { .. })
+                    && let Some((ty, val)) = self.lookup_cli_define(&self.pending[pidx].decl.kind)
+                {
+                    return Ok(ScopeItem::Const { ty, val });
+                }
                 let sym = self.resolve_pending(pidx)?.unwrap();
                 return Ok(ScopeItem::Sym(sym));
             }
@@ -890,6 +1267,21 @@ impl Checker {
                 .and_then(|m| m.get(name))
             {
                 return Ok(item.clone());
+            }
+            if !self.scan_only {
+                let full_key = if self.opts.ns.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{}::{name}", self.opts.ns.join("::"))
+                };
+                if let Some((ty, val)) = self
+                    .resolved_defines
+                    .get(&full_key)
+                    .or_else(|| self.resolved_defines.get(name))
+                    .cloned()
+                {
+                    return Ok(ScopeItem::Const { ty, val });
+                }
             }
             return self.err(loc, format!("undefined identifier '{name}'"));
         }
@@ -907,7 +1299,10 @@ impl Checker {
         let head = &ident.0[0];
         // Check enum access `E::V` (skip local variables, which cannot be namespaces).
         if ident.0.len() == 2 {
-            let sym_opt = if let Some(&pidx) = self.unit_decls.get(head) {
+            let sym_opt = if let Some(&pidx) = self.unit_decls.get(head)
+                && self.pending[pidx].state != ResolveState::Resolving
+                && matches!(self.pending[pidx].decl.kind, DeclKind::Type { .. })
+            {
                 self.resolve_pending(pidx)?
             } else if let Some(ScopeItem::Sym(s)) = self
                 .subunit_imports
@@ -950,6 +1345,32 @@ impl Checker {
             }
         }
 
+        // Check multi-segment imported module path (e.g. `use crypto::math;` -> `crypto::math::fn`).
+        if ident.0.len() >= 3 {
+            for split in (2..ident.0.len()).rev() {
+                let mod_key = ident.0[..split].join("::");
+                if let Some(ScopeItem::Module(exports)) = self
+                    .subunit_imports
+                    .get(self.cur_subunit)
+                    .and_then(|m| m.get(&mod_key))
+                    .cloned()
+                {
+                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
+                }
+            }
+        }
+
+        // Check full-path cached module first when scanning `.td` files with length >= 3
+        // (e.g. `types::c::char` inside a `.td` file that imports both `types` and `types::c`).
+        if self.scan_only && ident.0.len() >= 3 {
+            for split in (2..ident.0.len()).rev() {
+                let mod_key = ident.0[..split].join("::");
+                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
+                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
+                }
+            }
+        }
+
         // Check imported module `mod::member` or `mod::Enum::VARIANT`
         let mod_entry = self
             .subunit_imports
@@ -960,11 +1381,13 @@ impl Checker {
             return self.lookup_in_module(&exports, &ident.0[1..], loc);
         }
 
-        // Check full-path cached module (e.g. inside `.td` files referencing `foo::bar::baz`)
-        for split in (1..ident.0.len()).rev() {
-            let mod_key = ident.0[..split].join("::");
-            if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
-                return self.lookup_in_module(&exports, &ident.0[split..], loc);
+        // Check full-path cached module (only inside `.td` files referencing `foo::bar`).
+        if self.scan_only {
+            for split in (1..ident.0.len()).rev() {
+                let mod_key = ident.0[..split].join("::");
+                if let Some(exports) = self.mod_cache.get(&mod_key).cloned() {
+                    return self.lookup_in_module(&exports, &ident.0[split..], loc);
+                }
             }
         }
 
@@ -1028,8 +1451,8 @@ impl Checker {
         cond: Option<&ast::Expr>,
         message: Option<&ast::Expr>,
     ) -> HareResult<()> {
+        let msg = self.eval_assert_msg(message)?;
         let Some(cond_ast) = cond else {
-            let msg = self.eval_assert_msg(message)?;
             return self.err(loc, format!("static abort: {msg}"));
         };
         let hcond = self.check_expr(cond_ast, Some(TypeId::BOOL))?;
@@ -1039,10 +1462,7 @@ impl Checker {
         let val = self.eval_const(&hcond)?;
         match val {
             ConstVal::Bool(true) => Ok(()),
-            ConstVal::Bool(false) => {
-                let msg = self.eval_assert_msg(message)?;
-                self.err(loc, format!("static assertion failed: {msg}"))
-            }
+            ConstVal::Bool(false) => self.err(loc, format!("static assertion failed: {msg}")),
             _ => self.err(loc, "static assert condition is not constant"),
         }
     }
@@ -1052,10 +1472,131 @@ impl Checker {
             return Ok(String::from("assertion failed"));
         };
         let hm = self.check_expr(m, Some(TypeId::STR))?;
-        if let Ok(ConstVal::Str(b)) = self.eval_const(&hm) {
-            return Ok(String::from_utf8_lossy(&b).into_owned());
+        if self.types.dealias(hm.ty) != TypeId::STR {
+            return self.err(m.loc, "static assert message must be a string");
         }
-        Ok(String::from("assertion failed"))
+        match self.eval_const(&hm)? {
+            ConstVal::Str(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+            _ => self.err(m.loc, "static assert message must be a constant string"),
+        }
+    }
+
+    pub(crate) fn type_contains_error(&self, ty: TypeId) -> bool {
+        if self.types.is_error(ty) {
+            return true;
+        }
+        match &self.types.get(self.types.dealias(ty)).kind {
+            TyKind::Tagged(ms) => ms.iter().any(|&m| self.type_contains_error(m)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn type_has_default(&self, ty: TypeId) -> bool {
+        match &self.types.get(ty).kind {
+            TyKind::Alias {
+                target: Some(t), ..
+            }
+            | TyKind::Error(t) => self.type_has_default(*t),
+            TyKind::Prim(p) => !matches!(
+                p,
+                ast::PrimType::Never | ast::PrimType::Opaque | ast::PrimType::Null
+            ),
+            TyKind::Pointer { nullable, .. } => *nullable,
+            TyKind::Slice(_) => true,
+            TyKind::Array { elem, kind } => {
+                matches!(kind, ArrayKind::Bounded(_)) && self.type_has_default(*elem)
+            }
+            TyKind::Tuple(elems) => elems.iter().all(|e| self.type_has_default(e.ty)),
+            TyKind::Struct { fields, .. } => fields.iter().all(|f| self.type_has_default(f.ty)),
+            TyKind::Union { fields } => {
+                fields.is_empty() || fields.iter().any(|f| self.type_has_default(f.ty))
+            }
+            TyKind::Enum { variants, .. } => variants.values().any(|&v| v == 0),
+            TyKind::Tagged(_) | TyKind::Func(_) => false,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_valid_type_test(&self, from_ty: TypeId, target: TypeId) -> bool {
+        let td = self.types.dealias(target);
+        if matches!(td, TypeId::NEVER | TypeId::OPAQUE)
+            || self.types.size_of(target) == super::types::SIZE_UNDEFINED
+        {
+            return false;
+        }
+        let from_d = self.types.dealias(from_ty);
+        match self.types.get(from_d).kind {
+            TyKind::Tagged(_) => {
+                self.types
+                    .tagged_select_subtype(from_ty, target, false)
+                    .is_some()
+                    || self
+                        .types
+                        .tagged_select_subtype(from_ty, target, true)
+                        .is_some()
+                    || self.types.tagged_subset_compat(from_ty, target)
+            }
+            TyKind::Pointer {
+                nullable: true,
+                referent,
+            } => {
+                if td == TypeId::NULL {
+                    return true;
+                }
+                if let TyKind::Pointer {
+                    nullable: false,
+                    referent: r2,
+                } = self.types.get(td).kind
+                {
+                    if self.types.dealias(r2) == self.types.dealias(referent) {
+                        return true;
+                    }
+                    if matches!(
+                        self.types.get(self.types.dealias(referent)).kind,
+                        TyKind::Tagged(_)
+                    ) {
+                        return self.is_valid_type_test(referent, r2);
+                    }
+                }
+                false
+            }
+            TyKind::Pointer {
+                nullable: false,
+                referent,
+            } if matches!(
+                self.types.get(self.types.dealias(referent)).kind,
+                TyKind::Tagged(_)
+            ) =>
+            {
+                if self.types.size_of(td) == 0 {
+                    self.is_valid_type_test(referent, target)
+                } else if let TyKind::Pointer {
+                    nullable: false,
+                    referent: r2,
+                } = self.types.get(td).kind
+                {
+                    self.types.dealias(r2) == self.types.dealias(referent)
+                        || self.is_valid_type_test(referent, r2)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn slice_ref_of(expr: &super::hir::HirExpr) -> Option<IterSliceRef> {
+        match &expr.kind {
+            super::hir::HirExprKind::LocalRef(lid) => Some(IterSliceRef::Local(*lid)),
+            super::hir::HirExprKind::GlobalRef(sym) => Some(IterSliceRef::Global(*sym)),
+            super::hir::HirExprKind::Unary {
+                op: ast::UnOp::Addr | ast::UnOp::Deref,
+                operand,
+            } => Self::slice_ref_of(operand),
+            super::hir::HirExprKind::Index { obj, .. }
+            | super::hir::HirExprKind::Slice { obj, .. } => Self::slice_ref_of(obj),
+            _ => None,
+        }
     }
 }
 

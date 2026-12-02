@@ -13,7 +13,15 @@ use super::{CheckOptions, compile, compile_source, parse_and_check};
 
 fn run_vm_and_jit(src: &str, expected: i64) {
     let target = Target::host();
-    let prog = compile_source(src, target).expect("compile hare");
+    let mut prog = compile_source(src, target).expect("compile hare");
+    if let Some(sym) = prog
+        .symbols
+        .iter()
+        .find(|s| s.defined_here && s.name == "test_main")
+    {
+        prog.entry_pc = sym.val as usize;
+        prog.entry_name = Some(sym.name.clone());
+    }
 
     let vm_rc = Vm::new(prog.clone()).run().expect("vm run");
     assert_eq!(vm_rc, expected, "VM mismatch");
@@ -101,7 +109,7 @@ export @symbol("rt.free") fn _rt_free(p: nullable *opaque) void = {
     _ = p;
 };
 
-type _rt_slice = struct {
+export type _rt_slice = struct {
     data: nullable *opaque,
     length: size,
     capacity: size,
@@ -296,12 +304,13 @@ fn compute() (int | err_neg) = {
     return g_acc + d + s + t0 + t1 + sw + m + il + lp + defer_test() + vararg_sum(1, 2, 3) + bsum;
 };
 
-export fn main() int = {
+export fn test_main() int = {
     match (compute()) {
     case let n: int => return n;
     case err_neg => return -1;
     };
 };
+export fn main() void = { _ = test_main(); };
 "#
     );
     // 115 + 10 = 125
@@ -334,7 +343,7 @@ fn bump_static() int = {
 
 fn add_f64(a: f64, b: f32) f64 = a + b: f64;
 
-export fn main() int = {
+export fn test_main() int = {
     // 1. Dynamic slice alloc + append + insert + delete + free
     let xs: []int = alloc([10, 40])!;
     defer free(xs);
@@ -404,6 +413,8 @@ export fn main() int = {
     return if (_rt_aborts == 0) 42 else -1;
 };
 
+export fn main() void = { _ = test_main(); };
+
 fn id_def(x: int = 13) int = x;
 "#
     );
@@ -432,6 +443,93 @@ fn rejects_invalid_hare_programs() {
         ("deref_nullable", "fn f(p: nullable *int) int = *p;"),
         ("circular_const", "def A: int = B; def B: int = A;"),
         ("unterminated_str", "let s = \"unterminated;"),
+        ("exp_underscore_dec", "let x = 2e1_6;"),
+        ("exp_underscore_hex", "let x = 0x2p1_0;"),
+        ("layout_overflow", "type huge = [3000000000000000000]u64;"),
+        ("err_done", "type bad = !done;"),
+        ("err_never", "type bad = !never;"),
+        ("ptr_void", "type bad = *void;"),
+        ("slice_void", "type bad = []void;"),
+        ("array_void", "type bad = [2]void;"),
+        (
+            "ptr_alias_mismatch",
+            "type myint = int; fn f() void = { let x = 0; let p: *int = &x; let q: *myint = p; _ = q; };",
+        ),
+        (
+            "slice_alias_mismatch",
+            "type myint = int; fn f() void = { let a: []int = []; let b: []myint = a; _ = b; };",
+        ),
+        (
+            "unexported_type_in_export",
+            "type priv = int; export fn f(x: priv) void = { _ = x; };",
+        ),
+        ("hosted_main_ret", "export fn main() int = 0;"),
+        (
+            "hosted_main_params",
+            "export fn main(x: int) void = { _ = x; };",
+        ),
+        ("hosted_main_unexported", "fn main() void = void;"),
+        ("defer_return", "fn f() void = { defer return; };"),
+        (
+            "defer_break",
+            "fn f() void = { for (true) { defer break; }; };",
+        ),
+        (
+            "defer_propagate",
+            "type e = !void; fn g() (int | e) = 1; fn f() (void | e) = { defer g()?; };",
+        ),
+        (
+            "switch_non_exhaustive",
+            "fn f(b: bool) void = { switch (b) { case true => void; }; };",
+        ),
+        (
+            "switch_dup_case",
+            "fn f(x: int) void = { switch (x) { case 1 => void; case 1 => void; case => void; }; };",
+        ),
+        (
+            "iter_slice_append",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; append(xs, 1)!; }; };",
+        ),
+        (
+            "iter_slice_delete",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; delete(xs[0]); }; };",
+        ),
+        (
+            "iter_slice_free",
+            "fn f(xs: []int) void = { for (let x .. xs) { _ = x; free(xs); }; };",
+        ),
+        (
+            "unhandled_error_stmt",
+            "type e = !void; fn g() (void | e) = void; fn f() void = { g(); };",
+        ),
+        (
+            "struct_autofill_no_default",
+            "type s = struct { p: *int, x: int }; fn f() void = { let _ = s { x = 1, ... }; };",
+        ),
+        (
+            "struct_dup_field",
+            "type s = struct { x: int }; fn f() void = { let _ = s { x = 1, x = 2 }; };",
+        ),
+        (
+            "anon_struct_missing_type",
+            "fn f() void = { let _ = struct { x = 1 }; };",
+        ),
+        (
+            "eval_div_min_neg1",
+            "def X: i64 = -9223372036854775808i64 / -1;",
+        ),
+        (
+            "eval_ptr_eq",
+            "let a = 1; let b = 2; static assert(&a == &b);",
+        ),
+        (
+            "eval_narrow_tagged_cast",
+            "def X: (int | str) = 1; def Y: int = X: int;",
+        ),
+        (
+            "eval_ptr_is",
+            "let a: (int | void) = 1; static assert(&a is *int);",
+        ),
     ];
     for (name, src) in bad_cases {
         let mut opts = CheckOptions::new(Target::LinuxX64);
@@ -457,10 +555,10 @@ export fn combine(p: pair, bonus: int = 1) int = (p.a + p.b) * SCALE + bonus;
 
     let main_src = r#"
 use calc;
-export fn main() int = {
+export fn main() void = {
     static assert(calc::SCALE == 5);
     let p = calc::pair { a = 2, b = 3 };
-    return calc::combine(p);
+    assert(calc::combine(p) == 26);
 };
 "#;
     let mut main_opts = CheckOptions::new(Target::LinuxX64);
@@ -658,4 +756,193 @@ fn compiles_and_emits_elf64_for_harec_suite_if_present() {
             failures.join("\n")
         );
     }
+}
+
+#[test]
+fn executes_parity_regressions_in_vm_and_jit() {
+    let src = format!(
+        "{MINI_RT}\n{}",
+        r#"
+// 1. Nested error-wrapped tagged union (`crypto::ed25519` regression).
+type err_a = !void;
+type err_b = !void;
+type combined_err = !(err_a | err_b);
+
+fn make_err_a() (void | err_a) = err_a;
+fn make_combined(flag: bool) (void | combined_err) = {
+    if (flag) {
+        make_err_a()?;
+    };
+    return void;
+};
+
+// 2. Void-alias nested tagged union + flexible rune coercion (`fnmatch` regression).
+type tok_end = void;
+type tok_star = void;
+type token = (rune | tok_end | tok_star);
+type tok_invalid = !void;
+
+fn next_tok(k: int) (token | tok_invalid) = {
+    if (k == 0) return tok_end;
+    if (k == 1) return if (true) '\\' else 'x';
+    return 'a';
+};
+
+// 3. `for (let x => ...)` with `done` alias (`io::EOF` regression).
+type my_eof = done;
+let eof_idx: int = 0;
+fn next_eof() (int | my_eof) = {
+    if (eof_idx >= 3) return my_eof;
+    let v = eof_idx + 10;
+    eof_idx += 1;
+    return v;
+};
+
+// 4. Compile-time expandable array cast to bounded array and slice (`crypto::aes` regression).
+type key_case = struct { key: []u8, tag: [4]u8 };
+const KEY_CASES: []key_case = [
+    key_case {
+        key = [0x5au8...]: [16]u8,
+        tag = [1u8, 2u8...],
+    },
+];
+
+// 5. Large array (> 64 bytes) inside struct returned from inlined helper (`crypto::sha3` -O regression).
+type big_sponge = struct {
+    rate: size,
+    ds: u8,
+    s: [25]u64,
+    pos: size,
+};
+
+type big_hash = struct {
+    sz: size,
+    e: big_sponge,
+};
+
+fn init_big_hash(sz: size, rate: size) big_hash = {
+    return big_hash {
+        sz = sz,
+        e = big_sponge {
+            rate = rate,
+            ds = 6u8,
+            s = [0u64...],
+            pos = 0z,
+        },
+    };
+};
+
+fn make_big_hash() big_hash = init_big_hash(32z, 136z);
+
+// 6. Fresh default slice argument per invocation.
+fn bump_default(s: []int = [1, 2]) int = {
+    s[0] += 10;
+    return s[0] + s[1];
+};
+
+// 7. Superset/subset tagged union narrowing/widening cast.
+fn narrow_tagged(x: (size | int | void)) (size | void) = {
+    return x: (size | void);
+};
+
+// 8. C variadic `vastart` / `vaarg`.
+fn sum_var(n: int, ...) int = {
+    let ap = vastart();
+    defer vaend(ap);
+    let acc = 0;
+    for (let i = 0; i < n; i += 1) {
+        acc += vaarg(ap, int);
+    };
+    return acc;
+};
+
+export fn test_main() int = {
+    // 1. Nested error tagged union
+    assert(make_combined(false) is void);
+    assert(make_combined(true) is err_a);
+    assert(!(make_combined(true) is void));
+
+    // 2. Void-alias nested tagged union + flexible rune coercion
+    let t0 = next_tok(0)!;
+    assert(t0 is tok_end);
+    let t1 = next_tok(1)!;
+    assert(t1 is rune && (t1 as rune) == '\\');
+
+    // 3. `done` alias iterator
+    let esum = 0;
+    for (let v => next_eof()) esum += v;
+    assert(esum == 33); // 10 + 11 + 12
+
+    // 4. Const expandable array cast to slice
+    assert(len(KEY_CASES[0].key) == 16);
+    assert(KEY_CASES[0].key[0] == 0x5au8 && KEY_CASES[0].key[15] == 0x5au8);
+    assert(KEY_CASES[0].tag[0] == 1u8 && KEY_CASES[0].tag[3] == 2u8);
+
+    // 5. Large inlined aggregate return at -O
+    let h = make_big_hash();
+    assert(h.sz == 32z && h.e.rate == 136z && h.e.ds == 6u8 && h.e.pos == 0z);
+    for (let i = 0z; i < 25z; i += 1) {
+        assert(h.e.s[i] == 0u64);
+    };
+
+    // 6. Fresh default slice argument on every call
+    assert(bump_default() == 13);
+    assert(bump_default() == 13);
+
+    // 7. Tagged union subset cast + slice expandable assignment
+    let n = narrow_tagged(7z);
+    assert(n is size && (n as size) == 7z);
+    let buf: [4]int = [0...];
+    buf[..] = [3, 5...];
+    assert(buf[0] == 3 && buf[1] == 5 && buf[3] == 5);
+
+    // 8. C variadic vaarg
+    assert(sum_var(3, 10, 20, 30) == 60);
+
+    assert(_rt_aborts == 0);
+    return if (_rt_aborts == 0) 77 else -1;
+};
+
+export fn main() void = { _ = test_main(); };
+"#
+    );
+    run_vm_and_jit(&src, 77);
+}
+
+#[test]
+fn checks_ident_max_and_cli_define_rules() {
+    // Identifier exceeding IDENT_MAX (255) is rejected.
+    let long_name = "a".repeat(256);
+    let long_src = format!("let {long_name}: int = 1;");
+    assert!(Parser::new(&long_src, 0).parse_subunit(0).is_err());
+
+    // Incompatible -D type override and non-def collision are rejected.
+    let mut opts1 = CheckOptions::new(Target::LinuxX64);
+    opts1.read_env_tds = false;
+    opts1.defines = vec![String::from("X: str = \"bad\"")];
+    assert!(parse_and_check(&[("d1.ha", "def X: int = 1;")], opts1).is_err());
+
+    let mut opts2 = CheckOptions::new(Target::LinuxX64);
+    opts2.read_env_tds = false;
+    opts2.defines = vec![String::from("G: int = 2")];
+    assert!(parse_and_check(&[("d2.ha", "let G: int = 1;")], opts2).is_err());
+
+    // Exact harec FNV-1a hashes for core built-in types and structural composites.
+    let (hir, _) = parse_and_check(
+        &[("h.ha", "export type pair = struct { a: i32, b: u64 };")],
+        {
+            let mut o = CheckOptions::new(Target::LinuxX64);
+            o.read_env_tds = false;
+            o
+        },
+    )
+    .expect("check hashes");
+    assert_ne!(
+        hir.types.hash_of(super::types::TypeId::INT),
+        hir.types.hash_of(super::types::TypeId::I32)
+    );
+    assert_ne!(
+        hir.types.hash_of(super::types::TypeId::VOID),
+        hir.types.hash_of(super::types::TypeId::DONE)
+    );
 }

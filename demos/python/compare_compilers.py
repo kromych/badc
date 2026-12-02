@@ -71,8 +71,10 @@ def _compile_job(job):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                        errors="replace", timeout=300)
     if r.returncode != 0:
-        tail = ((r.stderr or r.stdout).strip().splitlines() or ["rc%d" % r.returncode])[-1]
-        return (obj, tail[:200])
+        # The first errors name the cause; the summary line only counts them.
+        said = (r.stderr or r.stdout).strip().splitlines()
+        errors = [line for line in said if "error:" in line][:3]
+        return (obj, " | ".join(errors or said[-1:] or ["rc%d" % r.returncode])[:600])
     return (obj, None)
 
 

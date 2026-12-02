@@ -268,19 +268,41 @@ impl<'a> LdsLinker<'a> {
     }
 
     /// Match every input section against the script's specs, in
-    /// script order; each section is claimed at most once.
+    /// script order; each section is claimed at most once. When `INSERT`
+    /// augmented a base script, overlay output sections claim ahead of
+    /// base-script ones regardless of layout order (GNU ld 3.6.9).
     pub(super) fn claim_inputs(&mut self) -> Result<(), C5Error> {
         let Some(items) = self.script.sections() else {
             return Ok(());
         };
+        let mut order: Vec<(usize, usize)> = Vec::new();
         let mut out_idx = 0usize;
-        for item in items {
-            let SectionsItem::Output(o) = item else {
+        let has_overlay = self.overlay.iter().any(|&b| b);
+        if has_overlay {
+            for want in [true, false] {
+                out_idx = 0;
+                for (item_idx, item) in items.iter().enumerate() {
+                    if matches!(item, SectionsItem::Output(_)) {
+                        if self.overlay.get(item_idx).copied().unwrap_or(false) == want {
+                            order.push((item_idx, out_idx));
+                        }
+                        out_idx += 1;
+                    }
+                }
+            }
+        } else {
+            for (item_idx, item) in items.iter().enumerate() {
+                if matches!(item, SectionsItem::Output(_)) {
+                    order.push((item_idx, out_idx));
+                    out_idx += 1;
+                }
+            }
+        }
+        for (item_idx, this_out) in order {
+            let SectionsItem::Output(o) = &items[item_idx] else {
                 continue;
             };
             let discard = o.name == "/DISCARD/";
-            let this_out = out_idx;
-            out_idx += 1;
             let mut piece_idx = 0usize;
             for c in &o.contents {
                 let is_piece = !matches!(c, SectionContent::Constructors);

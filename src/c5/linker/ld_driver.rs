@@ -1157,6 +1157,17 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
         Ok(s) => s,
         Err(e) => return ld_err(format!("{e}")),
     };
+    let default_script_text = if script.has_insert() {
+        match &a.default_script {
+            Some(dpath) => match std::fs::read_to_string(dpath) {
+                Ok(t) => Some(t),
+                Err(e) => return ld_err(script_unreadable(dpath, &e)),
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
     let (objs, libs): (Vec<LdsObject>, Vec<SharedInput>) = match collect_inputs(a, machine) {
         Ok(o) => o,
         Err(code) => return code,
@@ -1233,6 +1244,7 @@ fn run_final_link(a: &LdArgs, machine: Option<u16>) -> i32 {
         rpath: a.rpath.clone(),
         new_dtags: a.new_dtags,
         fix_cortex_a53_843419: a.fix_cortex_a53_843419,
+        default_script: default_script_text,
         ..Default::default()
     };
     if let Err((kw, why)) = opts.take_z_keywords(&a.z) {

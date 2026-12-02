@@ -1,0 +1,2032 @@
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::super::ast::{self, AllocKind, BinOp, CastKind, ExprKind, UnOp, Variadism};
+use super::super::error::{ErrorKind, HareError, HareResult, Loc};
+use super::super::hir::{ConstVal, FixedAbort, HirExpr, HirExprKind, HirMatchCase, SymKind};
+use super::super::token::NumSuffix;
+use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
+use super::{Checker, ScopeItem};
+
+impl Checker {
+    pub(crate) fn check_expr(
+        &mut self,
+        expr: &ast::Expr,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let loc = expr.loc;
+        match &expr.kind {
+            ExprKind::Bool(b) => Ok(HirExpr {
+                loc,
+                ty: TypeId::BOOL,
+                kind: HirExprKind::Const(ConstVal::Bool(*b)),
+            }),
+            ExprKind::Null => Ok(HirExpr {
+                loc,
+                ty: TypeId::NULL,
+                kind: HirExprKind::Const(ConstVal::Null),
+            }),
+            ExprKind::Void => Ok(HirExpr {
+                loc,
+                ty: TypeId::VOID,
+                kind: HirExprKind::Const(ConstVal::Void),
+            }),
+            ExprKind::Done => Ok(HirExpr {
+                loc,
+                ty: TypeId::DONE,
+                kind: HirExprKind::Const(ConstVal::Done),
+            }),
+            ExprKind::Nomem => Ok(HirExpr {
+                loc,
+                ty: TypeId::NOMEM,
+                kind: HirExprKind::Const(ConstVal::Nomem),
+            }),
+            ExprKind::Undefined => Ok(HirExpr {
+                loc,
+                ty: hint.unwrap_or(TypeId::UNDEFINED),
+                kind: HirExprKind::Const(ConstVal::Undefined),
+            }),
+            ExprKind::Int { val, suffix } => self.check_int_lit(loc, *val, *suffix, hint),
+            ExprKind::Float { val, suffix } => self.check_float_lit(loc, *val, *suffix, hint),
+            ExprKind::Rune(ch) => {
+                let ty = match hint {
+                    Some(h) if self.types.dealias(h) == TypeId::RUNE => h,
+                    _ => self.types.mk_rconst(*ch as u32),
+                };
+                Ok(HirExpr {
+                    loc,
+                    ty,
+                    kind: HirExprKind::Const(ConstVal::Rune(*ch as u32)),
+                })
+            }
+            ExprKind::Str(bytes) => Ok(HirExpr {
+                loc,
+                ty: TypeId::STR,
+                kind: HirExprKind::Const(ConstVal::Str(bytes.clone())),
+            }),
+            ExprKind::Ident(ident) => self.check_ident(loc, ident),
+            ExprKind::Array { elems, expand } => self.check_array_lit(loc, elems, *expand, hint),
+            ExprKind::Tuple(elems) => self.check_tuple_lit(loc, elems, hint),
+            ExprKind::Struct {
+                ty,
+                fields,
+                autofill,
+                undefined,
+            } => self.check_struct_lit(loc, ty.as_ref(), fields, *autofill, *undefined, hint),
+            ExprKind::Field { obj, name } => self.check_field_access(loc, obj, name),
+            ExprKind::TupleIndex { obj, index } => self.check_tuple_index(loc, obj, *index),
+            ExprKind::Index { obj, index } => self.check_index(loc, obj, index),
+            ExprKind::Slice { obj, start, end } => {
+                self.check_slice(loc, obj, start.as_deref(), end.as_deref())
+            }
+            ExprKind::Unary { op, operand } => self.check_unary(loc, *op, operand, hint),
+            ExprKind::Binary { op, lhs, rhs } => self.check_binary(loc, *op, lhs, rhs, hint),
+            ExprKind::Cast { kind, value, ty } => self.check_cast(loc, *kind, value, ty),
+            ExprKind::Propagate { value, abort } => self.check_propagate(loc, value, *abort, hint),
+            ExprKind::Assign { op, target, value } => {
+                self.check_assign(loc, *op, target.as_deref(), value)
+            }
+            ExprKind::Call {
+                callee,
+                args,
+                variadic_spread,
+            } => self.check_call(loc, callee, args, *variadic_spread),
+            ExprKind::Compound { label, stmts } => {
+                self.check_compound(loc, label.as_deref(), stmts, hint)
+            }
+            ExprKind::Binding {
+                kind,
+                is_static,
+                items,
+            } => self.check_binding(loc, *kind, *is_static, items),
+            ExprKind::If {
+                cond,
+                then_br,
+                else_br,
+            } => self.check_if(loc, cond, then_br, else_br.as_deref(), hint),
+            ExprKind::IfLet {
+                binding,
+                then_br,
+                else_br,
+            } => self.check_if_let(loc, binding, then_br, else_br.as_deref(), hint),
+            ExprKind::For {
+                kind,
+                label,
+                bindings,
+                cond,
+                afterthought,
+                body,
+                else_br,
+            } => self.check_for(
+                loc,
+                *kind,
+                label.as_deref(),
+                bindings.as_deref(),
+                cond.as_deref(),
+                afterthought.as_deref(),
+                body,
+                else_br.as_deref(),
+                hint,
+            ),
+            ExprKind::Switch {
+                label,
+                value,
+                cases,
+            } => self.check_switch(loc, label.as_deref(), value, cases, hint),
+            ExprKind::Match {
+                label,
+                value,
+                cases,
+            } => self.check_match(loc, label.as_deref(), value, cases, hint),
+            ExprKind::Break { label, value } => {
+                self.check_break(loc, label.as_deref(), value.as_deref())
+            }
+            ExprKind::Continue { label } => self.check_continue(loc, label.as_deref()),
+            ExprKind::Yield { label, value } => {
+                self.check_yield(loc, label.as_deref(), value.as_deref())
+            }
+            ExprKind::Return { value } => self.check_return(loc, value.as_deref()),
+            ExprKind::Defer(inner) => self.check_defer(loc, inner),
+            ExprKind::Assert {
+                cond,
+                message,
+                is_static,
+            } => self.check_assert_expr(loc, cond.as_deref(), message.as_deref(), *is_static),
+            ExprKind::Alloc { kind, init, cap } => {
+                self.check_alloc(loc, *kind, init, cap.as_deref(), hint)
+            }
+            ExprKind::Free(inner) => self.check_free(loc, inner),
+            ExprKind::Append {
+                object,
+                value,
+                length,
+                is_static,
+                is_multi,
+            } => self.check_append_insert(
+                loc,
+                false,
+                object,
+                value,
+                length.as_deref(),
+                *is_static,
+                *is_multi,
+            ),
+            ExprKind::Insert {
+                object,
+                value,
+                length,
+                is_static,
+                is_multi,
+            } => self.check_append_insert(
+                loc,
+                true,
+                object,
+                value,
+                length.as_deref(),
+                *is_static,
+                *is_multi,
+            ),
+            ExprKind::Delete { expr, is_static } => self.check_delete(loc, expr, *is_static),
+            ExprKind::SizeOf(ty) => {
+                let tid = self.resolve_type(ty)?;
+                let sz = self.types.size_of(tid);
+                if sz == SIZE_UNDEFINED {
+                    return self.err(loc, "cannot take size of type with undefined size");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::SIZE,
+                    kind: HirExprKind::Const(ConstVal::Uint(sz)),
+                })
+            }
+            ExprKind::AlignOf(ty) => {
+                let tid = self.resolve_type(ty)?;
+                let al = self.types.align_of(tid);
+                let sz = self.types.size_of(tid);
+                if al == 0 && sz == SIZE_UNDEFINED {
+                    return self.err(loc, "cannot take align of type with undefined alignment");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::SIZE,
+                    kind: HirExprKind::Const(ConstVal::Uint(al)),
+                })
+            }
+            ExprKind::LenOf(inner) => self.check_len(loc, inner),
+            ExprKind::OffsetOf(inner) => self.check_offset(loc, inner),
+            ExprKind::Defined(ident) => {
+                let ok = self.lookup_ident(ident, loc).is_ok();
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::BOOL,
+                    kind: HirExprKind::Const(ConstVal::Bool(ok)),
+                })
+            }
+            ExprKind::VaStart => Ok(HirExpr {
+                loc,
+                ty: TypeId::VALIST,
+                kind: HirExprKind::VaStart,
+            }),
+            ExprKind::VaArg { ap, ty } => {
+                let hap = self.check_expr(ap, None)?;
+                if self.types.dealias(hap.ty) != TypeId::VALIST {
+                    return self.err(ap.loc, "vaarg first argument must be valist");
+                }
+                let tid = self.resolve_type(ty)?;
+                Ok(HirExpr {
+                    loc,
+                    ty: tid,
+                    kind: HirExprKind::VaArg { ap: Box::new(hap) },
+                })
+            }
+            ExprKind::VaEnd(ap) => {
+                let hap = self.check_expr(ap, None)?;
+                if self.types.dealias(hap.ty) != TypeId::VALIST {
+                    return self.err(ap.loc, "vaend argument must be valist");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::VOID,
+                    kind: HirExprKind::VaEnd(Box::new(hap)),
+                })
+            }
+        }
+    }
+
+    fn check_int_lit(
+        &mut self,
+        loc: Loc,
+        val: u64,
+        suffix: NumSuffix,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let ty = match suffix {
+            NumSuffix::None => {
+                if val > i64::MAX as u64 {
+                    TypeId::U64
+                } else {
+                    let v = val as i128;
+                    if let Some(h) = hint {
+                        let hd = self.types.dealias(h);
+                        if self.types.is_integer(hd)
+                            && !self.types.is_flexible(hd)
+                            && self
+                                .types
+                                .int_bounds(hd)
+                                .is_some_and(|(lo, hi)| v >= lo && v <= hi)
+                        {
+                            h
+                        } else {
+                            self.types.mk_iconst(v, v)
+                        }
+                    } else {
+                        self.types.mk_iconst(v, v)
+                    }
+                }
+            }
+            NumSuffix::I => TypeId::INT,
+            NumSuffix::U => TypeId::UINT,
+            NumSuffix::Z => TypeId::SIZE,
+            NumSuffix::I8 => TypeId::I8,
+            NumSuffix::I16 => TypeId::I16,
+            NumSuffix::I32 => TypeId::I32,
+            NumSuffix::I64 => TypeId::I64,
+            NumSuffix::U8 => TypeId::U8,
+            NumSuffix::U16 => TypeId::U16,
+            NumSuffix::U32 => TypeId::U32,
+            NumSuffix::U64 => TypeId::U64,
+            NumSuffix::F32 | NumSuffix::F64 => unreachable!(),
+        };
+        let cv = if self.types.is_signed(ty) {
+            let sz = self.types.size_of(ty);
+            let sv = match sz {
+                1 => (val as i8) as i128,
+                2 => (val as i16) as i128,
+                4 => (val as i32) as i128,
+                _ => (val as i64) as i128,
+            };
+            ConstVal::Int(sv)
+        } else if matches!(self.types.get(ty).kind, TyKind::IconConst { .. }) {
+            ConstVal::Int(val as i128)
+        } else {
+            let sz = self.types.size_of(ty);
+            let uv = match sz {
+                1 => (val as u8) as u64,
+                2 => (val as u16) as u64,
+                4 => (val as u32) as u64,
+                _ => val,
+            };
+            ConstVal::Uint(uv)
+        };
+        Ok(HirExpr {
+            loc,
+            ty,
+            kind: HirExprKind::Const(cv),
+        })
+    }
+
+    fn check_float_lit(
+        &mut self,
+        loc: Loc,
+        val: f64,
+        suffix: NumSuffix,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let ty = match suffix {
+            NumSuffix::F32 => TypeId::F32,
+            NumSuffix::F64 => TypeId::F64,
+            NumSuffix::None => match hint {
+                Some(h) if matches!(self.types.dealias(h), TypeId::F32 | TypeId::F64) => h,
+                _ => self.types.mk_fconst(),
+            },
+            _ => unreachable!(),
+        };
+        let v = if self.types.dealias(ty) == TypeId::F32 {
+            (val as f32) as f64
+        } else {
+            val
+        };
+        Ok(HirExpr {
+            loc,
+            ty,
+            kind: HirExprKind::Const(ConstVal::Float(v)),
+        })
+    }
+
+    fn check_ident(&mut self, loc: Loc, ident: &ast::Ident) -> HareResult<HirExpr> {
+        match self.lookup_ident(ident, loc)? {
+            ScopeItem::Local(lid) => {
+                let ty = self.cur_locals[lid.0 as usize].ty;
+                Ok(HirExpr {
+                    loc,
+                    ty,
+                    kind: HirExprKind::LocalRef(lid),
+                })
+            }
+            ScopeItem::Const { ty, val } => Ok(HirExpr {
+                loc,
+                ty,
+                kind: HirExprKind::Const(val),
+            }),
+            ScopeItem::Sym(sym_id) => match &self.symbols[sym_id.0 as usize].kind {
+                SymKind::Global { ty, .. } => Ok(HirExpr {
+                    loc,
+                    ty: *ty,
+                    kind: HirExprKind::GlobalRef(sym_id),
+                }),
+                SymKind::Const { ty, val } => Ok(HirExpr {
+                    loc,
+                    ty: *ty,
+                    kind: HirExprKind::Const(val.clone()),
+                }),
+                SymKind::Func { ty, .. } => Ok(HirExpr {
+                    loc,
+                    ty: *ty,
+                    kind: HirExprKind::FuncRef(sym_id),
+                }),
+                SymKind::Type(tid) => {
+                    let tid = *tid;
+                    let base = self.types.dealias(tid);
+                    let cv = match base {
+                        TypeId::VOID => ConstVal::Void,
+                        TypeId::DONE => ConstVal::Done,
+                        TypeId::NOMEM => ConstVal::Nomem,
+                        _ => {
+                            return self
+                                .err(loc, format!("'{}' is a type, not a value", ident.unparse()));
+                        }
+                    };
+                    Ok(HirExpr {
+                        loc,
+                        ty: tid,
+                        kind: HirExprKind::Const(cv),
+                    })
+                }
+            },
+            ScopeItem::Module(_) => self.err(
+                loc,
+                format!("'{}' is a module, not a value", ident.unparse()),
+            ),
+        }
+    }
+
+    fn check_array_lit(
+        &mut self,
+        loc: Loc,
+        elems: &[ast::Expr],
+        expand: bool,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let elem_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => Some(elem),
+            _ => None,
+        });
+        if elems.is_empty() {
+            let elem_ty = elem_hint.unwrap_or(TypeId::VOID);
+            let arr_ty = self.types.mk_array(elem_ty, ArrayKind::Bounded(0));
+            return Ok(HirExpr {
+                loc,
+                ty: arr_ty,
+                kind: HirExprKind::ArrayLit {
+                    elems: Vec::new(),
+                    expand: false,
+                },
+            });
+        }
+        let mut checked = Vec::with_capacity(elems.len());
+        let mut common_ty = elem_hint;
+        for e in elems {
+            let he = self.check_expr(e, common_ty)?;
+            if common_ty.is_none() && !self.types.is_flexible(he.ty) && he.ty != TypeId::UNDEFINED {
+                common_ty = Some(he.ty);
+            }
+            checked.push(he);
+        }
+        let elem_ty = match common_ty {
+            Some(t) => t,
+            None => {
+                // All elements flexible; promote pairwise then default.
+                let mut acc = checked[0].ty;
+                for item in &checked[1..] {
+                    if let Some(p) = self.types.promote_numeric(acc, item.ty) {
+                        acc = p;
+                    }
+                }
+                self.types.default_concrete(acc)
+            }
+        };
+        for item in &mut checked {
+            self.coerce_in_place(item, elem_ty)?;
+        }
+        let n = checked.len() as u64;
+        let arr_kind = if expand {
+            ArrayKind::Expandable(n)
+        } else {
+            ArrayKind::Bounded(n)
+        };
+        let arr_ty = self.types.mk_array(elem_ty, arr_kind);
+        Ok(HirExpr {
+            loc,
+            ty: arr_ty,
+            kind: HirExprKind::ArrayLit {
+                elems: checked,
+                expand,
+            },
+        })
+    }
+
+    fn check_tuple_lit(
+        &mut self,
+        loc: Loc,
+        elems: &[ast::Expr],
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let hint_elems: Option<Vec<TypeId>> = hint.and_then(|h| {
+            let hd = self.types.dealias(h);
+            match &self.types.get(hd).kind {
+                TyKind::Tuple(ts) if ts.len() == elems.len() => {
+                    Some(ts.iter().map(|t| t.ty).collect())
+                }
+                TyKind::Tagged(ms) => {
+                    let mut found: Option<Vec<TypeId>> = None;
+                    for &m in ms {
+                        if let TyKind::Tuple(ts) = &self.types.get(self.types.dealias(m)).kind
+                            && ts.len() == elems.len()
+                        {
+                            if found.is_some() {
+                                return None;
+                            }
+                            found = Some(ts.iter().map(|t| t.ty).collect());
+                        }
+                    }
+                    found
+                }
+                _ => None,
+            }
+        });
+        let mut checked = Vec::with_capacity(elems.len());
+        let mut elem_tys = Vec::with_capacity(elems.len());
+        let mut diverges = false;
+        for (i, e) in elems.iter().enumerate() {
+            let eh = hint_elems.as_ref().and_then(|v| v.get(i).copied());
+            let mut he = self.check_expr(e, eh)?;
+            if he.ty == TypeId::NEVER {
+                diverges = true;
+            }
+            if let Some(target) = eh {
+                self.coerce_in_place(&mut he, target)?;
+            } else {
+                self.lower_flexible_expr(&mut he);
+            }
+            elem_tys.push(he.ty);
+            checked.push(he);
+        }
+        let tup_ty = self.types.mk_tuple(elem_tys);
+        let offsets: Vec<u64> = match &self.types.get(tup_ty).kind {
+            TyKind::Tuple(ts) => ts.iter().map(|t| t.offset).collect(),
+            _ => unreachable!(),
+        };
+        let pairs = offsets.into_iter().zip(checked).collect();
+        Ok(HirExpr {
+            loc,
+            ty: if diverges { TypeId::NEVER } else { tup_ty },
+            kind: HirExprKind::TupleLit(pairs),
+        })
+    }
+
+    fn check_struct_lit(
+        &mut self,
+        loc: Loc,
+        ty_ident: Option<&ast::Ident>,
+        fields: &[ast::StructFieldInit],
+        autofill: bool,
+        undefined: bool,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        if let Some(ident) = ty_ident {
+            let struct_ty = match self.lookup_ident(ident, loc)? {
+                ScopeItem::Sym(sym_id) => match self.symbols[sym_id.0 as usize].kind {
+                    SymKind::Type(tid) => tid,
+                    _ => return self.err(loc, format!("'{}' is not a type", ident.unparse())),
+                },
+                _ => return self.err(loc, format!("'{}' is not a type", ident.unparse())),
+            };
+            let deal = self.types.dealias(struct_ty);
+            if !matches!(
+                self.types.get(deal).kind,
+                TyKind::Struct { .. } | TyKind::Union { .. }
+            ) {
+                return self.err(
+                    loc,
+                    format!("'{}' is not a struct or union", ident.unparse()),
+                );
+            }
+            let mut out = Vec::with_capacity(fields.len());
+            for f in fields {
+                if let Some(fname) = &f.name {
+                    let Some((off, fty)) = self.types.find_field(struct_ty, fname) else {
+                        return self.err(
+                            f.loc,
+                            format!("no field '{fname}' in '{}'", ident.unparse()),
+                        );
+                    };
+                    let mut val = self.check_expr(&f.init, Some(fty))?;
+                    self.coerce_in_place(&mut val, fty)?;
+                    out.push((off, val));
+                } else {
+                    // Embedded anonymous struct initializer: find matching embedded field offset.
+                    let val = self.check_expr(&f.init, None)?;
+                    let off = self
+                        .find_embedded_offset(struct_ty, val.ty)
+                        .ok_or_else(|| {
+                            HareError::new(
+                                ErrorKind::Check,
+                                f.loc,
+                                "cannot match embedded field initializer",
+                            )
+                        })?;
+                    out.push((off, val));
+                }
+            }
+            let _ = hint;
+            return Ok(HirExpr {
+                loc,
+                ty: struct_ty,
+                kind: HirExprKind::StructLit {
+                    fields: out,
+                    autofill_zero: autofill && !undefined,
+                },
+            });
+        }
+
+        // Anonymous struct literal: `struct { a: int = 1, b = 2 }`
+        let mut raw_fields = Vec::with_capacity(fields.len());
+        let mut checked = Vec::with_capacity(fields.len());
+        for f in fields {
+            let fhint = match &f.ty {
+                Some(t) => Some(self.resolve_type(t)?),
+                None => None,
+            };
+            let mut val = self.check_expr(&f.init, fhint)?;
+            let fty = match fhint {
+                Some(t) => {
+                    self.coerce_in_place(&mut val, t)?;
+                    t
+                }
+                None => self.lower_flexible_expr(&mut val),
+            };
+            raw_fields.push((f.name.clone(), fty));
+            checked.push(val);
+        }
+        let sty = self.types.mk_struct(false, raw_fields);
+        let offsets: Vec<u64> = match &self.types.get(sty).kind {
+            TyKind::Struct { fields: fls, .. } => fls.iter().map(|f| f.offset).collect(),
+            _ => unreachable!(),
+        };
+        let out = offsets.into_iter().zip(checked).collect();
+        Ok(HirExpr {
+            loc,
+            ty: sty,
+            kind: HirExprKind::StructLit {
+                fields: out,
+                autofill_zero: false,
+            },
+        })
+    }
+
+    fn find_embedded_offset(&self, struct_ty: TypeId, target_ty: TypeId) -> Option<u64> {
+        let fields = match &self.types.get(self.types.dealias(struct_ty)).kind {
+            TyKind::Struct { fields, .. } | TyKind::Union { fields } => fields,
+            _ => return None,
+        };
+        for f in fields {
+            if f.name.is_none() {
+                if f.ty == target_ty || self.types.dealias(f.ty) == self.types.dealias(target_ty) {
+                    return Some(f.offset);
+                }
+                if let Some(sub) = self.find_embedded_offset(f.ty, target_ty) {
+                    return Some(f.offset + sub);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn auto_deref(
+        &mut self,
+        mut expr: HirExpr,
+        loc: Loc,
+    ) -> HareResult<(HirExpr, bool)> {
+        let mut did_deref = false;
+        loop {
+            let d = self.types.dealias(expr.ty);
+            if let TyKind::Pointer { nullable, referent } = self.types.get(d).kind {
+                if nullable {
+                    return self.err(loc, "cannot automatically dereference nullable pointer");
+                }
+                // Check if referent is another pointer; wrap in explicit Deref step
+                let next_d = self.types.dealias(referent);
+                if matches!(self.types.get(next_d).kind, TyKind::Pointer { .. }) {
+                    expr = HirExpr {
+                        loc,
+                        ty: referent,
+                        kind: HirExprKind::Unary {
+                            op: UnOp::Deref,
+                            operand: Box::new(expr),
+                        },
+                    };
+                } else {
+                    did_deref = true;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        Ok((expr, did_deref))
+    }
+
+    fn check_field_access(&mut self, loc: Loc, obj: &ast::Expr, name: &str) -> HareResult<HirExpr> {
+        let hobj = self.check_expr(obj, None)?;
+        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
+        let container_ty = if auto_deref {
+            match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            }
+        } else {
+            hobj.ty
+        };
+        let Some((offset, fty)) = self.types.find_field(container_ty, name) else {
+            return self.err(
+                loc,
+                format!(
+                    "type '{}' has no field '{name}'",
+                    self.types.format_type(container_ty)
+                ),
+            );
+        };
+        Ok(HirExpr {
+            loc,
+            ty: fty,
+            kind: HirExprKind::Field {
+                obj: Box::new(hobj),
+                offset,
+                auto_deref,
+            },
+        })
+    }
+
+    fn check_tuple_index(&mut self, loc: Loc, obj: &ast::Expr, index: u64) -> HareResult<HirExpr> {
+        let hobj = self.check_expr(obj, None)?;
+        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
+        let container_ty = if auto_deref {
+            match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            }
+        } else {
+            hobj.ty
+        };
+        let TyKind::Tuple(elems) = &self.types.get(self.types.dealias(container_ty)).kind else {
+            return self.err(loc, "cannot tuple-index non-tuple value");
+        };
+        let Some(elem) = elems.get(index as usize) else {
+            return self.err(loc, format!("tuple index {index} out of bounds"));
+        };
+        Ok(HirExpr {
+            loc,
+            ty: elem.ty,
+            kind: HirExprKind::TupleIndex {
+                obj: Box::new(hobj),
+                offset: elem.offset,
+                auto_deref,
+            },
+        })
+    }
+
+    fn check_index(&mut self, loc: Loc, obj: &ast::Expr, index: &ast::Expr) -> HareResult<HirExpr> {
+        let hobj = self.check_expr(obj, None)?;
+        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
+        let hobj = if auto_deref {
+            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            };
+            HirExpr {
+                loc,
+                ty: referent,
+                kind: HirExprKind::Unary {
+                    op: UnOp::Deref,
+                    operand: Box::new(hobj),
+                },
+            }
+        } else {
+            hobj
+        };
+        let mut hidx = self.check_expr(index, Some(TypeId::SIZE))?;
+        if !self.types.is_integer(hidx.ty) {
+            return self.err(index.loc, "array/slice index must be an integer");
+        }
+        self.promote_operand_in_place(&mut hidx, TypeId::SIZE)?;
+        let (elem_ty, bounds_checked) = match self.types.get(self.types.dealias(hobj.ty)).kind {
+            TyKind::Slice(e) => (e, true),
+            TyKind::Array { elem, kind } => (elem, !matches!(kind, ArrayKind::Unbounded)),
+            _ => return self.err(loc, "cannot index non-array/slice value"),
+        };
+        Ok(HirExpr {
+            loc,
+            ty: elem_ty,
+            kind: HirExprKind::Index {
+                obj: Box::new(hobj),
+                index: Box::new(hidx),
+                bounds_checked,
+            },
+        })
+    }
+
+    fn check_slice(
+        &mut self,
+        loc: Loc,
+        obj: &ast::Expr,
+        start: Option<&ast::Expr>,
+        end: Option<&ast::Expr>,
+    ) -> HareResult<HirExpr> {
+        let hobj = self.check_expr(obj, None)?;
+        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
+        let hobj = if auto_deref {
+            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            };
+            HirExpr {
+                loc,
+                ty: referent,
+                kind: HirExprKind::Unary {
+                    op: UnOp::Deref,
+                    operand: Box::new(hobj),
+                },
+            }
+        } else {
+            hobj
+        };
+        let (elem_ty, unbounded) = match self.types.get(self.types.dealias(hobj.ty)).kind {
+            TyKind::Slice(e) => (e, false),
+            TyKind::Array { elem, kind } => (elem, matches!(kind, ArrayKind::Unbounded)),
+            _ => return self.err(loc, "cannot slice non-array/slice value"),
+        };
+        if unbounded && end.is_none() {
+            return self.err(loc, "slicing an unbounded array requires an end index");
+        }
+        let hstart = match start {
+            Some(s) => {
+                let mut hs = self.check_expr(s, Some(TypeId::SIZE))?;
+                if !self.types.is_integer(hs.ty) {
+                    return self.err(s.loc, "slice index must be an integer");
+                }
+                self.promote_operand_in_place(&mut hs, TypeId::SIZE)?;
+                Some(Box::new(hs))
+            }
+            None => None,
+        };
+        let hend = match end {
+            Some(e) => {
+                let mut he = self.check_expr(e, Some(TypeId::SIZE))?;
+                if !self.types.is_integer(he.ty) {
+                    return self.err(e.loc, "slice index must be an integer");
+                }
+                self.promote_operand_in_place(&mut he, TypeId::SIZE)?;
+                Some(Box::new(he))
+            }
+            None => None,
+        };
+        let slice_ty = self.types.mk_slice(elem_ty);
+        Ok(HirExpr {
+            loc,
+            ty: slice_ty,
+            kind: HirExprKind::Slice {
+                obj: Box::new(hobj),
+                start: hstart,
+                end: hend,
+                bounds_checked: !unbounded,
+            },
+        })
+    }
+
+    fn check_unary(
+        &mut self,
+        loc: Loc,
+        op: UnOp,
+        operand: &ast::Expr,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        match op {
+            UnOp::Addr => {
+                let op_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
+                    TyKind::Pointer { referent, .. } => Some(referent),
+                    TyKind::Slice(_) => Some(h),
+                    _ => None,
+                });
+                let mut hop = self.check_expr(operand, op_hint)?;
+                self.lower_flexible_expr(&mut hop);
+                let pty = self.types.mk_pointer(hop.ty, false);
+                Ok(HirExpr {
+                    loc,
+                    ty: pty,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Addr,
+                        operand: Box::new(hop),
+                    },
+                })
+            }
+            UnOp::Deref => {
+                let ptr_hint = hint.map(|h| self.types.mk_pointer(h, false));
+                let hop = self.check_expr(operand, ptr_hint)?;
+                let TyKind::Pointer { nullable, referent } =
+                    self.types.get(self.types.dealias(hop.ty)).kind
+                else {
+                    return self.err(loc, "cannot dereference non-pointer type");
+                };
+                if nullable {
+                    return self.err(loc, "cannot dereference nullable pointer");
+                }
+                if self.types.size_of(referent) == SIZE_UNDEFINED {
+                    return self.err(loc, "cannot dereference pointer to undefined-size type");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: referent,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Deref,
+                        operand: Box::new(hop),
+                    },
+                })
+            }
+            UnOp::Lnot => {
+                let hop = self.check_expr(operand, Some(TypeId::BOOL))?;
+                if self.types.dealias(hop.ty) != TypeId::BOOL {
+                    return self.err(loc, "logical '!' requires bool operand");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::BOOL,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Lnot,
+                        operand: Box::new(hop),
+                    },
+                })
+            }
+            UnOp::Neg => {
+                // Handle `-128i8`, `-9223372036854775808i64`, `-42` directly on constant literals.
+                if let ExprKind::Int { val, suffix } = operand.kind
+                    && suffix == NumSuffix::None
+                    && val <= (i64::MAX as u64) + 1
+                {
+                    let neg = -(val as i128);
+                    let ty = match hint {
+                        Some(h)
+                            if self.types.is_integer(self.types.dealias(h))
+                                && !self.types.is_flexible(self.types.dealias(h))
+                                && self
+                                    .types
+                                    .int_bounds(h)
+                                    .is_some_and(|(lo, hi)| neg >= lo && neg <= hi) =>
+                        {
+                            h
+                        }
+                        _ => self.types.mk_iconst(neg, neg),
+                    };
+                    return Ok(HirExpr {
+                        loc,
+                        ty,
+                        kind: HirExprKind::Const(ConstVal::Int(neg)),
+                    });
+                }
+                let hop = self.check_expr(operand, hint)?;
+                let d = self.types.dealias(hop.ty);
+                if !self.types.is_numeric(d) {
+                    return self.err(loc, "unary '-' requires numeric operand");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: hop.ty,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Neg,
+                        operand: Box::new(hop),
+                    },
+                })
+            }
+            UnOp::Bnot => {
+                let hop = self.check_expr(operand, hint)?;
+                let d = self.types.dealias(hop.ty);
+                if !self.types.is_integer(d) {
+                    return self.err(loc, "bitwise '~' requires integer operand");
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: hop.ty,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Bnot,
+                        operand: Box::new(hop),
+                    },
+                })
+            }
+        }
+    }
+
+    fn check_binary(
+        &mut self,
+        loc: Loc,
+        op: BinOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        _hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        if matches!(op, BinOp::Land | BinOp::Lor | BinOp::Lxor) {
+            let hl = self.check_expr(lhs, Some(TypeId::BOOL))?;
+            let hr = self.check_expr(rhs, Some(TypeId::BOOL))?;
+            if self.types.dealias(hl.ty) != TypeId::BOOL
+                || self.types.dealias(hr.ty) != TypeId::BOOL
+            {
+                return self.err(loc, "logical operator requires bool operands");
+            }
+            return Ok(HirExpr {
+                loc,
+                ty: TypeId::BOOL,
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(hl),
+                    rhs: Box::new(hr),
+                },
+            });
+        }
+
+        let is_cmp = matches!(
+            op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        );
+        let mut hl = self.check_expr(lhs, None)?;
+        let mut hr = self.check_expr(rhs, None)?;
+
+        // Pointer / null equality
+        let ld = self.types.dealias(hl.ty);
+        let rd = self.types.dealias(hr.ty);
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            let lptr = matches!(
+                self.types.get(ld).kind,
+                TyKind::Pointer { .. } | TyKind::Prim(ast::PrimType::Null)
+            );
+            let rptr = matches!(
+                self.types.get(rd).kind,
+                TyKind::Pointer { .. } | TyKind::Prim(ast::PrimType::Null)
+            );
+            if lptr && rptr {
+                return Ok(HirExpr {
+                    loc,
+                    ty: TypeId::BOOL,
+                    kind: HirExprKind::Binary {
+                        op,
+                        lhs: Box::new(hl),
+                        rhs: Box::new(hr),
+                    },
+                });
+            }
+            if ld == TypeId::STR && rd == TypeId::STR {
+                return Ok(HirExpr {
+                    loc,
+                    ty: TypeId::BOOL,
+                    kind: HirExprKind::Binary {
+                        op,
+                        lhs: Box::new(hl),
+                        rhs: Box::new(hr),
+                    },
+                });
+            }
+            if ld == TypeId::BOOL && rd == TypeId::BOOL {
+                return Ok(HirExpr {
+                    loc,
+                    ty: TypeId::BOOL,
+                    kind: HirExprKind::Binary {
+                        op,
+                        lhs: Box::new(hl),
+                        rhs: Box::new(hr),
+                    },
+                });
+            }
+        }
+
+        // Rune / same-Enum comparisons (mixed enum+integer falls through to numeric promotion)
+        let same_enum = self.types.is_enum(ld) && ld == rd;
+        let is_rune_pair = ld == TypeId::RUNE
+            || rd == TypeId::RUNE
+            || self.types.enum_storage(ld) == TypeId::RUNE
+            || self.types.enum_storage(rd) == TypeId::RUNE;
+        if same_enum || is_rune_pair {
+            let common = if ld == rd {
+                hl.ty
+            } else if self.types.is_flexible(hl.ty) {
+                hr.ty
+            } else if self.types.is_flexible(hr.ty) {
+                hl.ty
+            } else if (ld == TypeId::RUNE && self.types.enum_storage(rd) == TypeId::RUNE)
+                || (rd == TypeId::RUNE && self.types.enum_storage(ld) == TypeId::RUNE)
+            {
+                TypeId::RUNE
+            } else {
+                return self.err(
+                    loc,
+                    format!(
+                        "incompatible operand types '{}' and '{}'",
+                        self.types.format_type(hl.ty),
+                        self.types.format_type(hr.ty)
+                    ),
+                );
+            };
+            self.coerce_in_place(&mut hl, common)?;
+            self.coerce_in_place(&mut hr, common)?;
+            let res_ty = if is_cmp { TypeId::BOOL } else { common };
+            return Ok(HirExpr {
+                loc,
+                ty: res_ty,
+                kind: HirExprKind::Binary {
+                    op,
+                    lhs: Box::new(hl),
+                    rhs: Box::new(hr),
+                },
+            });
+        }
+
+        let Some(mut common) = self.types.promote_numeric(hl.ty, hr.ty) else {
+            return self.err(
+                loc,
+                format!(
+                    "incompatible operand types '{}' and '{}'",
+                    self.types.format_type(hl.ty),
+                    self.types.format_type(hr.ty)
+                ),
+            );
+        };
+        if is_cmp && self.types.is_flexible(common) {
+            common = self.types.default_concrete(common);
+        }
+        self.promote_operand_in_place(&mut hl, common)?;
+        self.promote_operand_in_place(&mut hr, common)?;
+        let res_ty = if is_cmp { TypeId::BOOL } else { common };
+        Ok(HirExpr {
+            loc,
+            ty: res_ty,
+            kind: HirExprKind::Binary {
+                op,
+                lhs: Box::new(hl),
+                rhs: Box::new(hr),
+            },
+        })
+    }
+
+    pub(crate) fn promote_operand_in_place(
+        &mut self,
+        expr: &mut HirExpr,
+        target: TypeId,
+    ) -> HareResult<()> {
+        if expr.ty == target {
+            return Ok(());
+        }
+        if self.types.is_flexible(expr.ty) || self.types.is_assignable(target, expr.ty) {
+            return self.coerce_in_place(expr, target);
+        }
+        let loc = expr.loc;
+        let inner = core::mem::replace(
+            expr,
+            HirExpr {
+                loc,
+                ty: target,
+                kind: HirExprKind::Const(ConstVal::Void),
+            },
+        );
+        *expr = HirExpr {
+            loc,
+            ty: target,
+            kind: HirExprKind::Cast {
+                kind: CastKind::Cast,
+                target,
+                value: Box::new(inner),
+            },
+        };
+        Ok(())
+    }
+
+    fn check_cast(
+        &mut self,
+        loc: Loc,
+        kind: CastKind,
+        value: &ast::Expr,
+        ty_ast: &ast::TypeExpr,
+    ) -> HareResult<HirExpr> {
+        let target = self.resolve_type(ty_ast)?;
+        let hint = if kind == CastKind::Cast {
+            Some(target)
+        } else {
+            None
+        };
+        let mut hval = self.check_expr(value, hint)?;
+        if self.types.is_flexible(hval.ty) {
+            if kind == CastKind::Cast && self.types.flexible_fits(target, hval.ty) {
+                self.coerce_in_place(&mut hval, target)?;
+                return Ok(hval);
+            }
+            self.lower_flexible_expr(&mut hval);
+        }
+        match kind {
+            CastKind::Cast => {
+                if self.types.is_castable(target, hval.ty).is_none() {
+                    return self.err(
+                        loc,
+                        format!(
+                            "cannot cast '{}' to '{}'",
+                            self.types.format_type(hval.ty),
+                            self.types.format_type(target)
+                        ),
+                    );
+                }
+                Ok(HirExpr {
+                    loc,
+                    ty: target,
+                    kind: HirExprKind::Cast {
+                        kind: CastKind::Cast,
+                        value: Box::new(hval),
+                        target,
+                    },
+                })
+            }
+            CastKind::Assert | CastKind::Test => {
+                let from_d = self.types.dealias(hval.ty);
+                let ok = match self.types.get(from_d).kind {
+                    TyKind::Tagged(_) => {
+                        self.types
+                            .tagged_select_subtype(hval.ty, target, false)
+                            .is_some()
+                            || self
+                                .types
+                                .tagged_select_subtype(hval.ty, target, true)
+                                .is_some()
+                            || self.types.tagged_subset_compat(hval.ty, target)
+                    }
+                    TyKind::Pointer {
+                        nullable: true,
+                        referent,
+                    } => {
+                        let td = self.types.dealias(target);
+                        td == TypeId::NULL
+                            || matches!(
+                                self.types.get(td).kind,
+                                TyKind::Pointer { nullable: false, referent: r2 }
+                                if self.types.dealias(r2) == self.types.dealias(referent)
+                            )
+                    }
+                    TyKind::Pointer {
+                        nullable: false,
+                        referent,
+                    } if matches!(
+                        self.types.get(self.types.dealias(referent)).kind,
+                        TyKind::Tagged(_)
+                    ) =>
+                    {
+                        let td = self.types.dealias(target);
+                        if self.types.size_of(td) == 0 {
+                            self.types
+                                .tagged_select_subtype(referent, target, false)
+                                .is_some()
+                                || self
+                                    .types
+                                    .tagged_select_subtype(referent, target, true)
+                                    .is_some()
+                        } else if let TyKind::Pointer {
+                            nullable: false,
+                            referent: r2,
+                        } = self.types.get(td).kind
+                        {
+                            self.types.dealias(r2) == self.types.dealias(referent)
+                                || self
+                                    .types
+                                    .tagged_select_subtype(referent, r2, false)
+                                    .is_some()
+                                || self
+                                    .types
+                                    .tagged_select_subtype(referent, r2, true)
+                                    .is_some()
+                                || self.types.tagged_subset_compat(referent, r2)
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    return self.err(
+                        loc,
+                        format!(
+                            "invalid type {} from '{}' to '{}'",
+                            if kind == CastKind::Assert {
+                                "assertion"
+                            } else {
+                                "test"
+                            },
+                            self.types.format_type(hval.ty),
+                            self.types.format_type(target)
+                        ),
+                    );
+                }
+                let res_ty = if kind == CastKind::Test {
+                    TypeId::BOOL
+                } else {
+                    target
+                };
+                Ok(HirExpr {
+                    loc,
+                    ty: res_ty,
+                    kind: HirExprKind::Cast {
+                        kind,
+                        value: Box::new(hval),
+                        target,
+                    },
+                })
+            }
+        }
+    }
+
+    fn check_propagate(
+        &mut self,
+        loc: Loc,
+        value: &ast::Expr,
+        abort: bool,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let hval = self.check_expr(value, hint)?;
+        let vd = self.types.dealias(hval.ty);
+        let members: Vec<TypeId> = match &self.types.get(vd).kind {
+            TyKind::Tagged(ms) => ms.clone(),
+            _ if self.types.is_error(hval.ty) => vec![hval.ty],
+            _ => {
+                return self.err(
+                    loc,
+                    "error propagation operator requires a tagged union or error type",
+                );
+            }
+        };
+        let mut errs = Vec::new();
+        let mut oks = Vec::new();
+        for m in members {
+            if self.types.is_error(m) {
+                errs.push(m);
+            } else {
+                oks.push(m);
+            }
+        }
+        if errs.is_empty() {
+            return self.err(
+                loc,
+                "cannot use error propagation on type with no error members",
+            );
+        }
+        if !abort {
+            for &e in &errs {
+                if !self.types.is_assignable(self.cur_ret_ty, e) {
+                    return self.err(
+                        loc,
+                        format!(
+                            "cannot propagate error '{}' into return type '{}'",
+                            self.types.format_type(e),
+                            self.types.format_type(self.cur_ret_ty)
+                        ),
+                    );
+                }
+            }
+        }
+        let ok_ty = match oks.len() {
+            0 => TypeId::NEVER,
+            1 => oks[0],
+            _ => self.types.mk_tagged(oks.clone()),
+        };
+
+        // Desugar into a HirExprKind::Match over `hval`:
+        // - each error member returns `err` (for `?`) or aborts (for `!`)
+        // - each non-error member yields its value (wrapped into `ok_ty` if needed)
+        let scope = self.alloc_scope_id();
+        let mut cases = Vec::new();
+        for e in errs {
+            let body = if abort {
+                HirExpr {
+                    loc,
+                    ty: TypeId::NEVER,
+                    kind: HirExprKind::Assert {
+                        cond: None,
+                        message: None,
+                        fixed: FixedAbort::PropagateError,
+                    },
+                }
+            } else {
+                let lid = self.alloc_local(String::from("_err"), e, true, false);
+                let mut ret_val = HirExpr {
+                    loc,
+                    ty: e,
+                    kind: HirExprKind::LocalRef(lid),
+                };
+                self.coerce_in_place(&mut ret_val, self.cur_ret_ty)?;
+                cases.push(HirMatchCase {
+                    local: Some(lid),
+                    ty: Some(e),
+                    body: HirExpr {
+                        loc,
+                        ty: TypeId::NEVER,
+                        kind: HirExprKind::Return {
+                            value: Some(Box::new(ret_val)),
+                        },
+                    },
+                });
+                continue;
+            };
+            cases.push(HirMatchCase {
+                local: None,
+                ty: Some(e),
+                body,
+            });
+        }
+        for ok in oks {
+            let lid = self.alloc_local(String::from("_ok"), ok, true, false);
+            let mut val = HirExpr {
+                loc,
+                ty: ok,
+                kind: HirExprKind::LocalRef(lid),
+            };
+            self.coerce_in_place(&mut val, ok_ty)?;
+            cases.push(HirMatchCase {
+                local: Some(lid),
+                ty: Some(ok),
+                body: val,
+            });
+        }
+        Ok(HirExpr {
+            loc,
+            ty: ok_ty,
+            kind: HirExprKind::Match {
+                scope,
+                value: Box::new(hval),
+                cases,
+            },
+        })
+    }
+
+    fn check_call(
+        &mut self,
+        loc: Loc,
+        callee: &ast::Expr,
+        args: &[ast::Expr],
+        variadic_spread: bool,
+    ) -> HareResult<HirExpr> {
+        let mut hcallee = self.check_expr(callee, None)?;
+        let callee_sym = match hcallee.kind {
+            HirExprKind::FuncRef(s) => Some(s),
+            _ => None,
+        };
+        // Auto-deref arbitrary pointer chains to a function type (e.g. `**fn(...)`).
+        let mut fn_ty = self.types.dealias(hcallee.ty);
+        while let TyKind::Pointer {
+            nullable: false,
+            referent,
+        } = self.types.get(fn_ty).kind
+        {
+            let next_d = self.types.dealias(referent);
+            if matches!(self.types.get(next_d).kind, TyKind::Func(_)) {
+                fn_ty = next_d;
+                break;
+            }
+            if matches!(
+                self.types.get(next_d).kind,
+                TyKind::Pointer {
+                    nullable: false,
+                    ..
+                }
+            ) {
+                hcallee = HirExpr {
+                    loc,
+                    ty: referent,
+                    kind: HirExprKind::Unary {
+                        op: UnOp::Deref,
+                        operand: Box::new(hcallee),
+                    },
+                };
+                fn_ty = next_d;
+            } else {
+                break;
+            }
+        }
+        let TyKind::Func(sig) = self.types.get(fn_ty).kind.clone() else {
+            return self.err(
+                loc,
+                format!(
+                    "cannot call non-function type '{}'",
+                    self.types.format_type(hcallee.ty)
+                ),
+            );
+        };
+        let mut hargs = Vec::new();
+        match sig.variadism {
+            Variadism::None => {
+                if variadic_spread {
+                    return self.err(loc, "cannot spread arguments into non-variadic function");
+                }
+                if args.len() > sig.params.len() {
+                    return self.err(loc, "too many arguments to function call");
+                }
+                for (i, a) in args.iter().enumerate() {
+                    let pty = sig.params[i].ty;
+                    let mut ha = self.check_expr(a, Some(pty))?;
+                    self.coerce_in_place(&mut ha, pty)?;
+                    hargs.push(ha);
+                }
+                for (i, param) in sig.params.iter().enumerate().skip(args.len()) {
+                    let pty = param.ty;
+                    if let Some(cv) = param.default_val.clone() {
+                        hargs.push(HirExpr {
+                            loc,
+                            ty: pty,
+                            kind: HirExprKind::Const(cv),
+                        });
+                    } else if let Some(def_ast) = callee_sym
+                        .and_then(|s| self.fn_defaults.get(&s))
+                        .and_then(|v| v.get(i))
+                        .and_then(|o| o.clone())
+                    {
+                        let mut ha = self.check_expr(&def_ast, Some(pty))?;
+                        self.coerce_in_place(&mut ha, pty)?;
+                        hargs.push(ha);
+                    } else {
+                        return self.err(loc, "too few arguments to function call");
+                    }
+                }
+            }
+            Variadism::C => {
+                if variadic_spread {
+                    return self.err(loc, "cannot spread into C-variadic function");
+                }
+                for (i, a) in args.iter().enumerate() {
+                    if i < sig.params.len() {
+                        let pty = sig.params[i].ty;
+                        let mut ha = self.check_expr(a, Some(pty))?;
+                        self.coerce_in_place(&mut ha, pty)?;
+                        hargs.push(ha);
+                    } else {
+                        let mut ha = self.check_expr(a, None)?;
+                        self.lower_flexible_expr(&mut ha);
+                        hargs.push(ha);
+                    }
+                }
+                for param in sig.params.iter().skip(args.len()) {
+                    let pty = param.ty;
+                    if let Some(cv) = param.default_val.clone() {
+                        hargs.push(HirExpr {
+                            loc,
+                            ty: pty,
+                            kind: HirExprKind::Const(cv),
+                        });
+                    } else {
+                        return self.err(loc, "too few arguments to variadic function");
+                    }
+                }
+            }
+            Variadism::Hare => {
+                let n_fixed = sig.params.len() - 1;
+                let var_slice_ty = sig.params[n_fixed].ty;
+                let var_elem_ty = match self.types.get(self.types.dealias(var_slice_ty)).kind {
+                    TyKind::Slice(e) => e,
+                    _ => unreachable!(),
+                };
+                let provided_fixed = args.len().min(n_fixed);
+                for i in 0..provided_fixed {
+                    let pty = sig.params[i].ty;
+                    let mut ha = self.check_expr(&args[i], Some(pty))?;
+                    self.coerce_in_place(&mut ha, pty)?;
+                    hargs.push(ha);
+                }
+                for param in &sig.params[provided_fixed..n_fixed] {
+                    let pty = param.ty;
+                    if let Some(cv) = param.default_val.clone() {
+                        hargs.push(HirExpr {
+                            loc,
+                            ty: pty,
+                            kind: HirExprKind::Const(cv),
+                        });
+                    } else {
+                        return self.err(loc, "too few arguments to variadic function");
+                    }
+                }
+                if variadic_spread {
+                    if args.len() != n_fixed + 1 {
+                        return self.err(loc, "expected single slice argument before '...'");
+                    }
+                    let mut slice_arg = self.check_expr(&args[n_fixed], Some(var_slice_ty))?;
+                    self.coerce_in_place(&mut slice_arg, var_slice_ty)?;
+                    hargs.push(slice_arg);
+                } else {
+                    let var_slice = if args.len() > n_fixed {
+                        &args[n_fixed..]
+                    } else {
+                        &[]
+                    };
+                    let mut var_elems = Vec::new();
+                    for a in var_slice {
+                        let mut ha = self.check_expr(a, Some(var_elem_ty))?;
+                        self.coerce_in_place(&mut ha, var_elem_ty)?;
+                        var_elems.push(ha);
+                    }
+                    let arr_ty = self
+                        .types
+                        .mk_array(var_elem_ty, ArrayKind::Bounded(var_elems.len() as u64));
+                    let mut arr_expr = HirExpr {
+                        loc,
+                        ty: arr_ty,
+                        kind: HirExprKind::ArrayLit {
+                            elems: var_elems,
+                            expand: false,
+                        },
+                    };
+                    self.coerce_in_place(&mut arr_expr, var_slice_ty)?;
+                    hargs.push(arr_expr);
+                }
+            }
+        }
+        Ok(HirExpr {
+            loc,
+            ty: sig.result,
+            kind: HirExprKind::Call {
+                callee: Box::new(hcallee),
+                args: hargs,
+            },
+        })
+    }
+
+    fn check_alloc(
+        &mut self,
+        loc: Loc,
+        kind: AllocKind,
+        init: &ast::Expr,
+        cap: Option<&ast::Expr>,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let unwrapped_hint = hint.and_then(|h| match self.types.get(self.types.dealias(h)).kind {
+            TyKind::Tagged(ref ms) => ms.iter().copied().find(|&m| m != TypeId::NOMEM),
+            _ => Some(h),
+        });
+        let nomem_err = TypeId::NOMEM;
+        match kind {
+            AllocKind::Object => {
+                let (obj_hint, exact_target) = match unwrapped_hint {
+                    Some(h) => match self.types.get(self.types.dealias(h)).kind {
+                        TyKind::Pointer { referent, .. } => (Some(referent), Some(referent)),
+                        TyKind::Slice(_) => (Some(h), None),
+                        _ => (None, None),
+                    },
+                    None => (None, None),
+                };
+                let mut hinit = self.check_expr(init, obj_hint)?;
+                let elem_ty = match exact_target {
+                    Some(t) => {
+                        self.coerce_in_place(&mut hinit, t)?;
+                        t
+                    }
+                    None => self.lower_flexible_expr(&mut hinit),
+                };
+                let ptr_ty = self.types.mk_pointer(elem_ty, false);
+                let res_ty = self.types.mk_tagged(vec![ptr_ty, nomem_err]);
+                Ok(HirExpr {
+                    loc,
+                    ty: res_ty,
+                    kind: HirExprKind::Alloc {
+                        kind: AllocKind::Object,
+                        init: Box::new(hinit),
+                        cap: None,
+                        expand_len: false,
+                    },
+                })
+            }
+            AllocKind::Copy => {
+                let mut hinit = self.check_expr(init, unwrapped_hint)?;
+                let elem_ty = match self.types.get(self.types.dealias(hinit.ty)).kind {
+                    TyKind::Slice(e) | TyKind::Array { elem: e, .. } => e,
+                    _ => return self.err(loc, "alloc(x...) requires array or slice"),
+                };
+                let slice_ty = self.types.mk_slice(elem_ty);
+                if matches!(
+                    self.types.get(self.types.dealias(hinit.ty)).kind,
+                    TyKind::Array { .. }
+                ) {
+                    self.coerce_in_place(&mut hinit, slice_ty)?;
+                }
+                let res_ty = self.types.mk_tagged(vec![slice_ty, nomem_err]);
+                Ok(HirExpr {
+                    loc,
+                    ty: res_ty,
+                    kind: HirExprKind::Alloc {
+                        kind: AllocKind::Copy,
+                        init: Box::new(hinit),
+                        cap: None,
+                        expand_len: false,
+                    },
+                })
+            }
+            AllocKind::Cap => {
+                let hinit = self.check_expr(init, unwrapped_hint)?;
+                let mut hcap = self.check_expr(cap.unwrap(), Some(TypeId::SIZE))?;
+                self.coerce_in_place(&mut hcap, TypeId::SIZE)?;
+                let (elem_ty, expand_len) = match self.types.get(self.types.dealias(hinit.ty)).kind
+                {
+                    TyKind::Array { elem, kind } => {
+                        (elem, matches!(kind, ArrayKind::Expandable(_)))
+                    }
+                    TyKind::Slice(elem) => (elem, false),
+                    _ => return self.err(loc, "alloc(init, cap) requires array literal"),
+                };
+                let slice_ty = self.types.mk_slice(elem_ty);
+                let res_ty = self.types.mk_tagged(vec![slice_ty, nomem_err]);
+                Ok(HirExpr {
+                    loc,
+                    ty: res_ty,
+                    kind: HirExprKind::Alloc {
+                        kind: AllocKind::Cap,
+                        init: Box::new(hinit),
+                        cap: Some(Box::new(hcap)),
+                        expand_len,
+                    },
+                })
+            }
+        }
+    }
+
+    fn check_free(&mut self, loc: Loc, inner: &ast::Expr) -> HareResult<HirExpr> {
+        let h = self.check_expr(inner, None)?;
+        let d = self.types.dealias(h.ty);
+        if !matches!(
+            self.types.get(d).kind,
+            TyKind::Pointer { .. }
+                | TyKind::Slice(_)
+                | TyKind::Prim(ast::PrimType::Str | ast::PrimType::Null)
+        ) {
+            return self.err(loc, "free() requires a pointer, slice, or string");
+        }
+        Ok(HirExpr {
+            loc,
+            ty: TypeId::VOID,
+            kind: HirExprKind::Free(Box::new(h)),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_append_insert(
+        &mut self,
+        loc: Loc,
+        is_insert: bool,
+        object: &ast::Expr,
+        value: &ast::Expr,
+        length: Option<&ast::Expr>,
+        is_static: bool,
+        is_multi: bool,
+    ) -> HareResult<HirExpr> {
+        let (hobj, hidx) = if is_insert {
+            let ExprKind::Index { obj, index } = &object.kind else {
+                return self.err(object.loc, "insert requires an indexing expression");
+            };
+            let ho = self.check_expr(obj, None)?;
+            let mut hi = self.check_expr(index, Some(TypeId::SIZE))?;
+            self.coerce_in_place(&mut hi, TypeId::SIZE)?;
+            (ho, Some(hi))
+        } else {
+            (self.check_expr(object, None)?, None)
+        };
+        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
+        let hobj = if auto_deref {
+            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            };
+            HirExpr {
+                loc,
+                ty: referent,
+                kind: HirExprKind::Unary {
+                    op: UnOp::Deref,
+                    operand: Box::new(hobj),
+                },
+            }
+        } else {
+            hobj
+        };
+        let TyKind::Slice(elem_ty) = self.types.get(self.types.dealias(hobj.ty)).kind else {
+            return self.err(loc, "append/insert target must be a slice");
+        };
+        let val_hint = if is_multi || length.is_some() {
+            Some(self.types.mk_slice(elem_ty))
+        } else {
+            Some(elem_ty)
+        };
+        let mut hval = self.check_expr(value, val_hint)?;
+        if is_multi {
+            let slice_ty = self.types.mk_slice(elem_ty);
+            if matches!(
+                self.types.get(self.types.dealias(hval.ty)).kind,
+                TyKind::Array { .. }
+            ) {
+                self.coerce_in_place(&mut hval, slice_ty)?;
+            }
+        } else if length.is_none() {
+            self.coerce_in_place(&mut hval, elem_ty)?;
+        }
+        let hlen = match length {
+            Some(l) => {
+                let mut hl = self.check_expr(l, Some(TypeId::SIZE))?;
+                self.coerce_in_place(&mut hl, TypeId::SIZE)?;
+                Some(Box::new(hl))
+            }
+            None => None,
+        };
+        let res_ty = self.types.mk_tagged(vec![TypeId::VOID, TypeId::NOMEM]);
+        let kind = if is_insert {
+            HirExprKind::Insert {
+                object: Box::new(hobj),
+                index: Box::new(hidx.unwrap()),
+                value: Box::new(hval),
+                length: hlen,
+                is_static,
+                is_multi,
+            }
+        } else {
+            HirExprKind::Append {
+                object: Box::new(hobj),
+                value: Box::new(hval),
+                length: hlen,
+                is_static,
+                is_multi,
+            }
+        };
+        Ok(HirExpr {
+            loc,
+            ty: res_ty,
+            kind,
+        })
+    }
+
+    fn check_delete(&mut self, loc: Loc, expr: &ast::Expr, is_static: bool) -> HareResult<HirExpr> {
+        let hexpr = self.check_expr(expr, None)?;
+        if !matches!(
+            hexpr.kind,
+            HirExprKind::Index { .. } | HirExprKind::Slice { .. }
+        ) {
+            return self.err(
+                loc,
+                "delete() requires a slice indexing or slicing expression",
+            );
+        }
+        Ok(HirExpr {
+            loc,
+            ty: TypeId::VOID,
+            kind: HirExprKind::Delete {
+                expr: Box::new(hexpr),
+                is_static,
+            },
+        })
+    }
+
+    fn check_len(&mut self, loc: Loc, inner: &ast::Expr) -> HareResult<HirExpr> {
+        let h = self.check_expr(inner, None)?;
+        let (h, auto_deref) = self.auto_deref(h, loc)?;
+        let container_ty = if auto_deref {
+            match self.types.get(self.types.dealias(h.ty)).kind {
+                TyKind::Pointer { referent, .. } => referent,
+                _ => unreachable!(),
+            }
+        } else {
+            h.ty
+        };
+        match self.types.get(self.types.dealias(container_ty)).kind {
+            TyKind::Array {
+                kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
+                ..
+            } => Ok(HirExpr {
+                loc,
+                ty: TypeId::SIZE,
+                kind: HirExprKind::Const(ConstVal::Uint(n)),
+            }),
+            TyKind::Slice(_) | TyKind::Prim(ast::PrimType::Str) => {
+                let target = if auto_deref {
+                    HirExpr {
+                        loc,
+                        ty: container_ty,
+                        kind: HirExprKind::Unary {
+                            op: UnOp::Deref,
+                            operand: Box::new(h),
+                        },
+                    }
+                } else {
+                    h
+                };
+                Ok(HirExpr {
+                    loc,
+                    ty: TypeId::SIZE,
+                    kind: HirExprKind::Len(Box::new(target)),
+                })
+            }
+            _ => self.err(loc, "len() requires a bounded array, slice, or string"),
+        }
+    }
+
+    fn check_offset(&mut self, loc: Loc, inner: &ast::Expr) -> HareResult<HirExpr> {
+        let h = self.check_expr(inner, None)?;
+        let off = match h.kind {
+            HirExprKind::Field { offset, .. } | HirExprKind::TupleIndex { offset, .. } => offset,
+            _ => return self.err(loc, "offset() requires a field or tuple access expression"),
+        };
+        Ok(HirExpr {
+            loc,
+            ty: TypeId::SIZE,
+            kind: HirExprKind::Const(ConstVal::Uint(off)),
+        })
+    }
+
+    pub(crate) fn lower_flexible_expr(&mut self, expr: &mut HirExpr) -> TypeId {
+        if self.types.is_flexible(expr.ty) {
+            let concrete = self.types.default_concrete(expr.ty);
+            let _ = self.retype_flexible(expr, concrete);
+        }
+        expr.ty
+    }
+
+    fn retype_flexible(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        if !self.types.is_flexible(expr.ty) {
+            return Ok(());
+        }
+        expr.ty = target;
+        match &mut expr.kind {
+            HirExprKind::Const(cv) => {
+                if let Ok(new_cv) = self.cast_const_val(cv.clone(), expr.ty, target, expr.loc) {
+                    *cv = new_cv;
+                }
+            }
+            HirExprKind::Unary { operand, .. } => {
+                self.retype_flexible(operand, target)?;
+            }
+            HirExprKind::Binary { lhs, rhs, op }
+                if !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) =>
+            {
+                self.retype_flexible(lhs, target)?;
+                self.retype_flexible(rhs, target)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn coerce_in_place(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
+        if expr.ty == target || target == TypeId::INVALID || expr.ty == TypeId::INVALID {
+            return Ok(());
+        }
+        if expr.ty == TypeId::NEVER || expr.ty == TypeId::UNDEFINED {
+            if expr.ty == TypeId::UNDEFINED {
+                expr.ty = target;
+            }
+            return Ok(());
+        }
+        if self.types.is_flexible(expr.ty) {
+            let td = self.types.dealias(target);
+            if matches!(self.types.get(td).kind, TyKind::Tagged(_))
+                && let Some(sub) = self.types.tagged_select_subtype(target, expr.ty, true)
+            {
+                self.retype_flexible(expr, sub)?;
+                let inner = expr.clone();
+                *expr = HirExpr {
+                    loc: inner.loc,
+                    ty: target,
+                    kind: HirExprKind::Cast {
+                        kind: CastKind::Cast,
+                        value: Box::new(inner),
+                        target,
+                    },
+                };
+                return Ok(());
+            }
+            if self.types.flexible_fits(target, expr.ty) {
+                self.retype_flexible(expr, target)?;
+                return Ok(());
+            }
+        }
+        if !self.types.is_assignable(target, expr.ty) {
+            return self.err(
+                expr.loc,
+                format!(
+                    "type '{}' is not assignable to '{}'",
+                    self.types.format_type(expr.ty),
+                    self.types.format_type(target)
+                ),
+            );
+        }
+        // Expandable array literal `[0...]` adopting bounded target `[N]T`
+        if let HirExprKind::ArrayLit { expand: true, .. } = &expr.kind
+            && matches!(
+                self.types.get(self.types.dealias(target)).kind,
+                TyKind::Array {
+                    kind: ArrayKind::Bounded(_),
+                    ..
+                }
+            )
+        {
+            expr.ty = target;
+            return Ok(());
+        }
+        if self.types.dealias(expr.ty) != self.types.dealias(target)
+            || matches!(
+                self.types.get(self.types.dealias(target)).kind,
+                TyKind::Tagged(_)
+            )
+        {
+            let inner = expr.clone();
+            *expr = HirExpr {
+                loc: inner.loc,
+                ty: target,
+                kind: HirExprKind::Cast {
+                    kind: CastKind::Cast,
+                    value: Box::new(inner),
+                    target,
+                },
+            };
+        } else {
+            expr.ty = target;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn coerce_binding_type(
+        &mut self,
+        declared: TypeId,
+        init: &mut HirExpr,
+    ) -> HareResult<TypeId> {
+        // Contextual `[_]T` represented as ArrayKind::Unbounded in binding context
+        if let TyKind::Array {
+            elem,
+            kind: ArrayKind::Unbounded,
+        } = self.types.get(self.types.dealias(declared)).kind
+            && let TyKind::Array {
+                kind: ArrayKind::Bounded(n),
+                ..
+            } = self.types.get(self.types.dealias(init.ty)).kind
+        {
+            let concrete = self.types.mk_array(elem, ArrayKind::Bounded(n));
+            self.coerce_in_place(init, concrete)?;
+            return Ok(concrete);
+        }
+        self.coerce_in_place(init, declared)?;
+        Ok(declared)
+    }
+}

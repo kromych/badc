@@ -347,6 +347,36 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The scalar ASIMD rows come from the database with its miscoded ones
+/// corrected (`sqxtun` carrying `sqxtn`'s word, `facge` / `facgt` D without
+/// bit 21, `fsqrt` S and D with the next wider `ftype`); a Q register's
+/// register offset scales by 16; and a half-precision form the hand-written
+/// arms reject reaches the catalog. The words are the assembler's.
+#[test]
+fn scalar_simd_rows_encode_as_the_assembler_does() {
+    let s = |num| Opnd::VReg { num, is_d: false };
+    let d = |num| Opnd::VReg { num, is_d: true };
+    let b = |num| Opnd::VScalar { num, size: 0 };
+    let h = |num| Opnd::VScalar { num, size: 1 };
+    assert_eq!(enc("sqxtun", &[b(1), h(2)]), 0x7E212841);
+    assert_eq!(enc("sqxtun", &[s(9), d(10)]), 0x7EA12949);
+    assert_eq!(enc("facge", &[d(0), d(0), d(1)]), 0x7E61EC00);
+    assert_eq!(enc("facgt", &[d(0), d(1), d(0)]), 0x7EE0EC20);
+    assert_eq!(enc("fsqrt", &[s(0), s(1)]), 0x1E21C020);
+    assert_eq!(enc("fsqrt", &[d(0), d(1)]), 0x1E61C020);
+    let mr = |option: u8, shift: Option<u8>| Opnd::MemReg {
+        base: 2,
+        index: 7,
+        option,
+        shift,
+    };
+    assert_eq!(enc("ldr", &[Opnd::QReg(1), mr(0b110, Some(0))]), 0x3CE7C841);
+    assert_eq!(enc("ldr", &[Opnd::QReg(1), mr(0b011, Some(4))]), 0x3CE77841);
+    assert_eq!(enc("fcvtzu", &[w(9), h(10)]), 0x1EF90149);
+    assert_eq!(enc("fmov", &[h(1), w(2)]), 0x1EE70041);
+    assert_eq!(enc("fcvt", &[h(3), d(4)]), 0x1E63C083);
+}
+
 #[test]
 fn load_store_register_offset() {
     // ldr/str Xt, [Xn, Rm{, <ext> #s}]: option 3 = LSL/UXTX, 6 = SXTW, 2 = UXTW.
@@ -3995,7 +4025,17 @@ mod differential {
             };
             accepted.insert(m);
             assembled.insert(txt.clone());
-            match encode(m, ops) {
+            // The row itself, which a hand-written form ahead of it would
+            // otherwise answer for, and the whole encoder.
+            if let Ok(got) = encode(m, ops)
+                && got != want
+            {
+                bad += 1;
+                fails.push(alloc::format!(
+                    "{txt}: encode gives {got:08x} want {want:08x}"
+                ));
+            }
+            match encode_catalog(m, ops) {
                 Ok(got) if got == want => ok += 1,
                 Ok(got) => {
                     bad += 1;

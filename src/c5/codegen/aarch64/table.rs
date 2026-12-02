@@ -452,6 +452,7 @@ fn reg(o: Opnd) -> Result<u8, String> {
         | Opnd::PRegQ { num, .. }
         | Opnd::VReg { num, .. }
         | Opnd::VScalar { num, .. }
+        | Opnd::QReg(num)
         | Opnd::ZElem { num, .. } => Ok(num),
         Opnd::ZList { first, .. } => Ok(first),
         // A memory reference contributes its base register (the Rn field).
@@ -513,6 +514,7 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::PgMZ, Opnd::PRegQ { .. }) => true,
         (A64Op::Fpr(k), Opnd::VReg { is_d, .. }) => k == 2 + u8::from(is_d),
         (A64Op::Fpr(k), Opnd::VScalar { size, .. }) => k == size,
+        (A64Op::Fpr(4), Opnd::QReg(_)) => true,
         (A64Op::ZList(c, k), Opnd::ZList { count, size, .. }) => count == c && size == k,
         (A64Op::FImm, Opnd::FpImm(_) | Opnd::Imm(0)) | (A64Op::FImm8, Opnd::FpImm(_)) => true,
         (A64Op::ZElem(k), Opnd::ZElem { size, .. }) => size == k,
@@ -646,8 +648,15 @@ fn fp_pair_reg(o: &Opnd) -> Option<(u8, u8)> {
 
 /// Encode one A64 instruction to its 32-bit word. Operand order is the written
 /// (assembly) order. `OptLsl` slots may be omitted by the caller (a missing
-/// trailing shift defaults to 0).
+/// trailing shift defaults to 0). An operand list the hand-written forms
+/// reject is the generated catalog's, whose error is kept only when it
+/// rejects too.
 pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
+    encode_written(mnemonic, ops).or_else(|e| encode_catalog(mnemonic, ops).map_err(|_| e))
+}
+
+/// The hand-written forms, ahead of the catalog.
+fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // The add/sub immediate field is unsigned, so a negative immediate
     // encodes as the opposite operation on the negated value: `cmp x0, #-16`
     // assembles as `cmn x0, #16`. The immediate is last, or last before an
@@ -908,7 +917,6 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         "fmin" => Some(5),
         "fmaxnm" => Some(6),
         "fminnm" => Some(7),
-        "fnmul" => Some(8),
         _ => None,
     } && let [
         Opnd::VReg { num: rd, is_d: d0 },
@@ -924,45 +932,7 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         let base = 0x1E20_0800u32 | if d0 { 0x40_0000 } else { 0 };
         return Ok(base | (opc << 12) | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
-    // `<fmadd|fmsub|fnmadd|fnmsub> Dd, Dn, Dm, Da`: o1 (bit 21) negates
-    // the product, o0 (bit 15) subtracts it.
-    if let Some(op) = match mnemonic {
-        "fmadd" => Some(0u32),
-        "fmsub" => Some(0x8000),
-        "fnmadd" => Some(0x20_0000),
-        "fnmsub" => Some(0x20_8000),
-        _ => None,
-    } && let [
-        Opnd::VReg { num: rd, is_d: d0 },
-        Opnd::VReg { num: rn, is_d: d1 },
-        Opnd::VReg { num: rm, is_d: d2 },
-        Opnd::VReg { num: ra, is_d: d3 },
-    ] = *ops
-    {
-        if d0 != d1 || d1 != d2 || d2 != d3 {
-            return Err(String::from(
-                "inline asm: FP arithmetic operand widths differ",
-            ));
-        }
-        let base = 0x1F00_0000u32 | if d0 { 0x40_0000 } else { 0 } | op;
-        let sources = ((rm as u32) << 16) | ((ra as u32) << 10) | ((rn as u32) << 5);
-        return Ok(base | sources | (rd as u32));
-    }
-    // `fcsel Dd, Dn, Dm, cond` and `fccmp|fccmpe Dn, Dm, #nzcv, cond`.
-    if mnemonic == "fcsel"
-        && let [
-            Opnd::VReg { num: rd, is_d: d0 },
-            Opnd::VReg { num: rn, is_d: d1 },
-            Opnd::VReg { num: rm, is_d: d2 },
-            Opnd::Cond(cond),
-        ] = *ops
-        && d0 == d1
-        && d1 == d2
-    {
-        let base = 0x1E20_0C00u32 | if d0 { 0x40_0000 } else { 0 };
-        let sources = ((rm as u32) << 16) | ((cond as u32) << 12) | ((rn as u32) << 5);
-        return Ok(base | sources | (rd as u32));
-    }
+    // `fccmp|fccmpe Dn, Dm, #nzcv, cond`.
     if let "fccmp" | "fccmpe" = mnemonic
         && let [
             Opnd::VReg { num: rn, is_d: d0 },
@@ -1203,32 +1173,6 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | 0x1E38_0000
             | if is_d { 0x40_0000 } else { 0 }
             | uns;
-        return Ok(base | ((rn as u32) << 5) | (rd as u32));
-    }
-    // FP size conversion between single and double: `fcvt Vd, Vn`.
-    if mnemonic == "fcvt" {
-        let [
-            Opnd::VReg {
-                num: rd,
-                is_d: dst_d,
-            },
-            Opnd::VReg {
-                num: rn,
-                is_d: src_d,
-            },
-        ] = *ops
-        else {
-            return Err(String::from("inline asm: bad fcvt operands"));
-        };
-        let base = match (dst_d, src_d) {
-            (false, true) => 0x1E62_4000u32, // Sd, Dn (double -> single)
-            (true, false) => 0x1E22_C000,    // Dd, Sn (single -> double)
-            _ => {
-                return Err(String::from(
-                    "inline asm: fcvt needs different source and destination widths",
-                ));
-            }
-        };
         return Ok(base | ((rn as u32) << 5) | (rd as u32));
     }
     // SIMD `dup Vd.T, Rn`: broadcast a GP register into every lane. The imm5
@@ -1845,22 +1789,6 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // take their two sources as q registers. Byte-identical to GNU as:
     // `sha1su0 v0.4s, v1.4s, v2.4s` is 0x5E023020 and `sha512h q3, q6, v7.2d`
     // is 0xCE6780C3.
-    // The SHA1 hash update `sha1h Sd, Sn`. Byte-identical to GNU as: `sha1h
-    // s14, s12` is 0x5E28098E.
-    if mnemonic == "sha1h"
-        && let [
-            Opnd::VReg {
-                num: rd,
-                is_d: false,
-            },
-            Opnd::VReg {
-                num: rn,
-                is_d: false,
-            },
-        ] = *ops
-    {
-        return Ok(0x5E28_0800 | ((rn as u32) << 5) | (rd as u32));
-    }
     if let Some((base, esize)) = match mnemonic {
         "sha1su0" => Some((0x5E00_3000u32, 2u8)),
         "sha1su1" => Some((0x5E28_1800, 2)),
@@ -3558,27 +3486,6 @@ pub(crate) fn encode(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             format!("inline asm: no A64 encoding for `{mnemonic}` with these operands")
         })?;
         return Ok(base | (rm << 16) | imm | (rn << 5) | rd);
-    }
-    // Javascript conversion `fjcvtzs Wd, Dn` (FEAT_JSCVT): the double to a
-    // 32-bit integer, rounding toward zero, modulo 2^32.
-    if mnemonic == "fjcvtzs" {
-        let [
-            Opnd::Reg {
-                num: rd,
-                is64: false,
-                ..
-            },
-            Opnd::VReg {
-                num: rn,
-                is_d: true,
-            },
-        ] = *ops
-        else {
-            return Err(String::from(
-                "inline asm: `fjcvtzs` takes a W and a D register",
-            ));
-        };
-        return Ok(0x1E7E_0000 | ((rn as u32) << 5) | (rd as u32));
     }
     // SIMD table lookup `<tbl|tbx> Vd.T, {Vn.16b, ..}, Vm.T` (T = 8b/16b): each
     // byte of the index Vm selects a byte from the table register list. `len`

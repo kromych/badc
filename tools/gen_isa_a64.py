@@ -52,6 +52,24 @@ DB_FIXES = {
     # The ldset 64-bit forms are shipped with a 32-bit `Wd` destination; the
     # assembler rejects that width mix (the field is width-independent, so the
     # bytes are already correct -- only the spelling is wrong).
+    # The scalar facge / facgt D rows are shipped with bit 21 clear, and the
+    # fsqrt S and D rows with the ftype of the next wider format.
+    ("facge Dd, Dn, Dm", "01111110|01|0|Rm|11101|1|Rn|Rd"):
+        (None, "01111110|01|1|Rm|11101|1|Rn|Rd"),
+    ("facgt Dd, Dn, Dm", "01111110|11|0|Rm|11101|1|Rn|Rd"):
+        (None, "01111110|11|1|Rm|11101|1|Rn|Rd"),
+    ("fsqrt Sd, Sn", "00011110|10|10000|11100|00|Rn|Rd"):
+        (None, "00011110|00|10000|11100|00|Rn|Rd"),
+    ("fsqrt Dd, Dn", "00011110|11|10000|11100|00|Rn|Rd"):
+        (None, "00011110|01|10000|11100|00|Rn|Rd"),
+    # The scalar sqxtun rows are shipped with sqxtn's encoding (U = 0,
+    # opcode 10100); SQXTUN is U = 1, opcode 10010.
+    ("sqxtun Bd, Hn", "01011110|00|10000|10100|10|Rn|Rd"):
+        (None, "01111110|00|10000|10010|10|Rn|Rd"),
+    ("sqxtun Hd, Sn", "01011110|01|10000|10100|10|Rn|Rd"):
+        (None, "01111110|01|10000|10010|10|Rn|Rd"),
+    ("sqxtun Sd, Dn", "01011110|10|10000|10100|10|Rn|Rd"):
+        (None, "01111110|10|10000|10010|10|Rn|Rd"),
     ("ldset Xs, Wd, [Xn|SP]", "11111000|001|Rs|0|01100|Rn|Rd"):
         ("ldset Xs, Xd, [Xn|SP]", None),
     ("ldseta Xs, Wd, [Xn|SP]", "11111000|101|Rs|0|01100|Rn|Rd"):
@@ -539,6 +557,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     everywhere else. `meta` marks an SVE row and carries its element sizes."""
     meta = meta or {}
     sve = meta.get('sve', False)
+    asimd = meta.get('asimd', False)
     if 'mov' in heads and not (sve and not (len(toks) > 1 and toks[1].startswith('#'))):
         # mov's row set is an alias family whose member choice depends on the
         # operand values (wide/inverted/bitmask immediate, SP form); selecting
@@ -635,14 +654,15 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 ops.append(kind)
             i += 1
             continue
-        if sve and (m := re.fullmatch(r'([BHSD])([dnm])', t)):
-            # A scalar SIMD&FP register (the reductions' destination).
+        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])([dnma])', t)):
+            # A scalar SIMD&FP register: an SVE reduction's destination, an
+            # ASIMD scalar form's operand.
             fname = REG_FIELD[m.group(2)]
             fv = fl.get(fname)
             if fv is None or fv[0] != 5 or fname in consumed:
                 return ('residual', f'scalar register field {fname} not a 5-bit field')
             consumed.add(fname)
-            ops.append(f'Fpr({"BHSD".index(m.group(1))})')
+            ops.append(f'Fpr({"BHSDQ".index(m.group(1))})')
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
@@ -804,7 +824,10 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             consumed.update(('Rn', 'Rm', 'option', sname))
             ops.append('MemReg')
             fields.append(f'Reg {{ op: {i}, shift: 5 }}')
-            fields.append(f'MemRegIdx {{ op: {i}, sl2: {(base >> 30) & 3} }}')
+            # The access size log2: `size`, and for a SIMD&FP register
+            # (bit 26) `opc<1>:size`, which makes a Q access 4.
+            sl2 = (base >> 30) & 3 | ((base >> 23) & 1 & (base >> 26)) << 2
+            fields.append(f'MemRegIdx {{ op: {i}, sl2: {sl2} }}')
             if mr.group(1):
                 sp |= 1 << i
             i += 1
@@ -1013,13 +1036,14 @@ def load_rows(db):
     rows = []
     for g in json.load(open(db))['instructions']:
         gp = 'GP' in g['category']
-        if not gp and not g['category'].startswith('SVE'):
+        asimd = g['category'].startswith('ASIMD')
+        if not gp and not asimd and not g['category'].startswith('SVE'):
             continue
         for it in g['data']:
             inst, op = it['inst'], it['op']
             # The vector-length and element-count rows read the GP model.
-            sve = not gp and not SVE_SCALAR_ROW(inst)
-            meta = {'sve': sve, 't': SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
+            sve = not gp and not asimd and not SVE_SCALAR_ROW(inst)
+            meta = {'sve': sve, 'asimd': asimd, 't': SIZE_FIXES.get(inst) or it.get('t') or it.get('T'),
                     'ta': it.get('ta'), 'tb': it.get('tb')}
             if inst in EXCLUDED_ROWS or UNDEFINED_ROW(inst):
                 continue

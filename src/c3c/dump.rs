@@ -199,5 +199,6 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
         TypeExprKind::Typeof(_) => String::from("$typeof(...)"),
         TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
+        TypeExprKind::CtTypefrom(_) => String::from("$typefrom(...)"),
     }
 }

@@ -114,18 +114,27 @@ impl<'a> Lexer<'a> {
                 }
                 continue;
             }
-            // C3 doc comments `<* ... *>`.
+            // C3 doc comments `<* ... *>`: emit `DocComment` only when contracts appear,
+            // otherwise skip like a regular comment so non-contract docs never affect grammar.
             if self.peek() == b'<' && self.peek_at(1) == b'*' {
-                let start = self.pos as u32;
-                self.pos += 2;
-                while !self.eof() && !(self.peek() == b'*' && self.peek_at(1) == b'>') {
-                    self.pos += 1;
+                let start = self.pos;
+                let mut scan = self.pos + 2;
+                let bytes = self.src.as_bytes();
+                while scan < bytes.len()
+                    && !(bytes[scan] == b'*' && bytes.get(scan + 1) == Some(&b'>'))
+                {
+                    scan += 1;
                 }
-                if self.eof() {
-                    self.err(start, "unterminated doc comment");
-                } else {
-                    self.pos += 2;
+                if scan < bytes.len() {
+                    let body = &self.src[start + 2..scan];
+                    if body.contains("@require") || body.contains("@ensure") {
+                        break;
+                    }
+                    self.pos = scan + 2;
+                    continue;
                 }
+                self.err(start as u32, "unterminated doc comment");
+                self.pos = bytes.len();
                 continue;
             }
             break;
@@ -135,6 +144,22 @@ impl<'a> Lexer<'a> {
     fn next_token(&mut self) -> Option<Token> {
         let start = self.pos as u32;
         let b = self.peek();
+
+        if b == b'<' && self.peek_at(1) == b'*' {
+            self.pos += 2;
+            let body_start = self.pos;
+            while !self.eof() && !(self.peek() == b'*' && self.peek_at(1) == b'>') {
+                self.pos += 1;
+            }
+            let body = String::from(&self.src[body_start..self.pos]);
+            if !self.eof() {
+                self.pos += 2;
+            }
+            return Some(Token {
+                kind: TokenKind::DocComment(body),
+                span: Span::new(start, self.pos as u32),
+            });
+        }
 
         if b.is_ascii_digit() {
             return Some(self.lex_number());
@@ -861,6 +886,7 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "defined" => TokenKind::CtDefined,
         "echo" => TokenKind::CtEcho,
         "else" => TokenKind::CtElse,
+        "embed" => TokenKind::CtEmbed,
         "endfor" => TokenKind::CtEndfor,
         "endforeach" => TokenKind::CtEndforeach,
         "endif" => TokenKind::CtEndif,
@@ -880,6 +906,9 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "switch" => TokenKind::CtSwitch,
         "typefrom" | "Typefrom" => TokenKind::CtTypefrom,
         "typeof" | "Typeof" => TokenKind::CtTypeof,
+        "vaarg" => TokenKind::CtVaarg,
+        "vacount" => TokenKind::CtVacount,
+        "vasplat" => TokenKind::CtVasplat,
         _ => return None,
     })
 }

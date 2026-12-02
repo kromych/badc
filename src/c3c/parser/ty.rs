@@ -45,7 +45,8 @@ impl Parser {
             TokenKind::TypeIdent(_)
             | TokenKind::CtTypeIdent(_)
             | TokenKind::CtTypeof
-            | TokenKind::CtEvalType => true,
+            | TokenKind::CtEvalType
+            | TokenKind::CtTypefrom => true,
             // Qualified type path `mod::sub::Type`
             TokenKind::Ident(_) => self.looks_like_qualified_type(),
             _ => false,
@@ -94,6 +95,15 @@ impl Parser {
                 span: start.merge(end),
             };
         }
+        if self.eat(&TokenKind::CtTypefrom) {
+            self.expect(&TokenKind::LParen, "`(`");
+            let e = self.parse_expr();
+            let end = self.expect(&TokenKind::RParen, "`)`");
+            return TypeExpr {
+                kind: TypeExprKind::CtTypefrom(Box::new(e)),
+                span: start.merge(end),
+            };
+        }
         if self.eat(&TokenKind::Fn) {
             return self.parse_fn_ptr_type(start);
         }
@@ -131,7 +141,14 @@ impl Parser {
                 variadic = true;
                 break;
             }
-            let pty = self.parse_type();
+            let mut pty = self.parse_type();
+            if self.eat(&TokenKind::Ellipsis) {
+                let sp = pty.span.merge(self.prev_span());
+                pty = TypeExpr {
+                    kind: TypeExprKind::Slice(Box::new(pty)),
+                    span: sp,
+                };
+            }
             // Optional parameter name in function-pointer types
             if matches!(self.peek_kind(), TokenKind::Ident(_)) {
                 self.bump();
@@ -366,7 +383,9 @@ impl Parser {
                     }
                 }
             }
-            Some(TokenKind::CtTypeof) | Some(TokenKind::CtEvalType) => {
+            Some(TokenKind::CtTypeof)
+            | Some(TokenKind::CtEvalType)
+            | Some(TokenKind::CtTypefrom) => {
                 idx += 1;
                 if matches!(
                     self.tokens.get(idx).map(|t| &t.kind),

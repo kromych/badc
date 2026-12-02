@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Analyzer, LoopTarget, const_is_truthy};
+use super::{Analyzer, GlobalInfo, LoopTarget, ScopeBinding, const_is_truthy};
 use crate::c3c::ast::{
     BinaryOp, CasePattern, FnBody, FnDecl, IfCond, Stmt, StmtKind, TypeExprKind, VarDecl,
 };
@@ -46,15 +46,25 @@ impl Analyzer {
         self.scopes.push(BTreeMap::new());
         let checked = self.check_expr(init_expr, Some(gty));
         let coerced = self.coerce_expr(checked, gty);
-        self.global_inits[gid.0 as usize] = Some(GlobalInit::RuntimeExpr(coerced));
+        self.global_inits[gid.0 as usize] = Some(GlobalInit::RuntimeExpr {
+            expr: coerced,
+            locals: core::mem::take(&mut self.cur_locals),
+        });
     }
 
     pub(crate) fn check_fn_body(&mut self, mname: &str, fid: FnId, decl: &FnDecl) {
         self.cur_mod = String::from(mname);
         let sig = self.fn_sigs[fid.0 as usize].clone();
         self.cur_fn_ret = sig.ret;
+        self.cur_fn_ensures = decl
+            .contracts
+            .iter()
+            .filter(|c| c.is_ensure)
+            .cloned()
+            .collect();
         self.cur_locals.clear();
         self.scopes.clear();
+        self.unwrapped_opt_locals.clear();
         self.loop_stack.clear();
         self.scopes.push(BTreeMap::new());
 
@@ -62,34 +72,47 @@ impl Analyzer {
         for (i, p) in sig.params.iter().enumerate() {
             let pname = p.name.clone().unwrap_or_else(|| format!("__param_{i}"));
             let lid = self.alloc_local(pname.clone(), p.ty, true);
-            self.scopes.last_mut().unwrap().insert(pname, lid);
+            self.bind_local(pname, lid);
             param_ids.push(lid);
         }
 
-        let body = match &decl.body {
-            Some(FnBody::Block(stmts, _)) => self.check_stmt_list(stmts),
-            Some(FnBody::Expr(expr)) => {
-                let expected = if sig.ret == TypeId::VOID {
-                    None
-                } else {
-                    Some(sig.ret)
-                };
-                let checked = self.check_expr(expr, expected);
-                if sig.ret == TypeId::VOID {
-                    alloc::vec![TypedStmt {
-                        span: expr.span,
-                        kind: TypedStmtKind::Expr(checked),
-                    }]
-                } else {
-                    let coerced = self.coerce_expr(checked, sig.ret);
-                    alloc::vec![TypedStmt {
-                        span: expr.span,
-                        kind: TypedStmtKind::Return(Some(coerced)),
-                    }]
+        let mut body = Vec::new();
+        if decl.body.is_some() {
+            for c in decl.contracts.iter().filter(|c| !c.is_ensure) {
+                body.push(self.check_contract_assert(c));
+            }
+        }
+        let is_void_like = sig.ret == TypeId::VOID
+            || (self.types.is_optional(sig.ret)
+                && self.types.unwrap_optional(sig.ret) == TypeId::VOID);
+        match &decl.body {
+            Some(FnBody::Block(stmts, _)) => {
+                body.extend(self.check_stmt_list(stmts));
+                if is_void_like && !self.cur_fn_ensures.is_empty() {
+                    let ensures = self.cur_fn_ensures.clone();
+                    for c in &ensures {
+                        body.push(self.check_contract_assert(c));
+                    }
                 }
             }
-            None => Vec::new(),
-        };
+            Some(FnBody::Expr(expr)) => {
+                if sig.ret == TypeId::VOID {
+                    let checked = self.check_expr(expr, None);
+                    body.push(TypedStmt {
+                        span: expr.span,
+                        kind: TypedStmtKind::Expr(checked),
+                    });
+                    let ensures = self.cur_fn_ensures.clone();
+                    for c in &ensures {
+                        body.push(self.check_contract_assert(c));
+                    }
+                } else {
+                    body.push(self.check_return_stmt(Some(expr), expr.span));
+                }
+            }
+            None => {}
+        }
+        self.cur_fn_ensures.clear();
 
         self.typed_fns.push(TypedFn {
             id: fid,
@@ -99,6 +122,7 @@ impl Analyzer {
             locals: core::mem::take(&mut self.cur_locals),
             ret: sig.ret,
             is_exported: sig.is_exported,
+            is_external_linkage: sig.is_external_linkage,
             is_noreturn: sig.is_noreturn,
             is_test: sig.is_test,
             source_file: self.cur_unit_idx as u32,
@@ -120,22 +144,130 @@ impl Analyzer {
         id
     }
 
-    pub(crate) fn lookup_local(&self, name: &str) -> Option<(LocalId, TypeId)> {
+    pub(crate) fn bind_local(&mut self, name: String, lid: LocalId) {
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(name, ScopeBinding::Local(lid));
+    }
+
+    pub(crate) fn lookup_scope(&self, name: &str) -> Option<(ScopeBinding, TypeId)> {
         for scope in self.scopes.iter().rev() {
-            if let Some(&lid) = scope.get(name) {
-                let ty = self.cur_locals[lid.0 as usize].ty;
-                return Some((lid, ty));
+            if let Some(&binding) = scope.get(name) {
+                let ty = match binding {
+                    ScopeBinding::Local(lid) => self.cur_locals[lid.0 as usize].ty,
+                    ScopeBinding::StaticGlobal(gid) => self.globals[gid.0 as usize].ty,
+                };
+                return Some((binding, ty));
             }
         }
         None
     }
 
     pub(crate) fn check_stmt_list(&mut self, stmts: &[Stmt]) -> Vec<TypedStmt> {
+        let saved_unwrapped = self.unwrapped_opt_locals.clone();
         let mut out = Vec::new();
         for s in stmts {
-            out.push(self.check_stmt(s));
+            let ts = self.check_stmt(s);
+            self.apply_post_stmt_narrowing(s, &ts);
+            out.push(ts);
         }
+        // Drop narrowings introduced inside this block, but keep invalidations
+        // (removals caused by reassigning an outer optional local).
+        self.unwrapped_opt_locals
+            .retain(|k, _| saved_unwrapped.contains_key(k));
         out
+    }
+
+    fn apply_post_stmt_narrowing(&mut self, ast_stmt: &Stmt, typed_stmt: &TypedStmt) {
+        let StmtKind::If { cond, .. } = &ast_stmt.kind else {
+            return;
+        };
+        let TypedStmtKind::If {
+            label_id,
+            then_br,
+            else_br,
+            ..
+        } = &typed_stmt.kind
+        else {
+            return;
+        };
+        if let Some((lid, inner)) = self.catch_target_opt_local(cond)
+            && self.stmt_always_exits(then_br, *label_id)
+        {
+            self.unwrapped_opt_locals.insert(lid, inner);
+        } else if let Some((lid, inner)) = self.try_target_opt_local(cond)
+            && let Some(eb) = else_br
+            && self.stmt_always_exits(eb, *label_id)
+        {
+            self.unwrapped_opt_locals.insert(lid, inner);
+        }
+    }
+
+    fn catch_target_opt_local(&self, cond: &IfCond) -> Option<(LocalId, TypeId)> {
+        let expr = match cond {
+            IfCond::CatchBind { expr, .. } => expr,
+            IfCond::Expr(e) => match &e.kind {
+                crate::c3c::ast::ExprKind::Catch(sub) => sub,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.opt_local_from_expr(expr)
+    }
+
+    fn try_target_opt_local(&self, cond: &IfCond) -> Option<(LocalId, TypeId)> {
+        let IfCond::Expr(e) = cond else {
+            return None;
+        };
+        let crate::c3c::ast::ExprKind::Try(sub) = &e.kind else {
+            return None;
+        };
+        self.opt_local_from_expr(sub)
+    }
+
+    fn opt_local_from_expr(&self, expr: &crate::c3c::ast::Expr) -> Option<(LocalId, TypeId)> {
+        let crate::c3c::ast::ExprKind::Ident(ref name) = expr.kind else {
+            return None;
+        };
+        let (ScopeBinding::Local(lid), ty) = self.lookup_scope(name)? else {
+            return None;
+        };
+        if self.types.is_optional(ty) {
+            Some((lid, self.types.unwrap_optional(ty)))
+        } else {
+            None
+        }
+    }
+
+    fn stmt_always_exits(&self, stmt: &TypedStmt, ignore_break_label: Option<u32>) -> bool {
+        match &stmt.kind {
+            TypedStmtKind::Return(_)
+            | TypedStmtKind::Continue(_)
+            | TypedStmtKind::Nextcase { .. }
+            | TypedStmtKind::Trap => true,
+            TypedStmtKind::Break(lbl) => ignore_break_label != Some(*lbl),
+            TypedStmtKind::Expr(e) => match &e.kind {
+                TypedExprKind::Call {
+                    callee:
+                        crate::c3c::hir::Callee::Direct(fid) | crate::c3c::hir::Callee::Extern(fid),
+                    ..
+                } => self.fn_sigs[fid.0 as usize].is_noreturn,
+                _ => false,
+            },
+            TypedStmtKind::Block(stmts) => stmts
+                .iter()
+                .any(|s| self.stmt_always_exits(s, ignore_break_label)),
+            TypedStmtKind::If {
+                then_br,
+                else_br: Some(eb),
+                ..
+            } => {
+                self.stmt_always_exits(then_br, ignore_break_label)
+                    && self.stmt_always_exits(eb, ignore_break_label)
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn check_stmt(&mut self, stmt: &Stmt) -> TypedStmt {
@@ -166,6 +298,13 @@ impl Analyzer {
                 }
             }
             StmtKind::Expr(e) => {
+                if self.is_ct_mutation_expr(e) {
+                    self.exec_ct_step(e);
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span,
+                    };
+                }
                 let checked = self.check_expr(e, None);
                 TypedStmt {
                     kind: TypedStmtKind::Expr(checked),
@@ -188,6 +327,8 @@ impl Analyzer {
                     label: label.clone(),
                     label_id: lid,
                     is_switch: false,
+                    is_break_only: false,
+                    scrut_ty: None,
                 });
                 let tbody = self.check_stmt(body);
                 let tcond = cond.as_ref().map(|c| {
@@ -450,7 +591,7 @@ impl Analyzer {
                 template,
                 outputs,
                 inputs,
-                clobber_memory,
+                clobbers,
             } => {
                 if !cfg!(feature = "inline-asm") {
                     self.err(span, "inline assembly requires the `inline-asm` feature");
@@ -468,7 +609,7 @@ impl Analyzer {
                         template: template.clone(),
                         outputs: t_out,
                         inputs: t_in,
-                        clobber_memory: *clobber_memory,
+                        clobbers: clobbers.clone(),
                     },
                     span,
                 }
@@ -477,12 +618,36 @@ impl Analyzer {
     }
 
     fn check_local_var(&mut self, vd: &VarDecl) -> TypedStmt {
+        if vd.name.starts_with('$')
+            && !vd.is_static
+            && !vd.is_tlocal
+            && vd.ty.is_none()
+            && let Some(ref init_e) = vd.init
+            && let Some(val) = self.eval_const_expr(init_e)
+        {
+            self.ct_var_env.insert(vd.name.clone(), val);
+            return TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span: vd.span,
+            };
+        }
         // Handle inferred-size array `int[*] a = { 1, 2, 3 };`
         let resolved_ty = if let Some(ref te) = vd.ty {
             if let TypeExprKind::InferredArray(ref elem_te) = te.kind {
                 let elem_ty = self.resolve_type(elem_te);
                 let len = match vd.init.as_ref().map(|e| &e.kind) {
-                    Some(crate::c3c::ast::ExprKind::InitList(elems)) => elems.len() as u64,
+                    Some(crate::c3c::ast::ExprKind::InitList(elems)) => {
+                        let mut count = 0u64;
+                        for el in elems {
+                            if let crate::c3c::ast::ExprKind::CtVasplat(ref range) = el.value.kind {
+                                count += self.vasplat_range_indices(range.as_ref(), el.span).len()
+                                    as u64;
+                            } else {
+                                count += 1;
+                            }
+                        }
+                        count
+                    }
                     Some(crate::c3c::ast::ExprKind::StringLit(b))
                     | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => b.len() as u64,
                     _ => 0,
@@ -494,6 +659,10 @@ impl Analyzer {
         } else {
             None
         };
+
+        if vd.is_static || vd.is_tlocal {
+            return self.check_static_local_var(vd, resolved_ty);
+        }
 
         let (ty, init) = match (resolved_ty, &vd.init) {
             (Some(t), Some(init_e)) => {
@@ -514,7 +683,7 @@ impl Analyzer {
         };
 
         let lid = self.alloc_local(vd.name.clone(), ty, false);
-        self.scopes.last_mut().unwrap().insert(vd.name.clone(), lid);
+        self.bind_local(vd.name.clone(), lid);
         TypedStmt {
             kind: TypedStmtKind::VarInit {
                 local: lid,
@@ -525,15 +694,177 @@ impl Analyzer {
         }
     }
 
+    fn check_static_local_var(&mut self, vd: &VarDecl, resolved_ty: Option<TypeId>) -> TypedStmt {
+        let span = vd.span;
+        let (ty, const_init, runtime_init) = match (resolved_ty, &vd.init) {
+            (Some(t), Some(init_e)) => {
+                if let Some(cv) = self.eval_const_for_type(init_e, t) {
+                    if let ConstVal::String(bytes) = &cv
+                        && self.types.is_slice(t)
+                    {
+                        (t, GlobalInit::StringSlice(bytes.clone()), None)
+                    } else if let Some(bytes) = self.serialize_const_bytes(&cv, t) {
+                        (t, GlobalInit::Bytes(bytes), None)
+                    } else {
+                        let checked = self.check_expr(init_e, Some(t));
+                        let coerced = self.coerce_expr(checked, t);
+                        (t, GlobalInit::Zero, Some(coerced))
+                    }
+                } else {
+                    let checked = self.check_expr(init_e, Some(t));
+                    let coerced = self.coerce_expr(checked, t);
+                    (t, GlobalInit::Zero, Some(coerced))
+                }
+            }
+            (Some(t), None) => (t, GlobalInit::Zero, None),
+            (None, Some(init_e)) => {
+                let checked = self.check_expr(init_e, None);
+                let t = checked.ty;
+                if let Some(cv) = self.eval_const_for_type(init_e, t) {
+                    if let ConstVal::String(bytes) = &cv
+                        && self.types.is_slice(t)
+                    {
+                        (t, GlobalInit::StringSlice(bytes.clone()), None)
+                    } else if let Some(bytes) = self.serialize_const_bytes(&cv, t) {
+                        (t, GlobalInit::Bytes(bytes), None)
+                    } else {
+                        (t, GlobalInit::Zero, Some(checked))
+                    }
+                } else {
+                    (t, GlobalInit::Zero, Some(checked))
+                }
+            }
+            (None, None) => {
+                self.err(span, "`var` declaration requires an initializer");
+                (TypeId::INT, GlobalInit::Zero, None)
+            }
+        };
+
+        let gid = GlobalId(self.globals.len() as u32);
+        let mod_clean = self.cur_mod.replace("::", "_");
+        let link_name = format!("__c3_static_{mod_clean}_{}_{}", vd.name, gid.0);
+        self.globals.push(GlobalInfo {
+            id: gid,
+            name: vd.name.clone(),
+            link_name,
+            ty,
+            is_const: vd.is_const && runtime_init.is_none(),
+            is_tlocal: vd.is_tlocal,
+            is_extern: false,
+            is_exported: false,
+            is_external_linkage: false,
+        });
+        self.global_inits.push(Some(const_init));
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .insert(vd.name.clone(), ScopeBinding::StaticGlobal(gid));
+
+        if let Some(init_expr) = runtime_init {
+            let guard_id = GlobalId(self.globals.len() as u32);
+            let guard_link = format!("__c3_static_guard_{mod_clean}_{}_{}", vd.name, guard_id.0);
+            self.globals.push(GlobalInfo {
+                id: guard_id,
+                name: format!("__guard_{}", vd.name),
+                link_name: guard_link,
+                ty: TypeId::BOOL,
+                is_const: false,
+                is_tlocal: vd.is_tlocal,
+                is_extern: false,
+                is_exported: false,
+                is_external_linkage: false,
+            });
+            self.global_inits.push(Some(GlobalInit::Zero));
+
+            let guard_ref = TypedExpr {
+                kind: TypedExprKind::Global(guard_id),
+                ty: TypeId::BOOL,
+                span,
+            };
+            let not_init = TypedExpr {
+                kind: TypedExprKind::Unary {
+                    op: crate::c3c::hir::TypedUnaryOp::LogNot,
+                    expr: Box::new(guard_ref.clone()),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+            let set_guard = TypedStmt {
+                kind: TypedStmtKind::Expr(TypedExpr {
+                    kind: TypedExprKind::Assign {
+                        lhs: Box::new(guard_ref),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Bool(true)),
+                            ty: TypeId::BOOL,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::BOOL,
+                    span,
+                }),
+                span,
+            };
+            let set_val = TypedStmt {
+                kind: TypedStmtKind::Expr(TypedExpr {
+                    kind: TypedExprKind::Assign {
+                        lhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Global(gid),
+                            ty,
+                            span,
+                        }),
+                        rhs: Box::new(init_expr),
+                    },
+                    ty,
+                    span,
+                }),
+                span,
+            };
+            TypedStmt {
+                kind: TypedStmtKind::If {
+                    label_id: None,
+                    cond: not_init,
+                    then_br: Box::new(TypedStmt {
+                        kind: TypedStmtKind::Block(alloc::vec![set_val, set_guard]),
+                        span,
+                    }),
+                    else_br: None,
+                },
+                span,
+            }
+        } else {
+            TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span,
+            }
+        }
+    }
+
+    fn check_contract_assert(&mut self, clause: &crate::c3c::ast::ContractClause) -> TypedStmt {
+        let ce = self.check_expr(&clause.cond, Some(TypeId::BOOL));
+        let ce = self.coerce_expr(ce, TypeId::BOOL);
+        let msg = clause.msg.clone().unwrap_or_else(|| {
+            String::from(if clause.is_ensure {
+                "@ensure contract failed"
+            } else {
+                "@require contract failed"
+            })
+        });
+        TypedStmt {
+            kind: TypedStmtKind::Assert { cond: ce, msg },
+            span: clause.span,
+        }
+    }
+
     fn check_return_stmt(
         &mut self,
         opt_e: Option<&crate::c3c::ast::Expr>,
         span: Span,
     ) -> TypedStmt {
         let ret_ty = self.cur_fn_ret;
+        let ensures = self.cur_fn_ensures.clone();
         match opt_e {
             None => {
-                if self.types.is_optional(ret_ty)
+                let ret_stmt = if self.types.is_optional(ret_ty)
                     && self.types.unwrap_optional(ret_ty) == TypeId::VOID
                 {
                     let ok = TypedExpr {
@@ -554,13 +885,99 @@ impl Analyzer {
                         kind: TypedStmtKind::Return(None),
                         span,
                     }
+                };
+                if ensures.is_empty() {
+                    return ret_stmt;
+                }
+                let mut stmts = Vec::with_capacity(ensures.len() + 1);
+                for c in &ensures {
+                    stmts.push(self.check_contract_assert(c));
+                }
+                stmts.push(ret_stmt);
+                TypedStmt {
+                    kind: TypedStmtKind::Block(stmts),
+                    span,
                 }
             }
             Some(e) => {
                 let checked = self.check_expr(e, Some(ret_ty));
                 let coerced = self.coerce_expr(checked, ret_ty);
+                if ensures.is_empty() {
+                    return TypedStmt {
+                        kind: TypedStmtKind::Return(Some(coerced)),
+                        span,
+                    };
+                }
+                let ret_lid = self.alloc_local(String::from("__c3_ret_val"), ret_ty, false);
+                let mut stmts = Vec::with_capacity(ensures.len() + 2);
+                stmts.push(TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: ret_lid,
+                        init: Some(coerced),
+                        zero_init: false,
+                    },
+                    span,
+                });
+                self.scopes.push(BTreeMap::new());
+                self.bind_local(String::from("__c3_ret_val"), ret_lid);
+                if self.types.is_optional(ret_ty) {
+                    let inner_ty = self.types.unwrap_optional(ret_ty);
+                    let saved_unwrapped = self.unwrapped_opt_locals.clone();
+                    self.unwrapped_opt_locals.insert(ret_lid, inner_ty);
+                    let mut ensure_stmts = Vec::with_capacity(ensures.len());
+                    for c in &ensures {
+                        ensure_stmts.push(self.check_contract_assert(c));
+                    }
+                    self.unwrapped_opt_locals = saved_unwrapped;
+                    let ok_cond = TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Eq,
+                            lhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::OptionalFault(Box::new(TypedExpr {
+                                    kind: TypedExprKind::Local(ret_lid),
+                                    ty: ret_ty,
+                                    span,
+                                })),
+                                ty: TypeId::FAULT,
+                                span,
+                            }),
+                            rhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                                ty: TypeId::FAULT,
+                                span,
+                            }),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                    stmts.push(TypedStmt {
+                        kind: TypedStmtKind::If {
+                            label_id: None,
+                            cond: ok_cond,
+                            then_br: Box::new(TypedStmt {
+                                kind: TypedStmtKind::Block(ensure_stmts),
+                                span,
+                            }),
+                            else_br: None,
+                        },
+                        span,
+                    });
+                } else {
+                    for c in &ensures {
+                        stmts.push(self.check_contract_assert(c));
+                    }
+                }
+                self.scopes.pop();
+                stmts.push(TypedStmt {
+                    kind: TypedStmtKind::Return(Some(TypedExpr {
+                        kind: TypedExprKind::Local(ret_lid),
+                        ty: ret_ty,
+                        span,
+                    })),
+                    span,
+                });
                 TypedStmt {
-                    kind: TypedStmtKind::Return(Some(coerced)),
+                    kind: TypedStmtKind::Block(stmts),
                     span,
                 }
             }
@@ -569,12 +986,14 @@ impl Analyzer {
 
     fn check_if_stmt(
         &mut self,
-        _label: Option<String>,
+        label: Option<String>,
         cond: &IfCond,
         then_br: &Stmt,
         else_br: Option<&Stmt>,
         span: Span,
     ) -> TypedStmt {
+        let try_narrow = self.try_target_opt_local(cond);
+        let catch_narrow = self.catch_target_opt_local(cond);
         self.scopes.push(BTreeMap::new());
         let cond_expr = match cond {
             IfCond::Expr(e) => {
@@ -588,7 +1007,7 @@ impl Analyzer {
                     .map(|t| self.resolve_type(t))
                     .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
                 let lid = self.alloc_local(name.clone(), inner_ty, false);
-                self.scopes.last_mut().unwrap().insert(name.clone(), lid);
+                self.bind_local(name.clone(), lid);
                 TypedExpr {
                     kind: TypedExprKind::TryBind {
                         local: lid,
@@ -602,7 +1021,7 @@ impl Analyzer {
                 let oe = self.check_expr(expr, None);
                 let lid = name.as_ref().map(|n| {
                     let id = self.alloc_local(n.clone(), TypeId::FAULT, false);
-                    self.scopes.last_mut().unwrap().insert(n.clone(), id);
+                    self.bind_local(n.clone(), id);
                     id
                 });
                 TypedExpr {
@@ -615,11 +1034,47 @@ impl Analyzer {
                 }
             }
         };
+        let label_id = label.map(|lbl| {
+            let lid = self.alloc_label();
+            self.loop_stack.push(LoopTarget {
+                label: Some(lbl),
+                label_id: lid,
+                is_switch: false,
+                is_break_only: true,
+                scrut_ty: None,
+            });
+            lid
+        });
+        let before_if = self.unwrapped_opt_locals.clone();
+        if let Some((lid, inner)) = try_narrow {
+            self.unwrapped_opt_locals.insert(lid, inner);
+        }
         let then_s = self.check_stmt(then_br);
+        let after_then = self.unwrapped_opt_locals.clone();
         self.scopes.pop();
+        self.unwrapped_opt_locals = before_if.clone();
+        if let Some((lid, inner)) = catch_narrow {
+            self.unwrapped_opt_locals.insert(lid, inner);
+        }
         let else_s = else_br.map(|eb| Box::new(self.check_stmt(eb)));
+        let after_else = self.unwrapped_opt_locals.clone();
+        let mut merged = before_if;
+        if !self.stmt_always_exits(&then_s, label_id) {
+            merged.retain(|k, _| after_then.contains_key(k));
+        }
+        if !else_s
+            .as_deref()
+            .is_some_and(|eb| self.stmt_always_exits(eb, label_id))
+        {
+            merged.retain(|k, _| after_else.contains_key(k));
+        }
+        self.unwrapped_opt_locals = merged;
+        if label_id.is_some() {
+            self.loop_stack.pop();
+        }
         TypedStmt {
             kind: TypedStmtKind::If {
+                label_id,
                 cond: cond_expr,
                 then_br: Box::new(then_s),
                 else_br: else_s,
@@ -649,7 +1104,7 @@ impl Analyzer {
                     .map(|t| self.resolve_type(t))
                     .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
                 let var = self.alloc_local(name.clone(), inner_ty, false);
-                self.scopes.last_mut().unwrap().insert(name.clone(), var);
+                self.bind_local(name.clone(), var);
                 TypedExpr {
                     kind: TypedExprKind::TryBind {
                         local: var,
@@ -663,7 +1118,7 @@ impl Analyzer {
                 let oe = self.check_expr(expr, None);
                 let var = name.as_ref().map(|n| {
                     let id = self.alloc_local(n.clone(), TypeId::FAULT, false);
-                    self.scopes.last_mut().unwrap().insert(n.clone(), id);
+                    self.bind_local(n.clone(), id);
                     id
                 });
                 TypedExpr {
@@ -680,6 +1135,8 @@ impl Analyzer {
             label,
             label_id: lid,
             is_switch: false,
+            is_break_only: false,
+            scrut_ty: None,
         });
         let tbody = self.check_stmt(body);
         self.loop_stack.pop();
@@ -716,6 +1173,8 @@ impl Analyzer {
             label,
             label_id: lid,
             is_switch: false,
+            is_break_only: false,
+            scrut_ty: None,
         });
         let tbody = self.check_stmt(body);
         self.loop_stack.pop();
@@ -869,10 +1328,7 @@ impl Analyzer {
                 .map(|t| self.resolve_type(t))
                 .unwrap_or(TypeId::USZ);
             let user_idx = self.alloc_local(idx_name.clone(), ity, false);
-            self.scopes
-                .last_mut()
-                .unwrap()
-                .insert(idx_name.clone(), user_idx);
+            self.bind_local(idx_name.clone(), user_idx);
             let val = self.coerce_expr(
                 TypedExpr {
                     kind: TypedExprKind::Local(idx_local),
@@ -920,10 +1376,7 @@ impl Analyzer {
             (elem_ty, elem_lval)
         };
         let elem_local = self.alloc_local(String::from(elem_name), bind_ty, false);
-        self.scopes
-            .last_mut()
-            .unwrap()
-            .insert(String::from(elem_name), elem_local);
+        self.bind_local(String::from(elem_name), elem_local);
         body_prefix.push(TypedStmt {
             kind: TypedStmtKind::VarInit {
                 local: elem_local,
@@ -938,6 +1391,8 @@ impl Analyzer {
             label,
             label_id: lid,
             is_switch: false,
+            is_break_only: false,
+            scrut_ty: None,
         });
         let user_body = self.check_stmt(body);
         self.loop_stack.pop();
@@ -1099,6 +1554,8 @@ impl Analyzer {
             label,
             label_id: lid,
             is_switch: true,
+            is_break_only: false,
+            scrut_ty,
         });
 
         let mut typed_cases = Vec::new();
@@ -1122,7 +1579,9 @@ impl Analyzer {
                     CasePattern::Type(te) => {
                         let tid = self.resolve_type(te);
                         pats.push(TypedCasePattern::Value(TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Typeid(u64::from(tid.0) + 1)),
+                            kind: TypedExprKind::Const(ConstVal::Typeid(
+                                self.types.stable_typeid(tid),
+                            )),
                             ty: TypeId::TYPEID,
                             span: te.span,
                         }));
@@ -1178,22 +1637,41 @@ impl Analyzer {
     fn check_nextcase_stmt(
         &mut self,
         label: Option<&str>,
-        _target: Option<&crate::c3c::ast::Expr>,
+        target: Option<&crate::c3c::ast::Expr>,
         is_default: bool,
         span: Span,
     ) -> TypedStmt {
-        let sw = self.loop_stack.iter().rev().find(|l| {
-            l.is_switch
-                && match label {
-                    Some(name) => l.label.as_deref() == Some(name),
-                    None => true,
-                }
-        });
+        let sw = self
+            .loop_stack
+            .iter()
+            .rev()
+            .find(|l| {
+                l.is_switch
+                    && match label {
+                        Some(name) => l.label.as_deref() == Some(name),
+                        None => true,
+                    }
+            })
+            .cloned();
         if let Some(l) = sw {
+            let target_expr = if let Some(te) = target {
+                if let Some(sty) = l.scrut_ty {
+                    Some(self.check_switch_pattern_expr(te, Some(sty)))
+                } else {
+                    self.err(
+                        span,
+                        "`nextcase` with target expression requires a switch expression",
+                    );
+                    None
+                }
+            } else {
+                None
+            };
             TypedStmt {
                 kind: TypedStmtKind::Nextcase {
                     label_id: l.label_id,
                     target_case: if is_default { Some(usize::MAX) } else { None },
+                    target_expr,
                 },
                 span,
             }
@@ -1208,7 +1686,10 @@ impl Analyzer {
 
     fn resolve_loop_target(&self, label: Option<&str>, allow_switch: bool) -> Option<u32> {
         for l in self.loop_stack.iter().rev() {
-            if !allow_switch && l.is_switch {
+            if !allow_switch && (l.is_switch || l.is_break_only) {
+                continue;
+            }
+            if l.is_break_only && label.is_none() {
                 continue;
             }
             if let Some(want) = label {
@@ -1220,5 +1701,20 @@ impl Analyzer {
             }
         }
         None
+    }
+    fn is_ct_mutation_expr(&self, expr: &crate::c3c::ast::Expr) -> bool {
+        use crate::c3c::ast::{ExprKind, UnaryOp};
+        match &expr.kind {
+            ExprKind::Assign { lhs, .. } => {
+                matches!(&lhs.kind, ExprKind::Ident(n) if self.ct_var_env.contains_key(n))
+            }
+            ExprKind::Unary { op, expr: sub } => {
+                matches!(
+                    op,
+                    UnaryOp::PreInc | UnaryOp::PostInc | UnaryOp::PreDec | UnaryOp::PostDec
+                ) && matches!(&sub.kind, ExprKind::Ident(n) if self.ct_var_env.contains_key(n))
+            }
+            _ => false,
+        }
     }
 }

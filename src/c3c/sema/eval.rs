@@ -101,6 +101,35 @@ impl Analyzer {
                 };
                 Some(ConstVal::String(text.into_bytes()))
             }
+            ExprKind::CtFeature(name) => Some(ConstVal::Bool(self.features.contains(name))),
+            ExprKind::CtEmbed(path_e) => {
+                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(path_e)
+                    && let Ok(path) = core::str::from_utf8(&bytes)
+                    && let Some(data) = self.embedded_files.get(path)
+                {
+                    return Some(ConstVal::Bytes(data.clone()));
+                }
+                None
+            }
+            ExprKind::CtVacount => {
+                let n = self
+                    .macro_va_frames
+                    .last()
+                    .map(|(v, _)| v.len() as i128)
+                    .unwrap_or(0);
+                Some(ConstVal::Int(n))
+            }
+            ExprKind::CtVaarg(idx_e) => {
+                let idx = self.eval_const_int(idx_e)? as usize;
+                let frame = self.macro_va_frames.pop()?;
+                let res = frame
+                    .0
+                    .get(idx)
+                    .cloned()
+                    .and_then(|arg| self.eval_const_expr(&arg));
+                self.macro_va_frames.push(frame);
+                res
+            }
             ExprKind::Unary { op, expr: sub } => {
                 let v = self.eval_const_expr(sub)?;
                 match (op, v) {
@@ -117,11 +146,29 @@ impl Analyzer {
                 }
             }
             ExprKind::Binary { op, lhs, rhs } => {
+                // Short-circuit compile-time `&&&` and `|||` without evaluating `rhs`.
+                if matches!(op, BinaryOp::CtAnd | BinaryOp::CtOr) {
+                    let lv = self.eval_const_expr(lhs)?;
+                    let lt = super::const_is_truthy(&lv);
+                    if *op == BinaryOp::CtAnd && !lt {
+                        return Some(ConstVal::Bool(false));
+                    }
+                    if *op == BinaryOp::CtOr && lt {
+                        return Some(ConstVal::Bool(true));
+                    }
+                    let rv = self.eval_const_expr(rhs)?;
+                    return Some(ConstVal::Bool(super::const_is_truthy(&rv)));
+                }
                 let lv = self.eval_const_expr(lhs)?;
                 let rv = self.eval_const_expr(rhs)?;
                 eval_const_binop(*op, lv, rv)
             }
             ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            }
+            | ExprKind::CtTernary {
                 cond,
                 then_expr,
                 else_expr,
@@ -146,7 +193,7 @@ impl Analyzer {
         match prop {
             "sizeof" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
             "alignof" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
-            "typeid" => Some(ConstVal::Typeid(u64::from(tid.0) + 1)),
+            "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
             "elements" => match &self.types.get(tid).kind {
                 TypeKind::Enum(e) => Some(ConstVal::Uint(e.variants.len() as u128)),
                 TypeKind::Array { len, .. } | TypeKind::Vector { len, .. } => {
@@ -223,6 +270,7 @@ impl Analyzer {
         match &expr.kind {
             ExprKind::Ident(n) => {
                 self.ct_var_env.contains_key(n)
+                    || self.lookup_scope(n).is_some()
                     || self.lookup_const_in_scope(n).is_some()
                     || self.lookup_type_in_scope(n).is_some()
                     || self.lookup_fn_in_scope(n).is_some()
@@ -313,6 +361,7 @@ impl Analyzer {
                             AssignOp::BitAndAssign => BinaryOp::BitAnd,
                             AssignOp::BitOrAssign => BinaryOp::BitOr,
                             AssignOp::BitXorAssign => BinaryOp::BitXor,
+                            AssignOp::CtConcatEq => BinaryOp::CtConcat,
                             AssignOp::Assign => unreachable!(),
                         };
                         if let Some(nv) = eval_const_binop(bin, lv, rv) {
@@ -435,7 +484,7 @@ impl Analyzer {
     /// (struct, union, array, vector) or scalar `ConstVal` for enum associated
     /// values and static initializers.
     pub(crate) fn eval_const_for_type(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
-        let ut = self.types.underlying_repr(ty);
+        let ut = self.types.unwrap_distinct(ty);
         match &expr.kind {
             ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
                 self.eval_const_init_bytes(elems, ut).map(ConstVal::Bytes)
@@ -467,21 +516,54 @@ impl Analyzer {
             TypeKind::Struct(s) => {
                 let mut pos = 0usize;
                 for elem in elems {
-                    let (off, fty) = match &elem.designator {
+                    let (off, fty, bf_opt) = match &elem.designator {
                         Some(crate::c3c::ast::Designator::Field(name)) => {
-                            let (o, ft, _) = self.types.lookup_field(ty, name)?;
-                            (o as usize, ft)
+                            let (o, ft, bf) = self.types.lookup_field(ty, name)?;
+                            (o as usize, ft, bf)
                         }
                         _ => {
                             let f = s.fields.get(pos)?;
                             pos += 1;
-                            (f.offset as usize, f.ty)
+                            (f.offset as usize, f.ty, f.bitfield)
                         }
                     };
                     let cv = self.eval_const_for_type(&elem.value, fty)?;
-                    let bytes = self.serialize_const_bytes(&cv, fty)?;
-                    let end = (off + bytes.len()).min(buf.len());
-                    buf[off..end].copy_from_slice(&bytes[..end - off]);
+                    if let Some(bf) = bf_opt {
+                        let raw = const_val_to_u64(&cv)?;
+                        let bsz = self.types.size_of(bf.backing) as usize;
+                        pack_const_bitfield(&mut buf, off, bf, bsz, raw);
+                    } else {
+                        let bytes = self.serialize_const_bytes(&cv, fty)?;
+                        let end = (off + bytes.len()).min(buf.len());
+                        buf[off..end].copy_from_slice(&bytes[..end - off]);
+                    }
+                }
+                Some(buf)
+            }
+            TypeKind::Bitstruct(b) => {
+                let bsz = self.types.size_of(b.backing) as usize;
+                let mut pos = 0usize;
+                for elem in elems {
+                    let (fty, lo, width) = match &elem.designator {
+                        Some(crate::c3c::ast::Designator::Field(name)) => {
+                            let (_, ft, lo, w) = b.fields.iter().find(|f| &f.0 == name)?;
+                            (*ft, *lo, *w)
+                        }
+                        _ => {
+                            let (_, ft, lo, w) = b.fields.get(pos)?;
+                            pos += 1;
+                            (*ft, *lo, *w)
+                        }
+                    };
+                    let cv = self.eval_const_for_type(&elem.value, fty)?;
+                    let raw = const_val_to_u64(&cv)?;
+                    let bf = crate::c3c::types::BitFieldInfo {
+                        backing: b.backing,
+                        bit_lo: lo,
+                        bit_width: width,
+                        is_bigendian: b.is_bigendian,
+                    };
+                    pack_const_bitfield(&mut buf, 0, bf, bsz, raw);
                 }
                 Some(buf)
             }
@@ -610,10 +692,22 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
     }
     if let (ConstVal::String(a), ConstVal::String(b)) = (&lv, &rv) {
         return match op {
+            BinaryOp::CtConcat => {
+                let mut out = a.clone();
+                out.extend_from_slice(b);
+                Some(ConstVal::String(out))
+            }
             BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
             BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
             _ => None,
         };
+    }
+    if let (ConstVal::Bytes(a), ConstVal::Bytes(b)) = (&lv, &rv)
+        && op == BinaryOp::CtConcat
+    {
+        let mut out = a.clone();
+        out.extend_from_slice(b);
+        return Some(ConstVal::Bytes(out));
     }
     if let (ConstVal::Fault(a), ConstVal::Fault(b)) = (&lv, &rv) {
         return match op {
@@ -676,6 +770,57 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
         BinaryOp::Le => ConstVal::Bool(a <= b),
         BinaryOp::Gt => ConstVal::Bool(a > b),
         BinaryOp::Ge => ConstVal::Bool(a >= b),
+        BinaryOp::CtConcat | BinaryOp::CtAnd | BinaryOp::CtOr => return None,
         BinaryOp::LogAnd | BinaryOp::LogOr => unreachable!(),
     })
+}
+
+fn const_val_to_u64(cv: &ConstVal) -> Option<u64> {
+    match cv {
+        ConstVal::Int(n) => Some(*n as u64),
+        ConstVal::Uint(n) => Some(*n as u64),
+        ConstVal::Bool(b) => Some(u64::from(*b)),
+        _ => None,
+    }
+}
+
+fn pack_const_bitfield(
+    buf: &mut [u8],
+    base_off: usize,
+    bf: crate::c3c::types::BitFieldInfo,
+    total_bytes: usize,
+    val: u64,
+) {
+    if bf.bit_width == 0 || total_bytes == 0 {
+        return;
+    }
+    let lo = bf.bit_lo;
+    let width = bf.bit_width.min(64);
+    let hi = lo + width;
+    let start_byte = (lo / 8) as usize;
+    let end_byte = ((hi - 1) / 8) as usize;
+    for logical_byte in start_byte..=end_byte {
+        if logical_byte >= total_bytes {
+            break;
+        }
+        let mem_byte = if bf.is_bigendian {
+            total_bytes - 1 - logical_byte
+        } else {
+            logical_byte
+        };
+        let dst = base_off + mem_byte;
+        if dst >= buf.len() {
+            continue;
+        }
+        let byte_lo = (logical_byte as u32) * 8;
+        let seg_lo = lo.max(byte_lo);
+        let seg_hi = hi.min(byte_lo + 8);
+        let seg_w = seg_hi - seg_lo;
+        let in_byte_sh = seg_lo - byte_lo;
+        let in_val_sh = seg_lo - lo;
+        let seg_mask = ((1u64 << seg_w) - 1) as u8;
+        let part = ((val >> in_val_sh) as u8) & seg_mask;
+        let clear = !(seg_mask << in_byte_sh);
+        buf[dst] = (buf[dst] & clear) | (part << in_byte_sh);
+    }
 }

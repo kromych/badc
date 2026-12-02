@@ -328,6 +328,11 @@ impl Parser {
         let mut generic_params = Vec::new();
         let mut attrs = Vec::new();
 
+        while matches!(self.peek_kind(), TokenKind::DocComment(_))
+            && matches!(self.peek_at(1), TokenKind::Module)
+        {
+            self.bump();
+        }
         if self.eat(&TokenKind::Module) {
             let (segs, _) = self.parse_path();
             name = segs;

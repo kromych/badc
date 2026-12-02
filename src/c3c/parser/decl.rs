@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use crate::c3c::ast::{
-    AliasDecl, AliasTarget, BitstructDecl, BitstructField, ConstDecl, CtIfTop, EnumDecl,
-    EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl, MacroParam,
+    AliasDecl, AliasTarget, BitstructDecl, BitstructField, ConstDecl, ContractClause, CtIfTop,
+    EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl, MacroParam,
     MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind, TypedefDecl,
     VarDecl,
 };
@@ -16,9 +16,14 @@ use crate::c3c::token::TokenKind;
 
 impl Parser {
     pub(crate) fn parse_top_decl(&mut self) -> Option<TopDecl> {
+        let mut contracts = Vec::new();
+        while let TokenKind::DocComment(body) = self.peek_kind().clone() {
+            let sp = self.bump().span;
+            self.parse_doc_contracts(&body, sp, &mut contracts);
+        }
         match self.peek_kind() {
-            TokenKind::Extern => self.parse_extern_decl(),
-            TokenKind::Fn => Some(TopDecl::Fn(self.parse_fn_decl(false))),
+            TokenKind::Extern => self.parse_extern_decl(contracts),
+            TokenKind::Fn => Some(TopDecl::Fn(self.parse_fn_decl(false, contracts))),
             TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl())),
             TokenKind::Struct => Some(TopDecl::Struct(self.parse_struct_decl(false))),
             TokenKind::Union => Some(TopDecl::Struct(self.parse_struct_decl(true))),
@@ -64,16 +69,60 @@ impl Parser {
         }
     }
 
-    fn parse_extern_decl(&mut self) -> Option<TopDecl> {
+    fn parse_doc_contracts(&mut self, body: &str, span: Span, out: &mut Vec<ContractClause>) {
+        for raw_line in body.lines() {
+            let line = raw_line.trim().trim_start_matches('*').trim();
+            let (is_ensure, rest) = if let Some(r) = line.strip_prefix("@require") {
+                (false, r.trim())
+            } else if let Some(r) = line.strip_prefix("@ensure") {
+                (true, r.trim())
+            } else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            // Split optional trailing `: "message"` outside parens/quotes.
+            let (cond_raw, msg) = split_contract_msg(rest);
+            // Allow C3 `@ensure return >= 0` by rewriting standalone `return` -> `__c3_ret_val`.
+            let cond_src = if is_ensure {
+                rewrite_contract_return(cond_raw)
+            } else {
+                String::from(cond_raw)
+            };
+            let Ok(toks) = crate::c3c::lexer::lex(&cond_src) else {
+                self.err(span, format!("invalid syntax in contract `{cond_raw}`"));
+                continue;
+            };
+            let mut sub = Parser::new(toks);
+            let cond = sub.parse_expr();
+            if sub.errors.is_empty() && sub.at_eof() {
+                out.push(ContractClause {
+                    is_ensure,
+                    cond,
+                    msg,
+                    span,
+                });
+            } else {
+                self.err(span, format!("invalid expression in contract `{cond_raw}`"));
+            }
+        }
+    }
+
+    fn parse_extern_decl(&mut self, contracts: Vec<ContractClause>) -> Option<TopDecl> {
         self.bump(); // `extern`
         if *self.peek_kind() == TokenKind::Fn {
-            Some(TopDecl::Fn(self.parse_fn_decl(true)))
+            Some(TopDecl::Fn(self.parse_fn_decl(true, contracts)))
         } else {
             Some(TopDecl::GlobalVar(self.parse_global_var_decl(true)))
         }
     }
 
-    pub(crate) fn parse_fn_decl(&mut self, is_extern: bool) -> FnDecl {
+    pub(crate) fn parse_fn_decl(
+        &mut self,
+        is_extern: bool,
+        contracts: Vec<ContractClause>,
+    ) -> FnDecl {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
         let (receiver_type, name) = self.parse_fn_name_and_receiver();
@@ -98,6 +147,7 @@ impl Parser {
             params,
             is_variadic,
             attrs,
+            contracts,
             body,
             span: start.merge(end),
         }
@@ -279,8 +329,16 @@ impl Parser {
         };
         self.expect(&TokenKind::LParen, "`(`");
         let mut params = Vec::new();
+        let mut is_variadic = false;
         let mut body_param = None;
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+            if self.eat(&TokenKind::Ellipsis) {
+                is_variadic = true;
+                if *self.peek_kind() == TokenKind::Semi {
+                    continue;
+                }
+                break;
+            }
             if self.eat(&TokenKind::Semi) {
                 if matches!(self.peek_kind(), TokenKind::AtIdent(s) if s == "body") {
                     self.bump();
@@ -345,6 +403,7 @@ impl Parser {
             receiver_type,
             name,
             params,
+            is_variadic,
             body_param,
             attrs,
             body,
@@ -731,7 +790,15 @@ impl Parser {
         self.expect(&TokenKind::LBrace, "`{`");
         let mut methods = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            methods.push(self.parse_fn_decl(false));
+            let mut contracts = Vec::new();
+            while let TokenKind::DocComment(body) = self.peek_kind().clone() {
+                let sp = self.bump().span;
+                self.parse_doc_contracts(&body, sp, &mut contracts);
+            }
+            if *self.peek_kind() == TokenKind::RBrace {
+                break;
+            }
+            methods.push(self.parse_fn_decl(false, contracts));
         }
         let end = self.expect(&TokenKind::RBrace, "`}`");
         InterfaceDecl {
@@ -925,4 +992,129 @@ impl Parser {
             self.bump();
         }
     }
+}
+
+fn split_contract_msg(rest: &str) -> (&str, Option<String>) {
+    let bytes = rest.as_bytes();
+    let mut depth = 0i32;
+    let mut ternary_depth = 0i32;
+    let mut in_str = false;
+    let mut in_char = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+        } else if in_char {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'\'' {
+                in_char = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'\'' => in_char = true,
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'?' if depth == 0 => {
+                    // Distinguish ternary `?` from `??` / `???` / `?:`
+                    if bytes.get(i + 1) == Some(&b'?') {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes.get(i + 1) == Some(&b':') {
+                        i += 2;
+                        continue;
+                    }
+                    ternary_depth += 1;
+                }
+                b':' if depth == 0 => {
+                    if bytes.get(i + 1) == Some(&b':') {
+                        i += 2;
+                        continue;
+                    }
+                    if ternary_depth > 0 {
+                        ternary_depth -= 1;
+                    } else {
+                        let cond = rest[..i].trim();
+                        let raw_msg = rest[i + 1..].trim();
+                        let msg = raw_msg
+                            .strip_prefix('"')
+                            .and_then(|s| s.strip_suffix('"'))
+                            .map(String::from)
+                            .unwrap_or_else(|| String::from(raw_msg));
+                        return (cond, Some(msg));
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    (rest.trim(), None)
+}
+
+fn rewrite_contract_return(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len() + 8);
+    let mut chars = src.char_indices().peekable();
+    let mut in_str = false;
+    let mut in_char = false;
+    while let Some((i, ch)) = chars.next() {
+        if in_str {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some((_, esc)) = chars.next() {
+                    out.push(esc);
+                }
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if in_char {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some((_, esc)) = chars.next() {
+                    out.push(esc);
+                }
+            } else if ch == '\'' {
+                in_char = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == '\'' {
+            in_char = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == 'r' && src[i..].starts_with("return") {
+            let prev_ok = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let next_ok = i + 6 >= bytes.len()
+                || !(bytes[i + 6].is_ascii_alphanumeric() || bytes[i + 6] == b'_');
+            if prev_ok && next_ok {
+                out.push_str("__c3_ret_val");
+                for _ in 0..5 {
+                    chars.next();
+                }
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
 }

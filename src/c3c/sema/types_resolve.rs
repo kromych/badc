@@ -99,6 +99,17 @@ impl Analyzer {
                 self.err(te.span, "$evaltype requires a compile-time string");
                 TypeId::INT
             }
+            TypeExprKind::CtTypefrom(e) => {
+                if let Some(ConstVal::Typeid(raw_id)) = self.eval_const_expr(e) {
+                    if let Some(tid) = self.find_type_by_stable_id(raw_id) {
+                        return tid;
+                    }
+                    self.err(te.span, "$typefrom: unknown typeid");
+                    return TypeId::INT;
+                }
+                self.err(te.span, "$typefrom requires a compile-time typeid");
+                TypeId::INT
+            }
             TypeExprKind::Named { path, generic_args } => {
                 self.resolve_named_type(path, generic_args, te.span)
             }
@@ -133,6 +144,16 @@ impl Analyzer {
                 self.resolve_named_type(&path, &[], span)
             }
         }
+    }
+
+    fn find_type_by_stable_id(&self, raw_id: u64) -> Option<TypeId> {
+        for idx in 0..self.types.len() {
+            let tid = TypeId(idx as u32);
+            if self.types.stable_typeid(tid) == raw_id {
+                return Some(tid);
+            }
+        }
+        None
     }
 
     fn resolve_named_type(
@@ -417,6 +438,7 @@ impl Analyzer {
                             name: bname.clone(),
                             backing: bty,
                             fields: bfl,
+                            is_bigendian: false,
                         });
                         fields.push(FieldLayout {
                             name: bname.clone(),
@@ -444,6 +466,7 @@ impl Analyzer {
                                     backing: bty,
                                     bit_lo: lo,
                                     bit_width: hi.saturating_sub(lo) + 1,
+                                    is_bigendian: false,
                                 }),
                             });
                         }
@@ -528,7 +551,7 @@ impl Analyzer {
         };
     }
 
-    pub(crate) fn build_bitstruct_layout(&mut self, mname: &str, bs: &BitstructDecl) -> TypeId {
+    pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         let backing = self.resolve_type(&bs.backing);
         let mut fields = Vec::new();
         for f in &bs.fields {
@@ -542,11 +565,15 @@ impl Analyzer {
                 .unwrap_or(lo);
             fields.push((f.name.clone(), fty, lo, hi.saturating_sub(lo) + 1));
         }
-        self.types.add_bitstruct(BitstructLayout {
-            name: format!("{mname}::{}", bs.name),
-            backing,
-            fields,
-        })
+        self.types.finish_bitstruct(
+            tid,
+            BitstructLayout {
+                name: format!("{mname}::{}", bs.name),
+                backing,
+                is_bigendian: has_attr(&bs.attrs, "bigendian"),
+                fields,
+            },
+        );
     }
 
     pub(crate) fn common_arith_type(&self, a: TypeId, b: TypeId) -> TypeId {
@@ -611,6 +638,43 @@ impl Analyzer {
             };
         }
 
+        // Reject implicit conversions across non-inline `distinct` boundaries or into any `distinct`.
+        if self.types.is_non_inline_distinct(expr.ty)
+            || matches!(self.types.get(target_ty).kind, TypeKind::Distinct { .. })
+        {
+            self.err(
+                span,
+                format!(
+                    "cannot implicitly convert `{}` to `{}`",
+                    self.types.type_name(expr.ty),
+                    self.types.type_name(target_ty)
+                ),
+            );
+            return expr;
+        }
+
+        // `null` -> `any` or `Interface` produces `{ ptr: null, typeid: 0 }`.
+        if (target_ty == TypeId::ANY || self.types.is_interface(target_ty))
+            && matches!(expr.kind, TypedExprKind::Const(ConstVal::Null))
+        {
+            return TypedExpr {
+                kind: TypedExprKind::AnyMake {
+                    ptr: Box::new(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Null),
+                        ty: TypeId::VOID_PTR,
+                        span,
+                    }),
+                    typeid: Box::new(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Typeid(0)),
+                        ty: TypeId::TYPEID,
+                        span,
+                    }),
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
         // String literal -> ZString / char* / void*
         if self.types.is_ptr(target_ty)
             && let TypedExprKind::StringLit(bytes) = expr.kind
@@ -657,12 +721,14 @@ impl Analyzer {
             && self.types.is_ptr(expr.ty)
         {
             let pointee = self.types.ptr_elem(expr.ty).unwrap_or(TypeId::VOID);
-            if self.types.is_interface(target_ty)
-                && let Err(msg) = self.type_implements_interface(pointee, target_ty)
-            {
-                self.err(span, msg);
+            if self.types.is_interface(target_ty) {
+                if let Err(msg) = self.type_implements_interface(pointee, target_ty) {
+                    self.err(span, msg);
+                } else {
+                    self.used_iface_impls.insert((pointee, target_ty));
+                }
             }
-            let tid_val = u64::from(pointee.0) + 1;
+            let tid_val = self.types.stable_typeid(pointee);
             let void_ptr = TypedExpr {
                 kind: TypedExprKind::Cast {
                     from: expr.ty,
@@ -729,7 +795,104 @@ impl Analyzer {
             };
         }
 
-        // Numeric / pointer / bool / distinct-inline conversions.
+        // Pointer to derived struct `Child*` -> `Parent*` via `inline` field upcast.
+        if let (Some(c_elem), Some(p_elem)) =
+            (self.types.ptr_elem(expr.ty), self.types.ptr_elem(target_ty))
+            && let Some(off) = self.types.inline_substruct_offset(c_elem, p_elem)
+        {
+            let from = expr.ty;
+            if off == 0 {
+                return TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(expr),
+                        from,
+                        to: target_ty,
+                    },
+                    ty: target_ty,
+                    span,
+                };
+            }
+            // Preserve `null`: `(Child*)null` must upcast to `(Parent*)null`, not `(Parent*)off`.
+            let ptr_lid = self.alloc_local(String::from("__upcast_ptr"), from, false);
+            let ptr_ref = TypedExpr {
+                kind: TypedExprKind::Local(ptr_lid),
+                ty: from,
+                span,
+            };
+            let is_null = TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op: crate::c3c::ast::BinaryOp::Eq,
+                    lhs: Box::new(ptr_ref.clone()),
+                    rhs: Box::new(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Null),
+                        ty: from,
+                        span,
+                    }),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+            let as_bytes = TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(ptr_ref),
+                    from,
+                    to: TypeId::CHAR_PTR,
+                },
+                ty: TypeId::CHAR_PTR,
+                span,
+            };
+            let shifted = TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: crate::c3c::ast::BinaryOp::Add,
+                            lhs: Box::new(as_bytes),
+                            rhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Int(off as i128)),
+                                ty: TypeId::ISZ,
+                                span,
+                            }),
+                        },
+                        ty: TypeId::CHAR_PTR,
+                        span,
+                    }),
+                    from: TypeId::CHAR_PTR,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+            let null_target = TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: target_ty,
+                span,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: alloc::vec![crate::c3c::hir::TypedStmt {
+                        kind: crate::c3c::hir::TypedStmtKind::VarInit {
+                            local: ptr_lid,
+                            init: Some(expr),
+                            zero_init: false,
+                        },
+                        span,
+                    }],
+                    value: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::Ternary {
+                            cond: Box::new(is_null),
+                            then_expr: Box::new(null_target),
+                            else_expr: Box::new(shifted),
+                        },
+                        ty: target_ty,
+                        span,
+                    })),
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // Numeric / pointer / bool / inline-distinct conversions.
         let from = expr.ty;
         if self.can_implicitly_convert(from, target_ty) {
             return TypedExpr {
@@ -742,33 +905,98 @@ impl Analyzer {
                 span,
             };
         }
+        self.err(
+            span,
+            format!(
+                "cannot implicitly convert `{}` to `{}`",
+                self.types.type_name(from),
+                self.types.type_name(target_ty)
+            ),
+        );
         expr
     }
 
-    fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
-        let uf = self.types.underlying_repr(from);
-        let ut = self.types.underlying_repr(to);
+    pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
+        if from == to {
+            return true;
+        }
+        // Non-inline `distinct` (`typedef`) types never convert implicitly across boundaries,
+        // and no distinct target accepts an implicit conversion from another type.
+        if self.types.is_non_inline_distinct(from)
+            || matches!(self.types.get(to).kind, TypeKind::Distinct { .. })
+        {
+            return false;
+        }
+        // Optional values must be explicitly unwrapped (`!`, `!!`, `??`, `try`).
+        if self.types.is_optional(from) || self.types.is_optional(to) {
+            return false;
+        }
+        // Unwrap only `inline` distinct on the source (`typedef Foo = inline int;` -> `int`).
+        // Converting `int -> Foo` still requires an explicit cast (untyped literals use `expected`).
+        let uf = self.types.unwrap_inline_distinct(from);
+        let ut = to;
         if uf == ut {
             return true;
         }
+        // Enums / bitstructs only match themselves or their explicit cast target (or bool in conditions).
+        if matches!(
+            self.types.get(uf).kind,
+            TypeKind::Enum(_) | TypeKind::Bitstruct(_)
+        ) || matches!(
+            self.types.get(ut).kind,
+            TypeKind::Enum(_) | TypeKind::Bitstruct(_)
+        ) {
+            return self.types.is_bool(ut);
+        }
+        // Integer <-> Integer, Integer -> Float, Integer/Float/Ptr/Fault/Typeid -> Bool.
         if (self.types.is_int(uf) || self.types.is_bool(uf))
             && (self.types.is_int(ut) || self.types.is_float(ut) || self.types.is_bool(ut))
         {
             return true;
         }
-        if self.types.is_float(uf) && self.types.is_float(ut) {
+        if self.types.is_float(uf) && (self.types.is_float(ut) || self.types.is_bool(ut)) {
             return true;
         }
-        if self.types.is_ptr(uf) && self.types.is_ptr(ut) {
+        if matches!(self.types.get(uf).kind, TypeKind::Fault | TypeKind::Typeid)
+            && self.types.is_bool(ut)
+        {
             return true;
+        }
+        // Pointer conversions: `void*` <-> `T*`, `T[N]*` -> `T*`, same pointee, or `Ptr -> bool`.
+        if let (Some(pe_f), Some(pe_t)) = (self.types.ptr_elem(uf), self.types.ptr_elem(ut)) {
+            if pe_f == pe_t
+                || pe_f == TypeId::VOID
+                || pe_t == TypeId::VOID
+                || self.types.unwrap_inline_distinct(pe_f) == pe_t
+            {
+                return true;
+            }
+            if let Some((arr_elem, _)) = self.types.array_info(pe_f)
+                && (arr_elem == pe_t || self.types.unwrap_inline_distinct(arr_elem) == pe_t)
+            {
+                return true;
+            }
+            return false;
         }
         if self.types.is_ptr(uf) && self.types.is_bool(ut) {
             return true;
         }
-        matches!(self.types.get(uf).kind, TypeKind::FnPtr { .. })
-            && matches!(
-                self.types.get(ut).kind,
-                TypeKind::FnPtr { .. } | TypeKind::Ptr(_)
-            )
+        if let TypeKind::FnPtr {
+            ret: r1,
+            params: p1,
+            variadic: v1,
+        } = &self.types.get(uf).kind
+        {
+            if let TypeKind::FnPtr {
+                ret: r2,
+                params: p2,
+                variadic: v2,
+            } = &self.types.get(ut).kind
+            {
+                return r1 == r2 && p1 == p2 && v1 == v2;
+            }
+            return ut == TypeId::VOID_PTR || self.types.is_bool(ut);
+        }
+        uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
     }
 }

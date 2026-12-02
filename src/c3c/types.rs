@@ -69,6 +69,7 @@ pub struct BitFieldInfo {
     pub backing: TypeId,
     pub bit_lo: u32,
     pub bit_width: u32,
+    pub is_bigendian: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +101,7 @@ pub struct EnumLayout {
 pub struct BitstructLayout {
     pub name: String,
     pub backing: TypeId,
+    pub is_bigendian: bool,
     pub fields: Vec<(String, TypeId, u32, u32)>, // name, field_ty, bit_lo, bit_width
 }
 
@@ -325,6 +327,14 @@ impl TypeTable {
         id
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn get(&self, id: TypeId) -> &TypeEntry {
         &self.entries[id.index()]
     }
@@ -467,6 +477,40 @@ impl TypeTable {
         self.push_raw(TypeKind::Bitstruct(layout), size, align)
     }
 
+    pub fn alloc_bitstruct_placeholder(&mut self, name: String) -> TypeId {
+        self.push_raw(
+            TypeKind::Bitstruct(BitstructLayout {
+                name,
+                backing: TypeId::UINT,
+                fields: Vec::new(),
+                is_bigendian: false,
+            }),
+            4,
+            4,
+        )
+    }
+
+    pub fn finish_bitstruct(&mut self, id: TypeId, layout: BitstructLayout) {
+        let size = self.size_of(layout.backing);
+        let align = self.align_of(layout.backing);
+        self.entries[id.index()] = TypeEntry {
+            kind: TypeKind::Bitstruct(layout),
+            size,
+            align,
+        };
+    }
+
+    pub fn refresh_distinct_layouts(&mut self) {
+        for idx in 0..self.entries.len() {
+            if let TypeKind::Distinct { inner, .. } = self.entries[idx].kind {
+                let sz = self.entries[inner.index()].size;
+                let al = self.entries[inner.index()].align;
+                self.entries[idx].size = sz;
+                self.entries[idx].align = al;
+            }
+        }
+    }
+
     pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {
         self.push_raw(
             TypeKind::Interface(InterfaceLayout {
@@ -524,6 +568,77 @@ impl TypeTable {
             }
         }
         id
+    }
+
+    pub fn unwrap_inline_distinct(&self, mut id: TypeId) -> TypeId {
+        let mut guard = 0;
+        while guard < 32 {
+            guard += 1;
+            match self.get(id).kind {
+                TypeKind::Distinct {
+                    inner,
+                    is_inline: true,
+                    ..
+                } => id = inner,
+                _ => return id,
+            }
+        }
+        id
+    }
+
+    pub fn is_non_inline_distinct(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(id).kind,
+            TypeKind::Distinct {
+                is_inline: false,
+                ..
+            }
+        )
+    }
+
+    /// Return all `(byte_offset, ancestor_ty)` reached by following `inline` struct fields.
+    pub fn inline_ancestors(&self, id: TypeId) -> Vec<(u64, TypeId)> {
+        let mut out = Vec::new();
+        self.collect_inline_ancestors(id, 0, 0, &mut out);
+        out
+    }
+
+    fn collect_inline_ancestors(
+        &self,
+        id: TypeId,
+        base_off: u64,
+        depth: u32,
+        out: &mut Vec<(u64, TypeId)>,
+    ) {
+        if depth >= 16 {
+            return;
+        }
+        let base = self.unwrap_distinct(id);
+        let TypeKind::Struct(s) = &self.get(base).kind else {
+            return;
+        };
+        let inline_fields: Vec<(u64, TypeId)> = s
+            .fields
+            .iter()
+            .filter(|f| f.is_inline)
+            .map(|f| (f.offset, f.ty))
+            .collect();
+        for (foff, fty) in inline_fields {
+            let total = base_off + foff;
+            out.push((total, fty));
+            self.collect_inline_ancestors(fty, total, depth + 1, out);
+        }
+    }
+
+    /// If `derived` has an `inline` ancestor of type `base`, return its byte offset.
+    pub fn inline_substruct_offset(&self, derived: TypeId, base: TypeId) -> Option<u64> {
+        let target = self.unwrap_inline_distinct(base);
+        for (off, anc) in self.inline_ancestors(derived) {
+            if anc == base || self.unwrap_inline_distinct(anc) == target {
+                return Some(off);
+            }
+        }
+        None
     }
 
     pub fn underlying_repr(&self, mut id: TypeId) -> TypeId {
@@ -681,6 +796,7 @@ impl TypeTable {
                                 backing: b.backing,
                                 bit_lo: *bit_lo,
                                 bit_width: *bit_width,
+                                is_bigendian: b.is_bigendian,
                             }),
                         ));
                     }
@@ -689,6 +805,12 @@ impl TypeTable {
             }
             _ => None,
         }
+    }
+
+    /// Deterministic, cross-TU ABI-stable 64-bit non-zero `typeid` derived from the
+    /// canonical qualified type name.
+    pub fn stable_typeid(&self, id: TypeId) -> u64 {
+        fnv1a_64_nonzero(self.type_name(id).as_bytes())
     }
 
     pub fn type_name(&self, id: TypeId) -> String {
@@ -752,7 +874,17 @@ impl TypeTable {
             TypeKind::Bitstruct(b) => b.name.clone(),
             TypeKind::Distinct { name, .. } => name.clone(),
             TypeKind::Optional(inner) => format!("{}?", self.type_name(*inner)),
-            TypeKind::FnPtr { ret, .. } => format!("fn {}(...)", self.type_name(*ret)),
+            TypeKind::FnPtr {
+                ret,
+                params,
+                variadic,
+            } => {
+                let mut ps: Vec<String> = params.iter().map(|&p| self.type_name(p)).collect();
+                if *variadic {
+                    ps.push(String::from("..."));
+                }
+                format!("fn {}({})", self.type_name(*ret), ps.join(", "))
+            }
         }
     }
 }
@@ -760,4 +892,20 @@ impl TypeTable {
 pub fn align_up(v: u64, align: u64) -> u64 {
     let a = align.max(1);
     (v + a - 1) & !(a - 1)
+}
+
+/// Deterministic 64-bit FNV-1a hash guaranteed non-zero, used for ABI-stable
+/// cross-TU `typeid`, `faultdef`, and interface method identifiers.
+pub fn fnv1a_64_nonzero(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Mix a `(concrete_typeid, interface_method_hash)` pair into a single 64-bit dispatch key.
+pub const fn iface_dispatch_key(typeid: u64, method_hash: u64) -> u64 {
+    (typeid ^ method_hash).wrapping_mul(0x9e3779b97f4a7c15)
 }

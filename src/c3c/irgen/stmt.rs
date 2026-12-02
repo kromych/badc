@@ -1,6 +1,7 @@
 //! Statement lowering, defer unwinding, and control-flow graphs for C3 SSA IRgen.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
@@ -31,6 +32,9 @@ pub(crate) struct LoopBlockTarget {
     pub continue_bb: Option<BlockId>,
     pub case_bbs: Vec<BlockId>,
     pub default_bb: Option<BlockId>,
+    pub dispatch_bb: Option<BlockId>,
+    pub scrut_slot: Option<i64>,
+    pub scrut_ty: Option<TypeId>,
     pub cur_case_idx: usize,
     pub defer_depth: usize,
 }
@@ -133,10 +137,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedStmtKind::Return(opt_e) => self.emit_return(opt_e.as_ref()),
             TypedStmtKind::If {
+                label_id,
                 cond,
                 then_br,
                 else_br,
-            } => self.emit_if(cond, then_br, else_br.as_deref()),
+            } => self.emit_if(*label_id, cond, then_br, else_br.as_deref()),
             TypedStmtKind::Loop {
                 label_id,
                 cond,
@@ -177,18 +182,39 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedStmtKind::Nextcase {
                 label_id,
                 target_case,
+                target_expr,
             } => {
                 if let Some(t) = self.find_loop(*label_id).cloned() {
-                    let dst = match target_case {
-                        Some(usize::MAX) => t.default_bb,
-                        Some(idx) => t.case_bbs.get(*idx).copied(),
-                        None => t.case_bbs.get(t.cur_case_idx + 1).copied(),
-                    };
-                    if let Some(bb) = dst {
-                        self.run_defers_down_to(t.defer_depth, DeferMode::Normal);
-                        if !self.terminated {
-                            self.b.jmp(bb);
-                            self.terminated = true;
+                    if let Some(te) = target_expr {
+                        if let (Some(disp), Some(slot), Some(sty)) =
+                            (t.dispatch_bb, t.scrut_slot, t.scrut_ty)
+                        {
+                            if self.m.typed.types.is_slice(sty) {
+                                let dst = self.b.local_addr(slot);
+                                self.emit_store_expr_to_addr(te, dst, sty);
+                            } else {
+                                let v = self.emit_scalar_expr(te);
+                                let sk = store_kind_for(&self.m.typed.types, sty);
+                                self.b.store_local(slot, v, sk);
+                            }
+                            self.run_defers_down_to(t.defer_depth, DeferMode::Normal);
+                            if !self.terminated {
+                                self.b.jmp(disp);
+                                self.terminated = true;
+                            }
+                        }
+                    } else {
+                        let dst = match target_case {
+                            Some(usize::MAX) => t.default_bb,
+                            Some(idx) => t.case_bbs.get(*idx).copied(),
+                            None => t.case_bbs.get(t.cur_case_idx + 1).copied(),
+                        };
+                        if let Some(bb) = dst {
+                            self.run_defers_down_to(t.defer_depth, DeferMode::Normal);
+                            if !self.terminated {
+                                self.b.jmp(bb);
+                                self.terminated = true;
+                            }
                         }
                     }
                 }
@@ -227,15 +253,16 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 template,
                 outputs,
                 inputs,
-                clobber_memory,
+                clobbers,
             } => {
+                let is_aarch64 = self.m.target.is_aarch64();
                 let mut operands = Vec::with_capacity(outputs.len() + inputs.len());
                 let mut args = Vec::with_capacity(outputs.len() + inputs.len());
                 for (c, e) in outputs {
                     let is_rw = c.starts_with('+');
                     let early_clobber = c.contains('&');
                     let clean = c.trim_start_matches(['=', '+', '&']);
-                    let constraint = parse_c3_asm_constraint(clean);
+                    let constraint = parse_c3_asm_constraint(clean, is_aarch64);
                     let addr = self.emit_lvalue_addr(e);
                     let width = self.m.typed.types.size_of(e.ty).clamp(1, 8) as u8;
                     operands.push(AsmOperand {
@@ -253,7 +280,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     args.push(addr);
                 }
                 for (c, e) in inputs {
-                    let constraint = parse_c3_asm_constraint(c);
+                    let constraint = parse_c3_asm_constraint(c, is_aarch64);
                     let val = if matches!(constraint, AsmConstraint::Mem | AsmConstraint::MemBase) {
                         self.emit_lvalue_addr(e)
                     } else {
@@ -274,12 +301,21 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     });
                     args.push(val);
                 }
+                let (mut clobber_regs, clobber_fp_regs, clobber_memory) =
+                    parse_c3_asm_clobbers(self.m.target, clobbers);
+                for op in &operands {
+                    if let AsmConstraint::Fixed(r) | AsmConstraint::RegOrImm { reg: Some(r), .. } =
+                        op.constraint
+                    {
+                        clobber_regs |= 1 << r;
+                    }
+                }
                 let block = AsmBlock {
                     template: template.clone(),
                     operands,
-                    clobber_regs: 0,
-                    clobber_fp_regs: 0,
-                    clobber_memory: *clobber_memory,
+                    clobber_regs,
+                    clobber_fp_regs,
+                    clobber_memory,
                 };
                 self.b.inline_asm(Box::new(block), args);
             }
@@ -425,7 +461,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.terminated = true;
     }
 
-    fn emit_if(&mut self, cond: &TypedExpr, then_br: &TypedStmt, else_br: Option<&TypedStmt>) {
+    fn emit_if(
+        &mut self,
+        label_id: Option<u32>,
+        cond: &TypedExpr,
+        then_br: &TypedStmt,
+        else_br: Option<&TypedStmt>,
+    ) {
         let c = self.emit_scalar_expr(cond);
         if self.terminated {
             return;
@@ -434,6 +476,21 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let else_bb = self.b.new_block();
         let merge_bb = self.b.new_block();
         self.b.branch_nonzero(c, then_bb, else_bb);
+
+        if let Some(lid) = label_id {
+            self.loop_targets.push(LoopBlockTarget {
+                label_id: lid,
+                break_bb: merge_bb,
+                continue_bb: None,
+                case_bbs: Vec::new(),
+                default_bb: None,
+                dispatch_bb: None,
+                scrut_slot: None,
+                scrut_ty: None,
+                cur_case_idx: 0,
+                defer_depth: self.defer_scopes.len(),
+            });
+        }
 
         self.b.switch_to(then_bb);
         self.terminated = false;
@@ -453,7 +510,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.b.jmp(merge_bb);
         }
 
-        if then_term && else_term {
+        if label_id.is_some() {
+            self.loop_targets.pop();
+        }
+
+        // If `break LABEL;` targeted `merge_bb`, `merge_bb` is reachable even if both
+        // branches ended with `break LABEL;`.
+        if then_term && else_term && label_id.is_none() {
             self.b.switch_to(merge_bb);
             self.b.unreachable();
             self.terminated = true;
@@ -493,6 +556,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             continue_bb: Some(step_bb),
             case_bbs: Vec::new(),
             default_bb: None,
+            dispatch_bb: None,
+            scrut_slot: None,
+            scrut_ty: None,
             cur_case_idx: 0,
             defer_depth: self.defer_scopes.len(),
         });
@@ -529,6 +595,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             continue_bb: Some(cond_bb),
             case_bbs: Vec::new(),
             default_bb: None,
+            dispatch_bb: None,
+            scrut_slot: None,
+            scrut_ty: None,
             cur_case_idx: 0,
             defer_depth: self.defer_scopes.len(),
         });
@@ -562,10 +631,45 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         cases: &[TypedSwitchCase],
         default_idx: Option<usize>,
     ) {
-        let scrut = expr.map(|e| (self.emit_scalar_expr(e), e.ty));
+        let (scrut_slot, scrut_ty, is_slice_scrut) = if let Some(e) = expr {
+            if self.m.typed.types.is_slice(e.ty) {
+                let slot = self.b.alloc_synthetic_struct(16, 8);
+                let dst = self.b.local_addr(slot);
+                self.emit_store_expr_to_addr(e, dst, e.ty);
+                (Some(slot), Some(e.ty), true)
+            } else {
+                let sv = self.emit_scalar_expr(e);
+                let slot = self.b.alloc_synthetic_local();
+                let sk = store_kind_for(&self.m.typed.types, e.ty);
+                self.b.store_local(slot, sv, sk);
+                (Some(slot), Some(e.ty), false)
+            }
+        } else {
+            (None, None, false)
+        };
         if self.terminated {
             return;
         }
+        let dispatch_bb = self.b.new_block();
+        self.b.jmp(dispatch_bb);
+        self.b.switch_to(dispatch_bb);
+        self.terminated = false;
+
+        let scrut_val = match (scrut_slot, scrut_ty, is_slice_scrut) {
+            (Some(slot), Some(sty), true) => Some((self.b.local_addr(slot), sty, true)),
+            (Some(slot), Some(sty), false) => {
+                let lk = super::load_kind_for(&self.m.typed.types, sty);
+                let v = self.b.load_local(slot, lk);
+                let v = if self.m.typed.types.float_bits(sty) == Some(32) {
+                    self.b.mark_f32(v)
+                } else {
+                    v
+                };
+                Some((v, sty, false))
+            }
+            _ => None,
+        };
+
         let exit_bb = self.b.new_block();
         let case_bbs: Vec<BlockId> = (0..cases.len()).map(|_| self.b.new_block()).collect();
         let default_bb = default_idx.map(|i| case_bbs[i]);
@@ -576,8 +680,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 continue;
             }
             for p in &c.patterns {
-                let matched = match (scrut, p) {
-                    (Some((sv, sty)), TypedCasePattern::Value(pe)) => {
+                let matched = match (scrut_val, p) {
+                    (Some((saddr, sty, true)), TypedCasePattern::Value(pe)) => {
+                        let paddr = self.emit_aggregate_addr(pe);
+                        let elem_ty = self.m.typed.types.slice_elem(sty).unwrap_or(TypeId::CHAR);
+                        self.emit_slice_eq_addrs(saddr, paddr, elem_ty, false)
+                    }
+                    (Some((sv, sty, false)), TypedCasePattern::Value(pe)) => {
                         let pv = self.emit_scalar_expr(pe);
                         if self.m.typed.types.is_float(sty) {
                             self.b.binop(BinOp::Feq, sv, pv)
@@ -585,7 +694,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             self.b.binop(BinOp::Eq, sv, pv)
                         }
                     }
-                    (Some((sv, sty)), TypedCasePattern::Range(lo, hi)) => {
+                    (Some((sv, sty, false)), TypedCasePattern::Range(lo, hi)) => {
                         let lv = self.emit_scalar_expr(lo);
                         let hv = self.emit_scalar_expr(hi);
                         let (ge_op, le_op) =
@@ -600,6 +709,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     }
                     (None, TypedCasePattern::Value(pe)) => self.emit_scalar_expr(pe),
                     (None, TypedCasePattern::Range(lo, _)) => self.emit_scalar_expr(lo),
+                    _ => self.b.imm(0),
                 };
                 let next_check = self.b.new_block();
                 self.b.branch_nonzero(matched, case_bbs[ci], next_check);
@@ -618,6 +728,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 continue_bb: None,
                 case_bbs: case_bbs.clone(),
                 default_bb,
+                dispatch_bb: Some(dispatch_bb),
+                scrut_slot,
+                scrut_ty,
                 cur_case_idx: ci,
                 defer_depth: self.defer_scopes.len(),
             });
@@ -625,9 +738,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 // Empty case label falls through to the next case (e.g., `case 1: case 2: ...`).
                 self.b.jmp(case_bbs[ci + 1]);
             } else {
+                self.defer_scopes.push(Vec::new());
                 self.emit_stmt_list(&c.stmts);
+                let case_defers = self.defer_scopes.pop().unwrap_or_default();
                 if !self.terminated {
-                    self.b.jmp(exit_bb);
+                    self.run_defer_list(&case_defers, DeferMode::Normal);
+                    if !self.terminated {
+                        self.b.jmp(exit_bb);
+                    }
                 }
             }
             self.loop_targets.pop();
@@ -644,7 +762,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             .find(|l| l.label_id == label_id)
     }
 
-    fn run_defer_list(&mut self, list: &[DeferItem], mode: DeferMode) {
+    pub(crate) fn run_defer_list(&mut self, list: &[DeferItem], mode: DeferMode) {
         for item in list.iter().rev() {
             let run = matches!(
                 (item.kind, mode),
@@ -705,21 +823,48 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeferMode {
+pub(crate) enum DeferMode {
     Normal,
     ReturnOk,
     ReturnErr,
 }
 
-fn parse_c3_asm_constraint(s: &str) -> AsmConstraint {
+fn parse_c3_asm_constraint(s: &str, is_aarch64: bool) -> AsmConstraint {
     match s.trim() {
         "m" => AsmConstraint::Mem,
         "Q" => AsmConstraint::MemBase,
         "i" | "n" => AsmConstraint::Imm,
         "w" | "x" | "v" => AsmConstraint::Fp,
+        "a" if !is_aarch64 => AsmConstraint::Fixed(0),
+        "b" if !is_aarch64 => AsmConstraint::Fixed(3),
+        "c" if !is_aarch64 => AsmConstraint::Fixed(1),
+        "d" if !is_aarch64 => AsmConstraint::Fixed(2),
+        "S" if !is_aarch64 => AsmConstraint::Fixed(6),
+        "D" if !is_aarch64 => AsmConstraint::Fixed(7),
         d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
             AsmConstraint::Match(d.as_bytes()[0] - b'0')
         }
         _ => AsmConstraint::Reg,
     }
+}
+
+fn parse_c3_asm_clobbers(target: crate::c5::Target, clobbers: &[String]) -> (u32, u32, bool) {
+    let mut clobber_regs = 0u32;
+    let mut clobber_fp_regs = 0u32;
+    let mut clobber_memory = false;
+    for raw in clobbers {
+        let name = raw
+            .strip_prefix('%')
+            .or_else(|| raw.strip_prefix('#'))
+            .unwrap_or(raw.as_str());
+        if name == "memory" {
+            clobber_memory = true;
+        } else if name != "cc"
+            && let Some((gpr, fpr)) = crate::c5::codegen::clobber_registers(target, name)
+        {
+            clobber_regs |= gpr;
+            clobber_fp_regs |= fpr;
+        }
+    }
+    (clobber_regs, clobber_fp_regs, clobber_memory)
 }

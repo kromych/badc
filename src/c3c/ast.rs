@@ -82,6 +82,14 @@ pub struct CtIfTop {
 }
 
 #[derive(Debug, Clone)]
+pub struct ContractClause {
+    pub is_ensure: bool,
+    pub cond: Expr,
+    pub msg: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct FnDecl {
     pub is_extern: bool,
     pub ret: TypeExpr,
@@ -91,6 +99,7 @@ pub struct FnDecl {
     pub params: Vec<Param>,
     pub is_variadic: bool,
     pub attrs: Vec<Attribute>,
+    pub contracts: Vec<ContractClause>,
     pub body: Option<FnBody>,
     pub span: Span,
 }
@@ -107,6 +116,7 @@ pub struct MacroDecl {
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
     pub params: Vec<MacroParam>,
+    pub is_variadic: bool,
     pub body_param: Option<Vec<String>>,
     pub attrs: Vec<Attribute>,
     pub body: FnBody,
@@ -329,6 +339,7 @@ pub enum TypeExprKind {
     },
     Typeof(Box<Expr>),
     EvalType(Box<Expr>),
+    CtTypefrom(Box<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -429,7 +440,7 @@ pub enum StmtKind {
         template: Vec<u8>,
         outputs: Vec<(String, Expr)>,
         inputs: Vec<(String, Expr)>,
-        clobber_memory: bool,
+        clobbers: Vec<String>,
     },
 }
 
@@ -504,6 +515,9 @@ pub enum BinaryOp {
     Ge,
     LogAnd,
     LogOr,
+    CtConcat,
+    CtAnd,
+    CtOr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,6 +533,7 @@ pub enum AssignOp {
     BitAndAssign,
     BitOrAssign,
     BitXorAssign,
+    CtConcatEq,
 }
 
 #[derive(Debug, Clone)]
@@ -541,6 +556,13 @@ pub enum Designator {
     Field(String),
     Index(Expr),
     IndexRange(Expr, Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct VasplatRange {
+    pub lo: Option<Box<Expr>>,
+    pub hi: Option<Box<Expr>>,
+    pub single: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -578,6 +600,11 @@ pub enum ExprKind {
         rhs: Box<Expr>,
     },
     Ternary {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
+    CtTernary {
         cond: Box<Expr>,
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
@@ -649,6 +676,11 @@ pub enum ExprKind {
     CtNameof(Box<Expr>),
     CtExtNameof(Box<Expr>),
     CtEval(Box<Expr>),
+    CtFeature(String),
+    CtEmbed(Box<Expr>),
+    CtVacount,
+    CtVaarg(Box<Expr>),
+    CtVasplat(Option<VasplatRange>),
     /// Inline statement expression / macro block value: `{| ... |}`.
     StmtExpr(Vec<Stmt>),
 }

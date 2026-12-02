@@ -131,6 +131,7 @@ pub enum TokenKind {
     CtDefined,
     CtEcho,
     CtElse,
+    CtEmbed,
     CtEndfor,
     CtEndforeach,
     CtEndif,
@@ -150,6 +151,12 @@ pub enum TokenKind {
     CtSwitch,
     CtTypefrom,
     CtTypeof,
+    CtVaarg,
+    CtVacount,
+    CtVasplat,
+
+    /// Doc comment `<* ... *>` carrying design-by-contract `@require`/`@ensure` clauses.
+    DocComment(String),
 
     // Punctuation & operators
     LParen,

@@ -18,6 +18,7 @@ pub mod stdlib;
 pub mod token;
 pub mod types;
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -28,9 +29,11 @@ pub use diag::{C3Error, Phase};
 pub use dump::dump_file;
 pub use irgen::{LowerOptions, lower_to_program};
 pub use parser::parse;
-pub use sema::{SourceUnit, analyze_units};
+pub use sema::{SemaConfig, SourceUnit, analyze_units, analyze_units_with_config};
 pub use span::{LineCol, LineMap, Span};
-pub use stdlib::{collect_unit_imports, is_stdlib_module, resolve_stdlib_units};
+pub use stdlib::{
+    collect_unit_embeds, collect_unit_imports, is_stdlib_module, resolve_stdlib_units,
+};
 
 /// Options for compiling C3 source code to a `badc::Program`.
 #[derive(Debug, Clone)]
@@ -41,6 +44,8 @@ pub struct CompileOptions {
     pub test_mode: bool,
     pub default_module: String,
     pub debug_sources: Vec<(String, LineMap)>,
+    pub features: BTreeSet<String>,
+    pub embedded_files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Default for CompileOptions {
@@ -52,6 +57,8 @@ impl Default for CompileOptions {
             test_mode: false,
             default_module: String::from("main"),
             debug_sources: Vec::new(),
+            features: BTreeSet::new(),
+            embedded_files: BTreeMap::new(),
         }
     }
 }
@@ -86,6 +93,16 @@ impl CompileOptions {
         self.debug_sources = sources;
         self
     }
+
+    pub fn with_feature(mut self, name: impl Into<String>) -> Self {
+        self.features.insert(name.into());
+        self
+    }
+
+    pub fn with_embedded_file(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
+        self.embedded_files.insert(path.into(), bytes);
+        self
+    }
 }
 
 /// Compile a single C3 source string into a `badc::Program` for the host target.
@@ -101,6 +118,8 @@ pub fn compile_source_with_options(
     let file = parse(source)?;
     let unit = SourceUnit {
         default_module: opts.default_module.clone(),
+        file_name: String::from("<c3>"),
+        external_only: false,
         file,
     };
     let mut effective = opts.clone();
@@ -133,7 +152,11 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         }
     }
     all_units.extend_from_slice(units);
-    let typed = analyze_units(&all_units, opts.target)?;
+    let sema_cfg = SemaConfig {
+        features: opts.features.clone(),
+        embedded_files: opts.embedded_files.clone(),
+    };
+    let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
     Ok(lower_to_program(
         &typed,
         opts.target,

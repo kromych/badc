@@ -497,10 +497,14 @@ fn init_and_multi_unit_compilation() {
     "#;
     let u1 = SourceUnit {
         default_module: String::from("mathutil"),
+        file_name: String::from("mathutil.c3"),
+        external_only: false,
         file: parse(lib_src).expect("parse lib"),
     };
     let u2 = SourceUnit {
         default_module: String::from("app"),
+        file_name: String::from("app.c3"),
+        external_only: false,
         file: parse(main_src).expect("parse main"),
     };
     let prog = compile_units(&[u1, u2], &CompileOptions::default()).expect("compile multi-unit");
@@ -694,6 +698,8 @@ fn operator_overloading() {
 fn visibility_private_and_local() {
     let mk = |name: &str, src: &str| SourceUnit {
         default_module: String::from(name),
+        file_name: alloc::format!("{name}.c3"),
+        external_only: false,
         file: parse(src).expect("parse"),
     };
 
@@ -1052,6 +1058,364 @@ fn diagnostics_report_line_and_column() {
 }
 
 #[test]
+#[cfg(feature = "std")]
+fn section1_correctness_static_locals_block_defer_lhs_string_nextcase_unary_init() {
+    let src = r#"
+        import std::core::dstring;
+
+        int init_order = 0;
+        int init_calls = 0;
+
+        fn int seed_global() {
+            int z = 0;
+            return (z ?: 7) * 3;
+        }
+        int rt_global = seed_global();
+
+        fn void early_init() @init(10) {
+            init_order = init_order * 10 + 1;
+        }
+        fn void late_init() @init(20) {
+            init_order = init_order * 10 + 2;
+        }
+
+        fn int next_counter() {
+            static int count = 10;
+            count++;
+            return count;
+        }
+
+        fn int once_runtime(int x) {
+            init_calls++;
+            return x * 5;
+        }
+
+        fn int static_rt(int x) {
+            static int cached = once_runtime(x);
+            static int bonus = 3;
+            bonus += 2;
+            return cached + bonus;
+        }
+
+        int defer_log = 0;
+        macro int @with_defer(int x) {
+            int out = x + 1;
+            defer defer_log += 10;
+            return out;
+        }
+
+        int side_effects = 0;
+        fn int bump_idx() {
+            side_effects++;
+            return 1;
+        }
+
+        int vec_fetches = 0;
+        int[<4>] g_vec = { 1, 2, 3, 4 };
+        fn int[<4>]* get_vec() {
+            vec_fetches++;
+            return &g_vec;
+        }
+
+        fn int state_machine(int start) {
+            int acc = 0;
+            switch (start) {
+                case 1:
+                    acc += 10;
+                    nextcase 3;
+                case 2:
+                    acc += 100;
+                case 3:
+                    acc += 5;
+                    int dyn = 4;
+                    nextcase dyn;
+                case 4:
+                    acc += 7;
+                default:
+                    acc += 1000;
+            }
+            return acc;
+        }
+
+        fn int match_str(String s) {
+            switch (s) {
+                case "alpha":
+                    return 1;
+                case "beta":
+                    nextcase "gamma";
+                case "gamma":
+                    return 3;
+                default:
+                    return 99;
+            }
+        }
+
+        fn int main() {
+            // 1. Runtime global init (with Elvis temp local) + @init priority
+            if (rt_global != 21) return 1;
+            if (init_order != 12) return 2;
+
+            // 2. static & tlocal local variables (const + once-only runtime init)
+            if (next_counter() != 11) return 3;
+            if (next_counter() != 12) return 4;
+            if (static_rt(4) != 25) return 5; // cached=20, tl=5
+            if (static_rt(99) != 27) return 6; // cached still 20, tl=7
+            if (init_calls != 1) return 7;
+
+            // 3. defer inside BlockExpr (macro + {| ... |})
+            int v = @with_defer(5);
+            if (v != 6 || defer_log != 10) return 8;
+            int w = {|
+                int r = 42;
+                defer defer_log += 1;
+                r;
+            |};
+            if (w != 42 || defer_log != 11) return 9;
+
+            // 4. Compound assignment LHS evaluated once (array + swizzle)
+            int[3] arr = { 10, 20, 30 };
+            arr[bump_idx()] += 5;
+            if (arr[1] != 25 || side_effects != 1) return 10;
+            get_vec().xy += { 10, 20 };
+            if (g_vec[0] != 11 || g_vec[1] != 22 || vec_fetches != 1) return 11;
+
+            // 5. String/slice/array value equality & String switch + nextcase
+            DString ds;
+            ds.init();
+            ds.append_str("be");
+            ds.append_str("ta");
+            String runtime_beta = ds.str_view();
+            if (!(runtime_beta == "beta")) return 12;
+            if (runtime_beta != "beta") return 13;
+            if (runtime_beta == "betX") return 14;
+            if (match_str(runtime_beta) != 3) return 15;
+            if (match_str("alpha") != 1) return 16;
+            if (match_str("other") != 99) return 17;
+            int[3] a1 = { 1, 2, 3 };
+            int[3] a2 = { 1, 2, 3 };
+            int[3] a3 = { 1, 2, 4 };
+            if (!(a1 == a2) || a1 == a3) return 18;
+            ds.free();
+
+            // 6. nextcase constant & dynamic expression
+            if (state_machine(1) != 22) return 19;
+
+            // 7. Unary ~ and - truncation on narrow integer types
+            char zc = 0;
+            char not_zc = ~zc;
+            if ((~zc) >> 4 != 15) return 20;
+            if (not_zc != 255) return 21;
+            uint u1 = 1;
+            if ((ulong)(-u1) != 0xffffffffUL) return 22;
+
+            return 0;
+        }
+    "#;
+    let prog = compile_source(src).expect("compile");
+    assert!(
+        prog.init_funcs.len() >= 3,
+        "expected global init + 2 @init constructors in Program::init_funcs"
+    );
+    assert_eq!(run_all(src), 0);
+
+    // Also verify `tlocal` local variables persist in TLS (VM / native images).
+    let tls_src = r#"
+        fn int bump_tl() {
+            tlocal int acc = 10;
+            acc += 5;
+            return acc;
+        }
+        fn int main() {
+            if (bump_tl() != 15) return 1;
+            if (bump_tl() != 20) return 2;
+            return 0;
+        }
+    "#;
+    assert_eq!(run_vm(tls_src), 0);
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn section2_sema_types_optionals_operators_inline_methods_and_errors() {
+    let src = r#"
+        faultdef BAD_VAL, BOOM;
+
+        fn int? maybe_val(int x) {
+            if (x < 0) return BAD_VAL?;
+            return x;
+        }
+        fn int add2(int a, int b) => a + b;
+
+        fn int? lifted_ops(int x, int y) {
+            int? a = maybe_val(x);
+            int? b = maybe_val(y);
+            int? neg = -a;
+            int? sum = a + b + 10;
+            int? called = add2(a, b);
+            return neg! + sum! + called!;
+        }
+
+        fn int? flow_narrow(int x) {
+            int? a = maybe_val(x);
+            if (catch err = a) {
+                return err?;
+            }
+            // `a` is flow-narrowed to `int` here
+            int direct = a + 5;
+            int? b = maybe_val(x + 1);
+            int branch_v = 0;
+            if (try b) {
+                branch_v = b * 2;
+            }
+            int else_v = 0;
+            int? c = maybe_val(x + 2);
+            if (catch c) {
+                else_v = -1;
+            } else {
+                else_v = c;
+            }
+            return direct + branch_v + else_v;
+        }
+
+        struct Vec2 { int x; int y; }
+        fn Vec2 Vec2.mul_scalar(self, int s) @operator_s(*) => { self.x * s, self.y * s };
+        fn int Vec2.dot(self, Vec2 o) @operator(*) => self.x * o.x + self.y * o.y;
+        fn void Vec2.mul_assign_scalar(&self, int s) @operator(*=) {
+            self.x *= s;
+            self.y *= s;
+        }
+        fn void Vec2.mul_assign_vec(&self, Vec2 o) @operator(*=) {
+            self.x *= o.x;
+            self.y *= o.y;
+        }
+
+        interface Describable {
+            fn int score();
+        }
+        struct Base { int val; }
+        fn int Base.score(&self) => self.val * 3;
+        fn int read_base(Base* b) => b.val;
+
+        struct Derived (Describable) {
+            int tag;
+            inline Base base;
+        }
+
+        typedef InlineInt = inline int;
+        typedef Meter = int;
+
+        fn int main() {
+            // 1. Optional expression lifting
+            if ((lifted_ops(4, 5) ?? -999) != (-4 + 19 + 9)) return 1;
+            if ((lifted_ops(-1, 5) ?? -999) != -999) return 2;
+
+            // 2. Flow-sensitive narrowing
+            if ((flow_narrow(3) ?? -1) != (8 + 8 + 5)) return 3;
+            if ((flow_narrow(-5) ?? -77) != -77) return 4;
+
+            // 3. Multi-overload @operator on same type
+            Vec2 v1 = { 2, 3 };
+            Vec2 v2 = { 4, 5 };
+            Vec2 scaled = v1 * 3;
+            Vec2 sym = 2 * v1;
+            int dp = v1 * v2;
+            if (scaled.x != 6 || scaled.y != 9) return 5;
+            if (sym.x != 4 || sym.y != 6) return 6;
+            if (dp != 23) return 7;
+            v1 *= 2;
+            if (v1.x != 4 || v1.y != 6) return 8;
+            v1 *= v2;
+            if (v1.x != 16 || v1.y != 30) return 9;
+
+            // 4. Inline method inheritance, non-zero offset upcast, and interface dispatch
+            Derived d = { .tag = 99, .base = { .val = 7 } };
+            if (d.score() != 21) return 10;
+            if (read_base(&d) != 7) return 11;
+            Describable desc = &d;
+            if (desc.score() != 21) return 12;
+
+            // 5. Inline distinct vs strict distinct
+            InlineInt ii = 12;
+            int plain = ii;
+            Meter m = 5;
+            if (plain != 12 || (int)m != 5) return 13;
+
+            // 6. Labeled `if` and nested loop break
+            int acc = 0;
+            OUTER: if (plain > 0) {
+                acc += 10;
+                if (plain == 12) break OUTER;
+                acc += 100;
+            }
+            if (acc != 10) return 14;
+            int loop_hits = 0;
+            for (int i = 0; i < 5; i++) {
+                SKIP: if (i == 2) {
+                    break; // unlabeled break exits the loop, not SKIP
+                }
+                loop_hits++;
+            }
+            if (loop_hits != 2) return 15;
+
+            return 0;
+        }
+    "#;
+    assert_eq!(run_all(src), 0);
+
+    // Negative diagnostics checks:
+    let bad_cases = [
+        // Distinct non-inline cannot convert implicitly to int
+        "typedef Meter = int; fn int main() { Meter m = 5; int x = m; return x; }",
+        // int cannot implicitly convert to distinct or inline distinct
+        "typedef InlineInt = inline int; fn int main() { int x = 5; InlineInt m = x; return (int)m; }",
+        // Float to int narrowing requires cast
+        "fn int main() { double d = 1.5; int x = d; return x; }",
+        // Unrelated pointer conversion
+        "fn int main() { int a = 1; int* p = &a; float* q = p; return q != null ? 1 : 0; }",
+        // Incompatible struct assignment
+        "struct FooA { int x; } struct FooB { int x; } fn int main() { FooA a = { 1 }; FooB b = a; return b.x; }",
+        // Optional cannot be assigned directly to non-optional
+        "fn int? f() => 1; fn int main() { int x = f(); return x; }",
+    ];
+    for case in bad_cases {
+        let errs =
+            compile_source(case).expect_err(&alloc::format!("expected type error for: {case}"));
+        assert!(
+            errs.iter()
+                .any(|e| e.message.contains("cannot implicitly convert")),
+            "unexpected error for `{case}`: {errs:?}"
+        );
+    }
+
+    // Method @private visibility across modules + multi-file error file tracking
+    let u_lib = SourceUnit {
+        default_module: String::from("mylib"),
+        file_name: String::from("mylib.c3"),
+        external_only: false,
+        file: parse(
+            "module mylib; struct Boxed { int v; } fn int Boxed.secret(&self) @private => self.v;",
+        )
+        .expect("parse"),
+    };
+    let u_app = SourceUnit {
+        default_module: String::from("app"),
+        file_name: String::from("app.c3"),
+        external_only: false,
+        file: parse(
+            "module app; import mylib; fn int main() { Boxed s = { 1 }; return s.secret(); }",
+        )
+        .expect("parse"),
+    };
+    let errs = compile_units(&[u_lib, u_app], &CompileOptions::default())
+        .expect_err("expected @private method error");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("@private") && e.file.as_deref() == Some("app.c3")),
+        "expected @private error attributed to app.c3, got: {errs:?}"
+    );
+}
+
+#[test]
 #[cfg(all(
     feature = "native-emit",
     feature = "optimizer",
@@ -1089,4 +1453,647 @@ fn cross_target_relocatable_emit_all_five_targets() {
             target.id_str()
         );
     }
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn section4_ct_ops_variadic_macros_contracts_bitstructs_stdlib_and_dwarf() {
+    let src = r#"
+        import std::io;
+        import std::collections::map;
+
+        struct Pair {
+            int a;
+            int b;
+        }
+
+        enum Kind : short {
+            ALPHA = 1,
+            BETA = 4,
+        }
+
+        typedef Meter = int;
+
+        bitstruct Wide128 : char[16] {
+            char low_byte : 0..7;
+            ushort cross_word : 60..75;
+            int signed_hi : 100..111;
+            uint top_bits : 112..127;
+        }
+
+        bitstruct Net32 : uint @bigendian {
+            ushort lo : 0..15;
+            ushort hi : 16..31;
+        }
+
+        bitstruct NetCross : ushort @bigendian {
+            char mid : 4..11;
+        }
+
+        macro int @sum_va(...) {
+            int acc = 0;
+            $for (var $i = 0; $i < $vacount; $i++):
+                acc += $vaarg($i);
+            $endfor
+            return acc;
+        }
+
+        fn int add3(int a, int b, int c) => a * 100 + b * 10 + c;
+
+        macro int @fwd_add3(...) => add3($vasplat);
+
+        macro int @outer_fwd(...) => @fwd_add3($vasplat);
+
+        macro int @mid_pair(...) {
+            int[*] arr = { $vasplat[1..3] };
+            return arr[0] + arr[1];
+        }
+
+        <*
+         @require x > 0 : "x must be positive"
+         @ensure return >= x * 2 : "result must be at least 2*x"
+        *>
+        fn int guarded_double(int x) {
+            return x * 2 + 1;
+        }
+
+        faultdef BAD_ARG;
+
+        <*
+         @require x >= 0
+         @ensure return > 0
+        *>
+        fn int? maybe_inc(int x) {
+            if (x == 0) return BAD_ARG?;
+            return x + 1;
+        }
+
+        fn int main() {
+            // 1. +++ / +++=, ???, &&&, |||, $feature, $typefrom, $embed
+            var $s = "ab";
+            $s +++= "cd";
+            String joined = "he" +++ "llo";
+            if (joined != "hello") return 1;
+            if ($s != "abcd") return 2;
+
+            int ct_sel = (1 == 1) ??? 11 : UNDEFINED_SYMBOL_NOT_CHECKED;
+            if (ct_sel != 11) return 3;
+            bool ct_and = $defined(UNDEFINED_SYMBOL_NOT_CHECKED) &&& UNDEFINED_SYMBOL_NOT_CHECKED > 0;
+            bool ct_or = $feature(MY_ENABLED_FEAT) ||| UNDEFINED_SYMBOL_NOT_CHECKED > 0;
+            if (ct_and || !ct_or || $feature(MY_DISABLED_FEAT)) return 4;
+
+            $typefrom(Pair.typeid) tp = { 7, 8 };
+            if (tp.a + tp.b != 15) return 5;
+
+            char[3] emb = $embed("asset.bin");
+            if (emb[0] != 'C' || emb[1] != '3' || emb[2] != '!') return 6;
+
+            // 2. Variadic macros ($vacount, $vaarg, $vasplat, nested, slice)
+            int x = 2;
+            int y = 5;
+            if (@sum_va(x, y, 10, 3) != 20) return 7;
+            if (@outer_fwd(1, 2, 3) != 123) return 8;
+            if (@mid_pair(99, 14, 26, 77) != 40) return 9;
+
+            // 3. Contracts (@require / @ensure)
+            if (guarded_double(4) != 9) return 10;
+            int? m0 = maybe_inc(0);
+            if (!catch(m0)) return 11;
+            int? m5 = maybe_inc(5);
+            if ((m5 ?? -1) != 6) return 12;
+
+            // 4. Wide (char[16]) and @bigendian bitstructs
+            Wide128 w;
+            w.low_byte = 0x5a;
+            w.cross_word = 0xbeef;
+            w.signed_hi = -123;
+            w.top_bits = 0xcafe;
+            if (w.low_byte != 0x5a || w.cross_word != 0xbeef
+                || w.signed_hi != -123 || w.top_bits != 0xcafe) {
+                return 13;
+            }
+
+            Net32 net;
+            net.lo = 0xabcd;
+            net.hi = 0x789a;
+            char* raw = (char*)&net;
+            if (raw[0] != 0x78 || raw[1] != 0x9a || raw[2] != 0xab || raw[3] != 0xcd) {
+                return 14;
+            }
+            if (net.lo != 0xabcd || net.hi != 0x789a) return 15;
+
+            NetCross nc;
+            nc.mid = 0xe5;
+            if (nc.mid != 0xe5) return 16;
+
+            // 5. HashMap with String keys (distinct buffers) and struct keys
+            HashMap{String, int} smap;
+            smap.init();
+            defer smap.free();
+            smap.set("alpha", 10);
+            smap.set("beta", 20);
+            char[5] buf = { 'a', 'l', 'p', 'h', 'a' };
+            String dyn_key = buf[0:5];
+            if ((smap.get(dyn_key) ?? -1) != 10) return 17;
+            if ((smap.get("beta") ?? -1) != 20) return 18;
+            if (smap.has_key("gamma")) return 19;
+
+            HashMap{Pair, int} pmap;
+            pmap.init();
+            defer pmap.free();
+            Pair k1 = { 3, 4 };
+            Pair k2 = { 5, 6 };
+            pmap.set(k1, 34);
+            pmap.set(k2, 56);
+            Pair k1_copy = { 3, 4 };
+            if ((pmap.get(k1_copy) ?? -1) != 34) return 20;
+
+            // 6. Real std::io::printfn (direct call with String)
+            io::printfn("ok=%s n=%d", joined, 42);
+
+            Kind kind = BETA;
+            Meter m = (Meter)kind;
+            return 80 + (int)m;
+        }
+    "#;
+    let opts = CompileOptions::default()
+        .with_feature("MY_ENABLED_FEAT")
+        .with_embedded_file("asset.bin", b"C3!".to_vec());
+    let prog = compile_source_with_options(src, &opts).unwrap_or_else(|errs| {
+        let map = LineMap::new(src);
+        let msg: Vec<String> = errs
+            .iter()
+            .map(|e| e.render_rich("<section4>", src, &map))
+            .collect();
+        panic!("Section 4 compile failed:\n{}", msg.join("\n"));
+    });
+
+    // Verify DWARF metadata tables are populated.
+    assert!(
+        prog.structs
+            .iter()
+            .any(|s| s.name == "main::Pair" && s.fields.len() == 2),
+        "expected main::Pair in Program::structs, got: {:?}",
+        prog.structs.iter().map(|s| &s.name).collect::<Vec<_>>()
+    );
+    assert!(
+        prog.enums
+            .iter()
+            .any(|e| e.name == "main::Kind" && e.constants.len() == 2),
+        "expected main::Kind in Program::enums"
+    );
+    assert!(
+        prog.typedefs.iter().any(|t| t.name == "main::Meter"),
+        "expected main::Meter in Program::typedefs"
+    );
+    assert!(
+        prog.variables
+            .iter()
+            .any(|v| v.name == "joined" && !v.is_parameter),
+        "expected local `joined` in Program::variables"
+    );
+    assert!(
+        prog.variables
+            .iter()
+            .any(|v| v.name == "x" && v.is_parameter),
+        "expected parameter `x` in Program::variables"
+    );
+
+    let vm_res = crate::Vm::new(prog.clone())
+        .run()
+        .unwrap_or_else(|e| panic!("Section 4 VM failed: {e}"));
+    assert_eq!(vm_res, 84);
+    let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+    let jit_o0 = crate::jit_run_with_options(
+        &prog,
+        &[String::from("test")],
+        crate::NativeOptions::new().with_verify_ssa(),
+        &mut ignore_diag,
+    )
+    .unwrap_or_else(|e| panic!("Section 4 JIT -O0 failed: {e}"));
+    assert_eq!(jit_o0, 84);
+    #[cfg(feature = "optimizer")]
+    {
+        let jit_opt = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new()
+                .with_optimize()
+                .with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .unwrap_or_else(|e| panic!("Section 4 JIT -O failed: {e}"));
+        assert_eq!(jit_opt, 84);
+    }
+
+    // Negative contract checks: @require failure and @ensure failure must trap!
+    let bad_req = r#"
+        <* @require x > 0 *>
+        fn int f(int x) => x;
+        fn int main() => f(-1);
+    "#;
+    let p_req = compile_source(bad_req).expect("compile bad_req");
+    assert!(
+        crate::Vm::new(p_req).run().is_err(),
+        "@require violation should trap"
+    );
+
+    let bad_ens = r#"
+        <* @ensure return > 10 *>
+        fn int g(int x) => x;
+        fn int main() => g(3);
+    "#;
+    let p_ens = compile_source(bad_ens).expect("compile bad_ens");
+    assert!(
+        crate::Vm::new(p_ens).run().is_err(),
+        "@ensure violation should trap"
+    );
+
+    // DWARF -g object emission check (verifies DWARF encoder accepts C3 structs/enums/vars).
+    #[cfg(feature = "native-emit")]
+    {
+        let target = crate::Target::host();
+        let mut emit_opts = crate::NativeOptions::new().with_verify_ssa();
+        emit_opts.output_kind = crate::OutputKind::Relocatable;
+        emit_opts.debug_info = true;
+        let obj = crate::emit_native_with_options(&prog, target, emit_opts)
+            .expect("DWARF -g relocatable emit failed");
+        assert!(
+            obj.windows(b"Pair".len()).any(|w| w == b"Pair")
+                && obj.windows(b"Kind".len()).any(|w| w == b"Kind")
+                && obj.windows(b"joined".len()).any(|w| w == b"joined"),
+            "expected DWARF strings for Pair, Kind, and joined in emitted object"
+        );
+    }
+
+    // Inline asm named clobbers + C3 `asm { ... }` block syntax (host arch).
+    #[cfg(feature = "inline-asm")]
+    {
+        let asm_src = if crate::Target::host().is_aarch64() {
+            r#"
+            fn int main() {
+                long a = 30;
+                long b = 12;
+                long out = 0;
+                asm {
+                    add $out, $a, $b;
+                }
+                long r = 0;
+                asm("mov x9, %1\nadd %0, x9, #5" : "=r"(r) : "r"(out) : "x9");
+                return (int)r;
+            }
+            "#
+        } else {
+            r#"
+            fn int main() {
+                long a = 30;
+                long b = 12;
+                long out = 0;
+                asm {
+                    movq $a, $out;
+                    addq $b, $out;
+                }
+                long r = 0;
+                asm("movq %1, %%r10\naddq $5, %%r10\nmovq %%r10, %0" : "=r"(r) : "r"(out) : "r10");
+                return (int)r;
+            }
+            "#
+        };
+        assert_eq!(run_all(asm_src), 47);
+    }
+}
+
+#[test]
+#[cfg(feature = "std")]
+fn adversarial_review_regressions() {
+    // Covers P0/P1/P2 bugs caught by the adversarial audit:
+    // #1 char[4] bitstruct OOB corruption, #2 void fn optional-lifted call dropped,
+    // #3 explicit scalar->aggregate casts ((any)&x, (Iface)&d, (int?)42),
+    // #4 switch case defer isolation & nextcase defer execution,
+    // #5 BlockExpr defer on rethrow (`defer catch` + `defer`),
+    // #6 null-preserving Child* -> Parent* upcast with non-zero offset,
+    // #7 HashMap tombstone churn, #8 FnPtr typeid distinction,
+    // #14 int128 -> bool upper 64 bits, #15 short-circuiting optional && / ||,
+    // #16 left-to-right arg eval in lifted optional call,
+    // #18 bitstruct literal { .field = val } + const bitstruct init,
+    // #21 macro param shadowing (@sub(100, a)), #22 list[i] += 5 via @operator([])/([]=),
+    // #23 contracts with `::`, ternary `? :`, char lit `':'`, `fn void?` fallthrough,
+    // #25 null -> any/Interface, #27 $vasplat[idx] single index,
+    // #28 typedef & bitstruct used inside struct & const typeid declared after,
+    // #32 symmetric `!=` from @operator_s(==) & distinct @operator(*) with int literal!
+    let src = r#"
+        import std::collections::map;
+        import std::collections::list;
+
+        faultdef BOOM;
+
+        // #28: typedef & bitstruct referenced in struct & const typeid
+        typedef Meters = int;
+        const typeid METERS_TID = Meters.typeid;
+        bitstruct Small4 : char[4] {
+            ushort a : 0..15;
+            ushort b : 16..31;
+        }
+        const Small4 CONST_S4 = { .a = 0x1234, .b = 0x5678 };
+        struct Wrap4 {
+            Small4 s;
+            int guard;
+        }
+
+        // #6: Child* -> Parent* non-zero offset upcast preserves null
+        struct Base { int x; }
+        struct Derived { int tag; inline Base b; }
+        fn bool base_is_null(Base* p) => p == null;
+
+        // #3 & #25: Interface & any explicit casts and null
+        interface Valuer { fn int val(); }
+        struct BoxVal (Valuer) { int v; }
+        fn int BoxVal.val(&self) => self.v;
+
+        // #2: void fn with lifted optional arg + fn void? returning void fn
+        int void_log = 0;
+        fn void record_val(int x) { void_log += x; }
+        fn void? call_void_lifted(int? v) {
+            record_val(v)!;
+        }
+
+        // #5: BlockExpr defer & defer catch on rethrow
+        int defer_trace = 0;
+        fn int? fail_now() => BOOM?;
+        macro int? @guarded_rethrow() {
+            defer defer_trace += 10;
+            defer catch defer_trace += 100;
+            return fail_now()!;
+        }
+        fn int? run_guarded() {
+            return @guarded_rethrow();
+        }
+
+        // #4: switch case defer isolation & nextcase
+        fn int switch_defer(int x) {
+            int acc = 0;
+            switch (x) {
+                case 1:
+                    defer acc += 10;
+                    nextcase 2;
+                case 2:
+                    defer acc += 1;
+                    acc += 2;
+            }
+            return acc;
+        }
+
+        // #15 & #16: short-circuit optional && / || and left-to-right lifted call
+        int eval_order = 0;
+        fn int bump_and_ret(int d) {
+            eval_order = eval_order * 10 + d;
+            return d;
+        }
+        fn bool? boom_bool() {
+            eval_order = eval_order * 10 + 9;
+            return BOOM?;
+        }
+        fn int add2(int a, int b) => a + b;
+
+        // #21 & #27: macro param shadowing & single-index $vasplat[idx]
+        macro int @sub_m(int a, int b) => a - b;
+        macro int @pick_second(...) => add2($vasplat[1], $vasplat[2]);
+
+        // #23: contracts with `::`, ternary, char literal, and void? fallthrough
+        fn int helper_pos(int v) => v;
+        int contract_state = 0;
+        <*
+         @require main::helper_pos(x) > 0 && (x > 0 ? true : false) && ':' == 58 : "ok"
+         @ensure return > 0
+        *>
+        fn int contract_complex(int x) => x;
+
+        <* @ensure contract_state == 7 *>
+        fn void? void_opt_contract() {
+            contract_state = 7;
+        }
+
+        // #32: symmetric != from @operator_s(==) and distinct * int
+        fn Meters Meters.scale(self, int k) @operator(*) => (Meters)((int)self * k);
+        struct TagBox { int n; }
+        fn bool TagBox.eq_int(&self, int k) @operator_s(==) => self.n == k;
+
+        // #8: FnPtr typeid distinction
+        alias FnOne = fn int(int);
+        alias FnTwo = fn int(int, int);
+
+        fn int main() {
+            // #1 & #18: char[4] bitstruct must NOT corrupt adjacent guard; bitstruct literals
+            Wrap4 w = { .s = { .a = 0x1111, .b = 0x2222 }, .guard = 0x12345678 };
+            w.s.a = 0x3333;
+            if (w.guard != 0x12345678 || w.s.a != 0x3333 || w.s.b != 0x2222) return 1;
+            if (CONST_S4.a != 0x1234 || CONST_S4.b != 0x5678) return 2;
+
+            // #2: void fn with optional-lifted arg actually executes
+            int? ok42 = 42;
+            call_void_lifted(ok42)!!;
+            if (void_log != 42) return 3;
+
+            // #3 & #25: explicit casts to any / Interface / T? and null -> any / Interface
+            BoxVal bv = { 19 };
+            any a1 = (any)&bv;
+            if (a1.type != BoxVal.typeid) return 4;
+            Valuer iv = (Valuer)&bv;
+            if (iv.val() != 19) return 5;
+            int? o1 = (int?)77;
+            if ((o1 ?? 0) != 77) return 6;
+            any anull = null;
+            if (anull.ptr != null || anull.type != (typeid)0) return 7;
+            Valuer inull = null;
+            if (inull.ptr != null) return 8;
+
+            // #4: switch case defer isolation
+            if (switch_defer(2) != 3) return 9;   // case 1's defer MUST NOT run!
+            if (switch_defer(1) != 13) return 10; // case 1's defer runs on nextcase + case 2
+
+            // #5: BlockExpr defer + defer catch runs on rethrow
+            int? rg = run_guarded();
+            if (!catch(rg) || defer_trace != 110) return 11;
+
+            // #6: null Child* -> Parent* upcast stays null
+            Derived* dnull = null;
+            if (!base_is_null(dnull)) return 12;
+            Derived dval = { 99, { 55 } };
+            Base* bp = &dval;
+            if (bp == null || bp.x != 55) return 13;
+
+            // #7: HashMap tombstone churn (64 insert+remove cycles on cap 16)
+            HashMap{int, int} hm;
+            hm.init(16);
+            defer hm.free();
+            for (int i = 0; i < 64; i++) {
+                hm.set(i, i * 3);
+                hm.remove(i);
+            }
+            hm.set(999, 42);
+            if ((hm.get(999) ?? -1) != 42) return 14;
+
+            // #8: FnPtr typeid distinction
+            if (FnOne.typeid == FnTwo.typeid) return 15;
+
+            // #14: int128 -> bool checks upper 64 bits
+            int128 hi_only = ((int128)1) << 64;
+            bool b_hi = (bool)hi_only;
+            bool b_256 = (bool)((int128)256);
+            bool b_zero = (bool)((int128)0);
+            if (!b_hi || !b_256 || b_zero) return 16;
+
+            // #15: short-circuit optional && and ||
+            eval_order = 0;
+            bool? sc1 = false && boom_bool();
+            bool? sc2 = true || boom_bool();
+            if (catch(sc1) || (sc1 ?? true) != false) return 17;
+            if (catch(sc2) || (sc2 ?? false) != true) return 18;
+            if (eval_order != 0) return 19;
+
+            // #16: left-to-right arg eval in lifted optional call
+            eval_order = 0;
+            int? bad_arg = BOOM?;
+            int? lc = add2(bump_and_ret(1), bad_arg);
+            if (!catch(lc) || eval_order != 1) return 20;
+
+            // #21 & #27: macro param shadowing & single-index $vasplat[idx]
+            int a = 30;
+            if (@sub_m(100, a) != 70) return 21;
+            if (@pick_second(9, 12, 8, 99) != 20) return 22;
+
+            // #22: list[i] += 5 via @operator([]) and @operator([]=)
+            List{int} lst;
+            lst.init();
+            defer lst.free();
+            lst.push(10);
+            lst[0] += 5;
+            if (lst[0] != 15) return 23;
+
+            // #23: complex contracts & void? fallthrough contract
+            if (contract_complex(5) != 5) return 24;
+            void_opt_contract()!!;
+
+            // #28 & #32: $typefrom(METERS_TID), Meters * 3, symmetric 5 != TagBox
+            $typefrom(METERS_TID) m1 = 4;
+            Meters m2 = m1 * 3;
+            if ((int)m2 != 12) return 25;
+            TagBox tb = { 5 };
+            if ((5 != tb) || !(6 != tb)) return 26;
+
+            return 100;
+        }
+    "#;
+    assert_eq!(run_all(src), 100);
+
+    // Negative adversarial checks:
+    // #9: `+++` / `+++=` on non-$ variable must error cleanly (no panic!)
+    assert!(
+        compile_source(r#"fn void main() { String s = "a"; s +++= "b"; }"#).is_err(),
+        "`+++=` on non-$ local must produce a compile error"
+    );
+    // #17: Flow-sensitive optional narrowing soundness holes must be rejected!
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = 1;
+                if (try x) { x = E; int y = x; return y; }
+                return 0;
+            }
+            "#
+        )
+        .is_err(),
+        "reassigning FAULT to narrowed optional must invalidate narrowing"
+    );
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = 1;
+                if (try x) {
+                    if (x > 0) { x = E?; }
+                    int y = x;
+                    return y;
+                }
+                return 0;
+            }
+            "#
+        )
+        .is_err(),
+        "conditional reassignment in nested if must invalidate narrowing"
+    );
+    assert!(
+        compile_source(
+            r#"
+            faultdef E;
+            fn int main() {
+                int? x = E?;
+                OUTER: if (catch x) { break OUTER; }
+                int y = x;
+                return y;
+            }
+            "#
+        )
+        .is_err(),
+        "break targeting the if itself must NOT narrow optional after if"
+    );
+    // #19: interface method signature mismatch must be rejected
+    assert!(
+        compile_source(
+            r#"
+            interface BadI { fn double get(); }
+            struct BadS (BadI) { int x; }
+            fn int BadS.get(&self) => self.x;
+            fn int main() => 0;
+            "#
+        )
+        .is_err(),
+        "interface method return type mismatch must be rejected"
+    );
+    // #26: FnPtr signature mismatch, distinct ptr bypass, bare int -> Enum must be rejected
+    assert!(
+        compile_source(
+            r#"
+            alias FnOne = fn int(int);
+            alias FnTwo = fn double(int, int);
+            fn int f(int x) => x;
+            fn int main() { FnTwo p = &f; return 0; }
+            "#
+        )
+        .is_err(),
+        "incompatible FnPtr conversion must be rejected"
+    );
+    assert!(
+        compile_source(
+            r#"
+            enum Color : int { RED = 1 }
+            fn int main() { Color c = 99; return (int)c; }
+            "#
+        )
+        .is_err(),
+        "bare integer literal must not implicitly convert to Enum"
+    );
+    // #30: unsupported struct == struct and String < String must be rejected
+    assert!(
+        compile_source(
+            r#"
+            struct Pt { int x; int y; }
+            fn int main() { Pt a = {1,2}; Pt b = {1,2}; return a == b ? 1 : 0; }
+            "#
+        )
+        .is_err(),
+        "struct == struct without @operator(==) must be rejected"
+    );
+    assert!(
+        compile_source(
+            r#"
+            fn int main() { String a = "a"; String b = "b"; return a < b ? 1 : 0; }
+            "#
+        )
+        .is_err(),
+        "String < String must be rejected"
+    );
 }

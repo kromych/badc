@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use crate::c3c::ast::{
-    CasePattern, DeferKind, ExprKind, IfCond, Stmt, StmtKind, SwitchCase, VarDecl,
+    CasePattern, DeferKind, Expr, ExprKind, IfCond, Stmt, StmtKind, SwitchCase, VarDecl,
 };
 use crate::c3c::span::Span;
 use crate::c3c::token::TokenKind;
@@ -28,6 +28,9 @@ impl Parser {
     }
 
     pub(crate) fn parse_stmt(&mut self) -> Stmt {
+        while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+            self.bump();
+        }
         let start = self.peek().span;
         // C3 supports `LABEL: for/while/do/switch/if/foreach`
         let label = if matches!(self.peek_kind(), TokenKind::ConstIdent(_))
@@ -494,7 +497,7 @@ impl Parser {
         let mut template = Vec::new();
         let mut outputs = Vec::new();
         let mut inputs = Vec::new();
-        let mut clobber_memory = false;
+        let mut clobbers: Vec<String> = Vec::new();
         if self.eat(&TokenKind::LParen) {
             if let TokenKind::StringLit(bytes) = self.peek_kind().clone() {
                 self.bump();
@@ -547,8 +550,8 @@ impl Parser {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                             if let TokenKind::StringLit(b) = self.peek_kind().clone() {
                                 self.bump();
-                                if b.as_slice() == b"memory" {
-                                    clobber_memory = true;
+                                if let Ok(s) = String::from_utf8(b) {
+                                    clobbers.push(s);
                                 }
                             } else {
                                 self.bump();
@@ -567,89 +570,239 @@ impl Parser {
                     template,
                     outputs,
                     inputs,
-                    clobber_memory,
+                    clobbers,
                 },
                 span: start.merge(end),
             };
         }
-        // C3 `asm { ... }` block form
+        // C3 `asm { ... }` block form (with `$var` operand lowering to `%N` + constraints).
         if self.eat(&TokenKind::LBrace) {
-            let mut text = String::new();
+            return self.parse_c3_asm_block(start);
+        }
+        Stmt {
+            kind: StmtKind::Empty,
+            span: start,
+        }
+    }
+
+    fn parse_c3_asm_block(&mut self, start: Span) -> Stmt {
+        // Collect raw tokens split into `;`-delimited lines so we know operand count per line
+        // and can deduplicate `$var` operands across the entire asm block.
+        let mut lines: Vec<Vec<crate::c3c::token::Token>> = Vec::new();
+        let mut cur_line: Vec<crate::c3c::token::Token> = Vec::new();
+        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            let tok = self.bump();
+            if tok.kind == TokenKind::Semi {
+                if !cur_line.is_empty() {
+                    lines.push(core::mem::take(&mut cur_line));
+                }
+            } else {
+                cur_line.push(tok);
+            }
+        }
+        if !cur_line.is_empty() {
+            lines.push(cur_line);
+        }
+        let end = self.expect(&TokenKind::RBrace, "`}`");
+
+        enum AsmPiece {
+            Text(String),
+            Var(usize),
+        }
+        struct AsmVar {
+            name: String,
+            span: Span,
+            read: bool,
+            written: bool,
+        }
+        let mut vars: Vec<AsmVar> = Vec::new();
+        let mut pieces: Vec<AsmPiece> = Vec::new();
+
+        for (li, line) in lines.iter().enumerate() {
+            if li > 0 {
+                pieces.push(AsmPiece::Text(String::from("\n")));
+            }
+            let mnemonic = line
+                .first()
+                .and_then(|t| t.kind.as_ident_str())
+                .unwrap_or("");
+            let operand_count = line.iter().filter(|t| t.kind == TokenKind::Comma).count() + 1;
+            let att_dst_last = is_att_dst_last_mnemonic(mnemonic);
+            let dst_is_rw = is_rw_dst_mnemonic(mnemonic);
+            let dst_is_wo = is_wo_dst_mnemonic(mnemonic);
+            let dst_op_idx = if att_dst_last {
+                operand_count.saturating_sub(1)
+            } else {
+                0
+            };
+
             let mut need_space = false;
-            while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-                let tok = self.bump();
-                match tok.kind {
-                    TokenKind::Semi => {
-                        text.push('\n');
+            let mut operand_pos = 0usize;
+            for (ti, tok) in line.iter().enumerate() {
+                if ti > 0 && tok.kind == TokenKind::Comma {
+                    pieces.push(AsmPiece::Text(String::from(", ")));
+                    need_space = false;
+                    operand_pos += 1;
+                    continue;
+                }
+                match &tok.kind {
+                    TokenKind::CtIdent(v)
+                    | TokenKind::CtConstIdent(v)
+                    | TokenKind::CtTypeIdent(v) => {
+                        if need_space {
+                            pieces.push(AsmPiece::Text(String::from(" ")));
+                        }
+                        let is_dst = ti > 0 && operand_pos == dst_op_idx;
+                        let writes = is_dst && (dst_is_wo || dst_is_rw);
+                        let reads = !is_dst || dst_is_rw || (!dst_is_wo && !dst_is_rw);
+                        let vidx = if let Some(pos) = vars.iter().position(|x| x.name == *v) {
+                            vars[pos].read |= reads;
+                            vars[pos].written |= writes;
+                            pos
+                        } else {
+                            let pos = vars.len();
+                            vars.push(AsmVar {
+                                name: v.clone(),
+                                span: tok.span,
+                                read: reads,
+                                written: writes,
+                            });
+                            pos
+                        };
+                        pieces.push(AsmPiece::Var(vidx));
+                        need_space = true;
+                    }
+                    TokenKind::Dollar => {
+                        if need_space {
+                            pieces.push(AsmPiece::Text(String::from(" ")));
+                        }
+                        pieces.push(AsmPiece::Text(String::from("$")));
                         need_space = false;
                     }
-                    TokenKind::Comma => {
-                        text.push_str(", ");
+                    TokenKind::Percent => {
+                        if need_space {
+                            pieces.push(AsmPiece::Text(String::from(" ")));
+                        }
+                        pieces.push(AsmPiece::Text(String::from("%%")));
                         need_space = false;
                     }
-                    TokenKind::Colon => {
-                        text.push(':');
+                    TokenKind::Hash => {
+                        if need_space {
+                            pieces.push(AsmPiece::Text(String::from(" ")));
+                        }
+                        pieces.push(AsmPiece::Text(String::from("#")));
                         need_space = false;
                     }
                     TokenKind::LBracket => {
                         if need_space {
-                            text.push(' ');
+                            pieces.push(AsmPiece::Text(String::from(" ")));
                         }
-                        text.push('[');
+                        pieces.push(AsmPiece::Text(String::from("[")));
                         need_space = false;
                     }
                     TokenKind::RBracket => {
-                        text.push(']');
+                        pieces.push(AsmPiece::Text(String::from("]")));
                         need_space = true;
                     }
-                    TokenKind::Hash => {
+                    TokenKind::LParen => {
+                        pieces.push(AsmPiece::Text(String::from("(")));
+                        need_space = false;
+                    }
+                    TokenKind::RParen => {
+                        pieces.push(AsmPiece::Text(String::from(")")));
+                        need_space = true;
+                    }
+                    TokenKind::Colon => {
+                        pieces.push(AsmPiece::Text(String::from(":")));
+                        need_space = false;
+                    }
+                    TokenKind::Plus => {
+                        pieces.push(AsmPiece::Text(String::from("+")));
+                        need_space = false;
+                    }
+                    TokenKind::Minus => {
                         if need_space {
-                            text.push(' ');
+                            pieces.push(AsmPiece::Text(String::from(" ")));
                         }
-                        text.push('#');
+                        pieces.push(AsmPiece::Text(String::from("-")));
+                        need_space = false;
+                    }
+                    TokenKind::Star => {
+                        pieces.push(AsmPiece::Text(String::from("*")));
+                        need_space = false;
+                    }
+                    TokenKind::Dot => {
+                        pieces.push(AsmPiece::Text(String::from(".")));
                         need_space = false;
                     }
                     TokenKind::IntLit(v, _) => {
                         if need_space {
-                            text.push(' ');
+                            pieces.push(AsmPiece::Text(String::from(" ")));
                         }
-                        text.push_str(&format!("{v}"));
+                        pieces.push(AsmPiece::Text(format!("{v}")));
                         need_space = true;
                     }
                     TokenKind::StringLit(b) => {
                         if need_space {
-                            text.push(' ');
+                            pieces.push(AsmPiece::Text(String::from(" ")));
                         }
-                        if let Ok(s) = core::str::from_utf8(&b) {
-                            text.push_str(s);
+                        if let Ok(s) = core::str::from_utf8(b) {
+                            pieces.push(AsmPiece::Text(String::from(s)));
                         }
                         need_space = true;
                     }
-                    ref k => {
+                    k => {
                         if let Some(s) = k.as_ident_str() {
                             if need_space {
-                                text.push(' ');
+                                pieces.push(AsmPiece::Text(String::from(" ")));
                             }
-                            text.push_str(s);
+                            pieces.push(AsmPiece::Text(String::from(s)));
                             need_space = true;
                         }
                     }
                 }
             }
-            let end = self.expect(&TokenKind::RBrace, "`}`");
-            return Stmt {
-                kind: StmtKind::InlineAsm {
-                    template: text.into_bytes(),
-                    outputs,
-                    inputs,
-                    clobber_memory: true,
-                },
-                span: start.merge(end),
+        }
+
+        let mut outputs: Vec<(String, Expr)> = Vec::new();
+        let mut inputs: Vec<(String, Expr)> = Vec::new();
+        let mut var_slot: Vec<(bool, usize)> = Vec::with_capacity(vars.len());
+        for v in vars {
+            let expr = Expr {
+                kind: ExprKind::Ident(v.name),
+                span: v.span,
             };
+            if v.written {
+                let idx = outputs.len();
+                let c = if v.read { "+r" } else { "=r" };
+                outputs.push((String::from(c), expr));
+                var_slot.push((true, idx));
+            } else {
+                let idx = inputs.len();
+                inputs.push((String::from("r"), expr));
+                var_slot.push((false, idx));
+            }
+        }
+        let n_out = outputs.len();
+        let mut text = String::new();
+        for p in pieces {
+            match p {
+                AsmPiece::Text(s) => text.push_str(&s),
+                AsmPiece::Var(vi) => {
+                    let (is_out, idx) = var_slot[vi];
+                    let num = if is_out { idx } else { n_out + idx };
+                    text.push_str(&format!("%{num}"));
+                }
+            }
         }
         Stmt {
-            kind: StmtKind::Empty,
-            span: start,
+            kind: StmtKind::InlineAsm {
+                template: text.into_bytes(),
+                outputs,
+                inputs,
+                clobbers: alloc::vec![String::from("memory")],
+            },
+            span: start.merge(end),
         }
     }
 
@@ -995,4 +1148,113 @@ impl Parser {
             }
         }
     }
+}
+
+fn is_att_dst_last_mnemonic(op: &str) -> bool {
+    matches!(
+        op,
+        "movb"
+            | "movw"
+            | "movl"
+            | "movq"
+            | "leal"
+            | "leaq"
+            | "addb"
+            | "addw"
+            | "addl"
+            | "addq"
+            | "subb"
+            | "subw"
+            | "subl"
+            | "subq"
+            | "xorb"
+            | "xorw"
+            | "xorl"
+            | "xorq"
+            | "andb"
+            | "andw"
+            | "andl"
+            | "andq"
+            | "orb"
+            | "orw"
+            | "orl"
+            | "orq"
+            | "imull"
+            | "imulq"
+            | "shll"
+            | "shlq"
+            | "shrl"
+            | "shrq"
+            | "sarl"
+            | "sarq"
+    )
+}
+
+fn is_wo_dst_mnemonic(op: &str) -> bool {
+    matches!(
+        op,
+        "mov"
+            | "movb"
+            | "movw"
+            | "movl"
+            | "movq"
+            | "lea"
+            | "leal"
+            | "leaq"
+            | "ldr"
+            | "ldrb"
+            | "ldrh"
+            | "add"
+            | "sub"
+            | "mul"
+            | "and"
+            | "orr"
+            | "eor"
+    )
+}
+
+fn is_rw_dst_mnemonic(op: &str) -> bool {
+    matches!(
+        op,
+        "addb"
+            | "addw"
+            | "addl"
+            | "addq"
+            | "subb"
+            | "subw"
+            | "subl"
+            | "subq"
+            | "xorb"
+            | "xorw"
+            | "xorl"
+            | "xorq"
+            | "andb"
+            | "andw"
+            | "andl"
+            | "andq"
+            | "orb"
+            | "orw"
+            | "orl"
+            | "orq"
+            | "imull"
+            | "imulq"
+            | "shll"
+            | "shlq"
+            | "shrl"
+            | "shrq"
+            | "sarl"
+            | "sarq"
+            | "inc"
+            | "incl"
+            | "incq"
+            | "dec"
+            | "decl"
+            | "decq"
+            | "neg"
+            | "negl"
+            | "negq"
+            | "not"
+            | "notl"
+            | "notq"
+    )
 }

@@ -28,12 +28,21 @@ pub struct FaultInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct IfaceImplEntry {
+    pub concrete_tid: u64,
+    pub method_hash: u64,
+    pub fn_id: FnId,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub types: TypeTable,
     pub faults: Vec<FaultInfo>,
     pub globals: Vec<TypedGlobal>,
     pub extern_fns: Vec<ExternFnInfo>,
     pub fns: Vec<TypedFn>,
+    pub iface_impls: Vec<IfaceImplEntry>,
     pub entry_fn: Option<FnId>,
     pub entry_kind: EntryKind,
 }
@@ -65,6 +74,7 @@ pub struct TypedGlobal {
     pub is_tlocal: bool,
     pub is_extern: bool,
     pub is_exported: bool,
+    pub is_external_linkage: bool,
     pub init: Option<GlobalInit>,
 }
 
@@ -73,7 +83,10 @@ pub enum GlobalInit {
     Bytes(Vec<u8>),
     Zero,
     /// Runtime-initialized global (executed inside a synthetic `@init` constructor).
-    RuntimeExpr(TypedExpr),
+    RuntimeExpr {
+        expr: TypedExpr,
+        locals: Vec<LocalInfo>,
+    },
     /// String slice global `{ ptr, len }` initialized from static string data.
     StringSlice(Vec<u8>),
 }
@@ -106,10 +119,11 @@ pub struct TypedFn {
     pub locals: Vec<LocalInfo>,
     pub ret: TypeId,
     pub is_exported: bool,
+    pub is_external_linkage: bool,
     pub is_noreturn: bool,
     pub is_test: bool,
     pub source_file: u32,
-    pub init_priority: Option<u32>,
+    pub init_priority: Option<Option<u32>>,
     pub is_finalizer: bool,
     pub body: Vec<TypedStmt>,
     pub span: Span,
@@ -133,6 +147,7 @@ pub enum TypedStmtKind {
     Expr(TypedExpr),
     Return(Option<TypedExpr>),
     If {
+        label_id: Option<u32>,
         cond: TypedExpr,
         then_br: Box<TypedStmt>,
         else_br: Option<Box<TypedStmt>>,
@@ -159,6 +174,7 @@ pub enum TypedStmtKind {
     Nextcase {
         label_id: u32,
         target_case: Option<usize>,
+        target_expr: Option<TypedExpr>,
     },
     Defer {
         kind: DeferKind,
@@ -172,7 +188,7 @@ pub enum TypedStmtKind {
         template: Vec<u8>,
         outputs: Vec<(String, TypedExpr)>,
         inputs: Vec<(String, TypedExpr)>,
-        clobber_memory: bool,
+        clobbers: Vec<String>,
     },
     Trap,
 }
@@ -307,7 +323,9 @@ pub enum TypedExprKind {
     InterfaceCall {
         receiver: Box<TypedExpr>,
         args: Vec<TypedExpr>,
-        targets: Vec<(u64, FnId)>,
+        param_tys: Vec<TypeId>,
+        method_hash: u64,
+        targets: Vec<(u64, FnId, u64)>,
         is_optional: bool,
     },
     StructLit {

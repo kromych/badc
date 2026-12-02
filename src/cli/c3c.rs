@@ -5,8 +5,8 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use badc::c3c::{
-    C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_imports, compile_units,
-    is_stdlib_module, parse,
+    C3Error, CompileOptions, LineMap, SourceUnit, collect_unit_embeds, collect_unit_imports,
+    compile_units, is_stdlib_module, parse,
 };
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm, jit_run_with_sources};
 
@@ -55,7 +55,7 @@ pub(crate) fn run_c3c(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     inputs.ordered = new_ordered;
 
     if cli.syntax_only {
-        let _ = compile_c3_sources(cli, &c3_sources, stdin);
+        let _ = compile_c3_sources(cli, &c3_sources, stdin, false);
         return;
     }
 
@@ -130,6 +130,8 @@ fn load_unit(path: &str, stdin: &StdinSource) -> LoadedUnit {
     };
     let unit = SourceUnit {
         default_module: default_module_name(path),
+        file_name: path.to_string(),
+        external_only: false,
         file,
     };
     LoadedUnit {
@@ -172,6 +174,24 @@ fn find_module_file(mod_path: &str, search_dirs: &[PathBuf]) -> Option<PathBuf> 
     None
 }
 
+fn load_embedded_file(
+    rel: &str,
+    base_dir: Option<&Path>,
+    search_dirs: &[PathBuf],
+) -> Option<Vec<u8>> {
+    if let Some(dir) = base_dir
+        && let Ok(bytes) = std::fs::read(dir.join(rel))
+    {
+        return Some(bytes);
+    }
+    for dir in search_dirs {
+        if let Ok(bytes) = std::fs::read(dir.join(rel)) {
+            return Some(bytes);
+        }
+    }
+    std::fs::read(Path::new(rel)).ok()
+}
+
 fn collect_search_dirs(cli: &Cli, sources: &[String]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = BTreeSet::new();
@@ -204,7 +224,12 @@ fn collect_search_dirs(cli: &Cli, sources: &[String]) -> Vec<PathBuf> {
     dirs
 }
 
-fn compile_c3_sources(cli: &Cli, c3_sources: &[String], stdin: &StdinSource) -> badc::Program {
+fn compile_c3_sources(
+    cli: &Cli,
+    c3_sources: &[String],
+    stdin: &StdinSource,
+    discovered_external_only: bool,
+) -> badc::Program {
     let mut loaded: Vec<LoadedUnit> = Vec::new();
     let mut loaded_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut defined_mods: BTreeSet<String> = BTreeSet::new();
@@ -240,7 +265,10 @@ fn compile_c3_sources(cli: &Cli, c3_sources: &[String], stdin: &StdinSource) -> 
                 continue;
             }
             let path_str = found.to_string_lossy().into_owned();
-            let lu = load_unit(&path_str, stdin);
+            let mut lu = load_unit(&path_str, stdin);
+            if discovered_external_only {
+                lu.unit.external_only = true;
+            }
             for m in unit_defined_modules(&lu.unit) {
                 defined_mods.insert(m);
             }
@@ -260,12 +288,28 @@ fn compile_c3_sources(cli: &Cli, c3_sources: &[String], stdin: &StdinSource) -> 
         .iter()
         .map(|l| (l.path.clone(), l.map.clone()))
         .collect();
-    let opts = CompileOptions::default()
+    let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
         .with_stdlib(!cli.front.c3_no_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources);
+    for (name, _) in &cli.front.defines {
+        if !cli.front.undefines.iter().any(|u| u == name) {
+            opts = opts.with_feature(name.clone());
+        }
+    }
+    for lu in &loaded {
+        let base_dir = Path::new(&lu.path).parent().map(Path::to_path_buf);
+        for ep in collect_unit_embeds(&lu.unit.file) {
+            if opts.embedded_files.contains_key(&ep) {
+                continue;
+            }
+            if let Some(bytes) = load_embedded_file(&ep, base_dir.as_deref(), &search_dirs) {
+                opts = opts.with_embedded_file(ep, bytes);
+            }
+        }
+    }
 
     match compile_units(&units, &opts) {
         Ok(program) => program,
@@ -308,7 +352,7 @@ fn run_c3_in_process(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &
         ));
         std::process::exit(1);
     }
-    let program = compile_c3_sources(cli, c3_sources, stdin);
+    let program = compile_c3_sources(cli, c3_sources, stdin, false);
     let mut prog_args: Vec<String> = vec![c3_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
         prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
@@ -413,7 +457,7 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
     let extension = if cli.assembly { "s" } else { "o" };
 
     if let Some(out) = cli.output_path.as_deref() {
-        let program = compile_c3_sources(cli, c3_sources, stdin);
+        let program = compile_c3_sources(cli, c3_sources, stdin, true);
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts);
         eprint!("{dump}");
         if cli.assembly && out == Path::new("-") {
@@ -429,7 +473,7 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
     }
 
     for src in c3_sources {
-        let program = compile_c3_sources(cli, core::slice::from_ref(src), stdin);
+        let program = compile_c3_sources(cli, core::slice::from_ref(src), stdin, true);
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts.clone());
         eprint!("{dump}");
         let out = Path::new(src)
@@ -458,7 +502,7 @@ fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &S
     };
     let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
     let opts = c3_reloc_options(cli, pic_link);
-    let program = compile_c3_sources(cli, c3_sources, stdin);
+    let program = compile_c3_sources(cli, c3_sources, stdin, false);
     let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts);
     eprint!("{dump}");
     let first = &c3_sources[0];
@@ -475,6 +519,12 @@ fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &S
         bytes,
     }];
     let mut sym_index = vec![(0usize, defined)];
+    for (member, c_defined) in
+        super::objects::compile_c_archive_members(cli, &inputs.sources, stdin)
+    {
+        sym_index.push((members.len(), c_defined));
+        members.push(member);
+    }
     for (i, obj_path) in inputs.objects.iter().enumerate() {
         let obase = Path::new(obj_path)
             .file_stem()
@@ -506,7 +556,7 @@ fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &S
 }
 
 fn link_c3_image(cli: &Cli, c3_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
-    let program = compile_c3_sources(cli, c3_sources, stdin);
+    let program = compile_c3_sources(cli, c3_sources, stdin, false);
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;

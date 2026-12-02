@@ -262,25 +262,6 @@ pub(crate) fn segment(text: &mut Text, prefix: u8) {
     }
 }
 
-/// The FMA3 mnemonic of `opcode` (`0F38` map): the operation from the low
-/// nibble, the operand order from the high one, scalar for an odd opcode,
-/// double precision under `w64`.
-pub(crate) fn fma(opcode: u8, w64: bool) -> String {
-    let op = match opcode & 0xE {
-        0x8 => "madd",
-        0xA => "msub",
-        0xC => "nmadd",
-        _ => "nmsub",
-    };
-    let order = match opcode >> 4 {
-        0x9 => "132",
-        0xA => "213",
-        _ => "231",
-    };
-    let kind = if opcode & 1 == 1 { 's' } else { 'p' };
-    format!("vf{op}{order}{kind}{}", if w64 { 'd' } else { 's' })
-}
-
 /// `disp(%base,%index,scale)`; a zero displacement and a unit scale are
 /// left out.
 pub(crate) fn mem(base: Option<u8>, index: Option<u8>, scale: u8, disp: i32) -> String {

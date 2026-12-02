@@ -1247,14 +1247,6 @@ impl Mem {
         }
     }
 
-    fn index_high(self) -> bool {
-        matches!(self, Self::Base { index: Some((r, _)), .. } if r.high())
-    }
-
-    fn base_high(self) -> bool {
-        matches!(self, Self::Base { base, .. } if base.high())
-    }
-
     /// `head`, the operand, then `tail`; a RIP-relative operand's
     /// displacement, `field` bytes into the instruction, is its slot.
     fn text(self, head: &str, field: u8, tail: &str) -> t::Text {
@@ -1287,27 +1279,6 @@ impl Mem {
                 size,
             },
             Self::Rip => Concrete::RipRel { disp: 0, size },
-        }
-    }
-
-    /// The ModR/M byte with `reg` in ModR/M.reg, then the SIB byte and the
-    /// displacement the operand takes.
-    fn emit_modrm(self, code: &mut Vec<u8>, reg: Reg) {
-        match self {
-            Self::Base {
-                base,
-                index: None,
-                disp,
-            } => emit_modrm_mem(code, reg, base, disp),
-            Self::Base {
-                base,
-                index: Some((index, scale)),
-                disp,
-            } => emit_modrm_sib(code, reg, (base, index, scale, disp)),
-            Self::Rip => {
-                emit_byte(code, modrm(0b00, reg.lo(), 0b101));
-                emit_i32(code, 0);
-            }
         }
     }
 }
@@ -1546,64 +1517,38 @@ pub(crate) fn emit_ucomisd(code: &mut CodeBuf, lhs: Reg, rhs: Reg) {
     });
 }
 
-/// Emit a VEX-encoded FMA3 scalar instruction: `dst = (a <op> b)`
-/// with the operand slots per `opcode`'s form row. `a` is the
-/// VEX.vvvv operand, `b` the ModR/M.r/m operand, `dst` the ModR/M.reg
-/// destination that also supplies the overwritten input. The 132 row
-/// reads `dst = dst*b <op> a`, the 213 row `dst = a*dst <op> b`, the
-/// 231 row `dst = a*b <op> dst`; `opcode` picks the row and the
-/// add / sub / nmadd / nmsub variant (99..9F, A9..AF, B9..BF), and
-/// `w64` selects the double-precision (W1) form, otherwise
-/// single-precision (W0). FMA3 is Haswell-and-later baseline.
-pub(crate) fn emit_vex_fma(code: &mut CodeBuf, opcode: u8, w64: bool, dst: Reg, a: Reg, b: Reg) {
+/// The scalar FMA3 mnemonic: `form` 0, 1 and 2 the 132, 213 and 231 operand
+/// orders, with the product and the addend negated or not.
+pub(crate) fn fma_scalar(form: usize, neg_product: bool, neg_addend: bool, f32: bool) -> SMnem {
+    use SMnem::*;
+    #[rustfmt::skip]
+    const T: [[SMnem; 8]; 3] = [
+        [Vfmadd132ss, Vfmadd132sd, Vfmsub132ss, Vfmsub132sd, Vfnmadd132ss, Vfnmadd132sd, Vfnmsub132ss, Vfnmsub132sd],
+        [Vfmadd213ss, Vfmadd213sd, Vfmsub213ss, Vfmsub213sd, Vfnmadd213ss, Vfnmadd213sd, Vfnmsub213ss, Vfnmsub213sd],
+        [Vfmadd231ss, Vfmadd231sd, Vfmsub231ss, Vfmsub231sd, Vfnmadd231ss, Vfnmadd231sd, Vfnmsub231ss, Vfnmsub231sd],
+    ];
+    T[form][usize::from(neg_product) * 4 + usize::from(neg_addend) * 2 + usize::from(!f32)]
+}
+
+/// A scalar FMA3 [`fma_scalar`] names: `a` is the VEX.vvvv operand, `b` the
+/// ModR/M.r/m one, `dst` the destination and overwritten input.
+pub(crate) fn emit_vex_fma(code: &mut CodeBuf, m: SMnem, dst: Reg, a: Reg, b: Reg) {
     let at = code.len();
-    // 3-byte VEX (C4): the 0F38 opcode map forces the long form.
-    //   byte1: R X B mmmmm   (R/B inverted high bits; mmmmm = 00010)
-    //   byte2: W vvvv L pp    (vvvv inverted; L = 0 scalar; pp = 01 -> 66)
-    let r = if dst.high() { 0u8 } else { 1u8 };
-    let b_bit = if b.high() { 0u8 } else { 1u8 };
-    let a_num = ((a.high() as u8) << 3) | a.lo();
-    let vvvv = (!a_num) & 0xF;
-    emit_byte(code, 0xC4);
-    emit_byte(code, (r << 7) | (1 << 6) | (b_bit << 5) | 0b00010);
-    emit_byte(code, ((w64 as u8) << 7) | (vvvv << 3) | 0b01);
-    emit_byte(code, opcode);
-    emit_byte(code, modrm(0b11, dst.lo(), b.lo()));
+    super::simd::encode_into(code, m, &[vx(dst), vx(a), vx(b)]);
     code.describe(at, || {
-        format!(
-            "{} {}, {}, {}",
-            t::fma(opcode, w64),
-            t::xmm(b.0),
-            t::xmm(a.0),
-            t::xmm(dst.0)
-        )
+        let (b, a, dst) = (t::xmm(b.0), t::xmm(a.0), t::xmm(dst.0));
+        format!("{} {b}, {a}, {dst}", m.name())
     });
 }
 
 /// [`emit_vex_fma`] with the `b` operand in memory (`m64` / `m32`).
-pub(crate) fn emit_vex_fma_mem(
-    code: &mut CodeBuf,
-    opcode: u8,
-    w64: bool,
-    dst: Reg,
-    a: Reg,
-    mem: Mem,
-) {
-    let r = if dst.high() { 0u8 } else { 1u8 };
-    let x_bit = u8::from(!mem.index_high());
-    let b_bit = u8::from(!mem.base_high());
-    let a_num = ((a.high() as u8) << 3) | a.lo();
-    let vvvv = (!a_num) & 0xF;
+pub(crate) fn emit_vex_fma_mem(code: &mut CodeBuf, m: SMnem, dst: Reg, a: Reg, mem: Mem) {
     let at = code.len();
-    emit_byte(code, 0xC4);
-    emit_byte(code, (r << 7) | (x_bit << 6) | (b_bit << 5) | 0b00010);
-    emit_byte(code, ((w64 as u8) << 7) | (vvvv << 3) | 0b01);
-    emit_byte(code, opcode);
-    mem.emit_modrm(code, dst);
+    super::simd::encode_into(code, m, &[vx(dst), vx(a), mem.operand()]);
     let field = (code.len() - 4 - at) as u8;
     code.describe(at, || {
         let ops = format!(", {}, {}", t::xmm(a.0), t::xmm(dst.0));
-        mem.text(&format!("{} ", t::fma(opcode, w64)), field, &ops)
+        mem.text(&format!("{} ", m.name()), field, &ops)
     });
 }
 
@@ -3349,70 +3294,76 @@ mod tests {
         // + xmm1) -> C4 E2 F1 99 C2, and the other rows one opcode
         // further per variant.
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0x99, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmadd132sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0x99, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0x9B, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmsub132sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0x9B, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0x9D, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmadd132sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0x9D, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0x9F, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmsub132sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0x9F, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xA9, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmadd213sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xA9, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xAB, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmsub213sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xAB, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xAD, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmadd213sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xAD, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xAF, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmsub213sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xAF, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xB9, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmadd231sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xB9, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xBB, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmsub231sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xBB, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xBD, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmadd231sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xBD, 0xC2]
         );
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xBF, true, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfnmsub231sd, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0xF1, 0xBF, 0xC2]
         );
         // Single-precision clears VEX.W: vfmadd132ss xmm0, xmm1, xmm2
         //   ->  C4 E2 71 99 C2
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0x99, false, Reg(0), Reg(1), Reg(2))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmadd132ss, Reg(0), Reg(1), Reg(2))),
             vec![0xC4, 0xE2, 0x71, 0x99, 0xC2]
         );
         // Extended registers clear VEX.R / VEX.B: vfmadd231sd xmm8,
         // xmm9, xmm10  ->  C4 42 B1 B9 C2
         assert_eq!(
-            assemble(|c| emit_vex_fma(c, 0xB9, true, Reg(8), Reg(9), Reg(10))),
+            assemble(|c| emit_vex_fma(c, SMnem::Vfmadd231sd, Reg(8), Reg(9), Reg(10))),
             vec![0xC4, 0x42, 0xB1, 0xB9, 0xC2]
         );
         // A memory r/m operand keeps the base in VEX.B and takes a
         // ModR/M addressing byte: vfmadd231sd xmm0, xmm1, 8(%rsp) ->
         // C4 E2 F1 B9 44 24 08.
         assert_eq!(
-            assemble(|c| emit_vex_fma_mem(c, 0xB9, true, Reg(0), Reg(1), Mem::at(Reg::RSP, 8))),
+            assemble(|c| emit_vex_fma_mem(
+                c,
+                SMnem::Vfmadd231sd,
+                Reg(0),
+                Reg(1),
+                Mem::at(Reg::RSP, 8)
+            )),
             vec![0xC4, 0xE2, 0xF1, 0xB9, 0x44, 0x24, 0x08]
         );
         // A scaled index takes a SIB byte and its high bit in VEX.X.
@@ -3424,8 +3375,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fma_mem(
                 c,
-                0xB9,
-                true,
+                SMnem::Vfmadd231sd,
                 Reg(0),
                 Reg(1),
                 sib(Reg(6), Reg(0), 8, 0)
@@ -3435,8 +3385,7 @@ mod tests {
         assert_eq!(
             assemble(|c| emit_vex_fma_mem(
                 c,
-                0xB9,
-                true,
+                SMnem::Vfmadd231sd,
                 Reg(9),
                 Reg(1),
                 sib(Reg(5), Reg(11), 8, -8)
@@ -3445,7 +3394,7 @@ mod tests {
         );
         // A RIP-relative literal: ModR/M.rm 101 with mod 00 and a disp32.
         assert_eq!(
-            assemble(|c| emit_vex_fma_mem(c, 0xB9, true, Reg(9), Reg(1), Mem::Rip)),
+            assemble(|c| emit_vex_fma_mem(c, SMnem::Vfmadd231sd, Reg(9), Reg(1), Mem::Rip)),
             vec![0xC4, 0x62, 0xF1, 0xB9, 0x0D, 0, 0, 0, 0]
         );
     }

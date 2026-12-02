@@ -566,23 +566,23 @@ pub(super) fn emit_fma(
     let Some(rv) = materialize_fp(code, vvvv_place, Reg(frame.fp_scratch[0]), frame) else {
         return fail("Fma: vvvv operand not fp reg / spill / int reg");
     };
-    let opcode = [0x99u8, 0xA9, 0xB9][form] + (neg_product as u8) * 4 + (neg_addend as u8) * 2;
+    let opcode = super::encode::fma_scalar(form, neg_product, neg_addend, is_f32);
     if folded.is_some() {
         let Some(mem) = mem else {
             return fail("Fma: folded load without its memory operand");
         };
-        emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, mem);
+        emit_vex_fma_mem(code, opcode, dd, rv, mem);
         let end = code.len();
         fp_spill_dst_to_slot(code, dst, dd, frame);
         return Ok(Some(end));
     }
     match rm_place {
-        Place::FpReg(r) => emit_vex_fma(code, opcode, !is_f32, dd, rv, Reg(r)),
+        Place::FpReg(r) => emit_vex_fma(code, opcode, dd, rv, Reg(r)),
         Place::Spill(slot) => {
             let (base, off) = spill_slot_addr(frame, slot);
             match code.holding(base.0, off, SpillWidth::Scalar) {
-                Some(r) => emit_vex_fma(code, opcode, !is_f32, dd, rv, Reg(r)),
-                None => emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, Mem::at(base, off)),
+                Some(r) => emit_vex_fma(code, opcode, dd, rv, Reg(r)),
+                None => emit_vex_fma_mem(code, opcode, dd, rv, Mem::at(base, off)),
             }
         }
         // A spilled result forms in the second scratch, so an r/m operand
@@ -592,12 +592,12 @@ pub(super) fn emit_fma(
             Place::Spill(slot) => {
                 let (base, off) = spill_slot_addr(frame, slot);
                 emit_mr(code, Mnem::Mov, 8, base, off, Reg(r));
-                emit_vex_fma_mem(code, opcode, !is_f32, dd, rv, Mem::at(base, off));
+                emit_vex_fma_mem(code, opcode, dd, rv, Mem::at(base, off));
             }
             _ => {
                 let rm = Reg(frame.fp_scratch[1]);
                 emit_movq_xmm_r(code, rm, Reg(r));
-                emit_vex_fma(code, opcode, !is_f32, dd, rv, rm);
+                emit_vex_fma(code, opcode, dd, rv, rm);
             }
         },
         Place::None => return fail("Fma: r/m operand has no place"),

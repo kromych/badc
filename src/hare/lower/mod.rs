@@ -111,6 +111,13 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
     b.set_name(sym.link_name.clone());
     b.set_end_pc(finfo.ent_pc + 1);
     b.set_conv(CallConv::Target);
+    if hf.body.loc.line > 0 {
+        b.set_src(crate::c5::ir::InstSrc {
+            line: hf.body.loc.line,
+            file: hf.body.loc.file as u32,
+            offset: 0,
+        });
+    }
 
     // Configure return ABI on builder.
     match &ret_abi {
@@ -299,6 +306,16 @@ fn lower_function(db: &mut DataBuilder<'_>, hf: &HirFunc, target: Target) -> Fun
 }
 
 impl<'a, 'b> FuncLowerer<'a, 'b> {
+    pub(crate) fn set_loc(&mut self, loc: Loc) {
+        if loc.line > 0 {
+            self.b.set_src(crate::c5::ir::InstSrc {
+                line: loc.line,
+                file: loc.file as u32,
+                offset: 0,
+            });
+        }
+    }
+
     pub(crate) fn ts(&self) -> &TypeStore {
         self.db.types()
     }

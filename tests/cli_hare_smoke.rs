@@ -563,5 +563,80 @@ export fn main() void = {
         "did not expect unstripped prefix in stderr, got: {stderr_m}"
     );
 
+    // 7. `-g` emits DWARF `.debug_info`/`.debug_line` (verifiable by `dwarfdump`),
+    //    and `-g -g0` disables debug info (last-flag-wins).
+    let dbg_a = dir.join("dbg_a.ha");
+    let dbg_b = dir.join("dbg_b.ha");
+    let dbg_o = dir.join("dbg.o");
+    let nodbg_o = dir.join("nodbg.o");
+    std::fs::write(
+        &dbg_a,
+        "export fn helper(x: int) int = {\n    return x + 1;\n};\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &dbg_b,
+        "export fn main() void = {\n    let v = helper(41);\n    _ = v;\n};\n",
+    )
+    .unwrap();
+    let out_g = Command::new(badc_bin())
+        .args(["--hare", "-g", "-c", "--target=linux-x64", "-o"])
+        .arg(&dbg_o)
+        .arg(&dbg_a)
+        .arg(&dbg_b)
+        .output()
+        .expect("compile -g");
+    assert!(
+        out_g.status.success(),
+        "-g failed: {}",
+        String::from_utf8_lossy(&out_g.stderr)
+    );
+    let dbg_bytes = std::fs::read(&dbg_o).unwrap();
+    assert!(
+        dbg_bytes
+            .windows(b".debug_line".len())
+            .any(|w| w == b".debug_line")
+    );
+    assert!(
+        dbg_bytes
+            .windows(b".debug_info".len())
+            .any(|w| w == b".debug_info")
+    );
+    if let Ok(dd) = Command::new("dwarfdump")
+        .args(["--debug-line", "--debug-info"])
+        .arg(&dbg_o)
+        .output()
+        && dd.status.success()
+    {
+        let text = String::from_utf8_lossy(&dd.stdout);
+        assert!(
+            text.contains("dbg_a.ha"),
+            "dwarfdump missing dbg_a.ha:\n{text}"
+        );
+        assert!(
+            text.contains("dbg_b.ha"),
+            "dwarfdump missing dbg_b.ha:\n{text}"
+        );
+        assert!(
+            text.contains("helper"),
+            "dwarfdump missing helper DIE:\n{text}"
+        );
+    }
+
+    let out_g0 = Command::new(badc_bin())
+        .args(["--hare", "-g", "-g0", "-c", "--target=linux-x64", "-o"])
+        .arg(&nodbg_o)
+        .arg(&dbg_a)
+        .arg(&dbg_b)
+        .output()
+        .expect("compile -g -g0");
+    assert!(out_g0.status.success());
+    let nodbg_bytes = std::fs::read(&nodbg_o).unwrap();
+    assert!(
+        !nodbg_bytes
+            .windows(b".debug_line".len())
+            .any(|w| w == b".debug_line")
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

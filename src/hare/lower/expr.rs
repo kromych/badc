@@ -22,6 +22,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if !self.b.is_block_open() {
             return EvalVal::Void;
         }
+        self.set_loc(expr.loc);
         match &expr.kind {
             HirExprKind::Const(cv) => self.lower_const(expr.ty, cv),
             HirExprKind::LocalRef(lid) => match self.locals[lid.0 as usize] {

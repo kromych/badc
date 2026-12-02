@@ -42,10 +42,28 @@ pub(crate) struct DataBuilder<'a> {
 impl<'a> DataBuilder<'a> {
     pub(crate) fn new(unit: &'a HirUnit, target: Target) -> Self {
         let mut program = empty_program(target);
-        program.source_files = unit.source_files.clone();
-        if let Some(first) = unit.source_files.first() {
+        let full_files = if unit.full_source_files.is_empty() {
+            &unit.source_files
+        } else {
+            &unit.full_source_files
+        };
+        if let Some(first) = full_files.first() {
             program.source_path = first.clone();
         }
+        // DWARF file #1 is `program.source_path` (`"<source>"` in `source_files[0]`
+        // avoids emitting a duplicate file table entry while keeping 0-based `loc.file`
+        // indices aligned with DWARF file numbers 1, 2, 3, ...).
+        program.source_files = full_files
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if i == 0 {
+                    String::from("<source>")
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
         // Reserve offset 0..8 so no valid static object aliases NULL (0) in the VM.
         program.data.resize(8, 0);
         program.data_object_starts.push(0);
@@ -80,14 +98,14 @@ impl<'a> DataBuilder<'a> {
     fn register_functions(&mut self) {
         // Assign dense ent_pcs (1, 3, 5, ...) to every defined function.
         let mut next_def_pc: usize = 1;
-        let defined_set: BTreeMap<SymId, usize> = self
+        let defined_set: BTreeMap<SymId, (usize, super::super::error::Loc)> = self
             .unit
             .funcs
             .iter()
             .map(|hf| {
                 let pc = next_def_pc;
                 next_def_pc += 2;
-                (hf.sym, pc)
+                (hf.sym, (pc, hf.body.loc))
             })
             .collect();
 
@@ -106,7 +124,7 @@ impl<'a> DataBuilder<'a> {
             );
             let is_main = self.unit.main_sym == Some(sym.id);
             if defined_here {
-                let Some(&ent_pc) = defined_set.get(&sym.id) else {
+                let Some(&(ent_pc, body_loc)) = defined_set.get(&sym.id) else {
                     continue;
                 };
                 let mut c5s = C5Symbol {
@@ -122,6 +140,8 @@ impl<'a> DataBuilder<'a> {
                     is_used: flags.init || flags.fini || flags.test || is_main,
                     ..C5Symbol::default()
                 };
+                c5s.binding.decl_file = body_loc.file as u32;
+                c5s.binding.decl_line = body_loc.line as usize;
                 c5s.fn_type.params.variadic = is_c_variadic;
                 c5s.fn_type.params.prototyped = true;
                 let _ = self.alloc_c5_sym(c5s);

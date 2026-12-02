@@ -1408,3 +1408,74 @@ export fn main() void = {
         "expected stripped path in diagnostic, got: {msg}"
     );
 }
+
+#[test]
+fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
+    use crate::{OutputKind, emit_native_with_options};
+
+    let src_a = "\n\nexport fn add_one(x: int) int = {\n    let y = x + 1;\n    return y;\n};\n";
+    let src_b = "\n\n\nexport fn main() void = {\n    let r = add_one(41);\n    _ = r;\n};\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("alpha.ha", src_a), ("beta.ha", src_b)], opts).expect("compile");
+        assert_eq!(out.program.source_path, "alpha.ha");
+        assert_eq!(
+            out.program.source_files,
+            vec![String::from("<source>"), String::from("beta.ha")]
+        );
+        // Verify lowered SSA carries non-zero line/file rows for both subunits.
+        let mut saw_file0 = false;
+        let mut saw_file1 = false;
+        for f in &out.program.user_ssa_funcs {
+            for s in &f.inst_src {
+                if s.line > 0 && s.file == 0 {
+                    saw_file0 = true;
+                }
+                if s.line > 0 && s.file == 1 {
+                    saw_file1 = true;
+                }
+            }
+        }
+        assert!(
+            saw_file0 && saw_file1,
+            "expected SSA inst_src for both files"
+        );
+
+        for opt in [false, true] {
+            let bytes = emit_native_with_options(
+                &out.program,
+                target,
+                NativeOptions {
+                    optimize: opt,
+                    debug_info: true,
+                    verify_ssa: true,
+                    output_kind: OutputKind::Relocatable,
+                    ..NativeOptions::default()
+                },
+            )
+            .expect("emit dwarf");
+            assert_eq!(&bytes[0..4], b"\x7fELF");
+            assert!(
+                bytes
+                    .windows(b".debug_line".len())
+                    .any(|w| w == b".debug_line"),
+                "{target:?} opt={opt}: missing .debug_line"
+            );
+            assert!(
+                bytes
+                    .windows(b".debug_info".len())
+                    .any(|w| w == b".debug_info"),
+                "{target:?} opt={opt}: missing .debug_info"
+            );
+            assert!(
+                bytes.windows(b"alpha.ha".len()).any(|w| w == b"alpha.ha"),
+                "{target:?} opt={opt}: missing alpha.ha in DWARF"
+            );
+            assert!(
+                bytes.windows(b"beta.ha".len()).any(|w| w == b"beta.ha"),
+                "{target:?} opt={opt}: missing beta.ha in DWARF"
+            );
+        }
+    }
+}

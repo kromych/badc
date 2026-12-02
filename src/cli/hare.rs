@@ -88,6 +88,7 @@ struct HareCli {
     main_sym: String,
     mod_path: Option<String>,
     optimize: bool,
+    debug_info: bool,
     verify_ssa: bool,
     dump_ssa: bool,
     strict_const: bool,
@@ -122,6 +123,7 @@ fn usage() -> &'static str {
        -S               Emit assembly listing (.s)\n\
        -o <path>        Output file path ('-' for stdout with -S)\n\
        -O / -O0 / -O2   Toggle SSA optimization\n\
+       -g / -g0         Emit / disable DWARF debug info\n\
        --jit            Compile and execute in-process via native JIT\n\
        --interp, --vm   Execute in badc's SSA VM\n\
        --verify-ssa     Verify SSA invariants before and after optimization\n\
@@ -143,6 +145,7 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         main_sym: String::from("main"),
         mod_path: None,
         optimize: false,
+        debug_info: false,
         verify_ssa: false,
         dump_ssa: false,
         strict_const: false,
@@ -175,6 +178,8 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
             "-T" => cli.is_test = true,
             "-O" | "-O1" | "-O2" | "-O3" | "-Os" => cli.optimize = true,
             "-O0" => cli.optimize = false,
+            "-g" | "-g1" | "-g2" | "-g3" | "-ggdb" | "--debug" => cli.debug_info = true,
+            "-g0" | "-ggdb0" => cli.debug_info = false,
             "--verify-ssa" => cli.verify_ssa = true,
             "--dump-ssa" => cli.dump_ssa = true,
             "--strict-const" => cli.strict_const = true,
@@ -368,6 +373,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
             };
             let mut nopts = NativeOptions {
                 optimize: cli.optimize,
+                debug_info: cli.debug_info,
                 verify_ssa: cli.verify_ssa,
                 output_kind,
                 listing,

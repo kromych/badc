@@ -49,6 +49,7 @@ pub enum ConstVal {
     Float(f64),
     Bool(bool),
     String(Vec<u8>),
+    Bytes(Vec<u8>),
     Null,
     Fault(u32),
     Typeid(u64),
@@ -103,6 +104,20 @@ pub struct BitstructLayout {
 }
 
 #[derive(Debug, Clone)]
+pub struct InterfaceMethodSig {
+    pub name: String,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_optional: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceLayout {
+    pub name: String,
+    pub methods: Vec<InterfaceMethodSig>,
+}
+
+#[derive(Debug, Clone)]
 pub enum TypeKind {
     Void,
     Bool,
@@ -116,6 +131,7 @@ pub enum TypeKind {
     Fault,
     Typeid,
     Any,
+    Interface(InterfaceLayout),
     Ptr(TypeId),
     Array {
         elem: TypeId,
@@ -451,6 +467,39 @@ impl TypeTable {
         self.push_raw(TypeKind::Bitstruct(layout), size, align)
     }
 
+    pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {
+        self.push_raw(
+            TypeKind::Interface(InterfaceLayout {
+                name,
+                methods: Vec::new(),
+            }),
+            16,
+            8,
+        )
+    }
+
+    pub fn finish_interface(&mut self, id: TypeId, layout: InterfaceLayout) {
+        self.entries[id.index()] = TypeEntry {
+            kind: TypeKind::Interface(layout),
+            size: 16,
+            align: 8,
+        };
+    }
+
+    pub fn is_interface(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Interface(_)
+        )
+    }
+
+    pub fn interface_layout(&self, id: TypeId) -> Option<&InterfaceLayout> {
+        match &self.get(self.underlying_repr(id)).kind {
+            TypeKind::Interface(l) => Some(l),
+            _ => None,
+        }
+    }
+
     pub fn add_distinct(&mut self, name: String, inner: TypeId, is_inline: bool) -> TypeId {
         let size = self.size_of(inner);
         let align = self.align_of(inner);
@@ -577,6 +626,13 @@ impl TypeTable {
         )
     }
 
+    pub fn vector_info(&self, id: TypeId) -> Option<(TypeId, u64)> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Vector { elem, len } => Some((elem, len)),
+            _ => None,
+        }
+    }
+
     pub fn is_aggregate(&self, id: TypeId) -> bool {
         matches!(
             self.get(self.underlying_repr(id)).kind,
@@ -585,6 +641,7 @@ impl TypeTable {
                 | TypeKind::Slice(_)
                 | TypeKind::Vector { .. }
                 | TypeKind::Any
+                | TypeKind::Interface(_)
                 | TypeKind::Optional(_)
                 | TypeKind::Int { bits: 128, .. }
         )
@@ -685,6 +742,7 @@ impl TypeTable {
             TypeKind::Fault => String::from("fault"),
             TypeKind::Typeid => String::from("typeid"),
             TypeKind::Any => String::from("any"),
+            TypeKind::Interface(i) => i.name.clone(),
             TypeKind::Ptr(e) => format!("{}*", self.type_name(*e)),
             TypeKind::Array { elem, len } => format!("{}[{len}]", self.type_name(*elem)),
             TypeKind::Slice(e) => format!("{}[]", self.type_name(*e)),

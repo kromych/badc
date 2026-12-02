@@ -42,7 +42,10 @@ impl Parser {
             return true;
         }
         match self.peek_kind() {
-            TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_) | TokenKind::CtTypeof => true,
+            TokenKind::TypeIdent(_)
+            | TokenKind::CtTypeIdent(_)
+            | TokenKind::CtTypeof
+            | TokenKind::CtEvalType => true,
             // Qualified type path `mod::sub::Type`
             TokenKind::Ident(_) => self.looks_like_qualified_type(),
             _ => false,
@@ -79,6 +82,15 @@ impl Parser {
             let end = self.expect(&TokenKind::RParen, "`)`");
             return TypeExpr {
                 kind: TypeExprKind::Typeof(Box::new(e)),
+                span: start.merge(end),
+            };
+        }
+        if self.eat(&TokenKind::CtEvalType) {
+            self.expect(&TokenKind::LParen, "`(`");
+            let e = self.parse_expr();
+            let end = self.expect(&TokenKind::RParen, "`)`");
+            return TypeExpr {
+                kind: TypeExprKind::EvalType(Box::new(e)),
                 span: start.merge(end),
             };
         }
@@ -354,7 +366,7 @@ impl Parser {
                     }
                 }
             }
-            Some(TokenKind::CtTypeof) => {
+            Some(TokenKind::CtTypeof) | Some(TokenKind::CtEvalType) => {
                 idx += 1;
                 if matches!(
                     self.tokens.get(idx).map(|t| &t.kind),

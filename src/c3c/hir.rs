@@ -107,6 +107,8 @@ pub struct TypedFn {
     pub ret: TypeId,
     pub is_exported: bool,
     pub is_noreturn: bool,
+    pub is_test: bool,
+    pub source_file: u32,
     pub init_priority: Option<u32>,
     pub is_finalizer: bool,
     pub body: Vec<TypedStmt>,
@@ -165,6 +167,12 @@ pub enum TypedStmtKind {
     Assert {
         cond: TypedExpr,
         msg: String,
+    },
+    InlineAsm {
+        template: Vec<u8>,
+        outputs: Vec<(String, TypedExpr)>,
+        inputs: Vec<(String, TypedExpr)>,
+        clobber_memory: bool,
     },
     Trap,
 }
@@ -296,10 +304,26 @@ pub enum TypedExprKind {
         callee: Callee,
         args: Vec<TypedExpr>,
     },
+    InterfaceCall {
+        receiver: Box<TypedExpr>,
+        args: Vec<TypedExpr>,
+        targets: Vec<(u64, FnId)>,
+        is_optional: bool,
+    },
     StructLit {
         fields: Vec<(u64, Option<BitFieldInfo>, TypedExpr)>,
     },
     ArrayLit(Vec<TypedExpr>),
+    VectorSplat(Box<TypedExpr>),
+    VectorSwizzle {
+        base: Box<TypedExpr>,
+        lanes: Vec<u8>,
+    },
+    VectorSwizzleAssign {
+        base: Box<TypedExpr>,
+        lanes: Vec<u8>,
+        rhs: Box<TypedExpr>,
+    },
     /// Wrap non-fault value `T` into `T?`.
     OptionalOk(Box<TypedExpr>),
     /// Wrap fault tag (`TypeId::FAULT`) into `T?`.

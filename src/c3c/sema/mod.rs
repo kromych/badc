@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use crate::c5::codegen::Target;
 
 use super::ast::{
-    AliasDecl, Attribute, ConstDecl, EnumDecl, FnDecl, MacroDecl, ModuleFile, ModuleSection,
-    StructDecl, TopDecl, VarDecl,
+    AliasDecl, Attribute, ConstDecl, EnumDecl, FnDecl, InterfaceDecl, MacroDecl, ModuleFile,
+    ModuleSection, StructDecl, TopDecl, TypeExpr, VarDecl,
 };
 use super::diag::{C3Error, Phase};
 use super::hir::{
@@ -22,7 +22,7 @@ use super::hir::{
     TypedFn, TypedGlobal, TypedProgram,
 };
 use super::span::Span;
-use super::types::{ConstVal, TypeId, TypeTable};
+use super::types::{ConstVal, InterfaceLayout, InterfaceMethodSig, TypeId, TypeTable};
 
 /// A named input module unit fed to semantic analysis.
 #[derive(Debug, Clone)]
@@ -41,6 +41,7 @@ pub(crate) struct FnSig {
     pub ret: TypeId,
     pub is_exported: bool,
     pub is_noreturn: bool,
+    pub is_test: bool,
     pub init_priority: Option<u32>,
     pub is_finalizer: bool,
 }
@@ -50,6 +51,7 @@ pub(crate) struct FnParamSig {
     pub name: Option<String>,
     pub ty: TypeId,
     pub default: Option<super::ast::Expr>,
+    pub vararg_elem: Option<TypeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +66,45 @@ pub(crate) struct GlobalInfo {
     pub is_exported: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Public,
+    Private,
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum OperatorKind {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Neg,
+    BitNot,
+    Index,
+    IndexAssign,
+    IndexRef,
+    Len,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+    ModAssign,
+    BitAndAssign,
+    BitOrAssign,
+    BitXorAssign,
+    ShlAssign,
+    ShrAssign,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleScope {
     pub imports: Vec<String>,
@@ -74,6 +115,7 @@ pub(crate) struct ModuleScope {
     pub fns: BTreeMap<String, FnId>,
     pub macros: BTreeMap<String, MacroDecl>,
     pub fn_aliases: BTreeMap<String, Vec<String>>,
+    pub item_vis: BTreeMap<String, (Visibility, usize)>,
 }
 
 impl ModuleScope {
@@ -87,6 +129,7 @@ impl ModuleScope {
             fns: BTreeMap::new(),
             macros: BTreeMap::new(),
             fn_aliases: BTreeMap::new(),
+            item_vis: BTreeMap::new(),
         }
     }
 }
@@ -117,14 +160,18 @@ pub(crate) struct Analyzer {
     pub(crate) extern_fns: Vec<ExternFnInfo>,
     pub(crate) methods: BTreeMap<(TypeId, String), FnId>,
     pub(crate) macro_methods: BTreeMap<(TypeId, String), (String, MacroDecl)>,
+    pub(crate) operators: BTreeMap<(TypeId, OperatorKind), FnId>,
+    pub(crate) symmetric_ops: BTreeMap<(TypeId, OperatorKind), FnId>,
     pub(crate) globals: Vec<GlobalInfo>,
     pub(crate) global_inits: Vec<Option<GlobalInit>>,
     pub(crate) typed_fns: Vec<TypedFn>,
-    pub(crate) pending_fn_bodies: Vec<(String, FnId, FnDecl)>,
+    pub(crate) pending_fn_bodies: Vec<(String, usize, FnId, FnDecl)>,
     pub(crate) pending_structs: Vec<(String, TypeId, StructDecl)>,
+    pub(crate) pending_interfaces: Vec<(String, TypeId, InterfaceDecl)>,
+    pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) pending_aliases: Vec<(String, AliasDecl)>,
     pub(crate) pending_consts: Vec<(String, ConstDecl)>,
-    pub(crate) pending_globals: Vec<(String, GlobalId, VarDecl)>,
+    pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
     pub(crate) pending_enums: Vec<(String, TypeId, EnumDecl)>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
@@ -134,8 +181,9 @@ pub(crate) struct Analyzer {
     /// Active generic substitution map during generic instantiation.
     pub(crate) generic_type_env: BTreeMap<String, TypeId>,
     pub(crate) generic_const_env: BTreeMap<String, ConstVal>,
-    /// Current module being analyzed.
+    /// Current module and source unit being analyzed.
     pub(crate) cur_mod: String,
+    pub(crate) cur_unit_idx: usize,
     /// Function-local checking state.
     pub(crate) cur_fn_ret: TypeId,
     pub(crate) cur_locals: Vec<LocalInfo>,
@@ -144,6 +192,11 @@ pub(crate) struct Analyzer {
     pub(crate) macro_depth: u32,
     /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth)`.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize)>>,
+    /// Trailing `@body` macro blocks: `(param_names, body_stmts, caller_scope_depth)`.
+    pub(crate) macro_body_frames: Vec<(Vec<String>, Vec<super::ast::Stmt>, usize)>,
+    /// Active compile-time `$var` and `$Type` bindings (for `$for`/`$foreach` and macro `$` params).
+    pub(crate) ct_var_env: BTreeMap<String, ConstVal>,
+    pub(crate) ct_type_env: BTreeMap<String, TypeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -165,11 +218,15 @@ impl Analyzer {
             extern_fns: Vec::new(),
             methods: BTreeMap::new(),
             macro_methods: BTreeMap::new(),
+            operators: BTreeMap::new(),
+            symmetric_ops: BTreeMap::new(),
             globals: Vec::new(),
             global_inits: Vec::new(),
             typed_fns: Vec::new(),
             pending_fn_bodies: Vec::new(),
             pending_structs: Vec::new(),
+            pending_interfaces: Vec::new(),
+            struct_interfaces: Vec::new(),
             pending_aliases: Vec::new(),
             pending_consts: Vec::new(),
             pending_globals: Vec::new(),
@@ -182,12 +239,16 @@ impl Analyzer {
             generic_type_env: BTreeMap::new(),
             generic_const_env: BTreeMap::new(),
             cur_mod: String::new(),
+            cur_unit_idx: 0,
             cur_fn_ret: TypeId::VOID,
             cur_locals: Vec::new(),
             scopes: Vec::new(),
             loop_stack: Vec::new(),
             macro_depth: 0,
             macro_expr_frames: Vec::new(),
+            macro_body_frames: Vec::new(),
+            ct_var_env: BTreeMap::new(),
+            ct_type_env: BTreeMap::new(),
         };
         a.seed_builtin_aliases();
         a
@@ -220,8 +281,8 @@ impl Analyzer {
 
     fn run(&mut self, units: &[SourceUnit]) {
         // Pass 1: collect non-generic sections & generic module templates.
-        let mut concrete_sections: Vec<(String, ModuleSection)> = Vec::new();
-        for unit in units {
+        let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
+        for (unit_idx, unit) in units.iter().enumerate() {
             for sec in &unit.file.sections {
                 let mname = if sec.name.is_empty() {
                     unit.default_module.clone()
@@ -236,23 +297,28 @@ impl Analyzer {
                         },
                     );
                 } else {
-                    concrete_sections.push((mname, sec.clone()));
+                    concrete_sections.push((unit_idx, mname, sec.clone()));
                 }
             }
         }
 
         // Pass 2: register imports, types (placeholders), faults, macros.
-        for (mname, sec) in &concrete_sections {
+        for (unit_idx, mname, sec) in &concrete_sections {
+            self.cur_unit_idx = *unit_idx;
             self.register_section_pass1(mname, sec);
         }
 
-        // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, consts.
+        // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, interfaces, consts.
         self.resolve_pending_types_and_consts();
 
-        // Pass 4: register globals and function signatures (including methods).
-        for (mname, sec) in &concrete_sections {
+        // Pass 4: register globals and function signatures (including methods and operators).
+        for (unit_idx, mname, sec) in &concrete_sections {
+            self.cur_unit_idx = *unit_idx;
             self.register_section_pass2(mname, sec);
         }
+
+        // Verify explicitly declared struct interfaces after all methods are registered.
+        self.verify_declared_interfaces();
 
         // Pass 5: resolve global initializers and check function bodies.
         // Loop because generic instantiations may queue more functions/types.
@@ -261,16 +327,125 @@ impl Analyzer {
         loop {
             self.resolve_pending_types_and_consts();
             while global_cursor < self.pending_globals.len() {
-                let (mname, gid, decl) = self.pending_globals[global_cursor].clone();
+                let (mname, uidx, gid, decl) = self.pending_globals[global_cursor].clone();
                 global_cursor += 1;
+                self.cur_unit_idx = uidx;
                 self.check_global_init(&mname, gid, &decl);
             }
             if body_cursor >= self.pending_fn_bodies.len() {
                 break;
             }
-            let (mname, fid, decl) = self.pending_fn_bodies[body_cursor].clone();
+            let (mname, uidx, fid, decl) = self.pending_fn_bodies[body_cursor].clone();
             body_cursor += 1;
+            self.cur_unit_idx = uidx;
             self.check_fn_body(&mname, fid, &decl);
+        }
+    }
+
+    pub(crate) fn record_vis(
+        &mut self,
+        mname: &str,
+        item: &str,
+        item_attrs: &[Attribute],
+        sec_attrs: &[Attribute],
+    ) {
+        let vis = visibility_of(item_attrs, sec_attrs);
+        if vis != Visibility::Public
+            && let Some(m) = self.modules.get_mut(mname)
+        {
+            m.item_vis
+                .insert(String::from(item), (vis, self.cur_unit_idx));
+        }
+    }
+
+    pub(crate) fn check_visibility(&mut self, target_mod: &str, name: &str, span: Span) {
+        let vis_info = self
+            .modules
+            .get(target_mod)
+            .and_then(|m| m.item_vis.get(name))
+            .copied();
+        let Some((vis, def_unit)) = vis_info else {
+            return;
+        };
+        match vis {
+            Visibility::Public => {}
+            Visibility::Private => {
+                if target_mod != self.cur_mod {
+                    self.err(
+                        span,
+                        format!("symbol `{name}` in module `{target_mod}` is @private"),
+                    );
+                }
+            }
+            Visibility::Local => {
+                if target_mod != self.cur_mod || def_unit != self.cur_unit_idx {
+                    self.err(
+                        span,
+                        format!("symbol `{name}` in module `{target_mod}` is @local"),
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn type_implements_interface(
+        &self,
+        concrete_ty: TypeId,
+        iface_ty: TypeId,
+    ) -> Result<(), String> {
+        let Some(il) = self.types.interface_layout(iface_ty) else {
+            return Ok(());
+        };
+        let base_concrete = self.types.unwrap_distinct(concrete_ty);
+        for m in &il.methods {
+            if m.is_optional {
+                continue;
+            }
+            let found = self
+                .methods
+                .get(&(concrete_ty, m.name.clone()))
+                .or_else(|| self.methods.get(&(base_concrete, m.name.clone())));
+            let Some(&fid) = found else {
+                return Err(format!(
+                    "type `{}` does not implement interface `{}`: missing method `{}`",
+                    self.types.type_name(concrete_ty),
+                    il.name,
+                    m.name
+                ));
+            };
+            let sig = &self.fn_sigs[fid.0 as usize];
+            let impl_args = sig.params.len().saturating_sub(1);
+            if impl_args != m.params.len() {
+                return Err(format!(
+                    "type `{}` method `{}` takes {} arg(s), interface `{}` expects {}",
+                    self.types.type_name(concrete_ty),
+                    m.name,
+                    impl_args,
+                    il.name,
+                    m.params.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_declared_interfaces(&mut self) {
+        let decls = core::mem::take(&mut self.struct_interfaces);
+        for (mname, stid, ifaces, span) in decls {
+            self.cur_mod = mname;
+            for te in ifaces {
+                let itid = self.resolve_type(&te);
+                if self.types.is_interface(itid) {
+                    if let Err(msg) = self.type_implements_interface(stid, itid) {
+                        self.err(span, msg);
+                    }
+                } else {
+                    self.err(
+                        te.span,
+                        format!("`{}` is not an interface", self.types.type_name(itid)),
+                    );
+                }
+            }
         }
     }
 
@@ -301,7 +476,29 @@ impl Analyzer {
                         .unwrap()
                         .types
                         .insert(s.name.clone(), tid);
+                    self.record_vis(mname, &s.name, &s.attrs, &sec.attrs);
+                    if !s.interfaces.is_empty() {
+                        self.struct_interfaces.push((
+                            String::from(mname),
+                            tid,
+                            s.interfaces.clone(),
+                            s.span,
+                        ));
+                    }
                     self.pending_structs.push((String::from(mname), tid, s));
+                }
+                TopDecl::Interface(iface) => {
+                    let tid = self
+                        .types
+                        .add_interface_placeholder(format!("{mname}::{}", iface.name));
+                    self.modules
+                        .get_mut(mname)
+                        .unwrap()
+                        .types
+                        .insert(iface.name.clone(), tid);
+                    self.record_vis(mname, &iface.name, &iface.attrs, &sec.attrs);
+                    self.pending_interfaces
+                        .push((String::from(mname), tid, iface));
                 }
                 TopDecl::Enum(e) => {
                     let placeholder = self.types.add_enum(super::types::EnumLayout {
@@ -315,6 +512,7 @@ impl Analyzer {
                         .unwrap()
                         .types
                         .insert(e.name.clone(), placeholder);
+                    self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
                     self.pending_enums
                         .push((String::from(mname), placeholder, e));
                 }
@@ -330,17 +528,21 @@ impl Analyzer {
                             .get_mut(mname)
                             .unwrap()
                             .faults
-                            .insert(fname, fid);
+                            .insert(fname.clone(), fid);
+                        self.record_vis(mname, &fname, &f.attrs, &sec.attrs);
                     }
                 }
                 TopDecl::Alias(al) => {
+                    self.record_vis(mname, &al.name, &al.attrs, &sec.attrs);
                     self.pending_aliases.push((String::from(mname), al));
                 }
                 TopDecl::Const(c) => {
+                    self.record_vis(mname, &c.name, &c.attrs, &sec.attrs);
                     self.pending_consts.push((String::from(mname), c));
                 }
                 TopDecl::Macro(m) => {
                     if m.receiver_type.is_none() {
+                        self.record_vis(mname, &m.name, &m.attrs, &sec.attrs);
                         self.modules
                             .get_mut(mname)
                             .unwrap()
@@ -414,11 +616,12 @@ impl Analyzer {
             }
         }
 
-        // Resolve enums.
+        // Set enum backing sizes first so structs with enum fields get exact layout,
+        // then resolve structs, then evaluate enum associated values (which may be structs).
         let enums = core::mem::take(&mut self.pending_enums);
-        for (mname, tid, edecl) in enums {
+        for (mname, tid, edecl) in &enums {
             self.cur_mod = mname.clone();
-            self.finish_enum_layout(&mname, tid, &edecl);
+            self.set_enum_backing_layout(mname, *tid, edecl);
         }
 
         // Resolve structs/unions.
@@ -426,6 +629,53 @@ impl Analyzer {
         for (mname, tid, sdecl) in structs {
             self.cur_mod = mname.clone();
             self.finish_struct_layout(&mname, tid, &sdecl);
+        }
+
+        // Finish enum variants and associated values now that struct layouts are complete.
+        for (mname, tid, edecl) in enums {
+            self.cur_mod = mname.clone();
+            self.finish_enum_layout(&mname, tid, &edecl);
+        }
+
+        // Resolve interface method signatures.
+        let ifaces = core::mem::take(&mut self.pending_interfaces);
+        for (mname, tid, idecl) in ifaces {
+            self.cur_mod = mname.clone();
+            let mut methods = Vec::new();
+            for m in &idecl.methods {
+                let ret = self.resolve_type(&m.ret);
+                let mut params = Vec::new();
+                for (i, p) in m.params.iter().enumerate() {
+                    if i == 0 && (p.ty.is_none() || p.name.as_deref() == Some("self")) {
+                        continue;
+                    }
+                    let base =
+                        p.ty.as_ref()
+                            .map(|t| self.resolve_type(t))
+                            .unwrap_or(TypeId::VOID_PTR);
+                    let pty = if p.is_vararg_typed {
+                        self.types.make_slice(base)
+                    } else if p.is_ref {
+                        self.types.make_ptr(base)
+                    } else {
+                        base
+                    };
+                    params.push(pty);
+                }
+                methods.push(InterfaceMethodSig {
+                    name: m.name.clone(),
+                    params,
+                    ret,
+                    is_optional: has_attr(&m.attrs, "optional"),
+                });
+            }
+            self.types.finish_interface(
+                tid,
+                InterfaceLayout {
+                    name: format!("{mname}::{}", idecl.name),
+                    methods,
+                },
+            );
         }
     }
 
@@ -441,6 +691,7 @@ impl Analyzer {
                         inner,
                         td.is_inline,
                     );
+                    self.record_vis(mname, &td.name, &td.attrs, &sec.attrs);
                     self.modules
                         .get_mut(mname)
                         .unwrap()
@@ -449,20 +700,14 @@ impl Analyzer {
                 }
                 TopDecl::Bitstruct(bs) => {
                     let tid = self.build_bitstruct_layout(mname, &bs);
+                    self.record_vis(mname, &bs.name, &bs.attrs, &sec.attrs);
                     self.modules
                         .get_mut(mname)
                         .unwrap()
                         .types
                         .insert(bs.name, tid);
                 }
-                TopDecl::Interface(iface) => {
-                    // Interfaces act as `any` fat pointers at runtime.
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(iface.name, TypeId::ANY);
-                }
+                TopDecl::Interface(_) => {}
                 TopDecl::Macro(m) => {
                     if let Some(ref recv_ty) = m.receiver_type {
                         let rtid = self.resolve_type(recv_ty);
@@ -499,53 +744,58 @@ impl Analyzer {
                         is_exported,
                     });
                     self.global_inits.push(None);
+                    self.record_vis(mname, &gv.name, &gv.attrs, &sec.attrs);
                     self.modules
                         .get_mut(mname)
                         .unwrap()
                         .globals
                         .insert(gv.name.clone(), gid);
-                    self.pending_globals.push((String::from(mname), gid, gv));
+                    self.pending_globals
+                        .push((String::from(mname), self.cur_unit_idx, gid, gv));
                 }
                 TopDecl::Fn(f) => {
-                    self.register_fn_sig(mname, f);
+                    self.register_fn_sig(mname, f, &sec.attrs);
                 }
                 _ => {}
             }
         }
     }
 
-    fn register_fn_sig(&mut self, mname: &str, f: FnDecl) {
+    fn register_fn_sig(&mut self, mname: &str, f: FnDecl, sec_attrs: &[Attribute]) {
         let ret = self.resolve_type(&f.ret);
         let receiver = f.receiver_type.as_ref().map(|r| self.resolve_type(r));
         let mut params = Vec::new();
         for p in &f.params {
-            let pty = if let Some(ref ty_expr) = p.ty {
+            let (pty, vararg_elem) = if let Some(ref ty_expr) = p.ty {
                 let base = self.resolve_type(ty_expr);
                 if p.is_vararg_typed {
-                    self.types.make_slice(base)
+                    (self.types.make_slice(base), Some(base))
                 } else if p.is_ref {
-                    self.types.make_ptr(base)
+                    (self.types.make_ptr(base), None)
                 } else {
-                    base
+                    (base, None)
                 }
             } else if let Some(recv) = receiver {
-                if p.is_ref {
+                let t = if p.is_ref {
                     self.types.make_ptr(recv)
                 } else {
                     recv
-                }
+                };
+                (t, None)
             } else {
-                TypeId::VOID_PTR
+                (TypeId::VOID_PTR, None)
             };
             params.push(FnParamSig {
                 name: p.name.clone(),
                 ty: pty,
                 default: p.default.clone(),
+                vararg_elem,
             });
         }
 
         let is_exported = has_attr(&f.attrs, "export");
         let is_noreturn = has_attr(&f.attrs, "noreturn");
+        let is_test = has_attr(&f.attrs, "test");
         let init_priority = if has_attr(&f.attrs, "init") {
             Some(attr_int(&f.attrs, "init").unwrap_or(65535) as u32)
         } else {
@@ -579,6 +829,7 @@ impl Analyzer {
             ret,
             is_exported,
             is_noreturn,
+            is_test,
             init_priority,
             is_finalizer,
         };
@@ -586,7 +837,24 @@ impl Analyzer {
 
         if let Some(recv) = receiver {
             self.methods.insert((recv, f.name.clone()), fid);
+            for attr in &f.attrs {
+                let is_sym = matches!(attr.name.as_str(), "operator_s" | "operator_r");
+                if (attr.name == "operator" || is_sym)
+                    && let Some(arg) = attr.args.first()
+                    && let super::ast::ExprKind::StringLit(bytes) = &arg.kind
+                    && let Ok(op_str) = core::str::from_utf8(bytes)
+                    && let Some(opk) = parse_operator_kind(op_str, params.len())
+                {
+                    if attr.name != "operator_r" {
+                        self.operators.insert((recv, opk), fid);
+                    }
+                    if is_sym {
+                        self.symmetric_ops.insert((recv, opk), fid);
+                    }
+                }
+            }
         } else {
+            self.record_vis(mname, &f.name, &f.attrs, sec_attrs);
             self.modules
                 .get_mut(mname)
                 .unwrap()
@@ -609,26 +877,60 @@ impl Analyzer {
                 self.entry_fn = Some(fid);
                 self.entry_kind = classify_entry_kind(&self.types, ret, &params);
             }
-            self.pending_fn_bodies.push((String::from(mname), fid, f));
+            self.pending_fn_bodies
+                .push((String::from(mname), self.cur_unit_idx, fid, f));
         }
     }
 
     pub(crate) fn flatten_ct_top_decls(&mut self, decls: &[TopDecl]) -> Vec<TopDecl> {
         let mut out = Vec::new();
         for d in decls {
-            if let TopDecl::CtIf(ct) = d {
-                let take_then = self
-                    .eval_const_expr(&ct.cond)
-                    .map(|v| const_is_truthy(&v))
-                    .unwrap_or(false);
-                let branch = if take_then {
-                    &ct.then_decls
-                } else {
-                    &ct.else_decls
-                };
-                out.extend(self.flatten_ct_top_decls(branch));
-            } else {
-                out.push(d.clone());
+            match d {
+                TopDecl::CtIf(ct) => {
+                    let take_then = self
+                        .eval_const_expr(&ct.cond)
+                        .map(|v| const_is_truthy(&v))
+                        .unwrap_or(false);
+                    let branch = if take_then {
+                        &ct.then_decls
+                    } else {
+                        &ct.else_decls
+                    };
+                    out.extend(self.flatten_ct_top_decls(branch));
+                }
+                TopDecl::CtSwitch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    let mut chosen: Option<&[TopDecl]> = None;
+                    if let Some(scrut) = expr {
+                        if let Some(sv) = self.eval_const_expr(scrut) {
+                            for (pats, body) in cases {
+                                if pats.iter().any(|p| {
+                                    self.eval_const_expr(p)
+                                        .is_some_and(|pv| const_val_eq(&pv, &sv))
+                                }) {
+                                    chosen = Some(body);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        for (pats, body) in cases {
+                            if pats.iter().any(|p| {
+                                self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v))
+                            }) {
+                                chosen = Some(body);
+                                break;
+                            }
+                        }
+                    }
+                    let branch = chosen.unwrap_or(default.as_slice());
+                    out.extend(self.flatten_ct_top_decls(branch));
+                }
+                _ => out.push(d.clone()),
             }
         }
         out
@@ -789,6 +1091,61 @@ pub(crate) fn has_attr(attrs: &[Attribute], name: &str) -> bool {
     attrs.iter().any(|a| a.name == name)
 }
 
+pub(crate) fn visibility_of(item_attrs: &[Attribute], sec_attrs: &[Attribute]) -> Visibility {
+    if has_attr(item_attrs, "local") {
+        Visibility::Local
+    } else if has_attr(item_attrs, "private") {
+        Visibility::Private
+    } else if has_attr(item_attrs, "public") {
+        Visibility::Public
+    } else if has_attr(sec_attrs, "local") {
+        Visibility::Local
+    } else if has_attr(sec_attrs, "private") {
+        Visibility::Private
+    } else {
+        Visibility::Public
+    }
+}
+
+pub(crate) fn parse_operator_kind(s: &str, param_count: usize) -> Option<OperatorKind> {
+    Some(match s {
+        "+" => OperatorKind::Add,
+        "-" => {
+            if param_count <= 1 {
+                OperatorKind::Neg
+            } else {
+                OperatorKind::Sub
+            }
+        }
+        "*" => OperatorKind::Mul,
+        "/" => OperatorKind::Div,
+        "%" => OperatorKind::Mod,
+        "&" => OperatorKind::BitAnd,
+        "|" => OperatorKind::BitOr,
+        "^" => OperatorKind::BitXor,
+        "<<" => OperatorKind::Shl,
+        ">>" => OperatorKind::Shr,
+        "==" => OperatorKind::Eq,
+        "!=" => OperatorKind::Ne,
+        "~" => OperatorKind::BitNot,
+        "[]" => OperatorKind::Index,
+        "[]=" => OperatorKind::IndexAssign,
+        "&[]" => OperatorKind::IndexRef,
+        "len" => OperatorKind::Len,
+        "+=" => OperatorKind::AddAssign,
+        "-=" => OperatorKind::SubAssign,
+        "*=" => OperatorKind::MulAssign,
+        "/=" => OperatorKind::DivAssign,
+        "%=" => OperatorKind::ModAssign,
+        "&=" => OperatorKind::BitAndAssign,
+        "|=" => OperatorKind::BitOrAssign,
+        "^=" => OperatorKind::BitXorAssign,
+        "<<=" => OperatorKind::ShlAssign,
+        ">>=" => OperatorKind::ShrAssign,
+        _ => return None,
+    })
+}
+
 pub(crate) fn attr_string(attrs: &[Attribute], name: &str) -> Option<String> {
     let a = attrs.iter().find(|a| a.name == name)?;
     if let Some(arg) = a.args.first()
@@ -823,6 +1180,14 @@ pub(crate) fn mangle_method(module: &str, recv: &str, name: &str) -> String {
     format!("__c3_{cm}_{cr}_{name}")
 }
 
+pub(crate) fn const_val_eq(a: &ConstVal, b: &ConstVal) -> bool {
+    match (a, b) {
+        (ConstVal::Int(x), ConstVal::Uint(y)) => *x >= 0 && (*x as u128) == *y,
+        (ConstVal::Uint(x), ConstVal::Int(y)) => *y >= 0 && *x == (*y as u128),
+        _ => a == b,
+    }
+}
+
 pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
     match v {
         ConstVal::Bool(b) => *b,
@@ -830,7 +1195,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::Uint(n) => *n != 0,
         ConstVal::Float(f) => *f != 0.0,
         ConstVal::Null => false,
-        ConstVal::String(s) => !s.is_empty(),
+        ConstVal::String(s) | ConstVal::Bytes(s) => !s.is_empty(),
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
     }

@@ -28,7 +28,7 @@ impl Analyzer {
             self.global_inits[gid.0 as usize] = Some(GlobalInit::Zero);
             return;
         };
-        if let Some(cv) = self.eval_const_expr(init_expr) {
+        if let Some(cv) = self.eval_const_for_type(init_expr, gty) {
             if let ConstVal::String(bytes) = &cv
                 && self.types.is_slice(gty)
             {
@@ -100,6 +100,8 @@ impl Analyzer {
             ret: sig.ret,
             is_exported: sig.is_exported,
             is_noreturn: sig.is_noreturn,
+            is_test: sig.is_test,
+            source_file: self.cur_unit_idx as u32,
             init_priority: sig.init_priority,
             is_finalizer: sig.is_finalizer,
             body,
@@ -317,6 +319,110 @@ impl Analyzer {
                     span,
                 }
             }
+            StmtKind::CtFor {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                let saved_ct = self.ct_var_env.clone();
+                if let Some(init_stmt) = init {
+                    match &init_stmt.kind {
+                        StmtKind::VarDecl(vd) => {
+                            let val = vd
+                                .init
+                                .as_ref()
+                                .and_then(|e| self.eval_const_expr(e))
+                                .unwrap_or(ConstVal::Int(0));
+                            self.ct_var_env.insert(vd.name.clone(), val);
+                        }
+                        StmtKind::Expr(e) => self.exec_ct_step(e),
+                        _ => {}
+                    }
+                }
+                let mut out = Vec::new();
+                for _ in 0..4096 {
+                    if let Some(c) = cond {
+                        let ok = self
+                            .eval_const_expr(c)
+                            .map(|v| const_is_truthy(&v))
+                            .unwrap_or(false);
+                        if !ok {
+                            break;
+                        }
+                    }
+                    for s in body {
+                        out.push(self.check_stmt(s));
+                    }
+                    if let Some(st) = step {
+                        self.exec_ct_step(st);
+                    }
+                }
+                self.ct_var_env = saved_ct;
+                TypedStmt {
+                    kind: TypedStmtKind::Block(out),
+                    span,
+                }
+            }
+            StmtKind::CtForeach {
+                idx_var,
+                val_var,
+                iterable,
+                body,
+            } => {
+                let items = self.eval_ct_iterable(iterable);
+                let saved_ct = self.ct_var_env.clone();
+                let mut out = Vec::new();
+                for (i, item) in items.into_iter().enumerate() {
+                    if let Some(iv) = idx_var {
+                        self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
+                    }
+                    self.ct_var_env.insert(val_var.clone(), item);
+                    for s in body {
+                        out.push(self.check_stmt(s));
+                    }
+                }
+                self.ct_var_env = saved_ct;
+                TypedStmt {
+                    kind: TypedStmtKind::Block(out),
+                    span,
+                }
+            }
+            StmtKind::CtSwitch {
+                expr,
+                cases,
+                default,
+            } => {
+                let mut chosen: Option<&[Stmt]> = None;
+                if let Some(scrut) = expr {
+                    if let Some(sv) = self.eval_const_expr(scrut) {
+                        for (pats, stmts) in cases {
+                            if pats.iter().any(|p| {
+                                self.eval_const_expr(p)
+                                    .is_some_and(|pv| super::const_val_eq(&pv, &sv))
+                            }) {
+                                chosen = Some(stmts);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    for (pats, stmts) in cases {
+                        if pats
+                            .iter()
+                            .any(|p| self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v)))
+                        {
+                            chosen = Some(stmts);
+                            break;
+                        }
+                    }
+                }
+                let checked = self.check_stmt_list(chosen.unwrap_or(default.as_slice()));
+                TypedStmt {
+                    kind: TypedStmtKind::Block(checked),
+                    span,
+                }
+            }
             StmtKind::CtAssert { cond, msg } => {
                 if let Some(v) = self.eval_const_expr(cond)
                     && !const_is_truthy(&v)
@@ -340,6 +446,33 @@ impl Analyzer {
                 kind: TypedStmtKind::Nop,
                 span,
             },
+            StmtKind::InlineAsm {
+                template,
+                outputs,
+                inputs,
+                clobber_memory,
+            } => {
+                if !cfg!(feature = "inline-asm") {
+                    self.err(span, "inline assembly requires the `inline-asm` feature");
+                }
+                let mut t_out = Vec::with_capacity(outputs.len());
+                for (c, e) in outputs {
+                    t_out.push((c.clone(), self.check_expr(e, None)));
+                }
+                let mut t_in = Vec::with_capacity(inputs.len());
+                for (c, e) in inputs {
+                    t_in.push((c.clone(), self.check_expr(e, None)));
+                }
+                TypedStmt {
+                    kind: TypedStmtKind::InlineAsm {
+                        template: template.clone(),
+                        outputs: t_out,
+                        inputs: t_in,
+                        clobber_memory: *clobber_memory,
+                    },
+                    span,
+                }
+            }
         }
     }
 

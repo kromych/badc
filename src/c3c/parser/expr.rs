@@ -516,12 +516,21 @@ impl Parser {
         loop {
             match self.peek_kind() {
                 TokenKind::LParen => {
-                    let (args, end) = self.parse_call_args();
-                    let trailing_body = if *self.peek_kind() == TokenKind::LBrace
-                        && matches!(expr.kind, ExprKind::Ident(ref s) if s.starts_with('@'))
+                    let (args, body_params, mut end) = self.parse_call_args();
+                    let is_macro_callee = !body_params.is_empty()
+                        || match &expr.kind {
+                            ExprKind::Ident(s) => s.starts_with('@'),
+                            ExprKind::Path { segments, .. } => {
+                                segments.last().is_some_and(|s| s.starts_with('@'))
+                            }
+                            ExprKind::Field { name, .. } => name.starts_with('@'),
+                            _ => false,
+                        };
+                    let trailing_body = if *self.peek_kind() == TokenKind::LBrace && is_macro_callee
                     {
-                        let (stmts, _) = self.parse_block_stmts();
-                        Some((Vec::new(), stmts))
+                        let (stmts, bspan) = self.parse_block_stmts();
+                        end = bspan;
+                        Some((body_params, stmts))
                     } else {
                         None
                     };
@@ -537,7 +546,9 @@ impl Parser {
                 }
                 TokenKind::Dot => {
                     self.bump();
+                    let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
                     let (name, nspan) = self.expect_any_ident("field or method name");
+                    let name = if is_at { format!("@{name}") } else { name };
                     let span = expr.span.merge(nspan);
                     expr = Expr {
                         kind: ExprKind::Field {
@@ -681,10 +692,28 @@ impl Parser {
         }
     }
 
-    fn parse_call_args(&mut self) -> (Vec<CallArg>, Span) {
+    fn parse_call_args(&mut self) -> (Vec<CallArg>, Vec<String>, Span) {
         self.expect(&TokenKind::LParen, "`(`");
         let mut args = Vec::new();
+        let mut body_params = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+            if self.eat(&TokenKind::Semi) {
+                while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                    let bp = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                        && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+                    {
+                        self.expect_any_ident("body parameter").0
+                    } else {
+                        let _ty = self.parse_type();
+                        self.expect_any_ident("body parameter").0
+                    };
+                    body_params.push(bp);
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                break;
+            }
             let astart = self.peek().span;
             let name = if matches!(self.peek_kind(), TokenKind::Ident(_))
                 && *self.peek_at(1) == TokenKind::Colon
@@ -704,12 +733,12 @@ impl Parser {
                 is_splat,
                 span: astart.merge(aend),
             });
-            if !self.eat(&TokenKind::Comma) {
+            if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
                 break;
             }
         }
         let end = self.expect(&TokenKind::RParen, "`)`");
-        (args, end)
+        (args, body_params, end)
     }
 
     fn parse_primary(&mut self) -> Expr {
@@ -871,6 +900,26 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
+            TokenKind::CtExtNameof => {
+                self.bump();
+                self.expect(&TokenKind::LParen, "`(`");
+                let e = self.parse_expr();
+                let end = self.expect(&TokenKind::RParen, "`)`");
+                Expr {
+                    kind: ExprKind::CtExtNameof(Box::new(e)),
+                    span: tok.span.merge(end),
+                }
+            }
+            TokenKind::CtEval => {
+                self.bump();
+                self.expect(&TokenKind::LParen, "`(`");
+                let e = self.parse_expr();
+                let end = self.expect(&TokenKind::RParen, "`)`");
+                Expr {
+                    kind: ExprKind::CtEval(Box::new(e)),
+                    span: tok.span.merge(end),
+                }
+            }
             TokenKind::BuiltinIdent(name) => {
                 self.bump();
                 let mut args = Vec::new();
@@ -921,7 +970,11 @@ impl Parser {
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
         if *self.peek_kind() == TokenKind::Dot {
             self.bump();
-            let (prop, pspan) = self.expect_any_ident("type property");
+            let (prop, pspan) = if self.eat(&TokenKind::Typeid) {
+                (String::from("typeid"), self.prev_span())
+            } else {
+                self.expect_any_ident("type property")
+            };
             let span = ty.span.merge(pspan);
             return Expr {
                 kind: ExprKind::TypeProp { ty, prop },
@@ -942,8 +995,18 @@ impl Parser {
     fn parse_ident_or_path_expr(&mut self) -> Expr {
         let start = self.peek().span;
         let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
+        let is_ct = matches!(
+            self.peek_kind(),
+            TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
+        );
         let (first, first_span) = self.expect_any_ident("identifier");
-        let first = if is_at { format!("@{first}") } else { first };
+        let first = if is_at {
+            format!("@{first}")
+        } else if is_ct {
+            format!("${first}")
+        } else {
+            first
+        };
         if *self.peek_kind() != TokenKind::Scope && *self.peek_kind() != TokenKind::LBrace {
             return Expr {
                 kind: ExprKind::Ident(first),
@@ -968,7 +1031,9 @@ impl Parser {
                 };
                 return self.parse_type_prop_or_typed_init(ty);
             }
+            let seg_is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
             let (seg, seg_sp) = self.expect_any_ident("path segment");
+            let seg = if seg_is_at { format!("@{seg}") } else { seg };
             segments.push(seg);
             span = span.merge(seg_sp);
             if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {

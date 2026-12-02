@@ -1,11 +1,16 @@
 //! Statement lowering, defer unwinding, and control-flow graphs for C3 SSA IRgen.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::build::SsaBuilder;
-use crate::c5::ir::{BinOp, BlockId, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{
+    AsmBlock, AsmConstraint, AsmOperand, AsmSeg, BinOp, BlockId, FpMask, InstSrc, LoadKind,
+    StoreKind, ValueId,
+};
 use crate::c5::op::Intrinsic;
 
+use super::abi::C3ReturnAbi;
 use super::{ModuleIrGen, store_kind_for};
 use crate::c3c::ast::DeferKind;
 use crate::c3c::hir::{
@@ -36,6 +41,7 @@ pub(crate) struct FuncIrGen<'a, 'b> {
     pub(crate) b: SsaBuilder,
     pub(crate) local_slots: Vec<i64>,
     pub(crate) ret_out_slot: Option<i64>,
+    pub(crate) ret_abi: C3ReturnAbi,
     pub(crate) ret_ty: TypeId,
     pub(crate) defer_scopes: Vec<Vec<DeferItem>>,
     pub(crate) loop_targets: Vec<LoopBlockTarget>,
@@ -52,10 +58,28 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    pub(crate) fn set_src_from_span(&mut self, span: crate::c3c::span::Span) {
+        if span.start == 0 && span.end == 0 {
+            return;
+        }
+        let file = self.f.source_file;
+        if let Some((_, map)) = self.m.debug_sources.get(file as usize) {
+            let lc = map.line_col(span.start);
+            if lc.line > 0 {
+                self.b.set_src(InstSrc {
+                    line: lc.line,
+                    file,
+                    offset: span.start,
+                });
+            }
+        }
+    }
+
     pub(crate) fn emit_stmt(&mut self, stmt: &TypedStmt) {
         if self.terminated {
             return;
         }
+        self.set_src_from_span(stmt.span);
         match &stmt.kind {
             TypedStmtKind::Nop => {}
             TypedStmtKind::Block(stmts) => {
@@ -199,6 +223,66 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.switch_to(ok_bb);
                 }
             }
+            TypedStmtKind::InlineAsm {
+                template,
+                outputs,
+                inputs,
+                clobber_memory,
+            } => {
+                let mut operands = Vec::with_capacity(outputs.len() + inputs.len());
+                let mut args = Vec::with_capacity(outputs.len() + inputs.len());
+                for (c, e) in outputs {
+                    let is_rw = c.starts_with('+');
+                    let early_clobber = c.contains('&');
+                    let clean = c.trim_start_matches(['=', '+', '&']);
+                    let constraint = parse_c3_asm_constraint(clean);
+                    let addr = self.emit_lvalue_addr(e);
+                    let width = self.m.typed.types.size_of(e.ty).clamp(1, 8) as u8;
+                    operands.push(AsmOperand {
+                        constraint,
+                        is_output: true,
+                        is_rw,
+                        width,
+                        seg: AsmSeg::None,
+                        static_arg: false,
+                        value: false,
+                        volatile_object: false,
+                        early_clobber,
+                        fp_limit: 0,
+                    });
+                    args.push(addr);
+                }
+                for (c, e) in inputs {
+                    let constraint = parse_c3_asm_constraint(c);
+                    let val = if matches!(constraint, AsmConstraint::Mem | AsmConstraint::MemBase) {
+                        self.emit_lvalue_addr(e)
+                    } else {
+                        self.emit_scalar_expr(e)
+                    };
+                    let width = self.m.typed.types.size_of(e.ty).clamp(1, 8) as u8;
+                    operands.push(AsmOperand {
+                        constraint,
+                        is_output: false,
+                        is_rw: false,
+                        width,
+                        seg: AsmSeg::None,
+                        static_arg: false,
+                        value: false,
+                        volatile_object: false,
+                        early_clobber: false,
+                        fp_limit: 0,
+                    });
+                    args.push(val);
+                }
+                let block = AsmBlock {
+                    template: template.clone(),
+                    operands,
+                    clobber_regs: 0,
+                    clobber_fp_regs: 0,
+                    clobber_memory: *clobber_memory,
+                };
+                self.b.inline_asm(Box::new(block), args);
+            }
             TypedStmtKind::Trap => {
                 self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                 self.b.unreachable();
@@ -216,13 +300,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             return;
         }
-        if let Some(ro_slot) = self.ret_out_slot {
+        if !matches!(self.ret_abi, C3ReturnAbi::Scalar) {
+            let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
+            let al = self.m.typed.types.align_of(self.ret_ty).max(1) as i64;
+            let tmp_slot = self.b.alloc_synthetic_struct(sz.max(1), al);
+            let tmp_addr = self.b.local_addr(tmp_slot);
             if let Some(e) = opt_e {
-                let tmp_slot = self.b.alloc_synthetic_struct(
-                    self.m.typed.types.size_of(self.ret_ty).max(1) as i64,
-                    self.m.typed.types.align_of(self.ret_ty).max(1) as i64,
-                );
-                let tmp_addr = self.b.local_addr(tmp_slot);
                 self.emit_store_expr_to_addr(e, tmp_addr, self.ret_ty);
                 if self.terminated {
                     return;
@@ -235,18 +318,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else {
                     self.run_defers_down_to(0, DeferMode::ReturnOk);
                 }
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
-                let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
-                let al = self.m.typed.types.align_of(self.ret_ty).max(1) as u32;
-                self.b.mcpy(out_ptr, tmp_addr, sz, al);
-                self.b.return_(out_ptr);
-                self.terminated = true;
             } else {
+                if sz > 0 {
+                    self.b.mzero(tmp_addr, sz, al as u32);
+                }
                 self.run_defers_down_to(0, DeferMode::ReturnOk);
-                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
-                self.b.return_(out_ptr);
-                self.terminated = true;
             }
+            if let Some(ro_slot) = self.ret_out_slot {
+                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                if sz > 0 {
+                    self.b.mcpy(out_ptr, tmp_addr, sz, al as u32);
+                }
+                self.b.return_(out_ptr);
+            } else {
+                self.b.return_(tmp_addr);
+            }
+            self.terminated = true;
             return;
         }
         let val = if let Some(e) = opt_e {
@@ -282,12 +369,25 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.store_local(fslot, fault_val, StoreKind::I64);
         self.run_defers_down_to(0, DeferMode::ReturnErr);
         let fv = self.b.load_local(fslot, LoadKind::I64);
-        if let Some(ro_slot) = self.ret_out_slot {
-            let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+        if !matches!(self.ret_abi, C3ReturnAbi::Scalar) {
+            let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
+            let al = self.m.typed.types.align_of(self.ret_ty).max(1) as i64;
             let foff = self.m.typed.types.optional_fault_offset(self.ret_ty) as i64;
-            let faddr = self.b.binop_imm(BinOp::Add, out_ptr, foff);
-            self.b.store(faddr, fv, StoreKind::I64);
-            self.b.return_(out_ptr);
+            if let Some(ro_slot) = self.ret_out_slot {
+                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                let faddr = self.b.binop_imm(BinOp::Add, out_ptr, foff);
+                self.b.store(faddr, fv, StoreKind::I64);
+                self.b.return_(out_ptr);
+            } else {
+                let tmp_slot = self.b.alloc_synthetic_struct(sz.max(1), al);
+                let tmp_addr = self.b.local_addr(tmp_slot);
+                if sz > 0 {
+                    self.b.mzero(tmp_addr, sz, al as u32);
+                }
+                let faddr = self.b.binop_imm(BinOp::Add, tmp_addr, foff);
+                self.b.store(faddr, fv, StoreKind::I64);
+                self.b.return_(tmp_addr);
+            }
         } else {
             self.b.return_(fv);
         }
@@ -301,12 +401,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if self.ret_ty == TypeId::VOID {
             self.b.return_none();
-        } else if let Some(ro_slot) = self.ret_out_slot {
-            let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+        } else if !matches!(self.ret_abi, C3ReturnAbi::Scalar) {
             let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
-            let al = self.m.typed.types.align_of(self.ret_ty).max(1) as u32;
-            self.b.mzero(out_ptr, sz, al);
-            self.b.return_(out_ptr);
+            let al = self.m.typed.types.align_of(self.ret_ty).max(1) as i64;
+            if let Some(ro_slot) = self.ret_out_slot {
+                let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
+                if sz > 0 {
+                    self.b.mzero(out_ptr, sz, al as u32);
+                }
+                self.b.return_(out_ptr);
+            } else {
+                let tmp_slot = self.b.alloc_synthetic_struct(sz.max(1), al);
+                let tmp_addr = self.b.local_addr(tmp_slot);
+                if sz > 0 {
+                    self.b.mzero(tmp_addr, sz, al as u32);
+                }
+                self.b.return_(tmp_addr);
+            }
         } else {
             let z = self.emit_zero_scalar(self.ret_ty);
             self.b.return_(z);
@@ -598,4 +709,17 @@ enum DeferMode {
     Normal,
     ReturnOk,
     ReturnErr,
+}
+
+fn parse_c3_asm_constraint(s: &str) -> AsmConstraint {
+    match s.trim() {
+        "m" => AsmConstraint::Mem,
+        "Q" => AsmConstraint::MemBase,
+        "i" | "n" => AsmConstraint::Imm,
+        "w" | "x" | "v" => AsmConstraint::Fp,
+        d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+            AsmConstraint::Match(d.as_bytes()[0] - b'0')
+        }
+        _ => AsmConstraint::Reg,
+    }
 }

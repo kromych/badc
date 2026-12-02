@@ -137,6 +137,8 @@ pub enum TokenKind {
     CtEndswitch,
     CtError,
     CtEval,
+    CtEvalType,
+    CtExtNameof,
     CtFeature,
     CtFor,
     CtForeach,

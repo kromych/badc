@@ -2,12 +2,14 @@
 
 use alloc::vec::Vec;
 
+use crate::Target;
 use crate::c5::codegen::CallConv;
-use crate::c5::ir::{BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
+use crate::c5::ir::{ArgWidths, BinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId};
 use crate::c5::op::Intrinsic;
 
+use super::abi::{C3ReturnAbi, c3_param_agg_desc, c3_passes_by_reference, c3_return_abi};
 use super::stmt::FuncIrGen;
-use super::{compute_abi_sig, load_kind_for, store_kind_for};
+use super::{load_kind_for, store_kind_for};
 use crate::c3c::ast::BinaryOp;
 use crate::c3c::hir::{Callee, TypedExpr, TypedExprKind, TypedUnaryOp};
 use crate::c3c::types::{BitFieldInfo, ConstVal, TypeId, TypeKind};
@@ -172,6 +174,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 else_expr,
             } => self.emit_ternary_scalar(cond, then_expr, else_expr, ty),
             TypedExprKind::Call { callee, args } => self.emit_call(callee, args, ty, None),
+            TypedExprKind::InterfaceCall {
+                receiver,
+                args,
+                targets,
+                is_optional,
+            } => self.emit_interface_call(receiver, args, targets, *is_optional, ty, None),
             TypedExprKind::OptionalOk(inner) => {
                 if inner.ty != TypeId::VOID {
                     let _ = self.emit_scalar_expr(inner);
@@ -329,6 +337,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Call { callee, args } => {
                 let _ = self.emit_call(callee, args, ty, Some(dst));
             }
+            TypedExprKind::InterfaceCall {
+                receiver,
+                args,
+                targets,
+                is_optional,
+            } => {
+                let _ =
+                    self.emit_interface_call(receiver, args, targets, *is_optional, ty, Some(dst));
+            }
             TypedExprKind::Assign { lhs, rhs } => {
                 let laddr = self.emit_lvalue_addr(lhs);
                 self.emit_store_expr_to_addr(rhs, laddr, ty);
@@ -408,12 +425,45 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Unary { op, expr: sub } if self.m.typed.types.is_int128(ty) => {
                 self.emit_i128_unary(*op, sub, dst);
             }
+            TypedExprKind::Binary { op, lhs, rhs } if self.m.typed.types.is_vector(ty) => {
+                self.emit_vector_binary(*op, lhs, rhs, ty, dst);
+            }
+            TypedExprKind::Unary { op, expr: sub } if self.m.typed.types.is_vector(ty) => {
+                self.emit_vector_unary(*op, sub, ty, dst);
+            }
+            TypedExprKind::VectorSplat(scalar) => {
+                self.emit_vector_splat(scalar, ty, dst);
+            }
+            TypedExprKind::VectorSwizzle { base, lanes } => {
+                self.emit_vector_swizzle(base, lanes, ty, dst);
+            }
+            TypedExprKind::VectorSwizzleAssign { base, lanes, rhs } => {
+                self.emit_vector_swizzle_assign(base, lanes, rhs, ty, dst);
+            }
             TypedExprKind::Cast {
                 expr: sub,
                 from,
                 to,
             } if self.m.typed.types.is_int128(*to) => {
-                self.emit_cast_to_i128(sub, *from, dst);
+                self.emit_cast_to_i128(sub, *from, *to, dst);
+            }
+            TypedExprKind::Cast {
+                expr: sub,
+                from,
+                to,
+            } if self.m.typed.types.is_vector(*from) && self.m.typed.types.is_vector(*to) => {
+                self.emit_vector_cast(sub, *from, *to, dst);
+            }
+            TypedExprKind::Cast {
+                expr: sub,
+                from,
+                to,
+            } if self.m.typed.types.is_aggregate(*from) && self.m.typed.types.is_aggregate(*to) => {
+                let src = self.emit_aggregate_addr(sub);
+                let copy_sz = sz.min(self.m.typed.types.size_of(*from) as i64);
+                if copy_sz > 0 {
+                    self.b.mcpy(dst, src, copy_sz, al);
+                }
             }
             TypedExprKind::Ternary {
                 cond,
@@ -533,7 +583,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.binop(BinOp::Add, ptr, off)
     }
 
-    fn emit_load_scalar(&mut self, addr: ValueId, ty: TypeId) -> ValueId {
+    pub(crate) fn emit_load_scalar(&mut self, addr: ValueId, ty: TypeId) -> ValueId {
         let lk = load_kind_for(&self.m.typed.types, ty);
         let v = self.b.load(addr, lk);
         if self.m.typed.types.float_bits(ty) == Some(32) {
@@ -568,6 +618,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             ConstVal::String(b) => {
                 let off = self.m.intern_bytes(b, true);
+                self.b.imm_data(off)
+            }
+            ConstVal::Bytes(b) => {
+                let off = self.m.alloc_data(b, 8, true);
                 self.b.imm_data(off)
             }
         }
@@ -653,9 +707,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.m.typed.types.is_int128(lhs.ty) {
             return self.emit_i128_cmp(op, lhs, rhs);
         }
+        if self.m.typed.types.is_vector(lhs.ty) {
+            return self.emit_vector_cmp(op, lhs, rhs);
+        }
         let lv = self.emit_scalar_expr(lhs);
         let rv = self.emit_scalar_expr(rhs);
-        let op_ty = lhs.ty;
+        self.emit_scalar_binop_vals(op, lv, rv, lhs.ty, res_ty)
+    }
+
+    pub(crate) fn emit_scalar_binop_vals(
+        &mut self,
+        op: BinaryOp,
+        lv: ValueId,
+        rv: ValueId,
+        op_ty: TypeId,
+        res_ty: TypeId,
+    ) -> ValueId {
         if let Some(fb) = self.m.typed.types.float_bits(op_ty) {
             let bop = match op {
                 BinaryOp::Add => BinOp::Fadd,
@@ -791,19 +858,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 
     fn emit_cast(&mut self, sub: &TypedExpr, from: TypeId, to: TypeId) -> ValueId {
         if self.m.typed.types.is_int128(from) {
+            if self.m.typed.types.is_float(to) {
+                return self.emit_cast_from_i128_to_fp(sub, from, to);
+            }
             let addr = self.emit_aggregate_addr(sub);
             let lo = self.b.load(addr, LoadKind::I64);
-            if self.m.typed.types.is_float(to) {
-                let d = self.b.fp_cast(FpCastKind::IntToFp, lo);
-                return if self.m.typed.types.float_bits(to) == Some(32) {
-                    self.b.fp_narrow_to_f32(d)
-                } else {
-                    d
-                };
-            }
             return self.truncate_to_type(lo, to);
         }
         let v = self.emit_scalar_expr(sub);
+        self.emit_scalar_cast_val(v, from, to)
+    }
+
+    pub(crate) fn emit_scalar_cast_val(&mut self, v: ValueId, from: TypeId, to: TypeId) -> ValueId {
         let uf = self.m.typed.types.underlying_repr(from);
         let ut = self.m.typed.types.underlying_repr(to);
         if uf == ut {
@@ -855,7 +921,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.truncate_to_type(v, ut)
     }
 
-    fn truncate_to_type(&mut self, v: ValueId, ty: TypeId) -> ValueId {
+    pub(crate) fn truncate_to_type(&mut self, v: ValueId, ty: TypeId) -> ValueId {
         match self.m.typed.types.int_info(ty) {
             Some((8, true)) => self.b.extend(v, LoadKind::I8),
             Some((8, false)) => self.b.extend(v, LoadKind::U8),
@@ -938,30 +1004,28 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         ret_ty: TypeId,
         out_dst: Option<ValueId>,
     ) -> ValueId {
-        match callee {
+        enum CallDispatch {
+            Direct(usize),
+            ExternLibc(i64),
+            Indirect(ValueId),
+        }
+
+        let (dispatch, param_tys, is_variadic): (CallDispatch, Vec<TypeId>, bool) = match callee {
             Callee::Direct(fid) => {
                 let pc = self.m.fn_ent_pcs[fid];
-                let abi = self.m.fn_abis[fid].clone();
-                let (mut call_args, out_slot) = self.prepare_call_args(&abi, args, ret_ty, out_dst);
-                let fixed = call_args.len();
-                let res = self.b.call(
-                    pc,
-                    core::mem::take(&mut call_args),
-                    fixed,
-                    abi.ret_is_fp,
-                    abi.fp_mask.clone(),
-                    CallConv::Target,
-                );
-                self.b.set_call_arg_widths(res, abi.widths);
-                self.b.set_call_low_word_args(res, abi.low_word_mask);
-                if let Some(os) = out_slot {
-                    self.b.set_call_out_slot(res, os);
-                }
-                if abi.ret_is_f32 {
-                    self.b.mark_f32(res)
-                } else {
-                    res
-                }
+                let f = self
+                    .m
+                    .typed
+                    .fns
+                    .iter()
+                    .find(|f| f.id == *fid)
+                    .expect("direct fn");
+                let ptys = f
+                    .params
+                    .iter()
+                    .map(|lid| f.locals[lid.0 as usize].ty)
+                    .collect();
+                (CallDispatch::Direct(pc), ptys, false)
             }
             Callee::Extern(fid) => {
                 let ef = self
@@ -972,122 +1036,486 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     .find(|e| e.id == *fid)
                     .expect("extern fn")
                     .clone();
-                let mut call_args = Vec::new();
-                let mut fp_mask = FpMask::EMPTY;
-                let mut widths = crate::c5::ir::ArgWidths::default();
-                for (i, a) in args.iter().enumerate() {
-                    let v = if self.m.typed.types.is_aggregate(a.ty) {
-                        self.emit_aggregate_addr(a)
-                    } else {
-                        let mut sv = self.emit_scalar_expr(a);
-                        // C variadic default argument promotion: float -> double.
-                        if ef.is_variadic
-                            && i >= ef.params.len()
-                            && self.m.typed.types.float_bits(a.ty) == Some(32)
-                        {
-                            sv = self.b.fp_widen_to_f64(sv);
-                            fp_mask.set(i);
-                            widths.set(i, 8);
-                        } else if let Some(fb) = self.m.typed.types.float_bits(a.ty) {
-                            fp_mask.set(i);
-                            widths.set(i, u32::from(fb / 8));
-                        } else {
-                            widths.set(i, self.m.typed.types.size_of(a.ty).clamp(1, 8) as u32);
-                        }
-                        sv
-                    };
-                    call_args.push(v);
-                }
-                let ret_is_fp = self.m.typed.types.is_float(ret_ty);
-                let ret_is_f32 = self.m.typed.types.float_bits(ret_ty) == Some(32);
-                let res = if let Some(&placeholder_pc) = self.m.extern_fn_pcs.get(fid) {
-                    let fixed = if ef.is_variadic {
-                        ef.params.len()
-                    } else {
-                        call_args.len()
-                    };
-                    let r = self.b.call(
-                        placeholder_pc,
-                        call_args,
-                        fixed,
-                        ret_is_fp,
-                        fp_mask,
-                        CallConv::Target,
-                    );
-                    self.b.set_call_arg_widths(r, widths);
-                    r
+                let d = if let Some(&placeholder_pc) = self.m.extern_fn_pcs.get(fid) {
+                    CallDispatch::Direct(placeholder_pc)
                 } else {
-                    let bidx = self.m.binding_map[&ef.link_name];
-                    let r = self.b.call_ext(bidx, call_args, fp_mask, ret_is_fp);
-                    self.b.set_call_arg_widths(r, widths);
-                    r
+                    CallDispatch::ExternLibc(self.m.binding_map[&ef.link_name])
                 };
-                if ret_is_f32 {
-                    self.b.mark_f32(res)
-                } else {
-                    res
-                }
+                (d, ef.params, ef.is_variadic)
             }
             Callee::Indirect(fptr) => {
                 let target = self.emit_scalar_expr(fptr);
-                let param_tys = match &self.m.typed.types.get(fptr.ty).kind {
-                    TypeKind::FnPtr { params, .. } => params.clone(),
-                    _ => args.iter().map(|a| a.ty).collect(),
+                let (ptys, variadic) = match &self.m.typed.types.get(fptr.ty).kind {
+                    TypeKind::FnPtr {
+                        params, variadic, ..
+                    } => (params.clone(), *variadic),
+                    _ => (args.iter().map(|a| a.ty).collect(), false),
                 };
-                let abi = compute_abi_sig(&self.m.typed.types, &param_tys, ret_ty);
-                let (call_args, out_slot) = self.prepare_call_args(&abi, args, ret_ty, out_dst);
-                let fixed = call_args.len();
-                let res = self.b.call_indirect(
-                    target,
-                    call_args,
-                    false,
-                    fixed,
-                    abi.ret_is_fp,
-                    abi.fp_mask.clone(),
-                    CallConv::Target,
-                );
-                self.b.set_call_arg_widths(res, abi.widths);
-                self.b.set_call_low_word_args(res, abi.low_word_mask);
-                if let Some(os) = out_slot {
-                    self.b.set_call_out_slot(res, os);
-                }
-                if abi.ret_is_f32 {
-                    self.b.mark_f32(res)
-                } else {
-                    res
-                }
+                (CallDispatch::Indirect(target), ptys, variadic)
             }
+        };
+
+        let ret_abi = c3_return_abi(&self.m.typed.types, self.m.target, ret_ty);
+        let ret_is_fp =
+            matches!(ret_abi, C3ReturnAbi::Scalar) && self.m.typed.types.is_float(ret_ty);
+        let ret_is_f32 = matches!(ret_abi, C3ReturnAbi::Scalar)
+            && self.m.typed.types.float_bits(ret_ty) == Some(32);
+
+        let mut call_args = Vec::new();
+        let mut fp_mask = FpMask::EMPTY;
+        let mut widths = ArgWidths::default();
+        let mut low_word_mask = 0u64;
+        let mut arg_aggs: Vec<Option<u32>> = Vec::new();
+        let mut ret_slot: Option<i64> = None;
+        let mut ret_agg_idx: Option<u32> = None;
+
+        if ret_abi.is_out_ptr() {
+            let sz = self.m.typed.types.size_of(ret_ty).max(1) as i64;
+            let al = self.m.typed.types.align_of(ret_ty).max(1) as i64;
+            let slot = self.b.alloc_synthetic_struct(sz, al);
+            ret_slot = Some(slot);
+            widths.set(0, 8);
+            call_args.push(self.b.local_addr(slot));
+        } else if let Some(desc) = ret_abi.agg_desc() {
+            let ridx = self.b.intern_agg_desc(desc.clone());
+            let slot = self
+                .b
+                .alloc_synthetic_struct(desc.size.max(1) as i64, desc.align.max(1) as i64);
+            ret_agg_idx = Some(ridx);
+            ret_slot = Some(slot);
+        }
+
+        let shift = usize::from(ret_abi.is_out_ptr());
+        let fixed_declared = param_tys.len();
+        for (i, a) in args.iter().enumerate() {
+            let arg_pos = shift + i;
+            let is_vararg = is_variadic && i >= fixed_declared;
+            let expected_ty = param_tys.get(i).copied().unwrap_or(a.ty);
+            if self.m.typed.types.is_aggregate(expected_ty) {
+                let mut addr = self.emit_aggregate_addr(a);
+                widths.set(arg_pos, 8);
+                if c3_passes_by_reference(
+                    &self.m.typed.types,
+                    self.m.target,
+                    expected_ty,
+                    is_vararg,
+                ) {
+                    let sz = self.m.typed.types.size_of(expected_ty) as i64;
+                    let al = self.m.typed.types.align_of(expected_ty).max(1) as i64;
+                    let copy_al = if self.m.target == Target::WindowsX64 {
+                        al.max(16)
+                    } else {
+                        al
+                    };
+                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
+                    let cdst = self.b.local_addr(cslot);
+                    if sz > 0 {
+                        self.b.mcpy(cdst, addr, sz, al as u32);
+                    }
+                    addr = cdst;
+                } else if let Some(desc) =
+                    c3_param_agg_desc(&self.m.typed.types, self.m.target, expected_ty)
+                {
+                    let d_idx = self.b.intern_agg_desc(desc);
+                    if arg_aggs.len() <= arg_pos {
+                        arg_aggs.resize(arg_pos + 1, None);
+                    }
+                    arg_aggs[arg_pos] = Some(d_idx);
+                }
+                call_args.push(addr);
+            } else {
+                let mut sv = self.emit_scalar_expr(a);
+                if is_vararg && self.m.typed.types.float_bits(a.ty) == Some(32) {
+                    sv = self.b.fp_widen_to_f64(sv);
+                    fp_mask.set(arg_pos);
+                    widths.set(arg_pos, 8);
+                } else if let Some(fb) = self.m.typed.types.float_bits(expected_ty) {
+                    fp_mask.set(arg_pos);
+                    widths.set(arg_pos, u32::from(fb / 8));
+                } else {
+                    let bytes = self.m.typed.types.size_of(expected_ty).clamp(1, 8) as u32;
+                    widths.set(arg_pos, bytes);
+                    if !is_vararg && bytes <= 4 && arg_pos < 64 {
+                        low_word_mask |= 1u64 << arg_pos;
+                    }
+                }
+                call_args.push(sv);
+            }
+        }
+
+        let total_args = call_args.len();
+        let fixed = shift
+            + if is_variadic {
+                fixed_declared.min(args.len())
+            } else {
+                args.len()
+            };
+        let call_fp_mask = if is_variadic && self.m.target.abi().win_arm64_variadic() {
+            FpMask::EMPTY
+        } else {
+            fp_mask
+        };
+
+        let res = match dispatch {
+            CallDispatch::Direct(pc) => self.b.call(
+                pc,
+                call_args,
+                fixed,
+                ret_is_fp,
+                call_fp_mask,
+                CallConv::Target,
+            ),
+            CallDispatch::ExternLibc(bidx) => {
+                self.b.call_ext(bidx, call_args, call_fp_mask, ret_is_fp)
+            }
+            CallDispatch::Indirect(target) => self.b.call_indirect(
+                target,
+                call_args,
+                is_variadic,
+                fixed,
+                ret_is_fp,
+                call_fp_mask,
+                CallConv::Target,
+            ),
+        };
+        self.b.set_call_arg_widths(res, widths);
+        if low_word_mask != 0 {
+            self.b.set_call_low_word_args(res, low_word_mask);
+        }
+        if !arg_aggs.is_empty() {
+            if arg_aggs.len() < total_args {
+                arg_aggs.resize(total_args, None);
+            }
+            self.b.set_call_arg_aggs(res, arg_aggs);
+        }
+        if let (Some(ridx), Some(rslot)) = (ret_agg_idx, ret_slot) {
+            self.b.set_call_ret_agg(res, ridx, rslot);
+        } else if let Some(oslot) = ret_slot {
+            self.b.set_call_out_slot(res, oslot);
+        }
+
+        if let Some(rslot) = ret_slot {
+            let raddr = self.b.local_addr(rslot);
+            if let Some(dst) = out_dst {
+                let sz = self.m.typed.types.size_of(ret_ty) as i64;
+                let al = self.m.typed.types.align_of(ret_ty).max(1) as u32;
+                if sz > 0 {
+                    self.b.mcpy(dst, raddr, sz, al);
+                }
+                dst
+            } else {
+                raddr
+            }
+        } else if ret_is_f32 {
+            self.b.mark_f32(res)
+        } else {
+            res
         }
     }
 
-    fn prepare_call_args(
+    fn emit_interface_call(
         &mut self,
-        abi: &super::AbiSig,
+        receiver: &TypedExpr,
         args: &[TypedExpr],
+        targets: &[(u64, crate::c3c::hir::FnId)],
+        is_optional: bool,
         ret_ty: TypeId,
         out_dst: Option<ValueId>,
-    ) -> (Vec<ValueId>, Option<i64>) {
-        let mut vals = Vec::new();
-        let mut out_slot = None;
-        if abi.ret_out_ptr {
+    ) -> ValueId {
+        let recv_addr = self.emit_aggregate_addr(receiver);
+        let self_ptr = self.b.load(recv_addr, LoadKind::I64);
+        let tid_addr = self.b.binop_imm(BinOp::Add, recv_addr, 8);
+        let tid = self.b.load(tid_addr, LoadKind::I64);
+        let ptr_slot = self.b.alloc_synthetic_local();
+        let tid_slot = self.b.alloc_synthetic_local();
+        self.b.store_local(ptr_slot, self_ptr, StoreKind::I64);
+        self.b.store_local(tid_slot, tid, StoreKind::I64);
+
+        // Evaluate arguments once into temp slots so dispatch branches never re-evaluate them.
+        let mut arg_slots: Vec<(i64, TypeId, bool)> = Vec::with_capacity(args.len());
+        for a in args {
+            if self.m.typed.types.is_aggregate(a.ty) {
+                let sz = self.m.typed.types.size_of(a.ty).max(1) as i64;
+                let al = self.m.typed.types.align_of(a.ty).max(1) as i64;
+                let slot = self.b.alloc_synthetic_struct(sz, al);
+                let dst = self.b.local_addr(slot);
+                self.emit_store_expr_to_addr(a, dst, a.ty);
+                arg_slots.push((slot, a.ty, true));
+            } else {
+                let v = self.emit_scalar_expr(a);
+                let slot = self.b.alloc_synthetic_local();
+                let sk = store_kind_for(&self.m.typed.types, a.ty);
+                self.b.store_local(slot, v, sk);
+                arg_slots.push((slot, a.ty, false));
+            }
+        }
+
+        let ret_is_agg = ret_ty != TypeId::VOID && self.m.typed.types.is_aggregate(ret_ty);
+        let agg_out_dst = if ret_is_agg {
             if let Some(d) = out_dst {
-                vals.push(d);
+                Some(d)
             } else {
                 let sz = self.m.typed.types.size_of(ret_ty).max(1) as i64;
                 let al = self.m.typed.types.align_of(ret_ty).max(1) as i64;
                 let slot = self.b.alloc_synthetic_struct(sz, al);
-                out_slot = Some(slot);
-                vals.push(self.b.local_addr(slot));
+                Some(self.b.local_addr(slot))
             }
+        } else {
+            None
+        };
+        let scalar_ret_slot = if ret_ty != TypeId::VOID && !ret_is_agg {
+            let slot = self.b.alloc_synthetic_local();
+            let z = self.emit_zero_scalar(ret_ty);
+            let sk = store_kind_for(&self.m.typed.types, ret_ty);
+            self.b.store_local(slot, z, sk);
+            Some(slot)
+        } else {
+            None
+        };
+
+        let done_bb = self.b.new_block();
+        for &(concrete_tid, fid) in targets {
+            let tv = self.b.load_local(tid_slot, LoadKind::I64);
+            let cmp = self.b.binop_imm(BinOp::Eq, tv, concrete_tid as i64);
+            let hit_bb = self.b.new_block();
+            let next_bb = self.b.new_block();
+            self.b.branch_nonzero(cmp, hit_bb, next_bb);
+            self.b.switch_to(hit_bb);
+            let sp = self.b.load_local(ptr_slot, LoadKind::I64);
+            let r = self.emit_direct_interface_target(fid, sp, &arg_slots, ret_ty, agg_out_dst);
+            if let Some(rslot) = scalar_ret_slot {
+                let sk = store_kind_for(&self.m.typed.types, ret_ty);
+                self.b.store_local(rslot, r, sk);
+            }
+            self.b.jmp(done_bb);
+            self.b.switch_to(next_bb);
         }
-        for a in args {
-            if self.m.typed.types.is_aggregate(a.ty) {
-                vals.push(self.emit_aggregate_addr(a));
+
+        if is_optional {
+            if let Some(d) = agg_out_dst {
+                let sz = self.m.typed.types.size_of(ret_ty) as i64;
+                let al = self.m.typed.types.align_of(ret_ty).max(1) as u32;
+                if sz > 0 {
+                    self.b.mzero(d, sz, al);
+                }
+            }
+            self.b.jmp(done_bb);
+        } else {
+            self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+            self.b.unreachable();
+        }
+        self.b.switch_to(done_bb);
+
+        if let Some(d) = agg_out_dst {
+            d
+        } else if let Some(rslot) = scalar_ret_slot {
+            let lk = load_kind_for(&self.m.typed.types, ret_ty);
+            let v = self.b.load_local(rslot, lk);
+            if self.m.typed.types.float_bits(ret_ty) == Some(32) {
+                self.b.mark_f32(v)
             } else {
-                vals.push(self.emit_scalar_expr(a));
+                v
+            }
+        } else {
+            self.b.imm(0)
+        }
+    }
+
+    fn emit_direct_interface_target(
+        &mut self,
+        fid: crate::c3c::hir::FnId,
+        self_ptr: ValueId,
+        arg_slots: &[(i64, TypeId, bool)],
+        ret_ty: TypeId,
+        out_dst: Option<ValueId>,
+    ) -> ValueId {
+        let pc = self.m.fn_ent_pcs[&fid];
+        let param_tys: Vec<TypeId> = self
+            .m
+            .typed
+            .fns
+            .iter()
+            .find(|f| f.id == fid)
+            .map(|f| {
+                f.params
+                    .iter()
+                    .map(|lid| f.locals[lid.0 as usize].ty)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let ret_abi = c3_return_abi(&self.m.typed.types, self.m.target, ret_ty);
+        let ret_is_fp =
+            matches!(ret_abi, C3ReturnAbi::Scalar) && self.m.typed.types.is_float(ret_ty);
+        let ret_is_f32 = matches!(ret_abi, C3ReturnAbi::Scalar)
+            && self.m.typed.types.float_bits(ret_ty) == Some(32);
+
+        let mut call_args = Vec::new();
+        let mut fp_mask = FpMask::EMPTY;
+        let mut widths = ArgWidths::default();
+        let mut low_word_mask = 0u64;
+        let mut arg_aggs: Vec<Option<u32>> = Vec::new();
+        let mut ret_slot: Option<i64> = None;
+        let mut ret_agg_idx: Option<u32> = None;
+
+        if ret_abi.is_out_ptr() {
+            let sz = self.m.typed.types.size_of(ret_ty).max(1) as i64;
+            let al = self.m.typed.types.align_of(ret_ty).max(1) as i64;
+            let slot = self.b.alloc_synthetic_struct(sz, al);
+            ret_slot = Some(slot);
+            widths.set(0, 8);
+            call_args.push(self.b.local_addr(slot));
+        } else if let Some(desc) = ret_abi.agg_desc() {
+            let ridx = self.b.intern_agg_desc(desc.clone());
+            let slot = self
+                .b
+                .alloc_synthetic_struct(desc.size.max(1) as i64, desc.align.max(1) as i64);
+            ret_agg_idx = Some(ridx);
+            ret_slot = Some(slot);
+        }
+
+        let shift = usize::from(ret_abi.is_out_ptr());
+
+        // Param 0: `self` (either `&self` pointer or `self` by value).
+        if let Some(&p0_ty) = param_tys.first() {
+            let arg_pos = shift;
+            if self.m.typed.types.is_aggregate(p0_ty) {
+                let mut addr = self_ptr;
+                widths.set(arg_pos, 8);
+                if c3_passes_by_reference(&self.m.typed.types, self.m.target, p0_ty, false) {
+                    let sz = self.m.typed.types.size_of(p0_ty) as i64;
+                    let al = self.m.typed.types.align_of(p0_ty).max(1) as i64;
+                    let copy_al = if self.m.target == Target::WindowsX64 {
+                        al.max(16)
+                    } else {
+                        al
+                    };
+                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
+                    let cdst = self.b.local_addr(cslot);
+                    if sz > 0 {
+                        self.b.mcpy(cdst, addr, sz, al as u32);
+                    }
+                    addr = cdst;
+                } else if let Some(desc) =
+                    c3_param_agg_desc(&self.m.typed.types, self.m.target, p0_ty)
+                {
+                    let d_idx = self.b.intern_agg_desc(desc);
+                    arg_aggs.resize(arg_pos + 1, None);
+                    arg_aggs[arg_pos] = Some(d_idx);
+                }
+                call_args.push(addr);
+            } else if self.m.typed.types.is_ptr(p0_ty) {
+                widths.set(arg_pos, 8);
+                call_args.push(self_ptr);
+            } else {
+                let sv = self.emit_load_scalar(self_ptr, p0_ty);
+                if let Some(fb) = self.m.typed.types.float_bits(p0_ty) {
+                    fp_mask.set(arg_pos);
+                    widths.set(arg_pos, u32::from(fb / 8));
+                } else {
+                    let bytes = self.m.typed.types.size_of(p0_ty).clamp(1, 8) as u32;
+                    widths.set(arg_pos, bytes);
+                    if bytes <= 4 && arg_pos < 64 {
+                        low_word_mask |= 1u64 << arg_pos;
+                    }
+                }
+                call_args.push(sv);
             }
         }
-        (vals, out_slot)
+
+        // Remaining method arguments.
+        for (i, &(slot, aty, is_agg)) in arg_slots.iter().enumerate() {
+            let arg_pos = shift + 1 + i;
+            let expected_ty = param_tys.get(i + 1).copied().unwrap_or(aty);
+            if is_agg || self.m.typed.types.is_aggregate(expected_ty) {
+                let mut addr = self.b.local_addr(slot);
+                widths.set(arg_pos, 8);
+                if c3_passes_by_reference(&self.m.typed.types, self.m.target, expected_ty, false) {
+                    let sz = self.m.typed.types.size_of(expected_ty) as i64;
+                    let al = self.m.typed.types.align_of(expected_ty).max(1) as i64;
+                    let copy_al = if self.m.target == Target::WindowsX64 {
+                        al.max(16)
+                    } else {
+                        al
+                    };
+                    let cslot = self.b.alloc_synthetic_struct(sz.max(1), copy_al);
+                    let cdst = self.b.local_addr(cslot);
+                    if sz > 0 {
+                        self.b.mcpy(cdst, addr, sz, al as u32);
+                    }
+                    addr = cdst;
+                } else if let Some(desc) =
+                    c3_param_agg_desc(&self.m.typed.types, self.m.target, expected_ty)
+                {
+                    let d_idx = self.b.intern_agg_desc(desc);
+                    if arg_aggs.len() <= arg_pos {
+                        arg_aggs.resize(arg_pos + 1, None);
+                    }
+                    arg_aggs[arg_pos] = Some(d_idx);
+                }
+                call_args.push(addr);
+            } else {
+                let lk = load_kind_for(&self.m.typed.types, expected_ty);
+                let mut sv = self.b.load_local(slot, lk);
+                if let Some(fb) = self.m.typed.types.float_bits(expected_ty) {
+                    if fb == 32 {
+                        sv = self.b.mark_f32(sv);
+                    }
+                    fp_mask.set(arg_pos);
+                    widths.set(arg_pos, u32::from(fb / 8));
+                } else {
+                    let bytes = self.m.typed.types.size_of(expected_ty).clamp(1, 8) as u32;
+                    widths.set(arg_pos, bytes);
+                    if bytes <= 4 && arg_pos < 64 {
+                        low_word_mask |= 1u64 << arg_pos;
+                    }
+                }
+                call_args.push(sv);
+            }
+        }
+
+        let total_args = call_args.len();
+        let res = self.b.call(
+            pc,
+            call_args,
+            total_args,
+            ret_is_fp,
+            fp_mask,
+            CallConv::Target,
+        );
+        self.b.set_call_arg_widths(res, widths);
+        if low_word_mask != 0 {
+            self.b.set_call_low_word_args(res, low_word_mask);
+        }
+        if !arg_aggs.is_empty() {
+            if arg_aggs.len() < total_args {
+                arg_aggs.resize(total_args, None);
+            }
+            self.b.set_call_arg_aggs(res, arg_aggs);
+        }
+        if let (Some(ridx), Some(rslot)) = (ret_agg_idx, ret_slot) {
+            self.b.set_call_ret_agg(res, ridx, rslot);
+        } else if let Some(oslot) = ret_slot {
+            self.b.set_call_out_slot(res, oslot);
+        }
+
+        if let Some(rslot) = ret_slot {
+            let raddr = self.b.local_addr(rslot);
+            if let Some(dst) = out_dst {
+                let sz = self.m.typed.types.size_of(ret_ty) as i64;
+                let al = self.m.typed.types.align_of(ret_ty).max(1) as u32;
+                if sz > 0 {
+                    self.b.mcpy(dst, raddr, sz, al);
+                }
+                dst
+            } else {
+                raddr
+            }
+        } else if ret_is_f32 {
+            self.b.mark_f32(res)
+        } else {
+            res
+        }
     }
 
     fn emit_rethrow_scalar(&mut self, opt: &TypedExpr, inner_ty: TypeId) -> ValueId {
@@ -1282,165 +1710,42 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypeKind::Enum(e) => e.variants.clone(),
             _ => return,
         };
+        let sz = self.m.typed.types.size_of(res_ty) as i64;
+        let al = self.m.typed.types.align_of(res_ty).max(1) as usize;
         let done_bb = self.b.new_block();
         for v in &variants {
-            if let Some(ConstVal::String(bytes)) = v.assoc_values.get(assoc_idx) {
-                let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
-                let hit = self.b.new_block();
-                let next = self.b.new_block();
-                self.b.branch_nonzero(cmp, hit, next);
-                self.b.switch_to(hit);
-                let off = self.m.intern_bytes(bytes, true);
-                let ptr = self.b.imm_data(off);
-                let len = self.b.imm(bytes.len() as i64);
-                self.b.store(dst, ptr, StoreKind::I64);
-                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
-                self.b.store(laddr, len, StoreKind::I64);
-                self.b.jmp(done_bb);
-                self.b.switch_to(next);
+            match v.assoc_values.get(assoc_idx) {
+                Some(ConstVal::String(bytes)) => {
+                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+                    let hit = self.b.new_block();
+                    let next = self.b.new_block();
+                    self.b.branch_nonzero(cmp, hit, next);
+                    self.b.switch_to(hit);
+                    let off = self.m.intern_bytes(bytes, true);
+                    let ptr = self.b.imm_data(off);
+                    let len = self.b.imm(bytes.len() as i64);
+                    self.b.store(dst, ptr, StoreKind::I64);
+                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                    self.b.store(laddr, len, StoreKind::I64);
+                    self.b.jmp(done_bb);
+                    self.b.switch_to(next);
+                }
+                Some(ConstVal::Bytes(bytes)) => {
+                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+                    let hit = self.b.new_block();
+                    let next = self.b.new_block();
+                    self.b.branch_nonzero(cmp, hit, next);
+                    self.b.switch_to(hit);
+                    let off = self.m.alloc_data(bytes, al, true);
+                    let ptr = self.b.imm_data(off);
+                    self.b.mcpy(dst, ptr, sz, al as u32);
+                    self.b.jmp(done_bb);
+                    self.b.switch_to(next);
+                }
+                _ => {}
             }
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
-        let _ = res_ty;
-    }
-
-    // ---- 128-bit integer lowering (`{ lo: u64, hi: u64 }`) ----
-
-    fn load_i128(&mut self, expr: &TypedExpr) -> (ValueId, ValueId) {
-        let addr = self.emit_aggregate_addr(expr);
-        let lo = self.b.load(addr, LoadKind::I64);
-        let hi_addr = self.b.binop_imm(BinOp::Add, addr, 8);
-        let hi = self.b.load(hi_addr, LoadKind::I64);
-        (lo, hi)
-    }
-
-    fn store_i128(&mut self, dst: ValueId, lo: ValueId, hi: ValueId) {
-        self.b.store(dst, lo, StoreKind::I64);
-        let hi_addr = self.b.binop_imm(BinOp::Add, dst, 8);
-        self.b.store(hi_addr, hi, StoreKind::I64);
-    }
-
-    fn emit_cast_to_i128(&mut self, sub: &TypedExpr, from: TypeId, dst: ValueId) {
-        if self.m.typed.types.is_int128(from) {
-            let (lo, hi) = self.load_i128(sub);
-            self.store_i128(dst, lo, hi);
-            return;
-        }
-        let v = self.emit_scalar_expr(sub);
-        let signed = self.m.typed.types.int_info(from).is_some_and(|(_, s)| s);
-        let hi = if signed {
-            self.b.binop_imm(BinOp::Shr, v, 63)
-        } else {
-            self.b.imm(0)
-        };
-        self.store_i128(dst, v, hi);
-    }
-
-    fn emit_i128_unary(&mut self, op: TypedUnaryOp, sub: &TypedExpr, dst: ValueId) {
-        let (lo, hi) = self.load_i128(sub);
-        match op {
-            TypedUnaryOp::BitNot => {
-                let nlo = self.b.binop_imm(BinOp::Xor, lo, -1);
-                let nhi = self.b.binop_imm(BinOp::Xor, hi, -1);
-                self.store_i128(dst, nlo, nhi);
-            }
-            TypedUnaryOp::Neg => {
-                let zero = self.b.imm(0);
-                let nlo = self.b.binop(BinOp::Sub, zero, lo);
-                let borrow = self.b.binop_imm(BinOp::Ne, lo, 0);
-                let t = self.b.binop(BinOp::Sub, zero, hi);
-                let nhi = self.b.binop(BinOp::Sub, t, borrow);
-                self.store_i128(dst, nlo, nhi);
-            }
-            TypedUnaryOp::LogNot => self.store_i128(dst, lo, hi),
-        }
-    }
-
-    fn emit_i128_binop(
-        &mut self,
-        op: BinaryOp,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
-        _ty: TypeId,
-        dst: ValueId,
-    ) {
-        let (alo, ahi) = self.load_i128(lhs);
-        let (blo, bhi) = self.load_i128(rhs);
-        let (rlo, rhi) = match op {
-            BinaryOp::Add => {
-                let lo = self.b.binop(BinOp::Add, alo, blo);
-                let carry = self.b.binop(BinOp::Ult, lo, alo);
-                let s = self.b.binop(BinOp::Add, ahi, bhi);
-                let hi = self.b.binop(BinOp::Add, s, carry);
-                (lo, hi)
-            }
-            BinaryOp::Sub => {
-                let lo = self.b.binop(BinOp::Sub, alo, blo);
-                let borrow = self.b.binop(BinOp::Ult, alo, blo);
-                let s = self.b.binop(BinOp::Sub, ahi, bhi);
-                let hi = self.b.binop(BinOp::Sub, s, borrow);
-                (lo, hi)
-            }
-            BinaryOp::Mul => {
-                let lo = self.b.binop(BinOp::Mul, alo, blo);
-                let mh = self.b.binop(BinOp::Mulhu, alo, blo);
-                let c1 = self.b.binop(BinOp::Mul, alo, bhi);
-                let c2 = self.b.binop(BinOp::Mul, ahi, blo);
-                let t = self.b.binop(BinOp::Add, mh, c1);
-                let hi = self.b.binop(BinOp::Add, t, c2);
-                (lo, hi)
-            }
-            BinaryOp::BitAnd => (
-                self.b.binop(BinOp::And, alo, blo),
-                self.b.binop(BinOp::And, ahi, bhi),
-            ),
-            BinaryOp::BitOr => (
-                self.b.binop(BinOp::Or, alo, blo),
-                self.b.binop(BinOp::Or, ahi, bhi),
-            ),
-            BinaryOp::BitXor => (
-                self.b.binop(BinOp::Xor, alo, blo),
-                self.b.binop(BinOp::Xor, ahi, bhi),
-            ),
-            _ => (alo, ahi),
-        };
-        self.store_i128(dst, rlo, rhi);
-    }
-
-    fn emit_i128_cmp(&mut self, op: BinaryOp, lhs: &TypedExpr, rhs: &TypedExpr) -> ValueId {
-        let (alo, ahi) = self.load_i128(lhs);
-        let (blo, bhi) = self.load_i128(rhs);
-        let unsigned = self.m.typed.types.int_info(lhs.ty).is_some_and(|(_, s)| !s);
-        let hi_eq = self.b.binop(BinOp::Eq, ahi, bhi);
-        match op {
-            BinaryOp::Eq => {
-                let lo_eq = self.b.binop(BinOp::Eq, alo, blo);
-                self.b.binop(BinOp::And, hi_eq, lo_eq)
-            }
-            BinaryOp::Ne => {
-                let hi_ne = self.b.binop(BinOp::Ne, ahi, bhi);
-                let lo_ne = self.b.binop(BinOp::Ne, alo, blo);
-                self.b.binop(BinOp::Or, hi_ne, lo_ne)
-            }
-            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                let (hi_strict, lo_op) = match (op, unsigned) {
-                    (BinaryOp::Lt, true) => (BinOp::Ult, BinOp::Ult),
-                    (BinaryOp::Lt, false) => (BinOp::Lt, BinOp::Ult),
-                    (BinaryOp::Le, true) => (BinOp::Ult, BinOp::Ule),
-                    (BinaryOp::Le, false) => (BinOp::Lt, BinOp::Ule),
-                    (BinaryOp::Gt, true) => (BinOp::Ugt, BinOp::Ugt),
-                    (BinaryOp::Gt, false) => (BinOp::Gt, BinOp::Ugt),
-                    (BinaryOp::Ge, true) => (BinOp::Ugt, BinOp::Uge),
-                    (BinaryOp::Ge, false) => (BinOp::Gt, BinOp::Uge),
-                    _ => unreachable!(),
-                };
-                let c_hi = self.b.binop(hi_strict, ahi, bhi);
-                let c_lo = self.b.binop(lo_op, alo, blo);
-                let eq_lo = self.b.binop(BinOp::And, hi_eq, c_lo);
-                self.b.binop(BinOp::Or, c_hi, eq_lo)
-            }
-            _ => self.b.imm(0),
-        }
     }
 }

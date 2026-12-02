@@ -49,6 +49,9 @@ impl Analyzer {
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
             ExprKind::Null => Some(ConstVal::Null),
             ExprKind::Ident(name) => {
+                if let Some(cv) = self.ct_var_env.get(name) {
+                    return Some(cv.clone());
+                }
                 if let Some(cv) = self.generic_const_env.get(name) {
                     return Some(cv.clone());
                 }
@@ -219,13 +222,106 @@ impl Analyzer {
     fn eval_is_defined(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Ident(n) => {
-                self.lookup_const_in_scope(n).is_some()
+                self.ct_var_env.contains_key(n)
+                    || self.lookup_const_in_scope(n).is_some()
                     || self.lookup_type_in_scope(n).is_some()
                     || self.lookup_fn_in_scope(n).is_some()
                     || self.lookup_global_in_scope(n).is_some()
                     || self.lookup_fault_in_scope(n).is_some()
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn eval_ct_iterable(&mut self, expr: &Expr) -> Vec<ConstVal> {
+        match &expr.kind {
+            ExprKind::InitList(elems) => elems
+                .iter()
+                .filter_map(|e| self.eval_const_expr(&e.value))
+                .collect(),
+            ExprKind::VectorLit(elems) => elems
+                .iter()
+                .filter_map(|e| self.eval_const_expr(e))
+                .collect(),
+            ExprKind::StringLit(bytes) | ExprKind::BytesLit(bytes) => bytes
+                .iter()
+                .map(|&b| ConstVal::Int(i128::from(b)))
+                .collect(),
+            ExprKind::TypeProp { ty, prop } => {
+                let tid = self.resolve_type(ty);
+                if let TypeKind::Enum(el) = self.types.get(tid).kind.clone() {
+                    if prop == "values" {
+                        return el.variants.iter().map(|v| ConstVal::Int(v.value)).collect();
+                    }
+                    if prop == "names" {
+                        return el
+                            .variants
+                            .iter()
+                            .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
+                            .collect();
+                    }
+                }
+                Vec::new()
+            }
+            _ => match self.eval_const_expr(expr) {
+                Some(ConstVal::String(bytes)) | Some(ConstVal::Bytes(bytes)) => bytes
+                    .into_iter()
+                    .map(|b| ConstVal::Int(i128::from(b)))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    pub(crate) fn exec_ct_step(&mut self, expr: &Expr) {
+        use crate::c3c::ast::AssignOp;
+        match &expr.kind {
+            ExprKind::Unary { op, expr: sub } => {
+                if let ExprKind::Ident(name) = &sub.kind
+                    && let Some(cur) = self.ct_var_env.get(name).cloned()
+                {
+                    let delta: i128 = match op {
+                        UnaryOp::PreInc | UnaryOp::PostInc => 1,
+                        UnaryOp::PreDec | UnaryOp::PostDec => -1,
+                        _ => return,
+                    };
+                    let next = match cur {
+                        ConstVal::Int(n) => ConstVal::Int(n.wrapping_add(delta)),
+                        ConstVal::Uint(n) => {
+                            ConstVal::Uint((n as i128).wrapping_add(delta) as u128)
+                        }
+                        _ => return,
+                    };
+                    self.ct_var_env.insert(name.clone(), next);
+                }
+            }
+            ExprKind::Assign { op, lhs, rhs } => {
+                if let ExprKind::Ident(name) = &lhs.kind
+                    && let Some(rv) = self.eval_const_expr(rhs)
+                {
+                    if *op == AssignOp::Assign {
+                        self.ct_var_env.insert(name.clone(), rv);
+                    } else if let Some(lv) = self.ct_var_env.get(name).cloned() {
+                        let bin = match op {
+                            AssignOp::AddAssign => BinaryOp::Add,
+                            AssignOp::SubAssign => BinaryOp::Sub,
+                            AssignOp::MulAssign => BinaryOp::Mul,
+                            AssignOp::DivAssign => BinaryOp::Div,
+                            AssignOp::ModAssign => BinaryOp::Mod,
+                            AssignOp::ShlAssign => BinaryOp::Shl,
+                            AssignOp::ShrAssign => BinaryOp::Shr,
+                            AssignOp::BitAndAssign => BinaryOp::BitAnd,
+                            AssignOp::BitOrAssign => BinaryOp::BitOr,
+                            AssignOp::BitXorAssign => BinaryOp::BitXor,
+                            AssignOp::Assign => unreachable!(),
+                        };
+                        if let Some(nv) = eval_const_binop(bin, lv, rv) {
+                            self.ct_var_env.insert(name.clone(), nv);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -300,7 +396,7 @@ impl Analyzer {
             }
             ConstVal::Float(_) => TypeId::DOUBLE,
             ConstVal::Bool(_) => TypeId::BOOL,
-            ConstVal::String(_) => TypeId::STRING,
+            ConstVal::String(_) | ConstVal::Bytes(_) => TypeId::STRING,
             ConstVal::Null => TypeId::VOID_PTR,
             ConstVal::Fault(_) => TypeId::FAULT,
             ConstVal::Typeid(_) => TypeId::TYPEID,
@@ -325,18 +421,108 @@ impl Analyzer {
             }
             (TypeKind::Float { bits: 64 }, ConstVal::Float(f)) => Some(f.to_le_bytes().to_vec()),
             (TypeKind::Ptr(_), ConstVal::Null) => Some(alloc::vec![0u8; 8]),
+            (_, ConstVal::Bytes(b)) => {
+                let mut out = alloc::vec![0u8; sz];
+                let n = b.len().min(sz);
+                out[..n].copy_from_slice(&b[..n]);
+                Some(out)
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate a constant expression into packed bytes for an aggregate type
+    /// (struct, union, array, vector) or scalar `ConstVal` for enum associated
+    /// values and static initializers.
+    pub(crate) fn eval_const_for_type(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
+        let ut = self.types.underlying_repr(ty);
+        match &expr.kind {
+            ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
+                self.eval_const_init_bytes(elems, ut).map(ConstVal::Bytes)
+            }
+            ExprKind::VectorLit(elems) => {
+                let init_elems: Vec<crate::c3c::ast::InitElem> = elems
+                    .iter()
+                    .map(|e| crate::c3c::ast::InitElem {
+                        designator: None,
+                        value: e.clone(),
+                        span: e.span,
+                    })
+                    .collect();
+                self.eval_const_init_bytes(&init_elems, ut)
+                    .map(ConstVal::Bytes)
+            }
+            _ => self.eval_const_expr(expr),
+        }
+    }
+
+    fn eval_const_init_bytes(
+        &mut self,
+        elems: &[crate::c3c::ast::InitElem],
+        ty: TypeId,
+    ) -> Option<Vec<u8>> {
+        let sz = self.types.size_of(ty) as usize;
+        let mut buf = alloc::vec![0u8; sz];
+        match self.types.get(ty).kind.clone() {
+            TypeKind::Struct(s) => {
+                let mut pos = 0usize;
+                for elem in elems {
+                    let (off, fty) = match &elem.designator {
+                        Some(crate::c3c::ast::Designator::Field(name)) => {
+                            let (o, ft, _) = self.types.lookup_field(ty, name)?;
+                            (o as usize, ft)
+                        }
+                        _ => {
+                            let f = s.fields.get(pos)?;
+                            pos += 1;
+                            (f.offset as usize, f.ty)
+                        }
+                    };
+                    let cv = self.eval_const_for_type(&elem.value, fty)?;
+                    let bytes = self.serialize_const_bytes(&cv, fty)?;
+                    let end = (off + bytes.len()).min(buf.len());
+                    buf[off..end].copy_from_slice(&bytes[..end - off]);
+                }
+                Some(buf)
+            }
+            TypeKind::Array { elem: ety, len } | TypeKind::Vector { elem: ety, len } => {
+                let esz = self.types.size_of(ety) as usize;
+                let mut idx = 0usize;
+                for item in elems {
+                    if let Some(crate::c3c::ast::Designator::Index(ie)) = &item.designator {
+                        idx = self.eval_const_int(ie)? as usize;
+                    }
+                    if idx >= len as usize {
+                        break;
+                    }
+                    let cv = self.eval_const_for_type(&item.value, ety)?;
+                    let bytes = self.serialize_const_bytes(&cv, ety)?;
+                    let off = idx * esz;
+                    let end = (off + bytes.len()).min(buf.len());
+                    buf[off..end].copy_from_slice(&bytes[..end - off]);
+                    idx += 1;
+                }
+                Some(buf)
+            }
             _ => None,
         }
     }
 
     pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<(TypeId, ConstVal)> {
+        self.lookup_const_in_scope_with_mod(name).map(|(_, v)| v)
+    }
+
+    pub(crate) fn lookup_const_in_scope_with_mod(
+        &self,
+        name: &str,
+    ) -> Option<(String, (TypeId, ConstVal))> {
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(v) = m.consts.get(name) {
-                return Some(v.clone());
+                return Some((self.cur_mod.clone(), v.clone()));
             }
             for imp in &m.imports {
                 if let Some(v) = self.modules.get(imp).and_then(|im| im.consts.get(name)) {
-                    return Some(v.clone());
+                    return Some((imp.clone(), v.clone()));
                 }
             }
         }
@@ -348,15 +534,24 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<(TypeId, ConstVal)> {
+        self.lookup_const_qualified_with_mod(prefix, name)
+            .map(|(_, v)| v)
+    }
+
+    pub(crate) fn lookup_const_qualified_with_mod(
+        &self,
+        prefix: &str,
+        name: &str,
+    ) -> Option<(String, (TypeId, ConstVal))> {
         if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name)) {
-            return Some(v.clone());
+            return Some((String::from(prefix), v.clone()));
         }
         let suffix = format!("::{prefix}");
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(v) = m.consts.get(name)
             {
-                return Some(v.clone());
+                return Some((mname.clone(), v.clone()));
             }
         }
         None
@@ -405,6 +600,27 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
         } else {
             a || b
         }));
+    }
+    if let (ConstVal::Typeid(a), ConstVal::Typeid(b)) = (&lv, &rv) {
+        return match op {
+            BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
+            BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
+            _ => None,
+        };
+    }
+    if let (ConstVal::String(a), ConstVal::String(b)) = (&lv, &rv) {
+        return match op {
+            BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
+            BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
+            _ => None,
+        };
+    }
+    if let (ConstVal::Fault(a), ConstVal::Fault(b)) = (&lv, &rv) {
+        return match op {
+            BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
+            BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
+            _ => None,
+        };
     }
     if let (ConstVal::Float(a), ConstVal::Float(b)) = (&lv, &rv) {
         return Some(match op {

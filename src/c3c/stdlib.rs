@@ -191,19 +191,312 @@ fn Type List.pop(&self) {
     return self.entries[self.size];
 }
 
-fn Type List.get(&self, usz idx) => self.entries[idx];
-fn usz List.len(&self) => self.size;
+fn Type List.get(&self, usz idx) @operator([]) => self.entries[idx];
+fn void List.set(&self, usz idx, Type elem) @operator([]=) { self.entries[idx] = elem; }
+fn usz List.len(&self) @operator(len) => self.size;
 fn void List.clear(&self) { self.size = 0; }
 fn Type[] List.array_view(&self) => self.entries[0:self.size];
 "#;
 
+const STD_DSTRING_SRC: &str = r#"
+module std::core::dstring;
+
+extern fn void* realloc(void* ptr, usz size);
+extern fn void free(void* ptr);
+extern fn void* memcpy(void* dst, void* src, usz n);
+extern fn usz strlen(char* s);
+
+struct DString {
+    usz size;
+    usz capacity;
+    char* data;
+}
+
+fn void DString.init(&self, usz initial_cap = 32) {
+    usz cap = initial_cap < 16 ? 16 : initial_cap;
+    self.data = (char*)realloc(null, cap);
+    self.size = 0;
+    self.capacity = cap;
+    self.data[0] = 0;
+}
+
+fn void DString.free(&self) {
+    if (self.data != null) {
+        free(self.data);
+    }
+    self.data = null;
+    self.size = 0;
+    self.capacity = 0;
+}
+
+fn void DString.reserve(&self, usz extra) {
+    usz needed = self.size + extra + 1;
+    if (needed <= self.capacity) return;
+    usz new_cap = self.capacity == 0 ? 32 : self.capacity * 2;
+    while (new_cap < needed) {
+        new_cap *= 2;
+    }
+    self.data = (char*)realloc(self.data, new_cap);
+    self.capacity = new_cap;
+}
+
+fn void DString.append_char(&self, char c) {
+    self.reserve(1);
+    self.data[self.size] = c;
+    self.size++;
+    self.data[self.size] = 0;
+}
+
+fn void DString.append_str(&self, String s) {
+    if (s.len == 0) return;
+    self.reserve(s.len);
+    memcpy(self.data + self.size, s.ptr, s.len);
+    self.size += s.len;
+    self.data[self.size] = 0;
+}
+
+fn void DString.append_cstr(&self, char* s) {
+    if (s == null) return;
+    usz n = strlen(s);
+    if (n == 0) return;
+    self.reserve(n);
+    memcpy(self.data + self.size, s, n);
+    self.size += n;
+    self.data[self.size] = 0;
+}
+
+fn String DString.str_view(&self) => self.data[0:self.size];
+fn char* DString.zstr_view(&self) => self.data;
+fn usz DString.len(&self) @operator(len) => self.size;
+fn char DString.char_at(&self, usz idx) @operator([]) => self.data[idx];
+fn void DString.clear(&self) {
+    self.size = 0;
+    if (self.data != null) self.data[0] = 0;
+}
+"#;
+
+const STD_MAP_SRC: &str = r#"
+module std::collections::map{Key, Value};
+
+extern fn void* calloc(usz nmemb, usz size);
+extern fn void free(void* ptr);
+
+faultdef NOT_FOUND;
+
+struct Entry {
+    Key key;
+    Value value;
+    char state; // 0 = empty, 1 = occupied, 2 = tombstone
+}
+
+struct HashMap {
+    usz count;
+    usz capacity;
+    Entry* table;
+}
+
+fn ulong hash_key(Key k) {
+    ulong h = (ulong)k;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdUL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53UL;
+    h ^= h >> 33;
+    return h;
+}
+
+fn void HashMap.init(&self, usz initial_cap = 16) {
+    usz cap = 16;
+    while (cap < initial_cap) cap *= 2;
+    self.table = (Entry*)calloc(cap, Entry.sizeof);
+    self.count = 0;
+    self.capacity = cap;
+}
+
+fn void HashMap.free(&self) {
+    if (self.table != null) {
+        free(self.table);
+    }
+    self.table = null;
+    self.count = 0;
+    self.capacity = 0;
+}
+
+fn void HashMap.rehash(&self, usz new_cap) {
+    Entry* old_table = self.table;
+    usz old_cap = self.capacity;
+    self.table = (Entry*)calloc(new_cap, Entry.sizeof);
+    self.capacity = new_cap;
+    self.count = 0;
+    if (old_table != null) {
+        for (usz i = 0; i < old_cap; i++) {
+            if (old_table[i].state == 1) {
+                self.set(old_table[i].key, old_table[i].value);
+            }
+        }
+        free(old_table);
+    }
+}
+
+fn void HashMap.set(&self, Key key, Value val) {
+    if (self.capacity == 0) {
+        self.init(16);
+    } else if ((self.count + 1) * 10 >= self.capacity * 7) {
+        self.rehash(self.capacity * 2);
+    }
+    usz mask = self.capacity - 1;
+    usz idx = (usz)hash_key(key) & mask;
+    usz first_tomb = self.capacity;
+    for (usz step = 0; step < self.capacity; step++) {
+        Entry* e = &self.table[idx];
+        if (e.state == 0) {
+            usz dst = first_tomb < self.capacity ? first_tomb : idx;
+            self.table[dst].key = key;
+            self.table[dst].value = val;
+            self.table[dst].state = 1;
+            self.count++;
+            return;
+        }
+        if (e.state == 1 && e.key == key) {
+            e.value = val;
+            return;
+        }
+        if (e.state == 2 && first_tomb == self.capacity) {
+            first_tomb = idx;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+fn Value? HashMap.get(&self, Key key) {
+    if (self.capacity == 0) return NOT_FOUND?;
+    usz mask = self.capacity - 1;
+    usz idx = (usz)hash_key(key) & mask;
+    for (usz step = 0; step < self.capacity; step++) {
+        Entry* e = &self.table[idx];
+        if (e.state == 0) return NOT_FOUND?;
+        if (e.state == 1 && e.key == key) return e.value;
+        idx = (idx + 1) & mask;
+    }
+    return NOT_FOUND?;
+}
+
+fn bool HashMap.has_key(&self, Key key) {
+    if (self.capacity == 0) return false;
+    usz mask = self.capacity - 1;
+    usz idx = (usz)hash_key(key) & mask;
+    for (usz step = 0; step < self.capacity; step++) {
+        Entry* e = &self.table[idx];
+        if (e.state == 0) return false;
+        if (e.state == 1 && e.key == key) return true;
+        idx = (idx + 1) & mask;
+    }
+    return false;
+}
+
+fn bool HashMap.remove(&self, Key key) {
+    if (self.capacity == 0) return false;
+    usz mask = self.capacity - 1;
+    usz idx = (usz)hash_key(key) & mask;
+    for (usz step = 0; step < self.capacity; step++) {
+        Entry* e = &self.table[idx];
+        if (e.state == 0) return false;
+        if (e.state == 1 && e.key == key) {
+            e.state = 2;
+            self.count--;
+            return true;
+        }
+        idx = (idx + 1) & mask;
+    }
+    return false;
+}
+
+fn usz HashMap.len(&self) @operator(len) => self.count;
+fn bool HashMap.is_empty(&self) => self.count == 0;
+fn void HashMap.clear(&self) {
+    for (usz i = 0; i < self.capacity; i++) {
+        self.table[i].state = 0;
+    }
+    self.count = 0;
+}
+"#;
+
+const STD_IO_FILE_SRC: &str = r#"
+module std::io::file;
+
+extern fn void* fopen(char* path, char* mode);
+extern fn int fclose(void* f);
+extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
+extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
+extern fn int fseek(void* f, long offset, int whence);
+extern fn long ftell(void* f);
+extern fn void* malloc(usz size);
+
+faultdef IO_ERROR;
+
+struct File {
+    void* handle;
+}
+
+fn File? open(char* path, char* mode) {
+    void* h = fopen(path, mode);
+    if (h == null) return IO_ERROR?;
+    File f = { h };
+    return f;
+}
+
+fn void File.close(&self) {
+    if (self.handle != null) {
+        fclose(self.handle);
+        self.handle = null;
+    }
+}
+
+fn usz File.write(&self, char[] data) {
+    if (self.handle == null || data.len == 0) return 0;
+    return fwrite(data.ptr, 1, data.len, self.handle);
+}
+
+fn usz File.read(&self, char[] buf) {
+    if (self.handle == null || buf.len == 0) return 0;
+    return fread(buf.ptr, 1, buf.len, self.handle);
+}
+
+fn void? save(char* path, char[] data) {
+    File f = open(path, "wb")!;
+    defer f.close();
+    if (data.len > 0) {
+        usz n = f.write(data);
+        if (n != data.len) return IO_ERROR?;
+    }
+}
+
+fn char[]? load_new(char* path) {
+    File f = open(path, "rb")!;
+    defer f.close();
+    fseek(f.handle, 0, 2); // SEEK_END
+    long flen = ftell(f.handle);
+    if (flen < 0) return IO_ERROR?;
+    fseek(f.handle, 0, 0); // SEEK_SET
+    usz n = (usz)flen;
+    char* buf = (char*)malloc(n + 1);
+    if (buf == null) return IO_ERROR?;
+    usz got = n > 0 ? fread(buf, 1, n, f.handle) : 0;
+    buf[got] = 0;
+    return buf[0:got];
+}
+"#;
+
 const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::io", STD_IO_SRC),
+    ("std::io::file", STD_IO_FILE_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
+    ("std::core::dstring", STD_DSTRING_SRC),
     ("std::math", STD_MATH_SRC),
     ("std::sort", STD_SORT_SRC),
     ("std::os", STD_OS_SRC),
     ("std::collections::list", STD_LIST_SRC),
+    ("std::collections::map", STD_MAP_SRC),
 ];
 
 pub fn is_stdlib_module(name: &str) -> bool {

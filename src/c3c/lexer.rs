@@ -867,6 +867,8 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "endswitch" => TokenKind::CtEndswitch,
         "error" => TokenKind::CtError,
         "eval" => TokenKind::CtEval,
+        "evaltype" => TokenKind::CtEvalType,
+        "extnameof" => TokenKind::CtExtNameof,
         "feature" => TokenKind::CtFeature,
         "for" => TokenKind::CtFor,
         "foreach" => TokenKind::CtForeach,

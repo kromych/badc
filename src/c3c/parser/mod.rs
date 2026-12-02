@@ -143,10 +143,20 @@ impl Parser {
             let mut span = tok.span;
             let mut args = Vec::new();
             if self.eat(&TokenKind::LParen) {
-                while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                    args.push(self.parse_expr());
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                if matches!(name.as_str(), "operator" | "operator_s" | "operator_r") {
+                    let op_start = self.peek().span;
+                    if let Some(op_str) = self.parse_operator_attr_arg() {
+                        args.push(crate::c3c::ast::Expr {
+                            kind: crate::c3c::ast::ExprKind::StringLit(op_str.into_bytes()),
+                            span: op_start.merge(self.prev_span()),
+                        });
+                    }
+                } else {
+                    while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                        args.push(self.parse_expr());
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
                     }
                 }
                 let end = self.expect(&TokenKind::RParen, "`)`");
@@ -155,6 +165,123 @@ impl Parser {
             attrs.push(Attribute { name, args, span });
         }
         attrs
+    }
+
+    fn parse_operator_attr_arg(&mut self) -> Option<String> {
+        let s = match self.peek_kind() {
+            TokenKind::LBracket => {
+                self.bump();
+                self.expect(&TokenKind::RBracket, "`]`");
+                if self.eat(&TokenKind::Eq) {
+                    "[]="
+                } else {
+                    "[]"
+                }
+            }
+            TokenKind::Amp => {
+                self.bump();
+                if self.eat(&TokenKind::LBracket) {
+                    self.expect(&TokenKind::RBracket, "`]`");
+                    "&[]"
+                } else {
+                    "&"
+                }
+            }
+            TokenKind::Ident(n) if n == "len" => {
+                self.bump();
+                "len"
+            }
+            TokenKind::Plus => {
+                self.bump();
+                "+"
+            }
+            TokenKind::Minus => {
+                self.bump();
+                "-"
+            }
+            TokenKind::Star => {
+                self.bump();
+                "*"
+            }
+            TokenKind::Slash => {
+                self.bump();
+                "/"
+            }
+            TokenKind::Percent => {
+                self.bump();
+                "%"
+            }
+            TokenKind::Pipe => {
+                self.bump();
+                "|"
+            }
+            TokenKind::Caret => {
+                self.bump();
+                "^"
+            }
+            TokenKind::Tilde => {
+                self.bump();
+                "~"
+            }
+            TokenKind::Shl => {
+                self.bump();
+                "<<"
+            }
+            TokenKind::Shr => {
+                self.bump();
+                ">>"
+            }
+            TokenKind::EqEq => {
+                self.bump();
+                "=="
+            }
+            TokenKind::BangEq => {
+                self.bump();
+                "!="
+            }
+            TokenKind::PlusEq => {
+                self.bump();
+                "+="
+            }
+            TokenKind::MinusEq => {
+                self.bump();
+                "-="
+            }
+            TokenKind::StarEq => {
+                self.bump();
+                "*="
+            }
+            TokenKind::SlashEq => {
+                self.bump();
+                "/="
+            }
+            TokenKind::PercentEq => {
+                self.bump();
+                "%="
+            }
+            TokenKind::AmpEq => {
+                self.bump();
+                "&="
+            }
+            TokenKind::PipeEq => {
+                self.bump();
+                "|="
+            }
+            TokenKind::CaretEq => {
+                self.bump();
+                "^="
+            }
+            TokenKind::ShlEq => {
+                self.bump();
+                "<<="
+            }
+            TokenKind::ShrEq => {
+                self.bump();
+                ">>="
+            }
+            _ => return None,
+        };
+        Some(String::from(s))
     }
 
     pub(crate) fn synchronize_top(&mut self) {

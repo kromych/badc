@@ -1,5 +1,6 @@
 //! Top-level declaration parsing for the C3 frontend.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -37,6 +38,7 @@ impl Parser {
                 None
             }
             TokenKind::CtIf => Some(TopDecl::CtIf(self.parse_ct_if_top())),
+            TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
             TokenKind::CtAssert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr();
@@ -285,7 +287,18 @@ impl Parser {
                     let mut bparams = Vec::new();
                     if self.eat(&TokenKind::LParen) {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                            let (bp, _) = self.expect_any_ident("body parameter");
+                            let bp = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                                && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+                            {
+                                self.expect_any_ident("body parameter").0
+                            } else {
+                                let _ty = self.parse_type();
+                                if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                                    self.expect_any_ident("body parameter").0
+                                } else {
+                                    String::new()
+                                }
+                            };
                             bparams.push(bp);
                             if !self.eat(&TokenKind::Comma) {
                                 break;
@@ -348,9 +361,9 @@ impl Parser {
 
     fn parse_macro_param(&mut self) -> (Option<TypeExpr>, MacroParamKind, String) {
         match self.peek_kind() {
-            TokenKind::CtIdent(_) => {
+            TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro parameter");
-                (None, MacroParamKind::CtValue, n)
+                (None, MacroParamKind::CtValue, format!("${n}"))
             }
             TokenKind::CtTypeIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro type parameter");
@@ -378,7 +391,7 @@ impl Parser {
                 }
                 let ty = self.parse_type();
                 let kind = match self.peek_kind() {
-                    TokenKind::CtIdent(_) => MacroParamKind::CtValue,
+                    TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) => MacroParamKind::CtValue,
                     TokenKind::HashIdent(_) => MacroParamKind::Expr,
                     TokenKind::Amp => {
                         self.bump();
@@ -387,6 +400,11 @@ impl Parser {
                     _ => MacroParamKind::Normal,
                 };
                 let (n, _) = self.expect_any_ident("macro parameter name");
+                let n = if kind == MacroParamKind::CtValue {
+                    format!("${n}")
+                } else {
+                    n
+                };
                 (Some(ty), kind, n)
             }
         }
@@ -832,6 +850,71 @@ impl Parser {
             cond,
             then_decls,
             else_decls,
+            span: start.merge(end),
+        }
+    }
+
+    fn parse_ct_switch_top(&mut self) -> TopDecl {
+        let start = self.expect(&TokenKind::CtSwitch, "`$switch`");
+        let expr = if self.eat(&TokenKind::LParen) {
+            let e = self.parse_expr();
+            self.expect(&TokenKind::RParen, "`)`");
+            Some(e)
+        } else {
+            None
+        };
+        self.eat(&TokenKind::Colon);
+        let mut cases = Vec::new();
+        let mut default = Vec::new();
+        while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
+            if self.eat(&TokenKind::CtCase) {
+                let mut pats = Vec::new();
+                loop {
+                    pats.push(self.parse_expr());
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.eat(&TokenKind::Colon);
+                let mut decls = Vec::new();
+                while !self.at_eof()
+                    && !matches!(
+                        self.peek_kind(),
+                        TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
+                    )
+                {
+                    let before = self.pos;
+                    if let Some(d) = self.parse_top_decl() {
+                        decls.push(d);
+                    } else if self.pos == before {
+                        self.bump();
+                    }
+                }
+                cases.push((pats, decls));
+            } else if self.eat(&TokenKind::CtDefault) {
+                self.eat(&TokenKind::Colon);
+                while !self.at_eof()
+                    && !matches!(
+                        self.peek_kind(),
+                        TokenKind::CtCase | TokenKind::CtDefault | TokenKind::CtEndswitch
+                    )
+                {
+                    let before = self.pos;
+                    if let Some(d) = self.parse_top_decl() {
+                        default.push(d);
+                    } else if self.pos == before {
+                        self.bump();
+                    }
+                }
+            } else {
+                self.bump();
+            }
+        }
+        let end = self.expect(&TokenKind::CtEndswitch, "`$endswitch`");
+        TopDecl::CtSwitch {
+            expr,
+            cases,
+            default,
             span: start.merge(end),
         }
     }

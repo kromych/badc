@@ -38,7 +38,9 @@ pub struct CompileOptions {
     pub target: Target,
     pub runtime_checks: bool,
     pub include_stdlib: bool,
+    pub test_mode: bool,
     pub default_module: String,
+    pub debug_sources: Vec<(String, LineMap)>,
 }
 
 impl Default for CompileOptions {
@@ -47,7 +49,9 @@ impl Default for CompileOptions {
             target: Target::host(),
             runtime_checks: true,
             include_stdlib: true,
+            test_mode: false,
             default_module: String::from("main"),
+            debug_sources: Vec::new(),
         }
     }
 }
@@ -68,8 +72,18 @@ impl CompileOptions {
         self
     }
 
+    pub fn with_test_mode(mut self, enabled: bool) -> Self {
+        self.test_mode = enabled;
+        self
+    }
+
     pub fn with_default_module(mut self, name: impl Into<String>) -> Self {
         self.default_module = name.into();
+        self
+    }
+
+    pub fn with_debug_sources(mut self, sources: Vec<(String, LineMap)>) -> Self {
+        self.debug_sources = sources;
         self
     }
 }
@@ -89,14 +103,34 @@ pub fn compile_source_with_options(
         default_module: opts.default_module.clone(),
         file,
     };
-    compile_units(&[unit], opts)
+    let mut effective = opts.clone();
+    if effective.debug_sources.is_empty() {
+        effective.debug_sources = alloc::vec![(String::from("<c3>"), LineMap::new(source))];
+    }
+    compile_units(&[unit], &effective)
 }
 
 /// Compile multiple parsed C3 source units into a single `badc::Program`.
 pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
     let mut all_units = Vec::with_capacity(units.len());
+    let mut debug_sources = Vec::new();
     if opts.include_stdlib {
-        all_units.extend(resolve_stdlib_units(units));
+        let std_units = resolve_stdlib_units(units);
+        for su in &std_units {
+            debug_sources.push((
+                alloc::format!("<stdlib:{}>", su.default_module),
+                LineMap::new(""),
+            ));
+        }
+        all_units.extend(std_units);
+    }
+    let primary_idx = debug_sources.len();
+    for (i, u) in units.iter().enumerate() {
+        if let Some(ds) = opts.debug_sources.get(i) {
+            debug_sources.push(ds.clone());
+        } else {
+            debug_sources.push((alloc::format!("{}.c3", u.default_module), LineMap::new("")));
+        }
     }
     all_units.extend_from_slice(units);
     let typed = analyze_units(&all_units, opts.target)?;
@@ -105,6 +139,9 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         opts.target,
         LowerOptions {
             runtime_checks: opts.runtime_checks,
+            test_mode: opts.test_mode,
+            debug_sources,
+            primary_source_idx: primary_idx,
         },
     ))
 }

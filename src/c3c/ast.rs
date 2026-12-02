@@ -60,6 +60,12 @@ pub enum TopDecl {
     Const(ConstDecl),
     GlobalVar(VarDecl),
     CtIf(CtIfTop),
+    CtSwitch {
+        expr: Option<Expr>,
+        cases: Vec<(Vec<Expr>, Vec<TopDecl>)>,
+        default: Vec<TopDecl>,
+        span: Span,
+    },
     CtAssert {
         cond: Expr,
         msg: Option<Expr>,
@@ -322,6 +328,7 @@ pub enum TypeExprKind {
         variadic: bool,
     },
     Typeof(Box<Expr>),
+    EvalType(Box<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -396,11 +403,34 @@ pub enum StmtKind {
         then_stmts: Vec<Stmt>,
         else_stmts: Vec<Stmt>,
     },
+    CtFor {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Expr>,
+        body: Vec<Stmt>,
+    },
+    CtForeach {
+        idx_var: Option<String>,
+        val_var: String,
+        iterable: Expr,
+        body: Vec<Stmt>,
+    },
+    CtSwitch {
+        expr: Option<Expr>,
+        cases: Vec<(Vec<Expr>, Vec<Stmt>)>,
+        default: Vec<Stmt>,
+    },
     CtAssert {
         cond: Expr,
         msg: Option<Expr>,
     },
     CtEcho(Expr),
+    InlineAsm {
+        template: Vec<u8>,
+        outputs: Vec<(String, Expr)>,
+        inputs: Vec<(String, Expr)>,
+        clobber_memory: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -617,6 +647,8 @@ pub enum ExprKind {
     CtDefined(Box<Expr>),
     CtStringify(Box<Expr>),
     CtNameof(Box<Expr>),
+    CtExtNameof(Box<Expr>),
+    CtEval(Box<Expr>),
     /// Inline statement expression / macro block value: `{| ... |}`.
     StmtExpr(Vec<Stmt>),
 }

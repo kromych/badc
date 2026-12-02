@@ -95,6 +95,9 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtIf(_) => {
             let _ = writeln!(out, "{pad}($if ...)");
         }
+        TopDecl::CtSwitch { .. } => {
+            let _ = writeln!(out, "{pad}($switch ...)");
+        }
         TopDecl::CtAssert { .. } => {
             let _ = writeln!(out, "{pad}($assert ...)");
         }
@@ -162,11 +165,23 @@ fn dump_stmt(stmt: &Stmt, out: &mut String, indent: usize) {
         StmtKind::CtIf { .. } => {
             let _ = writeln!(out, "{pad}($if)");
         }
+        StmtKind::CtFor { .. } => {
+            let _ = writeln!(out, "{pad}($for)");
+        }
+        StmtKind::CtForeach { .. } => {
+            let _ = writeln!(out, "{pad}($foreach)");
+        }
+        StmtKind::CtSwitch { .. } => {
+            let _ = writeln!(out, "{pad}($switch)");
+        }
         StmtKind::CtAssert { .. } => {
             let _ = writeln!(out, "{pad}($assert)");
         }
         StmtKind::CtEcho(_) => {
             let _ = writeln!(out, "{pad}($echo)");
+        }
+        StmtKind::InlineAsm { .. } => {
+            let _ = writeln!(out, "{pad}(asm)");
         }
     }
 }
@@ -183,5 +198,6 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::Optional(inner) => format!("{}?", fmt_type(inner)),
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
         TypeExprKind::Typeof(_) => String::from("$typeof(...)"),
+        TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
     }
 }

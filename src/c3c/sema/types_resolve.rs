@@ -90,8 +90,47 @@ impl Analyzer {
                 let typed = self.check_expr(e, None);
                 typed.ty
             }
+            TypeExprKind::EvalType(e) => {
+                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(e)
+                    && let Ok(name) = core::str::from_utf8(&bytes)
+                {
+                    return self.resolve_type_by_name(name.trim(), te.span);
+                }
+                self.err(te.span, "$evaltype requires a compile-time string");
+                TypeId::INT
+            }
             TypeExprKind::Named { path, generic_args } => {
                 self.resolve_named_type(path, generic_args, te.span)
+            }
+        }
+    }
+
+    fn resolve_type_by_name(&mut self, name: &str, span: Span) -> TypeId {
+        match name {
+            "void" => TypeId::VOID,
+            "bool" => TypeId::BOOL,
+            "char" => TypeId::CHAR,
+            "ichar" => TypeId::ICHAR,
+            "short" => TypeId::SHORT,
+            "ushort" => TypeId::USHORT,
+            "int" => TypeId::INT,
+            "uint" => TypeId::UINT,
+            "long" => TypeId::LONG,
+            "ulong" => TypeId::ULONG,
+            "int128" => TypeId::INT128,
+            "uint128" => TypeId::UINT128,
+            "isz" => TypeId::ISZ,
+            "usz" => TypeId::USZ,
+            "iptr" => TypeId::IPTR,
+            "uptr" => TypeId::UPTR,
+            "float" => TypeId::FLOAT,
+            "double" => TypeId::DOUBLE,
+            "any" => TypeId::ANY,
+            "fault" => TypeId::FAULT,
+            "typeid" => TypeId::TYPEID,
+            _ => {
+                let path: Vec<String> = name.split("::").map(String::from).collect();
+                self.resolve_named_type(&path, &[], span)
             }
         }
     }
@@ -104,6 +143,9 @@ impl Analyzer {
     ) -> TypeId {
         if path.len() == 1 {
             let name = &path[0];
+            if let Some(&tid) = self.ct_type_env.get(name) {
+                return tid;
+            }
             if let Some(&tid) = self.generic_type_env.get(name) {
                 return tid;
             }
@@ -112,7 +154,8 @@ impl Analyzer {
             {
                 return tid;
             }
-            if let Some(tid) = self.lookup_type_in_scope(name) {
+            if let Some((owner, tid)) = self.lookup_type_in_scope_with_mod(name) {
+                self.check_visibility(&owner, name, span);
                 return tid;
             }
         } else {
@@ -129,7 +172,8 @@ impl Analyzer {
             {
                 return tid;
             }
-            if let Some(tid) = self.lookup_type_qualified(&mod_prefix, tname) {
+            if let Some((owner, tid)) = self.lookup_type_qualified_with_mod(&mod_prefix, tname) {
+                self.check_visibility(&owner, tname, span);
                 return tid;
             }
         }
@@ -186,32 +230,40 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_type_in_scope(&self, name: &str) -> Option<TypeId> {
+        self.lookup_type_in_scope_with_mod(name).map(|(_, t)| t)
+    }
+
+    pub(crate) fn lookup_type_in_scope_with_mod(&self, name: &str) -> Option<(String, TypeId)> {
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(&tid) = m.types.get(name) {
-                return Some(tid);
+                return Some((self.cur_mod.clone(), tid));
             }
             for imp in &m.imports {
                 if let Some(&tid) = self.modules.get(imp).and_then(|im| im.types.get(name)) {
-                    return Some(tid);
+                    return Some((imp.clone(), tid));
                 }
             }
         }
         self.modules
             .get("__prelude__")
             .and_then(|p| p.types.get(name))
-            .copied()
+            .map(|&tid| (String::from("__prelude__"), tid))
     }
 
-    pub(crate) fn lookup_type_qualified(&self, mod_prefix: &str, name: &str) -> Option<TypeId> {
+    pub(crate) fn lookup_type_qualified_with_mod(
+        &self,
+        mod_prefix: &str,
+        name: &str,
+    ) -> Option<(String, TypeId)> {
         if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name)) {
-            return Some(tid);
+            return Some((String::from(mod_prefix), tid));
         }
         let suffix = format!("::{mod_prefix}");
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&tid) = m.types.get(name)
             {
-                return Some(tid);
+                return Some((mname.clone(), tid));
             }
         }
         None
@@ -402,6 +454,26 @@ impl Analyzer {
         (fields, max_size, max_align)
     }
 
+    pub(crate) fn set_enum_backing_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
+        let backing = decl
+            .backing
+            .as_ref()
+            .map(|t| self.resolve_type(t))
+            .unwrap_or(TypeId::INT);
+        let bsz = self.types.size_of(backing);
+        let bal = self.types.align_of(backing);
+        self.types.entries[tid.index()] = crate::c3c::types::TypeEntry {
+            kind: TypeKind::Enum(EnumLayout {
+                name: format!("{mname}::{}", decl.name),
+                backing,
+                assoc_fields: Vec::new(),
+                variants: Vec::new(),
+            }),
+            size: bsz,
+            align: bal,
+        };
+    }
+
     pub(crate) fn finish_enum_layout(&mut self, mname: &str, tid: TypeId, decl: &EnumDecl) {
         let backing = decl
             .backing
@@ -425,7 +497,15 @@ impl Analyzer {
             let assoc_values: Vec<ConstVal> = v
                 .assoc_values
                 .iter()
-                .map(|ae| self.eval_const_expr(ae).unwrap_or(ConstVal::Int(0)))
+                .enumerate()
+                .map(|(ai, ae)| {
+                    if let Some(&(_, aty)) = assoc_fields.get(ai) {
+                        self.eval_const_for_type(ae, aty)
+                            .unwrap_or(ConstVal::Int(0))
+                    } else {
+                        self.eval_const_expr(ae).unwrap_or(ConstVal::Int(0))
+                    }
+                })
                 .collect();
             variants.push(EnumVariantLayout {
                 name: v.name.clone(),
@@ -572,9 +652,16 @@ impl Analyzer {
             };
         }
 
-        // Pointer `T*` -> `any` (`{ ptr, T.typeid }`)
-        if target_ty == TypeId::ANY && self.types.is_ptr(expr.ty) {
+        // Pointer `T*` -> `any` or `Interface` (`{ ptr, T.typeid }`)
+        if (target_ty == TypeId::ANY || self.types.is_interface(target_ty))
+            && self.types.is_ptr(expr.ty)
+        {
             let pointee = self.types.ptr_elem(expr.ty).unwrap_or(TypeId::VOID);
+            if self.types.is_interface(target_ty)
+                && let Err(msg) = self.type_implements_interface(pointee, target_ty)
+            {
+                self.err(span, msg);
+            }
             let tid_val = u64::from(pointee.0) + 1;
             let void_ptr = TypedExpr {
                 kind: TypedExprKind::Cast {
@@ -594,7 +681,50 @@ impl Analyzer {
                         span,
                     }),
                 },
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // `Interface` -> `any` (identical 16-byte `{ void* ptr, typeid type }` layout)
+        if target_ty == TypeId::ANY && self.types.is_interface(expr.ty) {
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    from: expr.ty,
+                    to: TypeId::ANY,
+                    expr: Box::new(expr),
+                },
                 ty: TypeId::ANY,
+                span,
+            };
+        }
+
+        // Scalar -> SIMD vector broadcast (`float[<4>] v = 2.0f;`)
+        if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
+            && !self.types.is_aggregate(expr.ty)
+        {
+            let scalar = self.coerce_expr(expr, elem_ty);
+            return TypedExpr {
+                kind: TypedExprKind::VectorSplat(Box::new(scalar)),
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // Vector -> Vector element-wise conversion (same lane count)
+        if let (Some((_, l1)), Some((_, l2))) = (
+            self.types.vector_info(expr.ty),
+            self.types.vector_info(target_ty),
+        ) && l1 == l2
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
                 span,
             };
         }

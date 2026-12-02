@@ -197,6 +197,16 @@ pub(crate) enum Field {
     VecEsize { vop: u8 },
     /// An immediate the form fixes, written out (`shll`'s element width).
     ImmIs { op: u8, value: u8 },
+    /// A SIMD modified immediate of `kind` (0 movi, 1 mvni, 2 orr, 3 bic):
+    /// the 8-bit value in abc (bits 16..18) and defgh (5..9), and cmode
+    /// (12..15) and op (29) chosen from it, the element size of slot `vop`
+    /// and the shift at `shift_op` ([`mod_imm`]).
+    ModImm {
+        op: u8,
+        shift_op: u8,
+        vop: u8,
+        kind: u8,
+    },
     /// An element index the form fixes (`fmov Vd.D[1], Xn`).
     ElemIndexIs { op: u8, index: u8 },
     /// An immediate of `count` elements of slot `vop`'s size, written out
@@ -245,6 +255,8 @@ pub(crate) enum A64Op {
     Imm,
     /// An optional `lsl #s` shift (move-wide / add-sub-imm); absent = 0.
     OptLsl,
+    /// An optional `lsl #s` or `msl #s` of a SIMD modified immediate.
+    OptModShift,
     /// An optional shifted-register `<lsl|lsr|asr|ror> #n` group; absent = 0.
     OptShift,
     /// An optional extended-register `<extend> {#n}` group; absent = the
@@ -540,6 +552,7 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::RegAny, Opnd::Reg { .. }) => true,
         (A64Op::Imm, Opnd::Imm(_)) => true,
         (A64Op::OptLsl, Opnd::Lsl(_)) => true,
+        (A64Op::OptModShift, Opnd::Lsl(_) | Opnd::Msl(_)) => true,
         (A64Op::OptShift, Opnd::Lsl(_) | Opnd::Shift { .. }) => true,
         (A64Op::OptExt, Opnd::Lsl(_) | Opnd::Extend { .. }) => true,
         (A64Op::Cond, Opnd::Cond(_)) => true,
@@ -871,26 +884,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         }
         return Ok(base | ((rs as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
-    // `movi Dd, #imm`: a bit of a:b:c:d:e:f:g:h for each byte of ones.
-    if mnemonic == "movi"
-        && let [
-            Opnd::VReg {
-                num: rd,
-                is_d: true,
-            },
-            Opnd::Imm(imm),
-        ] = *ops
-    {
-        let mut bits = 0u32;
-        for (k, byte) in imm.to_le_bytes().into_iter().enumerate() {
-            match byte {
-                0 => {}
-                0xff => bits |= 1 << k,
-                _ => return Err(String::from("inline asm: bad movi immediate")),
-            }
-        }
-        return Ok(0x2F00_E400 | ((bits >> 5) << 16) | ((bits & 0x1f) << 5) | (rd as u32));
-    }
     // SIMD conversions between integer and FP lanes of one width: the vector
     // `Vd.T, Vn.T` (T = 2s/4s/2d) and the scalar `Rd, Rn` over the s or d
     // view (bits 30 and 28 set); sz (bit 22) selects double. A `#fbits`
@@ -1196,39 +1189,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD logical `<bic|orr> Vd.T, Vn.T, Vm.T`, byte
-    // arrangement only; the (U, size) fields select the operation. GP forms
-    // (Reg operands) fall through to the catalog.
-    if let Some(variant) = match mnemonic {
-        "bic" => Some(0x0040_0000),
-        "orr" => Some(0x0080_0000),
-        _ => None,
-    } && let [
-        Opnd::VecReg { num: rd, size, q },
-        Opnd::VecReg {
-            num: rn,
-            size: s1,
-            q: q1,
-        },
-        Opnd::VecReg {
-            num: rm,
-            size: s2,
-            q: q2,
-        },
-    ] = *ops
-    {
-        if size != 0 || s1 != 0 || s2 != 0 || q != q1 || q != q2 {
-            return Err(String::from(
-                "inline asm: vector logical ops are 8b/16b only",
-            ));
-        }
-        return Ok((if q { 1u32 << 30 } else { 0 })
-            | 0x0E20_1C00
-            | variant
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
     // SIMD register-pair load/store `<ldp|stp> <St1|Dt1|Qt1>, <t2>, [Xn|SP..]`.
     // `opc` selects the register view and the scale (4 << opc); the addressing
     // mode sits at bit 23 (post-index 1, signed offset 2, pre-index 3) and the
@@ -1353,108 +1313,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | (u32::from(ss) << 22)
             | (u32::from(rn) << 5)
             | u32::from(rd));
-    }
-    // SIMD modified immediate `<movi|mvni|orr|bic> Vd.T, #imm{, lsl #s}`. The
-    // 8-bit value splits abc:defgh across bits 18..16 and 9..5; cmode selects
-    // the element size and shift, op (bit 29) the inverting variant (mvni,
-    // bic). movi/mvni byte and .2d use cmode 1110 (the .2d form, op=1,
-    // replicates each immediate bit to a byte); half/word use the shifted-
-    // immediate cmodes. mvni is not defined for byte or .2d. The logical
-    // immediates orr/bic take the odd cmodes and only the half/word
-    // arrangements.
-    // `<movi|mvni> Vd.<2s|4s>, #imm8, msl #<8|16>`: cmode 110x.
-    if let "movi" | "mvni" = mnemonic
-        && let [
-            Opnd::VecReg {
-                num: rd,
-                size: 2,
-                q,
-            },
-            Opnd::Imm(imm @ 0..=0xFF),
-            Opnd::Msl(shift @ (8 | 16)),
-        ] = *ops
-    {
-        let fixed = 0x0F00_C400u32 | if q { 1 << 30 } else { 0 };
-        let op = if mnemonic == "mvni" { 1u32 << 29 } else { 0 };
-        let (v, by16) = (imm as u32, u32::from(shift == 16) << 12);
-        return Ok(fixed | op | by16 | ((v >> 5) << 16) | ((v & 0x1F) << 5) | (rd as u32));
-    }
-    if let "movi" | "mvni" | "orr" | "bic" = mnemonic
-        && let Some((rd, size, q, imm, shift)) = match *ops {
-            [Opnd::VecReg { num, size, q }, Opnd::Imm(v)] => Some((num, size, q, v, 0i64)),
-            [Opnd::VecReg { num, size, q }, Opnd::Imm(v), Opnd::Lsl(s)] => {
-                Some((num, size, q, v, s as i64))
-            }
-            _ => None,
-        }
-    {
-        let logical = matches!(mnemonic, "orr" | "bic");
-        let is_mvni = mnemonic == "mvni";
-        let qbit = if q { 1u32 << 30 } else { 0 };
-        let opbit = if is_mvni || mnemonic == "bic" {
-            1u32 << 29
-        } else {
-            0
-        };
-        if size == 3 && !logical {
-            if is_mvni || shift != 0 {
-                return Err(String::from(
-                    "inline asm: movi .2d takes no shift; mvni .2d is not defined",
-                ));
-            }
-            // Each of the 8 immediate bits fills a byte of the 64-bit element.
-            let mut bits = 0u32;
-            for (i, b) in (imm as u64).to_le_bytes().iter().enumerate() {
-                match b {
-                    0x00 => {}
-                    0xFF => bits |= 1 << i,
-                    _ => {
-                        return Err(String::from(
-                            "inline asm: movi .2d immediate bytes must be 0x00 or 0xFF",
-                        ));
-                    }
-                }
-            }
-            return Ok(0x2F00_E400
-                | qbit
-                | ((bits >> 5) << 16)
-                | ((bits & 0x1F) << 5)
-                | (rd as u32));
-        }
-        if !(0..=0xFF).contains(&imm) {
-            return Err(String::from(
-                "inline asm: SIMD modified immediate must be 0..255",
-            ));
-        }
-        let cmode = match (logical, size, shift) {
-            (false, 0, 0) => 0b1110u32,
-            (false, 1, 0) => 0b1000,
-            (false, 1, 8) => 0b1010,
-            (false, 2, 0) => 0b0000,
-            (false, 2, 8) => 0b0010,
-            (false, 2, 16) => 0b0100,
-            (false, 2, 24) => 0b0110,
-            (true, 1, 0 | 8) => 0b1001 | (((shift as u32) / 8) << 1),
-            (true, 2, 0 | 8 | 16 | 24) => 0b0001 | (((shift as u32) / 8) << 1),
-            _ => {
-                return Err(String::from(
-                    "inline asm: invalid shift or arrangement for this SIMD immediate",
-                ));
-            }
-        };
-        if is_mvni && size == 0 {
-            return Err(String::from(
-                "inline asm: mvni is not defined for a byte arrangement",
-            ));
-        }
-        let v = imm as u32;
-        return Ok(0x0F00_0400
-            | qbit
-            | opbit
-            | ((v >> 5) << 16)
-            | (cmode << 12)
-            | ((v & 0x1F) << 5)
-            | (rd as u32));
     }
     // SIMD two-register misc (one source): the saturating sqabs/sqneg and
     // suqadd/usqadd. Each base word bakes U and the opcode; `lo..=hi` bounds
@@ -1904,6 +1762,7 @@ fn encode_catalog(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
                     !matches!(
                         o,
                         A64Op::OptLsl
+                            | A64Op::OptModShift
                             | A64Op::OptShift
                             | A64Op::OptExt
                             | A64Op::OptPattern
@@ -2354,6 +2213,20 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                     return Err(format!("inline asm: the element index must be {index}"));
                 }
             }
+            Field::ModImm {
+                op,
+                shift_op,
+                vop,
+                kind,
+            } => {
+                let size = elem_size(ops[vop as usize]).unwrap_or(0);
+                word |= mod_imm(
+                    kind,
+                    size,
+                    imm(ops[op as usize])?,
+                    ops.get(shift_op as usize),
+                )?;
+            }
             Field::ImmIs { op, value } => {
                 if imm(ops[op as usize])? != i64::from(value) {
                     return Err(format!("inline asm: the immediate must be #{value}"));
@@ -2681,6 +2554,62 @@ fn vec_size(a: u8, b: u8, ops: &[Opnd]) -> Option<u8> {
         size = Some(s);
     }
     size
+}
+
+/// The op, cmode and abc:defgh bits of a SIMD modified immediate of `kind`
+/// (0 movi, 1 mvni, 2 orr, 3 bic) at element size `size`: an 8-bit value
+/// shifted left (`lsl`) or with ones shifted in (`msl`, the word moves), or
+/// for the 64-bit movi a byte mask whose each 0xFF byte is one bit.
+fn mod_imm(kind: u8, size: u8, imm: i64, shift: Option<&Opnd>) -> Result<u32, String> {
+    let (logical, inverse) = (kind >= 2, kind & 1 != 0);
+    let (msl, amount) = match shift {
+        None => (false, 0),
+        Some(Opnd::Lsl(s)) => (false, *s),
+        Some(Opnd::Msl(s)) => (true, *s),
+        Some(_) => {
+            return Err(String::from(
+                "inline asm: a modified immediate's shift expected",
+            ));
+        }
+    };
+    let split = |v: u32| (v >> 5) << 16 | (v & 0x1F) << 5;
+    if size == 3 {
+        if kind != 0 || amount != 0 || msl {
+            return Err(String::from(
+                "inline asm: the 64-bit modified immediate is movi's alone, unshifted",
+            ));
+        }
+        let mut bits = 0u32;
+        for (k, byte) in imm.to_le_bytes().into_iter().enumerate() {
+            match byte {
+                0 => {}
+                0xFF => bits |= 1 << k,
+                _ => {
+                    return Err(String::from(
+                        "inline asm: a 64-bit movi immediate's bytes are 0x00 or 0xFF",
+                    ));
+                }
+            }
+        }
+        return Ok(1 << 29 | 0b1110 << 12 | split(bits));
+    }
+    if !(0..=0xFF).contains(&imm) || (inverse && !logical && size == 0) {
+        return Err(String::from("inline asm: bad SIMD modified immediate"));
+    }
+    let cmode = match (logical, size, msl, amount) {
+        (false, 0, false, 0) => 0b1110,
+        (false, 1, false, 0 | 8) => 0b1000 | (amount / 8) << 1,
+        (false, 2, false, 0 | 8 | 16 | 24) => (amount / 8) << 1,
+        (false, 2, true, 8 | 16) => 0b1100 | (amount / 16),
+        (true, 1, false, 0 | 8) => 0b1001 | (amount / 8) << 1,
+        (true, 2, false, 0 | 8 | 16 | 24) => 0b0001 | (amount / 8) << 1,
+        _ => {
+            return Err(String::from(
+                "inline asm: invalid shift or arrangement for this SIMD immediate",
+            ));
+        }
+    };
+    Ok(u32::from(inverse) << 29 | cmode << 12 | split(imm as u32))
 }
 
 /// The element size log2 of a vector or scalar SIMD&FP operand.

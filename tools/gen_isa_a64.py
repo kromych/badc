@@ -288,6 +288,8 @@ EXCLUDED_ROWS = {
     # No such form: FCVTXN has the double source only.
     'fcvtx2 Vd.4S, Vn.8H',
     'fcvtx Vd.4S, Vn.4H',
+    # No such form: MVNI has no 64-bit scalar.
+    'mvni Dd, #imm, {lsl #n}',
 }
 
 # Forms the instruction database does not carry as rows.
@@ -730,6 +732,8 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
     # The element size an immediate encodes, for a row without an sz field,
     # and whether the indexed dup's quadword element is one of them.
     size_in_imm, dup_q = False, False
+    # The element sizes a form's operation takes, where its rows list more.
+    only_sizes = None
     while i < len(toks):
         t = toks[i]
         t0 = t.split('|')[0]
@@ -1183,6 +1187,29 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'AddSubImm {{ op: {i}, shift_op: {i + 1} }}')
             i += 2
             continue
+        if asimd and t == '#imm' and i + 1 < len(toks) and toks[i + 1] == '{lsl #n}' and (
+                mi := re.fullmatch(r'ASimd(MovPImm|MovNImm|LogicalImm)\((.*)\)', im)):
+            # A modified immediate: cmode and op are chosen from the value,
+            # the element size and the shift, so they are the field's.
+            want = {'abc': (3, 16), 'defgh': (5, 5), 'cmode': (4, 12)}
+            if any(fl.get(k) != v for k, v in want.items()) or fl.get('op', (1, 29)) != (1, 29):
+                return ('residual', 'modified immediate fields')
+            consumed.update(k for k in ('abc', 'defgh', 'cmode', 'op') if k in fl)
+            args = [x.strip() for x in mi.group(2).split(',')]
+            kind = {'MovPImm': 0, 'MovNImm': 1}.get(mi.group(1))
+            if kind is None:
+                kind = 2 + (args[1] == '1')
+            vop = 'VOP' if t_ops else next(
+                (k for k, o in enumerate(ops) if o.startswith(('Fpr', 'Vec('))), None)
+            if vop is None:
+                return ('residual', 'a modified immediate without its register')
+            if kind == 1:
+                # MVNI takes halfwords and words only; the rows list movi's.
+                only_sizes = {1, 2}
+            ops += ['Imm', 'OptModShift']
+            fields.append(f'ModImm {{ op: {i}, shift_op: {i + 1}, vop: {vop}, kind: {kind} }}')
+            i += 2
+            continue
         if asimd and t == '#fimm' and im == 'ASimdFMovImm(fimm)':
             # The 8-bit VFP constant: in one field, or split as a SIMD modified
             # immediate.
@@ -1329,7 +1356,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             if not arr or any(sz is None or aq != q for sz, aq in arr):
                 return ('residual', 'arrangements not of the row\'s Q')
             narrow, wide = t_ops, []
-            sizes = sorted({sz for sz, _ in arr})
+            sizes = sorted({sz for sz, _ in arr if only_sizes is None or sz in only_sizes})
         a, b = sum(1 << k for k in narrow), sum(1 << k for k in wide)
         if 'immh' in fl and 'immh' not in consumed and fl.get('immh') == (4, 19) \
                 and base >> 16 & 7 == 0 and tb_ops:

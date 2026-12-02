@@ -347,6 +347,31 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The SIMD modified immediate: cmode and op chosen from the value, the
+/// element size and an `lsl` or `msl` shift, the 64-bit movi a byte mask,
+/// and mvni only on halfwords and words. The words are the assembler's.
+#[test]
+fn modified_immediates_encode_as_the_assembler_does() {
+    let v = |size: u8, q: bool| Opnd::VecReg { num: 1, size, q };
+    let imm = Opnd::Imm;
+    let (lsl, msl) = (Opnd::Lsl, Opnd::Msl);
+    assert_eq!(enc("movi", &[v(2, true), imm(0x5A), lsl(24)]), 0x4F02_6741);
+    assert_eq!(enc("movi", &[v(2, true), imm(0x5A), msl(16)]), 0x4F02_D741);
+    assert_eq!(enc("movi", &[v(1, true), imm(0xFF), lsl(8)]), 0x4F07_A7E1);
+    assert_eq!(enc("movi", &[v(0, true), imm(0x5A)]), 0x4F02_E741);
+    let mask = imm(0xFF00_FF00_FF00_FF00u64 as i64);
+    assert_eq!(enc("movi", &[v(3, true), mask]), 0x6F05_E541);
+    assert_eq!(
+        enc("movi", &[Opnd::VReg { num: 1, is_d: true }, imm(0xFF)]),
+        0x2F00_E421
+    );
+    assert_eq!(enc("mvni", &[v(2, false), imm(0x5A), msl(8)]), 0x2F02_C741);
+    assert_eq!(enc("orr", &[v(1, false), imm(0x5A), lsl(8)]), 0x0F02_B741);
+    assert_eq!(enc("bic", &[v(2, true), imm(0x5A), lsl(16)]), 0x6F02_5741);
+    assert!(encode("mvni", &[v(0, true), imm(0x5A)]).is_err());
+    assert!(encode("movi", &[v(3, false), imm(0)]).is_err());
+}
+
 /// `fmov` of an 8-bit FP constant, in one field for a scalar and split as a
 /// modified immediate for a vector, and the moves of a D register's upper
 /// half, whose index the form fixes at 1. The words are the assembler's.
@@ -3723,6 +3748,7 @@ mod differential {
             | Field::SveShiftImm { op, .. }
             | Field::VecShiftImm { op, .. }
             | Field::ImmIs { op, .. }
+            | Field::ModImm { op, .. }
             | Field::ImmIsElems { op, .. }
             | Field::ElemIndexIs { op, .. }
             | Field::SveLogicalImm { op, .. }
@@ -3776,6 +3802,22 @@ mod differential {
                 Some((String::from("lsl #0"), Opnd::Lsl(0))),
                 Some((String::from("lsl #8"), Opnd::Lsl(8))),
             ];
+        }
+        // A modified immediate's shift: the amounts its element size takes,
+        // `msl` the word moves'.
+        if let Some(Field::ModImm { vop, kind, .. }) =
+            f.fields.iter().copied().find(
+                |fl| matches!(*fl, Field::ModImm { shift_op, .. } if shift_op as usize == idx),
+            )
+        {
+            let lsl = |s: u32| Some((alloc::format!("lsl #{s}"), Opnd::Lsl(s)));
+            let msl = |s: u32| Some((alloc::format!("msl #{s}"), Opnd::Msl(s)));
+            return match sz[vop as usize] {
+                1 => alloc::vec![None, lsl(8)],
+                2 if kind < 2 => alloc::vec![None, lsl(8), lsl(24), msl(8), msl(16)],
+                2 => alloc::vec![None, lsl(8), lsl(24)],
+                _ => alloc::vec![None],
+            };
         }
         // The add/sub-immediate shift slot is named by its value field, not by
         // a field of its own.
@@ -3917,6 +3959,10 @@ mod differential {
             }
             Some(Field::SveImm8 { .. }) => [0i64, 1, 255, 512].iter().map(|&v| imm(v)).collect(),
             Some(Field::ImmIs { value, .. }) => alloc::vec![imm(i64::from(value))],
+            Some(Field::ModImm { vop, .. }) if sz[vop as usize] == 3 => {
+                alloc::vec![imm(0xFF00_FF00_FF00_FF00u64 as i64), imm(0), imm(-1)]
+            }
+            Some(Field::ModImm { .. }) => alloc::vec![imm(0x5A), imm(0), imm(0xFF)],
             Some(Field::ElemIndexIs { index, .. }) => alloc::vec![imm(i64::from(index))],
             Some(Field::ImmIsElems { vop, count, .. }) => {
                 alloc::vec![imm(i64::from(count) << sz[vop as usize])]
@@ -4319,6 +4365,7 @@ mod differential {
                                 ops.push(Opnd::Imm(0));
                             }
                             A64Op::OptLsl
+                            | A64Op::OptModShift
                             | A64Op::OptShift
                             | A64Op::OptExt
                             | A64Op::OptPattern

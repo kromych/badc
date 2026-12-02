@@ -1539,7 +1539,15 @@ fn emit_vec_const(
     };
     let bytewise = pattern.to_le_bytes().iter().all(|&b| b == 0 || b == 0xFF);
     let word = if bytewise {
-        encodes("movi", alloc::vec![vreg(3), Opnd::Imm(pattern as i64)])
+        // A 64-bit vector's byte mask is the scalar D form, a 128-bit one's 2D.
+        let d = Opnd::VReg {
+            num: qd,
+            is_d: true,
+        };
+        encodes(
+            "movi",
+            alloc::vec![if q { vreg(3) } else { d }, Opnd::Imm(pattern as i64)],
+        )
     } else if esize == 1 {
         encodes("movi", alloc::vec![vreg(0), Opnd::Imm(lane as i64)])
     } else if esize <= 4 {

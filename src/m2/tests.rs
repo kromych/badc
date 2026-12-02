@@ -931,3 +931,72 @@ END CondDemo.
     let bad2 = lex("MODULE M; <* END *> END M.", Dialect::Iso);
     assert!(!bad2.errors.is_empty());
 }
+
+#[test]
+fn parse_xds_c_binding_headers() {
+    // Numeric language tag `[2]`, read-only VAR/param `-`, `SEQ x: BYTE` variadic,
+    // and procedural type language tag + `SEQ` variadic.
+    let posix_def = r#"
+<*+ CSTDLIB *>
+<*+ M2EXTENSIONS *>
+DEFINITION MODULE [2] stdio;
+FROM SYSTEM IMPORT ADDRESS, BYTE, int, size_t;
+
+TYPE
+  FILE = RECORD END;
+  PrintFn = PROCEDURE ["C"] (ADDRESS, ARRAY OF CHAR; SEQ BYTE): int;
+  Callback = PROCEDURE [WinDef.CALLBACK] (ADDRESS, CARDINAL): INTEGER;
+
+VAR
+  stdin-, stdout-: POINTER TO FILE;
+  errno-: int;
+
+PROCEDURE [2] strlen(s-: ARRAY OF CHAR): size_t;
+PROCEDURE ["C"] fprintf(VAR f: FILE; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
+PROCEDURE [WinDef.CALLBACK] WndProc(hWnd-, lParam-: ADDRESS): INTEGER;
+PROCEDURE NotVariadic(SEQ: INTEGER; flag-: BOOLEAN): INTEGER;
+END stdio.
+"#;
+    let unit = parse_ok(posix_def);
+    let UnitKind::Definition(dm) = &unit.kind else {
+        panic!("expected definition module");
+    };
+    assert_eq!(dm.name.name, "stdio");
+    let mut variadic_flags = alloc::vec::Vec::new();
+    for &d in &dm.decls {
+        if let DeclKind::Proc(p) = &unit.decl(d).kind {
+            variadic_flags.push((p.heading.name.name.as_str(), p.heading.is_variadic));
+        }
+    }
+    assert_eq!(
+        variadic_flags,
+        alloc::vec![
+            ("strlen", false),
+            ("fprintf", true),
+            ("WndProc", false),
+            ("NotVariadic", false),
+        ]
+    );
+
+    // String language tags on DEFINITION MODULE and IMPLEMENTATION MODULE.
+    let win_def = r#"
+DEFINITION MODULE ["StdCall"] WinMini;
+IMPORT SYSTEM;
+TYPE DWORD = SYSTEM.CARD32;
+PROCEDURE ["StdCall"] GetLastError(): DWORD;
+END WinMini.
+"#;
+    let win_unit = parse_ok(win_def);
+    assert!(matches!(win_unit.kind, UnitKind::Definition(_)));
+
+    let impl_tagged = r#"
+IMPLEMENTATION MODULE ["C"] BridgeImpl;
+PROCEDURE ["C"] Helper(x-: INTEGER): INTEGER;
+BEGIN
+  RETURN x + 1
+END Helper;
+END BridgeImpl.
+"#;
+    let impl_unit = parse_ok(impl_tagged);
+    assert!(matches!(impl_unit.kind, UnitKind::Implementation(_)));
+}

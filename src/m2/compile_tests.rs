@@ -3002,3 +3002,122 @@ END IsoStdSuite.
         assert!(!bytes.is_empty(), "empty binary for {target:?}");
     }
 }
+
+#[test]
+fn exec_xds_c_binding_headers_and_system_types() {
+    let xds_def = r#"
+<*+ CSTDLIB *>
+<*+ M2EXTENSIONS *>
+DEFINITION MODULE [2] XdsCStd;
+FROM SYSTEM IMPORT int, unsigned, size_t, BYTE;
+
+PROCEDURE [2] abs(n: int): int;
+PROCEDURE ["C"] strlen(s-: ARRAY OF CHAR): size_t;
+PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; sz: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
+END XdsCStd.
+"#;
+    let xds_main = r#"
+MODULE XdsMain;
+IMPORT XdsCStd;
+FROM SYSTEM IMPORT
+  int, unsigned, size_t,
+  INT8, INT16, INT32, INT64,
+  CARD8, CARD16, CARD32, CARD64,
+  SET8, SET16, SET32,
+  BOOL8, BOOL16, BOOL32;
+
+VAR
+  buf: ARRAY [0..63] OF CHAR;
+  s8: SET8;
+  s16: SET16;
+  s32: SET32;
+  i16: INT16;
+  u32: unsigned;
+  n: int;
+  len: size_t;
+  score: INTEGER;
+BEGIN
+  score := 0;
+  IF (SIZE(INT8) = 1) & (SIZE(INT16) = 2) & (SIZE(INT32) = 4) & (SIZE(INT64) = 8) &
+     (SIZE(CARD8) = 1) & (SIZE(CARD16) = 2) & (SIZE(CARD32) = 4) & (SIZE(CARD64) = 8) &
+     (SIZE(SET8) = 1) & (SIZE(SET16) = 2) & (SIZE(SET32) = 4) &
+     (SIZE(BOOL8) = 1) & (SIZE(BOOL16) = 2) & (SIZE(BOOL32) = 4) THEN
+    INC(score, 10)
+  END;
+
+  s8 := SET8{1, 7};
+  s16 := SET16{0, 15};
+  s32 := SET32{3, 31};
+  i16 := -123;
+  u32 := 100;
+  IF (7 IN s8) & ~(2 IN s8) & (15 IN s16) & (31 IN s32) & (i16 = -123) & (u32 = 100) THEN
+    INC(score, 10)
+  END;
+
+  n := XdsCStd.abs(-17);
+  len := XdsCStd.strlen("modula2");
+  IF (n = 17) & (len = 7) THEN
+    INC(score, 10)
+  END;
+
+  n := XdsCStd.snprintf(buf, SIZE(buf), "%d:%s", 42, "xds");
+  IF (n = 6) & (buf[0] = '4') & (buf[1] = '2') & (buf[2] = ':') &
+     (buf[3] = 'x') & (buf[4] = 'd') & (buf[5] = 's') & (buf[6] = 0C) THEN
+    INC(score, 12)
+  END;
+
+  HALT(score)
+END XdsMain.
+"#;
+
+    let prog = compile_modules(&[xds_def], &[], xds_main, CompileOptions::default())
+        .unwrap_or_else(|e| panic!("XDS C-binding compile failed: {e:?}"));
+
+    let jit_res = jit_run(&prog, &[]).expect("JIT");
+    assert_eq!(jit_res, 42);
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O");
+        assert_eq!(jit_opt, 42);
+    }
+
+    // Pure Modula-2 XDS SYSTEM types + tagged IMPLEMENTATION MODULE also run on VM + JIT.
+    let pure_def = r#"
+DEFINITION MODULE ["C"] XdsTypes;
+FROM SYSTEM IMPORT INT16, CARD32, SET8, SET32;
+PROCEDURE CheckTypes(a-: INT16; b-: CARD32): INTEGER;
+END XdsTypes.
+"#;
+    let pure_imp = r#"
+IMPLEMENTATION MODULE ["C"] XdsTypes;
+FROM SYSTEM IMPORT INT16, CARD32, SET8, SET32;
+PROCEDURE CheckTypes(a-: INT16; b-: CARD32): INTEGER;
+  VAR s8: SET8; s32: SET32;
+BEGIN
+  s8 := SET8{0, 6};
+  s32 := SET32{1, 30};
+  IF (6 IN s8) & (30 IN s32) THEN
+    RETURN VAL(INTEGER, a) + VAL(INTEGER, b)
+  END;
+  RETURN 0
+END CheckTypes;
+END XdsTypes.
+"#;
+    let pure_main = r#"
+MODULE PureXds;
+IMPORT XdsTypes;
+BEGIN
+  HALT(XdsTypes.CheckTypes(12, 30))
+END PureXds.
+"#;
+    let pure_prog = compile_modules(
+        &[pure_def],
+        &[pure_imp],
+        pure_main,
+        CompileOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("pure XDS compile failed: {e:?}"));
+    assert_eq!(Vm::new(pure_prog.clone()).run().expect("VM") as i32, 42);
+    assert_eq!(jit_run(&pure_prog, &[]).expect("JIT"), 42);
+}

@@ -333,6 +333,8 @@ impl<'a> Parser<'a> {
         }
         if self.eat(TokenKind::For).is_some() && matches!(self.peek(), TokenKind::StringLit(_)) {
             self.advance();
+        } else {
+            self.eat_xds_lang_tag();
         }
         let name = self.expect_ident().ok()?;
         let _ = self.expect(TokenKind::Semicolon);
@@ -421,6 +423,9 @@ impl<'a> Parser<'a> {
         };
         if self.expect(TokenKind::Module).is_err() {
             return None;
+        }
+        if is_impl {
+            self.eat_xds_lang_tag();
         }
         let name = self.expect_ident().ok()?;
         let priority = self.parse_opt_priority();
@@ -735,6 +740,38 @@ impl<'a> Parser<'a> {
         }))
     }
 
+    fn eat_xds_lang_tag(&mut self) {
+        if !self.at(TokenKind::LBracket) {
+            return;
+        }
+        let Some(first) = self.tokens.get(self.pos + 1) else {
+            return;
+        };
+        let end_idx = match first.kind {
+            TokenKind::IntLit { .. } | TokenKind::StringLit(_) => self.pos + 2,
+            TokenKind::Ident => {
+                let mut i = self.pos + 2;
+                while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot)
+                    && self
+                        .tokens
+                        .get(i + 1)
+                        .is_some_and(|t| t.kind == TokenKind::Ident)
+                {
+                    i += 2;
+                }
+                i
+            }
+            _ => return,
+        };
+        if self
+            .tokens
+            .get(end_idx)
+            .is_some_and(|t| t.kind == TokenKind::RBracket)
+        {
+            self.pos = end_idx + 1;
+        }
+    }
+
     fn parse_var_spec(&mut self) -> Result<VarSpec, ()> {
         let name = self.expect_ident()?;
         let mut span = name.span;
@@ -746,6 +783,9 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
+        if let Some(minus) = self.eat(TokenKind::Minus) {
+            span = span.merge(minus.span);
+        }
         Ok(VarSpec {
             name,
             address,
@@ -784,6 +824,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_heading(&mut self) -> Result<ProcHeading, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
+        self.eat_xds_lang_tag();
         let name = self.expect_ident()?;
         let mut end = name.span;
         let mut params = Vec::new();
@@ -801,6 +842,20 @@ impl<'a> Parser<'a> {
                     {
                         self.advance();
                         self.advance();
+                        is_variadic = true;
+                        break;
+                    }
+                    if self.at(TokenKind::Ident)
+                        && self.current().span.slice(self.source) == "SEQ"
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| t.kind == TokenKind::Ident)
+                    {
+                        self.advance();
+                        let _ = self.expect_ident()?;
+                        self.expect(TokenKind::Colon)?;
+                        let _ = self.parse_formal_type()?;
                         is_variadic = true;
                         break;
                     }
@@ -830,7 +885,13 @@ impl<'a> Parser<'a> {
     fn parse_fp_section(&mut self) -> Result<ParamSection, ()> {
         let start = self.current().span;
         let is_var = self.eat(TokenKind::Var).is_some();
-        let names = self.parse_ident_list()?;
+        let mut names = Vec::new();
+        names.push(self.expect_ident()?);
+        let _ = self.eat(TokenKind::Minus);
+        while self.eat(TokenKind::Comma).is_some() {
+            names.push(self.expect_ident()?);
+            let _ = self.eat(TokenKind::Minus);
+        }
         self.expect(TokenKind::Colon)?;
         let ty = self.parse_formal_type()?;
         let span = start.merge(ty.span);
@@ -1013,6 +1074,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_type(&mut self) -> Result<TypeId, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
+        self.eat_xds_lang_tag();
         let mut end = start;
         let mut params = Vec::new();
         let mut return_type = None;
@@ -1020,6 +1082,27 @@ impl<'a> Parser<'a> {
         if self.eat(TokenKind::LParen).is_some() {
             if !self.at(TokenKind::RParen) {
                 loop {
+                    if self.at(TokenKind::DotDot)
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| t.kind == TokenKind::Dot)
+                    {
+                        self.advance();
+                        self.advance();
+                        break;
+                    }
+                    if self.at(TokenKind::Ident)
+                        && self.current().span.slice(self.source) == "SEQ"
+                        && self
+                            .tokens
+                            .get(self.pos + 1)
+                            .is_some_and(|t| matches!(t.kind, TokenKind::Ident | TokenKind::Array))
+                    {
+                        self.advance();
+                        let _ = self.parse_formal_type()?;
+                        break;
+                    }
                     let p_start = self.current().span;
                     let is_var = self.eat(TokenKind::Var).is_some();
                     let ty = self.parse_formal_type()?;
@@ -1030,7 +1113,17 @@ impl<'a> Parser<'a> {
                         span: p_span,
                     });
                     if self.eat(TokenKind::Comma).is_none() {
-                        break;
+                        let semi_vararg = self.at(TokenKind::Semicolon)
+                            && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                                t.kind == TokenKind::DotDot
+                                    || (t.kind == TokenKind::Ident
+                                        && t.span.slice(self.source) == "SEQ")
+                            });
+                        if semi_vararg {
+                            self.advance();
+                        } else {
+                            break;
+                        }
                     }
                 }
             }

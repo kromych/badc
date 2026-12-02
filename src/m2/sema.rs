@@ -421,8 +421,26 @@ impl Sema {
                 sz,
             );
             items.insert(String::from(name), Sym::Type(set_ty));
+            if let Some(short) = name.strip_prefix("BIT") {
+                items.insert(String::from(short), Sym::Type(set_ty));
+            }
         }
         items.insert(String::from("BITSET64"), Sym::Type(self.types.ty_bitset));
+        // XDS C-binding SYSTEM type aliases (`int`, `unsigned`, `size_t`, `INTn`, `CARDn`, `BOOLn`).
+        items.insert(String::from("int"), Sym::Type(self.types.ty_integer));
+        items.insert(String::from("unsigned"), Sym::Type(self.types.ty_cardinal));
+        items.insert(String::from("size_t"), Sym::Type(self.types.ty_longcard));
+        items.insert(String::from("INT8"), Sym::Type(self.types.ty_shortint));
+        items.insert(String::from("INT16"), Sym::Type(self.types.ty_int16));
+        items.insert(String::from("INT32"), Sym::Type(self.types.ty_integer));
+        items.insert(String::from("INT64"), Sym::Type(self.types.ty_longint));
+        items.insert(String::from("CARD8"), Sym::Type(self.types.ty_shortcard));
+        items.insert(String::from("CARD16"), Sym::Type(self.types.ty_card16));
+        items.insert(String::from("CARD32"), Sym::Type(self.types.ty_cardinal));
+        items.insert(String::from("CARD64"), Sym::Type(self.types.ty_longcard));
+        items.insert(String::from("BOOL8"), Sym::Type(self.types.ty_boolean));
+        items.insert(String::from("BOOL16"), Sym::Type(self.types.ty_card16));
+        items.insert(String::from("BOOL32"), Sym::Type(self.types.ty_cardinal));
         items.insert(
             String::from("BITSPERLOC"),
             Sym::Const {

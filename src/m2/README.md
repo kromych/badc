@@ -34,14 +34,24 @@ cargo test --features full,modula2 --test cli_modula2
 
 ## CLI Usage
 
-When `badc` is built with `--features full,modula2`, the driver accepts `.mod`
-files and Modula-2 `.def` files (`DEFINITION MODULE`, `DEFINITION MODULE FOR "C"`,
-and `FOREIGN MODULE`) directly (Windows PE `.def` module-definition files are
-distinguished by content and remain linker objects).
+When `badc` is built with `--features full,modula2`, the driver selects the
+frontend automatically per file extension:
+
+- `.c`, `.i`, `.s`, `.S`, `.sx` -> C / assembler frontend.
+- `.mod`, `.MOD`, `.m2`, `.M2`, `.mi`, `.MI` -> Modula-2 program or
+  implementation module.
+- `.def`, `.DEF`, `.md`, `.MD` -> Modula-2 `DEFINITION MODULE`,
+  `DEFINITION MODULE FOR "C"`, or `FOREIGN MODULE` when the first non-comment
+  keyword is `DEFINITION` or `FOREIGN` (Windows PE `.def` module-definition
+  files remain linker objects and Markdown `.md` files are unaffected).
+- `-x <lang>` overrides the extension for following inputs (`-x c`,
+  `-x modula2`, `-x modula2-pim`, `-x none`).
 
 ```sh
-# Build and run a native executable
+# Build and run a native executable (frontend chosen by extension)
 badc -O hello.mod -o hello && ./hello
+badc -O HELLO.MOD -o hello && ./hello
+badc -O prog.m2 -o prog && ./prog
 
 # Run directly in the JIT or SSA interpreter
 badc --jit -O hello.mod
@@ -51,10 +61,13 @@ badc --interp --track-pointers hello.mod
 badc -O Calc.def Calc.mod Main.mod -o app
 badc --jit -I ./m2lib Main.mod arg1 arg2
 
-# Standalone Modula-2 library compilation (auto-discovers M2Lib.def)
+# Standalone or mixed C/Modula-2 object, listing, archive, and shared builds
 badc -c -O M2Lib.mod -o M2Lib.o
-badc -S M2Lib.mod -o M2Lib.s
-badc -fsyntax-only M2Lib.mod
+badc -c -O helper.c M2Lib.mod
+badc -S helper.c M2Lib.mod
+badc -fsyntax-only helper.c M2Lib.mod
+badc --ar -O -o libmixed.a helper.c M2Lib.mod
+badc --shared -O helper.c M2Lib.mod -o libmixed.so
 
 # Mixed C and Modula-2 in --interp, --jit, or native executables
 badc --interp helper.c CBridge.def Main.mod
@@ -74,8 +87,8 @@ badc -x modula2 - --jit < hello.mod
 
 Modula-2 CLI options:
 
-- `.mod`, `.def`: Modula-2 program, implementation, and definition/foreign
-  modules.
+- `.mod`/`.MOD`/`.m2`/`.mi`, `.def`/`.DEF`/`.md`: Modula-2 program,
+  implementation, and definition/foreign modules.
 - `-x modula2 | m2 | modula2-iso | modula2-pim | m2-pim`: force Modula-2 input
   (including `-` for stdin) and optionally select the dialect.
 - `--m2-dialect=iso|pim`: select ISO/IEC 10514-1 (default) or PIM3/PIM4.
@@ -85,7 +98,8 @@ Modula-2 CLI options:
   subrange, `NIL`-dereference, `CASE`, missing-`RETURN`, integer divide-by-zero,
   integer overflow (`wholeValueException`), and module priority checks.
 - `-I <dir>`: search `<dir>` (alongside the input files' directories) to
-  auto-discover imported `<Module>.def` and `<Module>.mod` files.
+  auto-discover imported `<Module>.def`/`.DEF`/`.md` and
+  `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
 
 ## Rust Library Usage
 

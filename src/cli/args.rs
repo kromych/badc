@@ -841,20 +841,29 @@ fn selector(sel: &str, arg: &str) -> Result<Option<badc::diag::Selector>, ParseE
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
     #[cfg(feature = "modula2")]
-    let is_m2_arg = |a: &str| {
-        !a.starts_with('-')
-            && match std::path::Path::new(a).extension().and_then(|s| s.to_str()) {
-                Some("mod") => true,
-                Some("def") => super::m2::is_modula2_def_file(a),
-                _ => false,
-            }
+    let is_m2_arg = |a: &str| !a.starts_with('-') && super::m2::is_modula2_path(a);
+    #[cfg(feature = "modula2")]
+    let is_m2_lang = |s: &str| {
+        matches!(
+            s,
+            "modula2" | "m2" | "modula2-iso" | "modula2-pim" | "m2-pim"
+        )
     };
     #[cfg(feature = "modula2")]
-    let has_m2_input = argv
-        .iter()
-        .skip(1)
-        .take_while(|a| a.as_str() != "--")
-        .any(|a| is_m2_arg(a));
+    let has_m2_input = {
+        let before_dd: Vec<&str> = argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .take_while(|&a| a != "--")
+            .collect();
+        before_dd
+            .iter()
+            .any(|&a| is_m2_arg(a) || a.strip_prefix("-x").is_some_and(is_m2_lang))
+            || before_dd
+                .windows(2)
+                .any(|w| w[0] == "-x" && is_m2_lang(w[1]))
+    };
     let mut iter = argv.into_iter().peekable();
     p.positional.push(iter.next().unwrap_or_default());
     while let Some(arg) = iter.next() {
@@ -5922,5 +5931,47 @@ mod tests {
         );
         let (message, _) = reject(&["-finline-stringops=strlen", "a.c"]);
         assert!(message.contains("strlen"), "{message}");
+    }
+
+    #[cfg(feature = "modula2")]
+    #[test]
+    fn modula2_extensions_select_the_frontend() {
+        use SourceKind::{Asm, C, Modula2};
+        let cli = parse(&[
+            "-c",
+            "a.c",
+            "b.s",
+            "c.mod",
+            "D.MOD",
+            "e.m2",
+            "f.mi",
+            "g.def",
+            "H.DEF",
+            "i.md",
+            "-xc",
+            "j.mod",
+            "-x",
+            "modula2-pim",
+            "k.txt",
+            "-x",
+            "none",
+            "l.c",
+        ]);
+        let c = C {
+            preprocessed: false,
+        };
+        let asm = Asm { preprocess: false };
+        let m2 = Modula2 { dialect: None };
+        let m2_pim = Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        };
+        assert!(cli.front.source_kind("a.c") == c);
+        assert!(cli.front.source_kind("b.s") == asm);
+        for p in ["c.mod", "D.MOD", "e.m2", "f.mi", "g.def", "H.DEF", "i.md"] {
+            assert!(cli.front.source_kind(p) == m2, "{p}");
+        }
+        assert!(cli.front.source_kind("j.mod") == c);
+        assert!(cli.front.source_kind("k.txt") == m2_pim);
+        assert!(cli.front.source_kind("l.c") == c);
     }
 }

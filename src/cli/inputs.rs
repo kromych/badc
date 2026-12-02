@@ -528,9 +528,7 @@ impl Inputs {
                 _ if a == "-" || cli.front.languages.contains_key(a) => InputKind::Source,
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
                 #[cfg(feature = "modula2")]
-                "mod" => InputKind::Source,
-                #[cfg(feature = "modula2")]
-                "def" if super::m2::is_modula2_def_file(a) => InputKind::Source,
+                _ if super::m2::is_modula2_path(a) => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
@@ -544,9 +542,13 @@ impl Inputs {
                 }
                 // Any other suffix goes to the linker, which reads its content.
                 _ => linker_input_kind(a, cli.target).unwrap_or_else(|why| {
+                    #[cfg(feature = "modula2")]
+                    let src_exts = "`.c` / `.i` / `.s` / `.S` / `.mod` / `.def` / `.m2` / `.mi`";
+                    #[cfg(not(feature = "modula2"))]
+                    let src_exts = "`.c` / `.i` / `.s` / `.S`";
                     eprint_diagnostic(format!(
                         "badc: error: unrecognized input file extension: `{a}` \
-                         (expected a `.c` / `.i` / `.s` / `.S` source, `.o` / `.obj` \
+                         (expected a {src_exts} source, `.o` / `.obj` \
                          object, `.a` / `.lib` archive, or `.so` / `.dylib` / `.tbd` / `.dll` \
                          shared library); {why}"
                     ));

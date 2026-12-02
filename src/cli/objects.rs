@@ -270,6 +270,25 @@ fn write_members(out: &mut String, s: &badc::StructDef) {
 /// symbol index lists the names [`native_defined_globals`]
 /// gives for each member.
 pub(crate) fn build_archive(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
+    build_archive_inner(cli, inputs, stdin, Vec::new());
+}
+
+#[cfg(feature = "modula2")]
+pub(crate) fn build_archive_with_prebuilt(
+    cli: &Cli,
+    inputs: &Inputs,
+    stdin: &StdinSource,
+    prebuilt: Vec<(String, Vec<u8>)>,
+) {
+    build_archive_inner(cli, inputs, stdin, prebuilt);
+}
+
+fn build_archive_inner(
+    cli: &Cli,
+    inputs: &Inputs,
+    stdin: &StdinSource,
+    prebuilt: Vec<(String, Vec<u8>)>,
+) {
     let Inputs {
         sources,
         objects,
@@ -287,52 +306,67 @@ pub(crate) fn build_archive(cli: &Cli, inputs: &Inputs, stdin: &StdinSource) {
         eprint_diagnostic("badc: error: --ar requires -o <archive>.a");
         std::process::exit(1);
     };
-    let total_inputs = sources.len() + objects.len();
+    let total_inputs = sources.len() + objects.len() + prebuilt.len();
     if total_inputs == 0 {
         eprint_diagnostic("badc: error: --ar requires at least one input");
         std::process::exit(1);
     }
-    let stdin_src = stdin.for_sources(sources);
-    let reloc_opts =
-        cli.codegen
-            .relocatable_options(cli.front.optimize, pic_link_default(cli), &cli.front.diag);
-    let mut cfg = CompileCfg::new(cli, reloc_opts, sources, stdin_src.as_deref());
-    // `--export-all` widens an image's dynamic symbol table; a
-    // relocatable object exports what its source declares.
-    cfg.export_all = false;
-    // `--ar` bundles objects; archive assembly has no dependency output.
-    cfg.deps = None;
-    cfg.dep_output = None;
     let mut members: Vec<badc::ArchiveMember> = Vec::with_capacity(total_inputs);
     let mut sym_index: Vec<(usize, Vec<String>)> = Vec::with_capacity(total_inputs);
-    // Compile every source (concurrently under `--jobs`), folding the
-    // member bytes + defined-symbol index in source order. The member
-    // name is the input's file stem with a `.o` suffix, matching a
-    // plain `-c` per-source output.
-    let workers = worker_count(cli.jobs, sources.len());
-    let compiled = compile_units(sources, workers, |_, src| {
-        let (mut log, res) = compile_object_tu(src, &cfg);
-        match res {
-            Ok(bytes) => match native_defined_globals(&bytes, src, cli.target) {
-                Ok(defined) => (log, Ok((bytes, defined))),
-                Err(e) => {
-                    log.diag(cfg.stderr_is_tty, e);
-                    (log, Err(()))
-                }
-            },
-            Err(()) => (log, Err(())),
-        }
-    });
-    for (i, (bytes, defined)) in compiled.into_iter().enumerate() {
-        let base = std::path::Path::new(&sources[i])
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("tu{i}"));
-        sym_index.push((members.len(), defined));
-        members.push(badc::ArchiveMember {
-            name: format!("{base}.o"),
-            bytes,
+    if !sources.is_empty() {
+        let stdin_src = stdin.for_sources(sources);
+        let reloc_opts = cli.codegen.relocatable_options(
+            cli.front.optimize,
+            pic_link_default(cli),
+            &cli.front.diag,
+        );
+        let mut cfg = CompileCfg::new(cli, reloc_opts, sources, stdin_src.as_deref());
+        // `--export-all` widens an image's dynamic symbol table; a
+        // relocatable object exports what its source declares.
+        cfg.export_all = false;
+        // `--ar` bundles objects; archive assembly has no dependency output.
+        cfg.deps = None;
+        cfg.dep_output = None;
+        // Compile every source (concurrently under `--jobs`), folding the
+        // member bytes + defined-symbol index in source order. The member
+        // name is the input's file stem with a `.o` suffix, matching a
+        // plain `-c` per-source output.
+        let workers = worker_count(cli.jobs, sources.len());
+        let compiled = compile_units(sources, workers, |_, src| {
+            let (mut log, res) = compile_object_tu(src, &cfg);
+            match res {
+                Ok(bytes) => match native_defined_globals(&bytes, src, cli.target) {
+                    Ok(defined) => (log, Ok((bytes, defined))),
+                    Err(e) => {
+                        log.diag(cfg.stderr_is_tty, e);
+                        (log, Err(()))
+                    }
+                },
+                Err(()) => (log, Err(())),
+            }
         });
+        for (i, (bytes, defined)) in compiled.into_iter().enumerate() {
+            let base = std::path::Path::new(&sources[i])
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("tu{i}"));
+            sym_index.push((members.len(), defined));
+            members.push(badc::ArchiveMember {
+                name: format!("{base}.o"),
+                bytes,
+            });
+        }
+    }
+    for (name, bytes) in prebuilt {
+        let defined = match native_defined_globals(&bytes, &name, cli.target) {
+            Ok(d) => d,
+            Err(e) => {
+                eprint_diagnostic(e);
+                std::process::exit(1);
+            }
+        };
+        sym_index.push((members.len(), defined));
+        members.push(badc::ArchiveMember { name, bytes });
     }
     for (i, obj_path) in objects.iter().enumerate() {
         let base = std::path::Path::new(obj_path)

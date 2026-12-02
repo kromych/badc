@@ -1058,3 +1058,251 @@ END UseForeign.
     assert_eq!(run.status.code(), Some(42));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "r=42 x=2.5\n");
 }
+
+#[test]
+fn cli_modula2_extension_based_frontend_selection() {
+    let dir = TempDir::new("ext_dispatch");
+
+    // 1. Uppercase .MOD / .DEF (with auto-discovery of .DEF/.MOD), .m2, and MOCKA .md / .mi.
+    dir.write(
+        "UPPER.DEF",
+        "DEFINITION MODULE Upper;\nPROCEDURE Triple(n: INTEGER): INTEGER;\nEND Upper.\n",
+    );
+    dir.write(
+        "UPPER.MOD",
+        "IMPLEMENTATION MODULE Upper;\nPROCEDURE Triple(n: INTEGER): INTEGER;\nBEGIN RETURN n * 3 END Triple;\nEND Upper.\n",
+    );
+    let upper_main = dir.write(
+        "RUNUP.MOD",
+        "MODULE RunUp;\nIMPORT Upper;\nBEGIN HALT(Upper.Triple(14)) END RunUp.\n",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--jit", upper_main.to_str().unwrap()])
+        .output()
+        .expect("run uppercase MOD");
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "uppercase MOD stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let m2_prog = dir.write(
+        "single.m2",
+        "MODULE SingleM2;\nBEGIN HALT(33) END SingleM2.\n",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--interp", m2_prog.to_str().unwrap()])
+        .output()
+        .expect("run .m2");
+    assert_eq!(
+        out.status.code(),
+        Some(33),
+        ".m2 stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    dir.write(
+        "MockaLib.md",
+        "DEFINITION MODULE MockaLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nEND MockaLib.\n",
+    );
+    dir.write(
+        "MockaLib.mi",
+        "IMPLEMENTATION MODULE MockaLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nBEGIN RETURN n + 1 END AddOne;\nEND MockaLib.\n",
+    );
+    let mocka_main = dir.write(
+        "MockaMain.mi",
+        "MODULE MockaMain;\nIMPORT MockaLib;\nBEGIN HALT(MockaLib.AddOne(40)) END MockaMain.\n",
+    );
+    let out = Command::new(badc_bin())
+        .args(["--jit", mocka_main.to_str().unwrap()])
+        .output()
+        .expect("run MOCKA .md/.mi");
+    assert_eq!(
+        out.status.code(),
+        Some(41),
+        "MOCKA .mi stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Markdown .md is NOT misclassified as Modula-2.
+    let readme_md = dir.write("README.md", "# Not Modula-2\nJust docs.\n");
+    let bad_md = Command::new(badc_bin())
+        .args(["-fsyntax-only", readme_md.to_str().unwrap()])
+        .output()
+        .expect("markdown rejected");
+    assert!(!bad_md.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_md.stderr).contains("unrecognized input file extension"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad_md.stderr)
+    );
+
+    // 3. Pure C still picks C frontend; -x c overrides .mod extension.
+    let pure_c = dir.write("pure.c", "int main(void) { return 27; }\n");
+    let out = Command::new(badc_bin())
+        .args(["--jit", pure_c.to_str().unwrap()])
+        .output()
+        .expect("pure c jit");
+    assert_eq!(out.status.code(), Some(27));
+
+    let c_as_mod = dir.write("actually_c.mod", "int main(void) { return 19; }\n");
+    let out = Command::new(badc_bin())
+        .args(["--jit", "-xc", c_as_mod.to_str().unwrap()])
+        .output()
+        .expect("-xc overrides .mod");
+    assert_eq!(out.status.code(), Some(19));
+
+    // 4. Mixed .c + .mod chooses frontends by extension in -fsyntax-only, -c, -S, --ar, --shared.
+    let c_helper = dir.write("ext_helper.c", "int c_double(int x) { return x * 2; }\n");
+    let c_bad = dir.write("ext_bad.c", "int broken( { return 1; }\n");
+    dir.write(
+        "ExtMod.def",
+        "DEFINITION MODULE ExtMod;\nPROCEDURE M2Plus(x: INTEGER): INTEGER;\nEND ExtMod.\n",
+    );
+    let m2_lib = dir.write(
+        "ExtMod.mod",
+        "IMPLEMENTATION MODULE ExtMod;\nPROCEDURE M2Plus(x: INTEGER): INTEGER;\nBEGIN RETURN x + 5 END M2Plus;\nEND ExtMod.\n",
+    );
+
+    // Mixed -fsyntax-only passes when both valid, fails when C unit has an error.
+    let syn_ok = Command::new(badc_bin())
+        .args([
+            "-fsyntax-only",
+            c_helper.to_str().unwrap(),
+            m2_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mixed syntax-only ok");
+    assert!(
+        syn_ok.status.success(),
+        "mixed syntax-only stderr: {}",
+        String::from_utf8_lossy(&syn_ok.stderr)
+    );
+    let syn_err = Command::new(badc_bin())
+        .args([
+            "-fsyntax-only",
+            c_bad.to_str().unwrap(),
+            m2_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mixed syntax-only err");
+    assert!(!syn_err.status.success());
+
+    // Mixed -c and -S emit per-source outputs in cwd.
+    let out_dir = TempDir::new("ext_emit");
+    let cc = Command::new(badc_bin())
+        .current_dir(&out_dir.path)
+        .args(["-c", c_helper.to_str().unwrap(), m2_lib.to_str().unwrap()])
+        .output()
+        .expect("mixed -c");
+    assert!(
+        cc.status.success(),
+        "mixed -c stderr: {}",
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    assert!(out_dir.path.join("ext_helper.o").is_file());
+    assert!(out_dir.path.join("ExtMod.o").is_file());
+
+    let asm = Command::new(badc_bin())
+        .current_dir(&out_dir.path)
+        .args(["-S", c_helper.to_str().unwrap(), m2_lib.to_str().unwrap()])
+        .output()
+        .expect("mixed -S");
+    assert!(
+        asm.status.success(),
+        "mixed -S stderr: {}",
+        String::from_utf8_lossy(&asm.stderr)
+    );
+    assert!(
+        !std::fs::read_to_string(out_dir.path.join("ext_helper.s"))
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !std::fs::read_to_string(out_dir.path.join("ExtMod.s"))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Mixed --ar builds a static archive containing both C and Modula-2 members; link and run it.
+    let mixed_a = dir.path.join("libmixed.a");
+    let ar = Command::new(badc_bin())
+        .args([
+            "--ar",
+            "-O",
+            "-o",
+            mixed_a.to_str().unwrap(),
+            c_helper.to_str().unwrap(),
+            m2_lib.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mixed --ar");
+    assert!(
+        ar.status.success(),
+        "mixed --ar stderr: {}",
+        String::from_utf8_lossy(&ar.stderr)
+    );
+    let c_main = dir.write(
+        "use_mixed_a.c",
+        "extern int c_double(int); extern int ExtMod__M2Plus(int);\n\
+         int main(void) { return c_double(ExtMod__M2Plus(16)); }\n",
+    );
+    let exe = dir.path.join("use_mixed_a");
+    let link = Command::new(badc_bin())
+        .args([
+            "-O",
+            c_main.to_str().unwrap(),
+            mixed_a.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link mixed archive");
+    assert!(
+        link.status.success(),
+        "link mixed archive stderr: {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = Command::new(&exe).output().expect("run mixed archive exe");
+    assert_eq!(run.status.code(), Some(42));
+
+    // Pure Modula-2 and mixed C+Modula-2 --shared libraries (host + linux-x64).
+    let host_so = dir.path.join("libmixed_host.so");
+    let sh = Command::new(badc_bin())
+        .args([
+            "--shared",
+            "-O",
+            c_helper.to_str().unwrap(),
+            m2_lib.to_str().unwrap(),
+            "-o",
+            host_so.to_str().unwrap(),
+        ])
+        .output()
+        .expect("mixed --shared host");
+    assert!(
+        sh.status.success(),
+        "mixed --shared host stderr: {}",
+        String::from_utf8_lossy(&sh.stderr)
+    );
+    assert!(std::fs::metadata(&host_so).unwrap().len() > 0);
+
+    let linux_so = dir.path.join("libm2_linux.so");
+    let sh_linux = Command::new(badc_bin())
+        .args([
+            "--shared",
+            "-O",
+            "--target=linux-x64",
+            m2_lib.to_str().unwrap(),
+            "-o",
+            linux_so.to_str().unwrap(),
+        ])
+        .output()
+        .expect("m2 --shared linux-x64");
+    assert!(
+        sh_linux.status.success(),
+        "m2 --shared linux-x64 stderr: {}",
+        String::from_utf8_lossy(&sh_linux.stderr)
+    );
+    assert!(std::fs::metadata(&linux_so).unwrap().len() > 0);
+}

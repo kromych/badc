@@ -111,7 +111,9 @@ impl SourceKind {
             "s" => SourceKind::Asm { preprocess: false },
             "S" | "sx" => SourceKind::Asm { preprocess: true },
             #[cfg(feature = "modula2")]
-            "mod" | "def" => SourceKind::Modula2 { dialect: None },
+            ext if super::m2::is_modula2_impl_ext(ext) || super::m2::is_modula2_def_ext(ext) => {
+                SourceKind::Modula2 { dialect: None }
+            }
             _ => SourceKind::C {
                 preprocessed: false,
             },

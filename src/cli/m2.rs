@@ -27,9 +27,39 @@ fn read_source_text(path: &Path) -> Result<String, std::io::Error> {
     }
 }
 
-/// Distinguish a Modula-2 `DEFINITION MODULE` (or `FOREIGN MODULE`) `.def` file
-/// from a Windows PE module-definition file by inspecting its first non-comment
-/// keyword.
+/// Unambiguous Modula-2 program/implementation source extensions
+/// (case-insensitive): `.mod`, `.m2`, and MOCKA `.mi`.
+pub(crate) fn is_modula2_impl_ext(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("mod")
+        || ext.eq_ignore_ascii_case("m2")
+        || ext.eq_ignore_ascii_case("mi")
+}
+
+/// Definition-module extensions that can overlap with non-Modula-2 files
+/// (Windows PE `.def`, Markdown `.md`): `.def` and MOCKA `.md`.
+pub(crate) fn is_modula2_def_ext(ext: &str) -> bool {
+    ext.eq_ignore_ascii_case("def") || ext.eq_ignore_ascii_case("md")
+}
+
+/// Return `true` when `path`'s extension selects the Modula-2 frontend
+/// (inspecting the leading keyword for `.def`/`.md` to avoid matching
+/// Windows PE module-definition files or Markdown documents).
+pub(crate) fn is_modula2_path(path: &str) -> bool {
+    let Some(ext) = Path::new(path).extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if is_modula2_impl_ext(ext) {
+        true
+    } else if is_modula2_def_ext(ext) {
+        is_modula2_def_file(path)
+    } else {
+        false
+    }
+}
+
+/// Distinguish a Modula-2 `DEFINITION MODULE` (or `FOREIGN MODULE`) `.def`/`.md`
+/// file from a Windows PE module-definition or Markdown file by inspecting its
+/// first non-comment keyword.
 pub(crate) fn is_modula2_def_file(path: &str) -> bool {
     let Ok(text) = read_source_text(Path::new(path)) else {
         return false;
@@ -114,17 +144,33 @@ fn load_and_parse(path: &str, source: String, opts: ParseOptions) -> LoadedUnit 
     }
 }
 
-fn find_module_file(search_dirs: &[PathBuf], mod_name: &str, ext: &str) -> Option<PathBuf> {
+fn find_module_file(search_dirs: &[PathBuf], mod_name: &str, is_def: bool) -> Option<PathBuf> {
     let lower = mod_name.to_ascii_lowercase();
+    let upper = mod_name.to_ascii_uppercase();
+    let exts: &[&str] = if is_def {
+        &["def", "DEF", "md", "MD"]
+    } else {
+        &["mod", "MOD", "mi", "MI", "m2", "M2"]
+    };
+    let mut stems: Vec<&str> = vec![mod_name];
+    if lower != mod_name {
+        stems.push(&lower);
+    }
+    if upper != mod_name && upper != lower {
+        stems.push(&upper);
+    }
     for dir in search_dirs {
-        let exact = dir.join(format!("{mod_name}.{ext}"));
-        if exact.is_file() {
-            return Some(exact);
-        }
-        if lower != mod_name {
-            let low = dir.join(format!("{lower}.{ext}"));
-            if low.is_file() {
-                return Some(low);
+        for &ext in exts {
+            for &stem in &stems {
+                let candidate = dir.join(format!("{stem}.{ext}"));
+                if candidate.is_file() {
+                    if ext.eq_ignore_ascii_case("md")
+                        && !is_modula2_def_file(&candidate.to_string_lossy())
+                    {
+                        continue;
+                    }
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -165,20 +211,37 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let in_process = matches!(cli.mode, Mode::Interp | Mode::Jit);
     if in_process && (has_binary_inputs || has_asm) {
         eprint_diagnostic(
-            "badc: error: mixing Modula-2 with assembly, object, archive, or library inputs requires native executable linking",
+            "badc: error: mixing Modula-2 with assembly, object, archive, or library inputs requires native linking",
         );
         std::process::exit(1);
     }
-    if has_mixed && (cli.syntax_only || cli.compile_only) {
-        eprint_diagnostic(
-            "badc: error: mixing Modula-2 with C, assembly, object, archive, or library inputs requires linking or --interp/--jit",
-        );
-        std::process::exit(1);
+    if cli.compile_only {
+        if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
+            eprintln!(
+                "badc: -c is incompatible with archive inputs / -l flags \
+                 (object emit doesn't involve linking)"
+            );
+            std::process::exit(1);
+        }
+        if has_c_sources && cli.output_path.is_some() {
+            eprintln!(
+                "badc: `-o <path>` together with `-c` / `-S` cannot combine C/assembly and Modula-2 sources into one file"
+            );
+            std::process::exit(1);
+        }
     }
-    if has_mixed && !in_process && cli.mode != Mode::NativeExecutable {
-        eprint_diagnostic(
-            "badc: error: mixing Modula-2 with C, assembly, object, archive, or library inputs requires native executable linking or --interp/--jit",
-        );
+    if !in_process
+        && !cli.syntax_only
+        && !cli.compile_only
+        && !matches!(
+            cli.mode,
+            Mode::NativeExecutable | Mode::SharedLibrary | Mode::BuildArchive
+        )
+    {
+        eprint_diagnostic(format!(
+            "badc: error: mode {} is not supported for Modula-2 inputs",
+            cli.mode.flag_name()
+        ));
         std::process::exit(1);
     }
 
@@ -262,7 +325,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
             continue;
         }
         if !loaded_defs.contains(&mod_name)
-            && let Some(def_path) = find_module_file(&search_dirs, &mod_name, "def")
+            && let Some(def_path) = find_module_file(&search_dirs, &mod_name, true)
         {
             let path_str = def_path.to_string_lossy().into_owned();
             let text = match read_source_text(&def_path) {
@@ -278,7 +341,7 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
             def_units.push(loaded);
         }
         if !loaded_impls.contains(&mod_name)
-            && let Some(imp_path) = find_module_file(&search_dirs, &mod_name, "mod")
+            && let Some(imp_path) = find_module_file(&search_dirs, &mod_name, false)
         {
             let path_str = imp_path.to_string_lossy().into_owned();
             let text = match read_source_text(&imp_path) {
@@ -305,9 +368,14 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         std::process::exit(1);
     }
     let main_loaded = main_units.pop();
-    if main_loaded.is_none() && !cli.syntax_only && !cli.compile_only && !has_mixed {
+    if main_loaded.is_none()
+        && !cli.syntax_only
+        && !cli.compile_only
+        && !has_mixed
+        && !matches!(cli.mode, Mode::SharedLibrary | Mode::BuildArchive)
+    {
         eprint_diagnostic(
-            "badc: error: no program MODULE found (provide a program MODULE, a C input defining main, or -c / -S / -fsyntax-only)",
+            "badc: error: no program MODULE found (provide a program MODULE, a C input defining main, or -c / -S / -fsyntax-only / --shared / --ar)",
         );
         std::process::exit(1);
     }
@@ -368,6 +436,10 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     };
 
     if cli.syntax_only {
+        if has_c_sources {
+            inputs.sources = non_m2_sources;
+            super::objects::check_syntax(cli, &inputs, stdin);
+        }
         return;
     }
 
@@ -569,16 +641,53 @@ pub(crate) fn run_modula2(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
                 .unwrap_or_else(|| Path::new(&primary_path).with_extension(ext));
             write_output(&out, &bytes, cli.target, cli.quiet, false);
         }
+        if has_c_sources {
+            inputs.sources = non_m2_sources;
+            super::objects::compile_objects(cli, &inputs, stdin);
+        }
         return;
     }
 
-    if cli.mode == Mode::NativeExecutable {
-        if has_mixed || cli.target.binary_format() == BinaryFormat::Pe {
+    if cli.mode == Mode::BuildArchive {
+        let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
+        let reloc_opts =
+            cli.codegen
+                .relocatable_options(cli.front.optimize, pic_link, &cli.front.diag);
+        let bytes = match emit_native_with_options(&program, cli.target, reloc_opts) {
+            Ok(b) => b,
+            Err(e) => {
+                eprint_diagnostic(format!("badc: error: {e}"));
+                std::process::exit(1);
+            }
+        };
+        let base = Path::new(&primary_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| String::from("modula2"));
+        inputs.sources = non_m2_sources;
+        super::objects::build_archive_with_prebuilt(
+            cli,
+            &inputs,
+            stdin,
+            vec![(format!("{base}.o"), bytes)],
+        );
+        return;
+    }
+
+    if matches!(cli.mode, Mode::NativeExecutable | Mode::SharedLibrary) {
+        if has_mixed
+            || cli.mode == Mode::SharedLibrary
+            || cli.target.binary_format() == BinaryFormat::Pe
+        {
             let placed =
                 cli.exec_form().placed() && cli.target.binary_format() == BinaryFormat::Elf;
-            let reloc_opts =
+            let mut reloc_opts =
                 cli.codegen
                     .relocatable_options(cli.front.optimize, !placed, &cli.front.diag);
+            if cli.mode == Mode::SharedLibrary {
+                reloc_opts.pic = true;
+                reloc_opts.pie = false;
+            }
             let bytes = match emit_native_with_options(&program, cli.target, reloc_opts) {
                 Ok(b) => b,
                 Err(e) => {

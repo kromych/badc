@@ -766,14 +766,16 @@ pub(crate) const USAGE: &str = base_usage!();
 pub(crate) const USAGE: &str = concat!(
     base_usage!(),
     "\n\n\
-Modula-2 options (enabled by the `modula2` feature):\n\
-  .mod / .def              Modula-2 program, implementation, and definition\n\
-                           modules (Windows PE .def files stay objects).\n\
+Modula-2 options (enabled by the `modula2` feature; frontend is chosen\n\
+automatically by file extension alongside .c / .i / .s / .S):\n\
+  .mod / .MOD / .m2 / .mi  Modula-2 program and implementation modules.\n\
+  .def / .DEF / .md        Modula-2 definition/foreign modules (Windows PE\n\
+                           .def files stay objects; Markdown .md ignored).\n\
   -x modula2 | m2 | modula2-iso | modula2-pim\n\
                            Force Modula-2 language (and optional dialect).\n\
   --m2-dialect=iso|pim     Select ISO/IEC 10514-1 (default) or PIM dialect.\n\
   --m2-no-stdlib           Disable bundled Modula-2 stdlib modules.\n\
   --m2-checks              Enable Modula-2 runtime checks (default).\n\
   --m2-no-checks           Disable Modula-2 runtime bounds/range/NIL/div checks.\n\
-  -I <dir>                 Search <dir> for imported .def / .mod modules."
+  -I <dir>                 Search <dir> for imported .def / .mod / .md / .mi."
 );

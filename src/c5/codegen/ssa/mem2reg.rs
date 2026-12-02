@@ -5341,39 +5341,47 @@ mod tests {
         idom
     }
 
-    /// A chain of blocks, every other one jumping to the last: a switch of
-    /// ranges tested in turn, each body leaving for the block after it. The
-    /// merge's dominator is the first block, and each body's is a block of
-    /// the chain; eight times the blocks take under 24 times the thread CPU
-    /// time, where the walk up the tree for each of the merge's
-    /// predecessors took 64.
-    #[test]
+    /// The tests that time a pass against a larger input; the test runner
+    /// runs them apart from the rest, one at a time.
     #[cfg(not(debug_assertions))]
-    fn dominators_of_a_chain_into_one_merge_take_linear_time() {
-        use crate::c5::tests::thread_cpu_time;
-        let chain = |n: usize| {
-            let edges = (0..n).map(|b| match b {
-                b if b + 1 == n => Vec::new(),
-                b if b % 2 == 0 => {
-                    alloc::vec![(b + 1) as BlockId, ((b + 2).min(n - 1)) as BlockId]
+    mod scaling {
+        use super::*;
+
+        /// A chain of blocks, every other one jumping to the last: a switch of
+        /// ranges tested in turn, each body leaving for the block after it. The
+        /// merge's dominator is the first block, and each body's is a block of
+        /// the chain; eight times the blocks take under 24 times the thread CPU
+        /// time, where the walk up the tree for each of the merge's
+        /// predecessors took 64.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn dominators_of_a_chain_into_one_merge_take_linear_time() {
+            use crate::c5::tests::thread_cpu_time;
+            let chain = |n: usize| {
+                let edges = (0..n).map(|b| match b {
+                    b if b + 1 == n => Vec::new(),
+                    b if b % 2 == 0 => {
+                        alloc::vec![(b + 1) as BlockId, ((b + 2).min(n - 1)) as BlockId]
+                    }
+                    _ => alloc::vec![(n - 1) as BlockId],
+                });
+                SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter())
+            };
+            let (small, large) = (chain(20_000), chain(160_000));
+            let cost = |g: &SuccGraph, reps: u32| {
+                let start = thread_cpu_time();
+                for _ in 0..reps {
+                    assert_eq!(dominators_of(g)[g.offsets.len() - 2], 0);
                 }
-                _ => alloc::vec![(n - 1) as BlockId],
-            });
-            SuccGraph::from_edges(edges.collect::<Vec<_>>().into_iter())
-        };
-        let (small, large) = (chain(20_000), chain(160_000));
-        let cost = |g: &SuccGraph, reps: u32| {
-            let start = thread_cpu_time();
-            for _ in 0..reps {
-                assert_eq!(dominators_of(g)[g.offsets.len() - 2], 0);
-            }
-            thread_cpu_time() - start
-        };
-        let growth = crate::c5::tests::cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
-        assert!(
-            growth < 24.0,
-            "8x the blocks took {growth:.1}x the CPU time"
-        );
+                thread_cpu_time() - start
+            };
+            let growth =
+                crate::c5::tests::cpu_growth((8, 8), || cost(&small, 8), || cost(&large, 1));
+            assert!(
+                growth < 24.0,
+                "8x the blocks took {growth:.1}x the CPU time"
+            );
+        }
     }
 
     /// Random flow graphs of up to 24 blocks, some with blocks the entry

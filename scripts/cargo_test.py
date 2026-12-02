@@ -14,6 +14,11 @@ P + F + I + M equal to N.
     python3 scripts/cargo_test.py --release --features full
     python3 scripts/cargo_test.py --self-test
 
+The tests under a `scaling` module time a pass against a larger input;
+the run leaves them out and then runs them alone, one at a time, holding
+the host's load lock exclusively. A caller naming its own tests after
+`--` gets one run of them.
+
 cargo's output passes through as it arrives. The exit status is cargo's,
 or 1 when cargo succeeded and a binary's count does not add up.
 
@@ -211,16 +216,45 @@ def self_test() -> int:
     assert run(py + [spin], sink, limit=1.0) == 1
     assert time.monotonic() - t0 < 60, "the hung run was not stopped"
     assert b"x::spin ran past 1 seconds" in sink.getvalue(), sink.getvalue()
+    assert phases(["--release", "--lib"]) == [
+        (["cargo", "test", "--release", "--lib", "--", "--skip", SCALING], False),
+        (["cargo", "test", "--release", "--lib", "--", SCALING, "--test-threads=1"], True),
+    ]
+    assert phases(["--lib", "--", "--nocapture", "table"]) == [
+        (["cargo", "test", "--lib", "--", "--nocapture", "table"], False)
+    ]
     print("[cargo_test] self-test OK")
     return 0
+
+
+# The tests that time a pass against a larger input. The tests running
+# beside them slow the larger input more, through the cache, so they run
+# after the rest, one at a time, with the host to themselves.
+SCALING = "::scaling::"
+
+
+def phases(args: list[str]) -> list[tuple[list[str], bool]]:
+    """The `cargo test` runs for `args` and whether each holds the host's
+    load lock exclusively. A caller naming its own tests runs them as given."""
+    cargo, test = (args[: args.index("--")], args[args.index("--") + 1 :]) if "--" in args else (args, [])
+    if any(not a.startswith("-") for a in test):
+        return [(["cargo", "test", *args], False)]
+    return [
+        (["cargo", "test", *cargo, "--", *test, "--skip", SCALING], False),
+        (["cargo", "test", *cargo, "--", *test, SCALING, "--test-threads=1"], True),
+    ]
 
 
 def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
-    # A suite loads the host; a timer-bound demo phase waits for it.
-    with host_load.held(exclusive=False):
-        return run(["cargo", "test", *sys.argv[1:]], sys.stdout.buffer)
+    for argv, exclusive in phases(sys.argv[1:]):
+        # A suite loads the host; a timer-bound phase waits for it.
+        with host_load.held(exclusive=exclusive):
+            status = run(argv, sys.stdout.buffer)
+        if status:
+            return status
+    return 0
 
 
 if __name__ == "__main__":

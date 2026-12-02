@@ -5784,114 +5784,358 @@ fn compile_growth(
     super::cpu_growth((8, times), || cost(&a, times), || cost(&b, 1))
 }
 
-/// A local array costs the compile the same whatever its size: the frame
-/// is packed over ranges of cells. One array is live through the function
-/// and two in disjoint scopes share storage at `-O`. 4,096 times the
-/// arrays take under 4 times the compile's thread CPU time.
-#[test]
+/// The tests that time a pass against a larger input; the test runner
+/// runs them apart from the rest, one at a time.
 #[cfg(not(debug_assertions))]
-fn a_local_array_costs_the_same_whatever_its_size() {
-    use super::thread_cpu_time;
-    let source = |bytes: usize| {
-        alloc::format!(
-            "int g(char *);\nint f(int i) {{\n    char big[{bytes}];\n    big[i] = 1;\n    \
-             int r = big[i / 2];\n    {{ char a[{bytes}]; a[i] = 2; r += g(a); }}\n    \
-             {{ char b[{bytes}]; b[i] = 3; r += g(b); }}\n    return r;\n}}\n"
-        )
-    };
-    let (small, large) = (source(1 << 12), source(1 << 24));
-    for optimize in [false, true] {
-        let cost = |src: &str| {
-            let start = thread_cpu_time();
-            for _ in 0..8 {
-                object_at(src, Target::LinuxX64, optimize);
-            }
-            thread_cpu_time() - start
-        };
-        let growth = super::cpu_growth((8, 1), || cost(&small), || cost(&large));
-        assert!(
-            growth < 4.0,
-            "4,096x the arrays took {growth:.1}x the CPU time (optimize: {optimize})"
-        );
-    }
-}
+mod scaling {
+    use super::*;
 
-/// Branches on a merged constant whose value is also read past the
-/// branch: threading each predecessor past its merge places a phi where
-/// the value's two definitions meet. The placed phis take one tape rewrite
-/// per pass, not one each, so eight times the branches take under 24 times
-/// the compile's thread CPU time at `-O`.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_rethreaded_branches_take_one_tape_rewrite() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
-        for i in 0..n {
-            let _ = writeln!(
-                src,
-                "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
-                 if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+    /// A local array costs the compile the same whatever its size: the frame
+    /// is packed over ranges of cells. One array is live through the function
+    /// and two in disjoint scopes share storage at `-O`. 4,096 times the
+    /// arrays take under 4 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_local_array_costs_the_same_whatever_its_size() {
+        use super::super::thread_cpu_time;
+        let source = |bytes: usize| {
+            alloc::format!(
+                "int g(char *);\nint f(int i) {{\n    char big[{bytes}];\n    big[i] = 1;\n    \
+                 int r = big[i / 2];\n    {{ char a[{bytes}]; a[i] = 2; r += g(a); }}\n    \
+                 {{ char b[{bytes}]; b[i] = 3; r += g(b); }}\n    return r;\n}}\n"
+            )
+        };
+        let (small, large) = (source(1 << 12), source(1 << 24));
+        for optimize in [false, true] {
+            let cost = |src: &str| {
+                let start = thread_cpu_time();
+                for _ in 0..8 {
+                    object_at(src, Target::LinuxX64, optimize);
+                }
+                thread_cpu_time() - start
+            };
+            let growth = super::super::cpu_growth((8, 1), || cost(&small), || cost(&large));
+            assert!(
+                growth < 4.0,
+                "4,096x the arrays took {growth:.1}x the CPU time (optimize: {optimize})"
             );
         }
-        src + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (250, 2000), true);
-    assert!(
-        growth < 24.0,
-        "8x the branches took {growth:.1}x the CPU time"
-    );
-}
+    }
 
-/// A block of thousands of scalar locals, each stored once and read once.
-/// The walker finds a local's cached load by its slot, and the x86-64
-/// emitter counts the flag-setting instructions ahead of a store as it
-/// walks the block, where each searched a list as long as the block. Eight
-/// times the locals take under 24 times the compile's thread CPU time.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_wide_block_of_scalars_takes_no_search_per_local() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int g(int *p) {\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    int v{i} = p[{i}] * {};", i % 7 + 3);
-        }
-        src.push_str("    int s = 0;\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    s += v{i};");
-        }
-        src + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (1000, 8000), false);
-    assert!(
-        growth < 24.0,
-        "8x the locals took {growth:.1}x the CPU time"
-    );
-}
+    /// Branches on a merged constant whose value is also read past the
+    /// branch: threading each predecessor past its merge places a phi where
+    /// the value's two definitions meet. The placed phis take one tape rewrite
+    /// per pass, not one each, so eight times the branches take under 24 times
+    /// the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_rethreaded_branches_take_one_tape_rewrite() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int a, int b) {\n    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(
+                    src,
+                    "    {{ int c = a > {i} ? 1 : 2; if (b) c = 3; \
+                     if (c == 1) s += {i}; else s -= {i}; s ^= c; }}"
+                );
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), true);
+        assert!(
+            growth < 24.0,
+            "8x the branches took {growth:.1}x the CPU time"
+        );
+    }
 
-/// Thousands of stores through one pointer, most past the displacement an
-/// access folds, so each has an address value of its own. The forwarding
-/// table finds the locations a store can overlap by their address form's
-/// constant, where it asked the alias analysis about every location it
-/// held. Eight times the stores take under 24 times the compile's thread
-/// CPU time at `-O`.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("void init(int *p, int a) {\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    p[{}] = a + {i};", 5000 + i);
+    /// A block of thousands of scalar locals, each stored once and read once.
+    /// The walker finds a local's cached load by its slot, and the x86-64
+    /// emitter counts the flag-setting instructions ahead of a store as it
+    /// walks the block, where each searched a list as long as the block. Eight
+    /// times the locals take under 24 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_wide_block_of_scalars_takes_no_search_per_local() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int g(int *p) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    int v{i} = p[{i}] * {};", i % 7 + 3);
+            }
+            src.push_str("    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    s += v{i};");
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (1000, 8000), false);
+        assert!(
+            growth < 24.0,
+            "8x the locals took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// Thousands of stores through one pointer, most past the displacement an
+    /// access folds, so each has an address value of its own. The forwarding
+    /// table finds the locations a store can overlap by their address form's
+    /// constant, where it asked the alias analysis about every location it
+    /// held. Eight times the stores take under 24 times the compile's thread
+    /// CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_stores_through_a_pointer_ask_only_of_the_bytes_near_them() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("void init(int *p, int a) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    p[{}] = a + {i};", 5000 + i);
+            }
+            src + "}\n"
+        };
+        let growth = compile_growth(source, (1000, 8000), true);
+        assert!(
+            growth < 24.0,
+            "8x the stores took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// A switch of thousands of cases. The parser finds a label's overlap in
+    /// the ranges ordered by start, the walker a case's block by its value,
+    /// and the successors of a jump table drop repeated targets through a
+    /// set, where each searched every earlier label or target. Eight times
+    /// the cases take under 24 times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_switch_of_many_cases_takes_no_search_per_case() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int x) {\n    switch (x) {\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    case {i}: return {};", i * 7 % 1000);
+            }
+            src + "    }\n    return -1;\n}\n"
+        };
+        for optimize in [false, true] {
+            let growth = compile_growth(source, (2000, 16000), optimize);
+            assert!(growth < 24.0, "8x the cases took {growth:.1}x the CPU time");
         }
-        src + "}\n"
-    };
-    let growth = compile_growth(source, (1000, 8000), true);
-    assert!(
-        growth < 24.0,
-        "8x the stores took {growth:.1}x the CPU time"
-    );
+    }
+
+    /// A `||` of thousands of operands. The parser's integer fold and the
+    /// walker's branch prediction keep what they found for an operand, where
+    /// each asked again about the whole left operand at every operator after
+    /// it. Eight times the operands take under 24 times the compile's thread
+    /// CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_long_logical_chain_folds_each_operand_once() {
+        let source = |n: usize| {
+            let terms: Vec<String> = (0..n).map(|i| format!("p[{}]", i % 4000)).collect();
+            format!("int f(int *p) {{ return {}; }}\n", terms.join(" || "))
+        };
+        // The tree is as deep as the chain: the walk takes the driver's stack.
+        let growth = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || compile_growth(source, (500, 4000), false))
+            .expect("spawn the compile thread")
+            .join()
+            .expect("join the compile thread");
+        assert!(
+            growth < 24.0,
+            "8x the operands took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// Thousands of adjacent string literals: a text written a line a
+    /// literal. Each part is a token, and the lexer surveyed the rest of the
+    /// run at each for an encoding prefix; it remembers a run it found none
+    /// in. Eight times the parts take under 24 times the compile's thread CPU
+    /// time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn adjacent_string_literals_are_surveyed_once_a_run() {
+        let source = |n: usize| {
+            let parts: Vec<String> = (0..n)
+                .map(|i| format!("\"line {i} of the text\\n\""))
+                .collect();
+            format!("const char *text = {};\n", parts.join("\n    "))
+        };
+        let growth = compile_growth(source, (2000, 16000), false);
+        assert!(growth < 24.0, "8x the parts took {growth:.1}x the CPU time");
+    }
+
+    /// `s->n->n->...`, thousands of links. Lowering a link asks what
+    /// alignment the object it reaches has and whether it is volatile, each
+    /// through the chain under it; the walker keeps both answers, where every
+    /// link walked the whole chain again. Eight times the links take under 24
+    /// times the compile's thread CPU time.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_member_chain_asks_about_each_link_once() {
+        let source = |n: usize| {
+            format!(
+                "struct S {{ struct S *n; int v; }};\nint f(struct S *s) {{ return s{}->v; }}\n",
+                "->n".repeat(n)
+            )
+        };
+        // The tree is as deep as the chain: the walk takes the driver's stack.
+        let growth = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || compile_growth(source, (2000, 16000), false))
+            .expect("spawn the compile thread")
+            .join()
+            .expect("join the compile thread");
+        assert!(growth < 24.0, "8x the links took {growth:.1}x the CPU time");
+    }
+
+    /// Run-once loops: threading each loop's entry past its test retires the
+    /// loop, whose phis' readers then read the entry values. The pass goes on
+    /// past each retired loop, so eight times the loops take under 24 times
+    /// the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_retired_run_once_loops_take_one_threading_pass() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut src = String::from("int f(int a) {\n    int s = 0;\n");
+            for i in 0..n {
+                let _ = writeln!(src, "    for (int done = 0; !done; done = 1) s += a + {i};");
+            }
+            src + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), true);
+        assert!(growth < 24.0, "8x the loops took {growth:.1}x the CPU time");
+    }
+
+    /// The -O0 slot coalescing of a block with thousands of vectors live at
+    /// once builds its interference a word of 64 bits at a time and colors
+    /// each object through the shorter of its row and the row's complement.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn slot_coalescing_a_wide_block_is_not_quadratic() {
+        let growth = wide_block_growth(
+            false,
+            (250, 2000),
+            |_| {},
+            |f| {
+                crate::c5::codegen::ssa::slot_coalesce::run(
+                    core::slice::from_mut(f),
+                    false,
+                    Default::default(),
+                );
+            },
+        );
+        assert!(
+            growth < 32.0,
+            "8x the vectors took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// The vector-slot promotion of a block with thousands of vector objects
+    /// looks each object up rather than scanning every multi-cell object.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn vector_slots_of_a_wide_block_are_not_quadratic() {
+        let growth = wide_block_growth(
+            true,
+            (250, 4000),
+            |_| {},
+            |f| {
+                crate::c5::codegen::ssa::vector_slots::run(f);
+            },
+        );
+        assert!(
+            growth < 64.0,
+            "16x the vectors took {growth:.1}x the CPU time"
+        );
+    }
+
+    /// A chain of loads from a constant table, each indexed by the one
+    /// before, folds in one sweep: a load whose index a folded load gives
+    /// folds in the same sweep, so eight times the chain takes under 24 times
+    /// the compile's thread CPU time at `-O`, and the function returns a
+    /// constant.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn a_chain_of_constant_table_loads_folds_in_one_sweep() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let table: Vec<String> = (0..=n).map(|i| ((i + 1) % (n + 1)).to_string()).collect();
+            let mut src = alloc::format!(
+                "static const int t[{}] = {{{}}};\nint f(void) {{\n    int v = t[0];\n",
+                n + 1,
+                table.join(",")
+            );
+            for _ in 0..n {
+                let _ = writeln!(src, "    v = t[v];");
+            }
+            src + "    return v;\n}\n"
+        };
+        let growth = compile_growth(source, (125, 1000), true);
+        assert!(growth < 24.0, "8x the chain took {growth:.1}x the CPU time");
+        let loads = x64(&source(1000), "f")
+            .iter()
+            .filter(|i| i.op == 0x8B)
+            .count();
+        assert_eq!(loads, 0, "every load folds");
+    }
+
+    /// A function calling an always-inline body of two blocks many times: the
+    /// splices of a round take one rebuild of the caller, not one each, so
+    /// eight times the calls take under 24 times the compile's thread CPU time
+    /// at `-O0`, where only the mandatory splices run.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_multi_block_splices_compile_in_time_linear_in_their_number() {
+        use core::fmt::Write;
+        let source = |n: usize| {
+            let mut s = String::from(
+                "static inline __attribute__((always_inline)) int helper(int x) \
+                 { if (x > 3) return x * 2; return x + 1; }\n\
+                 int f(int a) {\n    int s = 0;\n",
+            );
+            for i in 0..n {
+                let _ = writeln!(s, "    s += helper(a + {i});");
+            }
+            s + "    return s;\n}\n"
+        };
+        let growth = compile_growth(source, (250, 2000), false);
+        assert!(growth < 24.0, "8x the calls took {growth:.1}x the CPU time");
+        let calls = (x64_at(&source(2000), "f", false).iter())
+            .filter(|i| i.op == 0xE8)
+            .count();
+        assert_eq!(calls, 0, "every call is spliced");
+    }
+
+    /// A function of conditional updates, each a branch if-conversion turns
+    /// into a select: the conversions take one sweep and one tape rewrite,
+    /// not a pass over the function each, so eight times the updates take
+    /// under 24 times the compile's thread CPU time at `-O`.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn many_convertible_branches_compile_in_time_linear_in_their_number() {
+        use core::fmt::Write;
+        const N: usize = 3000;
+        let source = |n: usize| {
+            let mut src = String::from("long f(long a, long b) {\n    long x = 0;\n");
+            for i in 0..n {
+                let _ = if i % 2 == 1 {
+                    writeln!(src, "    if (a > {i}) x += {};", i % 7 + 1)
+                } else {
+                    writeln!(src, "    if (b < {i}) x -= {};", i % 5 + 1)
+                };
+            }
+            src + "    return x;\n}\n"
+        };
+        let growth = compile_growth(source, (N / 8, N), true);
+        assert!(
+            growth < 24.0,
+            "8x the updates took {growth:.1}x the CPU time"
+        );
+        let cmov = |i: &&X64Insn| matches!(i.op, 0x0F40..=0x0F4F);
+        assert_eq!(x64(&source(N), "f").iter().filter(cmov).count(), N);
+    }
 }
 
 /// A function of thousands of statements, each with a local of its own
@@ -5982,28 +6226,6 @@ fn the_blocks_between_a_hoist_and_its_loop_are_found_inside_the_loop() {
         (1..=32 * LOOPS).contains(&visited),
         "{visited} blocks visited for {LOOPS} loops"
     );
-}
-
-/// A switch of thousands of cases. The parser finds a label's overlap in
-/// the ranges ordered by start, the walker a case's block by its value,
-/// and the successors of a jump table drop repeated targets through a
-/// set, where each searched every earlier label or target. Eight times
-/// the cases take under 24 times the compile's thread CPU time.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_switch_of_many_cases_takes_no_search_per_case() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int f(int x) {\n    switch (x) {\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    case {i}: return {};", i * 7 % 1000);
-        }
-        src + "    }\n    return -1;\n}\n"
-    };
-    for optimize in [false, true] {
-        let growth = compile_growth(source, (2000, 16000), optimize);
-        assert!(growth < 24.0, "8x the cases took {growth:.1}x the CPU time");
-    }
 }
 
 /// `&&` under `__builtin_expect` is a line of merges, each feeding the
@@ -6211,92 +6433,6 @@ fn scratch_rounds_color_over_one_analysis() {
     );
 }
 
-/// A `||` of thousands of operands. The parser's integer fold and the
-/// walker's branch prediction keep what they found for an operand, where
-/// each asked again about the whole left operand at every operator after
-/// it. Eight times the operands take under 24 times the compile's thread
-/// CPU time.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_long_logical_chain_folds_each_operand_once() {
-    let source = |n: usize| {
-        let terms: Vec<String> = (0..n).map(|i| format!("p[{}]", i % 4000)).collect();
-        format!("int f(int *p) {{ return {}; }}\n", terms.join(" || "))
-    };
-    // The tree is as deep as the chain: the walk takes the driver's stack.
-    let growth = std::thread::Builder::new()
-        .stack_size(256 << 20)
-        .spawn(move || compile_growth(source, (500, 4000), false))
-        .expect("spawn the compile thread")
-        .join()
-        .expect("join the compile thread");
-    assert!(
-        growth < 24.0,
-        "8x the operands took {growth:.1}x the CPU time"
-    );
-}
-
-/// Thousands of adjacent string literals: a text written a line a
-/// literal. Each part is a token, and the lexer surveyed the rest of the
-/// run at each for an encoding prefix; it remembers a run it found none
-/// in. Eight times the parts take under 24 times the compile's thread CPU
-/// time.
-#[test]
-#[cfg(not(debug_assertions))]
-fn adjacent_string_literals_are_surveyed_once_a_run() {
-    let source = |n: usize| {
-        let parts: Vec<String> = (0..n)
-            .map(|i| format!("\"line {i} of the text\\n\""))
-            .collect();
-        format!("const char *text = {};\n", parts.join("\n    "))
-    };
-    let growth = compile_growth(source, (2000, 16000), false);
-    assert!(growth < 24.0, "8x the parts took {growth:.1}x the CPU time");
-}
-
-/// `s->n->n->...`, thousands of links. Lowering a link asks what
-/// alignment the object it reaches has and whether it is volatile, each
-/// through the chain under it; the walker keeps both answers, where every
-/// link walked the whole chain again. Eight times the links take under 24
-/// times the compile's thread CPU time.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_member_chain_asks_about_each_link_once() {
-    let source = |n: usize| {
-        format!(
-            "struct S {{ struct S *n; int v; }};\nint f(struct S *s) {{ return s{}->v; }}\n",
-            "->n".repeat(n)
-        )
-    };
-    // The tree is as deep as the chain: the walk takes the driver's stack.
-    let growth = std::thread::Builder::new()
-        .stack_size(256 << 20)
-        .spawn(move || compile_growth(source, (2000, 16000), false))
-        .expect("spawn the compile thread")
-        .join()
-        .expect("join the compile thread");
-    assert!(growth < 24.0, "8x the links took {growth:.1}x the CPU time");
-}
-
-/// Run-once loops: threading each loop's entry past its test retires the
-/// loop, whose phis' readers then read the entry values. The pass goes on
-/// past each retired loop, so eight times the loops take under 24 times
-/// the compile's thread CPU time at `-O`.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_retired_run_once_loops_take_one_threading_pass() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut src = String::from("int f(int a) {\n    int s = 0;\n");
-        for i in 0..n {
-            let _ = writeln!(src, "    for (int done = 0; !done; done = 1) s += a + {i};");
-        }
-        src + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (250, 2000), true);
-    assert!(growth < 24.0, "8x the loops took {growth:.1}x the CPU time");
-}
-
 /// A call drops the operand-free values of the block's value cache, and
 /// only those: over a thousand calls in one block, each with a value of
 /// its own computed ahead of it, the calls visit one entry in all, where a
@@ -6389,49 +6525,6 @@ fn wide_block_growth(
     super::cpu_growth((ROUNDS, batch), || cost(&small, batch), || cost(&large, 1))
 }
 
-/// The -O0 slot coalescing of a block with thousands of vectors live at
-/// once builds its interference a word of 64 bits at a time and colors
-/// each object through the shorter of its row and the row's complement.
-#[test]
-#[cfg(not(debug_assertions))]
-fn slot_coalescing_a_wide_block_is_not_quadratic() {
-    let growth = wide_block_growth(
-        false,
-        (250, 2000),
-        |_| {},
-        |f| {
-            crate::c5::codegen::ssa::slot_coalesce::run(
-                core::slice::from_mut(f),
-                false,
-                Default::default(),
-            );
-        },
-    );
-    assert!(
-        growth < 32.0,
-        "8x the vectors took {growth:.1}x the CPU time"
-    );
-}
-
-/// The vector-slot promotion of a block with thousands of vector objects
-/// looks each object up rather than scanning every multi-cell object.
-#[test]
-#[cfg(not(debug_assertions))]
-fn vector_slots_of_a_wide_block_are_not_quadratic() {
-    let growth = wide_block_growth(
-        true,
-        (250, 4000),
-        |_| {},
-        |f| {
-            crate::c5::codegen::ssa::vector_slots::run(f);
-        },
-    );
-    assert!(
-        growth < 64.0,
-        "16x the vectors took {growth:.1}x the CPU time"
-    );
-}
-
 /// Splitting a block's objects finds the ones nothing reads through sets
 /// built once, not by scanning every value and copy per object: over a
 /// block of 300 vectors live at once the search examines about 19000
@@ -6494,92 +6587,6 @@ fn threaded_edges_settle_reachability_per_component() {
             "{N} sites took {visits} block visits: reachability is walked per edge"
         );
     }
-}
-
-/// A chain of loads from a constant table, each indexed by the one
-/// before, folds in one sweep: a load whose index a folded load gives
-/// folds in the same sweep, so eight times the chain takes under 24 times
-/// the compile's thread CPU time at `-O`, and the function returns a
-/// constant.
-#[test]
-#[cfg(not(debug_assertions))]
-fn a_chain_of_constant_table_loads_folds_in_one_sweep() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let table: Vec<String> = (0..=n).map(|i| ((i + 1) % (n + 1)).to_string()).collect();
-        let mut src = alloc::format!(
-            "static const int t[{}] = {{{}}};\nint f(void) {{\n    int v = t[0];\n",
-            n + 1,
-            table.join(",")
-        );
-        for _ in 0..n {
-            let _ = writeln!(src, "    v = t[v];");
-        }
-        src + "    return v;\n}\n"
-    };
-    let growth = compile_growth(source, (125, 1000), true);
-    assert!(growth < 24.0, "8x the chain took {growth:.1}x the CPU time");
-    let loads = x64(&source(1000), "f")
-        .iter()
-        .filter(|i| i.op == 0x8B)
-        .count();
-    assert_eq!(loads, 0, "every load folds");
-}
-
-/// A function calling an always-inline body of two blocks many times: the
-/// splices of a round take one rebuild of the caller, not one each, so
-/// eight times the calls take under 24 times the compile's thread CPU time
-/// at `-O0`, where only the mandatory splices run.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_multi_block_splices_compile_in_time_linear_in_their_number() {
-    use core::fmt::Write;
-    let source = |n: usize| {
-        let mut s = String::from(
-            "static inline __attribute__((always_inline)) int helper(int x) \
-             { if (x > 3) return x * 2; return x + 1; }\n\
-             int f(int a) {\n    int s = 0;\n",
-        );
-        for i in 0..n {
-            let _ = writeln!(s, "    s += helper(a + {i});");
-        }
-        s + "    return s;\n}\n"
-    };
-    let growth = compile_growth(source, (250, 2000), false);
-    assert!(growth < 24.0, "8x the calls took {growth:.1}x the CPU time");
-    let calls = (x64_at(&source(2000), "f", false).iter())
-        .filter(|i| i.op == 0xE8)
-        .count();
-    assert_eq!(calls, 0, "every call is spliced");
-}
-
-/// A function of conditional updates, each a branch if-conversion turns
-/// into a select: the conversions take one sweep and one tape rewrite,
-/// not a pass over the function each, so eight times the updates take
-/// under 24 times the compile's thread CPU time at `-O`.
-#[test]
-#[cfg(not(debug_assertions))]
-fn many_convertible_branches_compile_in_time_linear_in_their_number() {
-    use core::fmt::Write;
-    const N: usize = 3000;
-    let source = |n: usize| {
-        let mut src = String::from("long f(long a, long b) {\n    long x = 0;\n");
-        for i in 0..n {
-            let _ = if i % 2 == 1 {
-                writeln!(src, "    if (a > {i}) x += {};", i % 7 + 1)
-            } else {
-                writeln!(src, "    if (b < {i}) x -= {};", i % 5 + 1)
-            };
-        }
-        src + "    return x;\n}\n"
-    };
-    let growth = compile_growth(source, (N / 8, N), true);
-    assert!(
-        growth < 24.0,
-        "8x the updates took {growth:.1}x the CPU time"
-    );
-    let cmov = |i: &&X64Insn| matches!(i.op, 0x0F40..=0x0F4F);
-    assert_eq!(x64(&source(N), "f").iter().filter(cmov).count(), N);
 }
 
 /// A computed-goto dispatch is a cycle entered at every label, no natural

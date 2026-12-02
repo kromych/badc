@@ -8571,69 +8571,77 @@ fn local_label_unit(n: usize) -> String {
     s
 }
 
-/// Under pointer tracking an access, a `free` and a `realloc` search the
-/// ordered registry for their allocation: four times the blocks take
-/// under ten times the thread CPU time, where a walk took fifteen.
-#[test]
+/// The tests that time a pass against a larger input; the test runner
+/// runs them apart from the rest, one at a time.
 #[cfg(not(debug_assertions))]
-fn pointer_tracking_finds_an_allocation_without_a_walk() {
-    let unit = |n: usize| {
-        format!(
-            "static int *p[{n}];\n\
-             int main(void) {{\n\
-                 long s = 0;\n\
-                 for (int i = 0; i < {n}; i++) {{ p[i] = malloc(sizeof(int)); *p[i] = i; }}\n\
-                 for (int i = 0; i < {n}; i += 2) p[i] = realloc(p[i], 2 * sizeof(int));\n\
-                 for (int i = 0; i < {n}; i++) s += *p[i];\n\
-                 for (int i = 0; i < {n}; i++) free(p[i]);\n\
-                 return s != (long){n} * ({n} - 1) / 2;\n\
-             }}\n"
-        )
-    };
-    let programs = [compile_str(&unit(10_000)), compile_str(&unit(40_000))];
-    let cost = |program: &crate::Program, reps: u32| {
-        let start = super::thread_cpu_time();
-        for _ in 0..reps {
-            let run = crate::Vm::new(program.clone())
-                .with_pointer_tracking()
-                .run();
-            assert_eq!(run.expect("runs"), 0);
-        }
-        super::thread_cpu_time() - start
-    };
-    let growth = super::cpu_growth((4, 4), || cost(&programs[0], 4), || cost(&programs[1], 1));
-    assert!(
-        growth < 10.0,
-        "4x the blocks took {growth:.1}x the CPU time"
-    );
-}
+mod scaling {
+    use super::*;
 
-#[test]
-#[cfg(not(debug_assertions))]
-fn local_label_parse_cost_is_linear_in_declaration_count() {
-    // End-to-end cover for the lookup-count test's property, free of its
-    // instrumentation: `__label__` parse costs per name, not per name pair
-    // (keyed bindings 7.5x, the per-block scan they replaced 100x). Timed
-    // on the thread's CPU clock, which excludes waiting.
-    const ROUNDS: u32 = 16;
-    const BATCH: u32 = 8;
-    let units = [local_label_unit(800), local_label_unit(12800)];
-    let cost = |src: &str, reps: u32| {
-        let start = super::thread_cpu_time();
-        for _ in 0..reps {
-            let _ = compile_str(src);
-        }
-        super::thread_cpu_time() - start
-    };
-    let growth = super::cpu_growth(
-        (ROUNDS, BATCH),
-        || cost(&units[0], BATCH),
-        || cost(&units[1], 1),
-    );
-    assert!(
-        growth < 32.0,
-        "`__label__` parse grew {growth:.1}x for 16x the names"
-    );
+    /// Under pointer tracking an access, a `free` and a `realloc` search the
+    /// ordered registry for their allocation: four times the blocks take
+    /// under ten times the thread CPU time, where a walk took fifteen.
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn pointer_tracking_finds_an_allocation_without_a_walk() {
+        let unit = |n: usize| {
+            format!(
+                "static int *p[{n}];\n\
+                 int main(void) {{\n\
+                     long s = 0;\n\
+                     for (int i = 0; i < {n}; i++) {{ p[i] = malloc(sizeof(int)); *p[i] = i; }}\n\
+                     for (int i = 0; i < {n}; i += 2) p[i] = realloc(p[i], 2 * sizeof(int));\n\
+                     for (int i = 0; i < {n}; i++) s += *p[i];\n\
+                     for (int i = 0; i < {n}; i++) free(p[i]);\n\
+                     return s != (long){n} * ({n} - 1) / 2;\n\
+                 }}\n"
+            )
+        };
+        let programs = [compile_str(&unit(10_000)), compile_str(&unit(40_000))];
+        let cost = |program: &crate::Program, reps: u32| {
+            let start = super::super::thread_cpu_time();
+            for _ in 0..reps {
+                let run = crate::Vm::new(program.clone())
+                    .with_pointer_tracking()
+                    .run();
+                assert_eq!(run.expect("runs"), 0);
+            }
+            super::super::thread_cpu_time() - start
+        };
+        let growth =
+            super::super::cpu_growth((4, 4), || cost(&programs[0], 4), || cost(&programs[1], 1));
+        assert!(
+            growth < 10.0,
+            "4x the blocks took {growth:.1}x the CPU time"
+        );
+    }
+
+    #[test]
+    #[cfg(not(debug_assertions))]
+    fn local_label_parse_cost_is_linear_in_declaration_count() {
+        // End-to-end cover for the lookup-count test's property, free of its
+        // instrumentation: `__label__` parse costs per name, not per name pair
+        // (keyed bindings 7.5x, the per-block scan they replaced 100x). Timed
+        // on the thread's CPU clock, which excludes waiting.
+        const ROUNDS: u32 = 16;
+        const BATCH: u32 = 8;
+        let units = [local_label_unit(800), local_label_unit(12800)];
+        let cost = |src: &str, reps: u32| {
+            let start = super::super::thread_cpu_time();
+            for _ in 0..reps {
+                let _ = compile_str(src);
+            }
+            super::super::thread_cpu_time() - start
+        };
+        let growth = super::super::cpu_growth(
+            (ROUNDS, BATCH),
+            || cost(&units[0], BATCH),
+            || cost(&units[1], 1),
+        );
+        assert!(
+            growth < 32.0,
+            "`__label__` parse grew {growth:.1}x for 16x the names"
+        );
+    }
 }
 
 /// Closing a function scope must cost its own bindings, not the whole

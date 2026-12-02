@@ -9097,57 +9097,64 @@ int main(void) { return 0; }
         );
     }
 
-    /// Allocation time grows with the blocks, not their square: sixteen
-    /// times the conditional updates take under sixty-four times as long
-    /// (26-33 alone, 33-39 beside the rest of the suite), where a walk per
-    /// block up the dominator chain took a hundred alone.
-    /// Release-only: the debug assertions' cost is not the allocator's.
-    #[test]
+    /// The tests that time a pass against a larger input; the test runner
+    /// runs them apart from the rest, one at a time.
     #[cfg(not(debug_assertions))]
-    fn allocation_time_grows_with_the_blocks_not_their_square() {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            let (small, large) = (
-                promoted(&conditional_updates(1000), target),
-                promoted(&conditional_updates(16000), target),
-            );
-            let what = format!("{target:?} updates");
-            assert_scales(&what, (&small, &large, 16), 64.0, |f| {
-                core::hint::black_box(super::allocate(f, target, FixedRegs::NONE));
-            });
-        }
-    }
+    mod scaling {
+        use super::*;
 
-    /// Allocation time grows with the values live at once, not their
-    /// square, through the -O0 allocation and the -O one with its hoisting
-    /// and range-splitting retries, on both targets, for scalars and
-    /// vectors: eight times the values take under twenty-four times as
-    /// long (7-10 alone, 4-12 beside the rest of the suite), where an edge
-    /// per pair of them took fifty-eight. Past [`CROWD_BOUND`] values the
-    /// graph has no edge per pair. Release-only: the debug assertions' cost
-    /// is not the allocator's.
-    #[test]
-    #[cfg(not(debug_assertions))]
-    fn allocation_time_grows_with_the_values_live_at_once_not_their_square() {
-        for target in [Target::LinuxX64, Target::LinuxAarch64] {
-            for vector in [false, true] {
+        /// Allocation time grows with the blocks, not their square: sixteen
+        /// times the conditional updates take under sixty-four times as long
+        /// (26-33 alone, 33-39 beside the rest of the suite), where a walk per
+        /// block up the dominator chain took a hundred alone.
+        /// Release-only: the debug assertions' cost is not the allocator's.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn allocation_time_grows_with_the_blocks_not_their_square() {
+            for target in [Target::LinuxX64, Target::LinuxAarch64] {
                 let (small, large) = (
-                    promoted(&values_live_at_once(250, vector), target),
-                    promoted(&values_live_at_once(2000, vector), target),
+                    promoted(&conditional_updates(1000), target),
+                    promoted(&conditional_updates(16000), target),
                 );
-                let what = format!("{target:?} vector={vector}");
-                let pair = (&small, &large, 8);
-                assert_scales(&format!("{what} -O0"), pair, 24.0, |f| {
-                    core::hint::black_box(super::allocate(f, target, FixedRegs::NONE));
+                let what = format!("{target:?} updates");
+                assert_scales(&what, (&small, &large, 16), 64.0, |f| {
+                    core::hint::black_box(super::super::allocate(f, target, FixedRegs::NONE));
                 });
-                assert_scales(&format!("{what} -O"), pair, 24.0, |f| {
-                    core::hint::black_box(super::super::licm::allocate_hoisted(
-                        f,
-                        target,
-                        FixedRegs::NONE,
-                        0,
-                        &[],
-                    ));
-                });
+            }
+        }
+
+        /// Allocation time grows with the values live at once, not their
+        /// square, through the -O0 allocation and the -O one with its hoisting
+        /// and range-splitting retries, on both targets, for scalars and
+        /// vectors: eight times the values take under twenty-four times as
+        /// long (7-10 alone, 4-12 beside the rest of the suite), where an edge
+        /// per pair of them took fifty-eight. Past [`CROWD_BOUND`] values the
+        /// graph has no edge per pair. Release-only: the debug assertions' cost
+        /// is not the allocator's.
+        #[test]
+        #[cfg(not(debug_assertions))]
+        fn allocation_time_grows_with_the_values_live_at_once_not_their_square() {
+            for target in [Target::LinuxX64, Target::LinuxAarch64] {
+                for vector in [false, true] {
+                    let (small, large) = (
+                        promoted(&values_live_at_once(250, vector), target),
+                        promoted(&values_live_at_once(2000, vector), target),
+                    );
+                    let what = format!("{target:?} vector={vector}");
+                    let pair = (&small, &large, 8);
+                    assert_scales(&format!("{what} -O0"), pair, 24.0, |f| {
+                        core::hint::black_box(super::super::allocate(f, target, FixedRegs::NONE));
+                    });
+                    assert_scales(&format!("{what} -O"), pair, 24.0, |f| {
+                        core::hint::black_box(super::super::super::licm::allocate_hoisted(
+                            f,
+                            target,
+                            FixedRegs::NONE,
+                            0,
+                            &[],
+                        ));
+                    });
+                }
             }
         }
     }

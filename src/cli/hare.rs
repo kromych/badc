@@ -312,7 +312,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
                 return 0;
             }
             Err(e) => {
-                eprint_diagnostic(format!("badc: hare: {e}"));
+                eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
                 return exit_code_for_error(&e);
             }
         }
@@ -321,7 +321,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     let out = match compile(&refs, opts) {
         Ok(o) => o,
         Err(e) => {
-            eprint_diagnostic(format!("badc: hare: {e}"));
+            eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
             return exit_code_for_error(&e);
         }
     };

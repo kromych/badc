@@ -1479,3 +1479,37 @@ fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
         }
     }
 }
+
+#[test]
+fn renders_caret_diagnostics_and_recovers_across_top_level_errors() {
+    let src = "static assert(false, \"first\");\nexport fn f1() int = {\n\treturn \"bad1\";\n};\nexport fn f2() int = {\n    let x: bool = 123;\n    return 0;\n};\n";
+    let mut opts = CheckOptions::new(Target::LinuxX64);
+    opts.read_env_tds = false;
+    let err = parse_and_check(&[("multi.ha", src)], opts)
+        .err()
+        .expect("expected check errors");
+    assert_eq!(err.exit_code(), 4);
+    let all = err.all_errors();
+    assert_eq!(
+        all.len(),
+        3,
+        "expected 3 recovered errors (static assert + f1 + f2), got: {all:?}"
+    );
+    let rendered = err.render_with_sources(&[("multi.ha", src)]);
+    assert!(
+        rendered.contains(" 1 | static assert(false, \"first\");"),
+        "missing line 1 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(" 3 | \treturn \"bad1\";"),
+        "missing line 3 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(" 6 |     let x: bool = 123;"),
+        "missing line 6 excerpt:\n{rendered}"
+    );
+    assert!(
+        rendered.matches('^').count() >= 3,
+        "expected carets for all 3 errors:\n{rendered}"
+    );
+}

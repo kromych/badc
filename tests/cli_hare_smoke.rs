@@ -638,5 +638,26 @@ export fn main() void = {
             .any(|w| w == b".debug_line")
     );
 
+    // 8. Multi-error recovery + source-line caret excerpts in CLI diagnostics.
+    let multi_ha = dir.join("multi_err.ha");
+    std::fs::write(
+        &multi_ha,
+        "export fn a() int = \"nope\";\nexport fn b() bool = 99;\n",
+    )
+    .unwrap();
+    let out_me = Command::new(badc_bin())
+        .args(["--hare", "-fsyntax-only"])
+        .arg(&multi_ha)
+        .output()
+        .expect("run multi_err");
+    assert_eq!(out_me.status.code(), Some(4));
+    let stderr_me = String::from_utf8_lossy(&out_me.stderr);
+    assert!(
+        stderr_me.contains(" 1 | export fn a() int = \"nope\";")
+            && stderr_me.contains(" 2 | export fn b() bool = 99;")
+            && stderr_me.matches('^').count() >= 2,
+        "expected both recovered errors with source lines and carets, got:\n{stderr_me}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

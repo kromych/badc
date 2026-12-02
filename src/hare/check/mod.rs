@@ -285,6 +285,9 @@ impl Checker {
         self.resolve_cli_defines()?;
         self.register_top_decls(&unit.subunits)?;
 
+        const MAX_ERRORS: usize = 20;
+        let mut collected: Vec<HareError> = Vec::new();
+
         // Reject `-D` defines shadowing non-`def` declarations (e.g. `const`, `let`, `fn`, `type`).
         for (name, &pidx) in &self.unit_decls {
             if !matches!(self.pending[pidx].decl.kind, DeclKind::Const { .. })
@@ -293,10 +296,15 @@ impl Checker {
                     .is_some()
             {
                 let loc = self.pending[pidx].decl.loc;
-                return self.err(
+                if let Err(e) = self.err::<()>(
                     loc,
                     format!("declaration '{name}' cannot be shadowed by -D define"),
-                );
+                ) {
+                    collected.push(e);
+                    if collected.len() >= MAX_ERRORS {
+                        break;
+                    }
+                }
             }
         }
 
@@ -314,46 +322,86 @@ impl Checker {
 
         // Pass 2: resolve remaining top-level declarations (globals, constants, function prototypes).
         for i in 0..n_pending {
-            self.resolve_pending(i)?;
+            if let Err(e) = self.resolve_pending(i) {
+                self.pending[i].state = ResolveState::Resolved;
+                collected.push(e);
+                if collected.len() >= MAX_ERRORS {
+                    break;
+                }
+            }
         }
-        self.resolve_all_pending_enums()?;
+        if collected.len() < MAX_ERRORS
+            && let Err(e) = self.resolve_all_pending_enums()
+        {
+            collected.push(e);
+        }
         self.types.recompute_layouts();
 
-        // Check static asserts at unit scope.
-        for sub in &unit.subunits {
-            self.cur_subunit = sub.file;
-            for decl in &sub.decls {
-                if let DeclKind::StaticAssert { cond, message } = &decl.kind {
-                    self.check_static_assert(decl.loc, cond.as_ref(), message.as_ref())?;
+        // Check static asserts at unit scope, recovering across independent assertions.
+        if collected.len() < MAX_ERRORS {
+            'sa: for sub in &unit.subunits {
+                self.cur_subunit = sub.file;
+                for decl in &sub.decls {
+                    if let DeclKind::StaticAssert { cond, message } = &decl.kind
+                        && let Err(e) =
+                            self.check_static_assert(decl.loc, cond.as_ref(), message.as_ref())
+                    {
+                        collected.push(e);
+                        if collected.len() >= MAX_ERRORS {
+                            break 'sa;
+                        }
+                    }
                 }
             }
         }
 
-        // Check all function bodies (always check `@test` bodies; emit them only with `-T`).
-        for i in 0..n_pending {
-            let is_fn = matches!(
-                self.pending[i].decl.kind,
-                DeclKind::Func { body: Some(_), .. }
-            );
-            if !is_fn {
-                continue;
+        // Check all function bodies, recovering across independent function definitions.
+        if collected.len() < MAX_ERRORS {
+            for i in 0..n_pending {
+                let is_fn = matches!(
+                    self.pending[i].decl.kind,
+                    DeclKind::Func { body: Some(_), .. }
+                );
+                if !is_fn {
+                    continue;
+                }
+                let Some(sym_id) = self.pending[i].sym else {
+                    continue;
+                };
+                let sub_idx = self.pending[i].subunit_idx;
+                let (flags, proto, body) = match self.pending[i].decl.kind.clone() {
+                    DeclKind::Func {
+                        flags,
+                        proto,
+                        body: Some(body),
+                        ..
+                    } => (flags, proto, body),
+                    _ => unreachable!(),
+                };
+                self.cur_subunit = sub_idx;
+                match self.check_func_body(sym_id, flags, &proto, &body) {
+                    Ok(hf) => {
+                        if !flags.test || self.opts.is_test {
+                            self.funcs.push(hf);
+                        }
+                    }
+                    Err(e) => {
+                        self.cur_locals.clear();
+                        self.scopes.clear();
+                        self.active_iter_slices.clear();
+                        collected.push(e);
+                        if collected.len() >= MAX_ERRORS {
+                            break;
+                        }
+                    }
+                }
             }
-            let sym_id = self.pending[i].sym.unwrap();
-            let sub_idx = self.pending[i].subunit_idx;
-            let (flags, proto, body) = match self.pending[i].decl.kind.clone() {
-                DeclKind::Func {
-                    flags,
-                    proto,
-                    body: Some(body),
-                    ..
-                } => (flags, proto, body),
-                _ => unreachable!(),
-            };
-            self.cur_subunit = sub_idx;
-            let hf = self.check_func_body(sym_id, flags, &proto, &body)?;
-            if !flags.test || self.opts.is_test {
-                self.funcs.push(hf);
-            }
+        }
+
+        if !collected.is_empty() {
+            let mut primary = collected.remove(0);
+            primary.extra = collected;
+            return Err(primary);
         }
 
         Ok(HirUnit {

@@ -1,4 +1,6 @@
+use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +25,8 @@ pub struct HareError {
     pub loc: Loc,
     pub file_name: String,
     pub message: String,
+    /// Additional diagnostics recovered after the primary error.
+    pub extra: Vec<HareError>,
 }
 
 impl HareError {
@@ -32,6 +36,7 @@ impl HareError {
             loc,
             file_name: String::new(),
             message: message.into(),
+            extra: Vec::new(),
         }
     }
 
@@ -50,6 +55,56 @@ impl HareError {
             ErrorKind::Check => 4,
             ErrorKind::Lower => 1,
         }
+    }
+
+    /// Return the primary error followed by any recovered extra errors.
+    pub fn all_errors(&self) -> Vec<&HareError> {
+        let mut out = Vec::with_capacity(1 + self.extra.len());
+        out.push(self);
+        for e in &self.extra {
+            out.push(e);
+        }
+        out
+    }
+
+    /// Format this error (and any recovered extra errors) with offending source
+    /// line excerpts and `^` carets pointing at each diagnostic column.
+    pub fn render_with_sources(&self, sources: &[(&str, &str)]) -> String {
+        let mut out = String::new();
+        for (idx, err) in self.all_errors().into_iter().enumerate() {
+            if idx > 0 {
+                out.push('\n');
+            }
+            out.push_str(&format!("{err}"));
+            if err.loc.line > 0
+                && let Some((_, src)) = sources.get(err.loc.file)
+                && let Some(raw_line) = src.lines().nth((err.loc.line - 1) as usize)
+            {
+                let line_text = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                let lnum = format!("{}", err.loc.line);
+                let gutter_pad = " ".repeat(lnum.len());
+                out.push_str(&format!("\n {lnum} | {line_text}"));
+                let target_col = (err.loc.col.saturating_sub(1)) as usize;
+                let mut caret_pad = String::new();
+                for (i, ch) in line_text.chars().enumerate() {
+                    if i >= target_col {
+                        break;
+                    }
+                    if ch == '\t' {
+                        caret_pad.push('\t');
+                    } else {
+                        caret_pad.push(' ');
+                    }
+                }
+                if target_col > line_text.chars().count() {
+                    for _ in line_text.chars().count()..target_col {
+                        caret_pad.push(' ');
+                    }
+                }
+                out.push_str(&format!("\n {gutter_pad} | {caret_pad}^"));
+            }
+        }
+        out
     }
 }
 

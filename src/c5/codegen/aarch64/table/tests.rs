@@ -347,6 +347,44 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The by-element forms: the index in its low and high parts (L, or L:M,
+/// and H), a halfword element's register in four bits, and the database's
+/// 4S fmla / fmls / fmul (D size), vector sqdmlal / sqdmlsl (bit 28) and
+/// bfmlalb / bfmlalt (bit 10) rows corrected. v16 has no halfword element
+/// form. The words are the assembler's.
+#[test]
+fn by_element_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    let s = |num| Opnd::VReg { num, is_d: false };
+    assert_eq!(
+        enc("fmla", &[v(1, 2, true), v(2, 2, true), e(3, 2, 3)]),
+        0x4FA3_1841
+    );
+    assert_eq!(
+        enc("fmul", &[v(1, 1, true), v(2, 1, true), e(15, 1, 7)]),
+        0x4F3F_9841
+    );
+    assert!(encode("fmul", &[v(1, 1, true), v(2, 1, true), e(16, 1, 7)]).is_err());
+    assert_eq!(
+        enc("mla", &[v(1, 1, false), v(2, 1, false), e(3, 1, 7)]),
+        0x2F73_0841
+    );
+    assert_eq!(
+        enc("sqdmlal", &[v(1, 3, true), v(2, 2, false), e(3, 2, 1)]),
+        0x0FA3_3041
+    );
+    assert_eq!(
+        enc("sqdmlsl2", &[v(1, 2, true), v(2, 1, true), e(3, 1, 5)]),
+        0x4F53_7841
+    );
+    assert_eq!(enc("fmul", &[s(1), s(2), e(3, 2, 2)]), 0x5F83_9841);
+    assert_eq!(
+        enc("bfmlalt", &[v(1, 2, true), v(2, 1, true), e(3, 1, 6)]),
+        0x4FE3_F841
+    );
+}
+
 /// The element forms (`dup` by element, `smov`, `umov`), the widening and
 /// narrowing shifts the database names with an `Rx` destination or a fixed
 /// size over the form's arrangements, its `fcvtn{2}` rows with the

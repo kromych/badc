@@ -518,6 +518,26 @@ for _a, _b, _w, _sz in (('4S', '8H', '8H', '00'), ('2D', '4S', '4S', '01')):
         f'fcvtn2 Vd.{_w}, Vn.{_a}', None)
 DB_FIXES[('fcvtx2 Vd.2D, Vn.4S', '01101110|01|10000|10110|10|Rn|Rd')] = (
     'fcvtxn2 Vd.4S, Vn.2D', None)
+# By element: the 4S fmla / fmls / fmul rows are shipped with the D size,
+# the vector sqdmlal / sqdmlsl rows with the scalar forms' bit 28, and the
+# bfmlalb / bfmlalt rows with bit 10 set.
+for _m, _op, _rd in (('fmla', '0001', 'Rx'), ('fmls', '0101', 'Rx'), ('fmul', '1001', 'Rd')):
+    _v = 'Vx' if _rd == 'Rx' else 'Vd'
+    DB_FIXES[(f'{_m} {_v}.4S, Vn.4S, Vm.S[#idx]',
+              f'01001111|11|idx[0]|Rm|{_op}|idx[1]|0|Rn|{_rd}')] = (
+        None, f'01001111|10|idx[0]|Rm|{_op}|idx[1]|0|Rn|{_rd}')
+for _m, _op in (('sqdmlal', '0011'), ('sqdmlsl', '0111')):
+    for _two, _q, _a, _b in (('', '0', '4S', '4H'), ('2', '1', '4S', '8H')):
+        DB_FIXES[(f'{_m}{_two} Vx.{_a}, Vn.{_b}, Vm.H[#idx]',
+                  f'0{_q}011111|01|idx[1:0]|Rm:4|{_op}|idx[2]|0|Rn|Rx')] = (
+            None, f'0{_q}001111|01|idx[1:0]|Rm:4|{_op}|idx[2]|0|Rn|Rx')
+    for _two, _q, _b in (('', '0', '2S'), ('2', '1', '4S')):
+        DB_FIXES[(f'{_m}{_two} Vx.2D, Vn.{_b}, Vm.S[#idx]',
+                  f'0{_q}011111|10|idx[0]  |Rm  |{_op}|idx[1]|0|Rn|Rx')] = (
+            None, f'0{_q}001111|10|idx[0]|Rm|{_op}|idx[1]|0|Rn|Rx')
+for _m, _q in (('bfmlalb', '0'), ('bfmlalt', '1')):
+    DB_FIXES[(f'{_m} Vx.4S, Vn.8H, Vm.H[#idx]', f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|1|Rn|Rx')] = (
+        None, f'0{_q}001111|11|idx[1:0]|Rm:4|1111|idx[2]|0|Rn|Rx')
 # The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
 for _q in '01':
     DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
@@ -582,6 +602,8 @@ def parse_op(op, sve=False, asimd=False):
         toks = [t.strip() for t in op.split('|')]
         width = lambda t: (len(t) if re.fullmatch(r'[01]+', t) else
                            int(m.group(1)) if (m := re.fullmatch(r'\w+:(\d+)', t)) else
+                           int(m.group(1)) - int(m.group(2) or m.group(1)) + 1
+                           if (m := re.fullmatch(r'idx\[(\d+)(?::(\d+))?\]', t)) else
                            known.get(t, 0))
         rest = sum(width(t) for t in toks if t != 'sz')
         bare = dict(known, sz=32 - rest)
@@ -596,11 +618,17 @@ def parse_op(op, sve=False, asimd=False):
             fields[name] = (width, pos)
         pos += width
         return True
+    slices = []
     for tok in reversed(op.split('|')):
         tok = tok.strip()
         if re.fullmatch(r'[01]+', tok):
             base |= int(tok, 2) << pos
             pos += len(tok)
+        elif asimd and (m := re.fullmatch(r'idx\[(\d+)(?::(\d+))?\]', tok)):
+            # A slice of an element index, its bits hi..lo.
+            hi, lo = int(m.group(1)), int(m.group(2) or m.group(1))
+            slices.append((lo, hi - lo + 1, pos))
+            pos += hi - lo + 1
         elif (m := re.fullmatch(r'(\w+):(\d+)', tok)):
             if not field(m.group(1), int(m.group(2))):
                 return None
@@ -616,6 +644,16 @@ def parse_op(op, sve=False, asimd=False):
                     return None
         else:
             return None
+    if slices:
+        # The index's low bits in one field and the rest in a second, the
+        # split an indexed form's encoder places.
+        slices.sort()
+        if len(slices) > 2 or slices[0][0] != 0 or (
+                len(slices) == 2 and slices[1][0] != slices[0][1]) or 'idx' in fields:
+            return None
+        fields['idx'] = slices[0][1:]
+        if len(slices) == 2:
+            dups['idx'] = [slices[1][1:]]
     return (base & 0xFFFFFFFF, fields, dups) if pos == 32 else None
 
 
@@ -761,11 +799,14 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             if any(x.startswith('[') for x in toks):
                 # A single-structure load or store's lane, written `{Vt.T}[i]`.
                 return ('residual', 'a structure lane')
-            if fv is None or fv[0] != 5 or fname in consumed or iv is None or 'idx' in dups:
+            if fv is None or fv[0] not in (4, 5) or fname in consumed or iv is None:
                 return ('residual', 'element register or index field')
             consumed.update((fname, 'idx'))
-            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
-            fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: 0, hi_w: 0 }}')
+            # A halfword element's register is v0..v15, in four bits.
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}' if fv[0] == 5 else
+                          f'ZLow {{ op: {i}, shift: {fv[1]}, width: 4 }}')
+            hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
+            fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: {hi}, hi_w: {hi_w} }}')
             ops.append(f'VecElem({"BHSD".index(m.group(2))})')
             i += 1
             continue

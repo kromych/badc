@@ -931,25 +931,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             )),
         };
     }
-    // Scalar FP multiply `fmul Dd|Sd, ...`, one width. `type` bit 22 selects
-    // double. The vector form (VecReg operands) falls through to the SIMD arm.
-    if let Some(opc) = match mnemonic {
-        "fmul" => Some(0u32),
-        _ => None,
-    } && let [
-        Opnd::VReg { num: rd, is_d: d0 },
-        Opnd::VReg { num: rn, is_d: d1 },
-        Opnd::VReg { num: rm, is_d: d2 },
-    ] = *ops
-    {
-        if d0 != d1 || d1 != d2 {
-            return Err(String::from(
-                "inline asm: FP arithmetic operand widths differ",
-            ));
-        }
-        let base = 0x1E20_0800u32 | if d0 { 0x40_0000 } else { 0 };
-        return Ok(base | (opc << 12) | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
-    }
     // `movi Dd, #imm`: a bit of a:b:c:d:e:f:g:h for each byte of ones.
     if mnemonic == "movi"
         && let [
@@ -1209,80 +1190,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         };
         return Ok(word | qbit | (u32::from(rn) << 5) | u32::from(rd));
     }
-    // SIMD by element `<op> Vd.T, Vn.T, Vm.Ts[i]`, and the FP forms' scalar
-    // `Rd, Rn, Vm.Ts[i]` (bits 30 and 28 set): size at 22 (1:sz for FP),
-    // opcode at 12 and U at 29 name the operation. The index is H:L:M for a
-    // halfword element, whose Vm is bounded to v0..v15, H:L for a word one
-    // and H for a doubleword, M carrying Vm's high bit.
-    if let Some((u, opcode, fp)) = match mnemonic {
-        "mul" => Some((0u32, 0b1000u32, false)),
-        "mla" => Some((1, 0b0000, false)),
-        "mls" => Some((1, 0b0100, false)),
-        "sqdmulh" => Some((0, 0b1100, false)),
-        "sqrdmulh" => Some((0, 0b1101, false)),
-        "sqrdmlah" => Some((1, 0b1101, false)),
-        "sqrdmlsh" => Some((1, 0b1111, false)),
-        "fmul" => Some((0, 0b1001, true)),
-        "fmulx" => Some((1, 0b1001, true)),
-        "fmla" => Some((0, 0b0001, true)),
-        "fmls" => Some((0, 0b0101, true)),
-        _ => None,
-    } && let [
-        dst,
-        src,
-        Opnd::VecElem {
-            num: rm,
-            size: es,
-            index,
-        },
-    ] = *ops
-    {
-        let (rd, rn, size, form) = match (dst, src) {
-            (
-                Opnd::VecReg { num: rd, size, q },
-                Opnd::VecReg {
-                    num: rn,
-                    size: s1,
-                    q: q1,
-                },
-            ) if size == s1 && q == q1 && (size < 3 || q) => (rd, rn, size, u32::from(q) << 30),
-            (Opnd::VReg { num: rd, is_d }, Opnd::VReg { num: rn, is_d: d1 })
-                if fp && is_d == d1 =>
-            {
-                (rd, rn, 2 + u8::from(is_d), 0x5000_0000)
-            }
-            _ => return Err(format!("inline asm: bad `{mnemonic}` by-element operands")),
-        };
-        let sizes = if fp { 2..=3 } else { 1..=2 };
-        if es != size || !sizes.contains(&size) || index >= 16 >> size {
-            return Err(format!("inline asm: bad `{mnemonic}` element"));
-        }
-        if size == 1 && rm > 15 {
-            return Err(String::from(
-                "inline asm: a halfword element selects Vm from v0..v15",
-            ));
-        }
-        let (h, l, m) = match size {
-            1 => (index >> 2 & 1, index >> 1 & 1, index & 1),
-            2 => (index >> 1 & 1, index & 1, rm >> 4 & 1),
-            _ => (index & 1, 0, rm >> 4 & 1),
-        };
-        let field = match fp {
-            true => (2 | u32::from(size == 3)) << 22,
-            false => u32::from(size) << 22,
-        };
-        return Ok(0x0F00_0000
-            | form
-            | (u << 29)
-            | field
-            | (u32::from(l) << 21)
-            | (u32::from(m) << 20)
-            | (u32::from(rm & 0xF) << 16)
-            | (opcode << 12)
-            | (u32::from(h) << 11)
-            | (u32::from(rn) << 5)
-            | u32::from(rd));
-    }
     // The reciprocal exponent `frecpx Rd, Rn`, scalar only: sz (bit 22)
     // selects the d view.
     if mnemonic == "frecpx"
@@ -1294,54 +1201,19 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     {
         return Ok(0x5EA1_F800 | (u32::from(is_d) << 22) | (u32::from(rn) << 5) | u32::from(rd));
     }
-    // SIMD three-same extension `<sqrdmlah|sqrdmlsh> Vd.T, Vn.T, Vm.T`
-    // (FEAT_RDM) on halfword and word lanes: size at 22, Q at 30.
-    if let Some(base) = match mnemonic {
-        "sqrdmlah" => Some(0x2E00_8400u32),
-        "sqrdmlsh" => Some(0x2E00_8C00),
-        _ => None,
-    } && let [
-        Opnd::VecReg { num: rd, size, q },
-        Opnd::VecReg {
-            num: rn,
-            size: s1,
-            q: q1,
-        },
-        Opnd::VecReg {
-            num: rm,
-            size: s2,
-            q: q2,
-        },
-    ] = *ops
-    {
-        if size != s1 || size != s2 || q != q1 || q != q2 || !(1..=2).contains(&size) {
-            return Err(format!("inline asm: bad `{mnemonic}` arrangement"));
-        }
-        return Ok(base
-            | (u32::from(q) << 30)
-            | (u32::from(size) << 22)
-            | (u32::from(rm) << 16)
-            | (u32::from(rn) << 5)
-            | u32::from(rd));
-    }
     // SIMD three-same integer ops `Vd.T, Vn.T, Vm.T`, one arrangement. size at
     // bit 22, Q at 30, U at 29, the opcode in the base word; `lo..=hi` bounds
-    // the element size (mul/min/max/mla/abd have no 64-bit form). GP add/sub/mul
-    // (Reg operands) fall through to the catalog below. `scalar` is the
+    // the element size. GP add/sub (Reg operands) fall through to the
+    // catalog below. `scalar` is the
     // smallest element of the scalar form `Rd, Rn, Rm` over the s or d view
     // (bits 30 and 28 set), where the instruction has one.
     let three_same = match mnemonic {
         "add" => Some((0x0E20_8400u32, 0u32, 0u8, 3u8, Some(3u8))),
         "sub" => Some((0x0E20_8400, 1, 0, 3, Some(3))),
-        "mul" => Some((0x0E20_9C00, 0, 0, 2, None)),
         "sqadd" => Some((0x0E20_0C00, 0, 0, 3, Some(2))),
         "uqadd" => Some((0x0E20_0C00, 1, 0, 3, Some(2))),
         "uqsub" => Some((0x0E20_2C00, 1, 0, 3, Some(2))),
-        "mla" => Some((0x0E20_9400, 0, 0, 2, None)),
-        "mls" => Some((0x0E20_9400, 1, 0, 2, None)),
         "addp" => Some((0x0E20_BC00, 0, 0, 3, None)),
-        "sqdmulh" => Some((0x0E20_B400, 0, 1, 2, None)),
-        "sqrdmulh" => Some((0x0E20_B400, 1, 1, 2, None)),
         _ => None,
     };
     if let Some((op_base, u, _, _, Some(lo))) = three_same
@@ -1530,63 +1402,6 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         return Ok(base
             | (if q { 1u32 << 30 } else { 0 })
             | ((size as u32) << 22)
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD FP three-same `Vd.T, Vn.T, Vm.T` (T = 2s/4s/2d): fmul, fmulx and the
-    // multiply-accumulates fmla/fmls. The sz bit (22) selects double; each
-    // op's base word carries its opcode plus the U and sub flags. Scalar forms
-    // (VReg operands) fall through.
-    if let Some(base) = match mnemonic {
-        "fmul" => Some(0x2E20_DC00),
-        "fmla" => Some(0x0E20_CC00),
-        "fmls" => Some(0x0EA0_CC00),
-        "fmulx" => Some(0x0E20_DC00),
-        _ => None,
-    } && let [
-        Opnd::VecReg { num: rd, size, q },
-        Opnd::VecReg {
-            num: rn,
-            size: s1,
-            q: q1,
-        },
-        Opnd::VecReg {
-            num: rm,
-            size: s2,
-            q: q2,
-        },
-    ] = *ops
-    {
-        if size != s1 || size != s2 || q != q1 || q != q2 {
-            return Err(String::from("inline asm: FP vector arrangements differ"));
-        }
-        if size < 2 {
-            return Err(String::from("inline asm: FP vector ops are 2s/4s/2d only"));
-        }
-        let sz = if size == 3 { 0x40_0000u32 } else { 0 };
-        return Ok(base
-            | (if q { 1u32 << 30 } else { 0 })
-            | sz
-            | ((rm as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // fmulx also has a scalar form over the s or d view (bits 30 and 28 set,
-    // sz at 22).
-    if let Some(base) = match mnemonic {
-        "fmulx" => Some(0x5E20_DC00),
-        _ => None,
-    } && let [
-        Opnd::VReg { num: rd, is_d },
-        Opnd::VReg { num: rn, is_d: b },
-        Opnd::VReg { num: rm, is_d: c },
-    ] = *ops
-        && is_d == b
-        && is_d == c
-    {
-        return Ok(base
-            | if is_d { 0x40_0000 } else { 0 }
             | ((rm as u32) << 16)
             | ((rn as u32) << 5)
             | (rd as u32));
@@ -1843,15 +1658,7 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // selects the unsigned op.
     if let Some((wmnem, upper)) = strip_widen2(mnemonic)
         && let Some((base, u)) = match wmnem {
-            "smull" => Some((0x0E20_C000, 0)),
-            "umull" => Some((0x0E20_C000, 1)),
-            "smlal" => Some((0x0E20_8000, 0)),
-            "umlal" => Some((0x0E20_8000, 1)),
-            "smlsl" => Some((0x0E20_A000, 0)),
-            "umlsl" => Some((0x0E20_A000, 1)),
             "sqdmull" => Some((0x0E20_D000, 0)),
-            "sqdmlal" => Some((0x0E20_9000, 0)),
-            "sqdmlsl" => Some((0x0E20_B000, 0)),
             _ => None,
         }
         && let [
@@ -1904,15 +1711,7 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
     // bit.
     if let Some((wmnem, upper)) = strip_widen2(mnemonic)
         && let Some((opcode, u)) = match wmnem {
-            "smull" => Some((0b1010u32, 0u32)),
-            "umull" => Some((0b1010, 1)),
-            "smlal" => Some((0b0010, 0)),
-            "umlal" => Some((0b0010, 1)),
-            "smlsl" => Some((0b0110, 0)),
-            "umlsl" => Some((0b0110, 1)),
             "sqdmull" => Some((0b1011, 0)),
-            "sqdmlal" => Some((0b0011, 0)),
-            "sqdmlsl" => Some((0b0111, 0)),
             _ => None,
         }
         && let [
@@ -3225,7 +3024,7 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 let num = reg(ops[op as usize])?;
                 if num >> width != 0 {
                     return Err(format!(
-                        "inline asm: the indexed vector must be z0 to z{}",
+                        "inline asm: the indexed register must be number 0 to {}",
                         (1 << width) - 1
                     ));
                 }

@@ -331,10 +331,16 @@ impl<'a> Parser<'a> {
         if self.expect(TokenKind::Module).is_err() {
             return None;
         }
-        if self.eat(TokenKind::For).is_some() && matches!(self.peek(), TokenKind::StringLit(_)) {
+        if self.at(TokenKind::For)
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| matches!(t.kind, TokenKind::StringLit(_)))
+        {
+            self.advance();
             self.advance();
         } else {
-            self.eat_xds_lang_tag();
+            self.eat_lang_tag();
         }
         let name = self.expect_ident().ok()?;
         let _ = self.expect(TokenKind::Semicolon);
@@ -425,7 +431,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         if is_impl {
-            self.eat_xds_lang_tag();
+            self.eat_lang_tag();
         }
         let name = self.expect_ident().ok()?;
         let priority = self.parse_opt_priority();
@@ -492,6 +498,10 @@ impl<'a> Parser<'a> {
         if !qualified
             && self.at(TokenKind::Ident)
             && self.current().span.slice(self.source) == "UNQUALIFIED"
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::Ident)
         {
             self.advance();
         }
@@ -740,7 +750,7 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn eat_xds_lang_tag(&mut self) {
+    fn eat_lang_tag(&mut self) {
         if !self.at(TokenKind::LBracket) {
             return;
         }
@@ -824,7 +834,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_heading(&mut self) -> Result<ProcHeading, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
-        self.eat_xds_lang_tag();
+        self.eat_lang_tag();
         let name = self.expect_ident()?;
         let mut end = name.span;
         let mut params = Vec::new();
@@ -1074,7 +1084,7 @@ impl<'a> Parser<'a> {
 
     fn parse_proc_type(&mut self) -> Result<TypeId, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
-        self.eat_xds_lang_tag();
+        self.eat_lang_tag();
         let mut end = start;
         let mut params = Vec::new();
         let mut return_type = None;
@@ -1115,9 +1125,16 @@ impl<'a> Parser<'a> {
                     if self.eat(TokenKind::Comma).is_none() {
                         let semi_vararg = self.at(TokenKind::Semicolon)
                             && self.tokens.get(self.pos + 1).is_some_and(|t| {
-                                t.kind == TokenKind::DotDot
+                                (t.kind == TokenKind::DotDot
+                                    && self
+                                        .tokens
+                                        .get(self.pos + 2)
+                                        .is_some_and(|t2| t2.kind == TokenKind::Dot))
                                     || (t.kind == TokenKind::Ident
-                                        && t.span.slice(self.source) == "SEQ")
+                                        && t.span.slice(self.source) == "SEQ"
+                                        && self.tokens.get(self.pos + 2).is_some_and(|t2| {
+                                            matches!(t2.kind, TokenKind::Ident | TokenKind::Array)
+                                        }))
                             });
                         if semi_vararg {
                             self.advance();

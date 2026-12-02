@@ -543,8 +543,8 @@ impl<'a> Lexer<'a> {
                 self.push(TokenKind::CharLit(0), start);
             } else {
                 match u32::from_str_radix(digits, 8) {
-                    Ok(value) => self.push(TokenKind::CharLit(value), start),
-                    Err(_) => {
+                    Ok(value) if value <= 255 => self.push(TokenKind::CharLit(value), start),
+                    _ => {
                         self.push_error(
                             ErrorKind::Lex,
                             Span::new(start as u32, self.pos as u32),
@@ -646,7 +646,23 @@ impl<'a> Lexer<'a> {
         self.pos += 2;
         let body_start = self.pos;
         while self.pos < self.bytes.len() {
-            if self.bytes[self.pos] == b'*' && self.peek(1) == Some(b'>') {
+            let b = self.bytes[self.pos];
+            if b == b'"' || b == b'\'' {
+                let q = b;
+                self.pos += 1;
+                while self.pos < self.bytes.len()
+                    && self.bytes[self.pos] != q
+                    && self.bytes[self.pos] != b'\n'
+                    && self.bytes[self.pos] != b'\r'
+                {
+                    self.pos += 1;
+                }
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == q {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            if b == b'*' && self.peek(1) == Some(b'>') {
                 let body_end = self.pos;
                 self.pos += 2;
                 let span = Span::new(start as u32, self.pos as u32);
@@ -704,6 +720,14 @@ impl<'a> Lexer<'a> {
             } else {
                 false
             };
+            let hit_limit = p.hit_limit;
+            if hit_limit {
+                self.push_error(
+                    ErrorKind::Limit,
+                    span,
+                    "pragma expression nesting limit exceeded",
+                );
+            }
             self.cond_stack.push(CondFrame {
                 parent_active,
                 branch_taken: cond,
@@ -737,9 +761,17 @@ impl<'a> Lexer<'a> {
             } else {
                 false
             };
+            let hit_limit = p.hit_limit;
             top.active = top.parent_active && !top.branch_taken && cond;
             if top.active {
                 top.branch_taken = true;
+            }
+            if hit_limit {
+                self.push_error(
+                    ErrorKind::Limit,
+                    span,
+                    "pragma expression nesting limit exceeded",
+                );
             }
             return true;
         }
@@ -784,7 +816,15 @@ impl<'a> Lexer<'a> {
                     let name = String::from(name);
                     if p.eat_str(":=") || p.eat_str("=") {
                         let val = p.parse_expr();
+                        let hit_limit = p.hit_limit;
                         self.pragma_env.insert(name, val);
+                        if hit_limit {
+                            self.push_error(
+                                ErrorKind::Limit,
+                                span,
+                                "pragma expression nesting limit exceeded",
+                            );
+                        }
                     } else {
                         self.pragma_env.insert(name, PragmaVal::Bool(true));
                     }
@@ -793,8 +833,16 @@ impl<'a> Lexer<'a> {
                 let name = String::from(p.consume_word().unwrap_or(""));
                 if !name.is_empty() && (p.eat_str(":=") || p.eat_str("=")) {
                     let val = p.parse_expr();
+                    let hit_limit = p.hit_limit;
                     if val != PragmaVal::Undef {
                         self.pragma_env.insert(name, val);
+                    }
+                    if hit_limit {
+                        self.push_error(
+                            ErrorKind::Limit,
+                            span,
+                            "pragma expression nesting limit exceeded",
+                        );
                     }
                 }
             }
@@ -816,15 +864,21 @@ struct PragmaParser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
+    hit_limit: bool,
     env: &'a BTreeMap<String, PragmaVal>,
 }
 
 impl<'a> PragmaParser<'a> {
+    const MAX_DEPTH: usize = 64;
+
     fn new(src: &'a str, env: &'a BTreeMap<String, PragmaVal>) -> Self {
         Self {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            depth: 0,
+            hit_limit: false,
             env,
         }
     }
@@ -904,7 +958,14 @@ impl<'a> PragmaParser<'a> {
 
     fn parse_not(&mut self) -> PragmaVal {
         if self.eat_word_ci("NOT") || self.eat_str("~") {
-            return PragmaVal::Bool(!self.parse_not().as_bool());
+            if self.depth >= Self::MAX_DEPTH {
+                self.hit_limit = true;
+                return PragmaVal::Bool(false);
+            }
+            self.depth += 1;
+            let v = self.parse_not();
+            self.depth -= 1;
+            return PragmaVal::Bool(!v.as_bool());
         }
         self.parse_cmp()
     }
@@ -929,7 +990,7 @@ impl<'a> PragmaParser<'a> {
         let Some(op) = op else {
             return lhs;
         };
-        let rhs = self.parse_primary();
+        let rhs = self.parse_not();
         let res = match (&lhs, &rhs) {
             (PragmaVal::Int(a), PragmaVal::Int(b)) => match op {
                 "=" => a == b,
@@ -954,6 +1015,7 @@ impl<'a> PragmaParser<'a> {
                 "#" => a != b,
                 _ => false,
             },
+            (PragmaVal::Undef, PragmaVal::Undef) => op == "=",
             _ => op == "#",
         };
         PragmaVal::Bool(res)
@@ -962,7 +1024,13 @@ impl<'a> PragmaParser<'a> {
     fn parse_primary(&mut self) -> PragmaVal {
         self.skip_ws();
         if self.eat_str("(") {
+            if self.depth >= Self::MAX_DEPTH {
+                self.hit_limit = true;
+                return PragmaVal::Undef;
+            }
+            self.depth += 1;
             let v = self.parse_expr();
+            self.depth -= 1;
             self.eat_str(")");
             return v;
         }
@@ -979,14 +1047,24 @@ impl<'a> PragmaParser<'a> {
             }
             return PragmaVal::Str(String::from(&self.src[start..self.pos]));
         }
+        let saved = self.pos;
         let neg = self.eat_str("-");
         if matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
             let start = self.pos;
             while matches!(self.bytes.get(self.pos), Some(b'0'..=b'9')) {
                 self.pos += 1;
             }
-            let n = self.src[start..self.pos].parse::<i64>().unwrap_or(0);
-            return PragmaVal::Int(if neg { -n } else { n });
+            let num_slice = if neg {
+                &self.src[saved..self.pos]
+            } else {
+                &self.src[start..self.pos]
+            };
+            let n = num_slice.parse::<i64>().unwrap_or(0);
+            return PragmaVal::Int(n);
+        }
+        if neg {
+            self.pos = saved;
+            return PragmaVal::Undef;
         }
         if let Some(w) = self.consume_word() {
             if w.eq_ignore_ascii_case("TRUE") {

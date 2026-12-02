@@ -14,7 +14,7 @@ pub mod stdlib;
 pub mod token;
 pub mod types;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod compile_tests;
 #[cfg(test)]
 mod tests;
@@ -40,7 +40,7 @@ pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
 };
-pub use sema::{analyze_modules, analyze_modules_opt, analyze_unit};
+pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_external, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
 pub use stdlib::{
     STDLIB_MODULE_NAMES, is_stdlib_module, resolve_stdlib_modules, resolve_stdlib_modules_opt,

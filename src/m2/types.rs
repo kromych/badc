@@ -350,9 +350,13 @@ impl TypeTable {
         &mut self.types[id.index()]
     }
 
+    pub fn add_string_lit(&mut self, len: u64) -> M2TypeId {
+        self.add(M2TypeKind::StringLit { len }, len, 1)
+    }
+
     pub fn resolve_opaque(&self, id: M2TypeId) -> M2TypeId {
         let mut cur = id;
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             match self.get(cur).kind {
                 M2TypeKind::Opaque {
                     concrete: Some(inner),
@@ -369,7 +373,7 @@ impl TypeTable {
 
     pub fn base_type(&self, id: M2TypeId) -> M2TypeId {
         let mut cur = self.resolve_opaque(id);
-        for _ in 0..16 {
+        for _ in 0..self.types.len() {
             if let M2TypeKind::Subrange { base, .. } = self.get(cur).kind {
                 cur = self.resolve_opaque(base);
             } else {
@@ -473,15 +477,6 @@ impl TypeTable {
         )
     }
 
-    pub fn is_char_array(&self, id: M2TypeId) -> Option<(i128, u64)> {
-        match self.get(self.resolve_opaque(id)).kind {
-            M2TypeKind::Array { low, len, elem, .. } if self.base_type(elem) == self.ty_char => {
-                Some((low, len))
-            }
-            _ => None,
-        }
-    }
-
     pub fn ordinal_bounds(&self, id: M2TypeId) -> Option<(i128, i128)> {
         match &self.get(self.resolve_opaque(id)).kind {
             M2TypeKind::Boolean => Some((0, 1)),
@@ -509,39 +504,60 @@ impl TypeTable {
     }
 
     pub fn same_type(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let mut seen = alloc::collections::BTreeSet::new();
+        self.same_type_rec(a, b, &mut seen)
+    }
+
+    fn same_type_rec(
+        &self,
+        a: M2TypeId,
+        b: M2TypeId,
+        seen: &mut alloc::collections::BTreeSet<(M2TypeId, M2TypeId)>,
+    ) -> bool {
         let a = self.resolve_opaque(a);
         let b = self.resolve_opaque(b);
         if a == b {
             return true;
         }
+        if !seen.insert((a, b)) {
+            return true;
+        }
         match (&self.get(a).kind, &self.get(b).kind) {
             (M2TypeKind::Procedure(pa), M2TypeKind::Procedure(pb)) => {
                 pa.params.len() == pb.params.len()
-                    && pa
-                        .params
-                        .iter()
-                        .zip(&pb.params)
-                        .all(|(x, y)| x.is_var == y.is_var && self.same_formal_type(x.ty, y.ty))
+                    && pa.params.iter().zip(&pb.params).all(|(x, y)| {
+                        x.is_var == y.is_var && self.same_formal_type_rec(x.ty, y.ty, seen)
+                    })
                     && match (pa.return_type, pb.return_type) {
-                        (Some(ra), Some(rb)) => self.same_type(ra, rb),
+                        (Some(ra), Some(rb)) => self.same_type_rec(ra, rb, seen),
                         (None, None) => true,
                         _ => false,
                     }
             }
             (M2TypeKind::Pointer { target: ta }, M2TypeKind::Pointer { target: tb }) => {
-                self.same_type(*ta, *tb)
+                self.same_type_rec(*ta, *tb, seen)
             }
             _ => false,
         }
     }
 
     pub fn same_formal_type(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let mut seen = alloc::collections::BTreeSet::new();
+        self.same_formal_type_rec(a, b, &mut seen)
+    }
+
+    fn same_formal_type_rec(
+        &self,
+        a: M2TypeId,
+        b: M2TypeId,
+        seen: &mut alloc::collections::BTreeSet<(M2TypeId, M2TypeId)>,
+    ) -> bool {
         match (&self.get(a).kind, &self.get(b).kind) {
             (
                 M2TypeKind::OpenArray { dims: da, elem: ea },
                 M2TypeKind::OpenArray { dims: db, elem: eb },
-            ) => da == db && self.same_type(*ea, *eb),
-            _ => self.same_type(a, b),
+            ) => da == db && self.same_type_rec(*ea, *eb, seen),
+            _ => self.same_type_rec(a, b, seen),
         }
     }
 
@@ -599,8 +615,20 @@ impl TypeTable {
             ) => true,
             (M2TypeKind::Address, M2TypeKind::Pointer { .. })
             | (M2TypeKind::Pointer { .. }, M2TypeKind::Address) => true,
-            (M2TypeKind::Word, _) if self.get(src).size <= 8 => true,
-            (_, M2TypeKind::Word) if self.get(dst).size <= 8 => true,
+            (M2TypeKind::Word, _)
+                if src_base != self.ty_void
+                    && self.get(src).size > 0
+                    && self.get(src).size <= 8 =>
+            {
+                true
+            }
+            (_, M2TypeKind::Word)
+                if dst_base != self.ty_void
+                    && self.get(dst).size > 0
+                    && self.get(dst).size <= 8 =>
+            {
+                true
+            }
             (M2TypeKind::Byte, _) if self.get(src).size == 1 => true,
             (_, M2TypeKind::Byte) if self.get(dst).size == 1 => true,
             _ => false,

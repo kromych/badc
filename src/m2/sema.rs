@@ -95,6 +95,7 @@ enum Sym {
         symbol: String,
         sig: ProcSig,
         is_variadic: bool,
+        c_abi: bool,
     },
     Module(usize),
     SelfModule,
@@ -136,10 +137,26 @@ pub fn analyze_modules(
     analyze_modules_opt(defs, impls, Some(main))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DefBindingMode {
+    Local,
+    ForeignC,
+    ExternM2,
+}
+
 pub fn analyze_modules_opt(
     defs: &[&CompilationUnit],
     impls: &[&CompilationUnit],
     main: Option<&CompilationUnit>,
+) -> Result<TypedProgram, Vec<ParseError>> {
+    analyze_modules_with_external(defs, impls, main, &BTreeSet::new())
+}
+
+pub fn analyze_modules_with_external(
+    defs: &[&CompilationUnit],
+    impls: &[&CompilationUnit],
+    main: Option<&CompilationUnit>,
+    external_m2_mods: &BTreeSet<String>,
 ) -> Result<TypedProgram, Vec<ParseError>> {
     let mut sema = Sema::new();
     sema.register_system_module();
@@ -183,9 +200,15 @@ pub fn analyze_modules_opt(
     );
     for idx in def_order {
         let (mid, u, dm) = def_mods[idx];
-        sema.foreign_def_mode = !impl_names.contains(dm.name.name.as_str());
+        sema.def_binding_mode = if impl_names.contains(dm.name.name.as_str()) {
+            DefBindingMode::Local
+        } else if external_m2_mods.contains(dm.name.name.as_str()) {
+            DefBindingMode::ExternM2
+        } else {
+            DefBindingMode::ForeignC
+        };
         sema.check_definition_module(mid, u, dm);
-        sema.foreign_def_mode = false;
+        sema.def_binding_mode = DefBindingMode::Local;
     }
 
     let def_imports_by_name: BTreeMap<&str, Vec<&str>> = def_mods
@@ -261,9 +284,10 @@ struct Sema {
     uses_protection: bool,
     uses_termination: bool,
     current_module_priority: Option<i64>,
-    foreign_def_mode: bool,
+    def_binding_mode: DefBindingMode,
     defer_inline_pointers: bool,
     deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
+    layout_done: BTreeSet<M2TypeId>,
 }
 
 impl Sema {
@@ -354,9 +378,10 @@ impl Sema {
             uses_protection: false,
             uses_termination: false,
             current_module_priority: None,
-            foreign_def_mode: false,
+            def_binding_mode: DefBindingMode::Local,
             defer_inline_pointers: false,
             deferred_ptr_targets: Vec::new(),
+            layout_done: BTreeSet::new(),
         }
     }
 
@@ -426,7 +451,7 @@ impl Sema {
             }
         }
         items.insert(String::from("BITSET64"), Sym::Type(self.types.ty_bitset));
-        // XDS C-binding SYSTEM type aliases (`int`, `unsigned`, `size_t`, `INTn`, `CARDn`, `BOOLn`).
+        // C-interop SYSTEM type aliases (`int`, `unsigned`, `size_t`, `INTn`, `CARDn`, `BOOLn`).
         items.insert(String::from("int"), Sym::Type(self.types.ty_integer));
         items.insert(String::from("unsigned"), Sym::Type(self.types.ty_cardinal));
         items.insert(String::from("size_t"), Sym::Type(self.types.ty_longcard));
@@ -975,6 +1000,8 @@ impl Sema {
         name: String,
         span: Span,
     ) -> ProcId {
+        let parent = self.proc_stack.last().map(|p| p.id);
+        let depth = self.proc_stack.last().map_or(0, |p| p.depth + 1);
         let pid = self.alloc_proc(TypedProc {
             id: ProcId(0),
             name,
@@ -985,8 +1012,8 @@ impl Sema {
             except_body: None,
             defined: true,
             exported: false,
-            parent: None,
-            depth: 0,
+            parent,
+            depth,
             needs_static_link: false,
             has_capture_frame: false,
             is_main: false,
@@ -995,7 +1022,7 @@ impl Sema {
         });
         self.proc_stack.push(ProcCtx {
             id: pid,
-            depth: 0,
+            depth,
             return_type: None,
             is_main: false,
             in_except: false,
@@ -1021,11 +1048,14 @@ impl Sema {
     }
 
     fn check_local_module(&mut self, unit: &CompilationUnit, lm: &LocalModule) {
-        let enclosing_visible: BTreeMap<String, Sym> =
-            self.scopes.last().cloned().unwrap_or_default();
+        let mut enclosing_visible: BTreeMap<String, Sym> = BTreeMap::new();
+        for scope in &self.scopes {
+            for (k, v) in scope {
+                enclosing_visible.insert(k.clone(), v.clone());
+            }
+        }
 
         let saved_scopes = core::mem::take(&mut self.scopes);
-        let saved_procs = core::mem::take(&mut self.proc_stack);
         self.prefix_stack.push(lm.name.name.clone());
         self.push_scope();
         self.process_imports(&lm.imports, Some(&enclosing_visible));
@@ -1035,7 +1065,6 @@ impl Sema {
         self.current_module_priority = saved_prio;
         let local_scope = self.pop_scope();
         self.prefix_stack.pop();
-        self.proc_stack = saved_procs;
         self.scopes = saved_scopes;
 
         if let Some(exp) = &lm.export {
@@ -1307,12 +1336,14 @@ impl Sema {
             let al = self.types.get(resolved).align;
             self.types.get_mut(tid).size = sz;
             self.types.get_mut(tid).align = al;
+            self.layout_done.clear();
         } else if matches!(unit.ty(ast_ty).kind, TypeKind::Named(_)) && resolved != tid {
             let sz = self.types.get(resolved).size;
             let al = self.types.get(resolved).align;
             self.types.get_mut(tid).kind = M2TypeKind::Alias(resolved);
             self.types.get_mut(tid).size = sz;
             self.types.get_mut(tid).align = al;
+            self.layout_done.clear();
             if let Some(top) = self.scopes.last_mut() {
                 top.insert(td.name.name.clone(), Sym::Type(resolved));
             }
@@ -1444,44 +1475,15 @@ impl Sema {
 
         // Fixed-point pass: resolve TYPE and CONST declarations in dependency
         // order (supporting out-of-order TYPE/CONST/VAR within a block).
-        loop {
-            let mut progress = false;
-            for (did, done) in &mut type_decls {
-                if *done {
-                    continue;
-                }
-                if let DeclKind::Type(td) = &unit.decl(*did).kind
-                    && let Some(ast_ty) = td.ty
-                    && !Self::type_uses_pending(unit, ast_ty, &pending_types, &pending_consts)
-                {
-                    if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
-                        let mut visiting = BTreeSet::new();
-                        self.compute_layout(pair.0, &mut visiting, pair.1);
-                        defined_tids.push(pair);
-                    }
-                    pending_types.remove(&td.name.name);
-                    *done = true;
-                    progress = true;
-                }
-            }
-            for (did, done) in &mut const_decls {
-                if *done {
-                    continue;
-                }
-                if let DeclKind::Const(cd) = &unit.decl(*did).kind
-                    && !Self::expr_uses_pending(unit, cd.value, &pending_types, &pending_consts)
-                {
-                    let (val, ty) = self.eval_const_expr(unit, cd.value);
-                    self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                    pending_consts.remove(&cd.name.name);
-                    *done = true;
-                    progress = true;
-                }
-            }
-            if !progress {
-                break;
-            }
-        }
+        self.resolve_types_and_consts_fixpoint(
+            unit,
+            &mut type_decls,
+            &mut const_decls,
+            &mut pending_types,
+            &mut pending_consts,
+            &mut defined_tids,
+            is_def,
+        );
 
         let in_proc = self.proc_stack.last().map(|p| p.id);
         let mut done_vars: BTreeSet<u32> = BTreeSet::new();
@@ -1494,49 +1496,7 @@ impl Sema {
                 if let DeclKind::Var(vd) = &unit.decl(did).kind
                     && !Self::type_uses_pending(unit, vd.ty, &pending_types, &pending_consts)
                 {
-                    let ty = self.resolve_type(unit, vd.ty);
-                    let mut visiting = BTreeSet::new();
-                    self.compute_layout(ty, &mut visiting, vd.vars[0].span);
-                    for spec in &vd.vars {
-                        let address = spec.address.map(|a| {
-                            let (val, _) = self.eval_const_expr(unit, a);
-                            match val {
-                                ConstVal::Int(n) if n >= 0 => n as u64,
-                                _ => 0,
-                            }
-                        });
-                        if let Some(pid) = in_proc {
-                            let lid = LocalId(self.procs[pid.index()].locals.len() as u32);
-                            self.procs[pid.index()].locals.push(LocalVar {
-                                name: spec.name.name.clone(),
-                                ty,
-                                captured: false,
-                                span: spec.span,
-                            });
-                            self.define(
-                                spec.name.name.clone(),
-                                Sym::Local {
-                                    proc: pid,
-                                    id: lid,
-                                    ty,
-                                },
-                                spec.span,
-                            );
-                        } else {
-                            let gid = self.alloc_global(GlobalVar {
-                                name: self.mangle(&spec.name.name),
-                                ty,
-                                exported,
-                                address,
-                                span: spec.span,
-                            });
-                            self.define(
-                                spec.name.name.clone(),
-                                Sym::Global { id: gid, ty },
-                                spec.span,
-                            );
-                        }
-                    }
+                    self.register_var_decl(unit, vd, in_proc, exported);
                     done_vars.insert(did.0);
                 }
             }
@@ -1566,44 +1526,15 @@ impl Sema {
             for name in &local_mod_names {
                 pending_types.remove(name);
             }
-            loop {
-                let mut progress = false;
-                for (did, done) in &mut type_decls {
-                    if *done {
-                        continue;
-                    }
-                    if let DeclKind::Type(td) = &unit.decl(*did).kind
-                        && let Some(ast_ty) = td.ty
-                        && !Self::type_uses_pending(unit, ast_ty, &pending_types, &pending_consts)
-                    {
-                        if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
-                            let mut visiting = BTreeSet::new();
-                            self.compute_layout(pair.0, &mut visiting, pair.1);
-                            defined_tids.push(pair);
-                        }
-                        pending_types.remove(&td.name.name);
-                        *done = true;
-                        progress = true;
-                    }
-                }
-                for (did, done) in &mut const_decls {
-                    if *done {
-                        continue;
-                    }
-                    if let DeclKind::Const(cd) = &unit.decl(*did).kind
-                        && !Self::expr_uses_pending(unit, cd.value, &pending_types, &pending_consts)
-                    {
-                        let (val, ty) = self.eval_const_expr(unit, cd.value);
-                        self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
-                        pending_consts.remove(&cd.name.name);
-                        *done = true;
-                        progress = true;
-                    }
-                }
-                if !progress {
-                    break;
-                }
-            }
+            self.resolve_types_and_consts_fixpoint(
+                unit,
+                &mut type_decls,
+                &mut const_decls,
+                &mut pending_types,
+                &mut pending_consts,
+                &mut defined_tids,
+                is_def,
+            );
         }
 
         // Resolve any remaining cyclic/unresolved TYPE declarations so layout
@@ -1627,6 +1558,7 @@ impl Sema {
                 let resolved = self.resolve_type(unit, ast_ty);
                 let target = self.types.get(resolved).clone();
                 *self.types.get_mut(placeholder) = target;
+                self.layout_done.clear();
                 defined_tids.push((placeholder, pspan));
             }
         }
@@ -1651,56 +1583,7 @@ impl Sema {
             if !done_vars.contains(&did.0)
                 && let DeclKind::Var(vd) = &unit.decl(did).kind
             {
-                let ty = self.resolve_type(unit, vd.ty);
-                let mut visiting = BTreeSet::new();
-                self.compute_layout(ty, &mut visiting, vd.vars[0].span);
-                for spec in &vd.vars {
-                    let address = spec.address.map(|a| {
-                        let (val, _) = self.eval_const_expr(unit, a);
-                        match val {
-                            ConstVal::Int(n) if n >= 0 => n as u64,
-                            _ => {
-                                self.error(
-                                    ErrorKind::Semantic,
-                                    spec.span,
-                                    "variable address must be a non-negative integer constant",
-                                );
-                                0
-                            }
-                        }
-                    });
-                    if let Some(pid) = in_proc {
-                        let lid = LocalId(self.procs[pid.index()].locals.len() as u32);
-                        self.procs[pid.index()].locals.push(LocalVar {
-                            name: spec.name.name.clone(),
-                            ty,
-                            captured: false,
-                            span: spec.span,
-                        });
-                        self.define(
-                            spec.name.name.clone(),
-                            Sym::Local {
-                                proc: pid,
-                                id: lid,
-                                ty,
-                            },
-                            spec.span,
-                        );
-                    } else {
-                        let gid = self.alloc_global(GlobalVar {
-                            name: self.mangle(&spec.name.name),
-                            ty,
-                            exported,
-                            address,
-                            span: spec.span,
-                        });
-                        self.define(
-                            spec.name.name.clone(),
-                            Sym::Global { id: gid, ty },
-                            spec.span,
-                        );
-                    }
-                }
+                self.register_var_decl(unit, vd, in_proc, exported);
             }
         }
 
@@ -1720,6 +1603,116 @@ impl Sema {
                 ) = self.lookup_qual(&q)
             {
                 self.define(cd.name.name.clone(), sym, cd.name.span);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_types_and_consts_fixpoint(
+        &mut self,
+        unit: &CompilationUnit,
+        type_decls: &mut [(DeclId, bool)],
+        const_decls: &mut [(DeclId, bool)],
+        pending_types: &mut BTreeSet<String>,
+        pending_consts: &mut BTreeSet<String>,
+        defined_tids: &mut Vec<(M2TypeId, Span)>,
+        is_def: bool,
+    ) {
+        loop {
+            let mut progress = false;
+            for (did, done) in type_decls.iter_mut() {
+                if *done {
+                    continue;
+                }
+                if let DeclKind::Type(td) = &unit.decl(*did).kind
+                    && let Some(ast_ty) = td.ty
+                    && !Self::type_uses_pending(unit, ast_ty, pending_types, pending_consts)
+                {
+                    if let Some(pair) = self.resolve_one_type_decl(unit, td, is_def) {
+                        let mut visiting = BTreeSet::new();
+                        self.compute_layout(pair.0, &mut visiting, pair.1);
+                        defined_tids.push(pair);
+                    }
+                    pending_types.remove(&td.name.name);
+                    *done = true;
+                    progress = true;
+                }
+            }
+            for (did, done) in const_decls.iter_mut() {
+                if *done {
+                    continue;
+                }
+                if let DeclKind::Const(cd) = &unit.decl(*did).kind
+                    && !Self::expr_uses_pending(unit, cd.value, pending_types, pending_consts)
+                {
+                    let (val, ty) = self.eval_const_expr(unit, cd.value);
+                    self.define(cd.name.name.clone(), Sym::Const { val, ty }, cd.name.span);
+                    pending_consts.remove(&cd.name.name);
+                    *done = true;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+    }
+
+    fn register_var_decl(
+        &mut self,
+        unit: &CompilationUnit,
+        vd: &super::ast::VarDecl,
+        in_proc: Option<ProcId>,
+        exported: bool,
+    ) {
+        let ty = self.resolve_type(unit, vd.ty);
+        let mut visiting = BTreeSet::new();
+        self.compute_layout(ty, &mut visiting, vd.vars[0].span);
+        for spec in &vd.vars {
+            let address = spec.address.map(|a| {
+                let (val, _) = self.eval_const_expr(unit, a);
+                match val {
+                    ConstVal::Int(n) if n >= 0 => n as u64,
+                    _ => {
+                        self.error(
+                            ErrorKind::Semantic,
+                            spec.span,
+                            "variable address must be a non-negative integer constant",
+                        );
+                        0
+                    }
+                }
+            });
+            if let Some(pid) = in_proc {
+                let lid = LocalId(self.procs[pid.index()].locals.len() as u32);
+                self.procs[pid.index()].locals.push(LocalVar {
+                    name: spec.name.name.clone(),
+                    ty,
+                    captured: false,
+                    span: spec.span,
+                });
+                self.define(
+                    spec.name.name.clone(),
+                    Sym::Local {
+                        proc: pid,
+                        id: lid,
+                        ty,
+                    },
+                    spec.span,
+                );
+            } else {
+                let gid = self.alloc_global(GlobalVar {
+                    name: self.mangle(&spec.name.name),
+                    ty,
+                    exported,
+                    address,
+                    span: spec.span,
+                });
+                self.define(
+                    spec.name.name.clone(),
+                    Sym::Global { id: gid, ty },
+                    spec.span,
+                );
             }
         }
     }
@@ -1806,13 +1799,20 @@ impl Sema {
             return;
         }
 
-        if is_def && self.foreign_def_mode {
+        if is_def && self.def_binding_mode != DefBindingMode::Local {
+            let c_abi = self.def_binding_mode == DefBindingMode::ForeignC;
+            let symbol = if c_abi {
+                pd.heading.name.name.clone()
+            } else {
+                self.mangle(&pd.heading.name.name)
+            };
             self.define(
                 pd.heading.name.name.clone(),
                 Sym::Foreign {
-                    symbol: pd.heading.name.name.clone(),
+                    symbol,
                     sig,
-                    is_variadic: pd.heading.is_variadic,
+                    is_variadic: c_abi && pd.heading.is_variadic,
+                    c_abi,
                 },
                 pd.heading.name.span,
             );
@@ -1940,20 +1940,48 @@ impl Sema {
                 self.check_proc_body(unit, nested);
             }
         }
+        for &did in &block.decls {
+            if let DeclKind::Proc(nested) = &unit.decl(did).kind
+                && matches!(nested.body, ProcBody::Forward)
+                && let Some(Sym::Proc(npid)) = self
+                    .scopes
+                    .last()
+                    .and_then(|s| s.get(&nested.heading.name.name))
+                    .cloned()
+                && !self.procs[npid.index()].defined
+            {
+                self.error(
+                    ErrorKind::Semantic,
+                    nested.heading.name.span,
+                    format!(
+                        "FORWARD procedure '{}' is never defined",
+                        nested.heading.name.name
+                    ),
+                );
+            }
+        }
 
+        let cur_depth = self.procs[pid.index()].depth;
         let mut stmts: Vec<TypedStmt> = local_inits
             .into_iter()
-            .map(|init_pid| TypedStmt {
-                kind: TypedStmtKind::Call {
-                    callee: Callee::Direct {
-                        proc: init_pid,
-                        static_link: StaticLinkSource::None,
+            .map(|init_pid| {
+                let static_link = if self.procs[init_pid.index()].depth == cur_depth + 1 {
+                    StaticLinkSource::CurrentFrame
+                } else {
+                    StaticLinkSource::None
+                };
+                TypedStmt {
+                    kind: TypedStmtKind::Call {
+                        callee: Callee::Direct {
+                            proc: init_pid,
+                            static_link,
+                        },
+                        args: Vec::new(),
+                        return_ty: self.types.ty_void,
                     },
-                    args: Vec::new(),
-                    return_ty: self.types.ty_void,
-                },
-                line: Self::line_of(&unit.line_map, block.span),
-                span: block.span,
+                    line: Self::line_of(&unit.line_map, block.span),
+                    span: block.span,
+                }
             })
             .collect();
         let mut except_body = None;
@@ -2080,7 +2108,20 @@ impl Sema {
                 for &idx_id in indices.iter().rev() {
                     let idx_ty = self.resolve_type(unit, idx_id);
                     let (low, len) = match self.types.ordinal_bounds(idx_ty) {
-                        Some((lo, hi)) if hi >= lo => (lo, (hi - lo + 1) as u64),
+                        Some((lo, hi)) if hi >= lo => {
+                            let count = hi.abs_diff(lo).checked_add(1);
+                            match count.and_then(|c| u64::try_from(c).ok()) {
+                                Some(n) if n <= (u64::MAX / 2) => (lo, n),
+                                _ => {
+                                    self.error(
+                                        ErrorKind::Semantic,
+                                        unit.ty(idx_id).span,
+                                        "array length exceeds supported maximum",
+                                    );
+                                    (lo, 1)
+                                }
+                            }
+                        }
                         _ => {
                             self.error(
                                 ErrorKind::Type,
@@ -2092,8 +2133,18 @@ impl Sema {
                     };
                     let esz = self.types.get(cur_elem).size;
                     let eal = self.types.get(cur_elem).align.max(1);
-                    let stride = esz.next_multiple_of(eal);
-                    let total = stride.saturating_mul(len);
+                    let stride = esz.checked_next_multiple_of(eal).unwrap_or(u64::MAX / 2);
+                    let total = match stride.checked_mul(len) {
+                        Some(t) if t <= (u64::MAX / 2) => t,
+                        _ => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                ty.span,
+                                "array byte size exceeds supported maximum",
+                            );
+                            0
+                        }
+                    };
                     cur_elem = self.types.add(
                         M2TypeKind::Array {
                             index: idx_ty,
@@ -2112,19 +2163,27 @@ impl Sema {
                 let mut seen = BTreeSet::new();
                 let (flat_fields, size, align) =
                     self.layout_field_lists(unit, fields, 0, &mut seen);
-                let aligned_size = size.next_multiple_of(align.max(1));
+                let align = align.max(1);
+                let aligned_size = size.checked_next_multiple_of(align).unwrap_or_else(|| {
+                    self.error(
+                        ErrorKind::Semantic,
+                        ty.span,
+                        "record byte size exceeds supported maximum",
+                    );
+                    0
+                });
                 self.types.add(
                     M2TypeKind::Record {
                         fields: flat_fields,
                     },
                     aligned_size,
-                    align.max(1),
+                    align,
                 )
             }
             TypeKind::Set { packed, base } => {
                 let base_ty = self.resolve_type(unit, *base);
                 let (low, high) = match self.types.ordinal_bounds(base_ty) {
-                    Some((lo, hi)) if hi >= lo && (hi - lo) < 65_536 => (lo, hi),
+                    Some((lo, hi)) if hi >= lo && hi.abs_diff(lo) < 65_536 => (lo, hi),
                     Some((lo, hi)) => {
                         self.error(
                             ErrorKind::Semantic,
@@ -2142,7 +2201,7 @@ impl Sema {
                         (0, 63)
                     }
                 };
-                let count = (high - low + 1) as u64;
+                let count = (high.abs_diff(low) + 1) as u64;
                 let (width, words, size, align) = if count <= 64 {
                     let w = if *packed {
                         if count <= 8 {
@@ -2246,14 +2305,14 @@ impl Sema {
                                 format!("duplicate record field '{}'", n.name),
                             );
                         }
-                        cur = cur.next_multiple_of(fal);
+                        cur = cur.checked_next_multiple_of(fal).unwrap_or(u64::MAX / 2);
                         out.push(RecordField {
                             name: n.name.clone(),
                             ty: fty,
                             offset: cur,
                             span: n.span,
                         });
-                        cur += fsz;
+                        cur = cur.saturating_add(fsz);
                     }
                 }
                 FieldList::Variant {
@@ -2301,14 +2360,16 @@ impl Sema {
                         arm_layouts.push((af, asz, aal));
                     }
                     max_align = max_align.max(union_align);
-                    let union_start = cur.next_multiple_of(union_align);
+                    let union_start = cur
+                        .checked_next_multiple_of(union_align)
+                        .unwrap_or(u64::MAX / 2);
                     for (af, _, _) in arm_layouts {
                         for mut f in af {
-                            f.offset += union_start;
+                            f.offset = f.offset.saturating_add(union_start);
                             out.push(f);
                         }
                     }
-                    cur = union_start + union_size;
+                    cur = union_start.saturating_add(union_size);
                 }
             }
         }
@@ -2322,11 +2383,21 @@ impl Sema {
         span: Span,
     ) -> (u64, u64) {
         let resolved = self.types.resolve_opaque(tid);
+        if self.layout_done.contains(&resolved) {
+            let t = self.types.get(resolved);
+            let res = (t.size, t.align.max(1));
+            if tid != resolved {
+                self.types.get_mut(tid).size = res.0;
+                self.types.get_mut(tid).align = res.1;
+            }
+            return res;
+        }
         if !visiting.insert(resolved) {
             self.error(ErrorKind::Semantic, span, "cyclic type definition");
             return (0, 1);
         }
         let kind = self.types.get(resolved).kind.clone();
+        let is_placeholder = matches!(kind, M2TypeKind::ForwardPlaceholder);
         let (size, align) = match kind {
             M2TypeKind::Pointer { .. } | M2TypeKind::Procedure(_) | M2TypeKind::Address => (8, 8),
             M2TypeKind::Subrange { base, .. } => self.compute_layout(base, visiting, span),
@@ -2339,8 +2410,8 @@ impl Sema {
             } => {
                 let (es, ea) = self.compute_layout(elem, visiting, span);
                 let ea = ea.max(1);
-                let stride = es.next_multiple_of(ea);
-                let total = stride.saturating_mul(len);
+                let stride = es.checked_next_multiple_of(ea).unwrap_or(u64::MAX / 2);
+                let total = stride.saturating_mul(len).min(u64::MAX / 2);
                 self.types.get_mut(resolved).kind = M2TypeKind::Array {
                     index,
                     low,
@@ -2356,11 +2427,15 @@ impl Sema {
                 for f in &fields {
                     let (fs, fa) = self.compute_layout(f.ty, visiting, f.span);
                     max_al = max_al.max(fa.max(1));
-                    cur = cur.max(f.offset + fs);
+                    cur = cur.max(f.offset.saturating_add(fs));
                 }
                 let s = self.types.get(resolved).size;
                 let a = self.types.get(resolved).align.max(max_al);
-                (s.max(cur).next_multiple_of(a), a)
+                let total = s
+                    .max(cur)
+                    .checked_next_multiple_of(a)
+                    .unwrap_or(u64::MAX / 2);
+                (total, a)
             }
             M2TypeKind::ForwardPlaceholder => {
                 self.error(ErrorKind::Semantic, span, "incomplete type definition");
@@ -2377,6 +2452,9 @@ impl Sema {
         if tid != resolved {
             self.types.get_mut(tid).size = size;
             self.types.get_mut(tid).align = align;
+        }
+        if !is_placeholder {
+            self.layout_done.insert(resolved);
         }
         (size, align)
     }
@@ -2403,7 +2481,17 @@ impl Sema {
     fn eval_const_expr(&mut self, unit: &CompilationUnit, id: ExprId) -> (ConstVal, M2TypeId) {
         let expr = unit.expr(id);
         match &expr.kind {
-            ExprKind::Int { value, .. } => (ConstVal::Int(*value as i128), self.types.ty_int_lit),
+            ExprKind::Int { value, .. } => match i128::try_from(*value) {
+                Ok(v) => (ConstVal::Int(v), self.types.ty_int_lit),
+                Err(_) => {
+                    self.error(
+                        ErrorKind::Semantic,
+                        expr.span,
+                        "integer literal out of range",
+                    );
+                    (ConstVal::Int(0), self.types.ty_error)
+                }
+            },
             ExprKind::Real(v) => (ConstVal::Real(*v), self.types.ty_real_lit),
             ExprKind::Char(c) => (ConstVal::Char(*c), self.types.ty_char),
             ExprKind::String { value, .. } => {
@@ -2443,7 +2531,17 @@ impl Sema {
                     (UnaryOp::Plus, ConstVal::Int(n)) => (ConstVal::Int(n), ty),
                     (UnaryOp::Plus, ConstVal::Real(r)) => (ConstVal::Real(r), ty),
                     (UnaryOp::Plus, ConstVal::Complex(re, im)) => (ConstVal::Complex(re, im), ty),
-                    (UnaryOp::Minus, ConstVal::Int(n)) => (ConstVal::Int(-n), ty),
+                    (UnaryOp::Minus, ConstVal::Int(n)) => match n.checked_neg() {
+                        Some(neg) => (ConstVal::Int(neg), ty),
+                        None => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                expr.span,
+                                "integer overflow in constant negation",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        }
+                    },
                     (UnaryOp::Minus, ConstVal::Real(r)) => (ConstVal::Real(-r), ty),
                     (UnaryOp::Minus, ConstVal::Complex(re, im)) => {
                         (ConstVal::Complex(-re, -im), ty)
@@ -2515,9 +2613,39 @@ impl Sema {
                     .common_numeric(lt, rt)
                     .unwrap_or(self.types.ty_int_lit);
                 match op {
-                    BinaryOp::Add => (ConstVal::Int(a.wrapping_add(b)), res_ty),
-                    BinaryOp::Sub => (ConstVal::Int(a.wrapping_sub(b)), res_ty),
-                    BinaryOp::Mul => (ConstVal::Int(a.wrapping_mul(b)), res_ty),
+                    BinaryOp::Add => match a.checked_add(b) {
+                        Some(v) => (ConstVal::Int(v), res_ty),
+                        None => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant addition",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        }
+                    },
+                    BinaryOp::Sub => match a.checked_sub(b) {
+                        Some(v) => (ConstVal::Int(v), res_ty),
+                        None => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant subtraction",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        }
+                    },
+                    BinaryOp::Mul => match a.checked_mul(b) {
+                        Some(v) => (ConstVal::Int(v), res_ty),
+                        None => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant multiplication",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        }
+                    },
                     BinaryOp::IntDiv => match floor_div_mod(a, b) {
                         Some((q, _)) => (ConstVal::Int(q), res_ty),
                         None => {
@@ -2536,16 +2664,30 @@ impl Sema {
                         if b == 0 {
                             self.error(ErrorKind::Semantic, span, "division by zero in constant");
                             (ConstVal::Int(0), self.types.ty_error)
+                        } else if let Some(q) = a.checked_div(b) {
+                            (ConstVal::Int(q), res_ty)
                         } else {
-                            (ConstVal::Int(a / b), res_ty)
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant division",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
                         }
                     }
                     BinaryOp::Rem => {
                         if b == 0 {
                             self.error(ErrorKind::Semantic, span, "remainder by zero in constant");
                             (ConstVal::Int(0), self.types.ty_error)
+                        } else if let Some(r) = a.checked_rem(b) {
+                            (ConstVal::Int(r), res_ty)
                         } else {
-                            (ConstVal::Int(a % b), res_ty)
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant remainder",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
                         }
                     }
                     BinaryOp::Eq => (ConstVal::Bool(a == b), self.types.ty_boolean),
@@ -2926,7 +3068,17 @@ impl Sema {
                 }
             }
             M2TypeKind::Record { fields } => {
-                let sz = self.types.get(resolved).size as usize;
+                const MAX_CONST_AGG_BYTES: u64 = 16 * 1024 * 1024;
+                let sz_u64 = self.types.get(resolved).size;
+                if sz_u64 > MAX_CONST_AGG_BYTES {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "constant record constructor exceeds maximum size",
+                    );
+                    return (ConstVal::Int(0), self.types.ty_error);
+                }
+                let sz = sz_u64 as usize;
                 let mut bytes = alloc::vec![0u8; sz];
                 if elements.len() != fields.len() {
                     self.error(
@@ -2969,7 +3121,17 @@ impl Sema {
                 elem_stride,
                 ..
             } => {
-                let sz = self.types.get(resolved).size as usize;
+                const MAX_CONST_AGG_BYTES: u64 = 16 * 1024 * 1024;
+                let sz_u64 = self.types.get(resolved).size;
+                if sz_u64 > MAX_CONST_AGG_BYTES {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "constant array constructor exceeds maximum size",
+                    );
+                    return (ConstVal::Int(0), self.types.ty_error);
+                }
+                let sz = sz_u64 as usize;
                 let mut bytes = alloc::vec![0u8; sz];
                 let is_char_arr = self.types.base_type(elem) == self.types.ty_char;
                 if is_char_arr
@@ -3010,8 +3172,15 @@ impl Sema {
                                     "repetition count cannot be negative",
                                 );
                                 (*value, 0)
+                            } else if let Ok(cu) = u64::try_from(c) {
+                                (*value, cu)
                             } else {
-                                (*value, c as u64)
+                                self.error(
+                                    ErrorKind::Semantic,
+                                    unit.expr(*count).span,
+                                    "repetition count exceeds array length",
+                                );
+                                (*value, 0)
                             }
                         }
                         ConstructorElement::Range { span: rspan, .. } => {
@@ -3036,6 +3205,24 @@ impl Sema {
                         ),
                         _ => self.eval_const_expr(unit, e_id),
                     };
+                    let step = if is_char_arr
+                        && let ConstVal::String(ref s) = v
+                        && !s.is_empty()
+                    {
+                        s.len() as u64
+                    } else {
+                        1
+                    };
+                    let added = count.checked_mul(step);
+                    let remaining = len.saturating_sub(idx);
+                    if added.is_none_or(|a| a > remaining) {
+                        self.error(
+                            ErrorKind::Semantic,
+                            span,
+                            format!("array constructor exceeds expected length {len}"),
+                        );
+                        return (ConstVal::Aggregate(bytes), target_ty);
+                    }
                     for _ in 0..count {
                         if is_char_arr
                             && let ConstVal::String(ref s) = v
@@ -3325,7 +3512,17 @@ impl Sema {
                 }
                 let (v, ty) = self.eval_const_expr(unit, args[0]);
                 match v {
-                    ConstVal::Int(n) => (ConstVal::Int(n.abs()), ty),
+                    ConstVal::Int(n) => match n.checked_abs() {
+                        Some(v) => (ConstVal::Int(v), ty),
+                        None => {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "integer overflow in constant ABS",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        }
+                    },
                     ConstVal::Real(r) => (ConstVal::Real(r.abs()), ty),
                     ConstVal::Complex(re, im) => {
                         let rty = match self.types.complex_width(ty) {
@@ -3489,7 +3686,7 @@ impl Sema {
                 }
                 let (sv, sty) = self.eval_const_expr(unit, args[0]);
                 let (nv, _) = self.eval_const_expr(unit, args[1]);
-                let shift = self.const_to_ord(&nv, span) as i64;
+                let shift = self.const_to_ord(&nv, span);
                 let (lo, hi, words) = self.types.set_info(sty).unwrap_or((0, 63, 1));
                 let nbits = (hi - lo + 1).max(1) as usize;
                 let src_words: Vec<u64> = match sv {
@@ -3509,13 +3706,16 @@ impl Sema {
                     ((src_words.get(i / 64).copied().unwrap_or(0) >> (i % 64)) & 1) != 0
                 };
                 let is_rot = b == Builtin::SysRotate;
+                let m = nbits as i128;
+                let rot_shift = shift.rem_euclid(m);
                 for dst_i in 0..nbits {
                     let src_i = if is_rot {
-                        let m = nbits as i64;
-                        (((dst_i as i64) - shift).rem_euclid(m)) as usize
+                        ((dst_i as i128) - rot_shift).rem_euclid(m) as usize
                     } else {
-                        let s = (dst_i as i64) - shift;
-                        if s < 0 || s >= nbits as i64 {
+                        let Some(s) = (dst_i as i128).checked_sub(shift) else {
+                            continue;
+                        };
+                        if s < 0 || s >= m {
                             continue;
                         }
                         s as usize
@@ -3966,7 +4166,8 @@ impl Sema {
             return self.check_builtin_stmt(unit, b, args, span, line);
         }
         let (call_target, sig) = self.resolve_callee(unit, callee)?;
-        if sig.return_type.is_some() && !matches!(call_target, Callee::Foreign { .. }) {
+        if sig.return_type.is_some() && !matches!(call_target, Callee::Foreign { c_abi: true, .. })
+        {
             self.error(
                 ErrorKind::Type,
                 span,
@@ -4057,12 +4258,21 @@ impl Sema {
                 let elem = self.check_expr(unit, args[1], Some(base));
                 let elem = if matches!(
                     self.types.get(elem.ty).kind,
-                    M2TypeKind::StringLit { len: 1 }
+                    M2TypeKind::StringLit { len: 0 | 1 }
                 ) {
                     self.coerce(elem, self.types.ty_char)
                 } else {
                     elem
                 };
+                if elem.ty != self.types.ty_error
+                    && (!self.types.is_ordinal(elem.ty) || !self.types.is_assignable(base, elem.ty))
+                {
+                    self.error(
+                        ErrorKind::Type,
+                        elem.span,
+                        "INCL/EXCL element type is incompatible with SET base type",
+                    );
+                }
                 if b == Builtin::Incl {
                     TypedStmtKind::Incl { target, elem, low }
                 } else {
@@ -4346,7 +4556,15 @@ impl Sema {
                 else {
                     return None;
                 };
-                let prot_ty = self.procs[listen_pid.index()].params[0].ty;
+                let Some(prot_ty) = self.procs[listen_pid.index()].params.first().map(|p| p.ty)
+                else {
+                    self.error(
+                        ErrorKind::Semantic,
+                        span,
+                        "COROUTINES.LISTEN has invalid signature",
+                    );
+                    return None;
+                };
                 let prot_arg = if let Some(&arg_id) = args.first() {
                     let e = self.check_expr(unit, arg_id, Some(prot_ty));
                     self.coerce(e, prot_ty)
@@ -4556,12 +4774,14 @@ impl Sema {
                     symbol,
                     sig,
                     is_variadic,
+                    c_abi,
                 }) => {
                     return Some((
                         Callee::Foreign {
                             symbol,
                             sig: sig.clone(),
                             is_variadic,
+                            c_abi,
                         },
                         sig,
                     ));
@@ -4651,9 +4871,23 @@ impl Sema {
                 out.push(self.check_open_array_arg(unit, arg_id, dims, elem, ps.is_var));
             } else if ps.is_var {
                 if let Some(lv) = self.check_arg_lvalue(unit, arg_id) {
-                    if !self.types.same_type(lv.ty, ps.ty)
-                        && !self.types.is_assignable(ps.ty, lv.ty)
-                    {
+                    let lv_res = self.types.resolve_opaque(lv.ty);
+                    let ps_res = self.types.resolve_opaque(ps.ty);
+                    let lv_base = self.types.base_type(lv_res);
+                    let ps_base = self.types.base_type(ps_res);
+                    let lv_sz = self.types.get(lv_res).size;
+                    let ps_sz = self.types.get(ps_res).size;
+                    let ok = lv_res == self.types.ty_error
+                        || ps_res == self.types.ty_error
+                        || self.types.same_type(lv_res, ps_res)
+                        || (self.types.same_type(lv_base, ps_base) && lv_sz == ps_sz)
+                        || (ps_res == self.types.ty_address && self.types.is_pointer(lv_res))
+                        || (lv_res == self.types.ty_address && self.types.is_pointer(ps_res))
+                        || (ps_res == self.types.ty_word && lv_sz == 8)
+                        || (lv_res == self.types.ty_word && ps_sz == 8)
+                        || (ps_res == self.types.ty_byte && lv_sz == 1)
+                        || (lv_res == self.types.ty_byte && ps_sz == 1);
+                    if !ok {
                         self.error(
                             ErrorKind::Type,
                             lv.span,
@@ -5277,15 +5511,22 @@ impl Sema {
                             changed = true;
                         }
                     } else if t_depth > 0 && t_depth <= cur_depth {
-                        if !self.procs[i].needs_static_link {
-                            self.procs[i].needs_static_link = true;
-                            changed = true;
-                        }
-                        if let Some(parent) = self.procs[i].parent
-                            && !self.procs[parent.index()].has_capture_frame
-                        {
-                            self.procs[parent.index()].has_capture_frame = true;
-                            changed = true;
+                        let hops = cur_depth - t_depth + 1;
+                        let mut cur_id = i;
+                        for _ in 0..hops {
+                            if !self.procs[cur_id].needs_static_link {
+                                self.procs[cur_id].needs_static_link = true;
+                                changed = true;
+                            }
+                            if let Some(parent) = self.procs[cur_id].parent {
+                                if !self.procs[parent.index()].has_capture_frame {
+                                    self.procs[parent.index()].has_capture_frame = true;
+                                    changed = true;
+                                }
+                                cur_id = parent.index();
+                            } else {
+                                break;
+                            }
                         }
                     }
                 }
@@ -5471,11 +5712,21 @@ impl Sema {
             span: expr.span,
         };
         match &expr.kind {
-            ExprKind::Int { value, .. } => TypedExpr {
-                kind: TypedExprKind::Int(*value as i128),
-                ty: self.types.ty_int_lit,
-                line,
-                span: expr.span,
+            ExprKind::Int { value, .. } => match i128::try_from(*value) {
+                Ok(v) => TypedExpr {
+                    kind: TypedExprKind::Int(v),
+                    ty: self.types.ty_int_lit,
+                    line,
+                    span: expr.span,
+                },
+                Err(_) => {
+                    self.error(
+                        ErrorKind::Semantic,
+                        expr.span,
+                        "integer literal out of range",
+                    );
+                    err_expr(self.types.ty_error)
+                }
             },
             ExprKind::Real(v) => TypedExpr {
                 kind: TypedExprKind::Real(*v),
@@ -5531,11 +5782,21 @@ impl Sema {
                     UnaryOp::Minus => {
                         if self.types.is_integer(inner.ty) {
                             if let TypedExprKind::Int(n) = inner.kind {
-                                return TypedExpr {
-                                    kind: TypedExprKind::Int(-n),
-                                    ty: inner.ty,
-                                    line,
-                                    span: expr.span,
+                                return match n.checked_neg() {
+                                    Some(neg) => TypedExpr {
+                                        kind: TypedExprKind::Int(neg),
+                                        ty: inner.ty,
+                                        line,
+                                        span: expr.span,
+                                    },
+                                    None => {
+                                        self.error(
+                                            ErrorKind::Semantic,
+                                            expr.span,
+                                            "integer overflow in negation",
+                                        );
+                                        err_expr(self.types.ty_error)
+                                    }
                                 };
                             }
                             let ty = self.types.materialize_lit(inner.ty);
@@ -6834,8 +7095,15 @@ impl Sema {
                                     "repetition count cannot be negative",
                                 );
                                 (*value, 0)
+                            } else if let Ok(cu) = u64::try_from(c) {
+                                (*value, cu)
                             } else {
-                                (*value, c as u64)
+                                self.error(
+                                    ErrorKind::Semantic,
+                                    unit.expr(*count).span,
+                                    "repetition count exceeds array length",
+                                );
+                                (*value, 0)
                             }
                         }
                         ConstructorElement::Range { span: rspan, .. } => {
@@ -6853,6 +7121,16 @@ impl Sema {
                         && !s.is_empty()
                     {
                         let slen = s.len() as u64;
+                        let added = count.checked_mul(slen);
+                        if added.is_none_or(|a| a > len.saturating_sub(total)) {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                format!("array constructor exceeds expected length {len}"),
+                            );
+                            total = len.saturating_add(1);
+                            break;
+                        }
                         for _ in 0..count {
                             for &b in s.as_bytes() {
                                 tels.push((
@@ -6866,10 +7144,19 @@ impl Sema {
                                 ));
                             }
                         }
-                        total += count * slen;
+                        total += added.unwrap();
                         continue;
                     }
                     let val = self.coerce(val, elem);
+                    if count > len.saturating_sub(total) {
+                        self.error(
+                            ErrorKind::Semantic,
+                            span,
+                            format!("array constructor exceeds expected length {len}"),
+                        );
+                        total = len.saturating_add(1);
+                        break;
+                    }
                     tels.push((val, count));
                     total += count;
                 }
@@ -6952,22 +7239,35 @@ impl Sema {
         if op == BinaryOp::In {
             let lhs = self.check_expr(unit, lhs_id, None);
             let rhs = self.check_expr(unit, rhs_id, None);
-            let (low, high) = match self.types.get(self.types.resolve_opaque(rhs.ty)).kind {
-                M2TypeKind::Set { low, high, .. } => (low, high),
+            let (base_ty, low, high) = match self.types.get(self.types.resolve_opaque(rhs.ty)).kind
+            {
+                M2TypeKind::Set {
+                    base, low, high, ..
+                } => (Some(base), low, high),
                 _ => {
                     self.error(
                         ErrorKind::Type,
                         rhs.span,
                         "right operand of IN must be a SET",
                     );
-                    (0, 63)
+                    (None, 0, 63)
                 }
             };
-            let lhs = if let M2TypeKind::StringLit { len: 1 } = self.types.get(lhs.ty).kind {
+            let lhs = if let M2TypeKind::StringLit { len: 0 | 1 } = self.types.get(lhs.ty).kind {
                 self.coerce(lhs, self.types.ty_char)
             } else {
                 lhs
             };
+            if let Some(base) = base_ty
+                && lhs.ty != self.types.ty_error
+                && (!self.types.is_ordinal(lhs.ty) || !self.types.is_assignable(base, lhs.ty))
+            {
+                self.error(
+                    ErrorKind::Type,
+                    lhs.span,
+                    "left operand of IN is incompatible with SET base type",
+                );
+            }
             return TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: TypedBinaryOp::SetIn { low, high },
@@ -7038,6 +7338,15 @@ impl Sema {
         }
 
         if self.types.is_set(lhs.ty) && self.types.is_set(rhs.ty) {
+            if !self.types.same_type(lhs.ty, rhs.ty) {
+                self.error(ErrorKind::Type, span, "incompatible SET operand types");
+                return TypedExpr {
+                    kind: TypedExprKind::Int(0),
+                    ty: self.types.ty_error,
+                    line,
+                    span,
+                };
+            }
             let (top, res_ty) = match op {
                 BinaryOp::Add => (TypedBinaryOp::SetUnion, lhs.ty),
                 BinaryOp::Sub => (TypedBinaryOp::SetDiff, lhs.ty),
@@ -7190,36 +7499,39 @@ impl Sema {
             };
         }
 
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
-            && (self.types.is_pointer(lhs.ty)
-                || self.types.is_pointer(rhs.ty)
-                || matches!(
-                    self.types.get(self.types.resolve_opaque(lhs.ty)).kind,
-                    M2TypeKind::Procedure(_)
-                )
-                || matches!(
-                    self.types.get(self.types.resolve_opaque(rhs.ty)).kind,
-                    M2TypeKind::Procedure(_)
-                )
-                || (self.types.resolve_opaque(lhs.ty) == self.types.ty_byte
-                    && self.types.resolve_opaque(rhs.ty) == self.types.ty_byte)
-                || (self.types.resolve_opaque(lhs.ty) == self.types.ty_word
-                    && self.types.resolve_opaque(rhs.ty) == self.types.ty_word))
-        {
-            return TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op: if op == BinaryOp::Eq {
-                        TypedBinaryOp::IntEq
-                    } else {
-                        TypedBinaryOp::IntNe
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            let lr = self.types.resolve_opaque(lhs.ty);
+            let rr = self.types.resolve_opaque(rhs.ty);
+            let l_is_proc = matches!(self.types.get(lr).kind, M2TypeKind::Procedure(_));
+            let r_is_proc = matches!(self.types.get(rr).kind, M2TypeKind::Procedure(_));
+            let ptr_compat = self.types.is_pointer(lr)
+                && self.types.is_pointer(rr)
+                && (self.types.same_type(lr, rr)
+                    || lr == self.types.ty_nil
+                    || rr == self.types.ty_nil
+                    || lr == self.types.ty_address
+                    || rr == self.types.ty_address);
+            let proc_compat = (l_is_proc && r_is_proc && self.types.same_type(lr, rr))
+                || (l_is_proc && rr == self.types.ty_nil)
+                || (r_is_proc && lr == self.types.ty_nil);
+            let raw_compat = (lr == self.types.ty_byte && rr == self.types.ty_byte)
+                || (lr == self.types.ty_word && rr == self.types.ty_word);
+            if ptr_compat || proc_compat || raw_compat {
+                return TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: if op == BinaryOp::Eq {
+                            TypedBinaryOp::IntEq
+                        } else {
+                            TypedBinaryOp::IntNe
+                        },
+                        lhs: Box::new(lhs),
+                        rhs: Box::new(rhs),
                     },
-                    lhs: Box::new(lhs),
-                    rhs: Box::new(rhs),
-                },
-                ty: self.types.ty_boolean,
-                line,
-                span,
-            };
+                    ty: self.types.ty_boolean,
+                    line,
+                    span,
+                };
+            }
         }
 
         if matches!(
@@ -7457,6 +7769,11 @@ impl Sema {
             || (self.types.is_real(dst)
                 && self.types.is_real(expr.ty)
                 && self.types.real_width(dst) != self.types.real_width(expr.ty))
+            || (self.types.base_type(expr.ty) == self.types.ty_char
+                && matches!(
+                    self.types.get(dst_base).kind,
+                    M2TypeKind::Array { elem, .. } if self.types.base_type(elem) == self.types.ty_char
+                ))
         {
             let from = expr.ty;
             let line = expr.line;
@@ -7662,14 +7979,11 @@ fn collect_direct_callees_expr(e: &TypedExpr, out: &mut Vec<ProcId>) {
 }
 
 fn floor_div_mod(a: i128, b: i128) -> Option<(i128, i128)> {
-    if b == 0 {
-        return None;
-    }
-    let mut q = a / b;
-    let mut r = a % b;
+    let mut q = a.checked_div(b)?;
+    let mut r = a.checked_rem(b)?;
     if r != 0 && (r < 0) != (b < 0) {
-        q -= 1;
-        r += b;
+        q = q.checked_sub(1)?;
+        r = r.checked_add(b)?;
     }
     Some((q, r))
 }

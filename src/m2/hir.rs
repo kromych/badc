@@ -255,6 +255,7 @@ pub enum Callee {
         symbol: String,
         sig: super::types::ProcSig,
         is_variadic: bool,
+        c_abi: bool,
     },
 }
 

@@ -34,8 +34,14 @@ impl Span {
     }
 
     pub fn slice(self, source: &str) -> &str {
-        let s = (self.start as usize).min(source.len());
-        let e = (self.end as usize).min(source.len()).max(s);
+        let mut s = (self.start as usize).min(source.len());
+        while s > 0 && !source.is_char_boundary(s) {
+            s -= 1;
+        }
+        let mut e = (self.end as usize).min(source.len()).max(s);
+        while e < source.len() && !source.is_char_boundary(e) {
+            e += 1;
+        }
         &source[s..e]
     }
 }

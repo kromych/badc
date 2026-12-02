@@ -164,7 +164,7 @@ impl<'a> ModuleIrGen<'a> {
         if self.typed.uses_protection {
             self.prot_level = Some(self.alloc_data(&[0u8; 8], 8, false));
         }
-        if self.typed.uses_termination {
+        if self.typed.uses_termination || !self.typed.finally_procs.is_empty() {
             let terminating = self.alloc_data(&[0u8; 8], 8, false);
             let halted = self.alloc_data(&[0u8; 8], 8, false);
             self.term_state = Some(TermStateOffsets {
@@ -207,6 +207,7 @@ impl<'a> ModuleIrGen<'a> {
         let u64_ty = (Ty::LongLong as i64) | UNSIGNED_BIT;
         let i64_ty = Ty::LongLong as i64;
         let i32_ty = Ty::Int as i64;
+        let long_ty = Ty::Long as i64;
         let (local_name, return_type_tag, param_types) = match prim {
             ExternPrim::Malloc => ("malloc", Some(ptr_ty), alloc::vec![u64_ty]),
             ExternPrim::Free => ("free", None, alloc::vec![ptr_ty]),
@@ -230,8 +231,8 @@ impl<'a> ModuleIrGen<'a> {
                 Some(u64_ty),
                 alloc::vec![ptr_ty, u64_ty, u64_ty, ptr_ty],
             ),
-            ExternPrim::FSeek => ("fseek", Some(i32_ty), alloc::vec![ptr_ty, i64_ty, i32_ty]),
-            ExternPrim::FTell => ("ftell", Some(i64_ty), alloc::vec![ptr_ty]),
+            ExternPrim::FSeek => ("fseek", Some(i32_ty), alloc::vec![ptr_ty, long_ty, i32_ty]),
+            ExternPrim::FTell => ("ftell", Some(long_ty), alloc::vec![ptr_ty]),
             ExternPrim::Time => ("time", Some(i64_ty), alloc::vec![ptr_ty]),
             _ => unreachable!("inline primitive has no libc binding"),
         };
@@ -527,6 +528,7 @@ impl<'a> ModuleIrGen<'a> {
         }
 
         // Read all incoming ABI parameters into SSA values before any entry copies.
+        b.set_split_modulo(true);
         let plan = plan_param_regs_aggs(
             abi.params.len(),
             &abi.fp_mask,
@@ -534,24 +536,31 @@ impl<'a> ModuleIrGen<'a> {
             &[],
             abi.widths,
         );
-        let mut incoming: Vec<ValueId> = Vec::with_capacity(abi.params.len());
+        // Emit all register-passed ParamRefs before any stack LoadLocals so
+        // entry_read_run stays contiguous and no incoming register is clobbered.
+        let mut incoming: Vec<Option<ValueId>> = alloc::vec![None; abi.params.len()];
         for (i, ap) in abi.params.iter().enumerate() {
-            let val = match plan.placements.get(i) {
+            match plan.placements.get(i) {
                 Some(ArgPlacement::IntReg(_)) => {
                     let ref_kind = match ap.load {
                         k @ (LoadKind::I8 | LoadKind::I16 | LoadKind::I32) => k,
                         _ => LoadKind::I64,
                     };
-                    b.param_ref(i as u32, ref_kind)
+                    incoming[i] = Some(b.param_ref(i as u32, ref_kind));
                 }
                 Some(ArgPlacement::FpReg(_)) => {
                     let v = b.param_ref(i as u32, ap.load);
-                    if ap.is_f32 { b.mark_f32(v) } else { v }
+                    incoming[i] = Some(if ap.is_f32 { b.mark_f32(v) } else { v });
                 }
-                _ => b.load_local(2 + i as i64, ap.load),
-            };
-            incoming.push(val);
+                _ => {}
+            }
         }
+        for (i, ap) in abi.params.iter().enumerate() {
+            if incoming[i].is_none() {
+                incoming[i] = Some(b.load_local(2 + i as i64, ap.load));
+            }
+        }
+        let incoming: Vec<ValueId> = incoming.into_iter().map(Option::unwrap).collect();
 
         // Home incoming parameters into their stack / capture-frame slots.
         let mut arg_idx = 0usize;
@@ -687,6 +696,18 @@ impl<'a> ModuleIrGen<'a> {
             (None, None, None)
         };
 
+        let saved_prot_slot = if proc.module_priority.is_some() && self.prot_level.is_some() {
+            let slot = b.alloc_synthetic_local();
+            if let Some(off) = self.prot_level {
+                let prot_addr = b.imm_data(off);
+                let old_prot = b.load(prot_addr, LoadKind::I32);
+                b.store_local(slot, old_prot, StoreKind::I32);
+            }
+            Some(slot)
+        } else {
+            None
+        };
+
         let main_exit = if proc.is_main {
             let slot = b.alloc_synthetic_local();
             let zero = b.imm(0);
@@ -709,8 +730,12 @@ impl<'a> ModuleIrGen<'a> {
             None
         };
 
-        let saved_prot_slot = if proc.module_priority.is_some() && self.prot_level.is_some() {
-            Some(b.alloc_synthetic_local())
+        let saved_exc_slots = if proc.except_body.is_some() && exc_state.is_some() {
+            let handling = b.alloc_synthetic_local();
+            let source = b.alloc_synthetic_local();
+            let number = b.alloc_synthetic_local();
+            let msg = b.alloc_synthetic_struct(256, 8);
+            Some((handling, source, number, msg))
         } else {
             None
         };
@@ -731,7 +756,32 @@ impl<'a> ModuleIrGen<'a> {
             raw_unwind,
             in_except: false,
             saved_prot_slot,
+            saved_exc_slots,
         };
+
+        if fgen.module.typed.finally_procs.contains(&proc.id) {
+            let ran_off = fgen.module.alloc_data(&[0u8], 1, false);
+            let r_addr = fgen.b.imm_data(ran_off);
+            let already = fgen.b.load(r_addr, LoadKind::U8);
+            let skip_blk = fgen.b.new_block();
+            let run_blk = fgen.b.new_block();
+            fgen.b.branch_nonzero(already, skip_blk, run_blk);
+            fgen.b.switch_to(skip_blk);
+            fgen.b.return_none();
+            fgen.b.switch_to(run_blk);
+            let one = fgen.b.imm(1);
+            let r_addr2 = fgen.b.imm_data(ran_off);
+            fgen.b.store(r_addr2, one, StoreKind::I8);
+            if let Some(ts) = fgen.module.term_state {
+                let t_addr = fgen.b.imm_data(ts.terminating);
+                fgen.b.store(t_addr, one, StoreKind::I8);
+            }
+            if let Some(off) = fgen.module.prot_level {
+                let z = fgen.b.imm(0);
+                let paddr = fgen.b.imm_data(off);
+                fgen.b.store(paddr, z, StoreKind::I32);
+            }
+        }
 
         if let (Some(prio), Some(slot), Some(off)) = (
             proc.module_priority,
@@ -757,6 +807,9 @@ impl<'a> ModuleIrGen<'a> {
             fgen.b.store(prot_addr2, new_p, StoreKind::I32);
         }
 
+        if fgen.saved_exc_slots.is_some() {
+            fgen.emit_save_outer_exc();
+        }
         if let Some(bs) = body_start {
             fgen.b.jmp(bs);
             fgen.b.switch_to(bs);
@@ -776,28 +829,10 @@ impl<'a> ModuleIrGen<'a> {
             if fgen.b.is_block_open() {
                 fgen.b.jmp(fini_block);
             }
-            if let (Some(ex_stmts), Some(ex_blk), Some(es), Some(uw)) =
-                (&proc.except_body, except_block, exc_state, raw_unwind)
+            if let (Some(ex_stmts), Some(ex_blk), Some(uw)) =
+                (&proc.except_body, except_block, raw_unwind)
             {
-                fgen.b.switch_to(ex_blk);
-                let z = fgen.b.imm(0);
-                let act_addr = fgen.b.imm_data(es.active);
-                fgen.b.store(act_addr, z, StoreKind::I8);
-                let one = fgen.b.imm(1);
-                let h_addr = fgen.b.imm_data(es.handling);
-                fgen.b.store(h_addr, one, StoreKind::I8);
-                fgen.in_except = true;
-                fgen.emit_stmts(ex_stmts);
-                fgen.in_except = false;
-                if fgen.b.is_block_open() {
-                    let z2 = fgen.b.imm(0);
-                    let h2 = fgen.b.imm_data(es.handling);
-                    fgen.b.store(h2, z2, StoreKind::I8);
-                    let o2 = fgen.b.imm(1);
-                    let a2 = fgen.b.imm_data(es.active);
-                    fgen.b.store(a2, o2, StoreKind::I8);
-                    fgen.b.jmp(uw);
-                }
+                fgen.emit_except_block(ex_blk, ex_stmts, uw);
             }
             if let Some(uw) = raw_unwind {
                 fgen.b.switch_to(uw);
@@ -814,16 +849,7 @@ impl<'a> ModuleIrGen<'a> {
             }
             fgen.b.switch_to(fini_block);
             fgen.emit_restore_prot();
-            if let Some(ts) = fgen.module.term_state {
-                let one = fgen.b.imm(1);
-                let t_addr = fgen.b.imm_data(ts.terminating);
-                fgen.b.store(t_addr, one, StoreKind::I8);
-            }
-            for &fin_pid in fgen.module.typed.finally_procs.iter().rev() {
-                let pc = Self::ent_pc_of(fin_pid);
-                fgen.b
-                    .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-            }
+            fgen.emit_run_finally_procs(Some(exit_slot));
             let code = fgen.b.load_local(exit_slot, LoadKind::I32);
             fgen.b.return_(code);
         } else {
@@ -840,28 +866,10 @@ impl<'a> ModuleIrGen<'a> {
                     fgen.b.return_none();
                 }
             }
-            if let (Some(ex_stmts), Some(ex_blk), Some(es), Some(uw)) =
-                (&proc.except_body, except_block, exc_state, raw_unwind)
+            if let (Some(ex_stmts), Some(ex_blk), Some(uw)) =
+                (&proc.except_body, except_block, raw_unwind)
             {
-                fgen.b.switch_to(ex_blk);
-                let z = fgen.b.imm(0);
-                let act_addr = fgen.b.imm_data(es.active);
-                fgen.b.store(act_addr, z, StoreKind::I8);
-                let one = fgen.b.imm(1);
-                let h_addr = fgen.b.imm_data(es.handling);
-                fgen.b.store(h_addr, one, StoreKind::I8);
-                fgen.in_except = true;
-                fgen.emit_stmts(ex_stmts);
-                fgen.in_except = false;
-                if fgen.b.is_block_open() {
-                    let z2 = fgen.b.imm(0);
-                    let h2 = fgen.b.imm_data(es.handling);
-                    fgen.b.store(h2, z2, StoreKind::I8);
-                    let o2 = fgen.b.imm(1);
-                    let a2 = fgen.b.imm_data(es.active);
-                    fgen.b.store(a2, o2, StoreKind::I8);
-                    fgen.b.jmp(uw);
-                }
+                fgen.emit_except_block(ex_blk, ex_stmts, uw);
             }
             if let Some(uw) = raw_unwind {
                 fgen.b.switch_to(uw);
@@ -1026,6 +1034,7 @@ struct FuncIrGen<'m, 'a, 'b> {
     raw_unwind: Option<BlockId>,
     in_except: bool,
     saved_prot_slot: Option<i64>,
+    saved_exc_slots: Option<(i64, i64, i64, i64)>,
 }
 
 impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
@@ -1039,6 +1048,138 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let addr = self.b.imm_data(off);
             self.b.store(addr, old, StoreKind::I32);
         }
+    }
+
+    fn emit_save_outer_exc(&mut self) {
+        let (Some(es), Some((sh, ss, sn, sm))) = (self.module.exc_state, self.saved_exc_slots)
+        else {
+            return;
+        };
+        let h_addr = self.b.imm_data(es.handling);
+        let h = self.b.load(h_addr, LoadKind::U8);
+        self.b.store_local(sh, h, StoreKind::I8);
+        let s_addr = self.b.imm_data(es.source);
+        let s = self.b.load(s_addr, LoadKind::I32);
+        self.b.store_local(ss, s, StoreKind::I32);
+        let n_addr = self.b.imm_data(es.number);
+        let n = self.b.load(n_addr, LoadKind::I32);
+        self.b.store_local(sn, n, StoreKind::I32);
+        let msg_src = self.b.imm_data(es.msg);
+        let msg_dst = self.b.local_addr(sm);
+        self.b.mcpy(msg_dst, msg_src, 256, 8);
+    }
+
+    fn emit_restore_outer_exc(&mut self) {
+        let Some(es) = self.module.exc_state else {
+            return;
+        };
+        if let Some((sh, ss, sn, sm)) = self.saved_exc_slots {
+            let h = self.b.load_local(sh, LoadKind::U8);
+            let h_addr = self.b.imm_data(es.handling);
+            self.b.store(h_addr, h, StoreKind::I8);
+            let restore_blk = self.b.new_block();
+            let done_blk = self.b.new_block();
+            self.b.branch_zero(h, done_blk, restore_blk);
+            self.b.switch_to(restore_blk);
+            let s = self.b.load_local(ss, LoadKind::I32);
+            let s_addr = self.b.imm_data(es.source);
+            self.b.store(s_addr, s, StoreKind::I32);
+            let n = self.b.load_local(sn, LoadKind::I32);
+            let n_addr = self.b.imm_data(es.number);
+            self.b.store(n_addr, n, StoreKind::I32);
+            let msg_src = self.b.local_addr(sm);
+            let msg_dst = self.b.imm_data(es.msg);
+            self.b.mcpy(msg_dst, msg_src, 256, 8);
+            self.b.jmp(done_blk);
+            self.b.switch_to(done_blk);
+        } else {
+            let z = self.b.imm(0);
+            let h = self.b.imm_data(es.handling);
+            self.b.store(h, z, StoreKind::I8);
+        }
+    }
+
+    fn emit_except_block(&mut self, ex_blk: BlockId, ex_stmts: &[TypedStmt], uw: BlockId) {
+        let Some(es) = self.module.exc_state else {
+            return;
+        };
+        self.b.switch_to(ex_blk);
+        let z = self.b.imm(0);
+        let act_addr = self.b.imm_data(es.active);
+        self.b.store(act_addr, z, StoreKind::I8);
+        let one = self.b.imm(1);
+        let h_addr = self.b.imm_data(es.handling);
+        self.b.store(h_addr, one, StoreKind::I8);
+        self.in_except = true;
+        self.emit_stmts(ex_stmts);
+        self.in_except = false;
+        if self.b.is_block_open() {
+            let z2 = self.b.imm(0);
+            let h2 = self.b.imm_data(es.handling);
+            self.b.store(h2, z2, StoreKind::I8);
+            let o2 = self.b.imm(1);
+            let a2 = self.b.imm_data(es.active);
+            self.b.store(a2, o2, StoreKind::I8);
+            self.b.jmp(uw);
+        }
+    }
+
+    fn emit_run_finally_procs(&mut self, exit_slot: Option<i64>) {
+        if let Some(off) = self.module.prot_level {
+            let z = self.b.imm(0);
+            let paddr = self.b.imm_data(off);
+            self.b.store(paddr, z, StoreKind::I32);
+        }
+        let Some(ts) = self.module.term_state else {
+            return;
+        };
+        let t_addr = self.b.imm_data(ts.terminating);
+        let already = self.b.load(t_addr, LoadKind::U8);
+        let run_blk = self.b.new_block();
+        let done_blk = self.b.new_block();
+        self.b.branch_nonzero(already, done_blk, run_blk);
+        self.b.switch_to(run_blk);
+        let one = self.b.imm(1);
+        let t_addr2 = self.b.imm_data(ts.terminating);
+        self.b.store(t_addr2, one, StoreKind::I8);
+        for &fin_pid in self.module.typed.finally_procs.iter().rev() {
+            let pc = ModuleIrGen::ent_pc_of(fin_pid);
+            self.b
+                .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+            if let Some(es) = self.module.exc_state {
+                let a_addr = self.b.imm_data(es.active);
+                let act = self.b.load(a_addr, LoadKind::U8);
+                let clear_blk = self.b.new_block();
+                let next_blk = self.b.new_block();
+                self.b.branch_zero(act, next_blk, clear_blk);
+                self.b.switch_to(clear_blk);
+                let z = self.b.imm(0);
+                let a_addr2 = self.b.imm_data(es.active);
+                self.b.store(a_addr2, z, StoreKind::I8);
+                let h_addr = self.b.imm_data(es.handling);
+                self.b.store(h_addr, z, StoreKind::I8);
+                if let Some(slot) = exit_slot {
+                    let err_code = self.b.imm(1);
+                    self.b.store_local(slot, err_code, StoreKind::I32);
+                }
+                self.b.jmp(next_blk);
+                self.b.switch_to(next_blk);
+            }
+        }
+        self.b.jmp(done_blk);
+        self.b.switch_to(done_blk);
+    }
+
+    fn emit_libc_exit(&mut self, code: ValueId) {
+        let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
+        let call = self
+            .b
+            .call_ext(idx, alloc::vec![code], FpMask::EMPTY, false);
+        let mut widths = ArgWidths::default();
+        widths.set(0, 4);
+        self.b.set_call_arg_widths(call, widths);
+        self.b.set_call_low_word_args(call, 1);
+        self.b.unreachable();
     }
 
     fn unwind_target(&self) -> Option<BlockId> {
@@ -1077,32 +1218,20 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let msg_dst = self.b.imm_data(es.msg);
             let copy_len = (msg.len() + 1).min(256) as i64;
             self.b.mcpy(msg_dst, msg_src, copy_len, 1);
+            if msg.len() >= 256 {
+                let end_addr = self.b.binop_imm(BinOp::Add, msg_dst, 255);
+                let nul = self.b.imm(0);
+                self.b.store(end_addr, nul, StoreKind::I8);
+            }
             self.b.jmp(target);
         } else if let Some((exit_slot, fini_block)) = self.main_exit {
             let one = self.b.imm(1);
             self.b.store_local(exit_slot, one, StoreKind::I32);
             self.b.jmp(fini_block);
         } else {
-            if let Some(ts) = self.module.term_state {
-                let one = self.b.imm(1);
-                let t_addr = self.b.imm_data(ts.terminating);
-                self.b.store(t_addr, one, StoreKind::I8);
-            }
-            if !self.module.typed.finally_procs.contains(&self.proc.id) {
-                for &fin_pid in self.module.typed.finally_procs.iter().rev() {
-                    let pc = ModuleIrGen::ent_pc_of(fin_pid);
-                    self.b
-                        .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-                }
-            }
-            let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
+            self.emit_run_finally_procs(None);
             let one = self.b.imm(1);
-            let call = self.b.call_ext(idx, alloc::vec![one], FpMask::EMPTY, false);
-            let mut widths = ArgWidths::default();
-            widths.set(0, 4);
-            self.b.set_call_arg_widths(call, widths);
-            self.b.set_call_low_word_args(call, 1);
-            self.b.unreachable();
+            self.emit_libc_exit(one);
         }
     }
 
@@ -1311,21 +1440,25 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 self.store_lvalue_scalar(var, cur);
                 self.emit_stmts(body);
                 if self.b.is_block_open() {
-                    let cur = self.b.load_local(cur_slot, LoadKind::I64);
-                    let lim = self.b.load_local(limit_slot, LoadKind::I64);
-                    // Unsigned remaining distance prevents wrap at MAX(T) / MIN(T).
-                    let (rem, abs_step) = if *step > 0 {
-                        (self.b.binop(BinOp::Sub, lim, cur), *step as i64)
+                    if step.unsigned_abs() > u64::MAX as u128 {
+                        self.b.jmp(exit);
                     } else {
-                        (self.b.binop(BinOp::Sub, cur, lim), (-*step) as i64)
-                    };
-                    let more = self.b.binop_imm(BinOp::Uge, rem, abs_step);
-                    let step_blk = self.b.new_block();
-                    self.b.branch_zero(more, exit, step_blk);
-                    self.b.switch_to(step_blk);
-                    let next = self.b.binop_imm(BinOp::Add, cur, *step as i64);
-                    self.b.store_local(cur_slot, next, StoreKind::I64);
-                    self.b.jmp(body_blk);
+                        let cur = self.b.load_local(cur_slot, LoadKind::I64);
+                        let lim = self.b.load_local(limit_slot, LoadKind::I64);
+                        // Unsigned remaining distance prevents wrap at MAX(T) / MIN(T).
+                        let (rem, abs_step) = if *step > 0 {
+                            (self.b.binop(BinOp::Sub, lim, cur), *step as i64)
+                        } else {
+                            (self.b.binop(BinOp::Sub, cur, lim), (-*step) as i64)
+                        };
+                        let more = self.b.binop_imm(BinOp::Uge, rem, abs_step);
+                        let step_blk = self.b.new_block();
+                        self.b.branch_zero(more, exit, step_blk);
+                        self.b.switch_to(step_blk);
+                        let next = self.b.binop_imm(BinOp::Add, cur, *step as i64);
+                        self.b.store_local(cur_slot, next, StoreKind::I64);
+                        self.b.jmp(body_blk);
+                    }
                 }
                 self.b.switch_to(exit);
             }
@@ -1355,57 +1488,40 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             TypedStmtKind::Return(opt) => {
                 if let Some((_, fini_block)) = self.main_exit {
-                    if self.in_except
-                        && let Some(es) = self.module.exc_state
-                    {
-                        let z = self.b.imm(0);
-                        let h = self.b.imm_data(es.handling);
-                        self.b.store(h, z, StoreKind::I8);
+                    if self.in_except {
+                        self.emit_restore_outer_exc();
                     }
                     self.b.jmp(fini_block);
                 } else if let Some(expr) = opt {
                     if let Some(ro_slot) = self.ret_out_slot {
                         let dst = self.b.load_local(ro_slot, LoadKind::I64);
-                        self.emit_store_aggregate(dst, expr);
-                        if self.in_except
-                            && let Some(es) = self.module.exc_state
-                        {
-                            let z = self.b.imm(0);
-                            let h = self.b.imm_data(es.handling);
-                            self.b.store(h, z, StoreKind::I8);
+                        self.emit_assign_aggregate(dst, expr);
+                        if self.in_except {
+                            self.emit_restore_outer_exc();
                         }
                         self.emit_restore_prot();
                         self.b.return_none();
                     } else {
                         let val = self.emit_expr(expr);
-                        if self.in_except
-                            && let Some(es) = self.module.exc_state
-                        {
-                            let z = self.b.imm(0);
-                            let h = self.b.imm_data(es.handling);
-                            self.b.store(h, z, StoreKind::I8);
+                        if let Some(rty) = self.proc.return_type {
+                            self.emit_subrange_check(val, rty);
+                        }
+                        if self.in_except {
+                            self.emit_restore_outer_exc();
                         }
                         self.emit_restore_prot();
                         self.b.return_(val);
                     }
                 } else {
-                    if self.in_except
-                        && let Some(es) = self.module.exc_state
-                    {
-                        let z = self.b.imm(0);
-                        let h = self.b.imm_data(es.handling);
-                        self.b.store(h, z, StoreKind::I8);
+                    if self.in_except {
+                        self.emit_restore_outer_exc();
                     }
                     self.emit_restore_prot();
                     self.b.return_none();
                 }
             }
             TypedStmtKind::Retry => {
-                if let Some(es) = self.module.exc_state {
-                    let z = self.b.imm(0);
-                    let h = self.b.imm_data(es.handling);
-                    self.b.store(h, z, StoreKind::I8);
-                }
+                self.emit_restore_outer_exc();
                 if let Some(bs) = self.body_start {
                     self.b.jmp(bs);
                 }
@@ -1416,9 +1532,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     Some(a) => self.emit_expr(a),
                     None => self.b.imm(1),
                 };
-                let cur = self.load_lvalue_scalar(target);
-                let updated = self.emit_checked_inc_dec(cur, delta, target.ty, is_inc);
-                self.store_lvalue_scalar(target, updated);
+                let target_ty = target.ty;
+                self.emit_lvalue_rmw(target, |this, cur| {
+                    this.emit_checked_inc_dec(cur, delta, target_ty, is_inc)
+                });
             }
             TypedStmtKind::Incl { target, elem, low }
             | TypedStmtKind::Excl { target, elem, low } => {
@@ -1429,42 +1546,58 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 } else {
                     self.b.binop_imm(BinOp::Sub, ev, *low as i64)
                 };
-                if let Some((slo, shi, _words)) = self.types().set_info(target.ty)
-                    && self.types().is_wide_set(target.ty)
-                {
+                let (slo, shi, _words) =
+                    self.types()
+                        .set_info(target.ty)
+                        .unwrap_or((*low, *low + 63, 1));
+                let max_idx = (shi - slo) as i64;
+                if self.types().is_wide_set(target.ty) {
                     let base = self.emit_lvalue_addr(target);
-                    let in_range = self.b.binop_imm(BinOp::Ule, shift, (shi - slo) as i64);
-                    let do_blk = self.b.new_block();
-                    let merge = self.b.new_block();
-                    self.b.branch_zero(in_range, merge, do_blk);
-                    self.b.switch_to(do_blk);
-                    let word_idx = self.b.binop_imm(BinOp::Shru, shift, 6);
-                    let byte_off = self.b.binop_imm(BinOp::Shl, word_idx, 3);
-                    let waddr = self.b.binop(BinOp::Add, base, byte_off);
-                    let bit_idx = self.b.binop_imm(BinOp::And, shift, 63);
-                    let one = self.b.imm(1);
-                    let bit = self.b.binop(BinOp::Shl, one, bit_idx);
-                    let cur = self.b.load(waddr, LoadKind::I64);
-                    let updated = if is_incl {
-                        self.b.binop(BinOp::Or, cur, bit)
+                    let in_range = self.b.binop_imm(BinOp::Ule, shift, max_idx);
+                    if self.module.runtime_checks {
+                        self.emit_guard(in_range, 1, "set element out of range");
+                        self.emit_wide_set_rmw_bit(base, shift, is_incl);
                     } else {
-                        let mask = self.b.binop_imm(BinOp::Xor, bit, -1);
-                        self.b.binop(BinOp::And, cur, mask)
-                    };
-                    self.b.store(waddr, updated, StoreKind::I64);
-                    self.b.jmp(merge);
-                    self.b.switch_to(merge);
+                        let do_blk = self.b.new_block();
+                        let merge = self.b.new_block();
+                        self.b.branch_zero(in_range, merge, do_blk);
+                        self.b.switch_to(do_blk);
+                        self.emit_wide_set_rmw_bit(base, shift, is_incl);
+                        self.b.jmp(merge);
+                        self.b.switch_to(merge);
+                    }
                 } else {
-                    let one = self.b.imm(1);
-                    let bit = self.b.binop(BinOp::Shl, one, shift);
-                    let cur = self.load_lvalue_scalar(target);
-                    let updated = if is_incl {
-                        self.b.binop(BinOp::Or, cur, bit)
+                    let in_range = self.b.binop_imm(BinOp::Ule, shift, max_idx);
+                    if self.module.runtime_checks {
+                        self.emit_guard(in_range, 1, "set element out of range");
+                        let one = self.b.imm(1);
+                        let bit = self.b.binop(BinOp::Shl, one, shift);
+                        self.emit_lvalue_rmw(target, |this, cur| {
+                            if is_incl {
+                                this.b.binop(BinOp::Or, cur, bit)
+                            } else {
+                                let mask = this.b.binop_imm(BinOp::Xor, bit, -1);
+                                this.b.binop(BinOp::And, cur, mask)
+                            }
+                        });
                     } else {
-                        let mask = self.b.binop_imm(BinOp::Xor, bit, -1);
-                        self.b.binop(BinOp::And, cur, mask)
-                    };
-                    self.store_lvalue_scalar(target, updated);
+                        let do_blk = self.b.new_block();
+                        let merge = self.b.new_block();
+                        self.b.branch_zero(in_range, merge, do_blk);
+                        self.b.switch_to(do_blk);
+                        let one = self.b.imm(1);
+                        let bit = self.b.binop(BinOp::Shl, one, shift);
+                        self.emit_lvalue_rmw(target, |this, cur| {
+                            if is_incl {
+                                this.b.binop(BinOp::Or, cur, bit)
+                            } else {
+                                let mask = this.b.binop_imm(BinOp::Xor, bit, -1);
+                                this.b.binop(BinOp::And, cur, mask)
+                            }
+                        });
+                        self.b.jmp(merge);
+                        self.b.switch_to(merge);
+                    }
                 }
             }
             TypedStmtKind::Halt(opt_code) => {
@@ -1483,29 +1616,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     let one = self.b.imm(1);
                     let h_addr = self.b.imm_data(ts.halted);
                     self.b.store(h_addr, one, StoreKind::I8);
-                    let t_addr = self.b.imm_data(ts.terminating);
-                    self.b.store(t_addr, one, StoreKind::I8);
                 }
                 if let Some((exit_slot, fini_block)) = self.main_exit {
                     self.b.store_local(exit_slot, code, StoreKind::I32);
                     self.b.jmp(fini_block);
                 } else {
-                    if !self.module.typed.finally_procs.contains(&self.proc.id) {
-                        for &fin_pid in self.module.typed.finally_procs.iter().rev() {
-                            let pc = ModuleIrGen::ent_pc_of(fin_pid);
-                            self.b
-                                .call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
-                        }
-                    }
-                    let idx = self.module.ensure_extern_binding(ExternPrim::Exit);
-                    let call = self
-                        .b
-                        .call_ext(idx, alloc::vec![code], FpMask::EMPTY, false);
-                    let mut widths = ArgWidths::default();
-                    widths.set(0, 4);
-                    self.b.set_call_arg_widths(call, widths);
-                    self.b.set_call_low_word_args(call, 1);
-                    self.b.unreachable();
+                    self.emit_run_finally_procs(None);
+                    self.emit_libc_exit(code);
                 }
             }
             TypedStmtKind::Seq(stmts) => {
@@ -1514,27 +1631,108 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
+    fn emit_subrange_check(&mut self, v: ValueId, dst_ty: M2TypeId) {
+        if !self.module.runtime_checks {
+            return;
+        }
+        let resolved = self.types().resolve_opaque(dst_ty);
+        if let M2TypeKind::Subrange { base, low, high } = self.types().get(resolved).kind {
+            let signed = self.types().is_signed_int(base);
+            let (ge_op, le_op) = if signed {
+                (BinOp::Ge, BinOp::Le)
+            } else {
+                (BinOp::Uge, BinOp::Ule)
+            };
+            let c1 = self.b.binop_imm(ge_op, v, low as i64);
+            let c2 = self.b.binop_imm(le_op, v, high as i64);
+            let ok = self.b.binop(BinOp::And, c1, c2);
+            self.emit_guard(ok, 1, "value out of subrange bounds");
+        }
+    }
+
+    fn emit_lvalue_rmw<F>(&mut self, target: &TypedLValue, update: F)
+    where
+        F: FnOnce(&mut Self, ValueId) -> ValueId,
+    {
+        match &target.kind {
+            TypedLValueKind::Local(lid)
+                if matches!(self.local_slots[lid.index()], LocalStorage::Scalar(_)) =>
+            {
+                let cur = self.load_lvalue_scalar(target);
+                let next = update(self, cur);
+                self.store_lvalue_scalar(target, next);
+            }
+            TypedLValueKind::Param {
+                id: pid,
+                is_var: false,
+            } if matches!(self.param_slots[pid.index()], ParamStorage::Scalar(_)) => {
+                let cur = self.load_lvalue_scalar(target);
+                let next = update(self, cur);
+                self.store_lvalue_scalar(target, next);
+            }
+            _ => {
+                let addr = self.emit_lvalue_addr(target);
+                let lk = load_kind_for(self.types(), target.ty);
+                let cur = self.b.load(addr, lk);
+                let next = update(self, cur);
+                let sk = store_kind_for(self.types(), target.ty);
+                let next = if matches!(sk, StoreKind::F32) && !self.b.is_f32(next) {
+                    self.b.fp_narrow_to_f32(next)
+                } else {
+                    next
+                };
+                self.b.store(addr, next, sk);
+            }
+        }
+    }
+
+    fn emit_wide_set_rmw_bit(&mut self, base: ValueId, shift: ValueId, is_incl: bool) {
+        let word_idx = self.b.binop_imm(BinOp::Shru, shift, 6);
+        let byte_off = self.b.binop_imm(BinOp::Shl, word_idx, 3);
+        let waddr = self.b.binop(BinOp::Add, base, byte_off);
+        let bit_idx = self.b.binop_imm(BinOp::And, shift, 63);
+        let one = self.b.imm(1);
+        let bit = self.b.binop(BinOp::Shl, one, bit_idx);
+        let cur = self.b.load(waddr, LoadKind::I64);
+        let updated = if is_incl {
+            self.b.binop(BinOp::Or, cur, bit)
+        } else {
+            let mask = self.b.binop_imm(BinOp::Xor, bit, -1);
+            self.b.binop(BinOp::And, cur, mask)
+        };
+        self.b.store(waddr, updated, StoreKind::I64);
+    }
+
+    /// Store an aggregate expression into `dst_addr`, staging aliasing RHS
+    /// constructors/calls through a temporary slot so reads from `dst_addr`
+    /// observe pre-assignment values.
+    fn emit_assign_aggregate(&mut self, dst_addr: ValueId, value: &TypedExpr) {
+        let may_alias = matches!(
+            &value.kind,
+            TypedExprKind::RecordCtor { .. }
+                | TypedExprKind::ArrayCtor { .. }
+                | TypedExprKind::SetCtor { .. }
+                | TypedExprKind::Call { .. }
+        );
+        if may_alias {
+            let tmp_addr = self.emit_temp_aggregate(value);
+            let resolved = self.types().resolve_opaque(value.ty);
+            let t = self.types().get(resolved);
+            self.b
+                .mcpy(dst_addr, tmp_addr, t.size as i64, t.align.max(1) as u32);
+        } else {
+            self.emit_store_aggregate(dst_addr, value);
+        }
+    }
+
     fn emit_assign(&mut self, target: &TypedLValue, value: &TypedExpr) {
         let dst_ty = self.types().resolve_opaque(target.ty);
         if self.types().is_aggregate(dst_ty) {
             let dst_addr = self.emit_lvalue_addr(target);
-            self.emit_store_aggregate(dst_addr, value);
+            self.emit_assign_aggregate(dst_addr, value);
         } else {
             let v = self.emit_expr(value);
-            if self.module.runtime_checks
-                && let M2TypeKind::Subrange { base, low, high } = self.types().get(dst_ty).kind
-            {
-                let signed = self.types().is_signed_int(base);
-                let (ge_op, le_op) = if signed {
-                    (BinOp::Ge, BinOp::Le)
-                } else {
-                    (BinOp::Uge, BinOp::Ule)
-                };
-                let c1 = self.b.binop_imm(ge_op, v, low as i64);
-                let c2 = self.b.binop_imm(le_op, v, high as i64);
-                let ok = self.b.binop(BinOp::And, c1, c2);
-                self.emit_guard(ok, 1, "value out of subrange bounds");
-            }
+            self.emit_subrange_check(v, dst_ty);
             self.store_lvalue_scalar(target, v);
         }
     }
@@ -1551,8 +1749,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 self.b.store(dst_addr, b0, StoreKind::I8);
                 if dst_len > 1 {
                     let next = self.b.binop_imm(BinOp::Add, dst_addr, 1);
-                    let zero = self.b.imm(0);
-                    self.b.store(next, zero, StoreKind::I8);
+                    self.b.mzero(next, (dst_len - 1) as i64, 1);
                 }
             }
             TypedExprKind::String(s) => {
@@ -1591,7 +1788,98 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     .mcpy(dst_addr, src_addr, t.size as i64, t.align.max(1) as u32);
             }
             TypedExprKind::Call { callee, args } => {
-                self.emit_call_into(callee, args, value.ty, dst_addr);
+                let _ = self.emit_call_raw(callee, args, value.ty, Some(dst_addr));
+            }
+            TypedExprKind::Convert {
+                expr: inner,
+                from,
+                to,
+            } if self.types().complex_width(*from).is_some()
+                && self.types().complex_width(*to).is_some() =>
+            {
+                let from_rw = self.types().complex_width(*from).unwrap();
+                let to_rw = self.types().complex_width(*to).unwrap();
+                let src_addr = self.emit_expr(inner);
+                let (lk, src_step) = if from_rw == RealWidth::F32 {
+                    (LoadKind::F32, 4i64)
+                } else {
+                    (LoadKind::F64, 8i64)
+                };
+                let (sk, dst_step) = if to_rw == RealWidth::F32 {
+                    (StoreKind::F32, 4i64)
+                } else {
+                    (StoreKind::F64, 8i64)
+                };
+                let re_raw = self.b.load(src_addr, lk);
+                let im_src = self.b.binop_imm(BinOp::Add, src_addr, src_step);
+                let im_raw = self.b.load(im_src, lk);
+                let conv = |this: &mut Self, v: ValueId| match (from_rw, to_rw) {
+                    (RealWidth::F32, RealWidth::F64) => this.b.fp_widen_to_f64(v),
+                    (RealWidth::F64, RealWidth::F32) => {
+                        let r = this.b.fp_narrow_to_f32(v);
+                        if this.module.runtime_checks {
+                            this.emit_fp_finite_check(r, true, 9, "complex narrowing overflow");
+                        }
+                        r
+                    }
+                    _ => v,
+                };
+                let re_c = conv(self, re_raw);
+                let im_c = conv(self, im_raw);
+                self.b.store(dst_addr, re_c, sk);
+                let dst_im = self.b.binop_imm(BinOp::Add, dst_addr, dst_step);
+                self.b.store(dst_im, im_c, sk);
+            }
+            TypedExprKind::Convert {
+                expr: inner,
+                from,
+                to,
+            } if self.types().base_type(*from) == self.types().ty_char
+                && matches!(
+                    self.types().get(self.types().resolve_opaque(*to)).kind,
+                    M2TypeKind::Array { elem, .. } if self.types().base_type(elem) == self.types().ty_char
+                ) =>
+            {
+                let dst_len = match self.types().get(self.types().resolve_opaque(*to)).kind {
+                    M2TypeKind::Array { len, .. } => len as usize,
+                    _ => 1,
+                };
+                let b0 = self.emit_expr(inner);
+                self.b.store(dst_addr, b0, StoreKind::I8);
+                if dst_len > 1 {
+                    let next = self.b.binop_imm(BinOp::Add, dst_addr, 1);
+                    self.b.mzero(next, (dst_len - 1) as i64, 1);
+                }
+            }
+            TypedExprKind::BitCast {
+                expr: inner,
+                from,
+                to,
+            } => {
+                let dst_t = self.types().get(self.types().resolve_opaque(*to));
+                let dst_sz = dst_t.size;
+                let dst_al = dst_t.align.max(1) as u32;
+                let src_res = self.types().resolve_opaque(*from);
+                let src_t = self.types().get(src_res);
+                let src_sz = src_t.size;
+                let tmp_sz = dst_sz.max(src_sz).max(8);
+                let tmp_al = dst_t.align.max(src_t.align).max(8);
+                let slot = self.b.alloc_synthetic_struct(tmp_sz as i64, tmp_al as i64);
+                let tmp = self.b.local_addr(slot);
+                self.b.mzero(tmp, tmp_sz as i64, tmp_al as u32);
+                if self.types().is_aggregate(src_res) {
+                    self.emit_store_aggregate(tmp, inner);
+                } else {
+                    let v = self.emit_expr(inner);
+                    let sk = store_kind_for(self.types(), src_res);
+                    let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
+                        self.b.fp_narrow_to_f32(v)
+                    } else {
+                        v
+                    };
+                    self.b.store(tmp, v, sk);
+                }
+                self.b.mcpy(dst_addr, tmp, dst_sz as i64, dst_al);
             }
             TypedExprKind::ComplexCtor { re, im } => {
                 let rw = self
@@ -1605,12 +1893,20 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 let rv = self.emit_expr(re);
                 let iv = self.emit_expr(im);
                 let rv = if rw == RealWidth::F32 && !self.b.is_f32(rv) {
-                    self.b.fp_narrow_to_f32(rv)
+                    let narrowed = self.b.fp_narrow_to_f32(rv);
+                    if self.module.runtime_checks {
+                        self.emit_fp_finite_check(narrowed, true, 9, "complex arithmetic overflow");
+                    }
+                    narrowed
                 } else {
                     rv
                 };
                 let iv = if rw == RealWidth::F32 && !self.b.is_f32(iv) {
-                    self.b.fp_narrow_to_f32(iv)
+                    let narrowed = self.b.fp_narrow_to_f32(iv);
+                    if self.module.runtime_checks {
+                        self.emit_fp_finite_check(narrowed, true, 9, "complex arithmetic overflow");
+                    }
+                    narrowed
                 } else {
                     iv
                 };
@@ -1696,6 +1992,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         self.emit_store_aggregate(faddr, fexpr);
                     } else {
                         let v = self.emit_expr(fexpr);
+                        self.emit_subrange_check(v, *fty);
                         let sk = store_kind_for(self.types(), *fty);
                         let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
                             self.b.fp_narrow_to_f32(v)
@@ -1713,9 +2010,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             } => {
                 let mut idx = 0u64;
                 for (val_expr, count) in elements {
+                    if *count == 0 {
+                        continue;
+                    }
                     let is_agg = self.types().is_aggregate(*elem_ty);
                     if !is_agg {
                         let v = self.emit_expr(val_expr);
+                        self.emit_subrange_check(v, *elem_ty);
                         let sk = store_kind_for(self.types(), *elem_ty);
                         let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
                             self.b.fp_narrow_to_f32(v)
@@ -1733,14 +2034,21 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                             idx += 1;
                         }
                     } else {
-                        for _ in 0..*count {
+                        let first_off = (idx * *elem_stride) as i64;
+                        let first_addr = if first_off == 0 {
+                            dst_addr
+                        } else {
+                            self.b.binop_imm(BinOp::Add, dst_addr, first_off)
+                        };
+                        self.emit_store_aggregate(first_addr, val_expr);
+                        idx += 1;
+                        let et = self.types().get(self.types().resolve_opaque(*elem_ty));
+                        let esz = et.size as i64;
+                        let eal = et.align.max(1) as u32;
+                        for _ in 1..*count {
                             let off = (idx * *elem_stride) as i64;
-                            let eaddr = if off == 0 {
-                                dst_addr
-                            } else {
-                                self.b.binop_imm(BinOp::Add, dst_addr, off)
-                            };
-                            self.emit_store_aggregate(eaddr, val_expr);
+                            let eaddr = self.b.binop_imm(BinOp::Add, dst_addr, off);
+                            self.b.mcpy(eaddr, first_addr, esz, eal);
                             idx += 1;
                         }
                     }
@@ -1999,8 +2307,24 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     total = self.b.binop(BinOp::Mul, total, len);
                 }
                 let count = if info.unit_size > 1 {
+                    if self.module.runtime_checks {
+                        let ok = self.b.binop_imm(BinOp::Uge, total, info.unit_size as i64);
+                        self.emit_guard(ok, 1, "open array smaller than target element size");
+                    }
                     let u = self.b.imm(info.unit_size as i64);
-                    self.b.binop(BinOp::Divu, total, u)
+                    let raw = self.b.binop(BinOp::Divu, total, u);
+                    let slot = self.b.alloc_synthetic_local();
+                    self.b.store_local(slot, raw, StoreKind::I64);
+                    let is_zero = self.b.binop_imm(BinOp::Eq, raw, 0);
+                    let fix_blk = self.b.new_block();
+                    let ok_blk = self.b.new_block();
+                    self.b.branch_zero(is_zero, ok_blk, fix_blk);
+                    self.b.switch_to(fix_blk);
+                    let one = self.b.imm(1);
+                    self.b.store_local(slot, one, StoreKind::I64);
+                    self.b.jmp(ok_blk);
+                    self.b.switch_to(ok_blk);
+                    self.b.load_local(slot, LoadKind::I64)
                 } else {
                     total
                 };
@@ -2082,11 +2406,16 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 match op {
                     TypedUnaryOp::IntNeg => {
                         if self.module.runtime_checks
-                            && let Some((width, true)) = self.int_kind(expr.ty)
+                            && let Some((width, signed)) = self.int_kind(expr.ty)
                         {
-                            let (min, _, _) = Self::int_min_max(width, true);
-                            let ok = self.b.binop_imm(BinOp::Ne, v, min);
-                            self.emit_guard(ok, 5, "integer negation overflow");
+                            if signed {
+                                let (min, _, _) = Self::int_min_max(width, true);
+                                let ok = self.b.binop_imm(BinOp::Ne, v, min);
+                                self.emit_guard(ok, 5, "integer negation overflow");
+                            } else {
+                                let ok = self.b.binop_imm(BinOp::Eq, v, 0);
+                                self.emit_guard(ok, 5, "unsigned negation overflow");
+                            }
                         }
                         let neg = self.b.neg(v);
                         self.renormalize(neg, expr.ty)
@@ -2137,18 +2466,30 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 expr: inner,
                 from,
                 to,
-            } => self.emit_convert(inner, *from, *to),
+            } => {
+                if self.types().is_aggregate(*to) {
+                    self.emit_temp_aggregate(expr)
+                } else {
+                    self.emit_convert(inner, *from, *to)
+                }
+            }
             TypedExprKind::BitCast {
                 expr: inner,
                 from,
                 to,
-            } => self.emit_bitcast(inner, *from, *to),
+            } => {
+                if self.types().is_aggregate(*to) {
+                    self.emit_temp_aggregate(expr)
+                } else {
+                    self.emit_bitcast(inner, *from, *to)
+                }
+            }
             TypedExprKind::AddrOf(lv) => self.emit_lvalue_addr(lv),
             TypedExprKind::SetCtor { low, elements } => {
                 if self.types().is_wide_set(expr.ty) {
                     self.emit_temp_aggregate(expr)
                 } else {
-                    self.emit_set_ctor(*low, elements)
+                    self.emit_set_ctor(*low, elements, expr.ty)
                 }
             }
             TypedExprKind::ComplexCtor { .. }
@@ -2234,7 +2575,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     self.b.jmp(merge);
                     self.b.switch_to(neg_blk);
                     let k = self.b.neg(nv);
-                    let in_neg = self.b.binop_imm(BinOp::Lt, k, nbits);
+                    let in_neg = self.b.binop_imm(BinOp::Ult, k, nbits);
                     self.b.branch_zero(in_neg, merge, neg_ok);
                     self.b.switch_to(neg_ok);
                     let shr = self.b.binop(BinOp::Shru, masked, k);
@@ -2247,64 +2588,103 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             TypedExprKind::Abs(inner) => {
                 if let Some(rw) = self.types().complex_width(inner.ty) {
                     let addr = self.emit_expr(inner);
-                    let (lk, step, intr) = match rw {
-                        RealWidth::F32 => (LoadKind::F32, 4i64, Intrinsic::Sqrtf as i64),
-                        RealWidth::F64 => (LoadKind::F64, 8i64, Intrinsic::Sqrt as i64),
+                    let is_f32 = rw == RealWidth::F32;
+                    let (lk, sk, step, sqrt_intr, fabs_intr) = if is_f32 {
+                        (
+                            LoadKind::F32,
+                            StoreKind::F32,
+                            4i64,
+                            Intrinsic::Sqrtf as i64,
+                            Intrinsic::Fabsf as i64,
+                        )
+                    } else {
+                        (
+                            LoadKind::F64,
+                            StoreKind::F64,
+                            8i64,
+                            Intrinsic::Sqrt as i64,
+                            Intrinsic::Fabs as i64,
+                        )
+                    };
+                    let fop = |b: &mut SsaBuilder, bop: BinOp, x: ValueId, y: ValueId| {
+                        let v = b.binop(bop, x, y);
+                        if is_f32 { b.mark_f32(v) } else { v }
                     };
                     let re = self.b.load(addr, lk);
                     let im_addr = self.b.binop_imm(BinOp::Add, addr, step);
                     let im = self.b.load(im_addr, lk);
-                    let mut r2 = self.b.binop(BinOp::Fmul, re, re);
-                    let mut i2 = self.b.binop(BinOp::Fmul, im, im);
-                    if rw == RealWidth::F32 {
-                        r2 = self.b.mark_f32(r2);
-                        i2 = self.b.mark_f32(i2);
+                    let mut are = self.b.intrinsic(fabs_intr, alloc::vec![re]);
+                    let mut aim = self.b.intrinsic(fabs_intr, alloc::vec![im]);
+                    if is_f32 {
+                        are = self.b.mark_f32(are);
+                        aim = self.b.mark_f32(aim);
                     }
-                    let mut sum = self.b.binop(BinOp::Fadd, r2, i2);
-                    if rw == RealWidth::F32 {
-                        sum = self.b.mark_f32(sum);
-                    }
-                    let res = self.b.intrinsic(intr, alloc::vec![sum]);
-                    return if rw == RealWidth::F32 {
-                        self.b.mark_f32(res)
-                    } else {
-                        res
-                    };
-                }
-                let v = self.emit_expr(inner);
-                if let Some(rw) = self.types().real_width(expr.ty) {
-                    let zero = if rw == RealWidth::F32 {
+                    // Scaled hypot: max(|re|,|im|) * sqrt(1 + (min/max)^2).
+                    let max_slot = self.b.alloc_synthetic_local();
+                    let min_slot = self.b.alloc_synthetic_local();
+                    let res_slot = self.b.alloc_synthetic_local();
+                    let zero = if is_f32 {
                         self.b.imm_f32(0)
                     } else {
                         self.b.imm(0)
                     };
-                    let neg_cond = self.b.binop(BinOp::Flt, v, zero);
-                    let slot = self.b.alloc_synthetic_local();
-                    let sk = if rw == RealWidth::F32 {
-                        StoreKind::F32
+                    self.b.store_local(res_slot, zero, sk);
+                    let re_ge = self.b.binop(BinOp::Fge, are, aim);
+                    let re_blk = self.b.new_block();
+                    let im_blk = self.b.new_block();
+                    let calc_blk = self.b.new_block();
+                    let nz_blk = self.b.new_block();
+                    let done_blk = self.b.new_block();
+                    self.b.branch_zero(re_ge, im_blk, re_blk);
+                    self.b.switch_to(re_blk);
+                    self.b.store_local(max_slot, are, sk);
+                    self.b.store_local(min_slot, aim, sk);
+                    self.b.jmp(calc_blk);
+                    self.b.switch_to(im_blk);
+                    self.b.store_local(max_slot, aim, sk);
+                    self.b.store_local(min_slot, are, sk);
+                    self.b.jmp(calc_blk);
+                    self.b.switch_to(calc_blk);
+                    let mx = self.b.load_local(max_slot, lk);
+                    let mn = self.b.load_local(min_slot, lk);
+                    let nz = self.b.binop(BinOp::Fne, mx, zero);
+                    self.b.branch_zero(nz, done_blk, nz_blk);
+                    self.b.switch_to(nz_blk);
+                    let ratio = fop(self.b, BinOp::Fdiv, mn, mx);
+                    let r2 = fop(self.b, BinOp::Fmul, ratio, ratio);
+                    let one = if is_f32 {
+                        self.b.imm_f32(1.0f32.to_bits())
                     } else {
-                        StoreKind::F64
+                        self.b.imm(1.0f64.to_bits() as i64)
                     };
-                    let lk = if rw == RealWidth::F32 {
-                        LoadKind::F32
+                    let sum = fop(self.b, BinOp::Fadd, one, r2);
+                    let mut sq = self.b.intrinsic(sqrt_intr, alloc::vec![sum]);
+                    if is_f32 {
+                        sq = self.b.mark_f32(sq);
+                    }
+                    let hyp = fop(self.b, BinOp::Fmul, mx, sq);
+                    self.b.store_local(res_slot, hyp, sk);
+                    self.b.jmp(done_blk);
+                    self.b.switch_to(done_blk);
+                    let res = self.b.load_local(res_slot, lk);
+                    if self.module.runtime_checks {
+                        self.emit_fp_finite_check(res, is_f32, 7, "complex ABS overflow");
+                    }
+                    return res;
+                }
+                let v = self.emit_expr(inner);
+                if let Some(rw) = self.types().real_width(expr.ty) {
+                    let intr = if rw == RealWidth::F32 {
+                        Intrinsic::Fabsf as i64
                     } else {
-                        LoadKind::F64
+                        Intrinsic::Fabs as i64
                     };
-                    self.b.store_local(slot, v, sk);
-                    let neg_blk = self.b.new_block();
-                    let merge = self.b.new_block();
-                    self.b.branch_zero(neg_cond, merge, neg_blk);
-                    self.b.switch_to(neg_blk);
-                    let n = self.b.fneg(v);
-                    let n = if rw == RealWidth::F32 {
-                        self.b.mark_f32(n)
+                    let res = self.b.intrinsic(intr, alloc::vec![v]);
+                    if rw == RealWidth::F32 {
+                        self.b.mark_f32(res)
                     } else {
-                        n
-                    };
-                    self.b.store_local(slot, n, sk);
-                    self.b.jmp(merge);
-                    self.b.switch_to(merge);
-                    self.b.load_local(slot, lk)
+                        res
+                    }
                 } else if self.types().is_signed_int(expr.ty) {
                     if self.module.runtime_checks
                         && let Some((width, true)) = self.int_kind(expr.ty)
@@ -2696,8 +3076,17 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
     }
 
-    fn emit_set_ctor(&mut self, low: i128, elements: &[TypedSetElem]) -> ValueId {
-        let mut acc = self.b.imm(0);
+    fn emit_set_ctor(&mut self, low: i128, elements: &[TypedSetElem], ty: M2TypeId) -> ValueId {
+        let (slo, shi, _) = self.types().set_info(ty).unwrap_or((low, low + 63, 1));
+        let max_idx = (shi - slo) as i64;
+        let full_mask: i64 = if max_idx >= 63 {
+            -1i64
+        } else {
+            ((1u64 << ((max_idx + 1) as u32)) - 1) as i64
+        };
+        let slot = self.b.alloc_synthetic_local();
+        let zero = self.b.imm(0);
+        self.b.store_local(slot, zero, StoreKind::I64);
         for el in elements {
             match el {
                 TypedSetElem::Single(e) => {
@@ -2707,42 +3096,76 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     } else {
                         self.b.binop_imm(BinOp::Sub, ev, low as i64)
                     };
-                    let one = self.b.imm(1);
-                    let bit = self.b.binop(BinOp::Shl, one, shift);
-                    acc = self.b.binop(BinOp::Or, acc, bit);
+                    let in_range = self.b.binop_imm(BinOp::Ule, shift, max_idx);
+                    if self.module.runtime_checks {
+                        self.emit_guard(in_range, 1, "set element out of range");
+                        let one = self.b.imm(1);
+                        let bit = self.b.binop(BinOp::Shl, one, shift);
+                        let cur = self.b.load_local(slot, LoadKind::I64);
+                        let merged = self.b.binop(BinOp::Or, cur, bit);
+                        self.b.store_local(slot, merged, StoreKind::I64);
+                    } else {
+                        let do_blk = self.b.new_block();
+                        let merge = self.b.new_block();
+                        self.b.branch_zero(in_range, merge, do_blk);
+                        self.b.switch_to(do_blk);
+                        let one = self.b.imm(1);
+                        let bit = self.b.binop(BinOp::Shl, one, shift);
+                        let cur = self.b.load_local(slot, LoadKind::I64);
+                        let merged = self.b.binop(BinOp::Or, cur, bit);
+                        self.b.store_local(slot, merged, StoreKind::I64);
+                        self.b.jmp(merge);
+                        self.b.switch_to(merge);
+                    }
                 }
                 TypedSetElem::Range(lo_e, hi_e) => {
                     let lo = self.emit_expr(lo_e);
                     let hi = self.emit_expr(hi_e);
-                    let slot = self.b.alloc_synthetic_local();
-                    self.b.store_local(slot, acc, StoreKind::I64);
                     let valid = self.b.binop(BinOp::Le, lo, hi);
                     let do_blk = self.b.new_block();
                     let merge = self.b.new_block();
                     self.b.branch_zero(valid, merge, do_blk);
                     self.b.switch_to(do_blk);
-                    let diff = self.b.binop(BinOp::Sub, hi, lo);
+                    let lo_off = if low == 0 {
+                        lo
+                    } else {
+                        self.b.binop_imm(BinOp::Sub, lo, low as i64)
+                    };
+                    let hi_off = if low == 0 {
+                        hi
+                    } else {
+                        self.b.binop_imm(BinOp::Sub, hi, low as i64)
+                    };
+                    let ok_lo = self.b.binop_imm(BinOp::Ule, lo_off, max_idx);
+                    let ok_hi = self.b.binop_imm(BinOp::Ule, hi_off, max_idx);
+                    let in_range = self.b.binop(BinOp::And, ok_lo, ok_hi);
+                    if self.module.runtime_checks {
+                        self.emit_guard(in_range, 1, "set range out of bounds");
+                    }
+                    let apply_blk = self.b.new_block();
+                    self.b.branch_zero(in_range, merge, apply_blk);
+                    self.b.switch_to(apply_blk);
+                    let diff = self.b.binop(BinOp::Sub, hi_off, lo_off);
                     let width = self.b.binop_imm(BinOp::Add, diff, 1);
                     let sixty_four = self.b.imm(64);
                     let rsh = self.b.binop(BinOp::Sub, sixty_four, width);
                     let all_ones = self.b.imm(-1);
                     let mask = self.b.binop(BinOp::Shru, all_ones, rsh);
-                    let shift = if low == 0 {
-                        lo
-                    } else {
-                        self.b.binop_imm(BinOp::Sub, lo, low as i64)
-                    };
-                    let placed = self.b.binop(BinOp::Shl, mask, shift);
+                    let placed = self.b.binop(BinOp::Shl, mask, lo_off);
                     let cur = self.b.load_local(slot, LoadKind::I64);
                     let merged = self.b.binop(BinOp::Or, cur, placed);
                     self.b.store_local(slot, merged, StoreKind::I64);
                     self.b.jmp(merge);
                     self.b.switch_to(merge);
-                    acc = self.b.load_local(slot, LoadKind::I64);
                 }
             }
         }
-        acc
+        let acc = self.b.load_local(slot, LoadKind::I64);
+        if full_mask != -1 {
+            self.b.binop_imm(BinOp::And, acc, full_mask)
+        } else {
+            acc
+        }
     }
 
     fn emit_temp_aggregate(&mut self, expr: &TypedExpr) -> ValueId {
@@ -2801,27 +3224,67 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 )
             }
             TypedBinaryOp::ComplexDiv => {
-                let b2 = fop(self.b, BinOp::Fmul, br, br);
-                let bi2 = fop(self.b, BinOp::Fmul, bi, bi);
-                let denom = fop(self.b, BinOp::Fadd, b2, bi2);
+                // Smith's scaled complex division prevents spurious overflow/underflow
+                // in `br*br + bi*bi` for large/small operands.
+                let zero = if is_f32 {
+                    self.b.imm_f32(0.0f32.to_bits())
+                } else {
+                    self.b.imm(0.0f64.to_bits() as i64)
+                };
                 if self.module.runtime_checks {
-                    let zero = if is_f32 {
-                        self.b.imm_f32(0.0f32.to_bits())
-                    } else {
-                        self.b.imm(0.0f64.to_bits() as i64)
-                    };
-                    let nz = self.b.binop(BinOp::Fne, denom, zero);
+                    let nz_r = self.b.binop(BinOp::Fne, br, zero);
+                    let nz_i = self.b.binop(BinOp::Fne, bi, zero);
+                    let nz = self.b.binop(BinOp::Or, nz_r, nz_i);
                     self.emit_guard(nz, 10, "complex division by zero");
                 }
-                let t1 = fop(self.b, BinOp::Fmul, ar, br);
-                let t2 = fop(self.b, BinOp::Fmul, ai, bi);
-                let n1 = fop(self.b, BinOp::Fadd, t1, t2);
-                let t3 = fop(self.b, BinOp::Fmul, ai, br);
-                let t4 = fop(self.b, BinOp::Fmul, ar, bi);
-                let n2 = fop(self.b, BinOp::Fsub, t3, t4);
+                let fabs_intr = if is_f32 {
+                    Intrinsic::Fabsf as i64
+                } else {
+                    Intrinsic::Fabs as i64
+                };
+                let mut abr = self.b.intrinsic(fabs_intr, alloc::vec![br]);
+                let mut abi_v = self.b.intrinsic(fabs_intr, alloc::vec![bi]);
+                if is_f32 {
+                    abr = self.b.mark_f32(abr);
+                    abi_v = self.b.mark_f32(abi_v);
+                }
+                let rr_slot = self.b.alloc_synthetic_local();
+                let ri_slot = self.b.alloc_synthetic_local();
+                let ge = self.b.binop(BinOp::Fge, abr, abi_v);
+                let ge_blk = self.b.new_block();
+                let lt_blk = self.b.new_block();
+                let merge_blk = self.b.new_block();
+                self.b.branch_zero(ge, lt_blk, ge_blk);
+                self.b.switch_to(ge_blk);
+                let r1 = fop(self.b, BinOp::Fdiv, bi, br);
+                let bi_r1 = fop(self.b, BinOp::Fmul, bi, r1);
+                let d1 = fop(self.b, BinOp::Fadd, br, bi_r1);
+                let ai_r1 = fop(self.b, BinOp::Fmul, ai, r1);
+                let nr1 = fop(self.b, BinOp::Fadd, ar, ai_r1);
+                let ar_r1 = fop(self.b, BinOp::Fmul, ar, r1);
+                let ni1 = fop(self.b, BinOp::Fsub, ai, ar_r1);
+                let qr1 = fop(self.b, BinOp::Fdiv, nr1, d1);
+                let qi1 = fop(self.b, BinOp::Fdiv, ni1, d1);
+                self.b.store_local(rr_slot, qr1, sk);
+                self.b.store_local(ri_slot, qi1, sk);
+                self.b.jmp(merge_blk);
+                self.b.switch_to(lt_blk);
+                let r2 = fop(self.b, BinOp::Fdiv, br, bi);
+                let br_r2 = fop(self.b, BinOp::Fmul, br, r2);
+                let d2 = fop(self.b, BinOp::Fadd, bi, br_r2);
+                let ar_r2 = fop(self.b, BinOp::Fmul, ar, r2);
+                let nr2 = fop(self.b, BinOp::Fadd, ar_r2, ai);
+                let ai_r2 = fop(self.b, BinOp::Fmul, ai, r2);
+                let ni2 = fop(self.b, BinOp::Fsub, ai_r2, ar);
+                let qr2 = fop(self.b, BinOp::Fdiv, nr2, d2);
+                let qi2 = fop(self.b, BinOp::Fdiv, ni2, d2);
+                self.b.store_local(rr_slot, qr2, sk);
+                self.b.store_local(ri_slot, qi2, sk);
+                self.b.jmp(merge_blk);
+                self.b.switch_to(merge_blk);
                 (
-                    fop(self.b, BinOp::Fdiv, n1, denom),
-                    fop(self.b, BinOp::Fdiv, n2, denom),
+                    self.b.load_local(rr_slot, lk),
+                    self.b.load_local(ri_slot, lk),
                 )
             }
             _ => unreachable!(),
@@ -2873,28 +3336,50 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     } else {
                         self.b.binop_imm(BinOp::Sub, ev, low as i64)
                     };
+                    if self.module.runtime_checks {
+                        let ok = self.b.binop_imm(BinOp::Ule, idx, max_idx);
+                        self.emit_guard(ok, 1, "set element out of range");
+                    }
                     self.emit_wide_set_set_bit(dst_addr, idx, max_idx);
                 }
                 TypedSetElem::Range(lo_e, hi_e) => {
                     let lo = self.emit_expr(lo_e);
                     let hi = self.emit_expr(hi_e);
+                    let valid = self.b.binop(BinOp::Le, lo, hi);
+                    let do_blk = self.b.new_block();
+                    let exit = self.b.new_block();
+                    self.b.branch_zero(valid, exit, do_blk);
+                    self.b.switch_to(do_blk);
+                    let lo_off = if low == 0 {
+                        lo
+                    } else {
+                        self.b.binop_imm(BinOp::Sub, lo, low as i64)
+                    };
+                    let hi_off = if low == 0 {
+                        hi
+                    } else {
+                        self.b.binop_imm(BinOp::Sub, hi, low as i64)
+                    };
+                    let ok_lo = self.b.binop_imm(BinOp::Ule, lo_off, max_idx);
+                    let ok_hi = self.b.binop_imm(BinOp::Ule, hi_off, max_idx);
+                    let in_range = self.b.binop(BinOp::And, ok_lo, ok_hi);
+                    if self.module.runtime_checks {
+                        self.emit_guard(in_range, 1, "set range out of bounds");
+                    }
+                    let loop_init = self.b.new_block();
+                    self.b.branch_zero(in_range, exit, loop_init);
+                    self.b.switch_to(loop_init);
                     let cur_slot = self.b.alloc_synthetic_local();
-                    self.b.store_local(cur_slot, lo, StoreKind::I64);
+                    self.b.store_local(cur_slot, lo_off, StoreKind::I64);
                     let head = self.b.new_block();
                     let body = self.b.new_block();
-                    let exit = self.b.new_block();
                     self.b.jmp(head);
                     self.b.switch_to(head);
                     let cur = self.b.load_local(cur_slot, LoadKind::I64);
-                    let cond = self.b.binop(BinOp::Le, cur, hi);
+                    let cond = self.b.binop(BinOp::Ule, cur, hi_off);
                     self.b.branch_zero(cond, exit, body);
                     self.b.switch_to(body);
-                    let idx = if low == 0 {
-                        cur
-                    } else {
-                        self.b.binop_imm(BinOp::Sub, cur, low as i64)
-                    };
-                    self.emit_wide_set_set_bit(dst_addr, idx, max_idx);
+                    self.emit_wide_set_rmw_bit(dst_addr, cur, true);
                     let cur2 = self.b.load_local(cur_slot, LoadKind::I64);
                     let next = self.b.binop_imm(BinOp::Add, cur2, 1);
                     self.b.store_local(cur_slot, next, StoreKind::I64);
@@ -3044,7 +3529,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             self.b.jmp(done);
             self.b.switch_to(neg_blk);
             let k = self.b.neg(nv);
-            let in_neg = self.b.binop_imm(BinOp::Lt, k, nbits);
+            let in_neg = self.b.binop_imm(BinOp::Ult, k, nbits);
             self.b.branch_zero(in_neg, done, neg_ok);
             self.b.switch_to(neg_ok);
             self.emit_wide_set_shr_or(tmp_addr, src_addr, nbits, words, k);
@@ -3361,8 +3846,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 };
                 if self.module.runtime_checks {
                     self.emit_fp_finite_check(wide, false, 7, "non-finite real conversion");
-                    if let Some((width, signed)) = self.int_kind(to) {
-                        let (lo_gt, lo_val, hi_lt) = match (width, signed) {
+                    let bounds = if let Some((width, signed)) = self.int_kind(to) {
+                        Some(match (width, signed) {
                             (IntWidth::I8, true) => (true, -129.0f64, 128.0f64),
                             (IntWidth::I8, false) => (true, -1.0f64, 256.0f64),
                             (IntWidth::I16, true) => (true, -32769.0f64, 32768.0f64),
@@ -3373,7 +3858,13 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                                 (false, -9223372036854775808.0f64, 9223372036854775808.0f64)
                             }
                             (IntWidth::I64, false) => (true, -1.0f64, 18446744073709551616.0f64),
-                        };
+                        })
+                    } else if let Some((lo, hi)) = self.types().ordinal_bounds(to) {
+                        Some((true, (lo - 1) as f64, (hi + 1) as f64))
+                    } else {
+                        None
+                    };
+                    if let Some((lo_gt, lo_val, hi_lt)) = bounds {
                         let lo_c = self.b.imm(lo_val.to_bits() as i64);
                         let hi_c = self.b.imm(hi_lt.to_bits() as i64);
                         let c_lo =
@@ -3390,7 +3881,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     FpCastKind::UFpToInt
                 };
                 let i = self.b.fp_cast(kind, wide);
-                self.renormalize(i, to)
+                let res = self.renormalize(i, to);
+                self.emit_subrange_check(res, to);
+                res
             }
             (None, Some(to_rw)) => {
                 let kind = if self.types().is_signed_int(from) {
@@ -3406,23 +3899,112 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             }
             (None, None) => {
                 if self.types().base_type(to) == self.types().ty_boolean {
+                    if self.module.runtime_checks
+                        && self.types().base_type(from) != self.types().ty_boolean
+                    {
+                        self.emit_ordinal_bounds_check(
+                            v,
+                            from,
+                            0,
+                            1,
+                            1,
+                            "ordinal conversion out of BOOLEAN range",
+                        );
+                    }
                     self.b.binop_imm(BinOp::Ne, v, 0)
                 } else {
                     let to_resolved = self.types().resolve_opaque(to);
-                    let to_is_subrange = matches!(
-                        self.types().get(to_resolved).kind,
-                        M2TypeKind::Subrange { .. }
-                    );
-                    if self.module.runtime_checks
-                        && !to_is_subrange
-                        && let (Some((fw, fs)), Some((tw, ts))) =
+                    if self.module.runtime_checks {
+                        if let M2TypeKind::Subrange { low, high, .. } =
+                            self.types().get(to_resolved).kind
+                        {
+                            self.emit_ordinal_bounds_check(
+                                v,
+                                from,
+                                low,
+                                high,
+                                1,
+                                "value out of subrange bounds",
+                            );
+                        } else if let (Some((fw, fs)), Some((tw, ts))) =
                             (self.int_kind(from), self.int_kind(to))
-                    {
-                        self.emit_checked_int_convert(v, fw, fs, tw, ts);
+                        {
+                            self.emit_checked_int_convert(v, fw, fs, tw, ts);
+                        } else if let Some((lo, hi)) = self.types().ordinal_bounds(to_resolved)
+                            && self.types().is_ordinal(from)
+                            && !self.types().same_type(
+                                self.types().base_type(from),
+                                self.types().base_type(to_resolved),
+                            )
+                        {
+                            self.emit_ordinal_bounds_check(
+                                v,
+                                from,
+                                lo,
+                                hi,
+                                1,
+                                "ordinal conversion out of range",
+                            );
+                        }
                     }
                     self.renormalize(v, to)
                 }
             }
+        }
+    }
+
+    fn emit_ordinal_bounds_check(
+        &mut self,
+        v: ValueId,
+        from: M2TypeId,
+        lo: i128,
+        hi: i128,
+        trap_code: u32,
+        msg: &'static str,
+    ) {
+        let from_signed = self.types().is_signed_int(from);
+        if !from_signed {
+            if hi < 0 {
+                let fail = self.b.imm(0);
+                self.emit_guard(fail, trap_code, msg);
+                return;
+            }
+            let lo_u = lo.max(0) as u64;
+            let hi_u = hi.min(u64::MAX as i128) as u64;
+            if lo_u == 0 && hi_u == u64::MAX {
+                return;
+            }
+            let ok = if lo_u == 0 {
+                self.b.binop_imm(BinOp::Ule, v, hi_u as i64)
+            } else if hi_u == u64::MAX {
+                self.b.binop_imm(BinOp::Uge, v, lo_u as i64)
+            } else {
+                let c1 = self.b.binop_imm(BinOp::Uge, v, lo_u as i64);
+                let c2 = self.b.binop_imm(BinOp::Ule, v, hi_u as i64);
+                self.b.binop(BinOp::And, c1, c2)
+            };
+            self.emit_guard(ok, trap_code, msg);
+        } else {
+            if hi < i64::MIN as i128 || lo > i64::MAX as i128 {
+                let fail = self.b.imm(0);
+                self.emit_guard(fail, trap_code, msg);
+                return;
+            }
+            let lo_i = lo.max(i64::MIN as i128) as i64;
+            let hi_i = hi.min(i64::MAX as i128) as i64;
+            if lo_i == i64::MIN && hi_i == i64::MAX {
+                return;
+            }
+            let ok = if lo_i == i64::MIN {
+                self.b.binop_imm(BinOp::Le, v, hi_i)
+            } else if hi_i == i64::MAX {
+                self.b.binop_imm(BinOp::Ge, v, lo_i)
+            } else {
+                let c1 = self.b.binop_imm(BinOp::Ge, v, lo_i);
+                let c2 = self.b.binop_imm(BinOp::Le, v, hi_i);
+                self.b.binop(BinOp::And, c1, c2)
+            };
+            self.emit_guard(ok, trap_code, msg);
         }
     }
 
@@ -3670,17 +4252,31 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
     }
 
     fn emit_bitcast(&mut self, inner: &TypedExpr, from: M2TypeId, to: M2TypeId) -> ValueId {
-        let v = self.emit_expr(inner);
-        let slot = self.b.alloc_synthetic_local();
-        let sk = store_kind_for(self.types(), from);
-        let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
-            self.b.fp_narrow_to_f32(v)
+        let from_res = self.types().resolve_opaque(from);
+        let to_res = self.types().resolve_opaque(to);
+        let from_t = self.types().get(from_res);
+        let to_t = self.types().get(to_res);
+        let slot_sz = from_t.size.max(to_t.size).max(8);
+        let slot_al = from_t.align.max(to_t.align).max(8);
+        let slot = self
+            .b
+            .alloc_synthetic_struct(slot_sz as i64, slot_al as i64);
+        let addr = self.b.local_addr(slot);
+        self.b.mzero(addr, slot_sz as i64, slot_al as u32);
+        if self.types().is_aggregate(from_res) {
+            self.emit_store_aggregate(addr, inner);
         } else {
-            v
-        };
-        self.b.store_local(slot, v, sk);
-        let lk = load_kind_for(self.types(), to);
-        self.b.load_local(slot, lk)
+            let v = self.emit_expr(inner);
+            let sk = store_kind_for(self.types(), from_res);
+            let v = if matches!(sk, StoreKind::F32) && !self.b.is_f32(v) {
+                self.b.fp_narrow_to_f32(v)
+            } else {
+                v
+            };
+            self.b.store(addr, v, sk);
+        }
+        let lk = load_kind_for(self.types(), to_res);
+        self.b.load(addr, lk)
     }
 
     fn renormalize(&mut self, v: ValueId, ty: M2TypeId) -> ValueId {
@@ -3701,21 +4297,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
             let t = self.types().get(resolved);
             let slot = self.b.alloc_synthetic_struct(t.size as i64, t.align as i64);
             let addr = self.b.local_addr(slot);
-            self.emit_call_into(callee, args, ret_ty, addr);
+            let _ = self.emit_call_raw(callee, args, ret_ty, Some(addr));
             addr
         } else {
-            self.emit_call_raw(callee, args, None)
+            self.emit_call_raw(callee, args, ret_ty, None)
         }
-    }
-
-    fn emit_call_into(
-        &mut self,
-        callee: &Callee,
-        args: &[TypedArg],
-        _ret_ty: M2TypeId,
-        out_addr: ValueId,
-    ) {
-        let _ = self.emit_call_raw(callee, args, Some(out_addr));
     }
 
     fn emit_extern_call(&mut self, prim: ExternPrim, args: &[TypedArg]) -> ValueId {
@@ -3944,10 +4530,14 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 widths.set(3, 8);
             }
             ExternPrim::FSeek => {
+                let long_w = self.module.target.long_width_bytes() as u32;
                 widths.set(0, 8);
-                widths.set(1, 8);
+                widths.set(1, long_w);
                 widths.set(2, 4);
                 low_mask = 1 << 2;
+                if long_w == 4 {
+                    low_mask |= 1 << 1;
+                }
             }
             ExternPrim::GetChar => {}
             _ => unreachable!(),
@@ -4023,6 +4613,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         &mut self,
         callee: &Callee,
         args: &[TypedArg],
+        ret_ty: M2TypeId,
         out_addr: Option<ValueId>,
     ) -> ValueId {
         if let Callee::Extern(prim) = callee {
@@ -4031,7 +4622,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         enum CallKind {
             Direct(usize, Option<ValueId>),
             Indirect(ValueId),
-            Foreign(usize, bool, usize),
+            Foreign(usize, bool, usize, bool),
         }
         let (abi, kind) = match callee {
             Callee::Extern(_) => unreachable!(),
@@ -4071,8 +4662,9 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 symbol,
                 sig,
                 is_variadic,
+                c_abi,
             } => {
-                let mut abi = build_sig_abi_ex(&self.module.typed.types, sig, false, true);
+                let mut abi = build_sig_abi_ex(&self.module.typed.types, sig, false, *c_abi);
                 let fixed_len = abi.params.len();
                 if *is_variadic && args.len() > sig.params.len() {
                     for arg in &args[sig.params.len()..] {
@@ -4101,12 +4693,18 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         });
                     }
                 }
+                if *is_variadic && self.module.target.abi().win_arm64_variadic() {
+                    abi.fp_mask = FpMask::EMPTY;
+                }
                 let sym_idx = self.module.ensure_foreign_symbol(symbol, *is_variadic);
-                (abi, CallKind::Foreign(sym_idx, *is_variadic, fixed_len))
+                (
+                    abi,
+                    CallKind::Foreign(sym_idx, *is_variadic, fixed_len, *c_abi),
+                )
             }
         };
 
-        let is_foreign = matches!(kind, CallKind::Foreign(..));
+        let is_c_foreign = matches!(kind, CallKind::Foreign(_, _, _, true));
         let mut arg_vals = Vec::with_capacity(abi.params.len());
         if let CallKind::Direct(_, Some(sl)) = kind {
             arg_vals.push(sl);
@@ -4127,6 +4725,11 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         arg_vals.push(addr);
                     } else {
                         let v = self.emit_expr(expr);
+                        if self.module.runtime_checks
+                            && !matches!(expr.kind, TypedExprKind::Convert { .. })
+                        {
+                            self.emit_subrange_check(v, expr.ty);
+                        }
                         arg_vals.push(v);
                     }
                 }
@@ -4137,7 +4740,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 TypedArg::OpenArray { source, dims, .. } => {
                     let ptr = self.emit_open_source_ptr(source);
                     arg_vals.push(ptr);
-                    if !is_foreign {
+                    if !is_c_foreign {
                         for dim in dims {
                             let h = self.emit_open_dim(dim);
                             arg_vals.push(h);
@@ -4148,7 +4751,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         }
 
         let n_args = arg_vals.len();
-        let is_user_call = !is_foreign;
+        let is_user_call = !matches!(kind, CallKind::Foreign(..));
         let call = match kind {
             CallKind::Direct(pc, _) => self.b.call(
                 pc,
@@ -4167,7 +4770,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                 abi.fp_mask,
                 CallConv::Target,
             ),
-            CallKind::Foreign(pc, is_variadic, fixed_len) => self.b.call(
+            CallKind::Foreign(pc, is_variadic, fixed_len, _) => self.b.call(
                 pc,
                 arg_vals,
                 if is_variadic { fixed_len } else { n_args },
@@ -4180,6 +4783,8 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         self.b.set_call_low_word_args(call, abi.low_word_mask);
         let res = if abi.ret_is_f32 {
             self.b.mark_f32(call)
+        } else if out_addr.is_none() && !abi.ret_is_fp {
+            self.renormalize(call, ret_ty)
         } else {
             call
         };

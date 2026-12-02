@@ -252,6 +252,12 @@ impl<'a> Dumper<'a> {
             self.out.push_str(": ");
             self.dump_formal_type(&sec.ty);
         }
+        if h.is_variadic {
+            if !h.params.is_empty() {
+                self.out.push_str("; ");
+            }
+            self.out.push_str("...");
+        }
         self.out.push(')');
         if let Some(ret) = &h.return_type {
             self.out.push_str(" -> ");

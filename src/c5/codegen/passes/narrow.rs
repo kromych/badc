@@ -231,6 +231,29 @@ pub(crate) fn is_div32(div32: &[bool], v: ValueId) -> bool {
     div32.get(v as usize).copied().unwrap_or(false)
 }
 
+/// The marks stand only on the forms that read them: a `cmp32` mark on a
+/// comparison, a `div32` mark on a division or remainder. The passes after
+/// the extends are dropped rewrite only unmarked slots; a mark left on a
+/// slot rewritten into another comparison would read its operands at 32
+/// bits on the strength of the old ones.
+pub(crate) fn check_marks(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    for (v, inst) in func.insts.iter().enumerate() {
+        let op = match inst {
+            Inst::Binop { op, .. } | Inst::BinopI { op, .. } => Some(*op),
+            _ => None,
+        };
+        if is_cmp32(&func.cmp32, v as ValueId) && !op.is_some_and(|o| compare_sign(o).is_some()) {
+            return Err(alloc::format!(
+                "v{v} is marked a 32-bit comparison: {inst:?}"
+            ));
+        }
+        if is_div32(&func.div32, v as ValueId) && !op.is_some_and(is_divmod_op) {
+            return Err(alloc::format!("v{v} is marked a 32-bit division: {inst:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// [`is_div32`] of a division or remainder, not of a slot rewritten since.
 pub(crate) fn is_narrow_div(func: &FunctionSsa, v: ValueId) -> bool {
     matches!(func.insts.get(v as usize),
@@ -421,6 +444,33 @@ mod tests {
 
     fn binop(op: BinOp, lhs: ValueId, rhs: ValueId) -> Inst {
         Inst::Binop { op, lhs, rhs }
+    }
+
+    /// A mark stands only on the form that reads it: a comparison mark on a
+    /// slot since rewritten into a constant, or a division mark on an add,
+    /// is reported.
+    #[test]
+    fn a_mark_stands_only_on_the_form_that_reads_it() {
+        let insts = alloc::vec![
+            Inst::Imm(7),
+            Inst::Imm(9),
+            binop(BinOp::Lt, 0, 1),
+            binop(BinOp::Div, 0, 1),
+            binop(BinOp::Add, 0, 1),
+        ];
+        let mut f = fresh(insts);
+        (f.cmp32, f.div32) = (
+            alloc::vec![false, false, true],
+            alloc::vec![false, false, false, true],
+        );
+        assert_eq!(check_marks(&f), Ok(()));
+        f.insts[2] = Inst::Imm(1);
+        let e = check_marks(&f).unwrap_err();
+        assert!(e.starts_with("v2 is marked a 32-bit comparison"), "{e}");
+        f.insts[2] = binop(BinOp::Lt, 0, 1);
+        f.div32.push(true);
+        let e = check_marks(&f).unwrap_err();
+        assert!(e.starts_with("v4 is marked a 32-bit division"), "{e}");
     }
 
     /// `v3 = op(v1, v2)` over two `int` renormalizations, its result read

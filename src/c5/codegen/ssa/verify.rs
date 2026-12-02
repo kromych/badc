@@ -283,7 +283,7 @@ fn sve_files(f: &FunctionSsa) -> Result<(), String> {
             return Err(format!("block {b} ends reading SVE value v{v}"));
         }
     }
-    Ok(())
+    crate::c5::codegen::passes::narrow::check_marks(f)
 }
 
 /// The SVE kind of each operand of SVE row `op`, by its shape.

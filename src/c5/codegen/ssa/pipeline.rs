@@ -3,7 +3,9 @@
 //! Each level is a list of [`Pass`] entries: a name, which times the pass
 //! and names it in the SSA checks, the condition on the options and the
 //! bodies under which it runs, and its body. `-O0` runs [`O0`]; `-O` runs
-//! [`O`], the target's own list, then [`O_LAST`].
+//! [`O`], the target's own list, then [`O_LAST`]. In debug builds and under
+//! `--verify-ssa`, the SSA checks after each pass hold every pass to what
+//! the next reads, the 32-bit marks included (`narrow::check_marks`).
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;

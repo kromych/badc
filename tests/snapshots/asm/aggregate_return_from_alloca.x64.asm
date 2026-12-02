@@ -211,11 +211,10 @@ Disassembly of section .text:
                	leaq	(%rax,%r13), %rcx
                	movq	%rcx, (%rbx,%rax,8)
                	incq	%rax
-               	nopl	(%rax)
+               	vzeroupper
                	cmpq	%r12, %rax
                	jl	<addr>
                	movq	%rbx, %rdi
-               	vzeroupper
                	callq	<addr>
                	leaq	(%r13,%r12), %rax
                	movq	(%rbx), %rcx
@@ -225,7 +224,6 @@ Disassembly of section .text:
                	popq	%rbx
                	popq	%r12
                	popq	%r13
-               	vzeroupper
                	leave
                	retq
 

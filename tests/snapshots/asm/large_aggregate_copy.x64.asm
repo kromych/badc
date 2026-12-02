@@ -185,6 +185,7 @@ Disassembly of section .text:
                	andq	$0x7f, %rdx
                	movb	%dl, -0x2330(%rbp,%rax)
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x2328, %eax           # imm = 0x2328
                	jl	<addr>
                	movl	$0x4d2, -0x8(%rbp)      # imm = 0x4D2
@@ -197,11 +198,9 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	leave
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	leave
                	retq
 

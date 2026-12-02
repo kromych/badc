@@ -59,6 +59,7 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	<rip>, %r10 # <addr>
                	movl	$0x5, %r11d
                	movq	(%r10,%r11,8), %rax
@@ -66,7 +67,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
@@ -76,7 +76,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
@@ -86,7 +85,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x3, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	leaq	<rip>, %r10 # <addr>
@@ -96,7 +94,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x4, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	leaq	<rip>, %rax # <addr>
@@ -108,7 +105,6 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x5, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	leaq	<rip>, %rax # <addr>
@@ -120,11 +116,9 @@ Disassembly of section .text:
                	je	<addr>
                	movl	$0x6, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq
                	movl	$0x2a, %eax
                	popq	%rbx
-               	vzeroupper
                	leave
                	retq

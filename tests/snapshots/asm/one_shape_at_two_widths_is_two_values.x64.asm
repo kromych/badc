@@ -78,9 +78,9 @@ Disassembly of section .text:
                	movzbq	%r8b, %r8
                	movl	%r8d, (%rcx,%rax,4)
                	incq	%rax
+               	vzeroupper
                	cmpl	%edx, %eax
                	jl	<addr>
-               	vzeroupper
                	retq
 
 <convert_narrow_first>:

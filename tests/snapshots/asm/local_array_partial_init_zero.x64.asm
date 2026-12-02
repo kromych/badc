@@ -38,6 +38,7 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	(%rsp), %rsi
                	movl	(%rsp), %eax
                	movl	0x9c(%rsp), %ecx
@@ -45,7 +46,7 @@ Disassembly of section .text:
                	movl	%eax, 0xa0(%rsp)
                	movl	0xa0(%rsp), %eax
                	leaq	0x38(%rsp), %rdx
-               	vxorps	%ymm14, %ymm14, %ymm14
+               	vxorps	%xmm14, %xmm14, %xmm14
                	vmovups	%ymm14, (%rdx)
                	vmovups	%ymm14, 0x20(%rdx)
                	vmovups	%ymm14, 0x40(%rdx)
@@ -55,6 +56,7 @@ Disassembly of section .text:
                	movl	0x38(%rsp,%rax,4), %edi
                	addq	%rdi, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x19, %eax
                	jl	<addr>
                	movl	$0xa0, %edx
@@ -67,13 +69,14 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rdx, %rax
                	jne	<addr>
+               	vzeroupper
                	movl	(%rsp), %eax
                	movl	0x9c(%rsp), %edx
                	addq	%rdx, %rax
                	movl	%eax, 0xa8(%rsp)
                	movl	0xa8(%rsp), %eax
                	leaq	0x38(%rsp), %rsi
-               	vxorps	%ymm14, %ymm14, %ymm14
+               	vxorps	%xmm14, %xmm14, %xmm14
                	vmovups	%ymm14, (%rsi)
                	vmovups	%ymm14, 0x20(%rsi)
                	vmovups	%ymm14, 0x40(%rsi)
@@ -83,21 +86,19 @@ Disassembly of section .text:
                	movl	0x38(%rsp,%rax,4), %edi
                	addq	%rdi, %rdx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x19, %eax
                	jl	<addr>
                	testl	%ecx, %ecx
                	je	<addr>
                	movl	$0x1, %eax
-               	vzeroupper
                	addq	$0xb8, %rsp
                	retq
                	testl	%edx, %edx
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	addq	$0xb8, %rsp
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	addq	$0xb8, %rsp
                	retq

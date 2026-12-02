@@ -82,6 +82,7 @@ Disassembly of section .text:
                	nopl	(%rax,%rax)
                	cmpl	$0x186a0, %edi          # imm = 0x186A0
                	jl	<addr>
+               	vzeroupper
                	xorl	%eax, %eax
                	movl	$0x186a0, %ecx          # imm = 0x186A0
                	vpxor	%xmm0, %xmm0, %xmm0
@@ -116,11 +117,11 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
+               	vzeroupper
                	xorl	%ecx, %ecx
                	movl	$0x1, %edx
                	cmpq	%rax, %r8
                	movq	%rdx, %rax
                	cmoveq	%rcx, %rax
-               	vzeroupper
                	leave
                	retq

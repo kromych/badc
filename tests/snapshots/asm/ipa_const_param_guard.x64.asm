@@ -605,6 +605,7 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	xorl	%eax, %eax
                	leaq	<rip>, %rcx # <addr>
                	movq	(%rcx,%rax,8), %rsi
@@ -628,25 +629,20 @@ Disassembly of section .text:
                	leaq	0xa(%rdx), %rbx
                	movl	$0x7, %edi
                	movl	$0x3, %esi
-               	vzeroupper
                	callq	<addr>
                	cmpq	%rbx, %rax
                	je	<addr>
                	movl	$0x1, %eax
                	popq	%rbx
-               	vzeroupper
                	retq
                	movl	$0x7, %edi
                	movl	$0x3, %esi
-               	vzeroupper
                	callq	<addr>
                	cmpq	%rbx, %rax
                	je	<addr>
                	movl	$0x2, %eax
                	popq	%rbx
-               	vzeroupper
                	retq
                	xorl	%eax, %eax
                	popq	%rbx
-               	vzeroupper
                	retq

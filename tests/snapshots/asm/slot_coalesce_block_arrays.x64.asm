@@ -36,6 +36,7 @@ Disassembly of section .text:
                	shlq	$0x3, %rdx
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
+               	vzeroupper
                	leaq	(%rdi,%rcx), %r8
                	vmovups	(%r8), %ymm1
                	vpaddq	%ymm1, %ymm0, %ymm0
@@ -53,11 +54,10 @@ Disassembly of section .text:
                	movq	(%rdi,%rax,8), %rdx
                	addq	%rdx, %rcx
                	incq	%rax
-               	nop
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
-               	vzeroupper
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>

@@ -36,6 +36,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
+               	vzeroupper
                	leaq	(%rdi,%rcx), %r9
                	vmovups	(%r9), %ymm1
                	vpaddd	%ymm1, %ymm0, %ymm0
@@ -58,10 +59,10 @@ Disassembly of section .text:
                	movl	(%rdi,%rax,4), %ecx
                	addq	%rcx, %rdx
                	incq	%rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rdx, %rax
-               	vzeroupper
                	retq
 
 <xor_u32>:
@@ -75,6 +76,7 @@ Disassembly of section .text:
                	shlq	$0x2, %r8
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
+               	vzeroupper
                	leaq	(%rdi,%rcx), %r9
                	vmovups	(%r9), %ymm1
                	vpxor	%ymm1, %ymm0, %ymm0
@@ -97,10 +99,10 @@ Disassembly of section .text:
                	movl	(%rdi,%rax,4), %ecx
                	xorq	%rcx, %rdx
                	incq	%rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rdx, %rax
-               	vzeroupper
                	retq
 
 <ordered_row_f64>:
@@ -127,7 +129,7 @@ Disassembly of section .text:
                	movl	$0x1, %r11d
                	vmovd	%r11d, %xmm4
                	vpbroadcastd	%xmm4, %xmm4
-               	vxorps	%ymm0, %ymm0, %ymm0
+               	vxorps	%xmm0, %xmm0, %xmm0
                	leaq	(%rdi,%rcx), %r9
                	vmovups	(%r9), %ymm5
                	vpaddd	%xmm1, %xmm3, %xmm2
@@ -153,6 +155,7 @@ Disassembly of section .text:
                	addsd	%xmm7, %xmm0
                	vpaddd	%xmm6, %xmm1, %xmm1
                	addq	$0x20, %rcx
+               	vzeroupper
                	cmpq	%r8, %rcx
                	jne	<addr>
                	cmpl	%edx, %eax
@@ -176,9 +179,8 @@ Disassembly of section .text:
                	incq	%rax
                	cmpl	%edx, %eax
                	jl	<addr>
-               	vzeroupper
                	retq
-               	vxorps	%ymm0, %ymm0, %ymm0
+               	vxorps	%xmm0, %xmm0, %xmm0
                	jmp	<addr>
 
 <blend_gt_s32>:
@@ -209,6 +211,7 @@ Disassembly of section .text:
                	vmovups	%ymm0, (%rbx)
                	addq	$0x20, %r10
                	movq	0x10(%rsp), %r11
+               	vzeroupper
                	cmpq	%r11, %r10
                	jne	<addr>
                	cmpl	%r9d, %eax
@@ -225,7 +228,6 @@ Disassembly of section .text:
                	jl	<addr>
                	popq	%rbx
                	popq	%r12
-               	vzeroupper
                	addq	$0x18, %rsp
                	retq
 
@@ -276,11 +278,11 @@ Disassembly of section .text:
                	cmovbeq	%r11, %r10
                	movl	%r10d, (%rdi,%rax,4)
                	incq	%rax
+               	vzeroupper
                	cmpl	%r9d, %eax
                	jl	<addr>
                	popq	%rbx
                	popq	%r12
-               	vzeroupper
                	addq	$0x18, %rsp
                	retq
 
@@ -348,9 +350,9 @@ Disassembly of section .text:
                	addq	$0xb, %r8
                	movl	%r8d, (%rdi,%rax,4)
                	incq	%rsi
+               	vzeroupper
                	cmpl	%edx, %esi
                	jl	<addr>
-               	vzeroupper
                	retq
                	movq	%rcx, %rsi
                	jmp	<addr>
@@ -390,10 +392,10 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rdi,%rax)
                	cmoveq	%rdx, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
-               	vzeroupper
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>
@@ -427,10 +429,10 @@ Disassembly of section .text:
                	movzbq	(%rdi,%rax), %rcx
                	addq	%rcx, %rdx
                	incq	%rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rdx, %rax
-               	vzeroupper
                	retq
 
 <horner_deg4_f64>:
@@ -446,7 +448,7 @@ Disassembly of section .text:
                	vbroadcastsd	%xmm0, %ymm6
                	movsd	(%rsi), %xmm0
                	vbroadcastsd	%xmm0, %ymm7
-               	vxorps	%ymm0, %ymm0, %ymm0
+               	vxorps	%xmm0, %xmm0, %xmm0
                	leaq	(%rdi,%rax), %rdx
                	vmovups	(%rdx), %ymm1
                	vmovaps	%ymm3, %ymm2
@@ -540,7 +542,8 @@ Disassembly of section .text:
                	imulq	%rdi, %rsi
                	movl	%esi, 0x8b8(%rsp,%rax,4)
                	movq	%rcx, %rax
-               	nopl	(%rax)
+               	vzeroupper
+               	nop
                	cmpl	$0x44, %eax
                	jl	<addr>
                	leaq	0xad0(%rsp), %rax
@@ -570,20 +573,19 @@ Disassembly of section .text:
                	movq	%r13, %rsi
                	leaq	0x7a8(%rsp), %rdi
                	movl	$0x11, %edx
-               	vzeroupper
                	callq	<addr>
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	%r12d, %eax
                	jne	<addr>
                	movq	%r13, %rsi
                	leaq	0x8b8(%rsp), %rdi
                	movl	$0xcafebabe, %edx       # imm = 0xCAFEBABE
-               	vzeroupper
-               	nopl	(%rax)
                	callq	<addr>
+               	nop
                	cmpl	%ebx, %eax
                	jne	<addr>
                	incq	%r14
+               	vzeroupper
                	cmpl	$0x8, %r14d
                	jl	<addr>
                	xorl	%eax, %eax
@@ -604,7 +606,7 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%ebx, %ebx
                	movl	$0x0, 0xaf8(%rsp)
-               	vxorps	%ymm1, %ymm1, %ymm1
+               	vxorps	%xmm1, %xmm1, %xmm1
                	jmp	<addr>
                	movslq	0xaf8(%rsp), %rax
                	vmovq	0x9c8(%rsp,%rax,8), %xmm0
@@ -632,10 +634,9 @@ Disassembly of section .text:
                	movq	%rbx, %rsi
                	leaq	0x9c8(%rsp), %rdi
                	movl	$0x25, %edx
-               	vzeroupper
                	callq	<addr>
                	movsd	0x28(%rsp), %xmm1
-               	nopl	(%rax)
+               	nopl	(%rax,%rax)
                	ucomisd	%xmm1, %xmm0
                	jp	<addr>
                	jne	<addr>
@@ -669,7 +670,6 @@ Disassembly of section .text:
                	leaq	0x280(%rsp), %rcx
                	leaq	0x318(%rsp), %r8
                	movl	$0x25, %r9d
-               	vzeroupper
                	callq	<addr>
                	leaq	0x3b0(%rsp), %rdi
                	leaq	0x448(%rsp), %rsi
@@ -677,7 +677,6 @@ Disassembly of section .text:
                	leaq	0x578(%rsp), %rcx
                	leaq	0x610(%rsp), %r8
                	movl	$0x25, %r9d
-               	vzeroupper
                	callq	<addr>
                	movl	$0x0, 0xb00(%rsp)
                	jmp	<addr>
@@ -701,7 +700,7 @@ Disassembly of section .text:
                	movl	0x448(%rsp,%rdx,4), %eax
                	movslq	0xb00(%rsp), %rsi
                	movl	0x4e0(%rsp,%rsi,4), %edx
-               	nop
+               	nopl	(%rax)
                	cmpl	%edx, %eax
                	jbe	<addr>
                	movslq	0xb00(%rsp), %rdx
@@ -727,12 +726,10 @@ Disassembly of section .text:
                	movq	%rbx, %rdi
                	xorl	%esi, %esi
                	movl	$0x23, %edx
-               	vzeroupper
                	callq	<addr>
                	leaq	0x158(%rsp), %rdi
                	movq	$-0x9, %rsi
                	movl	$0x1a, %edx
-               	vzeroupper
                	callq	<addr>
                	movl	$0x0, 0xb08(%rsp)
                	jmp	<addr>
@@ -769,6 +766,7 @@ Disassembly of section .text:
                	leaq	(%rdx,%rdx,2), %rdx
                	movq	%rax, %rdi
                	subq	%rdx, %rdi
+               	nop
                	testl	%edi, %edi
                	je	<addr>
                	imulq	$0x24924925, %rax, %rdx # imm = 0x24924925
@@ -776,6 +774,7 @@ Disassembly of section .text:
                	imulq	$0x7, %rdx, %rdx
                	movq	%rax, %rdi
                	subq	%rdx, %rdi
+               	nopl	(%rax)
                	testl	%edi, %edi
                	jne	<addr>
                	movq	%rcx, %rdx
@@ -811,18 +810,19 @@ Disassembly of section .text:
                	jl	<addr>
                	movq	%r13, %rsi
                	leaq	0x60(%rsp), %rdi
-               	vzeroupper
+               	nop
                	callq	<addr>
                	cmpl	%ebx, %eax
                	jne	<addr>
                	movq	%r13, %rsi
                	leaq	0x60(%rsp), %rdi
                	movl	$0x3e8, %edx            # imm = 0x3E8
-               	vzeroupper
                	callq	<addr>
+               	nop
                	cmpq	%r12, %rax
                	jne	<addr>
                	incq	%r14
+               	vzeroupper
                	cmpl	$0x6, %r14d
                	jl	<addr>
                	leaq	0x38(%rsp), %rax
@@ -831,6 +831,7 @@ Disassembly of section .text:
                	vmovups	%ymm14, (%rax)
                	movq	0x20(%rcx), %r10
                	movq	%r10, 0x20(%rax)
+               	vzeroupper
                	movl	$0x100, %ecx            # imm = 0x100
                	leaq	0x6a8(%rsp), %rdx
                	xorl	%eax, %eax
@@ -859,8 +860,9 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	movl	$0x0, 0xb18(%rsp)
-               	vxorps	%ymm1, %ymm1, %ymm1
+               	vxorps	%xmm1, %xmm1, %xmm1
                	jmp	<addr>
                	movslq	0xb18(%rsp), %rcx
                	vmovq	0x6a8(%rsp,%rcx,8), %xmm0
@@ -884,7 +886,6 @@ Disassembly of section .text:
                	movsd	%xmm1, 0x28(%rsp)
                	leaq	0x6a8(%rsp), %rdi
                	leaq	0x38(%rsp), %rsi
-               	vzeroupper
                	callq	<addr>
                	movsd	0x28(%rsp), %xmm1
                	ucomisd	%xmm1, %xmm0
@@ -895,7 +896,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	xorl	%eax, %eax
@@ -903,7 +903,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x33, %eax
@@ -911,7 +910,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x32, %eax
@@ -919,7 +917,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x29, %eax
@@ -927,7 +924,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x28, %eax
@@ -935,7 +931,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x1f, %eax
@@ -943,7 +938,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x1e, %eax
@@ -951,7 +945,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0x14, %eax
@@ -959,7 +952,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0xb, %eax
@@ -967,7 +959,6 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq
                	movl	$0xa, %eax
@@ -975,6 +966,5 @@ Disassembly of section .text:
                	popq	%r12
                	popq	%r13
                	popq	%r14
-               	vzeroupper
                	addq	$0xb08, %rsp            # imm = 0xB08
                	retq

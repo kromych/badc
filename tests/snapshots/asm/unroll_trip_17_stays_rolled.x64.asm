@@ -63,6 +63,7 @@ Disassembly of section .text:
                	jge	<addr>
                	movq	%rax, (%rsi,%rax,8)
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x11, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -77,10 +78,12 @@ Disassembly of section .text:
                	leaq	<rip>, %rdi # <addr>
                	xorl	%ecx, %ecx
                	vpxor	%xmm0, %xmm0, %xmm0
+               	vzeroupper
                	leaq	(%rdi,%rcx), %r8
                	vmovups	(%r8), %ymm1
                	vpaddq	%ymm1, %ymm0, %ymm0
                	addq	$0x20, %rcx
+               	nopl	(%rax)
                	cmpq	%rdx, %rcx
                	jne	<addr>
                	vmovdqa	%xmm0, %xmm1
@@ -94,6 +97,7 @@ Disassembly of section .text:
                	movq	(%rsi,%rax,8), %rdx
                	addq	%rdx, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x11, %eax
                	jl	<addr>
                	xorl	%edx, %edx
@@ -105,7 +109,6 @@ Disassembly of section .text:
                	testl	%eax, %eax
                	sete	%al
                	movzbq	%al, %rax
-               	vzeroupper
                	retq
                	movq	%rcx, %rax
                	jmp	<addr>

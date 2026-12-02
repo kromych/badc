@@ -634,7 +634,7 @@ fn xmm_arg_count(plan: &super::CallPlan) -> u8 {
 /// is a vector that wide in its register (`wide_live`), whose upper bits it
 /// would clear.
 pub(super) fn clear_upper(code: &mut CodeBuf, frame: Frame, wide_live: bool) {
-    if frame.wide_regs && !wide_live {
+    if frame.wide_regs && !wide_live && code.upper_dirty {
         super::encode::emit_vzeroupper(code);
     }
 }

@@ -110,11 +110,11 @@ Disassembly of section .text:
                	andq	$0x1, %rdx
                	addq	%rdx, %rcx
                	incq	%rax
+               	vzeroupper
                	nopl	(%rax)
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
-               	vzeroupper
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>

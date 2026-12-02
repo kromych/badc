@@ -1185,8 +1185,9 @@ mod two_address_tests {
         assert_eq!(*code, want, "{code:02x?}");
     }
 
-    /// In a body holding 256-bit values a zero fill clears the ymm and
-    /// stores it as a copy moves, VEX-encoded. Encodings are clang's.
+    /// In a body holding 256-bit values a zero fill clears the register by
+    /// the 128-bit xor and stores it as a copy moves, VEX-encoded.
+    /// Encodings are clang's.
     #[test]
     fn a_wide_body_zero_fills_with_vex_moves() {
         let target = Target::LinuxX64;
@@ -1203,7 +1204,7 @@ mod two_address_tests {
         let mut code = CodeBuf::default();
         emit_mzero(&mut code, dst, 48, 8, Some(14), false, &alloc, frame).expect("emit_mzero");
         let want = [
-            0xc4, 0x41, 0x0c, 0x57, 0xf6, // vxorps %ymm14, %ymm14, %ymm14
+            0xc4, 0x41, 0x08, 0x57, 0xf6, // vxorps %xmm14, %xmm14, %xmm14
             0xc5, 0x7c, 0x11, 0x37, // vmovups %ymm14, (%rdi)
             0xc5, 0x78, 0x11, 0x77, 0x20, // vmovups %xmm14, 0x20(%rdi)
         ];

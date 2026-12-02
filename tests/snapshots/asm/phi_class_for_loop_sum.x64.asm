@@ -65,9 +65,9 @@ Disassembly of section .text:
                	jge	<addr>
                	addq	%rcx, %rax
                	incq	%rcx
+               	vzeroupper
                	cmpl	%edi, %ecx
                	jl	<addr>
-               	vzeroupper
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>

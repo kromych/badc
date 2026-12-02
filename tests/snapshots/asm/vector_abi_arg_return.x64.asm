@@ -132,11 +132,9 @@ Disassembly of section .text:
                	subq	$0x40, %rsp
                	andq	$-0x20, %rsp
                	movl	$0x1, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	%xmm0, -0x10(%rbp)
                	movl	$0x64, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	-0x10(%rbp), %xmm15
                	vpsubb	%xmm15, %xmm0, %xmm0
@@ -144,7 +142,6 @@ Disassembly of section .text:
                	cmpl	$0x63, %eax
                	je	<addr>
                	movl	$0x1, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -201,7 +198,6 @@ Disassembly of section .text:
                	cmpl	$0x27, %eax
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -247,18 +243,15 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x2, %edi
-               	vzeroupper
                	callq	<addr>
                	vpaddb	%xmm0, %xmm0, %xmm0
                	vpextrb	$0x0, %xmm0, %eax
                	cmpq	$0x4, %rax
                	je	<addr>
                	movl	$0x4, %eax
-               	vzeroupper
                	leave
                	retq
                	vpextrb	$0x1, %xmm0, %eax
@@ -307,7 +300,6 @@ Disassembly of section .text:
                	cmpq	$0x22, %rax
                	jne	<addr>
                	movl	$0x1, %edi
-               	vzeroupper
                	callq	<addr>
                	vpaddb	%xmm0, %xmm0, %xmm1
                	vpaddb	%xmm0, %xmm1, %xmm1
@@ -329,11 +321,9 @@ Disassembly of section .text:
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movl	$0x32, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	%xmm0, -0x10(%rbp)
                	movl	$0xa, %edi
-               	vzeroupper
                	callq	<addr>
                	movups	-0x10(%rbp), %xmm14
                	vpextrb	$0x0, %xmm14, %eax
@@ -347,7 +337,6 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x6, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x20, %ecx
@@ -402,6 +391,7 @@ Disassembly of section .text:
                	movups	%xmm4, (%rdi)
                	vpaddb	%xmm1, %xmm0, %xmm0
                	addq	$0x10, %rax
+               	nop
                	cmpq	%rcx, %rax
                	jne	<addr>
                	vmovups	0x20(%rsp), %ymm0
@@ -413,17 +403,15 @@ Disassembly of section .text:
                	cmpl	$0x45, %edx
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x7, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x5, %eax
-               	vzeroupper
                	leave
                	retq

@@ -63,12 +63,12 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	movss	0x20(%rsp), %xmm0
                	ucomiss	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
                	vmovss	<rip>, %xmm0
@@ -78,10 +78,8 @@ Disassembly of section .text:
                	jp	<addr>
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	addq	$0x108, %rsp            # imm = 0x108
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	addq	$0x108, %rsp            # imm = 0x108
                	retq

@@ -36,6 +36,7 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rdx, %rax
                	jne	<addr>
+               	vzeroupper
                	movzbq	(%rsp), %rax
                	orq	$0x8, %rax
                	movb	%al, (%rsp)
@@ -43,7 +44,6 @@ Disassembly of section .text:
                	testb	$0x10, %al
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	addq	$0x88, %rsp
                	retq
                	andq	$-0x9, %rax
@@ -51,10 +51,8 @@ Disassembly of section .text:
                	testb	$0x8, %al
                	je	<addr>
                	movl	$0x4, %eax
-               	vzeroupper
                	addq	$0x88, %rsp
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	addq	$0x88, %rsp
                	retq

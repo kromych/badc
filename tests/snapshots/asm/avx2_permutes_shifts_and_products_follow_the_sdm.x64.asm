@@ -1032,7 +1032,8 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
-               	nopw	(%rax,%rax)
+               	vzeroupper
+               	nopl	(%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -1058,6 +1059,7 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -1083,6 +1085,7 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -1104,6 +1107,7 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -1130,6 +1134,8 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
+               	vzeroupper
+               	nop
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
@@ -1152,10 +1158,10 @@ Disassembly of section .text:
                	movq	%rdx, %rcx
                	imulq	%rdi, %rcx
                	incq	%rax
+               	nopl	(%rax,%rax)
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movq	%rcx, <rip> # <addr>
-               	vzeroupper
                	leave
                	retq
 
@@ -1185,10 +1191,10 @@ Disassembly of section .text:
                	movabsq	$-0x340d631b7bdddcdb, %rcx # imm = 0xCBF29CE484222325
                	movq	%rcx, (%rdx,%rax,8)
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x15, %eax
                	jl	<addr>
                	xorl	%ebx, %ebx
-               	vzeroupper
                	callq	<addr>
                	incq	%rbx
                	nopw	(%rax,%rax)
@@ -1206,9 +1212,7 @@ Disassembly of section .text:
                	jl	<addr>
                	xorl	%eax, %eax
                	popq	%rbx
-               	vzeroupper
                	retq
                	incq	%rax
                	popq	%rbx
-               	vzeroupper
                	retq

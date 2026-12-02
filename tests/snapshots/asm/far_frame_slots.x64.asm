@@ -178,10 +178,10 @@ Disassembly of section .text:
                	andq	$0xff, %rcx
                	movb	%cl, (%rdi,%rax)
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	vzeroupper
+               	nop
                	cmpq	%rsi, %rax
                	jb	<addr>
-               	vzeroupper
                	retq
 
 <bump>:

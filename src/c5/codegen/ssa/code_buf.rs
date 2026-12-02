@@ -86,6 +86,9 @@ pub(crate) struct CodeBuf {
     /// The x86-64 function being emitted keeps its control transfers off
     /// 32-byte boundaries.
     pub(crate) windows: BranchWindows,
+    /// x86-64: 256-bit code may have run since the last `vzeroupper`, so a
+    /// call or return clears the upper halves first.
+    pub(crate) upper_dirty: bool,
     /// Each instruction's text, when a listing is asked for.
     #[cfg(feature = "listing")]
     listing: Option<alloc::boxed::Box<super::super::listing::Listing>>,

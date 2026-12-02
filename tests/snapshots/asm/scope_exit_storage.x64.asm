@@ -168,6 +168,7 @@ Disassembly of section .text:
                	addq	$0x20, %rax
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	movl	%esi, 0x200(%rdi)
                	movq	%rsi, %rax
                	xorq	$-0x1, %rax
@@ -175,7 +176,6 @@ Disassembly of section .text:
                	movl	<rip>, %eax # <addr>
                	incq	%rax
                	movl	%eax, <rip> # <addr>
-               	vzeroupper
                	retq
 
 <intact>:

@@ -58,6 +58,7 @@ Disassembly of section .text:
                	vpsrldq	$0x8, %xmm0, %xmm1      # xmm1 = xmm0[8,9,10,11,12,13,14,15],zero,zero,zero,zero,zero,zero,zero,zero
                	vpaddq	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %r10
+               	vzeroupper
                	leaq	(%rsp), %rcx
                	xorl	%edx, %edx
                	movq	%rdx, %rax
@@ -170,30 +171,25 @@ Disassembly of section .text:
                	cmpq	%r10, %rdx
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	addq	$0x208, %rsp            # imm = 0x208
                	retq
                	cmpq	$0x0, (%rsp)
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	addq	$0x208, %rsp            # imm = 0x208
                	retq
                	movq	0x1f8(%rsp), %rax
                	cmpq	$0x3f, %rax
                	je	<addr>
                	movl	$0x4, %eax
-               	vzeroupper
                	addq	$0x208, %rsp            # imm = 0x208
                	retq
                	movq	0xb8(%rsp), %rax
                	cmpq	$0x17, %rax
                	je	<addr>
                	movl	$0x5, %eax
-               	vzeroupper
                	addq	$0x208, %rsp            # imm = 0x208
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	addq	$0x208, %rsp            # imm = 0x208
                	retq

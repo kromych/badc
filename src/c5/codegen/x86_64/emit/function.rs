@@ -198,7 +198,7 @@ impl super::ssa::emit_common::EmitBackend for super::ssa::emit_common::X64Backen
     fn fp_reg_load_const(&self, code: &mut CodeBuf, dst: u8, stage: u8, bits: i64, is_f64: bool) {
         if bits == 0 {
             if self.wide_regs {
-                super::encode::emit_vxorps_ymm(code, Reg(dst));
+                super::encode::emit_vxorps_zero(code, Reg(dst));
             } else {
                 emit_xorps(code, Reg(dst), Reg(dst));
             }
@@ -427,6 +427,7 @@ pub(crate) fn emit_function(
             repeat_tests,
             early_exit.as_ref(),
         );
+        let clear_upper = upper_clears(func, alloc, frame.wide_regs, &plan);
         let endbr_targets = if abi.hardening.cf_protection_branch {
             plan.landing_pads(func)
         } else {
@@ -477,6 +478,7 @@ pub(crate) fn emit_function(
             flag_steps: steps,
             plan,
             block_offsets: alloc::vec![0; func.blocks.len()],
+            upper: clear_upper,
             branch_fixups: Vec::new(),
             branch_short: Vec::new(),
             seh_placed: Vec::new(),
@@ -613,6 +615,8 @@ struct FnEmit<'a, 'b> {
     /// passes have to write the same branches.
     plan: super::ssa::block_plan::BlockPlan,
     block_offsets: Vec<usize>,
+    /// Where the upper halves are cleared and may be dirty ([`upper_clears`]).
+    upper: UpperClears,
     branch_fixups: Vec<BranchFixup>,
     /// Per recorded branch, whether the layout pass chose the rel8 form;
     /// empty on the first pass.
@@ -1063,6 +1067,10 @@ impl FnEmit<'_, '_> {
         {
             super::encode::emit_endbr64(self.out.cx.code);
         }
+        self.out.cx.code.upper_dirty = self.upper.dirty_in[block_idx];
+        if self.upper.at_entry[block_idx] {
+            super::encode::emit_vzeroupper(self.out.cx.code);
+        }
         // A direct or library call whose result the block returns lowers as
         // `marshal; epilogue; jmp` in the terminator; see `detect_tail_call`.
         let tail_call = self.tail_calls[block_idx];
@@ -1107,6 +1115,9 @@ impl FnEmit<'_, '_> {
         v: super::super::ir::ValueId,
         tail_call: Option<TailCall<'_>>,
     ) -> Emit {
+        if self.upper.runs_wide.get(v as usize) == Some(&true) {
+            self.out.cx.code.upper_dirty = true;
+        }
         let FnCtx {
             func,
             alloc,
@@ -1195,7 +1206,7 @@ impl FnEmit<'_, '_> {
             let code = &mut *self.out.cx.code;
             if *bits == 0 {
                 if self.fcx.frame.wide_regs {
-                    super::encode::emit_vxorps_ymm(code, Reg(d));
+                    super::encode::emit_vxorps_zero(code, Reg(d));
                 } else {
                     super::encode::emit_xorps(code, Reg(d), Reg(d));
                 }
@@ -3118,5 +3129,106 @@ fn call_save(code: &mut CodeBuf, frame: Frame, s: &super::ssa::reg_alloc::CallSa
         (true, w, false) => {
             materialize_wide(code, w, slot, r, frame);
         }
+    }
+}
+
+/// The blocks that open with `vzeroupper` in a body holding 256-bit values:
+/// those entered from code that may have run a 256-bit instruction since a
+/// clear, with no 256-bit value live into them. The legacy SSE code after a
+/// vector loop then runs with the upper halves clean, which Zen 2 and Intel
+/// cores otherwise merge into each such instruction.
+/// Per block, whether it opens with `vzeroupper` and whether 256-bit code
+/// may have run since a clear when it is entered; per instruction, whether
+/// it runs 256-bit code.
+struct UpperClears {
+    at_entry: Vec<bool>,
+    dirty_in: Vec<bool>,
+    runs_wide: Vec<bool>,
+}
+
+fn upper_clears(
+    func: &FunctionSsa,
+    alloc: &Allocation,
+    wide_regs: bool,
+    plan: &super::ssa::block_plan::BlockPlan,
+) -> UpperClears {
+    use super::super::ir::{BlockId, ValueId};
+    use super::ssa::reg_alloc::VecWidth;
+    let n = func.blocks.len();
+    if !wide_regs {
+        return UpperClears {
+            at_entry: alloc::vec![false; n],
+            dirty_in: alloc::vec![false; n],
+            runs_wide: Vec::new(),
+        };
+    }
+    let wide = |v: ValueId| (alloc.wide.get(v as usize)).is_some_and(|&w| w >= VecWidth::V256);
+    let dirties = |i: usize| {
+        let inst = &func.insts[i];
+        let mut any = wide(i as ValueId);
+        inst.for_each_operand(|o| any |= wide(o));
+        any || match inst {
+            Inst::Simd { op, .. } | Inst::SimdVal { op, .. } => {
+                crate::c5::simd::get(*op).bytes >= 32
+            }
+            Inst::Mzero { .. } | Inst::Mcpy { .. } => true,
+            _ => false,
+        }
+    };
+    let inst_wide: Vec<bool> = (0..func.insts.len()).map(dirties).collect();
+    let runs_wide: Vec<bool> = (func.blocks.iter())
+        .map(|b| b.inst_range.clone().any(|i| inst_wide[i as usize]))
+        .collect();
+    let reads = super::ssa::operands::operands_read(func, &alloc.use_counts);
+    let live = super::ssa::liveness::BlockLiveness::compute_reading(func, &reads);
+    let wide_values: Vec<ValueId> = (0..func.insts.len() as ValueId)
+        .filter(|&v| wide(v))
+        .collect();
+    let wide_in: Vec<bool> = (0..n)
+        .map(|b| wide_values.iter().any(|&v| live.live_in(b as BlockId, v)))
+        .collect();
+    let mut preds = alloc::vec![Vec::new(); n];
+    for (b, blk) in func.blocks.iter().enumerate() {
+        let succs = super::ssa::mem2reg::successors(
+            &blk.terminator,
+            &func.computed_goto_targets,
+            &func.jump_tables,
+        );
+        for s in succs {
+            preds[s as usize].push(b);
+        }
+    }
+    // Dirty on exit: the block runs a 256-bit instruction, or it was entered
+    // dirty and does not clear. Each round only adds dirty edges.
+    let (mut clear, mut dirty_out) = (alloc::vec![false; n], alloc::vec![false; n]);
+    let mut entered_dirty = alloc::vec![false; n];
+    loop {
+        let mut changed = false;
+        for b in 0..n {
+            let dirty_in = preds[b].iter().any(|&p| dirty_out[p]);
+            entered_dirty[b] = dirty_in;
+            let c = dirty_in && !wide_in[b];
+            let out = runs_wide[b] || (dirty_in && !c);
+            changed |= c != clear[b] || out != dirty_out[b];
+            (clear[b], dirty_out[b]) = (c, out);
+        }
+        if !changed {
+            break;
+        }
+    }
+    // A block the plan leaves out stands where its edges land: the clear
+    // goes there, which holds no 256-bit value either.
+    for b in 0..n {
+        let lands = plan.resolve(b as BlockId) as usize;
+        if clear[b] && plan.is_skipped(b) && !wide_in[lands] {
+            clear[lands] = true;
+        }
+        entered_dirty[lands] |= entered_dirty[b];
+    }
+    let dirty_in = (0..n).map(|b| entered_dirty[b] && !clear[b]).collect();
+    UpperClears {
+        at_entry: clear,
+        dirty_in,
+        runs_wide: inst_wide,
     }
 }

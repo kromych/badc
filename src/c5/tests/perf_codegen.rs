@@ -136,6 +136,8 @@ pub(super) struct X64Insn {
     pub(super) disp: i64,
     /// A VEX-encoded instruction (C4 / C5 prefix).
     pub(super) vex: bool,
+    /// Its VEX.L: a 256-bit operation.
+    pub(super) l256: bool,
 }
 
 impl X64Insn {
@@ -207,6 +209,7 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
         let mut op = u16::from(code[i]);
         i += 1;
         let vex = matches!(op, 0xC4 | 0xC5);
+        let mut l256 = false;
         if op == 0x0F {
             op = 0x0F00 | u16::from(code[i]);
             i += 1;
@@ -220,9 +223,11 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
             let (rxb, map, w) = if op == 0xC4 {
                 let (b1, b2) = (code[i], code[i + 1]);
                 i += 2;
+                l256 = b2 & 4 != 0;
                 (!b1 >> 5, b1 & 0x1F, b2 >> 7)
             } else {
                 i += 1;
+                l256 = code[i - 1] & 4 != 0;
                 ((!code[i - 1] >> 5) & 4, 1, 0)
             };
             rex = 0x40 | (w << 3) | (rxb & 7);
@@ -341,6 +346,7 @@ pub(super) fn x64_insns(code: &[u8]) -> Vec<X64Insn> {
             imm,
             disp,
             vex,
+            l256,
         });
     }
     assert_eq!(i, code.len(), "x86-64 walk overran the function");
@@ -7154,6 +7160,40 @@ fn a_borrowed_scratch_is_not_reloaded_to_be_stored_back() {
             "r{r} reloaded from [rsp + {d:#x}] and stored back at {:#x}: {insns:x?}",
             w[0].at
         );
+    }
+}
+
+/// x86-64: the scalar code after a vectorized loop runs with the upper
+/// halves clean. With them dirty, Zen 2 and Intel cores merge them into each
+/// legacy SSE instruction: a run of `movsd` / `addsd` / `mulsd` took 150 ms
+/// against 23 on a Ryzen 7 3700X. In layout order no legacy SSE instruction
+/// follows a 256-bit one without a `vzeroupper` between them.
+#[test]
+fn the_code_after_a_vector_loop_runs_with_the_upper_halves_clean() {
+    const SRC: &str = "double f(double *a, int n, double x) {\n\
+        for (int i = 0; i < n; i++) a[i] *= x;\n\
+        double s = 0.0;\n\
+        for (int i = 0; i < n; i++) s += a[i] / (double)(i + 1);\n\
+        return s;\n}\n";
+    for target in [Target::LinuxX64, Target::WindowsX64] {
+        let insns = x64_insns(&function_bytes(&object_at(SRC, target, true), "f"));
+        assert!(insns.iter().any(|i| i.l256), "{target:?}: no 256-bit loop");
+        let mut dirty = None;
+        for i in &insns {
+            if i.vex && i.op == 0x0F77 {
+                dirty = None;
+            } else if i.l256 {
+                dirty = Some(i.at);
+            } else if let Some(at) = dirty
+                && !i.vex
+                && matches!(i.op, 0x0F10..=0x0F17 | 0x0F28..=0x0F2F | 0x0F51..=0x0F7F)
+            {
+                panic!(
+                    "{target:?}: legacy SSE at {:#x} after the 256-bit {at:#x}",
+                    i.at
+                );
+            }
+        }
     }
 }
 

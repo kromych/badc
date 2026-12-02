@@ -69,18 +69,16 @@ Disassembly of section .text:
                	nopw	(%rax,%rax)
                	cmpq	%rcx, %rax
                	jne	<addr>
+               	vzeroupper
                	movl	$0x5, %edi
                	xorl	%esi, %esi
                	xorl	%edx, %edx
-               	vzeroupper
                	callq	<addr>
                	cmpq	$0x5, %rax
                	je	<addr>
                	movl	$0x1, %eax
-               	vzeroupper
                	popq	%r11
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	popq	%r11
                	retq

@@ -61,10 +61,10 @@ Disassembly of section .text:
                	leaq	0x30(%rsp), %rdi
                	leaq	0x20(%rsp), %rsi
                	leaq	<rip>, %rcx # <addr>
-               	vzeroupper
                	callq	<addr>
                	xorl	%eax, %eax
                	movl	$0x40, %ecx
+               	nop
                	cmpq	$0x40, %rcx
                	jb	<addr>
                	leaq	0x30(%rsp), %rcx
@@ -85,6 +85,7 @@ Disassembly of section .text:
                	leaq	(%rbx,%rax), %rdx
                	vmovups	%ymm0, (%rdx)
                	addq	$0x20, %rax
+               	vzeroupper
                	cmpq	%r12, %rax
                	jne	<addr>
                	movq	%r12, %rax
@@ -103,7 +104,6 @@ Disassembly of section .text:
                	popq	%rbx
                	popq	%r12
                	popq	%r13
-               	vzeroupper
                	addq	$0x60, %rsp
                	retq
 

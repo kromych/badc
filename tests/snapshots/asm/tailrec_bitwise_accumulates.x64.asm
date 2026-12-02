@@ -51,10 +51,11 @@ Disassembly of section .text:
                	callq	<addr>
                	cmpl	$0x12345678, %eax       # imm = 0x12345678
                	je	<addr>
-               	movl	$0x1, %eax
                	vzeroupper
+               	movl	$0x1, %eax
                	addq	$0x18, %rsp
                	retq
+               	vzeroupper
                	movl	$0x5a5a5a5a, %ecx       # imm = 0x5A5A5A5A
                	movl	$0x1, %eax
                	movl	$0x9e3779b9, %edx       # imm = 0x9E3779B9
@@ -67,7 +68,6 @@ Disassembly of section .text:
                	cmpl	$0x290b6a3e, %ecx       # imm = 0x290B6A3E
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	addq	$0x18, %rsp
                	retq
                	movl	$0xffff, %esi           # imm = 0xFFFF
@@ -121,13 +121,12 @@ Disassembly of section .text:
                	vpand	%xmm1, %xmm0, %xmm0
                	vmovq	%xmm0, %rax
                	andq	%rsi, %rax
+               	vzeroupper
                	testl	%eax, %eax
                	je	<addr>
                	movl	$0x3, %eax
-               	vzeroupper
                	addq	$0x18, %rsp
                	retq
                	xorl	%eax, %eax
-               	vzeroupper
                	addq	$0x18, %rsp
                	retq

@@ -91,11 +91,11 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rdi,%rax)
                	cmoveq	%rdx, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x186a0, %eax          # imm = 0x186A0
                	jl	<addr>
                	xorl	%eax, %eax
                	movl	$0x1, %edx
                	cmpl	$0x2578, %ecx           # imm = 0x2578
                	cmovneq	%rdx, %rax
-               	vzeroupper
                	retq

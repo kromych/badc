@@ -1553,7 +1553,7 @@ pub(super) fn emit_mzero(
         _ => emit_mi(code, Mnem::Mov, w as u8, base, off, 0),
     };
     match xmm {
-        Some(x) if vex => super::encode::emit_vxorps_ymm(code, x),
+        Some(x) if vex => super::encode::emit_vxorps_zero(code, x),
         Some(x) => emit_xorps(code, x, x),
         None => {}
     }

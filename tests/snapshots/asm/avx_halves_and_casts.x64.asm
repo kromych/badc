@@ -32,8 +32,8 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	vextracti128	$0x1, %ymm0, %xmm0
                	movups	%xmm0, (%rsp)
-               	movups	(%rax), %xmm0
                	vzeroupper
+               	movups	(%rax), %xmm0
                	addq	$0x28, %rsp
                	retq
                	leaq	0x10(%rsp), %rax
@@ -50,6 +50,7 @@ Disassembly of section .text:
                	leaq	(%rsp), %rax
                	vinserti128	$0x1, %xmm1, %ymm0, %ymm0
                	vmovups	%ymm0, (%rsp)
+               	vzeroupper
                	vmovups	(%rax), %ymm0
                	leave
                	retq
@@ -107,10 +108,11 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x1, %eax
                	vzeroupper
+               	movl	$0x1, %eax
                	leave
                	retq
+               	vzeroupper
                	leaq	(%rsp), %r9
                	movq	%r9, %r10
                	vmovups	(%r10), %ymm0
@@ -121,13 +123,11 @@ Disassembly of section .text:
                	leaq	0x10(%rax), %rsi
                	leaq	-0xb0(%rbp), %rdi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
                	movl	$0x2, %eax
-               	vzeroupper
                	leave
                	retq
                	vmovups	(%rsp), %ymm0
@@ -140,10 +140,11 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x3, %eax
                	vzeroupper
+               	movl	$0x3, %eax
                	leave
                	retq
+               	vzeroupper
                	leaq	(%rsp), %r9
                	leaq	0x20(%rsp), %rax
                	movq	%r9, %r10
@@ -161,18 +162,18 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	-0xb0(%rbp), %rax
                	leaq	0x10(%rax), %rdi
                	leaq	-0xd0(%rbp), %rax
                	leaq	0x10(%rax), %rsi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x4, %eax
                	vzeroupper
+               	movl	$0x4, %eax
                	leave
                	retq
                	leaq	(%rsp), %r9
@@ -192,21 +193,21 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	-0xb0(%rbp), %rax
                	leaq	0x10(%rax), %rdi
                	leaq	-0x100(%rbp), %rsi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x5, %eax
                	vzeroupper
+               	movl	$0x5, %eax
                	leave
                	retq
                	leaq	-0xf0(%rbp), %rax
-               	vxorps	%ymm14, %ymm14, %ymm14
+               	vxorps	%xmm14, %xmm14, %xmm14
                	vmovups	%xmm14, (%rax)
                	movups	0x20(%rsp), %xmm0
                	vmovdqa	%xmm0, %xmm0
@@ -219,17 +220,17 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	-0xb0(%rbp), %rax
                	leaq	0x10(%rax), %rdi
                	leaq	-0xf0(%rbp), %rsi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x6, %eax
                	vzeroupper
+               	movl	$0x6, %eax
                	leave
                	retq
                	vmovups	(%rsp), %ymm0
@@ -245,17 +246,17 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	-0xb0(%rbp), %rax
                	leaq	0x10(%rax), %rdi
                	leaq	-0x100(%rbp), %rsi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x7, %eax
                	vzeroupper
+               	movl	$0x7, %eax
                	leave
                	retq
                	movups	0x20(%rsp), %xmm0
@@ -270,17 +271,17 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	jne	<addr>
+               	vzeroupper
                	leaq	-0xb0(%rbp), %rax
                	leaq	0x10(%rax), %rdi
                	leaq	-0x100(%rbp), %rsi
                	movl	$0x10, %edx
-               	vzeroupper
                	callq	<addr>
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0x8, %eax
                	vzeroupper
+               	movl	$0x8, %eax
                	leave
                	retq
                	movl	-0xd0(%rbp), %eax
@@ -306,7 +307,6 @@ Disassembly of section .text:
                	cmpl	-0x108(%rbp), %eax
                	je	<addr>
                	movl	$0x9, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xbfa00000, -0x30(%rbp) # imm = 0xBFA00000
@@ -335,8 +335,8 @@ Disassembly of section .text:
                	vmovups	-0x128(%rbp), %ymm0
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0xa, %eax
                	vzeroupper
+               	movl	$0xa, %eax
                	leave
                	retq
                	movups	-0xe0(%rbp), %xmm1
@@ -364,8 +364,8 @@ Disassembly of section .text:
                	vmovups	-0x128(%rbp), %ymm0
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0xb, %eax
                	vzeroupper
+               	movl	$0xb, %eax
                	leave
                	retq
                	vmovdqa	%xmm0, %xmm1
@@ -383,8 +383,8 @@ Disassembly of section .text:
                	ucomiss	%xmm2, %xmm3
                	jp	<addr>
                	je	<addr>
-               	movl	$0xc, %eax
                	vzeroupper
+               	movl	$0xc, %eax
                	leave
                	retq
                	vpermilps	$0x1, %xmm1, %xmm3 # xmm3 = xmm1[1,0,0,0]
@@ -438,10 +438,11 @@ Disassembly of section .text:
                	movslq	%eax, %rax
                	testq	%rax, %rax
                	je	<addr>
-               	movl	$0xd, %eax
                	vzeroupper
+               	movl	$0xd, %eax
                	leave
                	retq
+               	vzeroupper
                	leaq	<rip>, %rax
                	vmovups	(%rax), %ymm1
                	vextracti128	$0x1, %ymm1, %xmm0
@@ -454,8 +455,8 @@ Disassembly of section .text:
                	ucomisd	<rip>, %xmm0
                	jp	<addr>
                	je	<addr>
-               	movl	$0xe, %eax
                	vzeroupper
+               	movl	$0xe, %eax
                	leave
                	retq
                	vmovdqa	%xmm1, %xmm0
@@ -482,8 +483,8 @@ Disassembly of section .text:
                	ucomisd	%xmm15, %xmm0
                	jp	<addr>
                	je	<addr>
-               	movl	$0xf, %eax
                	vzeroupper
+               	movl	$0xf, %eax
                	leave
                	retq
                	vzeroupper

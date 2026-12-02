@@ -1673,14 +1673,16 @@ pub(crate) fn emit_vex_0f(code: &mut CodeBuf, reg: Reg, vvvv: Reg, rm: Reg, pp: 
     }
 }
 
-/// `VXORPS ymm, ymm, ymm`: `VEX.256.0F 57 /r`, zeroing the whole register
-/// when both sources are `x`.
-pub(crate) fn emit_vxorps_ymm(code: &mut CodeBuf, x: Reg) {
+/// `VXORPS xmm, xmm, xmm`: `VEX.128.0F 57 /r`, which zeroes the whole
+/// register, bits 255:128 included, and leaves the upper state clean where
+/// the 256-bit form would put a following legacy-SSE instruction behind a
+/// merge on Intel cores.
+pub(crate) fn emit_vxorps_zero(code: &mut CodeBuf, x: Reg) {
     let at = code.len();
-    emit_vex_0f(code, x, x, x, 0, true);
+    emit_vex_0f(code, x, x, x, 0, false);
     emit_byte(code, 0x57);
     emit_byte(code, modrm(0b11, x.lo(), x.lo()));
-    code.describe(at, || format!("vxorps {0}, {0}, {0}", t::vreg(x.0, 32)));
+    code.describe(at, || format!("vxorps {0}, {0}, {0}", t::xmm(x.0)));
 }
 
 /// `VMOVUPS xmm, m128`: `VEX.128.0F 10 /r`.
@@ -1779,6 +1781,7 @@ pub(crate) fn emit_vmovq_xmm_r(code: &mut CodeBuf, xmm: Reg, src: Reg) {
 pub(crate) fn emit_vzeroupper(code: &mut CodeBuf) {
     let at = code.len();
     code.extend_from_slice(&[0xC5, 0xF8, 0x77]);
+    code.upper_dirty = false;
     code.describe(at, || String::from("vzeroupper"));
 }
 

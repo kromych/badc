@@ -330,6 +330,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
                	cmpl	$0x20, %eax
                	jl	<addr>
                	movss	0x20(%rsp), %xmm1
@@ -448,7 +449,7 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nop
+               	vzeroupper
                	cmpl	$0x10, %eax
                	jl	<addr>
                	leaq	0x20(%rsp), %rax
@@ -469,6 +470,8 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
+               	vzeroupper
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	vdivpd	%xmm4, %xmm0, %xmm1
@@ -510,10 +513,11 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	0x40(%rsp,%rax), %rsi
                	movzbq	(%rsp,%rax), %rdi
+               	nopw	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax,%rax)
+               	vzeroupper
                	cmpl	$0x10, %eax
                	jl	<addr>
                	movss	0x20(%rsp), %xmm1
@@ -540,7 +544,6 @@ Disassembly of section .text:
                	xorl	%eax, %eax
                	movzbq	(%rsp,%rax), %rsi
                	movzbq	-0x10(%rbp,%rax), %rdi
-               	nopl	(%rax,%rax)
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
@@ -550,7 +553,6 @@ Disassembly of section .text:
                	cmpl	$0x80, %eax
                	je	<addr>
                	movl	$0x14, %eax
-               	vzeroupper
                	leave
                	retq
                	vmovapd	%xmm0, %xmm1
@@ -605,7 +607,6 @@ Disassembly of section .text:
                	vfmsub231ss	<rip>, %xmm1, %xmm0 # xmm0 = (xmm1 * mem) - xmm0
                	vmovss	%xmm0, -0x10(%rbp,%rax,4)
                	incq	%rax
-               	nopl	(%rax,%rax)
                	cmpl	$0x4, %eax
                	jl	<addr>
                	xorl	%eax, %eax
@@ -614,94 +615,81 @@ Disassembly of section .text:
                	cmpl	%edi, %esi
                	jne	<addr>
                	incq	%rax
-               	nopl	(%rax)
+               	nopw	(%rax,%rax)
                	cmpl	$0x10, %eax
                	jl	<addr>
                	xorl	%eax, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x16, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x15, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x13, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x12, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x11, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0x10, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xf, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xe, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xd, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xc, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xb, %eax
-               	vzeroupper
                	leave
                	retq
                	movl	$0xa, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x9, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x8, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x7, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x6, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x5, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x4, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x3, %eax
-               	vzeroupper
                	leave
                	retq
+               	vzeroupper
                	movl	$0x2, %eax
-               	vzeroupper
                	leave
                	retq
-               	movl	$0x1, %eax
                	vzeroupper
+               	movl	$0x1, %eax
                	leave
                	retq

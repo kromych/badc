@@ -60,10 +60,10 @@ Disassembly of section .text:
                	cmpb	$0x0, (%rdi,%rax)
                	cmoveq	%rdx, %rcx
                	incq	%rax
+               	vzeroupper
                	cmpl	%esi, %eax
                	jl	<addr>
                	movq	%rcx, %rax
-               	vzeroupper
                	retq
                	movq	%rax, %rcx
                	jmp	<addr>

@@ -359,14 +359,16 @@ impl<'a> LdsLinker<'a> {
                 }
             }
         }
-        // Named roots: the entry point, `-u`, and every symbol the
-        // dynamic table exports.
+        // Named roots: the entry point (`_start` by default for non-shared
+        // links, matching `finish()`), `-u`, and every symbol the dynamic
+        // table exports.
         let mut roots: Vec<String> = self.opts.undefined.clone();
         if let Some(e) = self
             .opts
             .entry_override
             .clone()
             .or_else(|| self.script.entry().map(String::from))
+            .or_else(|| (!self.opts.shared).then(|| String::from("_start")))
         {
             roots.push(e);
         }

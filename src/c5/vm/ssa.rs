@@ -346,7 +346,7 @@ impl Memory {
         if addr < self.data_end {
             return Ok(());
         }
-        if (self.stack_base..self.heap_base).contains(&addr) {
+        if (self.data_end..self.heap_base).contains(&addr) {
             return Ok(());
         }
         if let Some(at) = self.allocation_below(addr) {
@@ -1888,6 +1888,7 @@ struct CoroState<'a> {
     stack_base: usize,
     stack_top: usize,
     stack_limit: usize,
+    is_root: bool,
 }
 
 #[derive(Default)]
@@ -1970,12 +1971,27 @@ fn run_coro_entry<'a, H: Host>(
     entry_idx: usize,
     args: &[i64],
 ) -> Result<i64, C5Error> {
+    let orig_stack = (mem.stack_base, mem.stack_top, mem.stack_limit);
+    let res = run_coro_entry_inner(prog, mem, host, rt, entry_idx, args);
+    (mem.stack_base, mem.stack_top, mem.stack_limit) = orig_stack;
+    res
+}
+
+fn run_coro_entry_inner<'a, H: Host>(
+    prog: &Program<'a>,
+    mem: &mut Memory,
+    host: &mut H,
+    rt: &mut CoroRuntime<'a>,
+    entry_idx: usize,
+    args: &[i64],
+) -> Result<i64, C5Error> {
     let entry_cf = push_coro_frame(prog, mem, CallLink::entry(entry_idx), args, &[])?;
     let mut active = CoroState {
         frames: alloc::vec![entry_cf],
         stack_base: mem.stack_base,
         stack_top: mem.stack_top,
         stack_limit: mem.stack_limit,
+        is_root: true,
     };
     let mut phi_updates: Vec<(u32, i64)> = Vec::new();
     'outer: loop {
@@ -2013,6 +2029,15 @@ fn run_coro_entry<'a, H: Host>(
         let block_len = (block_range.end - block_range.start) as usize;
         while cf.inst_pos < block_len {
             let v = block_range.start + cf.inst_pos as u32;
+            #[cfg(feature = "std")]
+            if prog.trace {
+                let inst = &cf.frame.func.insts[v as usize];
+                std::eprintln!(
+                    "{} b{} v{v} {inst:?}",
+                    cf.frame.func.name,
+                    cf.frame.block_idx
+                );
+            }
             match &cf.frame.func.insts[v as usize] {
                 Inst::Call {
                     target_pc, call, ..
@@ -2080,19 +2105,32 @@ fn run_coro_entry<'a, H: Host>(
                         ));
                     }
                     let ctx_ptr = cf.frame.regs[args[0] as usize] as usize;
+                    if ctx_ptr == 0 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroInit null context pointer".to_string(),
+                        ));
+                    }
                     let entry_raw = cf.frame.regs[args[1] as usize];
                     let work_size = (cf.frame.regs[args[3] as usize] as usize).max(65_536);
                     let callee = function_at(prog, entry_raw)?;
-                    let sbase = mem.heap_alloc(work_size as u64);
-                    if sbase == 0 {
-                        return Err(C5Error::Runtime(
-                            "vm_ssa: CoroInit out of heap memory for stack".to_string(),
-                        ));
-                    }
+                    let (sbase, slimit) = match rt.coros.remove(&ctx_ptr) {
+                        Some(old) if old.stack_limit - old.stack_base >= work_size => {
+                            (old.stack_base, old.stack_limit)
+                        }
+                        _ => {
+                            let base = mem.heap_alloc(work_size as u64);
+                            if base == 0 {
+                                return Err(C5Error::Runtime(
+                                    "vm_ssa: CoroInit out of heap memory for stack".to_string(),
+                                ));
+                            }
+                            (base, base + work_size)
+                        }
+                    };
                     let saved = (mem.stack_base, mem.stack_top, mem.stack_limit);
                     mem.stack_base = sbase;
                     mem.stack_top = sbase;
-                    mem.stack_limit = sbase + work_size;
+                    mem.stack_limit = slimit;
                     let init_cf = push_coro_frame(prog, mem, CallLink::entry(callee), &[], &[]);
                     let new_top = mem.stack_top;
                     (mem.stack_base, mem.stack_top, mem.stack_limit) = saved;
@@ -2103,7 +2141,8 @@ fn run_coro_entry<'a, H: Host>(
                             frames: alloc::vec![init_cf],
                             stack_base: sbase,
                             stack_top: new_top,
-                            stack_limit: sbase + work_size,
+                            stack_limit: slimit,
+                            is_root: false,
                         },
                     );
                     cf.inst_pos += 1;
@@ -2119,6 +2158,11 @@ fn run_coro_entry<'a, H: Host>(
                     }
                     let from_ctx = cf.frame.regs[args[0] as usize] as usize;
                     let to_ctx = cf.frame.regs[args[1] as usize] as usize;
+                    if from_ctx == 0 || to_ctx == 0 {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: CoroSwitch null context pointer".to_string(),
+                        ));
+                    }
                     cf.inst_pos += 1;
                     if from_ctx != to_ctx {
                         active.stack_base = mem.stack_base;
@@ -2156,6 +2200,11 @@ fn run_coro_entry<'a, H: Host>(
                 mem.release_frame(sb);
                 active.frames.pop();
                 if active.frames.is_empty() {
+                    if !active.is_root {
+                        return Err(C5Error::Runtime(
+                            "vm_ssa: coroutine returned past its bottom frame".to_string(),
+                        ));
+                    }
                     return Ok(r);
                 }
                 let caller = active.frames.last_mut().unwrap();

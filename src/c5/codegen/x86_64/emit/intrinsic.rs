@@ -807,7 +807,7 @@ pub(super) fn emit_intrinsic(
         I::SetjmpAArch64 | I::LongjmpAArch64 => {
             fail("intrinsic: AArch64 setjmp / longjmp on non-AArch64 target")
         }
-        I::CoroInit => emit_coro_init(code, args, alloc, frame),
+        I::CoroInit => emit_coro_init(code, args, alloc, frame, abi),
         I::CoroSwitch => emit_coro_switch(code, args, alloc, frame, abi),
         // fma / fmaf lower to Inst::Fma at the call site.
         I::Fma | I::Fmaf => fail("intrinsic: fma / fmaf lower to Inst::Fma, not Inst::Intrinsic"),
@@ -3297,7 +3297,13 @@ fn emit_vec_insert_gpr(
 
 /// Initialize a 256-byte x86-64 coroutine context at `args[0]` (`ctx`)
 /// pointing at `args[1]` (`entry_fn`) with stack inside `[args[2], args[2] + args[3])`.
-fn emit_coro_init(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
+fn emit_coro_init(
+    code: &mut CodeBuf,
+    args: &[u32],
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Emit {
     if args.len() != 4 {
         return fail("CoroInit: expected 4 args");
     }
@@ -3329,6 +3335,11 @@ fn emit_coro_init(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: F
     emit_mov_r_imm64(code, t0, 0);
     for off in [0i32, 8, 16, 24, 32, 40, 64, 72] {
         emit_mov_mem_r(code, t1, off, t0);
+    }
+    if abi.shadow_space > 0 {
+        for off in (80i32..240).step_by(8) {
+            emit_mov_mem_r(code, t1, off, t0);
+        }
     }
     let Some(entry_r) = materialize_int(code, place_of(alloc, args[1]), S0, frame) else {
         return fail("CoroInit: entry not int reg / spill");
@@ -3407,6 +3418,9 @@ fn emit_coro_switch(
     emit_mov_r_mem(code, tmp, t1, 56);
     super::encode::emit_jmp_r(code, tmp);
     let end = code.len();
+    if abi.hardening.cf_protection_branch {
+        super::encode::emit_endbr64(code);
+    }
     let disp = (end - lea_end) as i32;
     code[lea_at + 3..lea_at + 7].copy_from_slice(&disp.to_le_bytes());
     code.note_branch();

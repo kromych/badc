@@ -79,7 +79,7 @@ pub(super) fn emit_intrinsic(
         I::SetjmpAArch64 => emit_setjmp(code, args, dst, alloc, frame, scratch),
         I::LongjmpAArch64 => emit_longjmp(code, args, alloc, frame, scratch),
         I::CoroInit => emit_coro_init(code, args, alloc, frame),
-        I::CoroSwitch => emit_coro_switch(code, args, alloc, frame),
+        I::CoroSwitch => emit_coro_switch(code, args, alloc, frame, abi),
         // fma / fmaf lower to Inst::Fma at the call site, so they never
         // reach the Inst::Intrinsic dispatch.
         I::Fma | I::Fmaf => fail("intrinsic: fma / fmaf lower to Inst::Fma, not Inst::Intrinsic"),
@@ -533,7 +533,13 @@ fn emit_coro_init(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: F
 
 /// Switch from coroutine context `args[0]` (`from_ctx`) to `args[1]` (`to_ctx`).
 /// Saves/restores x19..x30, sp, resume pc, and d8..d15; leaves x18 untouched.
-fn emit_coro_switch(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame: Frame) -> Emit {
+fn emit_coro_switch(
+    code: &mut CodeBuf,
+    args: &[u32],
+    alloc: &Allocation,
+    frame: Frame,
+    abi: super::Abi,
+) -> Emit {
     if args.len() != 2 {
         return fail("CoroSwitch: expected 2 args");
     }
@@ -549,7 +555,7 @@ fn emit_coro_switch(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame:
     if to_r.0 != 17 {
         emit_mov_reg(code, Reg(17), to_r);
     }
-    let [tmp0, tmp1] = borrow_regs::<2>(&[], frame.fixed_regs, "`coro_switch`")?;
+    let [tmp0] = borrow_regs::<1>(&[], frame.fixed_regs, "`coro_switch`")?;
     for i in 0..10u8 {
         emit(code, enc_str_imm(Reg(19 + i), Reg(16), u32::from(i) * 8));
     }
@@ -571,12 +577,17 @@ fn emit_coro_switch(code: &mut CodeBuf, args: &[u32], alloc: &Allocation, frame:
     emit(code, enc_ldr_imm(Reg(30), Reg(17), 88));
     emit(code, enc_ldr_imm(tmp0, Reg(17), 96));
     emit(code, enc_add_imm(Reg(31), tmp0, 0));
-    emit(code, enc_ldr_imm(tmp1, Reg(17), 104));
+    // Branch through x16 so BTI-enabled targets accept both `bti c` (fresh
+    // coroutine entry) and `bti j` (resume landing pad below).
+    emit(code, enc_ldr_imm(Reg(16), Reg(17), 104));
     for i in 0..8u8 {
         emit(code, enc_ldr_d_imm(8 + i, Reg(17), 112 + u32::from(i) * 8));
     }
-    emit(code, enc_br(tmp1));
+    emit(code, enc_br(Reg(16)));
     let end_at = code.len();
+    if abi.hardening.bti {
+        emit(code, super::encode::BTI_J);
+    }
     super::encode::patch(
         code,
         adr_at,

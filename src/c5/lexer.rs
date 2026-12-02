@@ -2999,14 +2999,12 @@ const KEYWORDS: &[(&str, Token)] = &[
     // C11 _Noreturn (6.7.4): the function never returns to its
     // caller. Recorded on the function symbol so the reachability
     // analysis treats a call to it as not reaching its continuation.
-    // `noreturn` is the <stdnoreturn.h> macro spelling, recognized
-    // under the same token so source using the keyword without the
-    // header still parses.
+    // `noreturn` comes from <stdnoreturn.h> (`#define noreturn _Noreturn`),
+    // so it must stay an ordinary identifier when that header is not included.
     ("asm", Token::Asm),
     ("__asm__", Token::Asm),
     ("__asm", Token::Asm),
     ("_Noreturn", Token::Noreturn),
-    ("noreturn", Token::Noreturn),
     // typedef -- drives the parser's type-alias registration.
     ("typedef", Token::Typedef),
     // union -- like struct, but all members share offset 0 and

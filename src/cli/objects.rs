@@ -416,6 +416,6 @@ fn build_archive_inner(
 /// statically -- and keep such storage in `.rodata`: an explicit
 /// `-fno-pic` / `-fno-pie`, and the kernel code model, which by
 /// definition names a static link at fixed addresses.
-fn pic_link_default(cli: &Cli) -> bool {
+pub(crate) fn pic_link_default(cli: &Cli) -> bool {
     !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel
 }

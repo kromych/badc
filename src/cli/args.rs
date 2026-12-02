@@ -850,6 +850,26 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         )
     };
     #[cfg(feature = "modula2")]
+    let is_non_m2_input_ext = |a: &str| {
+        matches!(
+            std::path::Path::new(a).extension().and_then(|s| s.to_str()),
+            Some(
+                "c" | "i"
+                    | "s"
+                    | "S"
+                    | "sx"
+                    | "o"
+                    | "obj"
+                    | "a"
+                    | "lib"
+                    | "so"
+                    | "dylib"
+                    | "tbd"
+                    | "dll"
+            )
+        )
+    };
+    #[cfg(feature = "modula2")]
     let has_m2_input = {
         let before_dd: Vec<&str> = argv
             .iter()
@@ -857,12 +877,99 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
             .map(String::as_str)
             .take_while(|&a| a != "--")
             .collect();
-        before_dd
-            .iter()
-            .any(|&a| is_m2_arg(a) || a.strip_prefix("-x").is_some_and(is_m2_lang))
-            || before_dd
-                .windows(2)
-                .any(|w| w[0] == "-x" && is_m2_lang(w[1]))
+        let mut x_is_m2: Option<bool> = None;
+        let mut saw_positional = false;
+        let mut found = false;
+        let mut idx = 0usize;
+        while idx < before_dd.len() {
+            let a = before_dd[idx];
+            if a == "-x" {
+                if saw_positional {
+                    break;
+                }
+                if let Some(&lang) = before_dd.get(idx + 1) {
+                    x_is_m2 = if lang == "none" {
+                        None
+                    } else {
+                        Some(is_m2_lang(lang))
+                    };
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            if let Some(lang) = a.strip_prefix("-x") {
+                if saw_positional {
+                    break;
+                }
+                x_is_m2 = if lang == "none" {
+                    None
+                } else {
+                    Some(is_m2_lang(lang))
+                };
+                idx += 1;
+                continue;
+            }
+            if a.starts_with('-') && a != "-" {
+                let is_link = linker_group(a) || a.starts_with("-l") || a.starts_with("-L");
+                if saw_positional && !is_link {
+                    break;
+                }
+                if matches!(
+                    a,
+                    "-o" | "-I"
+                        | "-isystem"
+                        | "-idirafter"
+                        | "-iquote"
+                        | "-include"
+                        | "-imacros"
+                        | "-D"
+                        | "-U"
+                        | "-L"
+                        | "-l"
+                        | "-u"
+                        | "-T"
+                        | "-e"
+                        | "-MF"
+                        | "-MT"
+                        | "-MQ"
+                        | "--target"
+                        | "--sysroot"
+                        | "-Xlinker"
+                ) {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+                continue;
+            }
+            match x_is_m2 {
+                Some(true) => {
+                    found = true;
+                    break;
+                }
+                Some(false) => {
+                    saw_positional = true;
+                }
+                None => {
+                    let is_m2 = if saw_positional {
+                        is_m2_arg(a) && super::m2::is_modula2_source_file(a)
+                    } else {
+                        is_m2_arg(a)
+                    };
+                    if is_m2 {
+                        found = true;
+                        break;
+                    }
+                    if !is_non_m2_input_ext(a) && a != "-" {
+                        break;
+                    }
+                    saw_positional = true;
+                }
+            }
+            idx += 1;
+        }
+        found
     };
     let mut iter = argv.into_iter().peekable();
     p.positional.push(iter.next().unwrap_or_default());
@@ -872,36 +979,14 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
         #[cfg(feature = "modula2")]
         let more_m2_input = has_m2_input && {
-            let seen_m2 =
-                p.positional.iter().skip(1).any(|a| {
-                    is_m2_arg(a) || p.front.languages.get(a).is_some_and(|k| k.is_modula2())
-                });
             let is_link_flag = matches!(p.mode, Some((Mode::Jit, _)))
                 && (linker_group(&arg)
                     || (arg.starts_with("-l") && (arg.len() > 2 || iter.peek().is_some()))
                     || (arg.starts_with("-L") && (arg.len() > 2 || iter.peek().is_some())));
             let is_input_file = !arg.starts_with('-')
-                && (is_m2_arg(&arg)
-                    || matches!(
-                        std::path::Path::new(&arg)
-                            .extension()
-                            .and_then(|s| s.to_str()),
-                        Some(
-                            "c" | "i"
-                                | "s"
-                                | "S"
-                                | "sx"
-                                | "o"
-                                | "obj"
-                                | "a"
-                                | "lib"
-                                | "so"
-                                | "dylib"
-                                | "tbd"
-                                | "dll"
-                        )
-                    ));
-            !seen_m2 || is_link_flag || is_input_file
+                && ((p.language.is_none_or(|k| k.is_modula2()) && is_m2_arg(&arg))
+                    || is_non_m2_input_ext(&arg));
+            is_link_flag || is_input_file
         };
         #[cfg(not(feature = "modula2"))]
         let more_m2_input = false;

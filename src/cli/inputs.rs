@@ -510,10 +510,12 @@ impl Inputs {
         let takes_prog_args = matches!(cli.mode, Mode::Jit | Mode::Interp);
         #[cfg(feature = "modula2")]
         let m2_jit_links = cli.mode == Mode::Jit
-            && cli.positional[..inputs_end]
-                .iter()
-                .skip(1)
-                .any(|a| cli.front.source_kind(a).is_modula2());
+            && cli.positional[..inputs_end].iter().skip(1).any(|a| {
+                cli.front
+                    .languages
+                    .get(a)
+                    .map_or_else(|| super::m2::is_modula2_path(a), |k| k.is_modula2())
+            });
         #[cfg(not(feature = "modula2"))]
         let m2_jit_links = false;
         let mut markers = cli.link.markers.iter().peekable();

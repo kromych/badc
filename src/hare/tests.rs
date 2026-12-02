@@ -1112,3 +1112,148 @@ export fn f(buf: []int) void = {
     let upstream_compat = "export fn f() void = { const x = 1; x += 2; };";
     assert!(check_with(upstream_compat, false).is_ok());
 }
+
+#[test]
+fn executes_aggregate_vaarg_and_verifies_cross_target_descriptors() {
+    use crate::c5::op::VaArgDesc;
+    use crate::{OutputKind, emit_native_with_options};
+
+    let src = r#"
+type pair_i64 = struct { a: i64, b: i64 };
+type mixed_if = struct { a: i64, b: f64 };
+type hfa2_f32 = struct { x: f32, y: f32 };
+type hfa3_f64 = struct { x: f64, y: f64, z: f64 };
+type big_agg = struct { a: i64, b: i64, c: i64, d: i64 };
+
+fn consume(tag: int, ...) i64 = {
+    let ap = vastart();
+    defer vaend(ap);
+    let p = vaarg(ap, pair_i64);
+    let m = vaarg(ap, mixed_if);
+    let h2 = vaarg(ap, hfa2_f32);
+    let h3 = vaarg(ap, hfa3_f64);
+    let s = vaarg(ap, str);
+    let b = vaarg(ap, big_agg);
+    let sum: i64 = (tag: i64)
+        + p.a + p.b
+        + m.a + (m.b: i64)
+        + (h2.x: i64) + (h2.y: i64)
+        + (h3.x: i64) + (h3.y: i64) + (h3.z: i64)
+        + (len(s): i64)
+        + b.a + b.b + b.c + b.d;
+    return sum;
+};
+
+export fn test_main() int = {
+    let total = consume(
+        1,
+        pair_i64 { a = 2, b = 3 },
+        mixed_if { a = 4, b = 5.0 },
+        hfa2_f32 { x = 6.0f32, y = 7.0f32 },
+        hfa3_f64 { x = 8.0, y = 9.0, z = 10.0 },
+        "hello",
+        big_agg { a = 11, b = 12, c = 13, d = 14 },
+    );
+    // 1 + 2+3 + 4+5 + 6+7 + 8+9+10 + 5 + 11+12+13+14 = 110
+    return total: int;
+};
+
+export fn main() void = { _ = test_main(); };
+"#;
+    // 1. Execute in VM and native JIT at -O0 and -O on host.
+    run_vm_and_jit(src, 110);
+
+    // 2. Verify exact VaArgDesc classification on all 5 targets AND native object emission.
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let (hir, _) = parse_and_check(&[("va.ha", src)], opts).expect("check va");
+        let find_ty = |name: &str| {
+            hir.symbols
+                .iter()
+                .find_map(|s| match s.kind {
+                    super::hir::SymKind::Type(tid)
+                        if s.ident.0.last().map(String::as_str) == Some(name) =>
+                    {
+                        Some(tid)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mixed_ty = find_ty("mixed_if");
+        let hfa2_ty = find_ty("hfa2_f32");
+        let hfa3_ty = find_ty("hfa3_f64");
+        let big_ty = find_ty("big_agg");
+        let (d_mixed, tmp_mixed) =
+            super::lower::abi::build_va_arg_desc(&hir.types, target, mixed_ty);
+        let (d_hfa2, tmp_hfa2) = super::lower::abi::build_va_arg_desc(&hir.types, target, hfa2_ty);
+        let (d_hfa3, tmp_hfa3) = super::lower::abi::build_va_arg_desc(&hir.types, target, hfa3_ty);
+        let (d_big, _) = super::lower::abi::build_va_arg_desc(&hir.types, target, big_ty);
+
+        match target {
+            Target::LinuxX64 => {
+                assert_eq!(d_mixed.kind, VaArgDesc::EIGHTBYTES);
+                assert!(tmp_mixed);
+                assert_eq!(
+                    d_mixed.eightbytes,
+                    VaArgDesc::EB_INTEGER | (VaArgDesc::EB_SSE << 2)
+                );
+                assert_eq!(d_hfa2.kind, VaArgDesc::FLOAT);
+                assert!(!tmp_hfa2);
+                assert_eq!(d_hfa3.kind, VaArgDesc::MEMORY);
+                assert_eq!(d_big.kind, VaArgDesc::MEMORY);
+                assert!(!d_big.by_ref);
+            }
+            Target::LinuxAarch64 => {
+                assert_eq!(d_mixed.kind, VaArgDesc::INT);
+                assert!(!d_mixed.by_ref);
+                assert_eq!(d_hfa2.kind, VaArgDesc::HOMOGENEOUS);
+                assert_eq!(d_hfa2.elements, 2);
+                assert!(tmp_hfa2);
+                assert_eq!(d_hfa3.kind, VaArgDesc::HOMOGENEOUS);
+                assert_eq!(d_hfa3.elements, 3);
+                assert!(tmp_hfa3);
+                assert!(d_big.by_ref);
+            }
+            Target::MacOSAarch64 => {
+                assert!(!d_hfa3.by_ref);
+                assert!(!tmp_hfa3);
+                assert!(d_big.by_ref);
+            }
+            Target::WindowsX64 => {
+                assert!(d_mixed.by_ref);
+                assert!(!d_hfa2.by_ref);
+                assert!(d_hfa3.by_ref);
+                assert!(d_big.by_ref);
+            }
+            Target::WindowsAarch64 => {
+                assert!(!d_mixed.by_ref);
+                assert!(d_hfa3.by_ref);
+                assert!(d_big.by_ref);
+            }
+        }
+
+        let prog = super::lower::lower_unit(&hir, target);
+        for opt in [false, true] {
+            let bytes = emit_native_with_options(
+                &prog,
+                target,
+                NativeOptions {
+                    optimize: opt,
+                    verify_ssa: true,
+                    output_kind: OutputKind::Relocatable,
+                    ..NativeOptions::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("emit vaarg {target:?} opt={opt}: {e}"));
+            assert!(!bytes.is_empty());
+        }
+    }
+}

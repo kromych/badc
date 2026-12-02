@@ -7,7 +7,7 @@ use crate::c5::codegen::CallConv;
 use crate::c5::ir::{
     ArgWidths, BinOp as SsaBinOp, FpCastKind, FpMask, LoadKind, StoreKind, ValueId,
 };
-use crate::c5::op::{Intrinsic, VaArgDesc};
+use crate::c5::op::Intrinsic;
 
 use super::super::ast::{AllocKind, BinOp, CastKind, PrimType, UnOp, Variadism};
 use super::super::error::Loc;
@@ -1493,7 +1493,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let var_int_only = is_c_var && abi_row.abi().variadic_int_only;
 
         for (ev, aty, is_var_tail) in eval_args {
-            let pabi = abi::classify_param_abi(self.ts(), self.target, aty);
+            let pabi = abi::classify_param_abi_variadic(self.ts(), self.target, aty, is_var_tail);
             if matches!(pabi, ParamAbi::ZeroSized) {
                 continue;
             }
@@ -1518,7 +1518,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         }
                         widths.set(pos, 8);
                     } else {
-                        if is_fp && !var_int_only {
+                        if is_fp && !(is_var_tail && var_int_only) {
                             fp_mask.set(pos);
                         }
                         widths.set(pos, u32::from(width));
@@ -2186,27 +2186,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         if abi::is_zero_sized(self.ts(), ty) {
             return EvalVal::Void;
         }
-        let sz = self.ts().size_of(ty) as u32;
-        let al = (self.ts().align_of(ty).max(8)) as u32;
-        let is_agg = abi::is_aggregate(self.ts(), ty);
-        let desc = VaArgDesc {
-            size: sz,
-            kind: if abi::is_float(self.ts(), ty) {
-                VaArgDesc::FLOAT
-            } else {
-                VaArgDesc::INT
-            },
-            align: al.clamp(8, 16),
-            by_ref: is_agg && sz > 16,
-            elements: 0,
-            eightbytes: 0,
-        };
+        let (desc, needs_temp) = abi::build_va_arg_desc(self.ts(), self.target, ty);
         let packed = self.b.imm(desc.pack());
-        let res = self
-            .b
-            .intrinsic(Intrinsic::VaArg as i64, vec![ap_addr, packed]);
-        // `Intrinsic::VaArg` returns a pointer to the argument slot; load scalar or
-        // return address for aggregates.
+        let mut args = vec![ap_addr, packed];
+        if needs_temp {
+            let sz = self.ts().size_of(ty).max(1) as i64;
+            let al = self.ts().align_of(ty).max(1) as i64;
+            let tmp = self.b.alloc_synthetic_struct(sz, al);
+            args.push(self.b.local_addr(tmp));
+        }
+        let res = self.b.intrinsic(Intrinsic::VaArg as i64, args);
+        // `Intrinsic::VaArg` returns a pointer to the argument slot (or the
+        // composed temporary for `HOMOGENEOUS`/`EIGHTBYTES`, or the dereferenced
+        // copy for `by_ref`); load scalar or return address for aggregates.
         self.read_val_from_addr(res, ty)
     }
 

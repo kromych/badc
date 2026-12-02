@@ -29,6 +29,11 @@ pub struct CheckOptions {
     pub module_tds: BTreeMap<String, String>,
     /// Whether to fall back to `HARE_TD_<mod>` environment variables when `std` is enabled.
     pub read_env_tds: bool,
+    /// Whether to also populate `Program::init_funcs` (ELF `.init_array`/`.fini_array`,
+    /// Mach-O `__mod_init_func`, Windows `.CRT$XCU`, VM/JIT hooks) in addition to
+    /// `.data.hare_init_array`/`.data.hare_fini_array`. Defaults to `false` on Linux ELF
+    /// targets so objects linked with Hare's `rt` and `+libc` never run `@init`/`@fini` twice.
+    pub emit_native_init_funcs: bool,
 }
 
 impl CheckOptions {
@@ -42,6 +47,7 @@ impl CheckOptions {
             defines: Vec::new(),
             module_tds: BTreeMap::new(),
             read_env_tds: true,
+            emit_native_init_funcs: !matches!(target, Target::LinuxX64 | Target::LinuxAarch64),
         }
     }
 }
@@ -342,6 +348,7 @@ impl Checker {
 
         Ok(HirUnit {
             ns: self.opts.ns.clone(),
+            emit_native_init_funcs: self.opts.emit_native_init_funcs,
             source_files: self.source_files,
             types: self.types,
             symbols: self.symbols,
@@ -745,7 +752,11 @@ impl Checker {
                     }
                     None => None,
                 };
-                let link_name = self.make_link_name(&full_ident, symbol.as_deref(), decl.exported);
+                let link_name = self.make_link_name(
+                    &full_ident,
+                    symbol.as_deref(),
+                    decl.exported || init.is_none(),
+                );
                 let defined_here = !self.scan_only && init.is_some();
                 let (final_ty, init_val) = if let Some(init_ast) = init {
                     if self.scan_only {

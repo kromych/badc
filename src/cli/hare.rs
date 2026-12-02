@@ -276,6 +276,12 @@ pub(crate) fn run(args: &[String]) -> i32 {
     opts.defines = cli.defines;
     opts.is_test = cli.is_test;
     opts.main_sym = cli.main_sym;
+    if matches!(
+        cli.mode,
+        HareMode::Vm | HareMode::Jit | HareMode::Executable
+    ) {
+        opts.emit_native_init_funcs = true;
+    }
 
     if matches!(cli.mode, HareMode::CheckOnly) {
         match parse_and_check(&refs, opts) {

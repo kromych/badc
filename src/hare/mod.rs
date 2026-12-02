@@ -68,5 +68,6 @@ pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareO
 pub fn compile_source(source: &str, target: Target) -> HareResult<Program> {
     let mut opts = CheckOptions::new(target);
     opts.read_env_tds = false;
+    opts.emit_native_init_funcs = true;
     Ok(compile(&[("<hare>", source)], opts)?.program)
 }

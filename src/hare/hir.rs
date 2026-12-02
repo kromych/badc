@@ -368,6 +368,7 @@ pub struct HirFunc {
 
 pub struct HirUnit {
     pub ns: Vec<String>,
+    pub emit_native_init_funcs: bool,
     pub source_files: Vec<String>,
     pub types: TypeStore,
     pub symbols: Vec<Symbol>,

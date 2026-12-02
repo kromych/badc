@@ -946,3 +946,105 @@ fn checks_ident_max_and_cli_define_rules() {
         hir.types.hash_of(super::types::TypeId::DONE)
     );
 }
+
+#[test]
+fn extern_globals_keep_unmangled_link_name_and_tls_splits_tdata_tbss() {
+    let src = r#"
+let altstack: [16]u8;
+@threadlocal let tls_init: i64 = 12345;
+@threadlocal let tls_zero: i64 = 0;
+
+export fn probe() i64 = {
+    let p = &altstack[0];
+    let _ = p;
+    return tls_init + tls_zero;
+};
+"#;
+    let mut opts = CheckOptions::new(Target::LinuxAarch64);
+    opts.read_env_tds = false;
+    opts.ns = vec![String::from("debug")];
+    let (hir, _) = parse_and_check(&[("fault.ha", src)], opts).expect("check");
+    let alt = hir
+        .symbols
+        .iter()
+        .find(|s| s.ident.0.last().map(String::as_str) == Some("altstack"))
+        .expect("altstack sym");
+    assert_eq!(alt.link_name, "debug.altstack");
+
+    let prog = super::lower::lower_unit(&hir, Target::LinuxAarch64);
+    assert_eq!(prog.tls_init_size, 8, "only non-zero TLS lives in .tdata");
+    assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
+}
+
+#[test]
+fn linux_elf_objects_emit_only_hare_init_fini_arrays() {
+    use crate::{OutputKind, emit_native_with_options};
+
+    let src = r#"
+let counter: int = 0;
+@init fn my_init() void = { counter += 1; };
+@fini fn my_fini() void = { counter -= 1; };
+export fn main() void = { _ = counter; };
+"#;
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let out = compile(&[("initfini.ha", src)], opts).expect("compile");
+        assert!(
+            out.program.init_funcs.is_empty(),
+            "{target:?}: Linux ELF relocatable must not also populate .init_array/.fini_array"
+        );
+        let bytes = emit_native_with_options(
+            &out.program,
+            target,
+            NativeOptions {
+                output_kind: OutputKind::Relocatable,
+                verify_ssa: true,
+                ..NativeOptions::default()
+            },
+        )
+        .expect("emit elf64 .o");
+        assert_eq!(&bytes[0..4], b"\x7fELF");
+        // Parse ELF64 section header names and verify only `.data.hare_*_array` exist.
+        let shoff = u64::from_le_bytes(bytes[40..48].try_into().unwrap()) as usize;
+        let shentsize = u16::from_le_bytes(bytes[58..60].try_into().unwrap()) as usize;
+        let shnum = u16::from_le_bytes(bytes[60..62].try_into().unwrap()) as usize;
+        let shstrndx = u16::from_le_bytes(bytes[62..64].try_into().unwrap()) as usize;
+        let str_sh = shoff + shstrndx * shentsize;
+        let str_off =
+            u64::from_le_bytes(bytes[str_sh + 24..str_sh + 32].try_into().unwrap()) as usize;
+        let str_sz =
+            u64::from_le_bytes(bytes[str_sh + 32..str_sh + 40].try_into().unwrap()) as usize;
+        let strtab = &bytes[str_off..str_off + str_sz];
+        let mut names = Vec::new();
+        for i in 0..shnum {
+            let sh = shoff + i * shentsize;
+            let noff = u32::from_le_bytes(bytes[sh..sh + 4].try_into().unwrap()) as usize;
+            let end = strtab[noff..].iter().position(|&b| b == 0).unwrap_or(0);
+            names.push(String::from_utf8_lossy(&strtab[noff..noff + end]).into_owned());
+        }
+        assert!(
+            names.iter().any(|n| n == ".data.hare_init_array"),
+            "{target:?}: missing .data.hare_init_array in {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == ".data.hare_fini_array"),
+            "{target:?}: missing .data.hare_fini_array in {names:?}"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|n| n == ".init_array" || n == ".fini_array"),
+            "{target:?}: unexpected duplicate .init_array/.fini_array in {names:?}"
+        );
+    }
+
+    // Mach-O, Windows, and compile_source (VM/JIT) still populate `program.init_funcs`.
+    let mut mac_opts = CheckOptions::new(Target::MacOSAarch64);
+    mac_opts.read_env_tds = false;
+    let mac_out = compile(&[("initfini.ha", src)], mac_opts).expect("mac compile");
+    assert_eq!(mac_out.program.init_funcs.len(), 2);
+
+    let vm_prog = compile_source(src, Target::LinuxX64).expect("compile_source");
+    assert_eq!(vm_prog.init_funcs.len(), 2);
+}

@@ -169,12 +169,18 @@ impl<'a> DataBuilder<'a> {
     }
 
     fn register_globals(&mut self) {
-        for sym in &self.unit.symbols {
+        // Place initialized (non-zero) `@threadlocal` globals before zero-init
+        // ones so `.tdata` (`0..tls_init_size`) holds only non-zero TLS bytes
+        // and zero-init `@threadlocal` globals live cleanly in `.tbss`.
+        let mut zero_tls: Vec<usize> = Vec::new();
+        for idx in 0..self.unit.symbols.len() {
+            let sym = &self.unit.symbols[idx];
             let SymKind::Global {
                 ty,
                 is_const,
                 threadlocal,
                 defined_here,
+                ref init,
                 ..
             } = sym.kind
             else {
@@ -201,62 +207,69 @@ impl<'a> DataBuilder<'a> {
                 );
                 continue;
             }
-            let raw_sz = self.unit.types.size_of(ty);
-            let sz = if raw_sz == SIZE_UNDEFINED || raw_sz == 0 {
-                1
-            } else {
-                raw_sz
-            };
-            let al = self.unit.types.align_of(ty).max(1);
-            let (offset, c5_sym) = if threadlocal {
-                let off = self.alloc_tls_bytes(sz, al);
-                let c5s = C5Symbol {
-                    name: sym.link_name.clone(),
-                    class: C5Token::Glo as i64,
-                    val: off as i64,
-                    defined_here: true,
-                    linkage: if sym.exported {
-                        Linkage::External
-                    } else {
-                        Linkage::Internal
-                    },
-                    data_byte_size: sz as i64,
-                    data_align: al as i64,
-                    is_thread_local: true,
-                    storage_is_const: is_const,
-                    ..C5Symbol::default()
-                };
-                let idx = self.alloc_c5_sym(c5s);
-                (off, idx)
-            } else {
-                let off = self.alloc_data_bytes(sz, al, false);
-                let c5s = C5Symbol {
-                    name: sym.link_name.clone(),
-                    class: C5Token::Glo as i64,
-                    val: off as i64,
-                    defined_here: true,
-                    linkage: if sym.exported {
-                        Linkage::External
-                    } else {
-                        Linkage::Internal
-                    },
-                    data_byte_size: sz as i64,
-                    data_align: al as i64,
-                    storage_is_const: is_const,
-                    ..C5Symbol::default()
-                };
-                let idx = self.alloc_c5_sym(c5s);
-                (off, idx)
-            };
-            self.globals.insert(
-                sym.id,
-                if threadlocal {
-                    GlobalLoc::Tls { offset, c5_sym }
-                } else {
-                    GlobalLoc::Data { offset, c5_sym }
-                },
-            );
+            if threadlocal && init.as_ref().is_none_or(const_is_zero) {
+                zero_tls.push(idx);
+                continue;
+            }
+            self.register_defined_global(idx, ty, is_const, threadlocal);
         }
+        for idx in zero_tls {
+            let sym = &self.unit.symbols[idx];
+            let SymKind::Global { ty, is_const, .. } = sym.kind else {
+                continue;
+            };
+            self.register_defined_global(idx, ty, is_const, true);
+        }
+    }
+
+    fn register_defined_global(
+        &mut self,
+        idx: usize,
+        ty: TypeId,
+        is_const: bool,
+        threadlocal: bool,
+    ) {
+        let sym = &self.unit.symbols[idx];
+        let sym_id = sym.id;
+        let link_name = sym.link_name.clone();
+        let exported = sym.exported;
+        let raw_sz = self.unit.types.size_of(ty);
+        let sz = if raw_sz == SIZE_UNDEFINED || raw_sz == 0 {
+            1
+        } else {
+            raw_sz
+        };
+        let al = self.unit.types.align_of(ty).max(1);
+        let offset = if threadlocal {
+            self.alloc_tls_bytes(sz, al)
+        } else {
+            self.alloc_data_bytes(sz, al, false)
+        };
+        let c5s = C5Symbol {
+            name: link_name,
+            class: C5Token::Glo as i64,
+            val: offset as i64,
+            defined_here: true,
+            linkage: if exported {
+                Linkage::External
+            } else {
+                Linkage::Internal
+            },
+            data_byte_size: sz as i64,
+            data_align: al as i64,
+            is_thread_local: threadlocal,
+            storage_is_const: is_const,
+            ..C5Symbol::default()
+        };
+        let c5_sym = self.alloc_c5_sym(c5s);
+        self.globals.insert(
+            sym_id,
+            if threadlocal {
+                GlobalLoc::Tls { offset, c5_sym }
+            } else {
+                GlobalLoc::Data { offset, c5_sym }
+            },
+        );
     }
 
     fn populate_global_inits(&mut self) {
@@ -283,6 +296,9 @@ impl<'a> DataBuilder<'a> {
                 }
                 _ => continue,
             };
+            if tls && const_is_zero(&cv) {
+                continue;
+            }
             self.write_const_val(off, ty, &cv, tls);
             if tls {
                 let sz = self.unit.types.size_of(ty);
@@ -344,12 +360,14 @@ impl<'a> DataBuilder<'a> {
                     ..C5Symbol::default()
                 };
                 self.alloc_c5_sym(c5s);
-                self.program.init_funcs.push(InitFunc {
-                    name: link_name.clone(),
-                    ent_pc: finfo.ent_pc,
-                    priority: None,
-                    is_destructor: false,
-                });
+                if self.unit.emit_native_init_funcs {
+                    self.program.init_funcs.push(InitFunc {
+                        name: link_name.clone(),
+                        ent_pc: finfo.ent_pc,
+                        priority: None,
+                        is_destructor: false,
+                    });
+                }
             }
             if is_fini {
                 let off = self.alloc_data_bytes(8, 8, false);
@@ -371,12 +389,14 @@ impl<'a> DataBuilder<'a> {
                     ..C5Symbol::default()
                 };
                 self.alloc_c5_sym(c5s);
-                self.program.init_funcs.push(InitFunc {
-                    name: link_name.clone(),
-                    ent_pc: finfo.ent_pc,
-                    priority: None,
-                    is_destructor: true,
-                });
+                if self.unit.emit_native_init_funcs {
+                    self.program.init_funcs.push(InitFunc {
+                        name: link_name.clone(),
+                        ent_pc: finfo.ent_pc,
+                        priority: None,
+                        is_destructor: true,
+                    });
+                }
             }
             if is_test {
                 // struct { name: str, func: *fn() void } (32 bytes on 64-bit).
@@ -719,6 +739,35 @@ fn write_int_sized(db: &mut DataBuilder<'_>, off: u64, val: u64, sz: u64, tls: b
         2 => db.write_bytes(off, &(val as u16).to_le_bytes(), tls),
         4 => db.write_bytes(off, &(val as u32).to_le_bytes(), tls),
         _ => db.write_bytes(off, &val.to_le_bytes(), tls),
+    }
+}
+
+/// True when `cv` has an all-zero runtime representation and therefore needs
+/// no initialized bytes in `.tdata` (so it can live in `.tbss`).
+fn const_is_zero(cv: &ConstVal) -> bool {
+    match cv {
+        ConstVal::Bool(false)
+        | ConstVal::Int(0)
+        | ConstVal::Uint(0)
+        | ConstVal::Rune(0)
+        | ConstVal::Null
+        | ConstVal::Void
+        | ConstVal::Done
+        | ConstVal::Nomem
+        | ConstVal::Undefined => true,
+        ConstVal::Float(f) => f.to_bits() == 0,
+        ConstVal::Array(elems) => elems.iter().all(const_is_zero),
+        ConstVal::Struct(fields) | ConstVal::Tuple(fields) => {
+            fields.iter().all(|(_, _, v)| const_is_zero(v))
+        }
+        ConstVal::Str(bytes) => bytes.is_empty(),
+        ConstVal::Slice { len, cap, .. } => *len == 0 && *cap == 0,
+        ConstVal::Bool(true)
+        | ConstVal::Int(_)
+        | ConstVal::Uint(_)
+        | ConstVal::Rune(_)
+        | ConstVal::Tagged { .. }
+        | ConstVal::Addr { .. } => false,
     }
 }
 

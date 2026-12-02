@@ -1,0 +1,960 @@
+//! Lexer for C3 source files.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::diag::{C3Error, Phase};
+use super::span::Span;
+use super::token::{FloatSuffix, IntSuffix, Token, TokenKind};
+
+/// Lex `source` into a flat token stream ending with `TokenKind::Eof`.
+pub fn lex(source: &str) -> Result<Vec<Token>, Vec<C3Error>> {
+    let mut lx = Lexer::new(source);
+    let mut out = Vec::new();
+    loop {
+        lx.skip_ws_and_comments();
+        let start = lx.pos as u32;
+        if lx.eof() {
+            out.push(Token {
+                kind: TokenKind::Eof,
+                span: Span::new(start, start),
+            });
+            break;
+        }
+        if let Some(tok) = lx.next_token() {
+            out.push(tok);
+        }
+    }
+    if lx.errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(lx.errors)
+    }
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    errors: Vec<C3Error>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a str) -> Self {
+        let pos = if src.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
+            3
+        } else {
+            0
+        };
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos,
+            errors: Vec::new(),
+        }
+    }
+
+    fn eof(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn peek(&self) -> u8 {
+        self.bytes.get(self.pos).copied().unwrap_or(0)
+    }
+
+    fn peek_at(&self, delta: usize) -> u8 {
+        self.bytes.get(self.pos + delta).copied().unwrap_or(0)
+    }
+
+    fn bump(&mut self) -> u8 {
+        let b = self.peek();
+        if self.pos < self.bytes.len() {
+            self.pos += 1;
+        }
+        b
+    }
+
+    fn err(&mut self, start: u32, msg: impl Into<String>) {
+        let end = (self.pos as u32).max(start + 1);
+        self.errors
+            .push(C3Error::new(Phase::Lex, Span::new(start, end), msg));
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        loop {
+            while !self.eof() && self.peek().is_ascii_whitespace() {
+                self.pos += 1;
+            }
+            if self.peek() == b'/' && self.peek_at(1) == b'/' {
+                self.pos += 2;
+                while !self.eof() && self.peek() != b'\n' {
+                    self.pos += 1;
+                }
+                continue;
+            }
+            // C3 block comments nest.
+            if self.peek() == b'/' && self.peek_at(1) == b'*' {
+                let start = self.pos as u32;
+                self.pos += 2;
+                let mut depth = 1usize;
+                while !self.eof() && depth > 0 {
+                    if self.peek() == b'/' && self.peek_at(1) == b'*' {
+                        depth += 1;
+                        self.pos += 2;
+                    } else if self.peek() == b'*' && self.peek_at(1) == b'/' {
+                        depth -= 1;
+                        self.pos += 2;
+                    } else {
+                        self.pos += 1;
+                    }
+                }
+                if depth > 0 {
+                    self.err(start, "unterminated block comment");
+                }
+                continue;
+            }
+            // C3 doc comments `<* ... *>`.
+            if self.peek() == b'<' && self.peek_at(1) == b'*' {
+                let start = self.pos as u32;
+                self.pos += 2;
+                while !self.eof() && !(self.peek() == b'*' && self.peek_at(1) == b'>') {
+                    self.pos += 1;
+                }
+                if self.eof() {
+                    self.err(start, "unterminated doc comment");
+                } else {
+                    self.pos += 2;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn next_token(&mut self) -> Option<Token> {
+        let start = self.pos as u32;
+        let b = self.peek();
+
+        if b.is_ascii_digit() {
+            return Some(self.lex_number());
+        }
+        if b == b'"' {
+            return Some(self.lex_string());
+        }
+        if b == b'`' {
+            return Some(self.lex_raw_string());
+        }
+        if b == b'\'' {
+            return Some(self.lex_char());
+        }
+        // Hex / base64 byte literals: x"...", b64"..."
+        if b == b'x'
+            && (self.peek_at(1) == b'"' || self.peek_at(1) == b'\'' || self.peek_at(1) == b'`')
+        {
+            return Some(self.lex_hex_bytes());
+        }
+        if self.src[self.pos..].starts_with("b64\"")
+            || self.src[self.pos..].starts_with("b64'")
+            || self.src[self.pos..].starts_with("b64`")
+        {
+            return Some(self.lex_b64_bytes());
+        }
+        if b == b'$' {
+            return Some(self.lex_dollar());
+        }
+        if b == b'@' && is_ident_start(self.peek_at(1)) {
+            return Some(self.lex_prefixed_ident(b'@'));
+        }
+        if b == b'#' && is_ident_start(self.peek_at(1)) {
+            return Some(self.lex_prefixed_ident(b'#'));
+        }
+        if is_ident_start(b) {
+            return Some(self.lex_ident_or_keyword());
+        }
+        self.lex_punct(start)
+    }
+
+    fn lex_ident_slice(&mut self) -> &'a str {
+        let start = self.pos;
+        while !self.eof() && is_ident_continue(self.peek()) {
+            self.pos += 1;
+        }
+        &self.src[start..self.pos]
+    }
+
+    fn lex_ident_or_keyword(&mut self) -> Token {
+        let start = self.pos as u32;
+        let text = self.lex_ident_slice();
+        let kind = keyword_of(text).unwrap_or_else(|| classify_plain_ident(text));
+        Token {
+            kind,
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_dollar(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1;
+        if self.peek() == b'$' {
+            self.pos += 1;
+            let name = self.lex_ident_slice();
+            return Token {
+                kind: TokenKind::BuiltinIdent(String::from(name)),
+                span: Span::new(start, self.pos as u32),
+            };
+        }
+        if is_ident_start(self.peek()) {
+            let name = self.lex_ident_slice();
+            let kind = ct_keyword_of(name).unwrap_or_else(|| match ident_case(name) {
+                IdentCase::Const => TokenKind::CtConstIdent(String::from(name)),
+                IdentCase::Type => TokenKind::CtTypeIdent(String::from(name)),
+                IdentCase::Lower => TokenKind::CtIdent(String::from(name)),
+            });
+            return Token {
+                kind,
+                span: Span::new(start, self.pos as u32),
+            };
+        }
+        Token {
+            kind: TokenKind::Dollar,
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_prefixed_ident(&mut self, prefix: u8) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1;
+        let name = self.lex_ident_slice();
+        let kind = if prefix == b'#' {
+            TokenKind::HashIdent(String::from(name))
+        } else {
+            match ident_case(name) {
+                IdentCase::Const => TokenKind::AtConstIdent(String::from(name)),
+                IdentCase::Type => TokenKind::AtTypeIdent(String::from(name)),
+                IdentCase::Lower => TokenKind::AtIdent(String::from(name)),
+            }
+        };
+        Token {
+            kind,
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_number(&mut self) -> Token {
+        let start = self.pos as u32;
+        if self.peek() == b'0' {
+            match self.peek_at(1) {
+                b'x' | b'X' => {
+                    self.pos += 2;
+                    return self.lex_hex_number(start);
+                }
+                b'b' | b'B' => {
+                    self.pos += 2;
+                    return self.lex_radix_int(start, 2);
+                }
+                b'o' | b'O' => {
+                    self.pos += 2;
+                    return self.lex_radix_int(start, 8);
+                }
+                _ => {}
+            }
+        }
+        let digit_start = self.pos;
+        while !self.eof() && (self.peek().is_ascii_digit() || self.peek() == b'_') {
+            self.pos += 1;
+        }
+        let mut is_float = false;
+        if self.peek() == b'.' && self.peek_at(1).is_ascii_digit() {
+            is_float = true;
+            self.pos += 1;
+            while !self.eof() && (self.peek().is_ascii_digit() || self.peek() == b'_') {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), b'e' | b'E') {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek(), b'+' | b'-') {
+                self.pos += 1;
+            }
+            while !self.eof() && (self.peek().is_ascii_digit() || self.peek() == b'_') {
+                self.pos += 1;
+            }
+        }
+        let num_end = self.pos;
+        let suf_start = self.pos;
+        while !self.eof() && is_ident_continue(self.peek()) {
+            self.pos += 1;
+        }
+        let suf = &self.src[suf_start..self.pos];
+        if is_float || matches!(suf, "f" | "F" | "f32" | "f64" | "d" | "D") {
+            let clean: String = self.src[digit_start..num_end]
+                .chars()
+                .filter(|&c| c != '_')
+                .collect();
+            let val = clean.parse::<f64>().unwrap_or_else(|_| {
+                self.err(start, format!("invalid floating-point literal `{clean}`"));
+                0.0
+            });
+            let fsuf = match suf {
+                "" => FloatSuffix::None,
+                "f" | "F" | "f32" => FloatSuffix::F32,
+                "f64" | "d" | "D" => FloatSuffix::F64,
+                _ => {
+                    self.err(start, format!("unknown float suffix `{suf}`"));
+                    FloatSuffix::None
+                }
+            };
+            return Token {
+                kind: TokenKind::FloatLit(val, fsuf),
+                span: Span::new(start, self.pos as u32),
+            };
+        }
+        let val = parse_radix_u128(&self.src[digit_start..num_end], 10).unwrap_or_else(|| {
+            self.err(start, "integer literal overflows 128 bits");
+            0
+        });
+        let isuf = self.parse_int_suffix(start, suf);
+        Token {
+            kind: TokenKind::IntLit(val, isuf),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_hex_number(&mut self, start: u32) -> Token {
+        let dig_start = self.pos;
+        while !self.eof() && (self.peek().is_ascii_hexdigit() || self.peek() == b'_') {
+            self.pos += 1;
+        }
+        if (self.peek() == b'.' && self.peek_at(1).is_ascii_hexdigit())
+            || matches!(self.peek(), b'p' | b'P')
+        {
+            if self.peek() == b'.' {
+                self.pos += 1;
+                while !self.eof() && (self.peek().is_ascii_hexdigit() || self.peek() == b'_') {
+                    self.pos += 1;
+                }
+            }
+            let frac_end = self.pos;
+            let mut exp: i32 = 0;
+            if matches!(self.peek(), b'p' | b'P') {
+                self.pos += 1;
+                let sign = if self.peek() == b'-' {
+                    self.pos += 1;
+                    -1
+                } else {
+                    if self.peek() == b'+' {
+                        self.pos += 1;
+                    }
+                    1
+                };
+                let es = self.pos;
+                while !self.eof() && self.peek().is_ascii_digit() {
+                    self.pos += 1;
+                }
+                exp = sign * self.src[es..self.pos].parse::<i32>().unwrap_or(0);
+            }
+            let ss = self.pos;
+            while !self.eof() && is_ident_continue(self.peek()) {
+                self.pos += 1;
+            }
+            let fsuf = match &self.src[ss..self.pos] {
+                "" => FloatSuffix::None,
+                "f" | "F" | "f32" => FloatSuffix::F32,
+                "f64" | "d" | "D" => FloatSuffix::F64,
+                other => {
+                    self.err(start, format!("unknown hex float suffix `{other}`"));
+                    FloatSuffix::None
+                }
+            };
+            let val = parse_hex_float(&self.src[dig_start..frac_end], exp);
+            return Token {
+                kind: TokenKind::FloatLit(val, fsuf),
+                span: Span::new(start, self.pos as u32),
+            };
+        }
+        let num_end = self.pos;
+        let ss = self.pos;
+        while !self.eof() && is_ident_continue(self.peek()) {
+            self.pos += 1;
+        }
+        let val = parse_radix_u128(&self.src[dig_start..num_end], 16).unwrap_or_else(|| {
+            self.err(start, "hexadecimal literal overflows 128 bits");
+            0
+        });
+        let suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        Token {
+            kind: TokenKind::IntLit(val, suf),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_radix_int(&mut self, start: u32, radix: u32) -> Token {
+        let dig_start = self.pos;
+        while !self.eof() {
+            let b = self.peek();
+            let ok = b == b'_'
+                || (radix == 2 && matches!(b, b'0' | b'1'))
+                || (radix == 8 && matches!(b, b'0'..=b'7'));
+            if !ok {
+                break;
+            }
+            self.pos += 1;
+        }
+        let num_end = self.pos;
+        let ss = self.pos;
+        while !self.eof() && is_ident_continue(self.peek()) {
+            self.pos += 1;
+        }
+        let val = parse_radix_u128(&self.src[dig_start..num_end], radix).unwrap_or_else(|| {
+            self.err(start, "integer literal overflows 128 bits");
+            0
+        });
+        let suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        Token {
+            kind: TokenKind::IntLit(val, suf),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn parse_int_suffix(&mut self, start: u32, suf: &str) -> IntSuffix {
+        match suf {
+            "" => IntSuffix::None,
+            "i8" => IntSuffix::I8,
+            "u8" => IntSuffix::U8,
+            "i16" => IntSuffix::I16,
+            "u16" => IntSuffix::U16,
+            "i32" => IntSuffix::I32,
+            "u32" => IntSuffix::U32,
+            "i64" => IntSuffix::I64,
+            "u64" => IntSuffix::U64,
+            "i128" => IntSuffix::I128,
+            "u128" => IntSuffix::U128,
+            "u" | "U" => IntSuffix::Unsigned,
+            "l" | "L" | "ll" | "LL" => IntSuffix::SignedLong,
+            "ul" | "UL" | "lu" | "LU" | "ull" | "ULL" => IntSuffix::UnsignedLong,
+            _ => {
+                self.err(start, format!("unknown integer suffix `{suf}`"));
+                IntSuffix::None
+            }
+        }
+    }
+
+    fn lex_escape(&mut self, start: u32, out: &mut Vec<u8>) {
+        if self.eof() {
+            self.err(start, "unterminated escape sequence");
+            return;
+        }
+        match self.bump() {
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b't' => out.push(b'\t'),
+            b'0' => out.push(0),
+            b'\\' => out.push(b'\\'),
+            b'\'' => out.push(b'\''),
+            b'"' => out.push(b'"'),
+            b'a' => out.push(0x07),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0C),
+            b'v' => out.push(0x0B),
+            b'e' => out.push(0x1B),
+            b'x' => {
+                let v = self.lex_hex_digits(2, start);
+                out.push(v as u8);
+            }
+            b'u' => {
+                let v = self.lex_hex_digits(4, start);
+                push_utf8(out, v);
+            }
+            b'U' => {
+                let v = self.lex_hex_digits(8, start);
+                push_utf8(out, v);
+            }
+            other => {
+                self.err(start, format!("invalid escape `\\{}`", other as char));
+                out.push(other);
+            }
+        }
+    }
+
+    fn lex_hex_digits(&mut self, count: usize, start: u32) -> u32 {
+        let mut val = 0u32;
+        for _ in 0..count {
+            let b = self.peek();
+            let Some(d) = hex_digit(b) else {
+                self.err(start, "expected hexadecimal digit in escape");
+                return val;
+            };
+            self.pos += 1;
+            val = (val << 4) | d;
+        }
+        val
+    }
+
+    fn lex_string(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1;
+        let mut out = Vec::new();
+        while !self.eof() && self.peek() != b'"' {
+            if self.peek() == b'\\' {
+                self.pos += 1;
+                self.lex_escape(start, &mut out);
+            } else {
+                out.push(self.bump());
+            }
+        }
+        if self.eof() {
+            self.err(start, "unterminated string literal");
+        } else {
+            self.pos += 1;
+        }
+        Token {
+            kind: TokenKind::StringLit(out),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_raw_string(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1;
+        let mut out = Vec::new();
+        while !self.eof() {
+            if self.peek() == b'`' {
+                if self.peek_at(1) == b'`' {
+                    out.push(b'`');
+                    self.pos += 2;
+                } else {
+                    self.pos += 1;
+                    return Token {
+                        kind: TokenKind::StringLit(out),
+                        span: Span::new(start, self.pos as u32),
+                    };
+                }
+            } else {
+                out.push(self.bump());
+            }
+        }
+        self.err(start, "unterminated raw string literal");
+        Token {
+            kind: TokenKind::StringLit(out),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_char(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1;
+        let mut bytes = Vec::new();
+        while !self.eof() && self.peek() != b'\'' {
+            if self.peek() == b'\\' {
+                self.pos += 1;
+                self.lex_escape(start, &mut bytes);
+            } else {
+                bytes.push(self.bump());
+            }
+        }
+        if self.eof() {
+            self.err(start, "unterminated character literal");
+        } else {
+            self.pos += 1;
+        }
+        let mut val = 0u64;
+        for &b in bytes.iter().take(8) {
+            val = (val << 8) | u64::from(b);
+        }
+        let width = bytes.len().clamp(1, 8) as u8;
+        Token {
+            kind: TokenKind::CharLit(val, width),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_hex_bytes(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 1; // skip 'x'
+        let delim = self.bump();
+        let mut out = Vec::new();
+        let mut hi: Option<u8> = None;
+        while !self.eof() && self.peek() != delim {
+            let b = self.bump();
+            if b.is_ascii_whitespace() {
+                continue;
+            }
+            let Some(d) = hex_digit(b) else {
+                self.err(start, "invalid hex digit in hex byte literal");
+                continue;
+            };
+            if let Some(h) = hi.take() {
+                out.push((h << 4) | (d as u8));
+            } else {
+                hi = Some(d as u8);
+            }
+        }
+        if hi.is_some() {
+            self.err(start, "odd number of hex digits in byte literal");
+        }
+        if self.eof() {
+            self.err(start, "unterminated hex byte literal");
+        } else {
+            self.pos += 1;
+        }
+        Token {
+            kind: TokenKind::BytesLit(out),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_b64_bytes(&mut self) -> Token {
+        let start = self.pos as u32;
+        self.pos += 3; // skip 'b64'
+        let delim = self.bump();
+        let mut raw = Vec::new();
+        while !self.eof() && self.peek() != delim {
+            let b = self.bump();
+            if !b.is_ascii_whitespace() {
+                raw.push(b);
+            }
+        }
+        if self.eof() {
+            self.err(start, "unterminated base64 byte literal");
+        } else {
+            self.pos += 1;
+        }
+        let out = decode_base64(&raw).unwrap_or_else(|| {
+            self.err(start, "invalid base64 byte literal");
+            Vec::new()
+        });
+        Token {
+            kind: TokenKind::BytesLit(out),
+            span: Span::new(start, self.pos as u32),
+        }
+    }
+
+    fn lex_punct(&mut self, start: u32) -> Option<Token> {
+        let b0 = self.peek();
+        let b1 = self.peek_at(1);
+        let b2 = self.peek_at(2);
+        let b3 = self.peek_at(3);
+
+        // 4-char token
+        if b0 == b'+' && b1 == b'+' && b2 == b'+' && b3 == b'=' {
+            self.pos += 4;
+            return Some(Token {
+                kind: TokenKind::CtConcatEq,
+                span: Span::new(start, self.pos as u32),
+            });
+        }
+
+        // 3-char tokens
+        let three = match (b0, b1, b2) {
+            (b'.', b'.', b'.') => Some(TokenKind::Ellipsis),
+            (b'<', b'<', b'=') => Some(TokenKind::ShlEq),
+            (b'>', b'>', b'=') => Some(TokenKind::ShrEq),
+            (b'+', b'+', b'+') => Some(TokenKind::CtConcat),
+            (b'&', b'&', b'&') => Some(TokenKind::CtAnd),
+            (b'|', b'|', b'|') => Some(TokenKind::CtOr),
+            (b'?', b'?', b'?') => Some(TokenKind::CtTernary),
+            _ => None,
+        };
+        if let Some(kind) = three {
+            self.pos += 3;
+            return Some(Token {
+                kind,
+                span: Span::new(start, self.pos as u32),
+            });
+        }
+
+        // 2-char tokens
+        let two = match (b0, b1) {
+            (b':', b':') => Some(TokenKind::Scope),
+            (b'.', b'.') => Some(TokenKind::DotDot),
+            (b'-', b'>') => Some(TokenKind::Arrow),
+            (b'=', b'>') => Some(TokenKind::Implies),
+            (b'?', b'?') => Some(TokenKind::QuestQuest),
+            (b'?', b':') => Some(TokenKind::Elvis),
+            (b'!', b'!') => Some(TokenKind::BangBang),
+            (b'[', b'<') => Some(TokenKind::LVec),
+            (b'>', b']') => Some(TokenKind::RVec),
+            (b'+', b'+') => Some(TokenKind::PlusPlus),
+            (b'+', b'=') => Some(TokenKind::PlusEq),
+            (b'-', b'-') => Some(TokenKind::MinusMinus),
+            (b'-', b'=') => Some(TokenKind::MinusEq),
+            (b'*', b'=') => Some(TokenKind::StarEq),
+            (b'/', b'=') => Some(TokenKind::SlashEq),
+            (b'%', b'=') => Some(TokenKind::PercentEq),
+            (b'&', b'&') => Some(TokenKind::AmpAmp),
+            (b'&', b'=') => Some(TokenKind::AmpEq),
+            (b'|', b'|') => Some(TokenKind::PipePipe),
+            (b'|', b'=') => Some(TokenKind::PipeEq),
+            (b'^', b'=') => Some(TokenKind::CaretEq),
+            (b'<', b'<') => Some(TokenKind::Shl),
+            (b'<', b'=') => Some(TokenKind::LtEq),
+            (b'>', b'>') => Some(TokenKind::Shr),
+            (b'>', b'=') => Some(TokenKind::GtEq),
+            (b'=', b'=') => Some(TokenKind::EqEq),
+            (b'!', b'=') => Some(TokenKind::BangEq),
+            _ => None,
+        };
+        if let Some(kind) = two {
+            self.pos += 2;
+            return Some(Token {
+                kind,
+                span: Span::new(start, self.pos as u32),
+            });
+        }
+
+        self.pos += 1;
+        let one = match b0 {
+            b'(' => TokenKind::LParen,
+            b')' => TokenKind::RParen,
+            b'{' => TokenKind::LBrace,
+            b'}' => TokenKind::RBrace,
+            b'[' => TokenKind::LBracket,
+            b']' => TokenKind::RBracket,
+            b',' => TokenKind::Comma,
+            b';' => TokenKind::Semi,
+            b':' => TokenKind::Colon,
+            b'.' => TokenKind::Dot,
+            b'?' => TokenKind::Question,
+            b'!' => TokenKind::Bang,
+            b'~' => TokenKind::Tilde,
+            b'@' => TokenKind::At,
+            b'#' => TokenKind::Hash,
+            b'+' => TokenKind::Plus,
+            b'-' => TokenKind::Minus,
+            b'*' => TokenKind::Star,
+            b'/' => TokenKind::Slash,
+            b'%' => TokenKind::Percent,
+            b'&' => TokenKind::Amp,
+            b'|' => TokenKind::Pipe,
+            b'^' => TokenKind::Caret,
+            b'=' => TokenKind::Eq,
+            b'<' => TokenKind::Lt,
+            b'>' => TokenKind::Gt,
+            other => {
+                self.err(start, format!("unexpected character `{}`", other as char));
+                return None;
+            }
+        };
+        Some(Token {
+            kind: one,
+            span: Span::new(start, self.pos as u32),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdentCase {
+    Lower,
+    Type,
+    Const,
+}
+
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn ident_case(s: &str) -> IdentCase {
+    let trimmed = s.trim_start_matches('_');
+    let Some(first) = trimmed.bytes().next() else {
+        return IdentCase::Lower;
+    };
+    if !first.is_ascii_uppercase() {
+        return IdentCase::Lower;
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_lowercase()) {
+        IdentCase::Type
+    } else {
+        IdentCase::Const
+    }
+}
+
+fn classify_plain_ident(s: &str) -> TokenKind {
+    match ident_case(s) {
+        IdentCase::Const => TokenKind::ConstIdent(String::from(s)),
+        IdentCase::Type => TokenKind::TypeIdent(String::from(s)),
+        IdentCase::Lower => TokenKind::Ident(String::from(s)),
+    }
+}
+
+fn keyword_of(s: &str) -> Option<TokenKind> {
+    Some(match s {
+        "alias" => TokenKind::Alias,
+        "asm" => TokenKind::Asm,
+        "assert" => TokenKind::Assert,
+        "attrdef" => TokenKind::Attrdef,
+        "bitstruct" => TokenKind::Bitstruct,
+        "break" => TokenKind::Break,
+        "case" => TokenKind::Case,
+        "catch" => TokenKind::Catch,
+        "const" => TokenKind::Const,
+        "constdef" => TokenKind::Constdef,
+        "continue" => TokenKind::Continue,
+        "default" => TokenKind::Default,
+        "defer" => TokenKind::Defer,
+        "do" => TokenKind::Do,
+        "else" => TokenKind::Else,
+        "enum" => TokenKind::Enum,
+        "extern" => TokenKind::Extern,
+        "false" => TokenKind::False,
+        "faultdef" => TokenKind::Faultdef,
+        "fn" => TokenKind::Fn,
+        "for" => TokenKind::For,
+        "foreach" => TokenKind::Foreach,
+        "foreach_r" => TokenKind::ForeachR,
+        "if" => TokenKind::If,
+        "import" => TokenKind::Import,
+        "inline" => TokenKind::Inline,
+        "interface" => TokenKind::Interface,
+        "lengthof" => TokenKind::Lengthof,
+        "macro" => TokenKind::Macro,
+        "module" => TokenKind::Module,
+        "nextcase" => TokenKind::Nextcase,
+        "null" => TokenKind::Null,
+        "return" => TokenKind::Return,
+        "static" => TokenKind::Static,
+        "struct" => TokenKind::Struct,
+        "switch" => TokenKind::Switch,
+        "tlocal" => TokenKind::Tlocal,
+        "true" => TokenKind::True,
+        "try" => TokenKind::Try,
+        "typedef" => TokenKind::Typedef,
+        "typeid" => TokenKind::Typeid,
+        "union" => TokenKind::Union,
+        "var" => TokenKind::Var,
+        "while" => TokenKind::While,
+        "void" => TokenKind::Void,
+        "any" => TokenKind::Any,
+        "fault" => TokenKind::Fault,
+        "bool" => TokenKind::Bool,
+        "char" => TokenKind::Char,
+        "ichar" => TokenKind::Ichar,
+        "short" => TokenKind::Short,
+        "ushort" => TokenKind::Ushort,
+        "int" => TokenKind::Int,
+        "uint" => TokenKind::Uint,
+        "long" => TokenKind::Long,
+        "ulong" => TokenKind::Ulong,
+        "int128" => TokenKind::Int128,
+        "uint128" => TokenKind::Uint128,
+        "isz" | "sz" => TokenKind::Isz,
+        "usz" => TokenKind::Usz,
+        "iptr" => TokenKind::Iptr,
+        "uptr" => TokenKind::Uptr,
+        "float" => TokenKind::Float,
+        "double" => TokenKind::Double,
+        _ => return None,
+    })
+}
+
+fn ct_keyword_of(s: &str) -> Option<TokenKind> {
+    Some(match s {
+        "alignof" => TokenKind::CtAlignof,
+        "assert" => TokenKind::CtAssert,
+        "case" => TokenKind::CtCase,
+        "default" => TokenKind::CtDefault,
+        "defined" => TokenKind::CtDefined,
+        "echo" => TokenKind::CtEcho,
+        "else" => TokenKind::CtElse,
+        "endfor" => TokenKind::CtEndfor,
+        "endforeach" => TokenKind::CtEndforeach,
+        "endif" => TokenKind::CtEndif,
+        "endswitch" => TokenKind::CtEndswitch,
+        "error" => TokenKind::CtError,
+        "eval" => TokenKind::CtEval,
+        "feature" => TokenKind::CtFeature,
+        "for" => TokenKind::CtFor,
+        "foreach" => TokenKind::CtForeach,
+        "if" => TokenKind::CtIf,
+        "nameof" => TokenKind::CtNameof,
+        "qnameof" => TokenKind::CtQnameof,
+        "sizeof" => TokenKind::CtSizeof,
+        "stringify" => TokenKind::CtStringify,
+        "switch" => TokenKind::CtSwitch,
+        "typefrom" | "Typefrom" => TokenKind::CtTypefrom,
+        "typeof" | "Typeof" => TokenKind::CtTypeof,
+        _ => return None,
+    })
+}
+
+fn hex_digit(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some(u32::from(b - b'0')),
+        b'a'..=b'f' => Some(u32::from(b - b'a') + 10),
+        b'A'..=b'F' => Some(u32::from(b - b'A') + 10),
+        _ => None,
+    }
+}
+
+fn parse_radix_u128(s: &str, radix: u32) -> Option<u128> {
+    let mut acc: u128 = 0;
+    for b in s.bytes() {
+        if b == b'_' {
+            continue;
+        }
+        let d = hex_digit(b)? as u128;
+        acc = acc.checked_mul(u128::from(radix))?.checked_add(d)?;
+    }
+    Some(acc)
+}
+
+fn parse_hex_float(mant: &str, exp2: i32) -> f64 {
+    let mut val = 0.0f64;
+    let mut frac_scale = 1.0f64;
+    let mut in_frac = false;
+    for b in mant.bytes() {
+        if b == b'_' {
+            continue;
+        }
+        if b == b'.' {
+            in_frac = true;
+            continue;
+        }
+        if let Some(d) = hex_digit(b) {
+            if !in_frac {
+                val = val * 16.0 + f64::from(d);
+            } else {
+                frac_scale *= 16.0;
+                val += f64::from(d) / frac_scale;
+            }
+        }
+    }
+    libm::ldexp(val, exp2)
+}
+
+fn push_utf8(out: &mut Vec<u8>, cp: u32) {
+    let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
+    let mut buf = [0u8; 4];
+    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+}
+
+fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for &b in input {
+        if b == b'=' {
+            break;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}

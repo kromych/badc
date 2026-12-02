@@ -118,6 +118,7 @@ full = [
     "inline-asm",
     "assembler",
     "listing",
+    "c3c",
 ]
 # The assembly listing of a relocatable object (`-S`): each emitter records
 # an instruction's text where it forms the bytes. Without it a lowering
@@ -150,6 +151,10 @@ assembler = ["inline-asm"]
 # caps entirely and the allocator always sees the full register file.
 # Pulls in `std` for the env-var knobs and the thread-local override.
 codegen_test = ["std"]
+# Native C3 language frontend (`badc::c3c`: lexer, parser, semantic analyzer,
+# and SSA IR lowering directly onto `Program`). Included in `full`, and also
+# builds standalone under `--no-default-features --features c3c` (`no_std + alloc`).
+c3c = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

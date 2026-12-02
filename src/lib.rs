@@ -136,6 +136,8 @@ pub const BUILD_INFO: &str = VERSION_LINE;
 /// the git fields vary with exactly that.
 pub const OUTPUT_MARKER: &str = version_line!();
 
+#[cfg(feature = "c3c")]
+pub mod c3c;
 pub mod c5;
 
 pub use c5::diag;

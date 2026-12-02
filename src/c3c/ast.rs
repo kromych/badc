@@ -1,0 +1,622 @@
+//! Abstract syntax tree for the C3 frontend.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::span::Span;
+use super::token::{FloatSuffix, IntSuffix};
+
+/// A parsed C3 source file (one or more `module` sections).
+#[derive(Debug, Clone)]
+pub struct ModuleFile {
+    pub sections: Vec<ModuleSection>,
+}
+
+/// One `module ...;` section within a file.
+#[derive(Debug, Clone)]
+pub struct ModuleSection {
+    pub name: Vec<String>,
+    pub generic_params: Vec<GenericParam>,
+    pub attrs: Vec<Attribute>,
+    pub imports: Vec<ImportDecl>,
+    pub decls: Vec<TopDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenericParam {
+    pub name: String,
+    pub is_type: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: Vec<String>,
+    pub is_public: bool,
+    pub is_recursive: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    pub name: String,
+    pub args: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TopDecl {
+    Fn(FnDecl),
+    Macro(MacroDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+    Bitstruct(BitstructDecl),
+    FaultDef(FaultDefDecl),
+    Alias(AliasDecl),
+    Typedef(TypedefDecl),
+    Interface(InterfaceDecl),
+    Const(ConstDecl),
+    GlobalVar(VarDecl),
+    CtIf(CtIfTop),
+    CtAssert {
+        cond: Expr,
+        msg: Option<Expr>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct CtIfTop {
+    pub cond: Expr,
+    pub then_decls: Vec<TopDecl>,
+    pub else_decls: Vec<TopDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub is_extern: bool,
+    pub ret: TypeExpr,
+    /// Optional receiver type for methods: `fn int Point.len(&self)`.
+    pub receiver_type: Option<TypeExpr>,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub is_variadic: bool,
+    pub attrs: Vec<Attribute>,
+    pub body: Option<FnBody>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum FnBody {
+    Block(Vec<Stmt>, Span),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroDecl {
+    pub ret: Option<TypeExpr>,
+    pub receiver_type: Option<TypeExpr>,
+    pub name: String,
+    pub params: Vec<MacroParam>,
+    pub body_param: Option<Vec<String>>,
+    pub attrs: Vec<Attribute>,
+    pub body: FnBody,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacroParamKind {
+    Normal,
+    CtValue, // $x
+    CtType,  // $Type
+    Expr,    // #x
+    Ref,     // &x
+}
+
+#[derive(Debug, Clone)]
+pub struct MacroParam {
+    pub ty: Option<TypeExpr>,
+    pub name: String,
+    pub kind: MacroParamKind,
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub ty: Option<TypeExpr>,
+    pub name: Option<String>,
+    pub is_ref: bool,
+    pub is_vararg_typed: bool, // `Type... args`
+    pub default: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDecl {
+    pub name: String,
+    pub is_union: bool,
+    pub interfaces: Vec<TypeExpr>,
+    pub attrs: Vec<Attribute>,
+    pub members: Vec<StructMember>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StructMember {
+    Field {
+        ty: TypeExpr,
+        names: Vec<String>,
+        is_inline: bool,
+        attrs: Vec<Attribute>,
+        span: Span,
+    },
+    AnonSub {
+        is_union: bool,
+        name: Option<String>,
+        members: Vec<StructMember>,
+        span: Span,
+    },
+    BitstructInline {
+        name: Option<String>,
+        backing: TypeExpr,
+        fields: Vec<BitstructField>,
+        span: Span,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub backing: Option<TypeExpr>,
+    pub assoc_params: Vec<(TypeExpr, String)>,
+    pub attrs: Vec<Attribute>,
+    pub variants: Vec<EnumVariant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub value: Option<Expr>,
+    pub assoc_values: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct BitstructDecl {
+    pub name: String,
+    pub backing: TypeExpr,
+    pub attrs: Vec<Attribute>,
+    pub fields: Vec<BitstructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct BitstructField {
+    pub ty: TypeExpr,
+    pub name: String,
+    pub bit_lo: Expr,
+    pub bit_hi: Option<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct FaultDefDecl {
+    pub names: Vec<(String, Span)>,
+    pub attrs: Vec<Attribute>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct AliasDecl {
+    pub name: String,
+    pub target: AliasTarget,
+    pub attrs: Vec<Attribute>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum AliasTarget {
+    Type(TypeExpr),
+    Path(Vec<String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedefDecl {
+    pub name: String,
+    pub is_inline: bool,
+    pub target: TypeExpr,
+    pub attrs: Vec<Attribute>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct InterfaceDecl {
+    pub name: String,
+    pub methods: Vec<FnDecl>,
+    pub attrs: Vec<Attribute>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub ty: Option<TypeExpr>,
+    pub name: String,
+    pub value: Expr,
+    pub attrs: Vec<Attribute>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct VarDecl {
+    pub ty: Option<TypeExpr>, // None for `var x = ...`
+    pub name: String,
+    pub is_static: bool,
+    pub is_tlocal: bool,
+    pub is_extern: bool,
+    pub is_const: bool,
+    pub no_init: bool, // `int x @noinit;`
+    pub attrs: Vec<Attribute>,
+    pub init: Option<Expr>,
+    pub span: Span,
+}
+
+/// Built-in primitive C3 types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PrimType {
+    Void,
+    Bool,
+    Char,
+    Ichar,
+    Short,
+    Ushort,
+    Int,
+    Uint,
+    Long,
+    Ulong,
+    Int128,
+    Uint128,
+    Isz,
+    Usz,
+    Iptr,
+    Uptr,
+    Float,
+    Double,
+    Any,
+    Fault,
+    Typeid,
+}
+
+#[derive(Debug, Clone)]
+pub enum GenericArg {
+    Type(TypeExpr),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeExpr {
+    pub kind: TypeExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeExprKind {
+    Prim(PrimType),
+    Named {
+        path: Vec<String>,
+        generic_args: Vec<GenericArg>,
+    },
+    Ptr(Box<TypeExpr>),
+    Array(Box<TypeExpr>, Box<Expr>),
+    InferredArray(Box<TypeExpr>),
+    Slice(Box<TypeExpr>),
+    Vector(Box<TypeExpr>, Box<Expr>),
+    Optional(Box<TypeExpr>),
+    FnPtr {
+        ret: Box<TypeExpr>,
+        params: Vec<TypeExpr>,
+        variadic: bool,
+    },
+    Typeof(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
+    Empty,
+    Block(Vec<Stmt>),
+    VarDecl(VarDecl),
+    MultiVarDecl(Vec<VarDecl>),
+    Expr(Expr),
+    Return(Option<Expr>),
+    If {
+        label: Option<String>,
+        cond: IfCond,
+        then_br: Box<Stmt>,
+        else_br: Option<Box<Stmt>>,
+    },
+    While {
+        label: Option<String>,
+        cond: IfCond,
+        body: Box<Stmt>,
+    },
+    DoWhile {
+        label: Option<String>,
+        body: Box<Stmt>,
+        cond: Option<Expr>,
+    },
+    For {
+        label: Option<String>,
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Expr>,
+        body: Box<Stmt>,
+    },
+    Foreach {
+        label: Option<String>,
+        reverse: bool,
+        index_var: Option<(Option<TypeExpr>, String)>,
+        elem_ty: Option<TypeExpr>,
+        elem_by_ref: bool,
+        elem_name: String,
+        collection: Expr,
+        body: Box<Stmt>,
+    },
+    Switch {
+        label: Option<String>,
+        expr: Option<Expr>,
+        cases: Vec<SwitchCase>,
+    },
+    Break(Option<String>),
+    Continue(Option<String>),
+    Nextcase {
+        label: Option<String>,
+        target: Option<Expr>,
+        is_default: bool,
+    },
+    Defer {
+        kind: DeferKind,
+        body: Box<Stmt>,
+    },
+    Assert {
+        cond: Expr,
+        msg: Option<Expr>,
+    },
+    CtIf {
+        cond: Expr,
+        then_stmts: Vec<Stmt>,
+        else_stmts: Vec<Stmt>,
+    },
+    CtAssert {
+        cond: Expr,
+        msg: Option<Expr>,
+    },
+    CtEcho(Expr),
+}
+
+#[derive(Debug, Clone)]
+pub enum IfCond {
+    Expr(Expr),
+    /// `if (try x = opt)` or `if (try int x = opt)`
+    TryBind {
+        ty: Option<TypeExpr>,
+        name: String,
+        expr: Expr,
+    },
+    /// `if (catch err = opt)` or `if (catch opt)`
+    CatchBind {
+        name: Option<String>,
+        expr: Expr,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SwitchCase {
+    pub patterns: Vec<CasePattern>, // empty for `default:`
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum CasePattern {
+    Single(Expr),
+    Range(Expr, Expr),
+    Type(TypeExpr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferKind {
+    Always,
+    Try,
+    Catch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Pos,
+    LogNot,
+    BitNot,
+    Deref,
+    AddrOf,
+    PreInc,
+    PreDec,
+    PostInc,
+    PostDec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Shl,
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    LogAnd,
+    LogOr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    AddAssign,
+    SubAssign,
+    MulAssign,
+    DivAssign,
+    ModAssign,
+    ShlAssign,
+    ShrAssign,
+    BitAndAssign,
+    BitOrAssign,
+    BitXorAssign,
+}
+
+#[derive(Debug, Clone)]
+pub struct CallArg {
+    pub name: Option<String>,
+    pub value: Expr,
+    pub is_splat: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitElem {
+    pub designator: Option<Designator>,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Designator {
+    Field(String),
+    Index(Expr),
+    IndexRange(Expr, Expr),
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    IntLit(u128, IntSuffix),
+    FloatLit(f64, FloatSuffix),
+    BoolLit(bool),
+    CharLit(u64, u8),
+    StringLit(Vec<u8>),
+    BytesLit(Vec<u8>),
+    Null,
+    Ident(String),
+    Path {
+        segments: Vec<String>,
+        generic_args: Vec<GenericArg>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Assign {
+        op: AssignOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Ternary {
+        cond: Box<Expr>,
+        then_expr: Box<Expr>,
+        else_expr: Box<Expr>,
+    },
+    Elvis {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    OptionalOr {
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Try(Box<Expr>),
+    Catch(Box<Expr>),
+    /// Postfix `!` (propagate fault to caller) or `FAULT?` (wrap fault as optional).
+    Rethrow(Box<Expr>),
+    ForceUnwrap(Box<Expr>),
+    OptionalFault(Box<Expr>),
+    Cast {
+        ty: TypeExpr,
+        expr: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<CallArg>,
+        trailing_body: Option<(Vec<String>, Vec<Stmt>)>,
+    },
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        from_end: bool, // `arr[^1]`
+    },
+    Slice {
+        base: Box<Expr>,
+        start: Option<Box<Expr>>,
+        start_from_end: bool,
+        end: Option<Box<Expr>>,
+        end_from_end: bool,
+        is_len: bool, // `arr[lo:len]` vs `arr[lo..hi]`
+    },
+    InitList(Vec<InitElem>),
+    TypedInit {
+        ty: TypeExpr,
+        elems: Vec<InitElem>,
+    },
+    VectorLit(Vec<Expr>),
+    Lambda {
+        ret: Option<TypeExpr>,
+        params: Vec<Param>,
+        body: Box<FnBody>,
+    },
+    Lengthof(Box<Expr>),
+    TypeProp {
+        ty: TypeExpr,
+        prop: String,
+    },
+    BuiltinCall {
+        name: String,
+        args: Vec<Expr>,
+    },
+    CtSizeof(Box<Expr>),
+    CtAlignof(Box<Expr>),
+    CtDefined(Box<Expr>),
+    CtStringify(Box<Expr>),
+    CtNameof(Box<Expr>),
+    /// Inline statement expression / macro block value: `{| ... |}`.
+    StmtExpr(Vec<Stmt>),
+}

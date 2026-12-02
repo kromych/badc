@@ -1,0 +1,412 @@
+//! Type-expression parsing for the C3 frontend.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::vec::Vec;
+
+use super::Parser;
+use crate::c3c::ast::{GenericArg, PrimType, TypeExpr, TypeExprKind};
+use crate::c3c::token::TokenKind;
+
+impl Parser {
+    pub(crate) fn token_to_prim(kind: &TokenKind) -> Option<PrimType> {
+        Some(match kind {
+            TokenKind::Void => PrimType::Void,
+            TokenKind::Bool => PrimType::Bool,
+            TokenKind::Char => PrimType::Char,
+            TokenKind::Ichar => PrimType::Ichar,
+            TokenKind::Short => PrimType::Short,
+            TokenKind::Ushort => PrimType::Ushort,
+            TokenKind::Int => PrimType::Int,
+            TokenKind::Uint => PrimType::Uint,
+            TokenKind::Long => PrimType::Long,
+            TokenKind::Ulong => PrimType::Ulong,
+            TokenKind::Int128 => PrimType::Int128,
+            TokenKind::Uint128 => PrimType::Uint128,
+            TokenKind::Isz => PrimType::Isz,
+            TokenKind::Usz => PrimType::Usz,
+            TokenKind::Iptr => PrimType::Iptr,
+            TokenKind::Uptr => PrimType::Uptr,
+            TokenKind::Float => PrimType::Float,
+            TokenKind::Double => PrimType::Double,
+            TokenKind::Any => PrimType::Any,
+            TokenKind::Fault => PrimType::Fault,
+            TokenKind::Typeid => PrimType::Typeid,
+            _ => return None,
+        })
+    }
+
+    /// True if the current token stream can begin a type expression.
+    pub(crate) fn starts_type(&self) -> bool {
+        if self.peek_kind().is_primitive_type() {
+            return true;
+        }
+        match self.peek_kind() {
+            TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_) | TokenKind::CtTypeof => true,
+            // Qualified type path `mod::sub::Type`
+            TokenKind::Ident(_) => self.looks_like_qualified_type(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn looks_like_qualified_type(&self) -> bool {
+        let mut idx = 0usize;
+        while matches!(self.peek_at(idx), TokenKind::Ident(_))
+            && *self.peek_at(idx + 1) == TokenKind::Scope
+        {
+            idx += 2;
+        }
+        idx > 0 && matches!(self.peek_at(idx), TokenKind::TypeIdent(_))
+    }
+
+    pub(crate) fn parse_type(&mut self) -> TypeExpr {
+        let base = self.parse_base_type();
+        self.parse_type_suffixes(base)
+    }
+
+    pub(crate) fn parse_base_type(&mut self) -> TypeExpr {
+        let start = self.peek().span;
+        if let Some(prim) = Self::token_to_prim(self.peek_kind()) {
+            self.bump();
+            return TypeExpr {
+                kind: TypeExprKind::Prim(prim),
+                span: start,
+            };
+        }
+        if self.eat(&TokenKind::CtTypeof) {
+            self.expect(&TokenKind::LParen, "`(`");
+            let e = self.parse_expr();
+            let end = self.expect(&TokenKind::RParen, "`)`");
+            return TypeExpr {
+                kind: TypeExprKind::Typeof(Box::new(e)),
+                span: start.merge(end),
+            };
+        }
+        if self.eat(&TokenKind::Fn) {
+            return self.parse_fn_ptr_type(start);
+        }
+        if matches!(
+            self.peek_kind(),
+            TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_) | TokenKind::Ident(_)
+        ) {
+            let (path, mut span) = self.parse_path();
+            let mut generic_args = Vec::new();
+            if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
+                let (args, end) = self.parse_generic_args();
+                generic_args = args;
+                span = span.merge(end);
+            }
+            return TypeExpr {
+                kind: TypeExprKind::Named { path, generic_args },
+                span,
+            };
+        }
+        let sp = self.peek().span;
+        self.err(sp, format!("expected type, found `{:?}`", self.peek_kind()));
+        TypeExpr {
+            kind: TypeExprKind::Prim(PrimType::Void),
+            span: sp,
+        }
+    }
+
+    fn parse_fn_ptr_type(&mut self, start: crate::c3c::span::Span) -> TypeExpr {
+        let ret = self.parse_type();
+        self.expect(&TokenKind::LParen, "`(`");
+        let mut params = Vec::new();
+        let mut variadic = false;
+        while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+            if self.eat(&TokenKind::Ellipsis) {
+                variadic = true;
+                break;
+            }
+            let pty = self.parse_type();
+            // Optional parameter name in function-pointer types
+            if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                self.bump();
+            }
+            params.push(pty);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RParen, "`)`");
+        TypeExpr {
+            kind: TypeExprKind::FnPtr {
+                ret: Box::new(ret),
+                params,
+                variadic,
+            },
+            span: start.merge(end),
+        }
+    }
+
+    pub(crate) fn parse_type_suffixes(&mut self, mut ty: TypeExpr) -> TypeExpr {
+        loop {
+            match self.peek_kind() {
+                TokenKind::Star => {
+                    let sp = self.bump().span;
+                    let span = ty.span.merge(sp);
+                    ty = TypeExpr {
+                        kind: TypeExprKind::Ptr(Box::new(ty)),
+                        span,
+                    };
+                }
+                TokenKind::LBracket => {
+                    self.bump();
+                    if self.eat(&TokenKind::RBracket) {
+                        let span = ty.span.merge(self.prev_span());
+                        ty = TypeExpr {
+                            kind: TypeExprKind::Slice(Box::new(ty)),
+                            span,
+                        };
+                    } else if self.eat(&TokenKind::Star) {
+                        let end = self.expect(&TokenKind::RBracket, "`]`");
+                        let span = ty.span.merge(end);
+                        ty = TypeExpr {
+                            kind: TypeExprKind::InferredArray(Box::new(ty)),
+                            span,
+                        };
+                    } else {
+                        let len = self.parse_expr();
+                        let end = self.expect(&TokenKind::RBracket, "`]`");
+                        let span = ty.span.merge(end);
+                        ty = TypeExpr {
+                            kind: TypeExprKind::Array(Box::new(ty), Box::new(len)),
+                            span,
+                        };
+                    }
+                }
+                TokenKind::LVec => {
+                    self.bump();
+                    let len = self.parse_expr();
+                    let end = self.expect(&TokenKind::RVec, "`>]`");
+                    let span = ty.span.merge(end);
+                    ty = TypeExpr {
+                        kind: TypeExprKind::Vector(Box::new(ty), Box::new(len)),
+                        span,
+                    };
+                }
+                TokenKind::Question => {
+                    let sp = self.bump().span;
+                    let span = ty.span.merge(sp);
+                    ty = TypeExpr {
+                        kind: TypeExprKind::Optional(Box::new(ty)),
+                        span,
+                    };
+                }
+                _ => break,
+            }
+        }
+        ty
+    }
+
+    /// Look ahead past `{ ... }` to distinguish generic arguments `List{int}`
+    /// from struct/block braces. Generic args never start with `.field =` or
+    /// contain `;`, and cannot be empty.
+    pub(crate) fn looks_like_generic_args(&self) -> bool {
+        if *self.peek_kind() != TokenKind::LBrace {
+            return false;
+        }
+        // Empty `{}` or designated init `{ .x = ... }` is never generic args.
+        if matches!(
+            self.peek_at(1),
+            TokenKind::RBrace | TokenKind::Dot | TokenKind::Semi
+        ) {
+            return false;
+        }
+        // Scan balanced braces for a closing `}` without encountering `;`.
+        let mut depth = 0usize;
+        let mut i = 0usize;
+        loop {
+            match self.peek_at(i) {
+                TokenKind::Eof | TokenKind::Semi => return false,
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        // A type's generic argument list is followed by type suffixes,
+                        // variable/param name, `::`, `.`, `(`, `,`, `)`, `;`, `}`, `=`, `{`.
+                        return matches!(
+                            self.peek_at(i + 1),
+                            TokenKind::Star
+                                | TokenKind::LBracket
+                                | TokenKind::LVec
+                                | TokenKind::Question
+                                | TokenKind::Ident(_)
+                                | TokenKind::ConstIdent(_)
+                                | TokenKind::Scope
+                                | TokenKind::Dot
+                                | TokenKind::LParen
+                                | TokenKind::RParen
+                                | TokenKind::Comma
+                                | TokenKind::Semi
+                                | TokenKind::RBrace
+                                | TokenKind::Eq
+                                | TokenKind::LBrace
+                        );
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+            if i > 64 {
+                return false;
+            }
+        }
+    }
+
+    pub(crate) fn parse_generic_args(&mut self) -> (Vec<GenericArg>, crate::c3c::span::Span) {
+        self.expect(&TokenKind::LBrace, "`{`");
+        let mut args = Vec::new();
+        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            if self.starts_type() && !self.is_const_expr_after_type() {
+                args.push(GenericArg::Type(self.parse_type()));
+            } else {
+                args.push(GenericArg::Expr(self.parse_expr()));
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(&TokenKind::RBrace, "`}`");
+        (args, end)
+    }
+
+    fn is_const_expr_after_type(&self) -> bool {
+        // Distinguish `MyType` (type) from `MY_CONST + 1` (const expr).
+        matches!(self.peek_kind(), TokenKind::ConstIdent(_))
+    }
+
+    /// True if the upcoming tokens form a local/global declaration `Type name ...`
+    /// rather than an expression statement.
+    pub(crate) fn looks_like_var_decl(&self) -> bool {
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Var | TokenKind::Static | TokenKind::Tlocal | TokenKind::Const
+        ) {
+            return true;
+        }
+        if !self.starts_type() {
+            return false;
+        }
+        // Speculatively walk past a type expression and see if an identifier follows.
+        let save = self.pos;
+        let mut idx = save;
+        // Base type
+        match self.tokens.get(idx).map(|t| &t.kind) {
+            Some(k) if k.is_primitive_type() => idx += 1,
+            Some(TokenKind::TypeIdent(_)) | Some(TokenKind::CtTypeIdent(_)) => {
+                idx += 1;
+                while matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::Scope)
+                ) {
+                    idx += 2;
+                }
+                if matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::LBrace)
+                ) {
+                    let mut depth = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && depth > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LBrace => depth += 1,
+                            TokenKind::RBrace => depth -= 1,
+                            TokenKind::Semi | TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            Some(TokenKind::Ident(_)) => {
+                while matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::Ident(_))
+                ) && matches!(
+                    self.tokens.get(idx + 1).map(|t| &t.kind),
+                    Some(TokenKind::Scope)
+                ) {
+                    idx += 2;
+                }
+                if !matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::TypeIdent(_))
+                ) {
+                    return false;
+                }
+                idx += 1;
+                if matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::LBrace)
+                ) {
+                    let mut depth = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && depth > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LBrace => depth += 1,
+                            TokenKind::RBrace => depth -= 1,
+                            TokenKind::Semi | TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            Some(TokenKind::CtTypeof) => {
+                idx += 1;
+                if matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::LParen)
+                ) {
+                    let mut depth = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && depth > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LParen => depth += 1,
+                            TokenKind::RParen => depth -= 1,
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            _ => return false,
+        }
+        // Type suffixes (`*`, `[...]`, `[<...>]`, `?`)
+        loop {
+            match self.tokens.get(idx).map(|t| &t.kind) {
+                Some(TokenKind::Star | TokenKind::Question) => idx += 1,
+                Some(TokenKind::LBracket) => {
+                    let mut depth = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && depth > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LBracket => depth += 1,
+                            TokenKind::RBracket => depth -= 1,
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
+                Some(TokenKind::LVec) => {
+                    idx += 1;
+                    while idx < self.tokens.len() && self.tokens[idx].kind != TokenKind::RVec {
+                        idx += 1;
+                    }
+                    if idx < self.tokens.len() {
+                        idx += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        matches!(
+            self.tokens.get(idx).map(|t| &t.kind),
+            Some(TokenKind::Ident(_) | TokenKind::CtIdent(_))
+        )
+    }
+}

@@ -1,0 +1,344 @@
+//! Typed high-level IR (HIR) emitted by semantic analysis and consumed by SSA IRgen.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::ast::{BinaryOp, DeferKind};
+use super::span::Span;
+use super::types::{BitFieldInfo, ConstVal, TypeId, TypeTable};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FnId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GlobalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FaultId(pub u32);
+
+#[derive(Debug, Clone)]
+pub struct FaultInfo {
+    pub id: FaultId,
+    pub name: String,
+    pub qualified: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedProgram {
+    pub types: TypeTable,
+    pub faults: Vec<FaultInfo>,
+    pub globals: Vec<TypedGlobal>,
+    pub extern_fns: Vec<ExternFnInfo>,
+    pub fns: Vec<TypedFn>,
+    pub entry_fn: Option<FnId>,
+    pub entry_kind: EntryKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    None,
+    /// `fn int main()`
+    IntNoArgs,
+    /// `fn void main()`
+    VoidNoArgs,
+    /// `fn int main(String[] args)`
+    IntSliceArgs,
+    /// `fn void main(String[] args)`
+    VoidSliceArgs,
+    /// `fn int main(int argc, char** argv)`
+    IntCArgs,
+    /// `fn void main(int argc, char** argv)`
+    VoidCArgs,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedGlobal {
+    pub id: GlobalId,
+    pub name: String,
+    pub link_name: String,
+    pub ty: TypeId,
+    pub is_const: bool,
+    pub is_tlocal: bool,
+    pub is_extern: bool,
+    pub is_exported: bool,
+    pub init: Option<GlobalInit>,
+}
+
+#[derive(Debug, Clone)]
+pub enum GlobalInit {
+    Bytes(Vec<u8>),
+    Zero,
+    /// Runtime-initialized global (executed inside a synthetic `@init` constructor).
+    RuntimeExpr(TypedExpr),
+    /// String slice global `{ ptr, len }` initialized from static string data.
+    StringSlice(Vec<u8>),
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternFnInfo {
+    pub id: FnId,
+    pub name: String,
+    pub link_name: String,
+    pub params: Vec<TypeId>,
+    pub ret: TypeId,
+    pub is_variadic: bool,
+    pub is_noreturn: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalInfo {
+    pub id: LocalId,
+    pub name: String,
+    pub ty: TypeId,
+    pub is_param: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedFn {
+    pub id: FnId,
+    pub name: String,
+    pub link_name: String,
+    pub params: Vec<LocalId>,
+    pub locals: Vec<LocalInfo>,
+    pub ret: TypeId,
+    pub is_exported: bool,
+    pub is_noreturn: bool,
+    pub init_priority: Option<u32>,
+    pub is_finalizer: bool,
+    pub body: Vec<TypedStmt>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedStmt {
+    pub kind: TypedStmtKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypedStmtKind {
+    Nop,
+    Block(Vec<TypedStmt>),
+    VarInit {
+        local: LocalId,
+        init: Option<TypedExpr>,
+        zero_init: bool,
+    },
+    Expr(TypedExpr),
+    Return(Option<TypedExpr>),
+    If {
+        cond: TypedExpr,
+        then_br: Box<TypedStmt>,
+        else_br: Option<Box<TypedStmt>>,
+    },
+    Loop {
+        label_id: u32,
+        cond: Option<TypedExpr>,
+        step: Option<TypedExpr>,
+        body: Box<TypedStmt>,
+    },
+    DoWhile {
+        label_id: u32,
+        body: Box<TypedStmt>,
+        cond: Option<TypedExpr>,
+    },
+    Switch {
+        label_id: u32,
+        expr: Option<TypedExpr>,
+        cases: Vec<TypedSwitchCase>,
+        default_idx: Option<usize>,
+    },
+    Break(u32),
+    Continue(u32),
+    Nextcase {
+        label_id: u32,
+        target_case: Option<usize>,
+    },
+    Defer {
+        kind: DeferKind,
+        body: Box<TypedStmt>,
+    },
+    Assert {
+        cond: TypedExpr,
+        msg: String,
+    },
+    Trap,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedSwitchCase {
+    pub patterns: Vec<TypedCasePattern>,
+    pub stmts: Vec<TypedStmt>,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypedCasePattern {
+    Value(TypedExpr),
+    Range(TypedExpr, TypedExpr),
+}
+
+#[derive(Debug, Clone)]
+pub enum Callee {
+    Direct(FnId),
+    Extern(FnId),
+    Indirect(Box<TypedExpr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedUnaryOp {
+    Neg,
+    LogNot,
+    BitNot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum C3Builtin {
+    Trap,
+    Memcpy,
+    Memset,
+    Memmove,
+    Abs,
+    Min,
+    Max,
+    Sqrt,
+    Floor,
+    Ceil,
+    Trunc,
+    Round,
+    Fma,
+    Clz,
+    Ctz,
+    Popcount,
+    Bswap,
+    Bitreverse,
+    AtomicLoad,
+    AtomicStore,
+    AtomicFetchAdd,
+    AtomicFetchSub,
+    AtomicCas,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedExpr {
+    pub kind: TypedExprKind,
+    pub ty: TypeId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypedExprKind {
+    Const(ConstVal),
+    StringLit(Vec<u8>),
+    CStringLit(Vec<u8>),
+    BytesLit(Vec<u8>),
+    Local(LocalId),
+    Global(GlobalId),
+    FnRef(FnId),
+    ExternFnRef(FnId),
+    Deref(Box<TypedExpr>),
+    AddrOf(Box<TypedExpr>),
+    Field {
+        base: Box<TypedExpr>,
+        offset: u64,
+        bitfield: Option<BitFieldInfo>,
+    },
+    Index {
+        base: Box<TypedExpr>,
+        index: Box<TypedExpr>,
+        elem_size: u64,
+        bound: Option<u64>,
+    },
+    SliceMake {
+        ptr: Box<TypedExpr>,
+        len: Box<TypedExpr>,
+    },
+    SlicePtr(Box<TypedExpr>),
+    SliceLen(Box<TypedExpr>),
+    AnyMake {
+        ptr: Box<TypedExpr>,
+        typeid: Box<TypedExpr>,
+    },
+    AnyPtr(Box<TypedExpr>),
+    AnyTypeid(Box<TypedExpr>),
+    Unary {
+        op: TypedUnaryOp,
+        expr: Box<TypedExpr>,
+    },
+    Binary {
+        op: BinaryOp,
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    Cast {
+        expr: Box<TypedExpr>,
+        from: TypeId,
+        to: TypeId,
+    },
+    Assign {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    IncDec {
+        target: Box<TypedExpr>,
+        delta: i64,
+        is_post: bool,
+    },
+    Ternary {
+        cond: Box<TypedExpr>,
+        then_expr: Box<TypedExpr>,
+        else_expr: Box<TypedExpr>,
+    },
+    Call {
+        callee: Callee,
+        args: Vec<TypedExpr>,
+    },
+    StructLit {
+        fields: Vec<(u64, Option<BitFieldInfo>, TypedExpr)>,
+    },
+    ArrayLit(Vec<TypedExpr>),
+    /// Wrap non-fault value `T` into `T?`.
+    OptionalOk(Box<TypedExpr>),
+    /// Wrap fault tag (`TypeId::FAULT`) into `T?`.
+    OptionalErr(Box<TypedExpr>),
+    /// Extract value payload from `T?` (assumes fault == 0).
+    OptionalVal(Box<TypedExpr>),
+    /// Extract fault tag from `T?` (0 if ok).
+    OptionalFault(Box<TypedExpr>),
+    /// `expr!`: evaluate `T?`; if fault != 0, run defers and return fault from current fn.
+    Rethrow(Box<TypedExpr>),
+    /// `expr!!`: evaluate `T?`; if fault != 0, trap; else yield value.
+    ForceUnwrap(Box<TypedExpr>),
+    /// `lhs ?? rhs`: if `lhs` has fault == 0 yield `lhs.val`, else evaluate `rhs`.
+    OptionalOr {
+        lhs: Box<TypedExpr>,
+        rhs: Box<TypedExpr>,
+    },
+    /// `if (try local = expr)`
+    TryBind {
+        local: LocalId,
+        expr: Box<TypedExpr>,
+    },
+    /// `if (catch local = expr)`
+    CatchBind {
+        local: Option<LocalId>,
+        expr: Box<TypedExpr>,
+    },
+    /// Enum associated-value lookup table: `e.field`.
+    EnumAssoc {
+        enum_ty: TypeId,
+        expr: Box<TypedExpr>,
+        assoc_idx: usize,
+    },
+    Builtin {
+        kind: C3Builtin,
+        args: Vec<TypedExpr>,
+    },
+    BlockExpr {
+        stmts: Vec<TypedStmt>,
+        value: Option<Box<TypedExpr>>,
+    },
+}

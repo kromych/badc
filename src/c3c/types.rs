@@ -1,0 +1,705 @@
+//! Type representation and target-aware layout calculation for C3.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
+/// Index into [`TypeTable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct TypeId(pub u32);
+
+impl TypeId {
+    pub const VOID: TypeId = TypeId(0);
+    pub const BOOL: TypeId = TypeId(1);
+    pub const CHAR: TypeId = TypeId(2); // u8
+    pub const ICHAR: TypeId = TypeId(3); // i8
+    pub const SHORT: TypeId = TypeId(4); // i16
+    pub const USHORT: TypeId = TypeId(5); // u16
+    pub const INT: TypeId = TypeId(6); // i32
+    pub const UINT: TypeId = TypeId(7); // u32
+    pub const LONG: TypeId = TypeId(8); // i64 (always 64-bit in C3)
+    pub const ULONG: TypeId = TypeId(9); // u64
+    pub const INT128: TypeId = TypeId(10);
+    pub const UINT128: TypeId = TypeId(11);
+    pub const ISZ: TypeId = TypeId(12); // i64 on 64-bit targets
+    pub const USZ: TypeId = TypeId(13); // u64 on 64-bit targets
+    pub const IPTR: TypeId = TypeId(14);
+    pub const UPTR: TypeId = TypeId(15);
+    pub const FLOAT: TypeId = TypeId(16); // f32
+    pub const DOUBLE: TypeId = TypeId(17); // f64
+    pub const FAULT: TypeId = TypeId(18); // u64 fault tag
+    pub const TYPEID: TypeId = TypeId(19); // u64 type id
+    pub const ANY: TypeId = TypeId(20); // { void*, typeid }
+    pub const VOID_PTR: TypeId = TypeId(21); // void*
+    pub const CHAR_PTR: TypeId = TypeId(22); // char* (ZString)
+    pub const STRING: TypeId = TypeId(23); // char[] (String)
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstVal {
+    Int(i128),
+    Uint(u128),
+    Float(f64),
+    Bool(bool),
+    String(Vec<u8>),
+    Null,
+    Fault(u32),
+    Typeid(u64),
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldLayout {
+    pub name: String,
+    pub ty: TypeId,
+    pub offset: u64,
+    pub is_inline: bool,
+    pub bitfield: Option<BitFieldInfo>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BitFieldInfo {
+    pub backing: TypeId,
+    pub bit_lo: u32,
+    pub bit_width: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructLayout {
+    pub name: String,
+    pub is_union: bool,
+    pub packed: bool,
+    pub fields: Vec<FieldLayout>,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariantLayout {
+    pub name: String,
+    pub value: i128,
+    pub assoc_values: Vec<ConstVal>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumLayout {
+    pub name: String,
+    pub backing: TypeId,
+    pub assoc_fields: Vec<(String, TypeId)>,
+    pub variants: Vec<EnumVariantLayout>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BitstructLayout {
+    pub name: String,
+    pub backing: TypeId,
+    pub fields: Vec<(String, TypeId, u32, u32)>, // name, field_ty, bit_lo, bit_width
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    Void,
+    Bool,
+    Int {
+        bits: u8,
+        signed: bool,
+    },
+    Float {
+        bits: u8,
+    },
+    Fault,
+    Typeid,
+    Any,
+    Ptr(TypeId),
+    Array {
+        elem: TypeId,
+        len: u64,
+    },
+    Slice(TypeId),
+    Vector {
+        elem: TypeId,
+        len: u64,
+    },
+    Struct(StructLayout),
+    Enum(EnumLayout),
+    Bitstruct(BitstructLayout),
+    Distinct {
+        name: String,
+        inner: TypeId,
+        is_inline: bool,
+    },
+    Optional(TypeId),
+    FnPtr {
+        ret: TypeId,
+        params: Vec<TypeId>,
+        variadic: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeEntry {
+    pub kind: TypeKind,
+    pub size: u64,
+    pub align: u64,
+}
+
+/// Arena of resolved C3 types for a compilation.
+#[derive(Debug, Clone)]
+pub struct TypeTable {
+    pub target: Target,
+    pub entries: Vec<TypeEntry>,
+    ptr_cache: BTreeMap<TypeId, TypeId>,
+    slice_cache: BTreeMap<TypeId, TypeId>,
+    array_cache: BTreeMap<(TypeId, u64), TypeId>,
+    vec_cache: BTreeMap<(TypeId, u64), TypeId>,
+    opt_cache: BTreeMap<TypeId, TypeId>,
+}
+
+impl TypeTable {
+    pub fn new(target: Target) -> Self {
+        let mut t = Self {
+            target,
+            entries: Vec::new(),
+            ptr_cache: BTreeMap::new(),
+            slice_cache: BTreeMap::new(),
+            array_cache: BTreeMap::new(),
+            vec_cache: BTreeMap::new(),
+            opt_cache: BTreeMap::new(),
+        };
+        t.push_raw(TypeKind::Void, 0, 1); // 0 VOID
+        t.push_raw(TypeKind::Bool, 1, 1); // 1 BOOL
+        t.push_raw(
+            TypeKind::Int {
+                bits: 8,
+                signed: false,
+            },
+            1,
+            1,
+        ); // 2 CHAR
+        t.push_raw(
+            TypeKind::Int {
+                bits: 8,
+                signed: true,
+            },
+            1,
+            1,
+        ); // 3 ICHAR
+        t.push_raw(
+            TypeKind::Int {
+                bits: 16,
+                signed: true,
+            },
+            2,
+            2,
+        ); // 4 SHORT
+        t.push_raw(
+            TypeKind::Int {
+                bits: 16,
+                signed: false,
+            },
+            2,
+            2,
+        ); // 5 USHORT
+        t.push_raw(
+            TypeKind::Int {
+                bits: 32,
+                signed: true,
+            },
+            4,
+            4,
+        ); // 6 INT
+        t.push_raw(
+            TypeKind::Int {
+                bits: 32,
+                signed: false,
+            },
+            4,
+            4,
+        ); // 7 UINT
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: true,
+            },
+            8,
+            8,
+        ); // 8 LONG
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: false,
+            },
+            8,
+            8,
+        ); // 9 ULONG
+        t.push_raw(
+            TypeKind::Int {
+                bits: 128,
+                signed: true,
+            },
+            16,
+            16,
+        ); // 10 INT128
+        t.push_raw(
+            TypeKind::Int {
+                bits: 128,
+                signed: false,
+            },
+            16,
+            16,
+        ); // 11 UINT128
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: true,
+            },
+            8,
+            8,
+        ); // 12 ISZ
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: false,
+            },
+            8,
+            8,
+        ); // 13 USZ
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: true,
+            },
+            8,
+            8,
+        ); // 14 IPTR
+        t.push_raw(
+            TypeKind::Int {
+                bits: 64,
+                signed: false,
+            },
+            8,
+            8,
+        ); // 15 UPTR
+        t.push_raw(TypeKind::Float { bits: 32 }, 4, 4); // 16 FLOAT
+        t.push_raw(TypeKind::Float { bits: 64 }, 8, 8); // 17 DOUBLE
+        t.push_raw(TypeKind::Fault, 8, 8); // 18 FAULT
+        t.push_raw(TypeKind::Typeid, 8, 8); // 19 TYPEID
+        t.push_raw(TypeKind::Any, 16, 8); // 20 ANY
+        let vp = t.push_raw(TypeKind::Ptr(TypeId::VOID), 8, 8); // 21 VOID_PTR
+        t.ptr_cache.insert(TypeId::VOID, vp);
+        let cp = t.push_raw(TypeKind::Ptr(TypeId::CHAR), 8, 8); // 22 CHAR_PTR
+        t.ptr_cache.insert(TypeId::CHAR, cp);
+        let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 16, 8); // 23 STRING
+        t.slice_cache.insert(TypeId::CHAR, st);
+        debug_assert_eq!(vp, TypeId::VOID_PTR);
+        debug_assert_eq!(cp, TypeId::CHAR_PTR);
+        debug_assert_eq!(st, TypeId::STRING);
+        t
+    }
+
+    fn push_raw(&mut self, kind: TypeKind, size: u64, align: u64) -> TypeId {
+        let id = TypeId(self.entries.len() as u32);
+        self.entries.push(TypeEntry { kind, size, align });
+        id
+    }
+
+    pub fn get(&self, id: TypeId) -> &TypeEntry {
+        &self.entries[id.index()]
+    }
+
+    pub fn size_of(&self, id: TypeId) -> u64 {
+        self.entries[id.index()].size
+    }
+
+    pub fn align_of(&self, id: TypeId) -> u64 {
+        self.entries[id.index()].align.max(1)
+    }
+
+    pub fn make_ptr(&mut self, elem: TypeId) -> TypeId {
+        if let Some(&id) = self.ptr_cache.get(&elem) {
+            return id;
+        }
+        let id = self.push_raw(TypeKind::Ptr(elem), 8, 8);
+        self.ptr_cache.insert(elem, id);
+        id
+    }
+
+    pub fn make_slice(&mut self, elem: TypeId) -> TypeId {
+        if let Some(&id) = self.slice_cache.get(&elem) {
+            return id;
+        }
+        let id = self.push_raw(TypeKind::Slice(elem), 16, 8);
+        self.slice_cache.insert(elem, id);
+        id
+    }
+
+    pub fn make_array(&mut self, elem: TypeId, len: u64) -> TypeId {
+        if let Some(&id) = self.array_cache.get(&(elem, len)) {
+            return id;
+        }
+        let esz = self.size_of(elem);
+        let ealign = self.align_of(elem);
+        let size = esz.saturating_mul(len);
+        let id = self.push_raw(TypeKind::Array { elem, len }, size, ealign);
+        self.array_cache.insert((elem, len), id);
+        id
+    }
+
+    pub fn make_vector(&mut self, elem: TypeId, len: u64) -> TypeId {
+        if let Some(&id) = self.vec_cache.get(&(elem, len)) {
+            return id;
+        }
+        let esz = self.size_of(elem);
+        let size = esz.saturating_mul(len);
+        let align = size.max(1).next_power_of_two().min(16);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, size, align);
+        self.vec_cache.insert((elem, len), id);
+        id
+    }
+
+    pub fn make_optional(&mut self, inner: TypeId) -> TypeId {
+        if self.is_optional(inner) {
+            return inner;
+        }
+        if let Some(&id) = self.opt_cache.get(&inner) {
+            return id;
+        }
+        let (size, align) = if inner == TypeId::VOID {
+            (8, 8)
+        } else {
+            let isz = self.size_of(inner);
+            let ial = self.align_of(inner);
+            let align = ial.max(8);
+            let fault_off = align_up(isz, 8);
+            (align_up(fault_off + 8, align), align)
+        };
+        let id = self.push_raw(TypeKind::Optional(inner), size, align);
+        self.opt_cache.insert(inner, id);
+        id
+    }
+
+    pub fn optional_fault_offset(&self, opt_ty: TypeId) -> u64 {
+        match self.get(opt_ty).kind {
+            TypeKind::Optional(inner) => {
+                if inner == TypeId::VOID {
+                    0
+                } else {
+                    align_up(self.size_of(inner), 8)
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn make_fn_ptr(&mut self, ret: TypeId, params: Vec<TypeId>, variadic: bool) -> TypeId {
+        self.push_raw(
+            TypeKind::FnPtr {
+                ret,
+                params,
+                variadic,
+            },
+            8,
+            8,
+        )
+    }
+
+    pub fn alloc_struct_placeholder(
+        &mut self,
+        name: String,
+        is_union: bool,
+        packed: bool,
+    ) -> TypeId {
+        self.push_raw(
+            TypeKind::Struct(StructLayout {
+                name,
+                is_union,
+                packed,
+                fields: Vec::new(),
+                size: 0,
+                align: 1,
+            }),
+            0,
+            1,
+        )
+    }
+
+    pub fn finish_struct(&mut self, id: TypeId, layout: StructLayout) {
+        let size = layout.size;
+        let align = layout.align.max(1);
+        self.entries[id.index()] = TypeEntry {
+            kind: TypeKind::Struct(layout),
+            size,
+            align,
+        };
+    }
+
+    pub fn add_enum(&mut self, layout: EnumLayout) -> TypeId {
+        let size = self.size_of(layout.backing);
+        let align = self.align_of(layout.backing);
+        self.push_raw(TypeKind::Enum(layout), size, align)
+    }
+
+    pub fn add_bitstruct(&mut self, layout: BitstructLayout) -> TypeId {
+        let size = self.size_of(layout.backing);
+        let align = self.align_of(layout.backing);
+        self.push_raw(TypeKind::Bitstruct(layout), size, align)
+    }
+
+    pub fn add_distinct(&mut self, name: String, inner: TypeId, is_inline: bool) -> TypeId {
+        let size = self.size_of(inner);
+        let align = self.align_of(inner);
+        self.push_raw(
+            TypeKind::Distinct {
+                name,
+                inner,
+                is_inline,
+            },
+            size,
+            align,
+        )
+    }
+
+    pub fn unwrap_distinct(&self, mut id: TypeId) -> TypeId {
+        let mut guard = 0;
+        while guard < 32 {
+            guard += 1;
+            match self.get(id).kind {
+                TypeKind::Distinct { inner, .. } => id = inner,
+                _ => return id,
+            }
+        }
+        id
+    }
+
+    pub fn underlying_repr(&self, mut id: TypeId) -> TypeId {
+        let mut guard = 0;
+        while guard < 32 {
+            guard += 1;
+            match self.get(id).kind {
+                TypeKind::Distinct { inner, .. } => id = inner,
+                TypeKind::Enum(ref e) => id = e.backing,
+                TypeKind::Bitstruct(ref b) => id = b.backing,
+                _ => return id,
+            }
+        }
+        id
+    }
+
+    pub fn is_optional(&self, id: TypeId) -> bool {
+        matches!(self.get(id).kind, TypeKind::Optional(_))
+    }
+
+    pub fn unwrap_optional(&self, id: TypeId) -> TypeId {
+        match self.get(id).kind {
+            TypeKind::Optional(inner) => inner,
+            _ => id,
+        }
+    }
+
+    pub fn is_int(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Int { .. }
+        )
+    }
+
+    pub fn int_info(&self, id: TypeId) -> Option<(u8, bool)> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Int { bits, signed } => Some((bits, signed)),
+            _ => None,
+        }
+    }
+
+    pub fn is_int128(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Int { bits: 128, .. }
+        )
+    }
+
+    pub fn is_float(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Float { .. }
+        )
+    }
+
+    pub fn float_bits(&self, id: TypeId) -> Option<u8> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Float { bits } => Some(bits),
+            _ => None,
+        }
+    }
+
+    pub fn is_bool(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying_repr(id)).kind, TypeKind::Bool)
+    }
+
+    pub fn is_ptr(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying_repr(id)).kind, TypeKind::Ptr(_))
+    }
+
+    pub fn ptr_elem(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Ptr(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn is_slice(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying_repr(id)).kind, TypeKind::Slice(_))
+    }
+
+    pub fn slice_elem(&self, id: TypeId) -> Option<TypeId> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Slice(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn array_info(&self, id: TypeId) -> Option<(TypeId, u64)> {
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } => Some((elem, len)),
+            _ => None,
+        }
+    }
+
+    pub fn is_vector(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Vector { .. }
+        )
+    }
+
+    pub fn is_aggregate(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying_repr(id)).kind,
+            TypeKind::Struct(_)
+                | TypeKind::Array { .. }
+                | TypeKind::Slice(_)
+                | TypeKind::Vector { .. }
+                | TypeKind::Any
+                | TypeKind::Optional(_)
+                | TypeKind::Int { bits: 128, .. }
+        )
+    }
+
+    /// Look up field `name` in a struct (including recursively in `inline` fields)
+    /// or bitstruct. Returns `(byte_offset, field_ty, bitfield_info)`.
+    pub fn lookup_field(
+        &self,
+        id: TypeId,
+        name: &str,
+    ) -> Option<(u64, TypeId, Option<BitFieldInfo>)> {
+        let base = self.unwrap_distinct(id);
+        match &self.get(base).kind {
+            TypeKind::Struct(s) => {
+                for f in &s.fields {
+                    if f.name == name {
+                        return Some((f.offset, f.ty, f.bitfield));
+                    }
+                }
+                for f in &s.fields {
+                    if f.is_inline
+                        && let Some((sub_off, fty, bf)) = self.lookup_field(f.ty, name)
+                    {
+                        return Some((f.offset + sub_off, fty, bf));
+                    }
+                }
+                None
+            }
+            TypeKind::Bitstruct(b) => {
+                for (fname, fty, bit_lo, bit_width) in &b.fields {
+                    if fname == name {
+                        return Some((
+                            0,
+                            *fty,
+                            Some(BitFieldInfo {
+                                backing: b.backing,
+                                bit_lo: *bit_lo,
+                                bit_width: *bit_width,
+                            }),
+                        ));
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn type_name(&self, id: TypeId) -> String {
+        match &self.get(id).kind {
+            TypeKind::Void => String::from("void"),
+            TypeKind::Bool => String::from("bool"),
+            TypeKind::Int {
+                bits: 8,
+                signed: false,
+            } => String::from("char"),
+            TypeKind::Int {
+                bits: 8,
+                signed: true,
+            } => String::from("ichar"),
+            TypeKind::Int {
+                bits: 16,
+                signed: true,
+            } => String::from("short"),
+            TypeKind::Int {
+                bits: 16,
+                signed: false,
+            } => String::from("ushort"),
+            TypeKind::Int {
+                bits: 32,
+                signed: true,
+            } => String::from("int"),
+            TypeKind::Int {
+                bits: 32,
+                signed: false,
+            } => String::from("uint"),
+            TypeKind::Int {
+                bits: 64,
+                signed: true,
+            } => String::from("long"),
+            TypeKind::Int {
+                bits: 64,
+                signed: false,
+            } => String::from("ulong"),
+            TypeKind::Int {
+                bits: 128,
+                signed: true,
+            } => String::from("int128"),
+            TypeKind::Int {
+                bits: 128,
+                signed: false,
+            } => String::from("uint128"),
+            TypeKind::Int { bits, signed } => format!("{}{bits}", if *signed { "i" } else { "u" }),
+            TypeKind::Float { bits: 32 } => String::from("float"),
+            TypeKind::Float { bits: 64 } => String::from("double"),
+            TypeKind::Float { bits } => format!("f{bits}"),
+            TypeKind::Fault => String::from("fault"),
+            TypeKind::Typeid => String::from("typeid"),
+            TypeKind::Any => String::from("any"),
+            TypeKind::Ptr(e) => format!("{}*", self.type_name(*e)),
+            TypeKind::Array { elem, len } => format!("{}[{len}]", self.type_name(*elem)),
+            TypeKind::Slice(e) => format!("{}[]", self.type_name(*e)),
+            TypeKind::Vector { elem, len } => format!("{}[<{len}>]", self.type_name(*elem)),
+            TypeKind::Struct(s) => s.name.clone(),
+            TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::Bitstruct(b) => b.name.clone(),
+            TypeKind::Distinct { name, .. } => name.clone(),
+            TypeKind::Optional(inner) => format!("{}?", self.type_name(*inner)),
+            TypeKind::FnPtr { ret, .. } => format!("fn {}(...)", self.type_name(*ret)),
+        }
+    }
+}
+
+pub fn align_up(v: u64, align: u64) -> u64 {
+    let a = align.max(1);
+    (v + a - 1) & !(a - 1)
+}

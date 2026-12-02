@@ -696,7 +696,7 @@ fn parse_deep_nesting_hits_limit_without_overflow() {
 #[test]
 fn parse_realistic_quicksort_module() {
     let src = "
-(* Classic QuickSort in Modula-2 *)
+(* QuickSort in Modula-2 *)
 MODULE QuickSort;
 FROM InOut IMPORT WriteInt, WriteLn;
 
@@ -882,7 +882,7 @@ CONST
 <* ELSE *>
   C = 30;
 <* END *>
-<* IF XDSV = "99" THEN *>
+<* IF UNDEF_VER = "99" THEN *>
   D = 1;
 <* ELSE *>
   D = 30;
@@ -933,7 +933,7 @@ END CondDemo.
 }
 
 #[test]
-fn parse_xds_c_binding_headers() {
+fn parse_tagged_c_binding_headers() {
     // Numeric language tag `[2]`, read-only VAR/param `-`, `SEQ x: BYTE` variadic,
     // and procedural type language tag + `SEQ` variadic.
     let posix_def = r#"
@@ -999,4 +999,103 @@ END BridgeImpl.
 "#;
     let impl_unit = parse_ok(impl_tagged);
     assert!(matches!(impl_unit.kind, UnitKind::Implementation(_)));
+}
+
+#[test]
+fn parse_and_lex_adversarial_edge_cases() {
+    // Deeply nested pragma expression must hit depth limit instead of overflowing the stack.
+    let mut deep_pragma = String::from("MODULE M; <* IF ");
+    for _ in 0..96 {
+        deep_pragma.push('(');
+    }
+    deep_pragma.push_str("TRUE");
+    for _ in 0..96 {
+        deep_pragma.push(')');
+    }
+    deep_pragma.push_str(" THEN *> END M.");
+    let lexed = lex(&deep_pragma, Dialect::Iso);
+    assert!(lexed.errors.iter().any(|e| e.kind == ErrorKind::Limit));
+
+    // Character literal > 255 must be rejected.
+    let bad_chr = lex("MODULE M; CONST C = 400C; END M.", Dialect::Iso);
+    assert!(bad_chr.errors.iter().any(|e| e.kind == ErrorKind::Lex));
+
+    // Quoted `*>` inside a pragma string must not terminate the pragma early.
+    let quoted_end =
+        r#"MODULE M; <* DEFINE S = "*>" *> <* IF S = "*>" THEN *> CONST OK = 1; <* END *> END M."#;
+    let unit = parse_ok(quoted_end);
+    let UnitKind::Program(m) = &unit.kind else {
+        panic!("expected program");
+    };
+    assert_eq!(m.block.decls.len(), 1);
+
+    // `EXPORT UNQUALIFIED;` exports the identifier named `UNQUALIFIED`.
+    let export_ident =
+        "MODULE M; MODULE L; EXPORT UNQUALIFIED; CONST UNQUALIFIED = 1; END L; END M.";
+    let u2 = parse_ok(export_ident);
+    assert!(matches!(u2.kind, UnitKind::Program(_)));
+
+    // `DEFINITION MODULE FOR Foo;` without a string literal is a syntax error.
+    let bad_for = parse("DEFINITION MODULE FOR Foo; END Foo.");
+    assert!(bad_for.is_err());
+
+    // Span::slice on a mid-UTF-8 byte boundary must never panic.
+    let utf8_src = "(* caf\u{00e9} *)";
+    let bad_span = super::span::Span::new(4, 7);
+    let _ = bad_span.slice(utf8_src);
+}
+
+#[test]
+fn sema_cyclic_types_dag_layout_and_const_eval_safety() {
+    use super::sema::analyze_unit;
+
+    // Cyclic pointer and procedure types must not stack-overflow type equivalence.
+    let cyclic_src = "
+MODULE Cyc;
+TYPE
+  A = POINTER TO B;
+  B = POINTER TO A;
+  F = PROCEDURE(F);
+VAR
+  a: A;
+  b: B;
+  f: F;
+BEGIN
+  IF a = a THEN END;
+  IF b = b THEN END;
+  IF f = f THEN END
+END Cyc.
+";
+    let u = parse_ok(cyclic_src);
+    assert!(analyze_unit(&u).is_ok());
+
+    // 32-level diamond record DAG must finish immediately via layout memoization.
+    let mut dag = String::from("MODULE Dag; TYPE R0 = RECORD END;\n");
+    for i in 1..=32 {
+        use core::fmt::Write;
+        let _ = writeln!(dag, "  R{i} = RECORD a, b: R{} END;", i - 1);
+    }
+    dag.push_str("VAR top: R32; BEGIN END Dag.");
+    let dag_u = parse_ok(&dag);
+    assert!(analyze_unit(&dag_u).is_ok());
+
+    // Constant evaluation overflow and huge array/constructor bounds must return errors.
+    for bad in [
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = A DIV (-1); END M.",
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = -A; END M.",
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = ABS(A); END M.",
+        "MODULE M; CONST X = 0FFFFFFFFFFFFFFFFH * 0FFFFFFFFFFFFFFFFH * 2; END M.",
+        "MODULE M; TYPE A = ARRAY [0..4000000000000000000] OF LONGINT; VAR a: A; END M.",
+        "MODULE M; TYPE A = ARRAY [0..10000000] OF LONGINT; CONST C = A{10000001 BY 0}; END M.",
+        "MODULE M; PROCEDURE P(VAR x: LONGINT); BEGIN x := 1 END P; VAR s: SHORTINT; BEGIN P(s) END M.",
+        "MODULE M; VAR a: POINTER TO INTEGER; b: POINTER TO REAL; BEGIN IF a = b THEN END END M.",
+        "MODULE M; TYPE S1 = SET OF [0..7]; S2 = SET OF [0..15]; VAR a: S1; b: S2; BEGIN a := a + b END M.",
+        "MODULE M; PROCEDURE Outer; PROCEDURE Inner; FORWARD; BEGIN END Outer; BEGIN END M.",
+    ] {
+        let u = parse_ok(bad);
+        assert!(
+            analyze_unit(&u).is_err(),
+            "expected semantic error for: {bad}"
+        );
+    }
 }

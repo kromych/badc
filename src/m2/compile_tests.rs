@@ -1755,9 +1755,9 @@ END ArgsDemo.
 }
 
 #[test]
-fn exec_corpus_features_and_extra_stdlib() {
+fn exec_forward_consts_strings_system_and_extra_stdlib() {
     let src = "
-MODULE CorpusExtra;
+MODULE ExtraStdDemo;
 IMPORT SYSTEM, WholeStr, RealStr, LongStr, ComplexMath, LongComplexMath,
        IOResult, ASCII, Strings;
 
@@ -1846,7 +1846,7 @@ BEGIN
   IF iv = 4567 THEN INC(score, 10) END;
 
   HALT(score)
-END CorpusExtra.
+END ExtraStdDemo.
 ";
     run_all_backends(src, 110);
 }
@@ -3004,21 +3004,21 @@ END IsoStdSuite.
 }
 
 #[test]
-fn exec_xds_c_binding_headers_and_system_types() {
-    let xds_def = r#"
+fn exec_tagged_c_binding_headers_and_system_types() {
+    let tagged_def = r#"
 <*+ CSTDLIB *>
 <*+ M2EXTENSIONS *>
-DEFINITION MODULE [2] XdsCStd;
+DEFINITION MODULE [2] TaggedCStd;
 FROM SYSTEM IMPORT int, unsigned, size_t, BYTE;
 
 PROCEDURE [2] abs(n: int): int;
 PROCEDURE ["C"] strlen(s-: ARRAY OF CHAR): size_t;
 PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; sz: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
-END XdsCStd.
+END TaggedCStd.
 "#;
-    let xds_main = r#"
-MODULE XdsMain;
-IMPORT XdsCStd;
+    let tagged_main = r#"
+MODULE TaggedMain;
+IMPORT TaggedCStd;
 FROM SYSTEM IMPORT
   int, unsigned, size_t,
   INT8, INT16, INT32, INT64,
@@ -3054,24 +3054,24 @@ BEGIN
     INC(score, 10)
   END;
 
-  n := XdsCStd.abs(-17);
-  len := XdsCStd.strlen("modula2");
+  n := TaggedCStd.abs(-17);
+  len := TaggedCStd.strlen("modula2");
   IF (n = 17) & (len = 7) THEN
     INC(score, 10)
   END;
 
-  n := XdsCStd.snprintf(buf, SIZE(buf), "%d:%s", 42, "xds");
+  n := TaggedCStd.snprintf(buf, SIZE(buf), "%d:%s", 42, "tag");
   IF (n = 6) & (buf[0] = '4') & (buf[1] = '2') & (buf[2] = ':') &
-     (buf[3] = 'x') & (buf[4] = 'd') & (buf[5] = 's') & (buf[6] = 0C) THEN
+     (buf[3] = 't') & (buf[4] = 'a') & (buf[5] = 'g') & (buf[6] = 0C) THEN
     INC(score, 12)
   END;
 
   HALT(score)
-END XdsMain.
+END TaggedMain.
 "#;
 
-    let prog = compile_modules(&[xds_def], &[], xds_main, CompileOptions::default())
-        .unwrap_or_else(|e| panic!("XDS C-binding compile failed: {e:?}"));
+    let prog = compile_modules(&[tagged_def], &[], tagged_main, CompileOptions::default())
+        .unwrap_or_else(|e| panic!("tagged C-binding compile failed: {e:?}"));
 
     let jit_res = jit_run(&prog, &[]).expect("JIT");
     assert_eq!(jit_res, 42);
@@ -3082,15 +3082,15 @@ END XdsMain.
         assert_eq!(jit_opt, 42);
     }
 
-    // Pure Modula-2 XDS SYSTEM types + tagged IMPLEMENTATION MODULE also run on VM + JIT.
+    // Pure Modula-2 C-interop SYSTEM types + tagged IMPLEMENTATION MODULE also run on VM + JIT.
     let pure_def = r#"
-DEFINITION MODULE ["C"] XdsTypes;
+DEFINITION MODULE ["C"] TaggedTypes;
 FROM SYSTEM IMPORT INT16, CARD32, SET8, SET32;
 PROCEDURE CheckTypes(a-: INT16; b-: CARD32): INTEGER;
-END XdsTypes.
+END TaggedTypes.
 "#;
     let pure_imp = r#"
-IMPLEMENTATION MODULE ["C"] XdsTypes;
+IMPLEMENTATION MODULE ["C"] TaggedTypes;
 FROM SYSTEM IMPORT INT16, CARD32, SET8, SET32;
 PROCEDURE CheckTypes(a-: INT16; b-: CARD32): INTEGER;
   VAR s8: SET8; s32: SET32;
@@ -3102,14 +3102,14 @@ BEGIN
   END;
   RETURN 0
 END CheckTypes;
-END XdsTypes.
+END TaggedTypes.
 "#;
     let pure_main = r#"
-MODULE PureXds;
-IMPORT XdsTypes;
+MODULE PureTagged;
+IMPORT TaggedTypes;
 BEGIN
-  HALT(XdsTypes.CheckTypes(12, 30))
-END PureXds.
+  HALT(TaggedTypes.CheckTypes(12, 30))
+END PureTagged.
 "#;
     let pure_prog = compile_modules(
         &[pure_def],
@@ -3117,7 +3117,352 @@ END PureXds.
         pure_main,
         CompileOptions::default(),
     )
-    .unwrap_or_else(|e| panic!("pure XDS compile failed: {e:?}"));
+    .unwrap_or_else(|e| panic!("pure tagged compile failed: {e:?}"));
     assert_eq!(Vm::new(pure_prog.clone()).run().expect("VM") as i32, 42);
     assert_eq!(jit_run(&pure_prog, &[]).expect("JIT"), 42);
+}
+
+#[test]
+fn exec_irgen_aliasing_static_links_subranges_and_complex_safety() {
+    let src = "
+MODULE IrgenAudit;
+IMPORT SYSTEM, EXCEPTIONS, M2EXCEPTION;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+
+TYPE
+  Pair = RECORD a, b: INTEGER END;
+  Small = [0..10];
+  Arr2 = ARRAY [0..1] OF INTEGER;
+
+VAR
+  score: INTEGER;
+  evalCount: INTEGER;
+  r: Pair;
+  arr: Arr2;
+  ch: CHAR;
+  cbuf: ARRAY [0..7] OF CHAR;
+  u64: LONGCARD;
+  r2: Pair;
+  c32: COMPLEX;
+  c64: LONGCOMPLEX;
+  d64: LONGCOMPLEX;
+  nz: LONGREAL;
+  zbits: LONGCARD;
+  srcOuter, srcInner: EXCEPTIONS.ExceptionSource;
+
+PROCEDURE SwapPair(p: Pair): Pair;
+BEGIN
+  RETURN Pair{p.b, p.a}
+END SwapPair;
+
+PROCEDURE MultiHopStaticLink(x: INTEGER): INTEGER;
+  PROCEDURE B(): INTEGER;
+    PROCEDURE B2(): INTEGER;
+    BEGIN
+      RETURN x + 5
+    END B2;
+    PROCEDURE C(): INTEGER;
+    BEGIN
+      RETURN B2()
+    END C;
+  BEGIN
+    RETURN C()
+  END B;
+BEGIN
+  RETURN B()
+END MultiHopStaticLink;
+
+PROCEDURE NestedLocalModule(base: INTEGER): INTEGER;
+  VAR acc: INTEGER;
+  MODULE Inner;
+    IMPORT base, acc;
+    EXPORT Bump;
+    PROCEDURE Bump(d: INTEGER);
+    BEGIN
+      acc := acc + base + d
+    END Bump;
+  BEGIN
+    acc := base
+  END Inner;
+BEGIN
+  Bump(3);
+  RETURN acc
+END NestedLocalModule;
+
+PROCEDURE RaiseInner;
+BEGIN
+  EXCEPTIONS.RAISE(srcInner, 77, 'inner')
+EXCEPT
+  IF EXCEPTIONS.IsCurrentSource(srcInner) & (EXCEPTIONS.CurrentNumber(srcInner) = 77) THEN
+    RETURN
+  END
+END RaiseInner;
+
+PROCEDURE TestNestedExcept(): BOOLEAN;
+  VAR msg: ARRAY [0..31] OF CHAR;
+BEGIN
+  EXCEPTIONS.RAISE(srcOuter, 42, 'outer');
+  RETURN FALSE
+EXCEPT
+  RaiseInner();
+  EXCEPTIONS.GetMessage(msg);
+  RETURN EXCEPTIONS.IsCurrentSource(srcOuter)
+         & (EXCEPTIONS.CurrentNumber(srcOuter) = 42)
+         & (msg[0] = 'o') & (msg[4] = 'r') & (msg[5] = 0C)
+END TestNestedExcept;
+
+PROCEDURE CatchSubrangeTrunc(): BOOLEAN;
+  VAR s: Small; big: LONGINT;
+BEGIN
+  big := 4294967296;
+  s := VAL(Small, big);
+  RETURN s = 0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException)
+END CatchSubrangeTrunc;
+
+PROCEDURE CatchInclOob(): BOOLEAN;
+  VAR bs: BITSET; idx: INTEGER;
+BEGIN
+  bs := BITSET{};
+  idx := 64;
+  INCL(bs, idx);
+  RETURN FALSE
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = rangeException)
+END CatchInclOob;
+
+PROCEDURE NextIdx(): INTEGER;
+BEGIN
+  INC(evalCount);
+  RETURN 1
+END NextIdx;
+
+BEGIN
+  score := 0;
+  EXCEPTIONS.AllocateSource(srcOuter);
+  EXCEPTIONS.AllocateSource(srcInner);
+
+  IF MultiHopStaticLink(10) = 15 THEN INC(score, 10) END;
+  IF NestedLocalModule(7) = 17 THEN INC(score, 10) END;
+  IF TestNestedExcept() THEN INC(score, 10) END;
+
+  r := Pair{11, 22};
+  r := Pair{r.b, r.a};
+  IF (r.a = 22) & (r.b = 11) THEN INC(score, 10) END;
+  r := SwapPair(r);
+  IF (r.a = 11) & (r.b = 22) THEN INC(score, 10) END;
+
+  arr := Arr2{3, 9};
+  arr := Arr2{arr[1], arr[0]};
+  IF (arr[0] = 9) & (arr[1] = 3) THEN INC(score, 10) END;
+
+  cbuf := 'ZZZZZZZ';
+  ch := 'q';
+  cbuf := CAP(ch);
+  IF (cbuf[0] = 'Q') & (cbuf[1] = 0C) & (cbuf[6] = 0C) THEN INC(score, 10) END;
+
+  u64 := SYSTEM.CAST(LONGCARD, r);
+  r2 := SYSTEM.CAST(Pair, u64);
+  IF (r2.a = 11) & (r2.b = 22) THEN INC(score, 10) END;
+
+  c32 := CMPLX(COMPLEX, 1.5, -2.5);
+  c64 := VAL(LONGCOMPLEX, c32);
+  c32 := VAL(COMPLEX, c64);
+  IF (RE(c64) = 1.5) & (IM(c64) = -2.5) & (RE(c32) = 1.5) & (IM(c32) = -2.5) THEN
+    INC(score, 10)
+  END;
+
+  IF CatchSubrangeTrunc() & CatchInclOob() THEN INC(score, 10) END;
+
+  evalCount := 0;
+  INC(arr[NextIdx()], 4);
+  IF (evalCount = 1) & (arr[1] = 7) THEN INC(score, 10) END;
+
+  d64 := CMPLX(LONGCOMPLEX, 1.0E-200, 1.0E-200) / CMPLX(LONGCOMPLEX, 1.0E-200, 0.0);
+  IF (RE(d64) > 0.99) & (RE(d64) < 1.01) & (IM(d64) > 0.99) & (IM(d64) < 1.01) THEN
+    INC(score, 10)
+  END;
+
+  nz := ABS(-0.0);
+  zbits := SYSTEM.CAST(LONGCARD, nz);
+  IF zbits = 0 THEN INC(score, 10) END;
+
+  HALT(score)
+END IrgenAudit.
+";
+    run_all_backends(src, 130);
+}
+
+#[test]
+fn exec_stdlib_adversarial_regressions_and_vm_coro_pointers() {
+    let tmp_path =
+        std::env::temp_dir().join(format!("badc_m2_stdlib_audit_{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_path);
+    let path_str = tmp_path.to_str().unwrap().replace('\\', "/");
+
+    let src = format!(
+        "
+MODULE StdlibAudit;
+IMPORT Strings, SeqFile, StreamFile, RndFile, IOChan, StdChans, TextIO,
+       LongStr, RealStr, LongMath, LongComplexMath, Processes,
+       M2EXCEPTION, SYSTEM;
+FROM IOConsts IMPORT ReadResults;
+FROM M2EXCEPTION IMPORT M2Exceptions;
+FROM ConvTypes IMPORT ConvResults;
+
+VAR
+  score: INTEGER;
+  s: ARRAY [0..15] OF CHAR;
+  longBad: ARRAY [0..159] OF CHAR;
+  cid, rcid: IOChan.ChanId;
+  ores: SeqFile.OpenResults;
+  buf: ARRAY [0..31] OF CHAR;
+  lr: LONGREAL;
+  r32: REAL;
+  cres: ConvResults;
+  z: LONGCOMPLEX;
+  i: CARDINAL;
+  pinfo: Processes.Parameter;
+  savedRes: ReadResults;
+  ep: RndFile.FilePos;
+
+PROCEDURE CatchPowerNegFrac(): BOOLEAN;
+  VAR v: LONGREAL;
+BEGIN
+  v := LongMath.power(-4.0, 0.5);
+  RETURN v = 0.0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = realValueException)
+END CatchPowerNegFrac;
+
+PROCEDURE CatchPowerZeroNeg(): BOOLEAN;
+  VAR v: LONGREAL;
+BEGIN
+  v := LongMath.power(0.0, -1.0);
+  RETURN v = 0.0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = realDivException)
+END CatchPowerZeroNeg;
+
+PROCEDURE CatchSinOverflowNotDiv(): BOOLEAN;
+  VAR c: LONGCOMPLEX;
+BEGIN
+  c := LongComplexMath.sin(CMPLX(LONGCOMPLEX, 0.0, -750.0));
+  RETURN RE(c) = 0.0
+EXCEPT
+  RETURN M2EXCEPTION.IsM2Exception() & (M2EXCEPTION.M2Exception() = realValueException)
+END CatchSinOverflowNotDiv;
+
+BEGIN
+  score := 0;
+
+  (* Strings.Delete must not overflow startIndex + numberToDelete. *)
+  s := 'abcdef';
+  Strings.Delete(s, 1, MAX(CARDINAL));
+  IF (Strings.Length(s) = 1) & (s[0] = 'a') THEN INC(score, 10) END;
+
+  (* SeqFile.Rewrite must truncate and StreamFile.IsStreamFile must reject SeqFile. *)
+  SeqFile.OpenWrite(cid, '{path_str}', SeqFile.write + SeqFile.old + SeqFile.text, ores);
+  IF (ores = SeqFile.opened) & SeqFile.IsSeqFile(cid) & ~StreamFile.IsStreamFile(cid) THEN
+    TextIO.WriteString(cid, '0123456789');
+    SeqFile.Rewrite(cid);
+    TextIO.WriteString(cid, 'hi');
+    SeqFile.Reread(cid);
+    TextIO.ReadString(cid, buf);
+    IF (Strings.Length(buf) = 2) & (buf[0] = 'h') & (buf[1] = 'i') THEN
+      INC(score, 10)
+    END;
+    SeqFile.Close(cid)
+  END;
+
+  (* RndFile.EndPos must preserve ReadResult and NullChan must be valid. *)
+  RndFile.OpenOld(rcid, '{path_str}', RndFile.read + RndFile.text, ores);
+  IF (ores = RndFile.opened) & RndFile.IsRndFile(rcid) & ~StreamFile.IsStreamFile(rcid) THEN
+    TextIO.ReadString(rcid, buf);
+    savedRes := IOChan.ReadResult(rcid);
+    ep := RndFile.EndPos(rcid);
+    IF (ep = 2) & (IOChan.ReadResult(rcid) = savedRes) THEN
+      INC(score, 10)
+    END;
+    RndFile.Close(rcid)
+  END;
+  IF StdChans.NullChan() # IOChan.InvalidChan() THEN
+    TextIO.WriteString(StdChans.NullChan(), 'discarded');
+    TextIO.ReadString(StdChans.NullChan(), buf);
+    IF IOChan.ReadResult(StdChans.NullChan()) = endOfInput THEN
+      INC(score, 10)
+    END
+  END;
+
+  (* LongStr/RealStr range and long-string validation without trapping. *)
+  LongStr.StrToReal('1.7976931348623157E308', lr, cres);
+  IF (cres = strAllRight) & (lr > 1.79E308) THEN INC(score, 10) END;
+  LongStr.StrToReal('2.0E308', lr, cres);
+  IF cres = strOutOfRange THEN INC(score, 10) END;
+  RealStr.StrToReal('1.0E50', r32, cres);
+  IF cres = strOutOfRange THEN INC(score, 10) END;
+
+  FOR i := 0 TO 135 DO longBad[i] := '0' END;
+  longBad[136] := '1';
+  longBad[137] := 'X';
+  longBad[138] := 0C;
+  LongStr.StrToReal(longBad, lr, cres);
+  IF cres = strWrongFormat THEN INC(score, 10) END;
+
+  (* LongMath round edge cases and domain errors. *)
+  IF (LongMath.round(-2147483648.0) = MIN(INTEGER))
+     & (LongMath.round(0.49999999999999994) = 0) THEN
+    INC(score, 10)
+  END;
+  IF CatchPowerNegFrac() & CatchPowerZeroNeg() THEN INC(score, 10) END;
+
+  (* LongComplexMath sin overflow type and tan saturation. *)
+  z := LongComplexMath.tan(CMPLX(LONGCOMPLEX, 1.0, -750.0));
+  IF CatchSinOverflowNotDiv() & (ABS(RE(z)) < 1.0E-12) & (ABS(IM(z) + 1.0) < 1.0E-12) THEN
+    INC(score, 10)
+  END;
+
+  (* Processes self-switch leaves current runnable. *)
+  pinfo := NIL;
+  Processes.Switch(Processes.Me(), pinfo);
+  Processes.Reschedule;
+  INC(score, 10);
+
+  HALT(score)
+END StdlibAudit.
+"
+    );
+    run_all_backends(&src, 120);
+    let _ = std::fs::remove_file(&tmp_path);
+
+    // VM with --track-pointers must allow coroutines to access variables on the main stack.
+    let coro_src = "
+MODULE CoroTrack;
+IMPORT SYSTEM, COROUTINES;
+VAR
+  mainC, workerC: COROUTINES.COROUTINE;
+  ws: ARRAY [0..16383] OF SYSTEM.LOC;
+  target: POINTER TO INTEGER;
+PROCEDURE Worker;
+BEGIN
+  target^ := target^ + 30;
+  COROUTINES.TRANSFER(workerC, mainC)
+END Worker;
+VAR
+  mainLocal: INTEGER;
+BEGIN
+  mainLocal := 12;
+  target := SYSTEM.ADR(mainLocal);
+  COROUTINES.NEWCOROUTINE(Worker, SYSTEM.ADR(ws), SIZE(ws), workerC, 0);
+  COROUTINES.TRANSFER(mainC, workerC);
+  HALT(mainLocal)
+END CoroTrack.
+";
+    let prog = compile(coro_src).expect("compile coro track");
+    let vm_exit = Vm::new(prog)
+        .with_pointer_tracking()
+        .run()
+        .expect("VM --track-pointers with coroutine") as i32;
+    assert_eq!(vm_exit, 42);
 }

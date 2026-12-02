@@ -1063,7 +1063,7 @@ END UseForeign.
 fn cli_modula2_extension_based_frontend_selection() {
     let dir = TempDir::new("ext_dispatch");
 
-    // 1. Uppercase .MOD / .DEF (with auto-discovery of .DEF/.MOD), .m2, and MOCKA .md / .mi.
+    // 1. Uppercase .MOD / .DEF (with auto-discovery of .DEF/.MOD), .m2, and .md / .mi.
     dir.write(
         "UPPER.DEF",
         "DEFINITION MODULE Upper;\nPROCEDURE Triple(n: INTEGER): INTEGER;\nEND Upper.\n",
@@ -1103,25 +1103,25 @@ fn cli_modula2_extension_based_frontend_selection() {
     );
 
     dir.write(
-        "MockaLib.md",
-        "DEFINITION MODULE MockaLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nEND MockaLib.\n",
+        "ExtMdLib.md",
+        "DEFINITION MODULE ExtMdLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nEND ExtMdLib.\n",
     );
     dir.write(
-        "MockaLib.mi",
-        "IMPLEMENTATION MODULE MockaLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nBEGIN RETURN n + 1 END AddOne;\nEND MockaLib.\n",
+        "ExtMdLib.mi",
+        "IMPLEMENTATION MODULE ExtMdLib;\nPROCEDURE AddOne(n: INTEGER): INTEGER;\nBEGIN RETURN n + 1 END AddOne;\nEND ExtMdLib.\n",
     );
-    let mocka_main = dir.write(
-        "MockaMain.mi",
-        "MODULE MockaMain;\nIMPORT MockaLib;\nBEGIN HALT(MockaLib.AddOne(40)) END MockaMain.\n",
+    let mi_main = dir.write(
+        "ExtMiMain.mi",
+        "MODULE ExtMiMain;\nIMPORT ExtMdLib;\nBEGIN HALT(ExtMdLib.AddOne(40)) END ExtMiMain.\n",
     );
     let out = Command::new(badc_bin())
-        .args(["--jit", mocka_main.to_str().unwrap()])
+        .args(["--jit", mi_main.to_str().unwrap()])
         .output()
-        .expect("run MOCKA .md/.mi");
+        .expect("run .md/.mi");
     assert_eq!(
         out.status.code(),
         Some(41),
-        "MOCKA .mi stderr: {}",
+        ".mi stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -1308,23 +1308,23 @@ fn cli_modula2_extension_based_frontend_selection() {
 }
 
 #[test]
-fn cli_modula2_jit_with_objects_archives_shared_libs_and_xds_headers() {
+fn cli_modula2_jit_with_objects_archives_shared_libs_and_tagged_headers() {
     let dir = TempDir::new("jit-binary-inputs");
     let lib_dir = TempDir::new("jit-binary-libs");
 
-    let xds_def = dir.write(
-        "XdsBridge.def",
+    let tagged_def = dir.write(
+        "TaggedBridge.def",
         "
 <*+ CSTDLIB *>
 <*+ M2EXTENSIONS *>
-DEFINITION MODULE [2] XdsBridge;
+DEFINITION MODULE [2] TaggedBridge;
 FROM SYSTEM IMPORT int, size_t, BYTE;
 
 PROCEDURE [2] obj_add(a-, b-: int): int;
 PROCEDURE [\"C\"] arc_mul(a, b: int): int;
 PROCEDURE [2] sh_sub(a, b: int): int;
 PROCEDURE snprintf(VAR buf: ARRAY OF CHAR; n: size_t; fmt-: ARRAY OF CHAR; SEQ x: BYTE): int;
-END XdsBridge.
+END TaggedBridge.
 ",
     );
     let obj_c = dir.write(
@@ -1404,13 +1404,13 @@ END XdsBridge.
         "UseObj.mod",
         "
 MODULE UseObj;
-IMPORT XdsBridge, ProgramArgs, STextIO, SWholeIO;
+IMPORT TaggedBridge, ProgramArgs, STextIO, SWholeIO;
 VAR
   buf: ARRAY [0..31] OF CHAR;
   sum, n: INTEGER;
 BEGIN
-  sum := XdsBridge.obj_add(19, 23);
-  n := XdsBridge.snprintf(buf, SIZE(buf), '%d', sum);
+  sum := TaggedBridge.obj_add(19, 23);
+  n := TaggedBridge.snprintf(buf, SIZE(buf), '%d', sum);
   STextIO.WriteString(buf);
   STextIO.WriteString(' argc=');
   SWholeIO.WriteInt(ProgramArgs.ArgCount(), 1);
@@ -1424,7 +1424,7 @@ END UseObj.
             "--jit",
             "-O",
             helper_o.to_str().unwrap(),
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_obj.to_str().unwrap(),
             "--",
             "alpha",
@@ -1444,7 +1444,7 @@ END UseObj.
         .args([
             "--jit",
             "-O",
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_obj.to_str().unwrap(),
             helper_o.to_str().unwrap(),
             "gamma",
@@ -1464,9 +1464,9 @@ END UseObj.
         "UseArc.mod",
         "
 MODULE UseArc;
-IMPORT XdsBridge;
+IMPORT TaggedBridge;
 BEGIN
-  HALT(XdsBridge.arc_mul(6, 7))
+  HALT(TaggedBridge.arc_mul(6, 7))
 END UseArc.
 ",
     );
@@ -1475,7 +1475,7 @@ END UseArc.
             "--jit",
             "-O",
             lib_a.to_str().unwrap(),
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_arc.to_str().unwrap(),
         ])
         .output()
@@ -1493,7 +1493,7 @@ END UseArc.
             "-L",
             lib_dir.path.to_str().unwrap(),
             "-lm2arc",
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_arc.to_str().unwrap(),
         ])
         .output()
@@ -1510,9 +1510,9 @@ END UseArc.
         "UseSh.mod",
         "
 MODULE UseSh;
-IMPORT XdsBridge;
+IMPORT TaggedBridge;
 BEGIN
-  HALT(XdsBridge.sh_sub(50, 8))
+  HALT(TaggedBridge.sh_sub(50, 8))
 END UseSh.
 ",
     );
@@ -1521,7 +1521,7 @@ END UseSh.
             "--jit",
             "-O",
             lib_sh.to_str().unwrap(),
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_sh.to_str().unwrap(),
         ])
         .output()
@@ -1539,7 +1539,7 @@ END UseSh.
             "-L",
             lib_dir.path.to_str().unwrap(),
             "-lm2sh",
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_sh.to_str().unwrap(),
         ])
         .output()
@@ -1556,9 +1556,9 @@ END UseSh.
         "UseAll.mod",
         "
 MODULE UseAll;
-IMPORT XdsBridge;
+IMPORT TaggedBridge;
 BEGIN
-  HALT(XdsBridge.obj_add(XdsBridge.arc_mul(5, 6), XdsBridge.sh_sub(20, 8)))
+  HALT(TaggedBridge.obj_add(TaggedBridge.arc_mul(5, 6), TaggedBridge.sh_sub(20, 8)))
 END UseAll.
 ",
     );
@@ -1571,7 +1571,7 @@ END UseAll.
             helper_o.to_str().unwrap(),
             "-lm2arc",
             "-lm2sh",
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_all.to_str().unwrap(),
         ])
         .output()
@@ -1654,7 +1654,7 @@ END JitLib.
         .args([
             "--interp",
             helper_o.to_str().unwrap(),
-            xds_def.to_str().unwrap(),
+            tagged_def.to_str().unwrap(),
             main_obj.to_str().unwrap(),
         ])
         .output()
@@ -1664,5 +1664,142 @@ END JitLib.
     assert!(
         err.contains("--jit or native linking"),
         "unexpected --interp error: {err}"
+    );
+}
+
+#[test]
+fn cli_modula2_adversarial_arg_parsing_separate_compile_and_jit_halt_finally() {
+    let dir = TempDir::new("cli-audit-regressions");
+
+    // 1. C-only `--jit tool.c go.mod` passes `go.mod` as argv[1] instead of hijacking into Modula-2.
+    let c_tool = dir.write(
+        "tool.c",
+        "#include <stdio.h>\n#include <string.h>\nint main(int argc, char **argv) {\n\
+         if (argc == 2 && strcmp(argv[1], \"go.mod\") == 0) { puts(argv[1]); return 21; }\n\
+         return 1;\n}\n",
+    );
+    let _go_mod = dir.write("go.mod", "module example.com/foo\n\ngo 1.22\n");
+    let run_go_mod = Command::new(badc_bin())
+        .current_dir(&dir.path)
+        .args(["--jit", c_tool.to_str().unwrap(), "go.mod"])
+        .output()
+        .expect("run C --jit with go.mod arg");
+    assert_eq!(
+        run_go_mod.status.code(),
+        Some(21),
+        "C --jit go.mod stderr: {}",
+        String::from_utf8_lossy(&run_go_mod.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_go_mod.stdout), "go.mod\n");
+
+    // 2. Separate compilation `-c Helper.mod` + `-c Main.mod` links cleanly with no duplicate symbols.
+    dir.write(
+        "SepHelp.def",
+        "DEFINITION MODULE SepHelp;\nPROCEDURE AddTen(x: INTEGER): INTEGER;\nEND SepHelp.\n",
+    );
+    let sep_help = dir.write(
+        "SepHelp.mod",
+        "IMPLEMENTATION MODULE SepHelp;\nPROCEDURE AddTen(x: INTEGER): INTEGER;\nBEGIN RETURN x + 10 END AddTen;\nEND SepHelp.\n",
+    );
+    let sep_main = dir.write(
+        "SepMain.mod",
+        "MODULE SepMain;\nIMPORT SepHelp;\nBEGIN HALT(SepHelp.AddTen(32)) END SepMain.\n",
+    );
+    let help_o = dir.path.join("SepHelp.o");
+    let main_o = dir.path.join("SepMain.o");
+    let exe = dir.path.join(if cfg!(windows) {
+        "sep_app.exe"
+    } else {
+        "sep_app"
+    });
+
+    for (src, obj) in [(&sep_help, &help_o), (&sep_main, &main_o)] {
+        let out = Command::new(badc_bin())
+            .args([
+                "-c",
+                "-O",
+                src.to_str().unwrap(),
+                "-o",
+                obj.to_str().unwrap(),
+            ])
+            .output()
+            .expect("compile separate .mod");
+        assert!(
+            out.status.success(),
+            "separate -c stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let link_sep = Command::new(badc_bin())
+        .args([
+            main_o.to_str().unwrap(),
+            help_o.to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("link separate .o");
+    assert!(
+        link_sep.status.success(),
+        "separate link stderr: {}",
+        String::from_utf8_lossy(&link_sep.stderr)
+    );
+    let run_sep = Command::new(&exe).output().expect("run separate exe");
+    assert_eq!(run_sep.status.code(), Some(42));
+
+    // 3. `--jit` with a precompiled `.o` + Modula-2 library calling `HALT(42)` runs FINALLY on exit.
+    let c_exit = dir.write(
+        "c_exit_helper.c",
+        "extern void HaltLib__Stop(int);\nint main(void) { HaltLib__Stop(42); return 9; }\n",
+    );
+    let c_exit_o = dir.path.join("c_exit_helper.o");
+    let out = Command::new(badc_bin())
+        .args([
+            "-c",
+            "-O",
+            c_exit.to_str().unwrap(),
+            "-o",
+            c_exit_o.to_str().unwrap(),
+        ])
+        .output()
+        .expect("compile c_exit_helper.o");
+    assert!(out.status.success());
+
+    let halt_def = dir.write(
+        "HaltLib.def",
+        "DEFINITION MODULE HaltLib;\nPROCEDURE Stop(code: INTEGER);\nEND HaltLib.\n",
+    );
+    let halt_imp = dir.write(
+        "HaltLib.mod",
+        "IMPLEMENTATION MODULE HaltLib;\nIMPORT STextIO;\nPROCEDURE Stop(code: INTEGER);\nBEGIN HALT(code) END Stop;\nFINALLY\n  STextIO.WriteString('halt-fini');\n  STextIO.WriteLn\nEND HaltLib.\n",
+    );
+    let run_halt = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-O",
+            c_exit_o.to_str().unwrap(),
+            halt_def.to_str().unwrap(),
+            halt_imp.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit halt finally");
+    assert_eq!(
+        run_halt.status.code(),
+        Some(42),
+        "jit halt stderr: {}",
+        String::from_utf8_lossy(&run_halt.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_halt.stdout), "halt-fini\n");
+
+    // 4. Unsupported C-only flags are refused cleanly on Modula-2 inputs.
+    let bad_m32 = Command::new(badc_bin())
+        .args(["-m32", "-fsyntax-only", sep_main.to_str().unwrap()])
+        .output()
+        .expect("refuse -m32");
+    assert!(!bad_m32.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_m32.stderr).contains("not supported"),
+        "unexpected -m32 stderr: {}",
+        String::from_utf8_lossy(&bad_m32.stderr)
     );
 }

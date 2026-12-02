@@ -808,7 +808,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                 ops.append(kind)
             i += 1
             continue
-        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])([dnmastx])', t)):
+        if (sve or asimd) and (m := re.fullmatch(r'([BHSDQ])(d2|s2|[dnmastx])', t)):
             # A scalar SIMD&FP register: an SVE reduction's destination, an
             # ASIMD scalar form's operand.
             fname = 'Rx' if m.group(2) == 'x' else REG_FIELD[m.group(2)]
@@ -832,7 +832,7 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             ops.append(f'VecElem({"BHSD".index(m.group(2))})')
             i += 1
             continue
-        if asimd and (m := re.fullmatch(r'V([dnmax])\.([BHSD])\[#idx\]', t)):
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.(4B|2H|[BHSD])\[#idx\]', t)):
             # An element of a fixed size: its register and the index, in one
             # field.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
@@ -845,7 +845,9 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
                           f'ZLow {{ op: {i}, shift: {fv[1]}, width: 4 }}')
             hi_w, hi = dups['idx'][0] if 'idx' in dups else (0, 0)
             fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: {hi}, hi_w: {hi_w} }}')
-            ops.append(f'VecElem({"BHSD".index(m.group(2))})')
+            # A dot product's group of four bytes or two halfwords: a word.
+            ops.append(f'VecGroup({"BH".index(m.group(2)[1])})' if len(m.group(2)) == 2
+                       else f'VecElem({"BHSD".index(m.group(2))})')
             i += 1
             continue
         if asimd and (m := re.fullmatch(

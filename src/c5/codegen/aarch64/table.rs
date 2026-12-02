@@ -303,6 +303,9 @@ pub(crate) enum A64Op {
     Vt(bool),
     /// An element `vN.T[i]` of a SIMD vector of a fixed element size log2.
     VecElem(u8),
+    /// A word element written as a dot product's group, of four bytes
+    /// (`vN.4b[i]`, 0) or two halfwords (`vN.2h[i]`, 1).
+    VecGroup(u8),
     /// A list `{vN.T, ..}` of a count of consecutive SIMD registers of a
     /// fixed arrangement: the count, the element size log2 and Q.
     VecList(u8, u8, bool),
@@ -578,6 +581,7 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::Vec(k, q), Opnd::VecReg { size, q: oq, .. }) => k == size && q == oq,
         (A64Op::Vt(q), Opnd::VecReg { q: oq, .. }) => q == oq,
         (A64Op::VecElem(k), Opnd::VecElem { size, .. }) => k == size,
+        (A64Op::VecGroup(_), Opnd::VecElem { size, .. }) => size == 2,
         (
             A64Op::VecList(c, k, q),
             Opnd::VecList {
@@ -1054,56 +1058,43 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // The dot products `<sdot|udot|usdot> Vd.2s|4s, Vn.8b|16b, Vm.8b|16b`, by
-    // element `Vm.4b[i]` (an s element, H:L the index, M Vm's high bit;
-    // sudot only by element).
-    if let Some((vector, element, matrix)) = match mnemonic {
-        "sdot" => Some((Some(0x0E80_9400u32), Some(0x0F80_E000u32), false)),
-        "udot" => Some((Some(0x2E80_9400), Some(0x2F80_E000), false)),
-        "usdot" => Some((Some(0x0E80_9C00), Some(0x0F80_F000), false)),
-        "sudot" => Some((None, Some(0x0F00_F000), false)),
-        _ => None,
-    } && let [
-        Opnd::VecReg {
-            num: rd,
-            size: 2,
-            q,
-        },
-        Opnd::VecReg {
-            num: rn,
-            size: 0,
-            q: q1,
-        },
-        m,
-    ] = *ops
+    // The mixed-sign dot product `usdot Vd.2s|4s, Vn.8b|16b, Vm.8b|16b`, and by
+    // element `Vm.4b[i]` (an s element, H:L the index, M Vm's high bit).
+    if mnemonic == "usdot"
+        && let [
+            Opnd::VecReg {
+                num: rd,
+                size: 2,
+                q,
+            },
+            Opnd::VecReg {
+                num: rn,
+                size: 0,
+                q: q1,
+            },
+            m,
+        ] = *ops
         && q == q1
-        && (q || !matrix)
     {
-        let qbit = u32::from(q) << 30;
-        let word = match (m, vector, element) {
-            (
-                Opnd::VecReg {
-                    num: rm,
-                    size: 0,
-                    q: q2,
-                },
-                Some(base),
-                _,
-            ) if q2 == q => base | (u32::from(rm) << 16),
-            (
-                Opnd::VecElem {
-                    num: rm,
-                    size: 2,
-                    index: i @ 0..=3,
-                },
-                _,
-                Some(base),
-            ) => {
-                base | (u32::from(i & 1) << 21) | (u32::from(rm) << 16) | (u32::from(i >> 1) << 11)
+        let word = match m {
+            Opnd::VecReg {
+                num: rm,
+                size: 0,
+                q: q2,
+            } if q2 == q => 0x0E80_9C00 | (u32::from(rm) << 16),
+            Opnd::VecElem {
+                num: rm,
+                size: 2,
+                index: i @ 0..=3,
+            } => {
+                0x0F80_F000
+                    | (u32::from(i & 1) << 21)
+                    | (u32::from(rm) << 16)
+                    | (u32::from(i >> 1) << 11)
             }
-            _ => return Err(format!("inline asm: bad `{mnemonic}` operands")),
+            _ => return Err(String::from("inline asm: bad `usdot` operands")),
         };
-        return Ok(word | qbit | (u32::from(rn) << 5) | u32::from(rd));
+        return Ok(word | (u32::from(q) << 30) | (u32::from(rn) << 5) | u32::from(rd));
     }
     // The reciprocal exponent `frecpx Rd, Rn`, scalar only: sz (bit 22)
     // selects the d view.

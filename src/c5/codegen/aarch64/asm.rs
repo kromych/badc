@@ -765,7 +765,11 @@ fn parse_vec_elem(tok: &str) -> Option<(u8, u8, u8)> {
         return None;
     }
     let (letter, idx_s) = rest.split_once('[')?;
-    let size = element_size(letter)?;
+    // A dot product's group of four bytes or two halfwords is a word element.
+    let size = match letter.to_ascii_lowercase().as_str() {
+        "4b" | "2h" => 2,
+        _ => element_size(letter)?,
+    };
     let index: u8 = idx_s.strip_suffix(']')?.trim().parse().ok()?;
     if index >= (16u8 >> size) {
         return None;
@@ -2354,6 +2358,22 @@ mod tests {
         };
         assert_eq!(insns[0].operands[..2], [reg(29), reg(30)]);
         assert_eq!(insns[1].operands[..2], [reg(16), reg(17)]);
+    }
+
+    /// A dot product's element is written as its group, four bytes or two
+    /// halfwords, and is a word element.
+    #[test]
+    fn dot_product_group_elements_parse_as_words() {
+        let insns = parse_template(b"sdot v0.4s, v1.16b, v2.4b[1]\n\tbfdot v3.2s, v4.4h, v5.2h[3]")
+            .unwrap();
+        let elem = |num, index| AsmOpndA64::VecElem {
+            num,
+            size: 2,
+            index,
+        };
+        assert_eq!(insns[0].operands[2], elem(2, 1));
+        assert_eq!(insns[1].operands[2], elem(5, 3));
+        assert!(parse_template(b"sdot v0.4s, v1.16b, v2.4b[4]").is_err());
     }
 
     #[test]

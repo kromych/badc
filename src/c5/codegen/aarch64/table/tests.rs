@@ -347,6 +347,47 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The SIMD&FP register pairs and the dot products by a group element. The
+/// words are the assembler's.
+#[test]
+fn pairs_and_dot_products_encode_as_the_assembler_does() {
+    let mem = |off: i64, pre: bool| Opnd::Mem { base: 3, off, pre };
+    let (s, d) = (
+        |num| Opnd::VReg { num, is_d: false },
+        |num| Opnd::VReg { num, is_d: true },
+    );
+    assert_eq!(enc("ldp", &[s(1), s(2), mem(-8, false)]), 0x2D7F_0861);
+    let q = Opnd::QReg;
+    assert_eq!(
+        enc("ldp", &[q(1), q(2), mem(0, false), Opnd::Imm(32)]),
+        0xACC1_0861
+    );
+    assert_eq!(enc("stp", &[d(1), d(2), mem(16, true)]), 0x6D81_0861);
+    assert_eq!(enc("ldnp", &[q(1), q(2), mem(0, false)]), 0xAC40_0861);
+    let v = |num: u8, size: u8| Opnd::VecReg { num, size, q: true };
+    let e = Opnd::VecElem {
+        num: 3,
+        size: 2,
+        index: 3,
+    };
+    assert_eq!(enc("usdot", &[v(1, 2), v(2, 0), e]), 0x4FA3_F841);
+    assert_eq!(
+        enc(
+            "sdot",
+            &[
+                v(0, 2),
+                v(1, 0),
+                Opnd::VecElem {
+                    num: 2,
+                    size: 2,
+                    index: 1
+                }
+            ]
+        ),
+        0x4FA2_E020
+    );
+}
+
 /// The SIMD modified immediate: cmode and op chosen from the value, the
 /// element size and an `lsl` or `msl` shift, the 64-bit movi a byte mask,
 /// and mvni only on halfwords and words. The words are the assembler's.
@@ -3676,6 +3717,7 @@ mod differential {
                 | A64Op::ZList(_, k)
                 | A64Op::ZMem(k)
                 | A64Op::ZMemReg(k, _) => k,
+                A64Op::VecGroup(_) => 2,
                 _ if b.is_some_and(|b| b >> i & 1 != 0) => sb,
                 _ => sa,
             })
@@ -4285,6 +4327,16 @@ mod differential {
                                     first: n,
                                     count,
                                     size: k,
+                                    index,
+                                });
+                            }
+                            A64Op::VecGroup(k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ["4b", "2h"][usize::from(k)];
+                                txt.push(alloc::format!("v{n}.{t}[{index}]"));
+                                ops.push(Opnd::VecElem {
+                                    num: n,
+                                    size: 2,
                                     index,
                                 });
                             }

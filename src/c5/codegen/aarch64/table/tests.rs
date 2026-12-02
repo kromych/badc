@@ -347,6 +347,41 @@ fn load_store_immediate() {
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, -8)]), 0xF89F8020);
 }
 
+/// The element forms (`dup` by element, `smov`, `umov`), the widening and
+/// narrowing shifts the database names with an `Rx` destination or a fixed
+/// size over the form's arrangements, its `fcvtn{2}` rows with the
+/// arrangements swapped and `fcvtxn2` spelled `fcvtx2`, and an FP8 form.
+/// A conversion of the wrong direction is no fcvtn. The words are the
+/// assembler's.
+#[test]
+fn element_and_conversion_rows_encode_as_the_assembler_does() {
+    let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
+    let e = |num: u8, size: u8, index: u8| Opnd::VecElem { num, size, index };
+    let imm = Opnd::Imm;
+    assert_eq!(enc("fcvtn", &[v(1, 1, false), v(2, 2, true)]), 0x0E21_6841);
+    assert_eq!(enc("fcvtn", &[v(1, 2, false), v(2, 3, true)]), 0x0E61_6841);
+    assert_eq!(enc("fcvtn2", &[v(1, 1, true), v(2, 2, true)]), 0x4E21_6841);
+    assert_eq!(enc("fcvtxn2", &[v(1, 2, true), v(2, 3, true)]), 0x6E61_6841);
+    assert!(encode("fcvtn", &[v(1, 2, true), v(2, 1, false)]).is_err());
+    assert_eq!(enc("dup", &[v(1, 1, true), e(2, 1, 5)]), 0x4E16_0441);
+    assert_eq!(enc("smov", &[x(1), e(2, 2, 3)]), 0x4E1C_2C41);
+    assert_eq!(enc("umov", &[w(1), e(2, 0, 15)]), 0x0E1F_3C41);
+    assert_eq!(
+        enc("sshll", &[v(1, 1, true), v(2, 0, false), imm(3)]),
+        0x0F0B_A441
+    );
+    assert_eq!(
+        enc("ushll2", &[v(1, 3, true), v(2, 2, true), imm(31)]),
+        0x6F3F_A441
+    );
+    assert_eq!(
+        enc("sqshrn", &[v(1, 0, false), v(2, 1, true), imm(8)]),
+        0x0F08_9441
+    );
+    let fp8 = [v(1, 1, false), v(2, 0, false), v(3, 0, false)];
+    assert_eq!(enc("fdot", &fp8), 0x0E43_FC41);
+}
+
 /// The compares with zero (the database's vector `cmeq` rows carry cmle's
 /// U), the rows that list the other Q's arrangements (the base word's Q
 /// decides), a destructive scalar `Dx` and a byte store. The words are the
@@ -3198,6 +3233,10 @@ mod differential {
             "--target=aarch64-linux-gnu",
             "-march=armv9.5a+the+rcpc3+d128+lse128+lsui+ite",
         ],
+        &[
+            "--target=aarch64-linux-gnu",
+            "-march=armv9.5a+fp8+fp8dot2+fp8dot4+fp8fma",
+        ],
     ];
 
     /// Assemble one A64 instruction and return its 32-bit word, or None if
@@ -3417,6 +3456,7 @@ mod differential {
                 | A64Op::Ps(k)
                 | A64Op::Fpr(k)
                 | A64Op::Vec(k, _)
+                | A64Op::VecElem(k)
                 | A64Op::ZElem(k)
                 | A64Op::ZList(_, k)
                 | A64Op::ZMem(k)
@@ -3972,6 +4012,16 @@ mod differential {
                                     first: n,
                                     count,
                                     size: k,
+                                });
+                            }
+                            A64Op::VecElem(k) => {
+                                let index = carried(i).unwrap_or(0) as u8;
+                                let t = ['b', 'h', 's', 'd'][usize::from(k)];
+                                txt.push(alloc::format!("v{n}.{t}[{index}]"));
+                                ops.push(Opnd::VecElem {
+                                    num: n,
+                                    size: k,
+                                    index,
                                 });
                             }
                             A64Op::ZElem(_) | A64Op::ZtElem => {

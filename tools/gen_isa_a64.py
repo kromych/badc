@@ -285,6 +285,11 @@ EXCLUDED_ROWS = {
     'addg Xd|SP, Xn|SP, #imm1, #imm2',
     'subg Xd|SP, Xn|SP, #imm1, #imm2',
     'andv Vd, Pg, Zn.t',
+    # No such form: FCVTXN has the double source only.
+    'fcvtx2 Vd.4S, Vn.8H',
+    # The one-register table, which is written `{Vn.16B}`, a list.
+    'tbx Vx.8B, Vn.16B, Vm.8B',
+    'tbx Vx.16B, Vn.16B, Vm.16B',
 }
 
 # Forms the instruction database does not carry as rows.
@@ -503,6 +508,16 @@ SVE_FP_PAIRS = {
 
 # An SVE register operand: the field name, an element-size suffix, and a
 # governing predicate's qualifier.
+# The fcvtn{2} rows of FCVTN's encoding are shipped with the destination and
+# source arrangements swapped, and fcvtxn2 as `fcvtx2`, the same way.
+for _a, _b, _sz in (('4S', '4H', '00'), ('2D', '2S', '01')):
+    DB_FIXES[(f'fcvtn Vd.{_a}, Vn.{_b}', f'00001110|{_sz}|10000|10110|10|Rn|Rd')] = (
+        f'fcvtn Vd.{_b}, Vn.{_a}', None)
+for _a, _b, _w, _sz in (('4S', '8H', '8H', '00'), ('2D', '4S', '4S', '01')):
+    DB_FIXES[(f'fcvtn2 Vd.{_a}, Vn.{_b}', f'01001110|{_sz}|10000|10110|10|Rn|Rd')] = (
+        f'fcvtn2 Vd.{_w}, Vn.{_a}', None)
+DB_FIXES[('fcvtx2 Vd.2D, Vn.4S', '01101110|01|10000|10110|10|Rn|Rd')] = (
+    'fcvtxn2 Vd.4S, Vn.2D', None)
 # The vector cmeq-with-zero rows are shipped with cmle's U (bit 29) set.
 for _q in '01':
     DB_FIXES[('cmeq Vd.t, Vn.t, #0', f'0{_q}101110|sz|10000|01001|10|Rn|Rd')] = (
@@ -738,10 +753,29 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
             i += 1
             continue
+        if asimd and (m := re.fullmatch(r'V([dnmax])\.([BHSD])\[#idx\]', t)):
+            # An element of a fixed size: its register and the index, in one
+            # field.
+            fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
+            fv, iv = fl.get(fname), fl.get('idx')
+            if any(x.startswith('[') for x in toks):
+                # A single-structure load or store's lane, written `{Vt.T}[i]`.
+                return ('residual', 'a structure lane')
+            if fv is None or fv[0] != 5 or fname in consumed or iv is None or 'idx' in dups:
+                return ('residual', 'element register or index field')
+            consumed.update((fname, 'idx'))
+            fields.append(f'Reg {{ op: {i}, shift: {fv[1]} }}')
+            fields.append(f'SveIndex {{ op: {i}, lo: {iv[1]}, lo_w: {iv[0]}, hi: 0, hi_w: 0 }}')
+            ops.append(f'VecElem({"BHSD".index(m.group(2))})')
+            i += 1
+            continue
         if asimd and (m := re.fullmatch(r'V([dnmax])\.(t|ta|tb|\d+[BHSD])', t)):
             # A SIMD vector register: the form's arrangement, its Q the base
             # word's bit 30, or a fixed one.
             fname = 'Rx' if m.group(1) == 'x' else REG_FIELD[m.group(1)]
+            if fname == 'Rd' and 'Rd' not in fl and 'Rx' in fl:
+                # A row naming its written destination's field `Rx`.
+                fname = 'Rx'
             fv = fl.get(fname)
             if fv is None or fv[0] != 5 or fname in consumed:
                 return ('residual', f'vector register field {fname} not a 5-bit field')
@@ -779,6 +813,10 @@ def classify(heads, toks, op, im, scaled_wb=False, meta=None):
             else:
                 vop = next((k for k, o in enumerate(ops)
                             if re.fullmatch(rf'(Fpr|Vec)\({size}(, \w+)?\)', o)), None)
+                if vop is None and (t_ops or tb_ops):
+                    # A size given over the form's arrangements: the narrow
+                    # operand's.
+                    vop = 'VOP'
                 if vop is None:
                     return ('residual', 'no operand of the shift\'s element size')
                 fields.append(f'VecShiftImm {{ op: {i}, vop: {vop}, left: {left} }}')

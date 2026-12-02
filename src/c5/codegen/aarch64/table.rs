@@ -276,6 +276,8 @@ pub(crate) enum A64Op {
     /// A SIMD vector register of the form's arrangement ([`Field::VecSize`])
     /// and Q.
     Vt(bool),
+    /// An element `vN.T[i]` of a SIMD vector of a fixed element size log2.
+    VecElem(u8),
     /// A list of a count of consecutive SVE vector registers of the
     /// element size log2.
     ZList(u8, u8),
@@ -474,6 +476,7 @@ fn reg(o: Opnd) -> Result<u8, String> {
         | Opnd::VScalar { num, .. }
         | Opnd::QReg(num)
         | Opnd::VecReg { num, .. }
+        | Opnd::VecElem { num, .. }
         | Opnd::ZElem { num, .. } => Ok(num),
         Opnd::ZList { first, .. } => Ok(first),
         // A memory reference contributes its base register (the Rn field).
@@ -538,6 +541,7 @@ fn op_matches(p: A64Op, o: Opnd) -> bool {
         (A64Op::Fpr(4), Opnd::QReg(_)) => true,
         (A64Op::Vec(k, q), Opnd::VecReg { size, q: oq, .. }) => k == size && q == oq,
         (A64Op::Vt(q), Opnd::VecReg { q: oq, .. }) => q == oq,
+        (A64Op::VecElem(k), Opnd::VecElem { size, .. }) => k == size,
         (A64Op::ZList(c, k), Opnd::ZList { count, size, .. }) => count == c && size == k,
         (A64Op::FImm, Opnd::FpImm(_) | Opnd::Imm(0)) | (A64Op::FImm8, Opnd::FpImm(_)) => true,
         (A64Op::ZElem(k), Opnd::ZElem { size, .. }) => size == k,
@@ -1013,15 +1017,8 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
         };
         return Ok(word | form | (u32::from(rn) << 5) | u32::from(rd));
     }
-    // SIMD double -> single: `fcvtn{2}` / `fcvtxn{2} Vd.2s|4s, Vn.2d` narrow
-    // into the lower (upper) half.
-    if let Some((base, upper)) = match mnemonic {
-        "fcvtn" => Some((0x0E61_6800, false)),
-        "fcvtn2" => Some((0x0E61_6800, true)),
-        "fcvtxn" => Some((0x2E61_6800, false)),
-        "fcvtxn2" => Some((0x2E61_6800, true)),
-        _ => None,
-    } {
+    // SIMD double -> single rounding to odd: `fcvtxn Vd.2s, Vn.2d`.
+    if mnemonic == "fcvtxn" {
         let [
             Opnd::VecReg { num: rd, size, q },
             Opnd::VecReg {
@@ -1031,14 +1028,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             },
         ] = *ops
         else {
-            return Err(String::from("inline asm: bad fcvtn operands"));
+            return Err(String::from("inline asm: bad fcvtxn operands"));
         };
-        if (s1, q1) != (3, true) || (size, q) != (2, upper) {
-            return Err(String::from(
-                "inline asm: fcvtn pairs 2d with 2s (4s for the `2` forms)",
-            ));
+        if (s1, q1) != (3, true) || (size, q) != (2, false) {
+            return Err(String::from("inline asm: fcvtxn pairs 2s with 2d"));
         }
-        return Ok(base | (u32::from(upper) << 30) | ((rn as u32) << 5) | (rd as u32));
+        return Ok(0x2E61_6800 | ((rn as u32) << 5) | (rd as u32));
     }
     // Integer -> FP: `scvtf|ucvtf Vd, Rn`. sf (bit 31) is the integer width,
     // the type bit (22) the FP width, bit 16 selects unsigned.
@@ -1596,14 +1591,13 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD saturating narrowing shift right by immediate `sqshrn{2} Vd.<Tb>,
-    // Vn.<Ta>, #shift`: shift each wide element right and write the low half
-    // of the result. immh:immb is 2*esize-shift over the destination element
-    // size, the source being one size wider; the opcode (15..11) is 10010. The
-    // `2` mnemonic writes the top half of a 128-bit destination (Q at 30).
-    if let Some((nmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((opcode, u)) = match nmnem {
-            "sqshrn" => Some((0b10010, 0)),
+    // SIMD lengthening `<sxtl|uxtl>{2} Vd.<Ta>, Vn.<Tb>`, the sshll / ushll
+    // of shift 0: immh:immb is the source element size, the destination one
+    // size wider and 128-bit; the `2` form reads the source's upper half.
+    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
+        && let Some(u) = match wmnem {
+            "sxtl" => Some(0),
+            "uxtl" => Some(1),
             _ => None,
         }
         && let [
@@ -1617,66 +1611,7 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
                 size: ss,
                 q: sq,
             },
-            Opnd::Imm(shift),
         ] = *ops
-    {
-        if ss != ds + 1 || ds > 2 || !sq {
-            return Err(String::from(
-                "inline asm: narrowing shift source must be one element size wider and 128-bit",
-            ));
-        }
-        if dq != upper {
-            return Err(String::from(
-                "inline asm: the `2` form writes a 128-bit destination; the base form writes 64-bit",
-            ));
-        }
-        let esize = 8i64 << ds;
-        if shift < 1 || shift > esize {
-            return Err(String::from(
-                "inline asm: narrowing shift amount out of range",
-            ));
-        }
-        return Ok(0x0F00_0000
-            | (u << 29)
-            | (opcode << 11)
-            | (1u32 << 10)
-            | (if upper { 1u32 << 30 } else { 0 })
-            | (((2 * esize - shift) as u32) << 16)
-            | ((rn as u32) << 5)
-            | (rd as u32));
-    }
-    // SIMD shift left long `<sshll|ushll>{2} Vd.<Ta>, Vn.<Tb>, #shift` and its
-    // `<sxtl|uxtl>{2} Vd.<Ta>, Vn.<Tb>` alias (shift 0): immh:immb is
-    // esize+shift over the source element size, the destination one size
-    // wider and 128-bit; the `2` form reads the source's upper half.
-    if let Some((wmnem, upper)) = strip_widen2(mnemonic)
-        && let Some((u, alias)) = match wmnem {
-            "sshll" => Some((0u32, false)),
-            "ushll" => Some((1, false)),
-            "sxtl" => Some((0, true)),
-            "uxtl" => Some((1, true)),
-            _ => None,
-        }
-        && let Some((rd, ds, dq, rn, ss, sq, shift)) = match *ops {
-            [
-                Opnd::VecReg { num, size, q },
-                Opnd::VecReg {
-                    num: n,
-                    size: s,
-                    q: sq,
-                },
-                Opnd::Imm(shift),
-            ] if !alias => Some((num, size, q, n, s, sq, shift)),
-            [
-                Opnd::VecReg { num, size, q },
-                Opnd::VecReg {
-                    num: n,
-                    size: s,
-                    q: sq,
-                },
-            ] if alias => Some((num, size, q, n, s, sq, 0)),
-            _ => None,
-        }
     {
         if ds != ss + 1 || ss > 2 || !dq {
             return Err(String::from(
@@ -1688,16 +1623,10 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
                 "inline asm: the `2` form reads a 128-bit source; the base form a 64-bit one",
             ));
         }
-        let esize = 8i64 << ss;
-        if !(0..esize).contains(&shift) {
-            return Err(String::from(
-                "inline asm: widening shift amount out of range",
-            ));
-        }
         return Ok(0x0F00_A400
             | (u << 29)
             | (if upper { 1u32 << 30 } else { 0 })
-            | (((esize + shift) as u32) << 16)
+            | ((8u32 << ss) << 16)
             | ((rn as u32) << 5)
             | (rd as u32));
     }
@@ -2106,38 +2035,28 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             | ((rn as u32) << 5)
             | (rd as u32));
     }
-    // SIMD element to GP register: `umov Rd, Vn.T[i]` (zero-extended) or
-    // `smov Rd, Vn.T[i]` (sign-extended). imm5 = (index << (size+1)) | (1<<size)
-    // carries element size and lane. umov's destination width is fixed by the
-    // element (X for d, W otherwise), Q following; smov's Q follows the chosen
-    // destination, which must be wider than the element.
-    if let Some((base, signed)) = match mnemonic {
-        "umov" | "mov" => Some((0x0E00_3C00u32, false)),
-        "smov" => Some((0x0E00_2C00, true)),
-        _ => None,
-    } && let [
-        Opnd::Reg { num: rd, is64, .. },
-        Opnd::VecElem {
-            num: rn,
-            size,
-            index,
-        },
-    ] = *ops
+    // SIMD element to GP register, zero-extended: `umov Rd, Vn.T[i]`, also
+    // spelled `mov`. imm5 = (index << (size+1)) | (1<<size) carries element
+    // size and lane; the destination width is fixed by the element (X for d,
+    // W otherwise), Q following.
+    if let "umov" | "mov" = mnemonic
+        && let [
+            Opnd::Reg { num: rd, is64, .. },
+            Opnd::VecElem {
+                num: rn,
+                size,
+                index,
+            },
+        ] = *ops
     {
-        if signed {
-            if size as u32 >= if is64 { 3 } else { 2 } {
-                return Err(String::from(
-                    "inline asm: smov element must be narrower than the destination",
-                ));
-            }
-        } else if is64 != (size == 3) {
+        if is64 != (size == 3) {
             return Err(String::from(
                 "inline asm: umov destination width must match the element (X for d, W otherwise)",
             ));
         }
         let imm5 = ((index as u32) << (size + 1)) | (1u32 << size);
         let q = if is64 { 1u32 << 30 } else { 0 };
-        return Ok(base | q | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
+        return Ok(0x0E00_3C00 | q | (imm5 << 16) | ((rn as u32) << 5) | (rd as u32));
     }
     // SIMD element to SIMD element: `ins Vd.T[i], Vn.T[j]` (also spelled
     // `mov`). imm5 carries the destination element size and lane, imm4 the
@@ -3319,7 +3238,8 @@ fn pack(f: &Form, ops: &[Opnd]) -> Result<u32, String> {
                 hi,
                 hi_w,
             } => {
-                let Opnd::ZElem { index, .. } = ops[op as usize] else {
+                let (Opnd::ZElem { index, .. } | Opnd::VecElem { index, .. }) = ops[op as usize]
+                else {
                     return Err(String::from("inline asm: an indexed vector expected"));
                 };
                 let index = u32::from(index);

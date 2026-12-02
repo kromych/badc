@@ -19,6 +19,7 @@ mod compile_tests;
 #[cfg(test)]
 mod tests;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::c5::{Program, Target};
@@ -35,7 +36,7 @@ pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
 pub use hir::{TypedProc, TypedProgram};
 pub use irgen::{lower_to_program, lower_to_program_with_options};
-pub use lexer::{LexOutput, lex, lex_with_defines};
+pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
@@ -48,7 +49,7 @@ pub use stdlib::{
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
 pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
     pub target: Target,
     pub parse: ParseOptions,
@@ -89,6 +90,26 @@ impl CompileOptions {
 
     pub const fn with_runtime_checks(mut self, enabled: bool) -> Self {
         self.runtime_checks = enabled;
+        self
+    }
+
+    pub fn with_define(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.parse.defines.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn with_defines(mut self, defines: Vec<(String, String)>) -> Self {
+        self.parse.defines = defines;
+        self
+    }
+
+    pub fn with_undefine(mut self, name: impl Into<String>) -> Self {
+        self.parse.undefines.push(name.into());
+        self
+    }
+
+    pub fn with_undefines(mut self, undefines: Vec<String>) -> Self {
+        self.parse.undefines = undefines;
         self
     }
 }
@@ -146,12 +167,12 @@ pub fn compile_modules(
 ) -> Result<Program, Vec<ParseError>> {
     let mut def_units = Vec::with_capacity(defs.len());
     for &src in defs {
-        def_units.push(parse_with_options(src, options.parse)?);
+        def_units.push(parse_with_options(src, options.parse.clone())?);
     }
     let mut impl_units = Vec::with_capacity(impls.len());
     for &src in impls {
-        impl_units.push(parse_with_options(src, options.parse)?);
+        impl_units.push(parse_with_options(src, options.parse.clone())?);
     }
-    let main_unit = parse_with_options(main_source, options.parse)?;
+    let main_unit = parse_with_options(main_source, options.parse.clone())?;
     compile_parsed_modules(&def_units, &impl_units, &main_unit, options)
 }

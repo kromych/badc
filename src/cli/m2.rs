@@ -164,9 +164,9 @@ fn print_m2_errors(errors: &[ParseError], file: &str, source: &str, line_map: &L
     }
 }
 
-fn load_and_parse(path: &str, source: String, opts: ParseOptions) -> LoadedUnit {
+fn load_and_parse(path: &str, source: String, opts: &ParseOptions) -> LoadedUnit {
     let line_map = LineMap::new(&source);
-    match parse_with_options(&source, opts) {
+    match parse_with_options(&source, opts.clone()) {
         Ok(unit) => LoadedUnit {
             path: path.to_string(),
             source,
@@ -295,6 +295,8 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let use_stdlib = !cli.front.m2_no_stdlib;
     let parse_opts = ParseOptions {
         dialect,
+        defines: cli.front.defines.clone(),
+        undefines: cli.front.undefines.clone(),
         ..ParseOptions::default()
     };
 
@@ -339,7 +341,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
                 }
             }
         };
-        let loaded = load_and_parse(src_path, contents, parse_opts);
+        let loaded = load_and_parse(src_path, contents, &parse_opts);
         collect_unit_imports(&loaded.unit, &mut import_queue);
         match &loaded.unit.kind {
             UnitKind::Definition(dm) => {
@@ -382,7 +384,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
                     std::process::exit(1);
                 }
             };
-            let loaded = load_and_parse(&path_str, text, parse_opts);
+            let loaded = load_and_parse(&path_str, text, &parse_opts);
             if matches!(loaded.unit.kind, UnitKind::Definition(_)) {
                 collect_unit_imports(&loaded.unit, &mut import_queue);
                 loaded_defs.insert(mod_name.clone());
@@ -403,7 +405,7 @@ pub(crate) fn run_modula2(cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
                         std::process::exit(1);
                     }
                 };
-                let loaded = load_and_parse(&path_str, text, parse_opts);
+                let loaded = load_and_parse(&path_str, text, &parse_opts);
                 if matches!(loaded.unit.kind, UnitKind::Implementation(_)) {
                     collect_unit_imports(&loaded.unit, &mut import_queue);
                     loaded_impls.insert(mod_name.clone());

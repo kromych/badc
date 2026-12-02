@@ -3618,7 +3618,18 @@ impl Sema {
                 }
                 let (v, _) = self.eval_const_expr(unit, args[0]);
                 match v {
-                    ConstVal::Real(r) => (ConstVal::Int(r as i128), self.types.ty_integer),
+                    ConstVal::Real(r) => {
+                        if !r.is_finite() || r <= -2147483649.0 || r >= 2147483648.0 {
+                            self.error(
+                                ErrorKind::Semantic,
+                                span,
+                                "real constant out of INTEGER range for TRUNC/INT",
+                            );
+                            (ConstVal::Int(0), self.types.ty_error)
+                        } else {
+                            (ConstVal::Int(r as i128), self.types.ty_integer)
+                        }
+                    }
                     ConstVal::Int(n) => (ConstVal::Int(n), self.types.ty_integer),
                     _ => {
                         self.error(ErrorKind::Type, span, "TRUNC/INT expects real operand");

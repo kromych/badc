@@ -11,25 +11,24 @@ use super::ast::{
     VarSpec, Variant,
 };
 use super::diag::{ErrorKind, ParseError};
-use super::lexer::lex;
+use super::lexer::lex_with_defines_and_undefines;
 use super::span::{LineMap, Span};
 use super::token::{Dialect, QuoteKind, Token, TokenKind};
 
 const MAX_PARSE_ERRORS: usize = 64;
 pub const DEFAULT_MAX_NESTING_DEPTH: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseOptions {
     pub dialect: Dialect,
     pub max_nesting_depth: usize,
+    pub defines: Vec<(String, String)>,
+    pub undefines: Vec<String>,
 }
 
 impl Default for ParseOptions {
     fn default() -> Self {
-        Self {
-            dialect: Dialect::Iso,
-            max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
-        }
+        Self::iso()
     }
 }
 
@@ -38,6 +37,8 @@ impl ParseOptions {
         Self {
             dialect: Dialect::Iso,
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
+            defines: Vec::new(),
+            undefines: Vec::new(),
         }
     }
 
@@ -45,11 +46,33 @@ impl ParseOptions {
         Self {
             dialect: Dialect::Pim,
             max_nesting_depth: DEFAULT_MAX_NESTING_DEPTH,
+            defines: Vec::new(),
+            undefines: Vec::new(),
         }
     }
 
     pub const fn with_max_nesting_depth(mut self, depth: usize) -> Self {
         self.max_nesting_depth = depth;
+        self
+    }
+
+    pub fn with_define(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.defines.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn with_defines(mut self, defines: Vec<(String, String)>) -> Self {
+        self.defines = defines;
+        self
+    }
+
+    pub fn with_undefine(mut self, name: impl Into<String>) -> Self {
+        self.undefines.push(name.into());
+        self
+    }
+
+    pub fn with_undefines(mut self, undefines: Vec<String>) -> Self {
+        self.undefines = undefines;
         self
     }
 }
@@ -79,7 +102,12 @@ pub fn parse_with_options(
 
 pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
     let line_map = LineMap::new(source);
-    let lexed = lex(source, options.dialect);
+    let lexed = lex_with_defines_and_undefines(
+        source,
+        options.dialect,
+        &options.defines,
+        &options.undefines,
+    );
     let mut parser = Parser {
         source,
         tokens: lexed.tokens,

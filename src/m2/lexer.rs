@@ -45,10 +45,19 @@ pub struct LexOutput {
 }
 
 pub fn lex(source: &str, dialect: Dialect) -> LexOutput {
-    lex_with_defines(source, dialect, &[])
+    lex_with_defines_and_undefines(source, dialect, &[], &[])
 }
 
 pub fn lex_with_defines(source: &str, dialect: Dialect, defines: &[(String, String)]) -> LexOutput {
+    lex_with_defines_and_undefines(source, dialect, defines, &[])
+}
+
+pub fn lex_with_defines_and_undefines(
+    source: &str,
+    dialect: Dialect,
+    defines: &[(String, String)],
+    undefines: &[String],
+) -> LexOutput {
     if source.len() > u32::MAX as usize {
         return LexOutput {
             tokens: alloc::vec![Token::new(TokenKind::Eof, Span::new(0, 0))],
@@ -86,6 +95,9 @@ pub fn lex_with_defines(source: &str, dialect: Dialect, defines: &[(String, Stri
             PragmaVal::Str(v.clone())
         };
         pragma_env.insert(k.clone(), val);
+    }
+    for name in undefines {
+        pragma_env.remove(name);
     }
 
     let mut lexer = Lexer {

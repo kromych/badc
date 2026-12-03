@@ -134,7 +134,7 @@ impl Analyzer {
                 let tid = self.resolve_type(ty);
                 let base = self.types.unwrap_distinct(tid);
                 match prop.as_str() {
-                    "inner" => match self.types.get(base).kind {
+                    "inner" => match self.types.get(tid).kind {
                         TypeKind::Ptr(e)
                         | TypeKind::Slice(e)
                         | TypeKind::Array { elem: e, .. }
@@ -504,8 +504,14 @@ impl Analyzer {
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
         let packed = has_attr(&decl.attrs, "packed");
         let explicit_align = self.eval_align_attr(&decl.attrs, decl.span);
+        let mut field_tag_lists = Vec::new();
         let (fields, size, mut align) =
-            self.layout_member_list(&decl.members, decl.is_union, packed);
+            self.layout_member_list(&decl.members, decl.is_union, packed, &mut field_tag_lists);
+        for (i, tags) in field_tag_lists.into_iter().enumerate() {
+            if !tags.is_empty() {
+                self.field_tags.insert((tid, i), tags);
+            }
+        }
         if let Some(ea) = explicit_align {
             align = align.max(ea);
         }
@@ -523,11 +529,25 @@ impl Analyzer {
         );
     }
 
+    fn collect_tag_attrs(
+        &mut self,
+        attrs: &[crate::c3c::ast::Attribute],
+    ) -> Vec<crate::c3c::ast::Attribute> {
+        if attrs.is_empty() {
+            return Vec::new();
+        }
+        self.expand_attrs(attrs)
+            .into_iter()
+            .filter(|a| a.name == "tag")
+            .collect()
+    }
+
     fn layout_member_list(
         &mut self,
         members: &[StructMember],
         is_union: bool,
         packed: bool,
+        field_tags_out: &mut Vec<Vec<crate::c3c::ast::Attribute>>,
     ) -> (Vec<FieldLayout>, u64, u64) {
         let mut fields = Vec::new();
         let mut cur_off = 0u64;
@@ -553,6 +573,7 @@ impl Analyzer {
                         fal = fal.max(ea);
                     }
                     max_align = max_align.max(fal);
+                    let ftags = self.collect_tag_attrs(attrs);
                     for fname in names {
                         let off = if is_union {
                             0
@@ -569,6 +590,7 @@ impl Analyzer {
                             is_inline: *is_inline,
                             bitfield: None,
                         });
+                        field_tags_out.push(ftags.clone());
                     }
                 }
                 StructMember::AnonSub {
@@ -581,7 +603,9 @@ impl Analyzer {
                     if !self.attrs_enabled(attrs) {
                         continue;
                     }
-                    let (sub_fields, ssz, sal) = self.layout_member_list(sub_m, *sub_u, packed);
+                    let mut sub_tags = Vec::new();
+                    let (sub_fields, ssz, sal) =
+                        self.layout_member_list(sub_m, *sub_u, packed, &mut sub_tags);
                     let al = if packed { 1 } else { sal };
                     max_align = max_align.max(al);
                     let base_off = if is_union {
@@ -596,6 +620,11 @@ impl Analyzer {
                         let sub_tid =
                             self.types
                                 .alloc_struct_placeholder(sub_name.clone(), *sub_u, packed);
+                        for (si, st) in sub_tags.into_iter().enumerate() {
+                            if !st.is_empty() {
+                                self.field_tags.insert((sub_tid, si), st);
+                            }
+                        }
                         self.types.finish_struct(
                             sub_tid,
                             StructLayout {
@@ -614,10 +643,12 @@ impl Analyzer {
                             is_inline: false,
                             bitfield: None,
                         });
+                        field_tags_out.push(self.collect_tag_attrs(attrs));
                     } else {
-                        for mut sf in sub_fields {
+                        for (mut sf, st) in sub_fields.into_iter().zip(sub_tags) {
                             sf.offset += base_off;
                             fields.push(sf);
+                            field_tags_out.push(st);
                         }
                     }
                 }
@@ -667,6 +698,7 @@ impl Analyzer {
                             is_inline: false,
                             bitfield: None,
                         });
+                        field_tags_out.push(self.collect_tag_attrs(attrs));
                     } else {
                         let bfl = self.resolve_bitstruct_fields(bfields, bty);
                         for (fname, fty, lo, width) in bfl {
@@ -682,6 +714,7 @@ impl Analyzer {
                                     is_bigendian: is_be,
                                 }),
                             });
+                            field_tags_out.push(Vec::new());
                         }
                     }
                 }
@@ -741,8 +774,36 @@ impl Analyzer {
             .collect();
         let mut variants = Vec::new();
         let mut next_val = 0i128;
+        let backing_is_bitstruct = matches!(
+            self.types.get(self.types.unwrap_distinct(backing)).kind,
+            TypeKind::Bitstruct(_)
+        );
         for v in &decl.variants {
-            let (val, const_value) = if decl.is_constset && !self.types.is_int(backing) {
+            let (val, const_value) = if decl.is_constset && backing_is_bitstruct {
+                if let Some(ref ve) = v.value
+                    && let Some(raw) = self.eval_const_for_type(ve, backing)
+                {
+                    if let ConstVal::Bytes(ref bytes) = raw
+                        && self.types.is_int(backing)
+                        && bytes.len() <= 16
+                    {
+                        let mut acc = 0u128;
+                        for (bi, &byte) in bytes.iter().enumerate() {
+                            acc |= u128::from(byte) << (bi * 8);
+                        }
+                        (acc as i128, None)
+                    } else {
+                        (next_val, Some(raw))
+                    }
+                } else {
+                    let val = v
+                        .value
+                        .as_ref()
+                        .and_then(|ve| self.eval_const_int(ve))
+                        .unwrap_or(next_val);
+                    (val, None)
+                }
+            } else if decl.is_constset && !self.types.is_int(backing) {
                 let cv = v.value.as_ref().and_then(|ve| {
                     let raw = self.eval_const_for_type(ve, backing)?;
                     if let ConstVal::List(ref items) = raw

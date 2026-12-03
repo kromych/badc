@@ -1167,6 +1167,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.imm_data(off)
                 }
             }
+            ConstVal::Member { .. } => self.b.imm(0),
         }
     }
 
@@ -1608,6 +1609,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             match kind {
                 TypeKind::Distinct { inner, .. } => {
                     return self.emit_eq_addrs_rec(a_addr, b_addr, inner, negate, depth + 1);
+                }
+                TypeKind::Enum(el) => {
+                    return self.emit_eq_addrs_rec(a_addr, b_addr, el.backing, negate, depth + 1);
+                }
+                TypeKind::Bitstruct(bl) => {
+                    return self.emit_eq_addrs_rec(a_addr, b_addr, bl.backing, negate, depth + 1);
                 }
                 TypeKind::Float { .. } => {
                     let av = self.emit_load_scalar(a_addr, ty);
@@ -3202,6 +3209,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_rethrow_scalar(&mut self, opt: &TypedExpr, inner_ty: TypeId) -> ValueId {
+        if !self.m.typed.types.is_optional(opt.ty) {
+            return self.emit_scalar_expr(opt);
+        }
         if self.m.typed.types.is_aggregate(opt.ty) {
             let oaddr = self.emit_aggregate_addr(opt);
             if self.terminated {

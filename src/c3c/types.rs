@@ -59,6 +59,7 @@ pub enum ConstVal {
     GlobalAddr { gid: u32, offset: i64 },
     GlobalSlice { gid: u32, len: u64 },
     GlobalValue(u32),
+    Member { owner_ty: TypeId, field_idx: u32 },
 }
 
 #[derive(Debug, Clone)]
@@ -660,9 +661,11 @@ impl TypeTable {
             | TypeKind::Ptr(_)
             | TypeKind::FnPtr { .. }
             | TypeKind::Fault
-            | TypeKind::Typeid
-            | TypeKind::Enum(_)
-            | TypeKind::Bitstruct(_) => true,
+            | TypeKind::Typeid => true,
+            TypeKind::Enum(el) => self.can_memcmp_eq_rec(el.backing, has_eq_overload, depth + 1),
+            TypeKind::Bitstruct(bl) => {
+                self.can_memcmp_eq_rec(bl.backing, has_eq_overload, depth + 1)
+            }
             TypeKind::Distinct { inner, .. } => {
                 self.can_memcmp_eq_rec(*inner, has_eq_overload, depth + 1)
             }

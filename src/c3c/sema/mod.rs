@@ -252,6 +252,13 @@ pub(crate) struct Analyzer {
     pub(crate) iface_method_params: BTreeMap<(TypeId, String), (String, Vec<FnParamSig>)>,
     /// `@tag("key", val)` attributes attached to functions and lambdas.
     pub(crate) fn_tags: BTreeMap<FnId, Vec<Attribute>>,
+    /// Expanded `@tag("key", val)` attributes attached to struct/bitstruct fields.
+    pub(crate) field_tags: BTreeMap<(TypeId, usize), Vec<Attribute>>,
+    /// Concrete method declarations indexed by method name during Pass 3 (before Pass 4 registers
+    /// all methods), so `$defined(T.copy)` in module-level consts sees declared methods on `T`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) pending_pass2_methods:
+        BTreeMap<String, Vec<(String, usize, Vec<Attribute>, TopDecl)>>,
     /// User-defined attribute macros (`attrmacro @Foo(x) = @cname(x), ...;`).
     pub(crate) attr_defs: BTreeMap<String, super::ast::AttrDefDecl>,
     pub(crate) operators: BTreeMap<(TypeId, OperatorKind), Vec<FnId>>,
@@ -340,6 +347,7 @@ pub(crate) struct Analyzer {
     /// Active compile-time `$var` and `$Type` bindings (for `$for`/`$foreach` and macro `$` params).
     pub(crate) ct_var_env: BTreeMap<String, ConstVal>,
     pub(crate) ct_var_types: BTreeMap<String, TypeId>,
+    pub(crate) ct_untyped_vars: BTreeSet<String>,
     pub(crate) ct_type_env: BTreeMap<String, TypeId>,
     /// Captured compile-time environments for lambdas emitted inside macros.
     pub(crate) lambda_ct_envs: BTreeMap<FnId, LambdaCtEnv>,
@@ -377,6 +385,7 @@ pub(crate) struct ResolvedConstRecord {
 pub(crate) struct LambdaCtEnv {
     pub vars: BTreeMap<String, ConstVal>,
     pub var_types: BTreeMap<String, TypeId>,
+    pub untyped_vars: BTreeSet<String>,
     pub types: BTreeMap<String, TypeId>,
 }
 
@@ -445,6 +454,8 @@ impl Analyzer {
             method_order: BTreeMap::new(),
             iface_method_params: BTreeMap::new(),
             fn_tags: BTreeMap::new(),
+            field_tags: BTreeMap::new(),
+            pending_pass2_methods: BTreeMap::new(),
             attr_defs: BTreeMap::new(),
             operators: BTreeMap::new(),
             symmetric_ops: BTreeMap::new(),
@@ -507,6 +518,7 @@ impl Analyzer {
             macro_owner_stack: Vec::new(),
             ct_var_env: BTreeMap::new(),
             ct_var_types: BTreeMap::new(),
+            ct_untyped_vars: BTreeSet::new(),
             ct_type_env: BTreeMap::new(),
             lambda_ct_envs: BTreeMap::new(),
             lambda_cache: BTreeMap::new(),
@@ -1222,9 +1234,11 @@ impl Analyzer {
         // Attach non-generic method declarations targeting item-level generic types (`Atomic.load`, etc.)
         // BEFORE Pass 3 so generic instantiations triggered during layout already have all methods.
         self.attach_generic_item_methods(&concrete_sections);
+        self.index_pending_pass2_methods(&concrete_sections);
 
         // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, interfaces, consts.
         self.resolve_pending_types_and_consts();
+        self.pending_pass2_methods.clear();
 
         // Pass 4: register globals and function signatures (including methods and operators).
         for (unit_idx, mname, sec) in &concrete_sections {
@@ -1257,10 +1271,12 @@ impl Analyzer {
             if let Some(env) = self.lambda_ct_envs.remove(&fid) {
                 let saved_cv = core::mem::replace(&mut self.ct_var_env, env.vars);
                 let saved_cvt = core::mem::replace(&mut self.ct_var_types, env.var_types);
+                let saved_cuv = core::mem::replace(&mut self.ct_untyped_vars, env.untyped_vars);
                 let saved_ct = core::mem::replace(&mut self.ct_type_env, env.types);
                 self.check_fn_body(&mname, fid, &decl);
                 self.ct_var_env = saved_cv;
                 self.ct_var_types = saved_cvt;
+                self.ct_untyped_vars = saved_cuv;
                 self.ct_type_env = saved_ct;
             } else {
                 self.check_fn_body(&mname, fid, &decl);
@@ -1335,6 +1351,117 @@ impl Analyzer {
                 }
             }
         }
+    }
+
+    fn index_pending_pass2_methods(
+        &mut self,
+        concrete_sections: &[(usize, String, ModuleSection)],
+    ) {
+        self.pending_pass2_methods.clear();
+        for (unit_idx, mname, sec) in concrete_sections {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = *unit_idx;
+            let decls = self.flatten_ct_top_decls(&sec.decls);
+            for decl in decls {
+                if generic_item_info(&decl).is_some() {
+                    continue;
+                }
+                if let Some(base_tname) = method_generic_receiver_name(&decl)
+                    && self
+                        .generic_items
+                        .contains_key(&(mname.clone(), base_tname))
+                {
+                    continue;
+                }
+                let method_name = match &decl {
+                    TopDecl::Fn(f) if f.receiver_type.is_some() => Some(f.name.clone()),
+                    TopDecl::Macro(m) if m.receiver_type.is_some() => Some(m.name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = method_name {
+                    self.pending_pass2_methods.entry(name).or_default().push((
+                        mname.clone(),
+                        *unit_idx,
+                        sec.attrs.clone(),
+                        decl,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// On-demand registration of Pass-4 methods during Pass-3 `$defined(T.method)` probes so
+    /// generic module constants (e.g. `HashMap::COPY_KEYS = types::implements_copy(String)`) see
+    /// methods declared on concrete types before Pass 4 runs.
+    pub(crate) fn ensure_pending_method_registered(&mut self, tid: TypeId, method_name: &str) {
+        if self.pending_pass2_methods.is_empty() || !self.in_defined_probe {
+            return;
+        }
+        if self.find_method_for_type(tid, method_name).is_some()
+            || self.has_macro_method_for_type(tid, method_name)
+        {
+            return;
+        }
+        let Some(candidates) = self.pending_pass2_methods.get(method_name).cloned() else {
+            return;
+        };
+        let mut target_tys = alloc::vec![tid];
+        let mut cur = tid;
+        for _ in 0..16 {
+            if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
+                if !target_tys.contains(&inner) {
+                    target_tys.push(inner);
+                }
+                cur = inner;
+            } else {
+                break;
+            }
+        }
+        for (_, anc) in self.types.inline_ancestors(tid) {
+            if !target_tys.contains(&anc) {
+                target_tys.push(anc);
+            }
+            let u = self.types.unwrap_distinct(anc);
+            if !target_tys.contains(&u) {
+                target_tys.push(u);
+            }
+        }
+        let saved_mod = self.cur_mod.clone();
+        let saved_unit = self.cur_unit_idx;
+        for (mname, uidx, sec_attrs, decl) in candidates {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            let recv_ty = match &decl {
+                TopDecl::Fn(f) => f.receiver_type.as_ref(),
+                TopDecl::Macro(m) => m.receiver_type.as_ref(),
+                _ => None,
+            };
+            let Some(recv_te) = recv_ty else {
+                continue;
+            };
+            let err_mark = self.errors.len();
+            if !self.can_resolve_type_silently(recv_te) {
+                self.errors.truncate(err_mark);
+                continue;
+            }
+            let rtid = self.resolve_type(recv_te);
+            if self.errors.len() > err_mark || !target_tys.contains(&rtid) {
+                self.errors.truncate(err_mark);
+                continue;
+            }
+            let synth_sec = ModuleSection {
+                name: Vec::new(),
+                generic_params: Vec::new(),
+                attrs: sec_attrs,
+                imports: Vec::new(),
+                decls: alloc::vec![decl],
+                span: Span::new(0, 0),
+            };
+            self.register_section_pass2(&mname, &synth_sec);
+            self.errors.truncate(err_mark);
+        }
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
     }
 
     pub(crate) fn find_method_for_type(
@@ -1861,57 +1988,6 @@ impl Analyzer {
         let mut rem_consts = core::mem::take(&mut self.pending_consts);
         for _ in 0..10 {
             let mut progressed = false;
-            let mut next_consts = Vec::new();
-            for (mname, uidx, c) in rem_consts {
-                if c.ty.is_some()
-                    && matches!(
-                        c.value.kind,
-                        super::ast::ExprKind::InitList(_)
-                            | super::ast::ExprKind::TypedInit { .. }
-                            | super::ast::ExprKind::VectorLit(_)
-                    )
-                {
-                    next_consts.push((mname, uidx, c));
-                    continue;
-                }
-                self.cur_mod = mname.clone();
-                self.cur_unit_idx = uidx;
-                let ty_ready =
-                    c.ty.as_ref()
-                        .is_none_or(|t| self.can_resolve_type_silently(t));
-                let err_mark = self.errors.len();
-                let eval_res = if ty_ready {
-                    let typed_enum = c.ty.as_ref().and_then(|t| {
-                        let resolved = self.resolve_type(t);
-                        let unw = self.types.unwrap_distinct(resolved);
-                        matches!(self.types.get(unw).kind, super::types::TypeKind::Enum(_))
-                            .then_some(resolved)
-                    });
-                    if let Some(ety) = typed_enum {
-                        self.eval_const_for_type(&c.value, ety).map(|v| (ety, v))
-                    } else {
-                        self.eval_const_typed(&c.value)
-                    }
-                } else {
-                    None
-                };
-                if self.errors.len() > err_mark {
-                    self.errors.truncate(err_mark);
-                    next_consts.push((mname, uidx, c));
-                } else if let Some((eval_ty, val)) = eval_res {
-                    let ty =
-                        c.ty.as_ref()
-                            .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
-                            .unwrap_or(eval_ty);
-                    self.insert_mod_const(&mname, uidx, &c, ty, val);
-                    self.record_layout_const(&mname, uidx, &c);
-                    progressed = true;
-                } else {
-                    next_consts.push((mname, uidx, c));
-                }
-            }
-            rem_consts = next_consts;
-
             let mut next_aliases = Vec::new();
             for (mname, uidx, al) in rem_aliases {
                 self.cur_mod = mname.clone();
@@ -1976,6 +2052,57 @@ impl Analyzer {
                 }
             }
             rem_aliases = next_aliases;
+
+            let mut next_consts = Vec::new();
+            for (mname, uidx, c) in rem_consts {
+                if c.ty.is_some()
+                    && matches!(
+                        c.value.kind,
+                        super::ast::ExprKind::InitList(_)
+                            | super::ast::ExprKind::TypedInit { .. }
+                            | super::ast::ExprKind::VectorLit(_)
+                    )
+                {
+                    next_consts.push((mname, uidx, c));
+                    continue;
+                }
+                self.cur_mod = mname.clone();
+                self.cur_unit_idx = uidx;
+                let ty_ready =
+                    c.ty.as_ref()
+                        .is_none_or(|t| self.can_resolve_type_silently(t));
+                let err_mark = self.errors.len();
+                let eval_res = if ty_ready {
+                    let typed_enum = c.ty.as_ref().and_then(|t| {
+                        let resolved = self.resolve_type(t);
+                        let unw = self.types.unwrap_distinct(resolved);
+                        matches!(self.types.get(unw).kind, super::types::TypeKind::Enum(_))
+                            .then_some(resolved)
+                    });
+                    if let Some(ety) = typed_enum {
+                        self.eval_const_for_type(&c.value, ety).map(|v| (ety, v))
+                    } else {
+                        self.eval_const_typed(&c.value)
+                    }
+                } else {
+                    None
+                };
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    next_consts.push((mname, uidx, c));
+                } else if let Some((eval_ty, val)) = eval_res {
+                    let ty =
+                        c.ty.as_ref()
+                            .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
+                            .unwrap_or(eval_ty);
+                    self.insert_mod_const(&mname, uidx, &c, ty, val);
+                    self.record_layout_const(&mname, uidx, &c);
+                    progressed = true;
+                } else {
+                    next_consts.push((mname, uidx, c));
+                }
+            }
+            rem_consts = next_consts;
             if !progressed || (rem_aliases.is_empty() && rem_consts.is_empty()) {
                 break;
             }
@@ -3270,6 +3397,10 @@ impl Analyzer {
                 bound_sections.push((uidx, sec, bound.types, bound.consts, bound.const_types));
             }
         }
+        let saved_ct_types = core::mem::take(&mut self.ct_type_env);
+        let saved_ct_vars = core::mem::take(&mut self.ct_var_env);
+        let saved_ct_var_tys = core::mem::take(&mut self.ct_var_types);
+        let saved_ct_untyped = core::mem::take(&mut self.ct_untyped_vars);
         let inst_scope = self
             .modules
             .entry(inst_mod.clone())
@@ -3350,6 +3481,10 @@ impl Analyzer {
         self.generic_type_env = saved_tenv;
         self.generic_const_env = saved_cenv;
         self.generic_const_types = saved_ctenv;
+        self.ct_type_env = saved_ct_types;
+        self.ct_var_env = saved_ct_vars;
+        self.ct_var_types = saved_ct_var_tys;
+        self.ct_untyped_vars = saved_ct_untyped;
         self.restore_pending_queues(saved_pending);
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
@@ -3447,6 +3582,10 @@ impl Analyzer {
         let saved_cenv = core::mem::replace(&mut self.generic_const_env, new_const_env.clone());
         let saved_ctenv =
             core::mem::replace(&mut self.generic_const_types, new_const_types.clone());
+        let saved_ct_types = core::mem::take(&mut self.ct_type_env);
+        let saved_ct_vars = core::mem::take(&mut self.ct_var_env);
+        let saved_ct_var_tys = core::mem::take(&mut self.ct_var_types);
+        let saved_ct_untyped = core::mem::take(&mut self.ct_untyped_vars);
 
         // Inherit sibling items and imports from the owning module.
         let (owner_imports, owner_pub_imports) = self
@@ -3518,6 +3657,10 @@ impl Analyzer {
         self.generic_type_env = saved_tenv;
         self.generic_const_env = saved_cenv;
         self.generic_const_types = saved_ctenv;
+        self.ct_type_env = saved_ct_types;
+        self.ct_var_env = saved_ct_vars;
+        self.ct_var_types = saved_ct_var_tys;
+        self.ct_untyped_vars = saved_ct_untyped;
         self.restore_pending_queues(saved_pending);
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
@@ -4028,6 +4171,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::List(v) => !v.is_empty(),
         ConstVal::GlobalAddr { .. } | ConstVal::GlobalValue(_) => true,
         ConstVal::GlobalSlice { len, .. } => *len != 0,
+        ConstVal::Member { .. } => true,
     }
 }
 

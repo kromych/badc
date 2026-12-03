@@ -358,7 +358,7 @@ impl Analyzer {
                     .any(|s| self.stmt_always_exits(s, ignore_break_label)),
                 _ => false,
             },
-            TypedStmtKind::Block(stmts) => stmts
+            TypedStmtKind::Block(stmts) | TypedStmtKind::FlatBlock(stmts) => stmts
                 .iter()
                 .any(|s| self.stmt_always_exits(s, ignore_break_label)),
             TypedStmtKind::If {
@@ -582,7 +582,7 @@ impl Analyzer {
                 let chosen = if take { then_stmts } else { else_stmts };
                 let checked = self.check_stmt_list(chosen);
                 TypedStmt {
-                    kind: TypedStmtKind::Block(checked),
+                    kind: TypedStmtKind::FlatBlock(checked),
                     span,
                 }
             }
@@ -653,7 +653,7 @@ impl Analyzer {
                     }
                 }
                 TypedStmt {
-                    kind: TypedStmtKind::Block(out),
+                    kind: TypedStmtKind::FlatBlock(out),
                     span,
                 }
             }
@@ -707,7 +707,7 @@ impl Analyzer {
                     }
                 }
                 TypedStmt {
-                    kind: TypedStmtKind::Block(out),
+                    kind: TypedStmtKind::FlatBlock(out),
                     span,
                 }
             }
@@ -736,7 +736,7 @@ impl Analyzer {
                 }
                 let checked = self.check_stmt_list(chosen.unwrap_or(default.as_slice()));
                 TypedStmt {
-                    kind: TypedStmtKind::Block(checked),
+                    kind: TypedStmtKind::FlatBlock(checked),
                     span,
                 }
             }
@@ -877,6 +877,11 @@ impl Analyzer {
                     let final_ty = declared_ty.unwrap_or(eval_ty);
                     self.ct_var_env.insert(vd.name.clone(), val);
                     self.ct_var_types.insert(vd.name.clone(), final_ty);
+                    if declared_ty.is_none() {
+                        self.ct_untyped_vars.insert(vd.name.clone());
+                    } else {
+                        self.ct_untyped_vars.remove(&vd.name);
+                    }
                     return TypedStmt {
                         kind: TypedStmtKind::Nop,
                         span: vd.span,
@@ -887,6 +892,10 @@ impl Analyzer {
                 self.ct_var_env.insert(vd.name.clone(), ConstVal::Int(0));
                 if let Some(dt) = declared_ty {
                     self.ct_var_types.insert(vd.name.clone(), dt);
+                    self.ct_untyped_vars.remove(&vd.name);
+                } else {
+                    self.ct_var_types.remove(&vd.name);
+                    self.ct_untyped_vars.insert(vd.name.clone());
                 }
                 return TypedStmt {
                     kind: TypedStmtKind::Nop,
@@ -2531,7 +2540,9 @@ fn patch_macro_ret_stmt(
     types: &crate::c3c::types::TypeTable,
 ) {
     match &mut stmt.kind {
-        TypedStmtKind::Block(list) => patch_macro_ret_stmts(list, lid, new_ty, types),
+        TypedStmtKind::Block(list) | TypedStmtKind::FlatBlock(list) => {
+            patch_macro_ret_stmts(list, lid, new_ty, types)
+        }
         TypedStmtKind::Expr(e) => patch_macro_ret_expr(e, lid, new_ty, types),
         TypedStmtKind::VarInit { init: Some(e), .. } => patch_macro_ret_expr(e, lid, new_ty, types),
         TypedStmtKind::If {

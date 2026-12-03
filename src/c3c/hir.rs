@@ -28,6 +28,19 @@ pub struct FaultInfo {
     pub qualified: String,
 }
 
+impl FaultInfo {
+    /// Canonical C3 `fault.description` string (`"<last_module_segment>::<name>"`).
+    pub fn description(&self) -> String {
+        if let Some((mod_path, fname)) = self.qualified.rsplit_once("::") {
+            let mod_leaf = mod_path.rsplit("::").next().unwrap_or(mod_path);
+            let mod_leaf = mod_leaf.split('$').next().unwrap_or(mod_leaf);
+            alloc::format!("{mod_leaf}::{fname}")
+        } else {
+            self.qualified.clone()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct IfaceImplEntry {
     pub concrete_tid: u64,
@@ -168,6 +181,9 @@ pub struct TypedStmt {
 pub enum TypedStmtKind {
     Nop,
     Block(Vec<TypedStmt>),
+    /// Sequence of statements from compile-time control flow (`$if`, `$switch`, `$for`, `$foreach`)
+    /// that shares the enclosing runtime block's `defer` scope.
+    FlatBlock(Vec<TypedStmt>),
     VarInit {
         local: LocalId,
         init: Option<TypedExpr>,
@@ -310,6 +326,7 @@ pub enum C3Builtin {
     AtomicCas,
     AtomicFence,
     FrameAddress,
+    Sysclock,
     GetRoundingMode,
     SetRoundingMode,
     TypeidSize,

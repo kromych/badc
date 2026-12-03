@@ -154,7 +154,8 @@ fn walk_const_val(
         | ConstVal::Bytes(_)
         | ConstVal::Null
         | ConstVal::Fault(_)
-        | ConstVal::Typeid(_) => {}
+        | ConstVal::Typeid(_)
+        | ConstVal::Member { .. } => {}
     }
 }
 
@@ -172,7 +173,7 @@ fn walk_stmt(
         | TypedStmtKind::BreakCatch(_)
         | TypedStmtKind::Continue(_)
         | TypedStmtKind::Trap => {}
-        TypedStmtKind::Block(stmts) => {
+        TypedStmtKind::Block(stmts) | TypedStmtKind::FlatBlock(stmts) => {
             for s in stmts {
                 walk_stmt(typed, s, reachable, fn_queue, glob_queue, live_iface_hashes);
             }

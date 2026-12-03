@@ -351,7 +351,7 @@ impl<'a> ModuleIrGen<'a> {
         let mut str_relocs: Vec<(usize, i64)> = Vec::with_capacity(count + 1);
         for i in 0..count {
             let tag = self.fault_ids[i];
-            let q = self.typed.faults[i].qualified.clone();
+            let q = self.typed.faults[i].description();
             let soff = self.intern_bytes(q.as_bytes(), true);
             table_buf.extend_from_slice(&tag.to_le_bytes());
             table_buf.extend_from_slice(&(soff as u64).to_le_bytes());

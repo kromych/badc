@@ -149,7 +149,7 @@ impl Analyzer {
             }
             "str_hash" => {
                 let s = self.eval_const_string(args.first()?)?;
-                let h = fnv1a_64_nonzero(s.as_bytes()) as u32;
+                let h = a5hash(s.as_bytes(), 0) as u32;
                 return Some(ConstVal::Uint(u128::from(h)));
             }
             "str_find" => {
@@ -529,7 +529,10 @@ impl Analyzer {
                 })
             }
             "sysclock" => Some(TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::Sysclock,
+                    args: Vec::new(),
+                },
                 ty: TypeId::ULONG,
                 span,
             }),
@@ -2092,6 +2095,71 @@ impl Analyzer {
     }
 }
 
+fn a5mul(u: u64, v: u64) -> (u64, u64) {
+    let imd = u128::from(u) * u128::from(v);
+    (imd as u64, (imd >> 64) as u64)
+}
+
+fn read_le_u32(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn read_le_u64(b: &[u8]) -> u64 {
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+/// Canonical C3 `a5hash` (matches `std::hash::a5hash::hash` and `c3c` `$$str_hash`).
+fn a5hash(data: &[u8], seed: u64) -> u64 {
+    let len = data.len();
+    let mut seed1 = 0x243F_6A88_85A3_08D3u64 ^ (len as u64);
+    let mut seed2 = 0x4528_21E6_38D0_1377u64 ^ (len as u64);
+    let mut val10 = 0xAAAA_AAAA_AAAA_AAAAu64;
+    let mut val01 = 0x5555_5555_5555_5555u64;
+
+    (seed1, seed2) = a5mul(seed2 ^ (seed & val10), seed1 ^ (seed & val01));
+    val10 ^= seed2;
+
+    let (a, b) = if len > 3 {
+        if len > 16 {
+            val01 ^= seed1;
+            let mut rem = data;
+            while rem.len() > 16 {
+                (seed1, seed2) = a5mul(
+                    read_le_u64(&rem[0..8]) ^ seed1,
+                    read_le_u64(&rem[8..16]) ^ seed2,
+                );
+                seed1 = seed1.wrapping_add(val01);
+                seed2 = seed2.wrapping_add(val10);
+                rem = &rem[16..];
+            }
+            (
+                read_le_u64(&data[len - 16..len - 8]),
+                read_le_u64(&data[len - 8..len]),
+            )
+        } else {
+            let off = (len >> 3) * 4;
+            let a = (u64::from(read_le_u32(&data[0..4])) << 32)
+                | u64::from(read_le_u32(&data[len - 4..len]));
+            let b = (u64::from(read_le_u32(&data[off..off + 4])) << 32)
+                | u64::from(read_le_u32(&data[len - 4 - off..len - off]));
+            (a, b)
+        }
+    } else {
+        let a = if len > 0 {
+            u64::from(data[0])
+                | if len > 1 { u64::from(data[1]) << 8 } else { 0 }
+                | if len > 2 { u64::from(data[2]) << 16 } else { 0 }
+        } else {
+            0
+        };
+        (a, 0)
+    };
+
+    (seed1, seed2) = a5mul(a ^ seed1, b ^ seed2);
+    let (r1, r2) = a5mul(val01 ^ seed1, seed2);
+    r1 ^ r2
+}
+
 fn elementwise_builtin_kind(name: &str) -> Option<C3Builtin> {
     Some(match name {
         "abs" => C3Builtin::Abs,
@@ -2238,6 +2306,9 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                         out.push_str(&format!("[{len} items]"));
                     }
                     (_, ConstVal::GlobalValue(gid)) => out.push_str(&format!("g{gid}")),
+                    (_, ConstVal::Member { field_idx, .. }) => {
+                        out.push_str(&format!("member#{field_idx}"))
+                    }
                 }
             }
         } else {

@@ -87,6 +87,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.set_src_from_span(stmt.span);
         match &stmt.kind {
             TypedStmtKind::Nop => {}
+            TypedStmtKind::FlatBlock(stmts) => {
+                self.emit_stmt_list(stmts);
+            }
             TypedStmtKind::Block(stmts) => {
                 self.defer_scopes.push(Vec::new());
                 self.emit_stmt_list(stmts);

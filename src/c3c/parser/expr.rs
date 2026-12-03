@@ -700,8 +700,15 @@ impl Parser {
                         continue;
                     }
                     let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
+                    let is_ct = matches!(self.peek_kind(), TokenKind::CtIdent(_));
                     let (name, nspan) = self.expect_any_ident("field or method name");
-                    let name = if is_at { format!("@{name}") } else { name };
+                    let name = if is_at {
+                        format!("@{name}")
+                    } else if is_ct {
+                        format!("${name}")
+                    } else {
+                        name
+                    };
                     let span = expr.span.merge(nspan);
                     expr = Expr {
                         kind: ExprKind::Field {

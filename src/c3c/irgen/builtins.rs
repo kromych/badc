@@ -129,7 +129,16 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             C3Builtin::Log2 => self.emit_fp_unary_libm("log2", "log2f", vals[0], res_ty),
             C3Builtin::Log10 => self.emit_fp_unary_libm("log10", "log10f", vals[0], res_ty),
             C3Builtin::Copysign => self.emit_copysign(vals[0], vals[1], res_ty),
-            C3Builtin::Mod => self.emit_fp_binary_libm("fmod", "fmodf", vals[0], vals[1], res_ty),
+            C3Builtin::Mod => {
+                if self.m.typed.types.is_float(res_ty) {
+                    self.emit_fp_binary_libm("fmod", "fmodf", vals[0], vals[1], res_ty)
+                } else {
+                    let (_, signed) = self.m.typed.types.int_info(res_ty).unwrap_or((32, true));
+                    let op = if signed { BinOp::Mod } else { BinOp::Modu };
+                    let r = self.b.binop(op, vals[0], vals[1]);
+                    self.truncate_to_type(r, res_ty)
+                }
+            }
             C3Builtin::Pow => self.emit_fp_binary_libm("pow", "powf", vals[0], vals[1], res_ty),
             C3Builtin::Fma => {
                 if let Some(fk) = self.m.typed.types.float_kind(res_ty)
@@ -327,6 +336,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.imm(0)
             }
             C3Builtin::FrameAddress => self.b.intrinsic(Intrinsic::FrameAddress as i64, Vec::new()),
+            C3Builtin::Sysclock => self.emit_sysclock(),
             C3Builtin::GetRoundingMode => self.emit_get_rounding_mode(),
             C3Builtin::SetRoundingMode => self.emit_set_rounding_mode(vals[0]),
             C3Builtin::TypeidSize
@@ -1083,6 +1093,46 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    fn emit_sysclock(&mut self) -> ValueId {
+        use crate::c5::Target;
+        match self.m.target {
+            Target::MacOSAarch64 => {
+                let bidx = self.m.ensure_named_libc_binding(
+                    "mach_absolute_time",
+                    &[],
+                    TypeId::ULONG,
+                    false,
+                );
+                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
+            }
+            Target::LinuxAarch64 | Target::LinuxX64 => {
+                let ts_slot = self.b.alloc_synthetic_struct(16, 8);
+                let ts_addr = self.b.local_addr(ts_slot);
+                let clk_id = self.b.imm(1); // CLOCK_MONOTONIC on Linux
+                let bidx = self.m.ensure_named_libc_binding(
+                    "clock_gettime",
+                    &[TypeId::INT, TypeId::VOID_PTR],
+                    TypeId::INT,
+                    false,
+                );
+                let _ = self
+                    .b
+                    .call_ext(bidx, alloc::vec![clk_id, ts_addr], FpMask::EMPTY, false);
+                let sec = self.b.load(ts_addr, LoadKind::I64);
+                let nsec_addr = self.b.binop_imm(BinOp::Add, ts_addr, 8);
+                let nsec = self.b.load(nsec_addr, LoadKind::I64);
+                let sec_ns = self.b.binop_imm(BinOp::Mul, sec, 1_000_000_000);
+                self.b.binop(BinOp::Add, sec_ns, nsec)
+            }
+            Target::WindowsX64 | Target::WindowsAarch64 => {
+                let bidx = self
+                    .m
+                    .ensure_named_libc_binding("clock", &[], TypeId::LONG, false);
+                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
+            }
+        }
+    }
+
     fn emit_get_rounding_mode(&mut self) -> ValueId {
         let bidx = self
             .m
@@ -1208,6 +1258,7 @@ fn builtin_min_args(kind: C3Builtin) -> usize {
         C3Builtin::Trap
         | C3Builtin::AtomicFence
         | C3Builtin::FrameAddress
+        | C3Builtin::Sysclock
         | C3Builtin::GetRoundingMode => 0,
         C3Builtin::Abs
         | C3Builtin::Sqrt

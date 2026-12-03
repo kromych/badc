@@ -2986,8 +2986,8 @@ pub(crate) fn encode_in(
             .copied();
         if opcode.is_some_and(|b| (0x40..0x50).contains(&b)) {
             code.truncate(at);
-            return Err(format!(
-                "inline asm: `{mnemonic:?}` needs a REX prefix, which 16- and 32-bit modes have not"
+            return Err(String::from(
+                "inline asm: this form needs a REX prefix, which 16- and 32-bit modes have not",
             ));
         }
     }
@@ -3190,6 +3190,15 @@ fn encode_bespoke(
             } else {
                 mode.opsize()
             };
+            // Long mode has no `pusha` / `popa` and no 32-bit flag push or
+            // pop (Intel SDM PUSHA, PUSHF, POPF).
+            if mode == super::table::Mode::Bits64
+                && (matches!(opcode, 0x60 | 0x61) || stack && opw == Some(4))
+            {
+                return Err(String::from(
+                    "inline asm: this form has no encoding in 64-bit mode",
+                ));
+            }
             // `lret $imm` is the far return's CA iw form; the other members
             // take no operands.
             let imm = match (opcode, ops) {
@@ -4709,6 +4718,33 @@ mod tests {
         assert_eq!(
             enc(Mnemonic::Table("rol"), None, &[Concrete::Imm(4), rax]),
             [0x48, 0xC1, 0xC0, 0x04]
+        );
+    }
+
+    /// Long mode has neither `pusha` / `popa` nor a 32-bit flag push or
+    /// pop, and a 64-bit operand size needs REX, which only long mode has;
+    /// GNU as and clang reject each of these.
+    #[test]
+    fn sized_nullary_forms_follow_the_mode() {
+        use super::super::table::Mode;
+        let in_mode = |mode: Mode, name: &str| {
+            let (m, suffix) = split_mnemonic(name).unwrap();
+            let mut c = Vec::new();
+            encode_in(&mut c, mode, mode.addrsize(), m, suffix, &[]).map(|()| c)
+        };
+        for name in ["pushfl", "popfl", "pusha", "popa", "pushaw", "popal"] {
+            assert!(in_mode(Mode::Bits64, name).is_err(), "{name}");
+        }
+        assert_eq!(in_mode(Mode::Bits64, "pushfw"), Ok(vec![0x66, 0x9C]));
+        assert_eq!(in_mode(Mode::Bits64, "iretq"), Ok(vec![0x48, 0xCF]));
+        assert_eq!(in_mode(Mode::Bits64, "lretl"), Ok(vec![0xCB]));
+        assert_eq!(in_mode(Mode::Bits32, "pushfl"), Ok(vec![0x9C]));
+        assert_eq!(in_mode(Mode::Bits32, "pusha"), Ok(vec![0x60]));
+        assert_eq!(in_mode(Mode::Bits16, "pushal"), Ok(vec![0x66, 0x60]));
+        let e = in_mode(Mode::Bits32, "pushfq").unwrap_err();
+        assert!(
+            e.contains("needs a REX prefix") && !e.contains("SizedNullary"),
+            "{e}"
         );
     }
 

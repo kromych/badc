@@ -1224,23 +1224,7 @@ fn sve_count_operand(tok: &str) -> Result<Option<AsmOpndA64>, String> {
 /// `sym@PAGEOFF` (its offset in the page, the `:lo12:` field), with an addend
 /// on either side of the specifier (`sym+16@PAGE`, `sym@PAGEOFF+16`).
 fn apple_page_operand(tok: &str) -> Option<(String, SymSpec)> {
-    let b = tok.as_bytes();
-    let (mut i, mut quoted, mut esc) = (0usize, false, false);
-    let mut at = None;
-    while i < b.len() {
-        match b[i] {
-            _ if esc => esc = false,
-            b'\\' if quoted => esc = true,
-            b'"' => quoted = !quoted,
-            b'@' if !quoted => {
-                at = Some(i);
-                break;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let at = at?;
+    let at = crate::c5::asm::find_unquoted_byte(tok, b'@')?;
     let (sym, rest) = (&tok[..at], &tok[at + 1..]);
     let (spec, addend) = match rest.get(..7) {
         Some(p) if p.eq_ignore_ascii_case("PAGEOFF") => (SymSpec::Lo12, &rest[7..]),

@@ -158,6 +158,7 @@ impl<'a> LdsLinker<'a> {
             p.placed = false;
         }
         self.dot = 0;
+        self.tls_dot = None;
         self.cur_out = None;
         self.dot_section = None;
         self.prefer_next = false;
@@ -250,6 +251,9 @@ impl<'a> LdsLinker<'a> {
         let orphan_non_alloc = self.outs[oi].orphan && non_alloc_inputs && inputs.any;
         let alloc = !info_type && !(explicit_zero && non_alloc_inputs) && !orphan_non_alloc;
 
+        let saved_dot = self.dot;
+        let noload = stype == Some(OutputSectionType::NoLoad);
+        let tbss_candidate = alloc && (noload || inputs.all_nobits) && inputs.flags & SHF_TLS != 0;
         let addr = if let Some(ae) = &address {
             let v = self.eval(ae).v;
             if alloc {
@@ -257,13 +261,17 @@ impl<'a> LdsLinker<'a> {
             }
             v
         } else if alloc {
-            self.dot = align_up(self.dot, sec_align);
+            let base = if tbss_candidate {
+                self.tls_dot.unwrap_or(self.dot)
+            } else {
+                self.dot
+            };
+            self.dot = align_up(base, sec_align);
             self.dot
         } else {
             0
         };
 
-        let saved_dot = self.dot;
         let start = if alloc { self.dot } else { addr };
         self.cur_out = Some(oi);
         self.outs[oi].addr = start;
@@ -283,7 +291,6 @@ impl<'a> LdsLinker<'a> {
         self.lay_out_pieces(oi, start, alloc, &mut lay);
         let size = lay.end;
 
-        let noload = stype == Some(OutputSectionType::NoLoad);
         let (shtype, flags, entsize) =
             self.classify_output(oi, &inputs, size, lay.file_bytes, alloc);
         {
@@ -307,8 +314,18 @@ impl<'a> LdsLinker<'a> {
             // An allocated NOBITS TLS section (`.tbss`) occupies space inside
             // `PT_TLS` only and does not advance the non-TLS address space of
             // the enclosing `PT_LOAD` segment.
-            let is_tbss = self.outs[oi].shtype == SHT_NOBITS && self.outs[oi].flags & SHF_TLS != 0;
-            self.dot = if is_tbss { saved_dot } else { start + size };
+            let is_tls = self.outs[oi].flags & SHF_TLS != 0;
+            let is_tbss = is_tls && self.outs[oi].shtype == SHT_NOBITS;
+            if is_tbss {
+                self.tls_dot = Some(start + size);
+                self.dot = saved_dot;
+            } else if is_tls {
+                self.tls_dot = Some(start + size);
+                self.dot = start + size;
+            } else {
+                self.tls_dot = None;
+                self.dot = start + size;
+            }
             // LMA.
             let lma = if let Some(at) = &at {
                 let v = self.eval_with_dot(at, start).v;

@@ -276,24 +276,20 @@ impl<'a> LdsLinker<'a> {
             return Ok(());
         };
         let mut order: Vec<(usize, usize)> = Vec::new();
-        let mut out_idx = 0usize;
         let has_overlay = self.overlay.iter().any(|&b| b);
-        if has_overlay {
-            for want in [true, false] {
-                out_idx = 0;
-                for (item_idx, item) in items.iter().enumerate() {
-                    if matches!(item, SectionsItem::Output(_)) {
-                        if self.overlay.get(item_idx).copied().unwrap_or(false) == want {
-                            order.push((item_idx, out_idx));
-                        }
-                        out_idx += 1;
-                    }
-                }
-            }
+        let passes: &[bool] = if has_overlay {
+            &[true, false]
         } else {
+            &[false]
+        };
+        for &want in passes {
+            let mut out_idx = 0usize;
             for (item_idx, item) in items.iter().enumerate() {
                 if matches!(item, SectionsItem::Output(_)) {
-                    order.push((item_idx, out_idx));
+                    if !has_overlay || self.overlay.get(item_idx).copied().unwrap_or(false) == want
+                    {
+                        order.push((item_idx, out_idx));
+                    }
                     out_idx += 1;
                 }
             }

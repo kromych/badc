@@ -325,12 +325,24 @@ impl LinkerScript {
             }
         }
         let (merged_sections, overlay): (Vec<SectionsItem>, Vec<bool>) = items.into_iter().unzip();
+        let has_overlay_entry = extra_before
+            .iter()
+            .chain(extra_after.iter())
+            .any(|c| matches!(c, Command::Entry(_)));
         let mut commands = Vec::new();
         commands.extend(extra_before);
-        commands.extend(base_before);
+        commands.extend(
+            base_before
+                .into_iter()
+                .filter(|c| !has_overlay_entry || !matches!(c, Command::Entry(_))),
+        );
         commands.push(Command::Sections(merged_sections));
         commands.extend(extra_after);
-        commands.extend(base_after);
+        commands.extend(
+            base_after
+                .into_iter()
+                .filter(|c| !has_overlay_entry || !matches!(c, Command::Entry(_))),
+        );
         Ok((LinkerScript { commands }, overlay))
     }
     pub fn sections(&self) -> Option<&[SectionsItem]> {

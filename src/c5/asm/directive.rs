@@ -239,21 +239,9 @@ fn sym_directive_items(
     ) && rest.contains(',')
     {
         let mut items = alloc::vec::Vec::new();
-        let b = rest.as_bytes();
-        let (mut start, mut quoted, mut esc) = (0usize, false, false);
-        for (i, &c) in b.iter().enumerate() {
-            match c {
-                _ if esc => esc = false,
-                b'\\' if quoted => esc = true,
-                b'"' => quoted = !quoted,
-                b',' if !quoted => {
-                    items.push(parse_section_item(tok, rest[start..i].trim(), is_aarch64)?);
-                    start = i + 1;
-                }
-                _ => {}
-            }
+        for part in split_unquoted_commas(rest) {
+            items.push(parse_section_item(tok, part.trim(), is_aarch64)?);
         }
-        items.push(parse_section_item(tok, rest[start..].trim(), is_aarch64)?);
         return Ok(items);
     }
     // Apple's private external symbol: global to the link, hidden from the
@@ -1295,18 +1283,10 @@ pub(crate) fn parse_section_item(
             {
                 return parse_section_item(".org", v.trim(), is_aarch64);
             }
-            let rest_t = rest.trim();
-            let sym_end = if rest_t.starts_with('"') {
-                scan_quoted_symbol(rest_t).map_or(0, |(_, len)| len)
-            } else {
-                rest_t.find(',').unwrap_or(rest_t.len())
-            };
-            let value = rest_t[sym_end..]
-                .trim_start()
-                .strip_prefix(',')
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
-            let (Some(name), Some(value)) = (parse_asm_symbol(rest_t[..sym_end].trim()), value)
+            let (Some(name), Some(value)) = split_sym_comma(rest)
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(s, v)| (parse_asm_symbol(s), Some(v)))
+                .unwrap_or((None, None))
             else {
                 return Err(alloc::format!(
                     "inline asm: `{tok} {rest}` is not `name, value`"
@@ -1667,18 +1647,11 @@ pub(crate) fn parse_type_directive(rest: &str) -> Result<AsmSectionItem, alloc::
 /// materialize time; parsing keeps it as text since label offsets are not
 /// yet known.
 fn parse_size_directive(rest: &str) -> Result<AsmSectionItem, alloc::string::String> {
-    let rest_t = rest.trim();
-    let sym_end = if rest_t.starts_with('"') {
-        scan_quoted_symbol(rest_t).map_or(0, |(_, len)| len)
-    } else {
-        rest_t.find(',').unwrap_or(rest_t.len())
+    let Some((raw_name, expr)) = split_sym_comma(rest) else {
+        return Err(alloc::format!(
+            "inline asm: `.size` expects `name, expr`, got `{rest}`"
+        ));
     };
-    let after = rest_t[sym_end..].trim_start();
-    let expr = after
-        .strip_prefix(',')
-        .ok_or_else(|| alloc::format!("inline asm: `.size` expects `name, expr`, got `{rest}`"))?
-        .trim();
-    let raw_name = rest_t[..sym_end].trim();
     let name = parse_asm_symbol(raw_name)
         .ok_or_else(|| alloc::format!("inline asm: bad `.size` symbol `{raw_name}`"))?;
     if expr.is_empty() {

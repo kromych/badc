@@ -229,25 +229,19 @@ impl<'a> LdsLinker<'a> {
                     wr32(buf, site, insn | (imm << 10));
                 }
             }
-            _ if rt::aarch64_tprel_field(r.rtype).is_some() => {
+            other if rt::aarch64_tprel_field(other).is_some() => {
                 use crate::c5::codegen::aarch64::patch;
-                if self.opts.shared {
-                    errors.push(format!(
-                        "local-exec TLS relocation {} against `{}' cannot be used in a shared object; recompile with -fPIC",
-                        rt::aarch64_reloc_desc(r.rtype),
-                        name()
-                    ));
-                    return;
-                }
-                let Some(v) = self.tls_tp_offset(sa) else {
-                    errors.push(format!(
-                        "{} against `{}' with no PT_TLS segment",
-                        rt::aarch64_reloc_desc(r.rtype),
-                        name()
-                    ));
+                let Some(field) = rt::aarch64_tprel_field(other) else {
                     return;
                 };
-                let field = rt::aarch64_tprel_field(r.rtype).expect("guarded by the arm");
+                let Some(v) = self.resolve_local_exec_tls(
+                    sa,
+                    &rt::aarch64_reloc_desc(r.rtype),
+                    &name(),
+                    errors,
+                ) else {
+                    return;
+                };
                 let word = rd32(buf, site);
                 let patched = match field {
                     rt::TprelField::Add { hi, check } => {

@@ -3083,4 +3083,29 @@ fn quoted_symbol_names_parse_in_expressions_labels_and_directives() {
             },
         ]
     );
+
+    // Escaped quotes inside quoted symbols containing `;` stay intact across
+    // statement splitting, and malformed UTF-8 quoted symbols never panic.
+    let lines = split_asm_statement_lines("\"a\\\";b\": nop; ret");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].1, "\"a\\\";b\": nop");
+    assert!(eval_asm_value("\"aaaaaaaaaa\u{00e9}", &ctx).is_err());
+
+    // GAS macro/directive expander keeps exported quoted `.set` with commas
+    // and resolves quoted `.set` values inside `.if`.
+    let prep = prepare_file_asm_text(
+        ".globl \"foo,bar\"\n.set \"foo,bar\", 42\n.if \"foo,bar\" == 42\nnop\n.endif\n",
+        AsmComments::X86,
+    );
+    assert!(prep.errors.is_empty(), "errors: {:?}", prep.errors);
+    assert!(
+        prep.text.contains(".set \"foo,bar\", 42"),
+        "expected exported quoted .set preserved, got:\n{}",
+        prep.text
+    );
+    assert!(
+        prep.text.contains("nop"),
+        "expected .if on quoted .set to evaluate true, got:\n{}",
+        prep.text
+    );
 }

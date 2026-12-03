@@ -661,7 +661,11 @@ fn val_leaf(
     };
     if b.get(*i) == Some(&b'"') {
         let (sym, len) = scan_quoted_symbol(&s[*i..]).ok_or_else(|| {
-            alloc::format!("bad quoted symbol at `{}`", &s[*i..s.len().min(*i + 12)])
+            let mut end = s.len().min(*i + 12);
+            while end > *i && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            alloc::format!("bad quoted symbol at `{}`", &s[*i..end])
         })?;
         *i += len;
         return leaf_of(&sym);

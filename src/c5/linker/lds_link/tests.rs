@@ -8296,6 +8296,155 @@ fn script_link_emits_pt_tls_and_applies_local_exec_relocs() {
     assert!(msg.contains("shared object"), "got: {msg}");
 }
 
+#[test]
+fn script_link_tls_handles_high_align_tbss_negative_addend_and_discard() {
+    use crate::c5::object::elf_reloc_types::{R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32};
+
+    let custom_script = parse_linker_script(
+        "ENTRY(_start)
+         SECTIONS {
+           . = 0x400000 + SIZEOF_HEADERS;
+           .text : { *(.text) }
+           . = ALIGN(0x1000);
+           .tdata : { *(.tdata) }
+           .tbss : { *(.tbss) }
+           .tbss.extra : { *(.tbss.extra) }
+           .data : { *(.data) }
+           /DISCARD/ : { *(.tbss.drop) }
+         }",
+    )
+    .expect("custom script parses");
+
+    // 1. High-aligned .tbss (64B) + consecutive .tbss.extra + /DISCARD/ TLS:
+    //    .data must immediately follow .tdata (no 64B alignment gap injected by .tbss),
+    //    and .tbss.extra must follow .tbss rather than aliasing it.
+    let obj_x64 = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &[0u8; 8],
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &1u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            64,
+            &[0u8; 64],
+        )
+        .sec(
+            ".tbss.extra",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            16,
+            &[0u8; 16],
+        )
+        .sec(
+            ".data",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &9u64.to_le_bytes(),
+        )
+        .sec(
+            ".tbss.drop",
+            SHT_NOBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            256,
+            &[0u8; 256],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 8)
+        .sym("t_b1", STB_GLOBAL, STT_TLS, 2, 0, 64)
+        .sym("t_b2", STB_GLOBAL, STT_TLS, 3, 0, 16)
+        .reloc(0, 0, 8, R_X86_64_TPOFF32, 0)
+        .reloc(0, 4, 9, R_X86_64_TPOFF32, 0)
+        .build(EM_X86_64);
+
+    let res = link_with_script(
+        &custom_script,
+        alloc::vec![parse_lds_object("t.o", obj_x64).expect("parses")],
+        &LdsOptions {
+            emit: LdsEmit::Exec,
+            ..LdsOptions::default()
+        },
+    )
+    .expect("links");
+    let tdata_a = section_addr(&res.image, ".tdata").expect(".tdata");
+    let tbss_a = section_addr(&res.image, ".tbss").expect(".tbss");
+    let tbss2_a = section_addr(&res.image, ".tbss.extra").expect(".tbss.extra");
+    let data_a = section_addr(&res.image, ".data").expect(".data");
+    assert_eq!(
+        data_a,
+        tdata_a + 8,
+        ".data must immediately follow .tdata without a .tbss alignment gap"
+    );
+    assert_eq!(
+        tbss2_a,
+        tbss_a + 64,
+        "consecutive .tbss sections must advance without aliasing"
+    );
+    let text_a = section_addr(&res.image, ".text").expect(".text");
+    let text_off = section_file_off(&res.image, text_a);
+    let off_b1 = i32::from_le_bytes(res.image[text_off..text_off + 4].try_into().unwrap());
+    let off_b2 = i32::from_le_bytes(res.image[text_off + 4..text_off + 8].try_into().unwrap());
+    assert_eq!(off_b2 - off_b1, 64);
+
+    // 2. AArch64 negative TLSLE addend (`&tls_init - 4`) must not overflow.
+    let add_lo: u32 = 0x9100_0000;
+    let obj_a64 = TestObj::new()
+        .sec(
+            ".text",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            4,
+            &add_lo.to_le_bytes(),
+        )
+        .sec(
+            ".tdata",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            8,
+            &42u64.to_le_bytes(),
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, 4)
+        .sym("tls_init", STB_GLOBAL, STT_TLS, 1, 0, 8)
+        .reloc(0, 0, 4, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, -4)
+        .build(EM_AARCH64);
+    let res_a64 = link_with_script(
+        &parse_linker_script(&default_script(false)).expect("default parses"),
+        alloc::vec![parse_lds_object("neg.o", obj_a64).expect("parses")],
+        &LdsOptions {
+            emit: LdsEmit::Exec,
+            ..LdsOptions::default()
+        },
+    )
+    .expect("negative TLSLE addend links");
+    let a64_text_a = section_addr(&res_a64.image, ".text").expect(".text");
+    let a64_off = section_file_off(&res_a64.image, a64_text_a);
+    let w = u32::from_le_bytes(res_a64.image[a64_off..a64_off + 4].try_into().unwrap());
+    // Variant I: TCB(16) + 0 - 4 = 12.
+    assert_eq!((w >> 10) & 0xfff, 12);
+
+    // 3. Overlay ENTRY after INSERT overrides base script ENTRY.
+    let base =
+        parse_linker_script("ENTRY(_base) SECTIONS { .text : { *(.text) } .data : { *(.data) } }")
+            .expect("base parses");
+    let overlay = parse_linker_script(
+        "SECTIONS { .extra : { *(.extra) } } INSERT AFTER .data; ENTRY(_custom);",
+    )
+    .expect("overlay parses");
+    let (merged, _) = overlay.merge_inserts(&base).expect("merge");
+    assert_eq!(merged.entry(), Some("_custom"));
+}
+
 /// The NUL-terminated string at `off` of a string table, empty past it.
 fn strz(tab: &[u8], off: usize) -> String {
     let Some(rest) = tab.get(off..) else {

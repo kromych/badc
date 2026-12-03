@@ -541,23 +541,7 @@ pub(crate) enum AsmGotRelax {
 /// `sym@OP...`: the expression without its relocation operator, and the
 /// operator, read in either case.
 pub(crate) fn split_reloc_op(expr: &str) -> Option<(alloc::string::String, AsmRelocOp)> {
-    let b = expr.as_bytes();
-    let (mut i, mut quoted, mut esc) = (0usize, false, false);
-    let mut at = None;
-    while i < b.len() {
-        match b[i] {
-            _ if esc => esc = false,
-            b'\\' if quoted => esc = true,
-            b'"' => quoted = !quoted,
-            b'@' if !quoted => {
-                at = Some(i);
-                break;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let at = at?;
+    let at = super::find_unquoted_byte(expr, b'@')?;
     let after = &expr[at + 1..];
     let end = after
         .find(|c: char| !c.is_ascii_alphanumeric())

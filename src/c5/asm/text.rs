@@ -238,9 +238,19 @@ pub(crate) fn split_asm_statements(text: &str) -> alloc::vec::Vec<&str> {
 pub(crate) fn split_asm_statement_lines(text: &str) -> alloc::vec::Vec<(u32, &str)> {
     let b = text.as_bytes();
     let mut out = alloc::vec::Vec::new();
-    let (mut start, mut quoted, mut line) = (0usize, false, 1u32);
+    let (mut start, mut quoted, mut esc, mut line) = (0usize, false, false, 1u32);
     for (i, &c) in b.iter().enumerate() {
         match c {
+            _ if esc => {
+                esc = false;
+                if c == b'\n' {
+                    out.push((line, &text[start..i]));
+                    start = i + 1;
+                    quoted = false;
+                    line += 1;
+                }
+            }
+            b'\\' if quoted => esc = true,
             b'"' => quoted = !quoted,
             b'\n' => {
                 out.push((line, &text[start..i]));
@@ -348,6 +358,73 @@ pub(crate) fn parse_asm_symbol(s: &str) -> Option<alloc::string::String> {
     } else {
         None
     }
+}
+
+/// Format an assembler symbol name, wrapping it in double quotes with `\"` and `\\`
+/// escaping when it is not a bare GNU as identifier.
+pub(crate) fn format_asm_symbol(name: &str) -> alloc::string::String {
+    if is_asm_symbol_name(name) {
+        return alloc::string::String::from(name);
+    }
+    let mut out = alloc::string::String::with_capacity(name.len() + 2);
+    out.push('"');
+    for ch in name.chars() {
+        if matches!(ch, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+/// Find the first occurrence of ASCII byte `needle` in `s` outside double quotes
+/// (honoring `\\` escapes inside quotes).
+pub(crate) fn find_unquoted_byte(s: &str, needle: u8) -> Option<usize> {
+    let (mut quoted, mut esc) = (false, false);
+    for (i, &c) in s.as_bytes().iter().enumerate() {
+        match c {
+            _ if esc => esc = false,
+            b'\\' if quoted => esc = true,
+            b'"' => quoted = !quoted,
+            b if b == needle && !quoted => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split `s` on commas outside double quotes (honoring `\\` escapes inside quotes).
+pub(crate) fn split_unquoted_commas(s: &str) -> alloc::vec::Vec<&str> {
+    let mut out = alloc::vec::Vec::new();
+    let (mut start, mut quoted, mut esc) = (0usize, false, false);
+    for (i, &c) in s.as_bytes().iter().enumerate() {
+        match c {
+            _ if esc => esc = false,
+            b'\\' if quoted => esc = true,
+            b'"' => quoted = !quoted,
+            b',' if !quoted => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+/// Split a `symbol, rest` directive argument where `symbol` may be double-quoted
+/// (and therefore contain commas). Returns `(raw_sym_trimmed, rest_trimmed)`.
+pub(crate) fn split_sym_comma(s: &str) -> Option<(&str, &str)> {
+    let t = s.trim();
+    let sym_end = if t.starts_with('"') {
+        scan_quoted_symbol(t)?.1
+    } else {
+        t.find(',')?
+    };
+    let rest = t[sym_end..].trim_start().strip_prefix(',')?.trim();
+    Some((t[..sym_end].trim(), rest))
 }
 
 /// A `.set` value written as a symbol at a byte offset (`sym`, `sym + 8`,

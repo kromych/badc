@@ -664,6 +664,9 @@ pub struct LdsLinker<'a> {
     script_now: HashMap<String, ScriptSym>,
     script_prev: HashMap<String, ScriptSym>,
     dot: u64,
+    /// Running VMA cursor inside the active `SHF_TLS` block so consecutive
+    /// `.tbss` sections advance without advancing `dot` for non-TLS sections.
+    tls_dot: Option<u64>,
     cur_out: Option<usize>,
     /// ld's dot-attachment state for assignments outside output
     /// sections: the last allocated output section visited, whether a
@@ -811,11 +814,15 @@ pub fn link_with_script(
     opts: &LdsOptions,
 ) -> Result<LdsResult, C5Error> {
     if script.has_insert() {
-        let base_text = match &opts.default_script {
-            Some(t) => t.clone(),
-            None => super::default_script::default_script(opts.emit == LdsEmit::Dyn),
+        let base_text;
+        let base_src = match opts.default_script.as_deref() {
+            Some(t) => t,
+            None => {
+                base_text = super::default_script::default_script(opts.emit == LdsEmit::Dyn);
+                &base_text
+            }
         };
-        let base = super::lds::parse_linker_script(&base_text)?;
+        let base = super::lds::parse_linker_script(base_src)?;
         let (merged, overlay) = script.merge_inserts(&base)?;
         let mut linker = LdsLinker::new(&merged, overlay, inputs, opts.clone())?;
         return linker.run();
@@ -990,6 +997,7 @@ impl<'a> LdsLinker<'a> {
             script_now: HashMap::new(),
             script_prev: HashMap::new(),
             dot: 0,
+            tls_dot: None,
             cur_out: None,
             dot_section: None,
             prefer_next: false,

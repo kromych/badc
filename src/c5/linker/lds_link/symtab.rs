@@ -452,8 +452,23 @@ impl<'a> LdsLinker<'a> {
                 };
                 // `S + A` reconstructs from the entry, so the addend
                 // is the resolved target less the named symbol's value.
-                let base = slot.map_or(0, |pos| syms[pos].value);
-                let addend = r.target.wrapping_sub(base) as i64;
+                // Output `STT_TLS` symbols store TLS-block-relative values,
+                // so convert `r.target` to the same coordinate space.
+                let (base, target) = match slot {
+                    Some(pos) => {
+                        let s = &syms[pos];
+                        let t = if s.info & 0xf == STT_TLS
+                            && let Some((tls_start, _, _)) = self.tls_block()
+                        {
+                            r.target.wrapping_sub(tls_start)
+                        } else {
+                            r.target
+                        };
+                        (s.value, t)
+                    }
+                    None => (0, r.target),
+                };
+                let addend = target.wrapping_sub(base) as i64;
                 let info = class.reloc_info(sym, r.rtype);
                 body.extend_from_slice(&class.addr_bytes(r.addr)[..aw]);
                 body.extend_from_slice(&class.addr_bytes(info)[..aw]);

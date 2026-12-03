@@ -601,6 +601,16 @@ fn split_wide_reads(func: &mut FunctionSsa) {
 /// lane over such a low insert makes the vector under it the zero, and a
 /// 64-bit lane read out only to be taken as a double is read as one.
 pub(crate) fn fp_lane_loads(func: &mut FunctionSsa) {
+    // Each rewrite below is of a 16-byte vector's lane insert or extract.
+    let lane = |i: &Inst| {
+        matches!(
+            i,
+            Inst::VecInsert { bytes: 16, .. } | Inst::VecExtract { bytes: 16, .. }
+        )
+    };
+    if !func.insts.iter().any(lane) {
+        return;
+    }
     zero_high_lanes(func);
     fp_lane_reads(func);
     let uses = super::operands::compute_use_counts(func);

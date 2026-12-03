@@ -711,10 +711,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::BlockExpr { stmts, value } => {
                 self.defer_scopes.push(Vec::new());
                 self.emit_stmt_list(stmts);
-                if !self.terminated
-                    && let Some(v) = value
-                {
-                    self.emit_store_expr_to_addr(v, dst, ty);
+                if !self.terminated {
+                    if let Some(v) = value {
+                        self.emit_store_expr_to_addr(v, dst, ty);
+                    } else if sz > 0 {
+                        self.b.mzero(dst, sz, al);
+                    }
                 }
                 let defers = self.defer_scopes.pop().unwrap_or_default();
                 if !defers.is_empty() && !self.terminated {

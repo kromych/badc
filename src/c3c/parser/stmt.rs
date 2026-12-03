@@ -449,6 +449,42 @@ impl Parser {
         };
         let cond = if self.eat(&TokenKind::Semi) {
             None
+        } else if self.eat(&TokenKind::Var) {
+            let vstart = self.prev_span();
+            let (name, nsp) = self.expect_any_ident("variable name");
+            self.expect(&TokenKind::Eq, "`=`");
+            let val = self.parse_expr();
+            let vend = val.span;
+            self.expect(&TokenKind::Semi, "`;`");
+            let vdecl = Stmt {
+                kind: StmtKind::VarDecl(VarDecl {
+                    ty: None,
+                    name: name.clone(),
+                    is_static: false,
+                    is_tlocal: false,
+                    is_extern: false,
+                    is_const: false,
+                    no_init: false,
+                    attrs: Vec::new(),
+                    init: Some(val),
+                    span: vstart.merge(vend),
+                }),
+                span: vstart.merge(vend),
+            };
+            let ident_e = crate::c3c::ast::Expr {
+                kind: crate::c3c::ast::ExprKind::Ident(name),
+                span: nsp,
+            };
+            Some(crate::c3c::ast::Expr {
+                kind: crate::c3c::ast::ExprKind::StmtExpr(alloc::vec![
+                    vdecl,
+                    Stmt {
+                        kind: StmtKind::Expr(ident_e),
+                        span: nsp,
+                    },
+                ]),
+                span: vstart.merge(vend),
+            })
         } else if self.looks_like_typed_var_bind() {
             let vstart = self.peek().span;
             let ty = self.parse_type();
@@ -708,25 +744,32 @@ impl Parser {
 
     fn parse_defer_stmt(&mut self, start: Span) -> Stmt {
         self.bump(); // `defer`
-        let kind = if self.eat(&TokenKind::Try) {
-            DeferKind::Try
+        let (kind, catch_var) = if self.eat(&TokenKind::Try) {
+            (DeferKind::Try, None)
         } else if self.eat(&TokenKind::Catch) {
-            DeferKind::Catch
+            (DeferKind::Catch, None)
         } else if *self.peek_kind() == TokenKind::LParen && *self.peek_at(1) == TokenKind::Catch {
             self.bump(); // `(`
             self.bump(); // `catch`
-            if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            let cv = if let TokenKind::Ident(name) = self.peek_kind().clone() {
                 self.bump();
-            }
+                Some(name)
+            } else {
+                None
+            };
             self.expect(&TokenKind::RParen, "`)`");
-            DeferKind::Catch
+            (DeferKind::Catch, cv)
         } else {
-            DeferKind::Always
+            (DeferKind::Always, None)
         };
         let body = Box::new(self.parse_stmt());
         let end = self.prev_span();
         Stmt {
-            kind: StmtKind::Defer { kind, body },
+            kind: StmtKind::Defer {
+                kind,
+                catch_var,
+                body,
+            },
             span: start.merge(end),
         }
     }
@@ -1202,6 +1245,42 @@ impl Parser {
         };
         let cond = if self.eat(&TokenKind::Semi) {
             None
+        } else if self.eat(&TokenKind::Var) {
+            let vstart = self.prev_span();
+            let (name, nsp) = self.expect_any_ident("variable name");
+            self.expect(&TokenKind::Eq, "`=`");
+            let val = self.parse_expr();
+            let vend = val.span;
+            self.expect(&TokenKind::Semi, "`;`");
+            let vdecl = Stmt {
+                kind: StmtKind::VarDecl(VarDecl {
+                    ty: None,
+                    name: name.clone(),
+                    is_static: false,
+                    is_tlocal: false,
+                    is_extern: false,
+                    is_const: false,
+                    no_init: false,
+                    attrs: Vec::new(),
+                    init: Some(val),
+                    span: vstart.merge(vend),
+                }),
+                span: vstart.merge(vend),
+            };
+            let ident_e = crate::c3c::ast::Expr {
+                kind: crate::c3c::ast::ExprKind::Ident(name),
+                span: nsp,
+            };
+            Some(crate::c3c::ast::Expr {
+                kind: crate::c3c::ast::ExprKind::StmtExpr(alloc::vec![
+                    vdecl,
+                    Stmt {
+                        kind: StmtKind::Expr(ident_e),
+                        span: nsp,
+                    },
+                ]),
+                span: vstart.merge(vend),
+            })
         } else if self.looks_like_typed_var_bind() {
             let vstart = self.peek().span;
             let ty = self.parse_type();

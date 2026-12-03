@@ -14,7 +14,7 @@ module std::io;
 import std::io::file;
 
 alias File = file::File;
-faultdef EOF, IO_ERROR;
+faultdef EOF, IO_ERROR, FILE_NOT_FOUND;
 
 extern fn int __c3_libc_printf(char* fmt, ...) @cname("printf");
 extern fn int putchar(int c);

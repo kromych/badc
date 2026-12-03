@@ -1060,7 +1060,10 @@ impl Analyzer {
         let sym_ops_saved = self.symmetric_ops.clone();
         let used_ifaces_saved = self.used_iface_impls.clone();
         let ct_var_saved = self.ct_var_env.clone();
+        let ct_var_ty_saved = self.ct_var_types.clone();
         let ct_type_saved = self.ct_type_env.clone();
+        let lam_envs_saved = self.lambda_ct_envs.clone();
+        let lam_cache_saved = self.lambda_cache.clone();
 
         if self.scopes.is_empty() {
             self.scopes.push(alloc::collections::BTreeMap::new());
@@ -1096,7 +1099,10 @@ impl Analyzer {
         self.symmetric_ops = sym_ops_saved;
         self.used_iface_impls = used_ifaces_saved;
         self.ct_var_env = ct_var_saved;
+        self.ct_var_types = ct_var_ty_saved;
         self.ct_type_env = ct_type_saved;
+        self.lambda_ct_envs = lam_envs_saved;
+        self.lambda_cache = lam_cache_saved;
         ok
     }
 
@@ -1219,9 +1225,68 @@ impl Analyzer {
         }
     }
 
-    fn eval_const_typed(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
+    pub(crate) fn eval_const_typed(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
         match &expr.kind {
+            ExprKind::IntLit(v, suf) => {
+                use crate::c3c::token::IntSuffix;
+                let ty = match suf {
+                    IntSuffix::I8 => TypeId::ICHAR,
+                    IntSuffix::U8 => TypeId::CHAR,
+                    IntSuffix::I16 => TypeId::SHORT,
+                    IntSuffix::U16 => TypeId::USHORT,
+                    IntSuffix::I32 => TypeId::INT,
+                    IntSuffix::U32 | IntSuffix::Unsigned => TypeId::UINT,
+                    IntSuffix::I64 | IntSuffix::SignedLong => TypeId::LONG,
+                    IntSuffix::U64 | IntSuffix::UnsignedLong => TypeId::ULONG,
+                    IntSuffix::I128 => TypeId::INT128,
+                    IntSuffix::U128 => TypeId::UINT128,
+                    IntSuffix::None => {
+                        if *v <= i32::MAX as u128 {
+                            TypeId::INT
+                        } else if *v <= i64::MAX as u128 {
+                            TypeId::LONG
+                        } else if *v <= u64::MAX as u128 {
+                            TypeId::ULONG
+                        } else {
+                            TypeId::UINT128
+                        }
+                    }
+                };
+                let cv = if self.types.int_info(ty).is_some_and(|(_, s)| !s) {
+                    ConstVal::Uint(*v)
+                } else {
+                    ConstVal::Int(*v as i128)
+                };
+                Some((ty, cv))
+            }
+            ExprKind::FloatLit(v, suf) => {
+                let ty = match suf {
+                    crate::c3c::token::FloatSuffix::F32 => TypeId::FLOAT,
+                    _ => TypeId::DOUBLE,
+                };
+                Some((ty, ConstVal::Float(*v)))
+            }
+            ExprKind::BoolLit(b) => Some((TypeId::BOOL, ConstVal::Bool(*b))),
+            ExprKind::CharLit(v, w) => {
+                let ty = match w {
+                    0 | 1 => TypeId::CHAR,
+                    2 => TypeId::USHORT,
+                    3 | 4 => TypeId::UINT,
+                    _ => TypeId::ULONG,
+                };
+                Some((ty, ConstVal::Uint(u128::from(*v))))
+            }
             ExprKind::Ident(name) => {
+                if name.starts_with('$')
+                    && let Some(cv) = self.ct_var_env.get(name).cloned()
+                {
+                    let ty = self
+                        .ct_var_types
+                        .get(name)
+                        .copied()
+                        .unwrap_or_else(|| self.const_default_type(&cv));
+                    return Some((ty, cv));
+                }
                 if let Some((ty, cv)) = self.lookup_const_in_scope(name) {
                     return Some((ty, cv));
                 }

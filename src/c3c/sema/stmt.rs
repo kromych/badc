@@ -420,11 +420,25 @@ impl Analyzer {
                 target,
                 is_default,
             } => self.check_nextcase_stmt(label.as_deref(), target.as_ref(), *is_default, span),
-            StmtKind::Defer { kind, body } => {
-                let tbody = self.check_stmt(body);
+            StmtKind::Defer {
+                kind,
+                catch_var,
+                body,
+            } => {
+                let (catch_local, tbody) = if let Some(vname) = catch_var {
+                    self.scopes.push(BTreeMap::new());
+                    let lid = self.alloc_local(vname.clone(), TypeId::FAULT, false);
+                    self.bind_local(vname.clone(), lid);
+                    let tb = self.check_stmt(body);
+                    self.scopes.pop();
+                    (Some(lid), tb)
+                } else {
+                    (None, self.check_stmt(body))
+                };
                 TypedStmt {
                     kind: TypedStmtKind::Defer {
                         kind: *kind,
+                        catch_local,
                         body: Box::new(tbody),
                     },
                     span,
@@ -472,6 +486,7 @@ impl Analyzer {
                 body,
             } => {
                 let saved_ct = self.ct_var_env.clone();
+                let saved_ct_tys = self.ct_var_types.clone();
                 if let Some(init_stmt) = init {
                     match &init_stmt.kind {
                         StmtKind::VarDecl(vd) => {
@@ -481,6 +496,7 @@ impl Analyzer {
                                 .and_then(|e| self.eval_const_expr(e))
                                 .unwrap_or(ConstVal::Int(0));
                             self.ct_var_env.insert(vd.name.clone(), val);
+                            self.ct_var_types.remove(&vd.name);
                         }
                         StmtKind::Expr(e) => self.exec_ct_step(e),
                         _ => {}
@@ -505,6 +521,7 @@ impl Analyzer {
                     }
                 }
                 self.ct_var_env = saved_ct;
+                self.ct_var_types = saved_ct_tys;
                 TypedStmt {
                     kind: TypedStmtKind::Block(out),
                     span,
@@ -518,17 +535,21 @@ impl Analyzer {
             } => {
                 let items = self.eval_ct_iterable(iterable);
                 let saved_ct = self.ct_var_env.clone();
+                let saved_ct_tys = self.ct_var_types.clone();
                 let mut out = Vec::new();
                 for (i, item) in items.into_iter().enumerate() {
                     if let Some(iv) = idx_var {
                         self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
+                        self.ct_var_types.remove(iv);
                     }
                     self.ct_var_env.insert(val_var.clone(), item);
+                    self.ct_var_types.remove(val_var);
                     for s in body {
                         out.push(self.check_stmt(s));
                     }
                 }
                 self.ct_var_env = saved_ct;
+                self.ct_var_types = saved_ct_tys;
                 TypedStmt {
                     kind: TypedStmtKind::Block(out),
                     span,
@@ -653,15 +674,22 @@ impl Analyzer {
             }
             // Compile-time value variable: `var $x = ...;`, `typeid[] $types = {};`, `sz $i = 0;`
             if let Some(ref init_e) = vd.init {
-                if let Some(val) = self.eval_const_expr(init_e) {
+                let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
+                if let Some((eval_ty, val)) = self.eval_const_typed(init_e) {
+                    let final_ty = declared_ty.unwrap_or(eval_ty);
                     self.ct_var_env.insert(vd.name.clone(), val);
+                    self.ct_var_types.insert(vd.name.clone(), final_ty);
                     return TypedStmt {
                         kind: TypedStmtKind::Nop,
                         span: vd.span,
                     };
                 }
             } else {
+                let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
                 self.ct_var_env.insert(vd.name.clone(), ConstVal::Int(0));
+                if let Some(dt) = declared_ty {
+                    self.ct_var_types.insert(vd.name.clone(), dt);
+                }
                 return TypedStmt {
                     kind: TypedStmtKind::Nop,
                     span: vd.span,
@@ -1527,8 +1555,27 @@ impl Analyzer {
         self.scopes.push(BTreeMap::new());
         let init_s = init.map(|s| self.check_stmt(s));
         let cond_e = cond.map(|c| {
-            let ce = self.check_expr(c, Some(TypeId::BOOL));
-            self.coerce_to_bool(ce)
+            // `for (init; T name = expr; step)` binds `name` in the loop's scope (visible in body & step).
+            if let crate::c3c::ast::ExprKind::StmtExpr(ref stmts) = c.kind
+                && stmts.len() == 2
+                && let StmtKind::VarDecl(ref vd) = stmts[0].kind
+                && let StmtKind::Expr(ref tail_e) = stmts[1].kind
+            {
+                let decl_stmt = self.check_local_var(vd);
+                let te = self.check_expr(tail_e, Some(TypeId::BOOL));
+                let cond_bool = self.coerce_to_bool(te);
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![decl_stmt],
+                        value: Some(Box::new(cond_bool)),
+                    },
+                    ty: TypeId::BOOL,
+                    span: c.span,
+                }
+            } else {
+                let ce = self.check_expr(c, Some(TypeId::BOOL));
+                self.coerce_to_bool(ce)
+            }
         });
         let step_e = step.map(|s| self.check_expr(s, None));
         let lid = self.alloc_label();

@@ -183,6 +183,7 @@ pub enum TypedStmtKind {
     },
     Defer {
         kind: DeferKind,
+        catch_local: Option<LocalId>,
         body: Box<TypedStmt>,
     },
     Assert {

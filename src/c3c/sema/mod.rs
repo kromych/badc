@@ -284,10 +284,22 @@ pub(crate) struct Analyzer {
     pub(crate) macro_owner_stack: Vec<(String, usize)>,
     /// Active compile-time `$var` and `$Type` bindings (for `$for`/`$foreach` and macro `$` params).
     pub(crate) ct_var_env: BTreeMap<String, ConstVal>,
+    pub(crate) ct_var_types: BTreeMap<String, TypeId>,
     pub(crate) ct_type_env: BTreeMap<String, TypeId>,
+    /// Captured compile-time environments for lambdas emitted inside macros.
+    pub(crate) lambda_ct_envs: BTreeMap<FnId, LambdaCtEnv>,
+    /// Deduplication cache for macro-instantiated lambdas keyed by `(span.start, span.end, ct_key)`.
+    pub(crate) lambda_cache: BTreeMap<(u32, u32, String), FnId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LambdaCtEnv {
+    pub vars: BTreeMap<String, ConstVal>,
+    pub var_types: BTreeMap<String, TypeId>,
+    pub types: BTreeMap<String, TypeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -398,7 +410,10 @@ impl Analyzer {
             macro_ret_stack: Vec::new(),
             macro_owner_stack: Vec::new(),
             ct_var_env: BTreeMap::new(),
+            ct_var_types: BTreeMap::new(),
             ct_type_env: BTreeMap::new(),
+            lambda_ct_envs: BTreeMap::new(),
+            lambda_cache: BTreeMap::new(),
             features: cfg.features.clone(),
             embedded_files: cfg.embedded_files.clone(),
         };
@@ -930,7 +945,17 @@ impl Analyzer {
             let (mname, uidx, fid, decl) = self.pending_fn_bodies[body_cursor].clone();
             body_cursor += 1;
             self.cur_unit_idx = uidx;
-            self.check_fn_body(&mname, fid, &decl);
+            if let Some(env) = self.lambda_ct_envs.remove(&fid) {
+                let saved_cv = core::mem::replace(&mut self.ct_var_env, env.vars);
+                let saved_cvt = core::mem::replace(&mut self.ct_var_types, env.var_types);
+                let saved_ct = core::mem::replace(&mut self.ct_type_env, env.types);
+                self.check_fn_body(&mname, fid, &decl);
+                self.ct_var_env = saved_cv;
+                self.ct_var_types = saved_cvt;
+                self.ct_type_env = saved_ct;
+            } else {
+                self.check_fn_body(&mname, fid, &decl);
+            }
         }
     }
 

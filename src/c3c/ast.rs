@@ -433,6 +433,7 @@ pub enum StmtKind {
     },
     Defer {
         kind: DeferKind,
+        catch_var: Option<String>,
         body: Box<Stmt>,
     },
     Assert {

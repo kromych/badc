@@ -22,6 +22,7 @@ use crate::c3c::types::TypeId;
 #[derive(Debug, Clone)]
 pub(crate) struct DeferItem {
     pub kind: DeferKind,
+    pub catch_local: Option<crate::c3c::hir::LocalId>,
     pub body: TypedStmt,
 }
 
@@ -172,7 +173,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedStmtKind::BreakCatch(lid) => {
                 if let Some(t) = self.find_loop(*lid).cloned() {
-                    self.run_defers_down_to(t.defer_depth, DeferMode::ReturnErr);
+                    self.run_defers_down_to(t.defer_depth, DeferMode::ReturnErr(None));
                     if !self.terminated {
                         self.b.jmp(t.break_bb);
                         self.terminated = true;
@@ -236,10 +237,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     }
                 }
             }
-            TypedStmtKind::Defer { kind, body } => {
+            TypedStmtKind::Defer {
+                kind,
+                catch_local,
+                body,
+            } => {
                 if let Some(top) = self.defer_scopes.last_mut() {
                     top.push(DeferItem {
                         kind: *kind,
+                        catch_local: *catch_local,
                         body: (**body).clone(),
                     });
                 }
@@ -435,7 +441,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     pub(crate) fn emit_fault_return(&mut self, fault_val: ValueId) {
         let fslot = self.b.alloc_synthetic_local();
         self.b.store_local(fslot, fault_val, StoreKind::I64);
-        self.run_defers_down_to(0, DeferMode::ReturnErr);
+        self.run_defers_down_to(0, DeferMode::ReturnErr(Some(fault_val)));
         if self.terminated {
             return;
         }
@@ -865,9 +871,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 (item.kind, mode),
                 (DeferKind::Always, _)
                     | (DeferKind::Try, DeferMode::ReturnOk)
-                    | (DeferKind::Catch, DeferMode::ReturnErr)
+                    | (DeferKind::Catch, DeferMode::ReturnErr(_))
             );
             if run && !self.terminated {
+                if let (Some(clid), DeferMode::ReturnErr(Some(fv))) = (item.catch_local, mode) {
+                    let slot = self.local_slots[clid.0 as usize];
+                    self.b.store_local(slot, fv, StoreKind::I64);
+                }
                 self.emit_stmt(&item.body);
             }
         }
@@ -882,9 +892,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     (item.kind, mode),
                     (DeferKind::Always, _)
                         | (DeferKind::Try, DeferMode::ReturnOk)
-                        | (DeferKind::Catch, DeferMode::ReturnErr)
+                        | (DeferKind::Catch, DeferMode::ReturnErr(_))
                 );
                 if run && !self.terminated {
+                    if let (Some(clid), DeferMode::ReturnErr(Some(fv))) = (item.catch_local, mode) {
+                        let slot = self.local_slots[clid.0 as usize];
+                        self.b.store_local(slot, fv, StoreKind::I64);
+                    }
                     let snap = self.defer_scopes.len();
                     self.defer_scopes.extend(remaining.iter().cloned());
                     if !scope.is_empty() {
@@ -915,7 +929,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 
         self.b.switch_to(err_bb);
         self.terminated = false;
-        self.run_defers_down_to(0, DeferMode::ReturnErr);
+        self.run_defers_down_to(0, DeferMode::ReturnErr(Some(fault)));
         if !self.terminated {
             self.b.jmp(done_bb);
         }
@@ -936,7 +950,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 pub(crate) enum DeferMode {
     Normal,
     ReturnOk,
-    ReturnErr,
+    ReturnErr(Option<ValueId>),
 }
 
 fn parse_c3_asm_constraint(s: &str, is_aarch64: bool) -> AsmConstraint {

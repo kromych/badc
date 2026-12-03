@@ -11,8 +11,12 @@ use super::sema::SourceUnit;
 
 const STD_IO_SRC: &str = r#"
 module std::io;
+import std::io::file;
 
-extern fn int printf(char* fmt, ...);
+alias File = file::File;
+faultdef EOF, IO_ERROR;
+
+extern fn int __c3_libc_printf(char* fmt, ...) @cname("printf");
 extern fn int putchar(int c);
 extern fn int puts(char* s);
 extern fn int fflush(void* stream);
@@ -21,18 +25,21 @@ extern fn int fclose(void* f);
 extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
 extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
 
+File __c3_stdout_file = { null };
+fn File* stdout() => &__c3_stdout_file;
+
 fn void print(String s) {
     for (usz i = 0; i < s.len; i++) {
         putchar((int)s.ptr[i]);
     }
 }
 
-fn void printn(String s) {
+fn void printn(String s = "") {
     print(s);
     putchar(10);
 }
 
-fn void printfn(String fmt, any... args) {
+fn void __c3_format_out(String fmt, any[] args) {
     usz arg_i = 0;
     usz i = 0;
     while (i < fmt.len) {
@@ -83,7 +90,7 @@ fn void printfn(String fmt, any... args) {
             if (arg.ptr == null) {
                 spec[sp++] = 's';
                 spec[sp] = 0;
-                printf(&spec[0], "(null)");
+                __c3_libc_printf(&spec[0], "(null)");
             } else if (arg.type == String.typeid) {
                 String* sv = (String*)arg.ptr;
                 if (sp == 1) {
@@ -110,12 +117,26 @@ fn void printfn(String fmt, any... args) {
                     spec[sp++] = '*';
                     spec[sp++] = 's';
                     spec[sp] = 0;
-                    printf(&spec[0], (int)out_len, sv.ptr);
+                    __c3_libc_printf(&spec[0], (int)out_len, sv.ptr);
                 }
+            } else if (arg.type == int.typeid) {
+                __c3_libc_printf("%d", *(int*)arg.ptr);
+            } else if (arg.type == long.typeid) {
+                __c3_libc_printf("%lld", *(long*)arg.ptr);
+            } else if (arg.type == uint.typeid) {
+                __c3_libc_printf("%u", *(uint*)arg.ptr);
+            } else if (arg.type == ulong.typeid) {
+                __c3_libc_printf("%llu", *(ulong*)arg.ptr);
+            } else if (arg.type == double.typeid) {
+                __c3_libc_printf("%g", *(double*)arg.ptr);
+            } else if (arg.type == float.typeid) {
+                __c3_libc_printf("%g", (double)(*(float*)arg.ptr));
+            } else if (arg.type == bool.typeid) {
+                print(*(bool*)arg.ptr ? "true" : "false");
             } else {
                 spec[sp++] = 's';
                 spec[sp] = 0;
-                printf(&spec[0], (char*)arg.ptr);
+                __c3_libc_printf(&spec[0], (char*)arg.ptr);
             }
         } else if (conv == 'd' || conv == 'i') {
             long val = 0;
@@ -135,7 +156,7 @@ fn void printfn(String fmt, any... args) {
             spec[sp++] = 'l';
             spec[sp++] = conv;
             spec[sp] = 0;
-            printf(&spec[0], val);
+            __c3_libc_printf(&spec[0], val);
         } else if (conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o') {
             ulong val = 0;
             if (arg.ptr != null) {
@@ -154,7 +175,7 @@ fn void printfn(String fmt, any... args) {
             spec[sp++] = 'l';
             spec[sp++] = conv;
             spec[sp] = 0;
-            printf(&spec[0], val);
+            __c3_libc_printf(&spec[0], val);
         } else if (conv == 'f' || conv == 'F' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G') {
             double val = 0.0;
             if (arg.ptr != null) {
@@ -165,7 +186,7 @@ fn void printfn(String fmt, any... args) {
             }
             spec[sp++] = conv;
             spec[sp] = 0;
-            printf(&spec[0], val);
+            __c3_libc_printf(&spec[0], val);
         } else if (conv == 'c') {
             int chv = 0;
             if (arg.ptr != null) {
@@ -192,28 +213,386 @@ fn void printfn(String fmt, any... args) {
         } else if (conv == 'p') {
             spec[sp++] = 'p';
             spec[sp] = 0;
-            printf(&spec[0], arg.ptr);
+            __c3_libc_printf(&spec[0], arg.ptr);
         } else {
             for (usz k = start; k < i; k++) putchar((int)fmt.ptr[k]);
         }
     }
+}
+
+fn void printf(String fmt, any... args) {
+    __c3_format_out(fmt, args);
+}
+
+fn void printfn(String fmt, any... args) {
+    __c3_format_out(fmt, args);
     putchar(10);
 }
 
 fn void print_int(long v) {
-    printf("%lld", v);
+    __c3_libc_printf("%lld", v);
 }
 
 fn void println_int(long v) {
-    printf("%lld\n", v);
+    __c3_libc_printf("%lld\n", v);
 }
 
 fn void print_double(double v) {
-    printf("%.6f", v);
+    __c3_libc_printf("%.6f", v);
 }
 
 fn void println_double(double v) {
-    printf("%.6f\n", v);
+    __c3_libc_printf("%.6f\n", v);
+}
+"#;
+
+const STD_CORE_BUILTIN_SRC: &str = r#"
+module std::core::builtin;
+
+faultdef NOT_FOUND, TYPE_MISMATCH, OVERFLOW, UNDERFLOW, INVALID_ARG, OUT_OF_BOUNDS, FORMAT_ERROR, IO_ERROR, MALFORMED_UTF8;
+
+alias Allocator = void*;
+const void* mem @builtin = null;
+const void* tmem @builtin = null;
+
+extern fn void* __c3_bi_malloc(usz size) @cname("malloc");
+extern fn void* __c3_bi_calloc(usz n, usz size) @cname("calloc");
+extern fn void __c3_bi_free(void* p) @cname("free");
+extern fn double __c3_bi_strtod(char* s, char** end) @cname("strtod");
+
+macro fault @catch(#expr) @builtin {
+    if (catch f = #expr) return f;
+    return {};
+}
+
+macro bool @ok(#expr) @builtin {
+    if (catch #expr) return false;
+    return true;
+}
+
+macro void? @try(#v, #expr) @builtin {
+    var res = #expr;
+    if (catch err = res) return err~;
+    #v = res;
+}
+
+macro bool? @try_catch(#v, #expr, fault expected_fault) @builtin {
+    var res = #expr;
+    if (catch err = res) {
+        if (err == expected_fault) return true;
+        return err~;
+    }
+    #v = res;
+    return false;
+}
+
+macro @swap(#a, #b) @builtin {
+    var tmp = #a;
+    #a = #b;
+    #b = tmp;
+}
+
+macro min(a, b) @builtin => a < b ? a : b;
+macro max(a, b) @builtin => a > b ? a : b;
+macro @min(#a, #b) @builtin { var a = #a; var b = #b; return a < b ? a : b; }
+macro @max(#a, #b) @builtin { var a = #a; var b = #b; return a > b ? a : b; }
+macro @volatile_load(#x) @builtin => $$volatile_load(&#x);
+macro @volatile_store(#x, val) @builtin => $$volatile_store(&#x, val);
+macro bool @likely(bool #v, $p = 1.0) @builtin => #v;
+macro bool @unlikely(bool #v, $p = 1.0) @builtin => #v;
+macro swizzle(v, ...) @builtin => $$swizzle(v, ...$vaarg);
+macro swizzle2(v, v2, ...) @builtin => $$swizzle2(v, v2, ...$vaarg);
+macro void* tmalloc(usz size, usz align = 0) @builtin => __c3_bi_malloc(size);
+macro void* tcalloc(usz size, usz align = 0) @builtin => __c3_bi_calloc(1, size);
+macro @pool(void* alloc = null; @body) @builtin { @body(); }
+
+macro any.as(self, $Type) => *($Type*)self.ptr;
+macro any.to(self, $Type) {
+    if (self.type != $Type.typeid) return TYPE_MISMATCH~;
+    return *($Type*)self.ptr;
+}
+macro any any.retype_to(self, typeid t) => $$any_make(self.ptr, t);
+
+macro char char.popcount(self) => $$popcount(self);
+macro ichar ichar.popcount(self) => $$popcount(self);
+macro short short.popcount(self) => $$popcount(self);
+macro ushort ushort.popcount(self) => $$popcount(self);
+macro int int.popcount(self) => $$popcount(self);
+macro uint uint.popcount(self) => $$popcount(self);
+macro long long.popcount(self) => $$popcount(self);
+macro ulong ulong.popcount(self) => $$popcount(self);
+macro int128 int128.popcount(self) => $$popcount(self);
+macro uint128 uint128.popcount(self) => $$popcount(self);
+
+macro char char.ctz(self) => $$ctz(self);
+macro ichar ichar.ctz(self) => $$ctz(self);
+macro short short.ctz(self) => $$ctz(self);
+macro ushort ushort.ctz(self) => $$ctz(self);
+macro int int.ctz(self) => $$ctz(self);
+macro uint uint.ctz(self) => $$ctz(self);
+macro long long.ctz(self) => $$ctz(self);
+macro ulong ulong.ctz(self) => $$ctz(self);
+
+macro char char.clz(self) => $$clz(self);
+macro ichar ichar.clz(self) => $$clz(self);
+macro short short.clz(self) => $$clz(self);
+macro ushort ushort.clz(self) => $$clz(self);
+macro int int.clz(self) => $$clz(self);
+macro uint uint.clz(self) => $$clz(self);
+macro long long.clz(self) => $$clz(self);
+macro ulong ulong.clz(self) => $$clz(self);
+
+macro short short.bswap(self) => $$bswap(self);
+macro ushort ushort.bswap(self) => $$bswap(self);
+macro int int.bswap(self) => $$bswap(self);
+macro uint uint.bswap(self) => $$bswap(self);
+macro long long.bswap(self) => $$bswap(self);
+macro ulong ulong.bswap(self) => $$bswap(self);
+
+macro char char.bitreverse(self) => $$bitreverse(self);
+macro ichar ichar.bitreverse(self) => $$bitreverse(self);
+macro short short.bitreverse(self) => $$bitreverse(self);
+macro ushort ushort.bitreverse(self) => $$bitreverse(self);
+macro int int.bitreverse(self) => $$bitreverse(self);
+macro uint uint.bitreverse(self) => $$bitreverse(self);
+macro long long.bitreverse(self) => $$bitreverse(self);
+macro ulong ulong.bitreverse(self) => $$bitreverse(self);
+
+macro char? char.overflow_add(self, char y) { char o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro ichar? ichar.overflow_add(self, ichar y) { ichar o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro short? short.overflow_add(self, short y) { short o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro ushort? ushort.overflow_add(self, ushort y) { ushort o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro int? int.overflow_add(self, int y) { int o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro uint? uint.overflow_add(self, uint y) { uint o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro long? long.overflow_add(self, long y) { long o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+macro ulong? ulong.overflow_add(self, ulong y) { ulong o; if ($$overflow_add(self, y, &o)) return OVERFLOW~; return o; }
+
+macro char? char.overflow_sub(self, char y) { char o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro ichar? ichar.overflow_sub(self, ichar y) { ichar o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro short? short.overflow_sub(self, short y) { short o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro ushort? ushort.overflow_sub(self, ushort y) { ushort o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro int? int.overflow_sub(self, int y) { int o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro uint? uint.overflow_sub(self, uint y) { uint o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro long? long.overflow_sub(self, long y) { long o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+macro ulong? ulong.overflow_sub(self, ulong y) { ulong o; if ($$overflow_sub(self, y, &o)) return OVERFLOW~; return o; }
+
+macro char? char.overflow_mul(self, char y) { char o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro ichar? ichar.overflow_mul(self, ichar y) { ichar o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro short? short.overflow_mul(self, short y) { short o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro ushort? ushort.overflow_mul(self, ushort y) { ushort o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro int? int.overflow_mul(self, int y) { int o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro uint? uint.overflow_mul(self, uint y) { uint o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro long? long.overflow_mul(self, long y) { long o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+macro ulong? ulong.overflow_mul(self, ulong y) { ulong o; if ($$overflow_mul(self, y, &o)) return OVERFLOW~; return o; }
+
+macro int bool[<*>].mask_to_int(self) => $$mask_to_int(self);
+macro bool bool[<*>].and(self) => $$reduce_and(self);
+macro bool bool[<*>].or(self) => $$reduce_or(self);
+macro bool[<*>] bool[<*>].comp_eq(bool[<*>] x, bool[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] bool[<*>].comp_ne(bool[<*>] x, bool[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] bool[<*>].comp_lt(bool[<*>] x, bool[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] bool[<*>].comp_le(bool[<*>] x, bool[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] bool[<*>].comp_gt(bool[<*>] x, bool[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] bool[<*>].comp_ge(bool[<*>] x, bool[<*>] y) => $$veccompge(x, y);
+
+macro bool[<*>] char[<*>].comp_eq(char[<*>] x, char[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] char[<*>].comp_ne(char[<*>] x, char[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] char[<*>].comp_lt(char[<*>] x, char[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] char[<*>].comp_le(char[<*>] x, char[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] char[<*>].comp_gt(char[<*>] x, char[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] char[<*>].comp_ge(char[<*>] x, char[<*>] y) => $$veccompge(x, y);
+macro char char[<*>].sum(self) => $$reduce_add(self);
+macro char char[<*>].product(self) => $$reduce_mul(self);
+macro char char[<*>].min(self) => $$reduce_min(self);
+macro char char[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] ichar[<*>].comp_eq(ichar[<*>] x, ichar[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] ichar[<*>].comp_ne(ichar[<*>] x, ichar[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] ichar[<*>].comp_lt(ichar[<*>] x, ichar[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] ichar[<*>].comp_le(ichar[<*>] x, ichar[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] ichar[<*>].comp_gt(ichar[<*>] x, ichar[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] ichar[<*>].comp_ge(ichar[<*>] x, ichar[<*>] y) => $$veccompge(x, y);
+macro ichar ichar[<*>].sum(self) => $$reduce_add(self);
+macro ichar ichar[<*>].product(self) => $$reduce_mul(self);
+macro ichar ichar[<*>].min(self) => $$reduce_min(self);
+macro ichar ichar[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] short[<*>].comp_eq(short[<*>] x, short[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] short[<*>].comp_ne(short[<*>] x, short[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] short[<*>].comp_lt(short[<*>] x, short[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] short[<*>].comp_le(short[<*>] x, short[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] short[<*>].comp_gt(short[<*>] x, short[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] short[<*>].comp_ge(short[<*>] x, short[<*>] y) => $$veccompge(x, y);
+macro short short[<*>].sum(self) => $$reduce_add(self);
+macro short short[<*>].product(self) => $$reduce_mul(self);
+macro short short[<*>].min(self) => $$reduce_min(self);
+macro short short[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] ushort[<*>].comp_eq(ushort[<*>] x, ushort[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] ushort[<*>].comp_ne(ushort[<*>] x, ushort[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] ushort[<*>].comp_lt(ushort[<*>] x, ushort[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] ushort[<*>].comp_le(ushort[<*>] x, ushort[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] ushort[<*>].comp_gt(ushort[<*>] x, ushort[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] ushort[<*>].comp_ge(ushort[<*>] x, ushort[<*>] y) => $$veccompge(x, y);
+macro ushort ushort[<*>].sum(self) => $$reduce_add(self);
+macro ushort ushort[<*>].product(self) => $$reduce_mul(self);
+macro ushort ushort[<*>].min(self) => $$reduce_min(self);
+macro ushort ushort[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] int[<*>].comp_eq(int[<*>] x, int[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] int[<*>].comp_ne(int[<*>] x, int[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] int[<*>].comp_lt(int[<*>] x, int[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] int[<*>].comp_le(int[<*>] x, int[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] int[<*>].comp_gt(int[<*>] x, int[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] int[<*>].comp_ge(int[<*>] x, int[<*>] y) => $$veccompge(x, y);
+macro int int[<*>].sum(self) => $$reduce_add(self);
+macro int int[<*>].product(self) => $$reduce_mul(self);
+macro int int[<*>].min(self) => $$reduce_min(self);
+macro int int[<*>].max(self) => $$reduce_max(self);
+macro int int[<*>].and(self) => $$reduce_and(self);
+macro int int[<*>].or(self) => $$reduce_or(self);
+macro int int[<*>].xor(self) => $$reduce_xor(self);
+
+macro bool[<*>] uint[<*>].comp_eq(uint[<*>] x, uint[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] uint[<*>].comp_ne(uint[<*>] x, uint[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] uint[<*>].comp_lt(uint[<*>] x, uint[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] uint[<*>].comp_le(uint[<*>] x, uint[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] uint[<*>].comp_gt(uint[<*>] x, uint[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] uint[<*>].comp_ge(uint[<*>] x, uint[<*>] y) => $$veccompge(x, y);
+macro uint uint[<*>].sum(self) => $$reduce_add(self);
+macro uint uint[<*>].product(self) => $$reduce_mul(self);
+macro uint uint[<*>].min(self) => $$reduce_min(self);
+macro uint uint[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] long[<*>].comp_eq(long[<*>] x, long[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] long[<*>].comp_ne(long[<*>] x, long[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] long[<*>].comp_lt(long[<*>] x, long[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] long[<*>].comp_le(long[<*>] x, long[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] long[<*>].comp_gt(long[<*>] x, long[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] long[<*>].comp_ge(long[<*>] x, long[<*>] y) => $$veccompge(x, y);
+macro long long[<*>].sum(self) => $$reduce_add(self);
+macro long long[<*>].product(self) => $$reduce_mul(self);
+macro long long[<*>].min(self) => $$reduce_min(self);
+macro long long[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] ulong[<*>].comp_eq(ulong[<*>] x, ulong[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] ulong[<*>].comp_ne(ulong[<*>] x, ulong[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] ulong[<*>].comp_lt(ulong[<*>] x, ulong[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] ulong[<*>].comp_le(ulong[<*>] x, ulong[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] ulong[<*>].comp_gt(ulong[<*>] x, ulong[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] ulong[<*>].comp_ge(ulong[<*>] x, ulong[<*>] y) => $$veccompge(x, y);
+macro ulong ulong[<*>].sum(self) => $$reduce_add(self);
+macro ulong ulong[<*>].product(self) => $$reduce_mul(self);
+macro ulong ulong[<*>].min(self) => $$reduce_min(self);
+macro ulong ulong[<*>].max(self) => $$reduce_max(self);
+
+macro bool[<*>] float[<*>].comp_eq(float[<*>] x, float[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] float[<*>].comp_ne(float[<*>] x, float[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] float[<*>].comp_lt(float[<*>] x, float[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] float[<*>].comp_le(float[<*>] x, float[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] float[<*>].comp_gt(float[<*>] x, float[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] float[<*>].comp_ge(float[<*>] x, float[<*>] y) => $$veccompge(x, y);
+macro float float[<*>].sum(self) => $$reduce_add(self);
+macro float float[<*>].product(self) => $$reduce_mul(self);
+macro float float[<*>].min(self) => $$reduce_min(self);
+macro float float[<*>].max(self) => $$reduce_max(self);
+macro float[<*>] float[<*>].copysign(float[<*>] mag, float[<*>] sgn) => $$copysign(mag, sgn);
+
+macro bool[<*>] double[<*>].comp_eq(double[<*>] x, double[<*>] y) => $$veccompeq(x, y);
+macro bool[<*>] double[<*>].comp_ne(double[<*>] x, double[<*>] y) => $$veccompne(x, y);
+macro bool[<*>] double[<*>].comp_lt(double[<*>] x, double[<*>] y) => $$veccomplt(x, y);
+macro bool[<*>] double[<*>].comp_le(double[<*>] x, double[<*>] y) => $$veccomple(x, y);
+macro bool[<*>] double[<*>].comp_gt(double[<*>] x, double[<*>] y) => $$veccompgt(x, y);
+macro bool[<*>] double[<*>].comp_ge(double[<*>] x, double[<*>] y) => $$veccompge(x, y);
+macro double double[<*>].sum(self) => $$reduce_add(self);
+macro double double[<*>].product(self) => $$reduce_mul(self);
+macro double double[<*>].min(self) => $$reduce_min(self);
+macro double double[<*>].max(self) => $$reduce_max(self);
+macro double[<*>] double[<*>].copysign(double[<*>] mag, double[<*>] sgn) => $$copysign(mag, sgn);
+
+fn long? String.to_long(self) {
+    if (self.len == 0) return FORMAT_ERROR~;
+    usz i = 0;
+    while (i < self.len && (self.ptr[i] == ' ' || self.ptr[i] == '\t' || self.ptr[i] == '\n' || self.ptr[i] == '\r')) i++;
+    if (i >= self.len) return FORMAT_ERROR~;
+    bool neg = false;
+    if (self.ptr[i] == '-') { neg = true; i++; }
+    else if (self.ptr[i] == '+') { i++; }
+    if (i >= self.len || self.ptr[i] < '0' || self.ptr[i] > '9') return FORMAT_ERROR~;
+    long acc = 0;
+    while (i < self.len && self.ptr[i] >= '0' && self.ptr[i] <= '9') {
+        acc = acc * 10 + (long)(self.ptr[i] - '0');
+        i++;
+    }
+    return neg ? -acc : acc;
+}
+
+fn int? String.to_int(self) => (int)self.to_long()!;
+
+fn double? String.to_double(self) {
+    if (self.len == 0) return FORMAT_ERROR~;
+    char* buf = (char*)__c3_bi_malloc(self.len + 1);
+    for (usz i = 0; i < self.len; i++) buf[i] = self.ptr[i];
+    buf[self.len] = 0;
+    char* end = null;
+    double v = __c3_bi_strtod(buf, &end);
+    bool ok = end != buf;
+    __c3_bi_free(buf);
+    if (!ok) return FORMAT_ERROR~;
+    return v;
+}
+
+fn bool String.starts_with(self, String prefix) {
+    if (prefix.len > self.len) return false;
+    for (usz i = 0; i < prefix.len; i++) {
+        if (self.ptr[i] != prefix.ptr[i]) return false;
+    }
+    return true;
+}
+
+fn bool String.ends_with(self, String suffix) {
+    if (suffix.len > self.len) return false;
+    usz off = self.len - suffix.len;
+    for (usz i = 0; i < suffix.len; i++) {
+        if (self.ptr[off + i] != suffix.ptr[i]) return false;
+    }
+    return true;
+}
+"#;
+
+const STD_CORE_TEST_SRC: &str = r#"
+module std::core::test;
+
+macro eq(#left, #right) { assert(#left == #right); }
+macro ne(#left, #right) { assert(#left != #right); }
+macro gt(#left, #right) { assert(#left > #right); }
+macro ge(#left, #right) { assert(#left >= #right); }
+macro lt(#left, #right) { assert(#left < #right); }
+macro le(#left, #right) { assert(#left <= #right); }
+macro @check(#cond, String fmt = "", args...) { assert(#cond); }
+macro check(bool cond, String fmt = "", args...) { assert(cond); }
+
+macro @error(#expr, fault expected = {}) {
+    if (catch err = #expr) {
+        if ((bool)expected) assert(err == expected);
+        return;
+    }
+    assert(false);
+}
+
+fn double __c3_test_eps(int places) {
+    double e = 1.0;
+    for (int i = 0; i < places; i++) e *= 0.1;
+    return e;
+}
+
+macro void eq_approx(double left, double right, int places = 7, double delta = 0.0, bool equal_nan = true) {
+    if (left == right) return;
+    if (equal_nan && left != left && right != right) return;
+    double eps = delta != 0.0 ? delta : __c3_test_eps(places);
+    double diff = left - right;
+    if (diff < 0.0) diff = -diff;
+    assert(diff <= eps);
 }
 "#;
 
@@ -221,7 +600,7 @@ const STD_CORE_MEM_SRC: &str = r#"
 module std::core::mem;
 
 extern fn void* malloc(usz size);
-extern fn void* calloc(usz nmemb, usz size);
+extern fn void* __c3_libc_calloc(usz nmemb, usz size) @cname("calloc");
 extern fn void* realloc(void* ptr, usz size);
 extern fn void free(void* ptr);
 extern fn void* memcpy(void* dst, void* src, usz n);
@@ -229,13 +608,26 @@ extern fn void* memmove(void* dst, void* src, usz n);
 extern fn void* memset(void* dst, int c, usz n);
 extern fn int memcmp(void* a, void* b, usz n);
 
-fn void* alloc(usz size) => malloc(size);
-fn void* zero_alloc(usz size) => calloc(1, size);
+fn void* calloc(usz size) => __c3_libc_calloc(1, size);
+fn void* zero_alloc(usz size) => __c3_libc_calloc(1, size);
 fn void copy(void* dst, void* src, usz len) { memcpy(dst, src, len); }
 fn void move(void* dst, void* src, usz len) { memmove(dst, src, len); }
 fn void set(void* dst, char val, usz len) { memset(dst, (int)val, len); }
 fn void clear(void* dst, usz len) { memset(dst, 0, len); }
 fn bool equals(void* a, void* b, usz len) => memcmp(a, b, len) == 0;
+
+macro alloc($Type) => ($Type*)malloc($Type.sizeof);
+macro new($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
+macro talloc($Type) => ($Type*)malloc($Type.sizeof);
+macro tnew($Type) => ($Type*)__c3_libc_calloc(1, $Type.sizeof);
+macro alloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
+macro new_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
+macro talloc_array($Type, usz n) => (($Type*)malloc($Type.sizeof * n))[0:n];
+macro tnew_array($Type, usz n) => (($Type*)__c3_libc_calloc(n, $Type.sizeof))[0:n];
+macro void* tmalloc(usz size, usz align = 0) => malloc(size);
+macro void* tcalloc(usz size, usz align = 0) => __c3_libc_calloc(1, size);
+macro @volatile_load(#x) => $$volatile_load(&#x);
+macro @volatile_store(#x, val) => $$volatile_store(&#x, val);
 "#;
 
 const STD_MATH_SRC: &str = r#"
@@ -262,16 +654,103 @@ extern fn double log10(double x);
 extern fn double pow(double x, double y);
 extern fn double fmod(double x, double y);
 
-fn double sqrt(double x) => $$sqrt(x);
-fn double abs(double x) => $$abs(x);
-fn double floor(double x) => $$floor(x);
-fn double ceil(double x) => $$ceil(x);
-fn double trunc(double x) => $$trunc(x);
-fn double round(double x) => $$round(x);
+macro sqrt(x) => $$sqrt(x);
+macro abs(x) => $$abs(x);
+macro floor(x) => $$floor(x);
+macro ceil(x) => $$ceil(x);
+macro trunc(x) => $$trunc(x);
+macro round(x) => $$round(x);
+macro fma(a, b, c) => $$fma(a, b, c);
+macro copysign(mag, sgn) => $$copysign(mag, ($Typeof(mag))sgn);
+macro select(mask, a, b) => $$select(mask, a, b);
+macro int signbit(x) => $$copysign(1.0, (double)x) < 0.0 ? 1 : 0;
+macro bool is_nan(x) => x != x;
+macro bool is_finite(x) => (x - x) == 0;
+macro bool is_approx(double a, double b, double eps) {
+    if (a == b) return true;
+    if (a != a || b != b) return false;
+    double d = a - b;
+    if (d < 0.0) d = -d;
+    return d <= eps;
+}
 fn double exp10(double x) => pow(10.0, x);
-fn double min(double a, double b) => a < b ? a : b;
-fn double max(double a, double b) => a > b ? a : b;
-fn double clamp(double x, double lo, double hi) => x < lo ? lo : (x > hi ? hi : x);
+macro min(a, b) => a < b ? a : b;
+macro max(a, b) => a > b ? a : b;
+macro clamp(x, lo, hi) => x < lo ? lo : (x > hi ? hi : x);
+macro overflow_add(a, b) { $Typeof(a) out; if ($$overflow_add(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
+macro overflow_sub(a, b) { $Typeof(a) out; if ($$overflow_sub(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
+macro overflow_mul(a, b) { $Typeof(a) out; if ($$overflow_mul(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
+"#;
+
+const STD_LIBC_SRC: &str = r#"
+module libc;
+
+alias CInt = int;
+alias CUInt = uint;
+alias CLong = long;
+alias CULong = ulong;
+alias CShort = short;
+alias CUShort = ushort;
+alias CChar = ichar;
+alias CFile = void*;
+
+extern fn int printf(char* fmt, ...);
+extern fn int fprintf(void* stream, char* fmt, ...);
+extern fn int sprintf(char* buf, char* fmt, ...);
+extern fn int snprintf(char* buf, usz size, char* fmt, ...);
+extern fn int puts(char* s);
+extern fn int putchar(int c);
+extern fn int getchar();
+extern fn usz strlen(char* s);
+extern fn int strcmp(char* a, char* b);
+extern fn int strncmp(char* a, char* b, usz n);
+extern fn char* strcpy(char* dst, char* src);
+extern fn char* strncpy(char* dst, char* src, usz n);
+extern fn char* strcat(char* dst, char* src);
+extern fn char* strchr(char* s, int c);
+extern fn char* strstr(char* haystack, char* needle);
+extern fn void* memcpy(void* dst, void* src, usz n);
+extern fn void* memmove(void* dst, void* src, usz n);
+extern fn void* memset(void* dst, int c, usz n);
+extern fn int memcmp(void* a, void* b, usz n);
+extern fn void* malloc(usz size);
+extern fn void* calloc(usz nmemb, usz size);
+extern fn void* realloc(void* ptr, usz size);
+extern fn void free(void* ptr);
+extern fn int atoi(char* s);
+extern fn long atol(char* s);
+extern fn double atof(char* s);
+extern fn long strtol(char* s, char** end, int base);
+extern fn double strtod(char* s, char** end);
+extern fn void exit(int code) @noreturn;
+extern fn void abort() @noreturn;
+extern fn void qsort(void* base, usz nmemb, usz size, void* compar);
+extern fn int rand();
+extern fn void srand(uint seed);
+extern fn void* fopen(char* path, char* mode);
+extern fn int fclose(void* f);
+extern fn usz fread(void* ptr, usz size, usz nmemb, void* f);
+extern fn usz fwrite(void* ptr, usz size, usz nmemb, void* f);
+extern fn int fseek(void* f, long offset, int whence);
+extern fn long ftell(void* f);
+extern fn int fflush(void* f);
+extern fn char* getenv(char* name);
+extern fn int system(char* cmd);
+"#;
+
+const STD_ATOMIC_SRC: &str = r#"
+module std::atomic;
+
+macro load(ptr, ...) => $$atomic_load(ptr, false, 5);
+macro void store(ptr, val, ...) { $$atomic_store(ptr, val, false, 5); }
+macro fetch_add(ptr, val, ...) => $$atomic_fetch_add(ptr, val, false, 5, 0);
+macro fetch_sub(ptr, val, ...) => $$atomic_fetch_sub(ptr, val, false, 5, 0);
+macro fetch_and(ptr, val, ...) => $$atomic_fetch_and(ptr, val, false, 5, 0);
+macro fetch_or(ptr, val, ...) => $$atomic_fetch_or(ptr, val, false, 5, 0);
+macro fetch_xor(ptr, val, ...) => $$atomic_fetch_xor(ptr, val, false, 5, 0);
+macro fetch_max(ptr, val, ...) => $$atomic_fetch_max(ptr, val, false, 5, 0);
+macro fetch_min(ptr, val, ...) => $$atomic_fetch_min(ptr, val, false, 5, 0);
+macro fetch_exchange(ptr, val, ...) => $$atomic_fetch_exchange(ptr, val, false, 5, 0);
 "#;
 
 const STD_SORT_SRC: &str = r#"
@@ -323,10 +802,18 @@ struct List {
     Type* entries;
 }
 
-fn void List.init(&self, usz initial_cap = 8) {
+fn void List.init_cap(&self, usz initial_cap = 8) {
     self.size = 0;
     self.capacity = initial_cap;
     self.entries = (Type*)realloc(null, initial_cap * Type.sizeof);
+}
+
+macro void List.init(&self, arg = 8) {
+    $if $Typeof(arg) == void*:
+        self.init_cap(8);
+    $else
+        self.init_cap((usz)arg);
+    $endif
 }
 
 fn void List.free(&self) {
@@ -375,12 +862,20 @@ struct DString {
     char* data;
 }
 
-fn void DString.init(&self, usz initial_cap = 32) {
+fn void DString.init_cap(&self, usz initial_cap = 32) {
     usz cap = initial_cap < 16 ? 16 : initial_cap;
     self.data = (char*)realloc(null, cap);
     self.size = 0;
     self.capacity = cap;
     self.data[0] = 0;
+}
+
+macro void DString.init(&self, arg = 32) {
+    $if $Typeof(arg) == void*:
+        self.init_cap(32);
+    $else
+        self.init_cap((usz)arg);
+    $endif
 }
 
 fn void DString.free(&self) {
@@ -428,10 +923,37 @@ fn void DString.append_cstr(&self, char* s) {
     self.data[self.size] = 0;
 }
 
+fn void DString.append_repeat(&self, char c, usz count) {
+    if (count == 0) return;
+    self.reserve(count);
+    for (usz i = 0; i < count; i++) {
+        self.data[self.size + i] = c;
+    }
+    self.size += count;
+    self.data[self.size] = 0;
+}
+
+fn void DString.set(&self, usz idx, char c) @operator([]=) {
+    self.data[idx] = c;
+}
+
+macro void DString.append(&self, val) {
+    $if $Typeof(val) == String:
+        self.append_str(val);
+    $else
+        $if $Typeof(val) == char || $Typeof(val) == ichar:
+            self.append_char((char)val);
+        $else
+            self.append_cstr((char*)val);
+        $endif
+    $endif
+}
+
 fn String DString.str_view(&self) => self.data[0:self.size];
 fn char* DString.zstr_view(&self) => self.data;
 fn usz DString.len(&self) @operator(len) => self.size;
 fn char DString.char_at(&self, usz idx) @operator([]) => self.data[idx];
+fn char* DString.char_ref(&self, usz idx) @operator(&[]) => &self.data[idx];
 fn void DString.clear(&self) {
     self.size = 0;
     if (self.data != null) self.data[0] = 0;
@@ -444,8 +966,6 @@ module std::collections::map{Key, Value};
 extern fn void* calloc(usz nmemb, usz size);
 extern fn void free(void* ptr);
 extern fn int memcmp(void* a, void* b, usz n);
-
-faultdef NOT_FOUND;
 
 struct Entry {
     Key key;
@@ -660,6 +1180,21 @@ fn usz File.read(&self, char[] buf) {
     return fread(buf.ptr, 1, buf.len, self.handle);
 }
 
+extern fn int __c3_file_fflush(void* f) @cname("fflush");
+extern fn int __c3_file_putchar(int c) @cname("putchar");
+
+fn void File.flush(&self) {
+    __c3_file_fflush(self.handle);
+}
+
+fn void File.write_byte(&self, char c) {
+    if (self.handle == null) {
+        __c3_file_putchar((int)c);
+    } else {
+        fwrite(&c, 1, 1, self.handle);
+    }
+}
+
 fn void? save(char* path, char[] data) {
     File f = open(path, "wb")!;
     defer f.close();
@@ -685,14 +1220,24 @@ fn char[]? load_new(char* path) {
 }
 "#;
 
+const STD_STD_LIBC_SRC: &str = r#"
+module std::libc;
+import libc @public;
+"#;
+
 const BUNDLED_MODULES: &[(&str, &str)] = &[
-    ("std::io", STD_IO_SRC),
-    ("std::io::file", STD_IO_FILE_SRC),
+    ("std::core::builtin", STD_CORE_BUILTIN_SRC),
+    ("std::core::test", STD_CORE_TEST_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
     ("std::core::dstring", STD_DSTRING_SRC),
+    ("std::io", STD_IO_SRC),
+    ("std::io::file", STD_IO_FILE_SRC),
     ("std::math", STD_MATH_SRC),
     ("std::sort", STD_SORT_SRC),
     ("std::os", STD_OS_SRC),
+    ("std::atomic", STD_ATOMIC_SRC),
+    ("libc", STD_LIBC_SRC),
+    ("std::libc", STD_STD_LIBC_SRC),
     ("std::collections::list", STD_LIST_SRC),
     ("std::collections::map", STD_MAP_SRC),
 ];
@@ -957,6 +1502,22 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
             provided.insert(mname);
             for imp in &sec.imports {
                 queue.push(imp.path.join("::"));
+            }
+        }
+    }
+
+    // Canonical C3 always auto-imports `std::core::*`. When user units don't supply
+    // `std::core::builtin` (e.g. without `--c3-stdlib`), auto-load the bundled core prelude
+    // modules so `@catch`, `@ok`, `test::eq`, `mem::*`, `DString`, and primitive/vector methods work.
+    if !provided.contains("std::core::builtin") {
+        for core_mod in [
+            "std::core::builtin",
+            "std::core::test",
+            "std::core::mem",
+            "std::core::dstring",
+        ] {
+            if !provided.contains(core_mod) {
+                queue.push(String::from(core_mod));
             }
         }
     }

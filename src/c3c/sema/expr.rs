@@ -787,7 +787,7 @@ impl Analyzer {
                 let n = self
                     .macro_va_frames
                     .last()
-                    .map(|(v, _)| v.len() as u128)
+                    .map(|(v, _, _)| v.len() as u128)
                     .unwrap_or(0);
                 self.check_int_lit(n, IntSuffix::None, expected, span)
             }
@@ -819,6 +819,7 @@ impl Analyzer {
                 let idx = idx_i as usize;
                 let res = if let Some(arg) = frame.0.get(idx).cloned() {
                     let caller_depth = frame.1;
+                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
                     let top_expr = self.macro_expr_frames.pop();
                     let popped: Vec<_> = if self.scopes.len() > caller_depth {
                         self.scopes.split_off(caller_depth)
@@ -830,6 +831,7 @@ impl Analyzer {
                     if let Some(ef) = top_expr {
                         self.macro_expr_frames.push(ef);
                     }
+                    self.cur_mod = saved_mod;
                     checked
                 } else {
                     self.err(
@@ -920,13 +922,14 @@ impl Analyzer {
     }
 
     fn check_ident(&mut self, name: &str, expected: Option<TypeId>, span: Span) -> TypedExpr {
-        if let Some((sub_expr, caller_depth)) = self
+        if let Some((sub_expr, caller_depth, eval_mod)) = self
             .macro_expr_frames
             .last()
             .and_then(|frame| frame.get(name))
             .cloned()
         {
             let top_frame = self.macro_expr_frames.pop().unwrap();
+            let saved_mod = core::mem::replace(&mut self.cur_mod, eval_mod);
             let popped: Vec<_> = if self.scopes.len() > caller_depth {
                 self.scopes.split_off(caller_depth)
             } else {
@@ -934,6 +937,7 @@ impl Analyzer {
             };
             let res = self.check_expr(&sub_expr, expected);
             self.scopes.extend(popped);
+            self.cur_mod = saved_mod;
             self.macro_expr_frames.push(top_frame);
             return res;
         }
@@ -1305,6 +1309,26 @@ impl Analyzer {
             }
             UnaryOp::TempAddrOf => {
                 let e = self.check_expr(sub, None);
+                if self.types.is_optional(e.ty) {
+                    return self.lift_one_opt(e, span, |this, inner| {
+                        let it = inner.ty;
+                        let pty = this.types.make_ptr(it);
+                        let (init_stmt, storage_ref) =
+                            this.alloc_temp_storage("__c3_tmp", it, inner, false, span);
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: alloc::vec![init_stmt],
+                                value: Some(Box::new(TypedExpr {
+                                    kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
+                                    ty: pty,
+                                    span,
+                                })),
+                            },
+                            ty: pty,
+                            span,
+                        }
+                    });
+                }
                 let ety = e.ty;
                 let pty = self.types.make_ptr(ety);
                 let (init_stmt, storage_ref) =
@@ -2089,7 +2113,13 @@ impl Analyzer {
                 }
             }
             let common = if self.types.is_ptr(l.ty) || self.types.is_ptr(r.ty) {
-                if self.types.is_ptr(l.ty) { l.ty } else { r.ty }
+                if self.types.is_ptr(l.ty) && self.types.is_ptr(r.ty) && l.ty != r.ty {
+                    TypeId::VOID_PTR
+                } else if self.types.is_ptr(l.ty) {
+                    l.ty
+                } else {
+                    r.ty
+                }
             } else if l.ty == TypeId::FAULT || r.ty == TypeId::FAULT {
                 TypeId::FAULT
             } else if l.ty == TypeId::TYPEID || r.ty == TypeId::TYPEID {
@@ -2544,7 +2574,7 @@ impl Analyzer {
 
         // Substitute hygienic `#expr` macro parameter when used directly as call callee (`#fn(args)`).
         if let ExprKind::Ident(ref s) = callee.kind
-            && let Some((subst_callee, caller_depth)) = self
+            && let Some((subst_callee, caller_depth, eval_mod)) = self
                 .macro_expr_frames
                 .last()
                 .and_then(|frame| frame.get(s))
@@ -2553,6 +2583,7 @@ impl Analyzer {
             // Evaluate call arguments in the current (macro) scope first, then invoke `#expr`
             // if it's a method reference `obj.method`, or re-dispatch in caller scope.
             let top_frame = self.macro_expr_frames.pop().unwrap();
+            let saved_mod = core::mem::replace(&mut self.cur_mod, eval_mod);
             let popped: Vec<_> = if self.scopes.len() > caller_depth {
                 self.scopes.split_off(caller_depth)
             } else {
@@ -2561,6 +2592,7 @@ impl Analyzer {
             let res = if let ExprKind::Field { ref base, ref name } = subst_callee.kind {
                 let recv = self.check_expr(base, None);
                 self.scopes.extend(popped);
+                self.cur_mod = saved_mod;
                 self.macro_expr_frames.push(top_frame);
                 return if self.types.is_optional(recv.ty) {
                     self.lift_one_opt(recv, span, |this, inner| {
@@ -2580,6 +2612,7 @@ impl Analyzer {
                 // Re-resolve callable in caller scope while keeping args evaluated in macro scope.
                 let checked_callee = self.check_expr(&subst_callee, None);
                 self.scopes.extend(popped);
+                self.cur_mod = saved_mod;
                 self.macro_expr_frames.push(top_frame);
                 if matches!(
                     self.types
@@ -3811,7 +3844,7 @@ impl Analyzer {
         let caller_mod = self.cur_mod.clone();
         let saved_ct_vars = self.ct_var_env.clone();
         let saved_ct_types = self.ct_type_env.clone();
-        let mut expr_frame: BTreeMap<String, (Expr, usize)> = BTreeMap::new();
+        let mut expr_frame: BTreeMap<String, (Expr, usize, String)> = BTreeMap::new();
         let mut pending_bindings: Vec<(String, TypeId, TypedExpr)> = Vec::new();
         let mut lifted_opts: Vec<(crate::c3c::hir::LocalId, TypeId, TypedExpr)> = Vec::new();
         let mut new_ct_types: Vec<(String, TypeId)> = Vec::new();
@@ -3824,9 +3857,15 @@ impl Analyzer {
             if mp.kind == MacroParamKind::Expr && !(pi == 0 && receiver.is_some()) {
                 if let Some(a) = args.get(arg_i) {
                     arg_i += 1;
-                    expr_frame.insert(mp.name.clone(), (a.value.clone(), caller_scope_depth));
+                    expr_frame.insert(
+                        mp.name.clone(),
+                        (a.value.clone(), caller_scope_depth, caller_mod.clone()),
+                    );
                 } else if let Some(ref def) = mp.default {
-                    expr_frame.insert(mp.name.clone(), (def.clone(), caller_scope_depth));
+                    expr_frame.insert(
+                        mp.name.clone(),
+                        (def.clone(), caller_scope_depth, String::from(owner.0)),
+                    );
                 }
                 continue;
             }
@@ -3944,7 +3983,8 @@ impl Analyzer {
         self.macro_expr_frames.push(expr_frame);
         let pushed_va = if mdecl.is_variadic || arg_i < args.len() {
             let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
-            self.macro_va_frames.push((va_exprs, caller_scope_depth));
+            self.macro_va_frames
+                .push((va_exprs, caller_scope_depth, caller_mod.clone()));
             true
         } else {
             false
@@ -4163,7 +4203,7 @@ impl Analyzer {
             let n = self
                 .macro_va_frames
                 .last()
-                .map(|(v, _)| v.len() as u128)
+                .map(|(v, _, _)| v.len() as u128)
                 .unwrap_or(0);
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Uint(n)),
@@ -4894,21 +4934,72 @@ impl Analyzer {
         };
         let slice_expr = TypedExpr {
             kind: TypedExprKind::SliceMake {
-                ptr: Box::new(new_ptr),
+                ptr: Box::new(new_ptr.clone()),
                 len: Box::new(slice_len),
             },
             ty: slice_ty,
             span,
         };
+        let const_slice_len: Option<u64> = if is_len {
+            end.and_then(|e| self.eval_const_int(e))
+                .and_then(|n| u64::try_from(n).ok())
+        } else if !start_from_end && !end_from_end {
+            let s_val = start.map(|e| self.eval_const_int(e)).unwrap_or(Some(0));
+            let e_val = end.and_then(|e| self.eval_const_int(e));
+            match (s_val, e_val) {
+                (Some(s), Some(e)) if s >= 0 && e >= s => Some((e - s + 1) as u64),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let mut final_expr = slice_expr;
+        if let (Some(clen), Some(exp_raw)) = (const_slice_len, expected) {
+            let exp_ty = self.types.unwrap_optional(exp_raw);
+            if let Some((ae, alen)) = self.types.array_info(exp_ty)
+                && alen == clen
+                && self.types.underlying_repr(ae) == self.types.underlying_repr(elem)
+            {
+                let arr_ptr_ty = self.types.make_ptr(exp_ty);
+                let cast_ptr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(new_ptr),
+                        from: pty,
+                        to: arr_ptr_ty,
+                    },
+                    ty: arr_ptr_ty,
+                    span,
+                };
+                final_expr = TypedExpr {
+                    kind: TypedExprKind::Deref(Box::new(cast_ptr)),
+                    ty: exp_ty,
+                    span,
+                };
+            } else if let Some((ve, vlen)) = self.types.vector_info(exp_ty)
+                && vlen == clen
+                && self.types.underlying_repr(ve) == self.types.underlying_repr(elem)
+            {
+                final_expr = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(final_expr),
+                        from: slice_ty,
+                        to: exp_ty,
+                    },
+                    ty: exp_ty,
+                    span,
+                };
+            }
+        }
+        let res_ty = final_expr.ty;
         if init_setup.is_empty() {
-            slice_expr
+            final_expr
         } else {
             TypedExpr {
                 kind: TypedExprKind::BlockExpr {
                     stmts: init_setup,
-                    value: Some(Box::new(slice_expr)),
+                    value: Some(Box::new(final_expr)),
                 },
-                ty: slice_ty,
+                ty: res_ty,
                 span,
             }
         }
@@ -4922,7 +5013,7 @@ impl Analyzer {
         let len = self
             .macro_va_frames
             .last()
-            .map(|(v, _)| v.len())
+            .map(|(v, _, _)| v.len())
             .unwrap_or(0);
         if self.macro_va_frames.is_empty() {
             self.err(span, "$vasplat used outside a variadic macro");
@@ -5279,8 +5370,15 @@ impl Analyzer {
                     let ce = self.check_expr(&first.value, Some(target_ty));
                     self.coerce_expr(ce, target_ty)
                 } else {
+                    let zero = match self.types.get(base).kind {
+                        TypeKind::Fault => ConstVal::Fault(0),
+                        TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
+                        TypeKind::Bool => ConstVal::Bool(false),
+                        TypeKind::Float { .. } => ConstVal::Float(0.0),
+                        _ => ConstVal::Int(0),
+                    };
                     TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        kind: TypedExprKind::Const(zero),
                         ty: target_ty,
                         span,
                     }

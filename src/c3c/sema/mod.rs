@@ -271,12 +271,12 @@ pub(crate) struct Analyzer {
     pub(crate) unwrapped_opt_locals: BTreeMap<LocalId, TypeId>,
     pub(crate) loop_stack: Vec<LoopTarget>,
     pub(crate) macro_depth: u32,
-    /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth)`.
-    pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize)>>,
+    /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth, eval_mod)`.
+    pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize, String)>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
     pub(crate) macro_body_frames: Vec<MacroBodyFrame>,
-    /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).
-    pub(crate) macro_va_frames: Vec<(Vec<super::ast::Expr>, usize)>,
+    /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`) with `(args, caller_scope_depth, caller_mod)`.
+    pub(crate) macro_va_frames: Vec<(Vec<super::ast::Expr>, usize, String)>,
     /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
     pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
     /// Active macro defining `(module_name, unit_idx)` stack for visibility checks inside macros.

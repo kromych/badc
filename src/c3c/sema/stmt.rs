@@ -1258,20 +1258,46 @@ impl Analyzer {
                 }
             }
             IfCond::TryBind { ty, name, expr } => {
-                let oe = self.check_expr(expr, None);
+                // Split `if (try v = lhs && rhs)` so `v` is bound in `rhs` as well as the `then` branch.
+                let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
+                    op: BinaryOp::LogAnd,
+                    ref lhs,
+                    ref rhs,
+                } = expr.kind
+                {
+                    (lhs.as_ref(), Some(rhs.as_ref()))
+                } else {
+                    (expr, None)
+                };
+                let oe = self.check_expr(bind_expr, None);
                 let inner_ty = ty
                     .as_ref()
                     .map(|t| self.resolve_type(t))
                     .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
                 let lid = self.alloc_local(name.clone(), inner_ty, false);
                 self.bind_local(name.clone(), lid);
-                TypedExpr {
+                let try_e = TypedExpr {
                     kind: TypedExprKind::TryBind {
                         local: lid,
                         expr: Box::new(oe),
                     },
                     ty: TypeId::BOOL,
-                    span: expr.span,
+                    span: bind_expr.span,
+                };
+                if let Some(rhs_e) = tail_cond {
+                    let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
+                    let rc = self.coerce_to_bool(rc);
+                    TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::LogAnd,
+                            lhs: Box::new(try_e),
+                            rhs: Box::new(rc),
+                        },
+                        ty: TypeId::BOOL,
+                        span: expr.span,
+                    }
+                } else {
+                    try_e
                 }
             }
             IfCond::CatchBind { name, expr } => {
@@ -1397,20 +1423,45 @@ impl Analyzer {
                 }
             }
             IfCond::TryBind { ty, name, expr } => {
-                let oe = self.check_expr(expr, None);
+                let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
+                    op: BinaryOp::LogAnd,
+                    ref lhs,
+                    ref rhs,
+                } = expr.kind
+                {
+                    (lhs.as_ref(), Some(rhs.as_ref()))
+                } else {
+                    (expr, None)
+                };
+                let oe = self.check_expr(bind_expr, None);
                 let inner_ty = ty
                     .as_ref()
                     .map(|t| self.resolve_type(t))
                     .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
                 let var = self.alloc_local(name.clone(), inner_ty, false);
                 self.bind_local(name.clone(), var);
-                TypedExpr {
+                let try_e = TypedExpr {
                     kind: TypedExprKind::TryBind {
                         local: var,
                         expr: Box::new(oe),
                     },
                     ty: TypeId::BOOL,
-                    span: expr.span,
+                    span: bind_expr.span,
+                };
+                if let Some(rhs_e) = tail_cond {
+                    let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
+                    let rc = self.coerce_to_bool(rc);
+                    TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::LogAnd,
+                            lhs: Box::new(try_e),
+                            rhs: Box::new(rc),
+                        },
+                        ty: TypeId::BOOL,
+                        span: expr.span,
+                    }
+                } else {
+                    try_e
                 }
             }
             IfCond::CatchBind { name, expr } => {

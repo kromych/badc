@@ -17,12 +17,14 @@ impl Analyzer {
                     && idx >= 0
                     && let Some(frame) = self.macro_va_frames.pop()
                 {
+                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
                     let res = frame
                         .0
                         .get(idx as usize)
                         .cloned()
                         .map(|arg| self.resolve_type_or_expr_type(&arg))
                         .unwrap_or(TypeId::INT);
+                    self.cur_mod = saved_mod;
                     self.macro_va_frames.push(frame);
                     return res;
                 }
@@ -240,18 +242,20 @@ impl Analyzer {
                 let n = self
                     .macro_va_frames
                     .last()
-                    .map(|(v, _)| v.len() as i128)
+                    .map(|(v, _, _)| v.len() as i128)
                     .unwrap_or(0);
                 Some(ConstVal::Int(n))
             }
             ExprKind::CtVaarg(idx_e) => {
                 let idx = self.eval_const_int(idx_e)? as usize;
                 let frame = self.macro_va_frames.pop()?;
+                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
                 let res = frame
                     .0
                     .get(idx)
                     .cloned()
                     .and_then(|arg| self.eval_const_expr(&arg));
+                self.cur_mod = saved_mod;
                 self.macro_va_frames.push(frame);
                 res
             }
@@ -373,7 +377,7 @@ impl Analyzer {
                     let n = self
                         .macro_va_frames
                         .last()
-                        .map(|(v, _)| v.len() as u128)
+                        .map(|(v, _, _)| v.len() as u128)
                         .unwrap_or(0);
                     return Some(ConstVal::Uint(n));
                 }
@@ -481,7 +485,8 @@ impl Analyzer {
         }
         let pushed_va = if mdecl.is_variadic || arg_i < args.len() {
             let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
-            self.macro_va_frames.push((va_exprs, self.scopes.len()));
+            self.macro_va_frames
+                .push((va_exprs, self.scopes.len(), saved_mod.clone()));
             true
         } else {
             false

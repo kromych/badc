@@ -3048,3 +3048,75 @@ fn canonical_defined_typefrom_ct_vectors_ranges_and_conversions() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_stdlib_prelude_try_and_slice_coercions() {
+    let src = r#"
+    module app;
+    import std::io;
+    import std::math;
+    import libc;
+
+    faultdef BOOM;
+
+    fn int? maybe_val(bool fail) {
+        if (fail) return BOOM~;
+        return 21;
+    }
+
+    fn int main() {
+        // 1. Auto-imported `@catch`, `@ok`, `test::eq`, `int.popcount`, `v.comp_eq`, `mask_to_int`
+        if (@catch(maybe_val(true)) != BOOM) return 1;
+        if (@catch(maybe_val(false)) != {}) return 2;
+        if (!@ok(maybe_val(false)) || @ok(maybe_val(true))) return 3;
+        test::eq(7.popcount(), 3);
+        int[<2>] a = { 1, 5 };
+        int[<2>] b = { 1, 2 };
+        bool[<2>] cmp = a.comp_eq(b);
+        test::eq(cmp.mask_to_int(), 1);
+        test::eq(math::select(cmp, a, b), { 1, 2 });
+
+        // 2. `&&` optional lifting (`int?` -> `int*?`)
+        int*? p_ok = &&maybe_val(false);
+        if (*(p_ok!!) != 21) return 4;
+        int*? p_err = &&maybe_val(true);
+        if (@catch(p_err) != BOOM) return 5;
+
+        // 3. `if (try v = lhs && rhs)` scopes `v` into `rhs`
+        int matched = 0;
+        if (try v = maybe_val(false) && v == 21) {
+            matched = v;
+        }
+        if (matched != 21) return 6;
+        if (try v2 = maybe_val(false) && v2 == 99) {
+            return 7;
+        }
+
+        // 4. Heterogeneous pointer equality (`int[3]* == int*`) & const-length slice -> array/vector
+        int[3] arr = { 10, 20, 30 };
+        int* p0 = &arr[0];
+        if (&arr != p0) return 8;
+        int[2] sub_arr = arr[1:2];
+        int[<2>] sub_vec = arr[1:2];
+        if (sub_arr != { 20, 30 } || sub_vec != { 20, 30 }) return 9;
+
+        // 5. `mem::alloc_array` (slice + implicit decay to `T*`), `DString.init(mem)`, `std::io::File`
+        int[] sl = mem::alloc_array(int, 3);
+        defer mem::free(sl);
+        sl[0] = 4; sl[1] = 5; sl[2] = 6;
+        int* raw = sl;
+        if (raw[2] != 6) return 10;
+        $assert $defined($Typefrom("std::io::File"));
+        DString ds;
+        ds.init(mem);
+        defer ds.free();
+        ds.append_repeat('a', 3);
+        if (ds.str_view() != "aaa") return 11;
+        if (libc::strlen(ds.zstr_view()) != 3) return 12;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

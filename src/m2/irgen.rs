@@ -96,6 +96,7 @@ struct ModuleIrGen<'a> {
     data_object_starts: Vec<i64>,
     const_data_ranges: Vec<(i64, i64)>,
     data_pad_ranges: Vec<(i64, i64)>,
+    data_align_marks: Vec<(i64, i64)>,
     global_offsets: Vec<Option<i64>>,
     string_cache: BTreeMap<String, i64>,
     symbols: Vec<Symbol>,
@@ -121,6 +122,7 @@ impl<'a> ModuleIrGen<'a> {
             data_object_starts: Vec::new(),
             const_data_ranges: Vec::new(),
             data_pad_ranges: Vec::new(),
+            data_align_marks: Vec::new(),
             global_offsets: alloc::vec![None; typed.globals.len()],
             string_cache: BTreeMap::new(),
             symbols: Vec::new(),
@@ -273,6 +275,9 @@ impl<'a> ModuleIrGen<'a> {
         }
         let start = self.data.len() as i64;
         self.data_object_starts.push(start);
+        if align > 1 {
+            self.data_align_marks.push((start, align as i64));
+        }
         self.data.extend_from_slice(bytes);
         if bytes.is_empty() {
             self.data.push(0);
@@ -313,6 +318,7 @@ impl<'a> ModuleIrGen<'a> {
                 val: off,
                 defined_here: true,
                 data_byte_size: size as i64,
+                data_align: align as i64,
                 linkage: if g.exported {
                     Linkage::External
                 } else {
@@ -944,7 +950,13 @@ impl<'a> ModuleIrGen<'a> {
             asm_unit: false,
             asm_file_names: Vec::new(),
             asm_idents: Vec::new(),
-            data_align: 8,
+            data_align: self
+                .data_align_marks
+                .iter()
+                .map(|&(_, a)| a as usize)
+                .max()
+                .unwrap_or(8)
+                .max(8),
             image_align_error: None,
             data_ro_len: 0,
             data_relro_len: 0,
@@ -952,7 +964,7 @@ impl<'a> ModuleIrGen<'a> {
             data_object_starts: self.data_object_starts,
             const_data_ranges: self.const_data_ranges,
             data_pad_ranges: self.data_pad_ranges,
-            data_align_marks: Vec::new(),
+            data_align_marks: self.data_align_marks,
             entry_pc,
             warnings: Vec::new(),
             diag_control: Default::default(),

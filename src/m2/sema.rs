@@ -305,6 +305,14 @@ impl Sema {
         universe.insert(String::from("SHORTCARD"), Sym::Type(types.ty_shortcard));
         universe.insert(String::from("CARDINAL"), Sym::Type(types.ty_cardinal));
         universe.insert(String::from("LONGCARD"), Sym::Type(types.ty_longcard));
+        universe.insert(String::from("INTEGER8"), Sym::Type(types.ty_shortint));
+        universe.insert(String::from("INTEGER16"), Sym::Type(types.ty_int16));
+        universe.insert(String::from("INTEGER32"), Sym::Type(types.ty_integer));
+        universe.insert(String::from("INTEGER64"), Sym::Type(types.ty_longint));
+        universe.insert(String::from("CARDINAL8"), Sym::Type(types.ty_shortcard));
+        universe.insert(String::from("CARDINAL16"), Sym::Type(types.ty_card16));
+        universe.insert(String::from("CARDINAL32"), Sym::Type(types.ty_cardinal));
+        universe.insert(String::from("CARDINAL64"), Sym::Type(types.ty_longcard));
         universe.insert(String::from("SHORTREAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("REAL"), Sym::Type(types.ty_real));
         universe.insert(String::from("LONGREAL"), Sym::Type(types.ty_longreal));
@@ -5503,6 +5511,21 @@ impl Sema {
                             is_var,
                         };
                     }
+                    if expected_dims == 1
+                        && self.types.base_type(expected_elem) == self.types.ty_char
+                        && if is_var {
+                            self.types.same_type(lv_ty, expected_elem)
+                        } else {
+                            self.types.base_type(lv_ty) == self.types.ty_char
+                        }
+                    {
+                        return TypedArg::OpenArray {
+                            source: OpenArraySource::LValue(lv),
+                            dims: alloc::vec![OpenDimLen::Const(0)],
+                            elem_ty: expected_elem,
+                            is_var,
+                        };
+                    }
                 }
             }
         } else if !is_var {
@@ -5573,7 +5596,10 @@ impl Sema {
                     };
                 }
                 _ if expected_dims == 1
-                    && (exp_res == self.types.ty_byte || exp_res == self.types.ty_word) =>
+                    && (exp_res == self.types.ty_byte
+                        || exp_res == self.types.ty_word
+                        || (self.types.base_type(expected_elem) == self.types.ty_char
+                            && self.types.base_type(ety) == self.types.ty_char)) =>
                 {
                     let unit_sz = self.types.get(expected_elem).size.max(1);
                     let count = (self.types.get(ety).size / unit_sz).max(1);

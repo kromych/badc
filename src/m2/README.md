@@ -236,8 +236,10 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `SComplexIO` | Standard-channel `COMPLEX` I/O: `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` |
 | `SLongComplexIO` | Standard-channel `LONGCOMPLEX` I/O: `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` |
 | `ChanConsts` | `TYPE ChanFlags`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `interactive`, `echo` |
-| `IOChan` | `TYPE ChanId` (opaque), `InvalidChan`, `ReadResult`, `CurrentFlags`, `Flush`, `Look`, `Skip`, `SkipLook`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite` |
-| `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan` (aliases `StdOutChan`), `InChan`, `OutChan`, `ErrChan` (aliases `OutChan`), `NullChan` |
+| `IOChan` | `TYPE ChanId` (opaque), `DeviceErrNum`, `ChanExceptions`, `InvalidChan`, `Look`, `Skip`, `SkipLook`, `WriteLn`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite`, `GetName`, `Reset`, `Flush`, `SetReadResult`, `ReadResult`, `CurrentFlags`, `IsChanException`, `ChanException`, `DeviceError` (dispatches seamlessly across built-in and `IOLink` channels) |
+| `IOLink` | ISO custom device-driver interface: `DeviceId`, `DeviceData`, `DeviceTable`, `DeviceTablePtr`, `DevExceptionRange`, `AllocateDeviceId`, `MakeChan`, `UnMakeChan`, `DeviceTablePtrValue`, `IsDevice`, `RAISEdevException`, `IsIOException`, `IOException` |
+| `StdChans` | `TYPE ChanId`, `StdInChan`, `StdOutChan`, `StdErrChan`, `NullChan`, `InChan`, `OutChan`, `ErrChan`, `SetInChan`, `SetOutChan`, `SetErrChan`, `Synchronize` |
+| `TermFile` | ISO interactive terminal channels: `ChanId`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `text`, `raw`, `echo`, `Open`, `IsTermFile`, `Close` |
 | `StreamFile` | `TYPE ChanId`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `Open`, `Close`, `IsStreamFile` |
 | `SeqFile` | ISO sequential file channels: `OpenWrite`, `OpenAppend`, `OpenRead`, `IsSeqFile`, `Reread`, `Rewrite`, `Close` |
 | `RndFile` | ISO random-access file channels: `FilePos`, `OpenOld`, `OpenClean`, `IsRndFile`, `IsRndFileException` (returns `FALSE`), `StartPos`, `CurrentPos`, `EndPos`, `NewPos`, `SetPos`, `Close` |
@@ -398,14 +400,14 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 |---|---:|---:|---|
 | `BOOLEAN` | 1 | 1 | Unsigned 8-bit (`0` = `FALSE`, `1` = `TRUE`) |
 | `CHAR` | 1 | 1 | Unsigned 8-bit (`0..255`) |
-| `SHORTINT`, `SYSTEM.INTEGER8` | 1 | 1 | Signed 8-bit (`i8`) |
-| `SYSTEM.INTEGER16` | 2 | 2 | Signed 16-bit (`i16`) |
-| `INTEGER`, `SYSTEM.INTEGER32` | 4 | 4 | Signed 32-bit (`i32`) |
-| `LONGINT`, `SYSTEM.INTEGER64` | 8 | 8 | Signed 64-bit (`i64`) |
-| `SHORTCARD`, `SYSTEM.CARDINAL8` | 1 | 1 | Unsigned 8-bit (`u8`) |
-| `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
-| `CARDINAL`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
-| `LONGCARD`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
+| `SHORTINT`, `INTEGER8`, `SYSTEM.INTEGER8` | 1 | 1 | Signed 8-bit (`i8`) |
+| `INTEGER16`, `SYSTEM.INTEGER16` | 2 | 2 | Signed 16-bit (`i16`) |
+| `INTEGER`, `INTEGER32`, `SYSTEM.INTEGER32` | 4 | 4 | Signed 32-bit (`i32`) |
+| `LONGINT`, `INTEGER64`, `SYSTEM.INTEGER64` | 8 | 8 | Signed 64-bit (`i64`) |
+| `SHORTCARD`, `CARDINAL8`, `SYSTEM.CARDINAL8` | 1 | 1 | Unsigned 8-bit (`u8`) |
+| `CARDINAL16`, `SYSTEM.CARDINAL16` | 2 | 2 | Unsigned 16-bit (`u16`) |
+| `CARDINAL`, `CARDINAL32`, `SYSTEM.CARDINAL32` | 4 | 4 | Unsigned 32-bit (`u32`) |
+| `LONGCARD`, `CARDINAL64`, `SYSTEM.CARDINAL64` | 8 | 8 | Unsigned 64-bit (`u64`) |
 | `REAL`, `SHORTREAL`, `SYSTEM.REAL32` | 4 | 4 | IEEE-754 binary32 (`f32`) |
 | `LONGREAL`, `SYSTEM.REAL64` | 8 | 8 | IEEE-754 binary64 (`f64`) |
 | `COMPLEX`, `SYSTEM.COMPLEX32` | 8 | 4 | ISO pair of `REAL` (`re`, `im`) |
@@ -433,9 +435,10 @@ Composite and user-defined types:
   lengths; value open arrays copy elements onto the callee stack via `Alloca`.
   `SIZE(open_array)` computes the runtime byte size across all dimensions.
   Value open arrays accept rvalue array constructors, string literals (including
-  constant `+` concatenations), `CONST` strings, and single `CHAR` values for
-  `ARRAY OF CHAR`, as well as arbitrary scalars, strings, fixed arrays, and
-  single- or multi-dimensional open arrays for `ARRAY OF BYTE`/`LOC`/`WORD`.
+  constant `+` concatenations), `CONST` strings, and single `CHAR` values or
+  variables for `ARRAY OF CHAR` (and `VAR ARRAY OF CHAR` also accepts `CHAR`
+  lvalues as 1-element strings), as well as arbitrary scalars, strings, fixed
+  arrays, and single- or multi-dimensional open arrays for `ARRAY OF BYTE`/`LOC`/`WORD`.
 - **Records and variant records**: natural field alignment; `CASE [tag:] T OF ... [ELSE ...] END`
   arms overlay as a union at a shared offset.
 - **Sets**: `SET OF T` and `PACKEDSET OF T` support ordinal base ranges up to
@@ -598,7 +601,7 @@ Composite and user-defined types:
 
 ## Notable Codebases
 
-`badc` (`--features full,modula2`) is exercised against ten public Modula-2
+`badc` (`--features full,modula2`) is exercised against eleven public Modula-2
 test suites, example collections, Win32 tutorials, libraries, and compiler
 codebases.
 
@@ -634,6 +637,7 @@ compile and pass under `--jit` (**216 / 315** with `--m2-no-checks`).
 | [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (all `.def`/`.mod`) | ISO | 836 | 470 / 836 (56.2%) | 190 | Repository mixes Oberon-2 `.def`/`.mod` sources into the same tree |
 | [`M2win32_XDS`](https://www.modula2.org/win32tutor/download/M2win32_XDS.zip) | ISO | 38 | 38 / 38 (100.0%) | 38 / 38 | With XDS `API/src/Win32` headers: all 38 files pass full sema and all 16 Win32 GUI apps compile via `-c -O --verify-ssa --target=windows-x64` to COFF objects |
 | [`M2win32`](https://www.modula2.org/win32tutor/download/M2win32.zip) (Stony Brook) | ISO | 38 | 38 / 38 (100.0%) | 22 / 38 | All 38 files parse cleanly (`BOR`/`BAND`/`BXOR`/`BNOT`, `FUNC`, `[EXPORT, OSCall]`, `POINTER TO ARRAY OF`); remaining 16 sema failures are external Stony Brook Win32 SDK modules (`WIN32`/`WINUSER`/`WINX`) |
+| [`modula2.org/projects`](https://www.modula2.org/projects/index.php) (`tgM2`, `TBChans`, `RegExprM2`, `pi_by_montecarlo`, `FileIO_4_MOD32`, `M1L`) | ISO | 83 | 83 / 83 (100.0%) | -- | `TBChansDemo`, `TstRegExpr`, and `tgM2` (with console `Debugging0` shim) plus `PiMC` compile natively (`-O --verify-ssa`) and run cleanly; `tgM2` translates `demo1.ts` into a driver that compiles and passes (`Total test result: pass.`) |
 | [`GunterMueller/Modula-2_Libraries`](https://github.com/GunterMueller/Modula-2_Libraries) | ISO / PIM | 575 | 390 / 575 (67.8% ISO), 345 / 575 (60.0% PIM) | 93 / 121 | Mixed PIM2 `EXPORT` lists, ISO underscores, and legacy Logitech/TopSpeed extensions |
 
 ## Limitations and Unimplemented Features

@@ -3903,3 +3903,598 @@ END UseForeignNil.
     let _ = compile_modules(&[foreign_def], &[], foreign_use, CompileOptions::default())
         .expect("compile foreign VAR [NIL] and PCSTR string/array args");
 }
+
+#[test]
+fn exec_char_open_array_and_sized_int_aliases() {
+    let src = r#"
+MODULE CharOpenAndSized;
+IMPORT Strings, WholeStr;
+FROM ConvTypes IMPORT ConvResults;
+
+TYPE
+  UpperCh = ['A'..'Z'];
+  Holder = RECORD
+    c: CHAR;
+  END;
+
+PROCEDURE InspectVal(s: ARRAY OF CHAR): INTEGER;
+BEGIN
+  RETURN VAL(INTEGER, HIGH(s)) * 1000 + VAL(INTEGER, LENGTH(s)) * 100 + VAL(INTEGER, ORD(s[0]))
+END InspectVal;
+
+PROCEDURE WriteFirst(VAR dst: ARRAY OF CHAR; ch: CHAR);
+BEGIN
+  IF HIGH(dst) = 0 THEN
+    dst[0] := ch
+  END
+END WriteFirst;
+
+PROCEDURE TestShadow(): INTEGER;
+VAR
+  CARDINAL16: INTEGER;
+BEGIN
+  CARDINAL16 := 77;
+  RETURN CARDINAL16
+END TestShadow;
+
+PROCEDURE Run(): INTEGER;
+VAR
+  score: INTEGER;
+  ch, nul, outCh: CHAR;
+  sub: UpperCh;
+  h: Holder;
+  buf: ARRAY [0..7] OF CHAR;
+  num: CARDINAL;
+  cres: ConvResults;
+  i8: INTEGER8;
+  i16: INTEGER16;
+  i32: INTEGER32;
+  i64: INTEGER64;
+  c8: CARDINAL8;
+  c16: CARDINAL16;
+  c32: CARDINAL32;
+  c64: CARDINAL64;
+BEGIN
+  score := 0;
+
+  (* Value ARRAY OF CHAR from CHAR var, NUL var, array elem, field, subrange, rvalue expr *)
+  ch := 'A';
+  nul := 0C;
+  sub := 'Z';
+  h.c := 'M';
+  buf := "S5xy";
+  IF InspectVal(ch) = 165 THEN INC(score, 10) END;
+  IF InspectVal(nul) = 0 THEN INC(score, 10) END;
+  IF InspectVal(buf[1]) = 153 THEN INC(score, 10) END;
+  IF InspectVal(h.c) = 177 THEN INC(score, 10) END;
+  IF InspectVal(sub) = 190 THEN INC(score, 10) END;
+  IF InspectVal(CHR(66)) = 166 THEN INC(score, 10) END;
+  IF InspectVal(CAP('k')) = 175 THEN INC(score, 5) END;
+
+  (* WholeStr.StrToCard on a single CHAR array element (as in RegExprM2) *)
+  WholeStr.StrToCard(buf[1], num, cres);
+  IF (cres = strAllRight) & (num = 5) THEN INC(score, 10) END;
+
+  (* VAR ARRAY OF CHAR from CHAR var and array elem (as in RegularExpressions.StrSeg) *)
+  outCh := ' ';
+  WriteFirst(outCh, 'Q');
+  IF outCh = 'Q' THEN INC(score, 5) END;
+  Strings.Extract("abcdef", 3, 1, outCh);
+  IF outCh = 'd' THEN INC(score, 5) END;
+  WriteFirst(buf[2], '9');
+  IF (buf[0] = 'S') & (buf[1] = '5') & (buf[2] = '9') & (buf[3] = 'y') THEN INC(score, 5) END;
+
+  (* Pervasive fixed-width integer/cardinal aliases + local shadowing *)
+  i8 := -5; i16 := -1000; i32 := -100000; i64 := -1000000;
+  c8 := 200; c16 := 50000; c32 := 100000; c64 := 200000;
+  IF (SIZE(i8) = 1) & (SIZE(i16) = 2) & (SIZE(i32) = 4) & (SIZE(i64) = 8)
+     & (SIZE(c8) = 1) & (SIZE(c16) = 2) & (SIZE(c32) = 4) & (SIZE(c64) = 8)
+     & (i8 = -5) & (i16 = -1000) & (c16 = 50000) & (TestShadow() = 77) THEN
+    INC(score, 10)
+  END;
+
+  RETURN score
+END Run;
+
+BEGIN
+  HALT(Run())
+END CharOpenAndSized.
+"#;
+
+    let prog = compile(src).expect("compile CharOpenAndSized");
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM") as i32, 100);
+    assert_eq!(jit_run(&prog, &[]).expect("JIT -O0"), 100);
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O");
+        assert_eq!(jit_opt, 100);
+    }
+
+    // Negative checks: rvalue CHAR cannot bind to VAR ARRAY OF CHAR; subrange CHAR cannot bind to VAR ARRAY OF CHAR;
+    // INTEGER cannot bind to ARRAY OF CHAR; CHAR cannot bind to 2D ARRAY OF ARRAY OF CHAR.
+    for bad in [
+        "MODULE Bad1; PROCEDURE P(VAR s: ARRAY OF CHAR); BEGIN END P; BEGIN P(CHR(65)) END Bad1.",
+        "MODULE Bad2; TYPE U = ['A'..'Z']; PROCEDURE P(VAR s: ARRAY OF CHAR); BEGIN END P; VAR u: U; BEGIN P(u) END Bad2.",
+        "MODULE Bad3; PROCEDURE P(s: ARRAY OF CHAR); BEGIN END P; VAR x: INTEGER; BEGIN P(x) END Bad3.",
+        "MODULE Bad4; PROCEDURE P(s: ARRAY OF ARRAY OF CHAR); BEGIN END P; VAR c: CHAR; BEGIN P(c) END Bad4.",
+    ] {
+        assert!(compile(bad).is_err(), "expected sema rejection for: {bad}");
+    }
+}
+
+#[test]
+fn exec_iolink_termfile_stdchans_redirect_and_iochan_extensions() {
+    let dev_def = r#"
+DEFINITION MODULE MemChan;
+IMPORT IOChan, ChanConsts;
+
+PROCEDURE Open(VAR cid: IOChan.ChanId; VAR res: ChanConsts.OpenResults);
+PROCEDURE Close(VAR cid: IOChan.ChanId);
+PROCEDURE IsMemChan(cid: IOChan.ChanId): BOOLEAN;
+PROCEDURE OpenPartial(VAR cid: IOChan.ChanId);
+PROCEDURE ClosePartial(VAR cid: IOChan.ChanId);
+PROCEDURE TriggerWrongDevPtr(cid: IOChan.ChanId);
+PROCEDURE TriggerWrongUnMake(cid: IOChan.ChanId);
+PROCEDURE TriggerSkipAtEnd(cid: IOChan.ChanId);
+PROCEDURE FlushCount(cid: IOChan.ChanId): CARDINAL;
+
+END MemChan.
+"#;
+
+    let dev_imp = r#"
+IMPLEMENTATION MODULE MemChan;
+FROM SYSTEM IMPORT ADDRESS, CAST;
+FROM Storage IMPORT ALLOCATE, DEALLOCATE;
+IMPORT IOChan, IOLink, IOConsts, ChanConsts, Strings;
+
+CONST
+  CAP = 512;
+
+TYPE
+  BytePtr = POINTER TO CHAR;
+  BufPtr = POINTER TO BufRec;
+  BufRec = RECORD
+    data: ARRAY [0..CAP - 1] OF CHAR;
+    len: CARDINAL;
+    pos: CARDINAL;
+    flushes: CARDINAL;
+  END;
+
+VAR
+  memDid, otherDid: IOLink.DeviceId;
+
+PROCEDURE DoLook(p: IOLink.DeviceTablePtr; VAR ch: CHAR; VAR res: IOConsts.ReadResults);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  IF b^.pos >= b^.len THEN
+    res := IOConsts.endOfInput
+  ELSIF (b^.data[b^.pos] = 12C) OR (b^.data[b^.pos] = 15C) THEN
+    res := IOConsts.endOfLine
+  ELSE
+    ch := b^.data[b^.pos];
+    res := IOConsts.allRight
+  END;
+  p^.result := res
+END DoLook;
+
+PROCEDURE DoSkip(p: IOLink.DeviceTablePtr);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  IF b^.pos >= b^.len THEN
+    p^.result := IOConsts.endOfInput;
+    IOLink.RAISEdevException(p^.cid, p^.did, IOChan.skipAtEnd, "mem skip at end")
+  END;
+  INC(b^.pos);
+  p^.result := IOConsts.allRight
+END DoSkip;
+
+PROCEDURE DoSkipLook(p: IOLink.DeviceTablePtr; VAR ch: CHAR; VAR res: IOConsts.ReadResults);
+BEGIN
+  DoSkip(p);
+  DoLook(p, ch, res)
+END DoSkipLook;
+
+PROCEDURE DoWriteLn(p: IOLink.DeviceTablePtr);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  IF b^.len < CAP THEN
+    b^.data[b^.len] := 12C;
+    INC(b^.len)
+  END
+END DoWriteLn;
+
+PROCEDURE DoTextRead(p: IOLink.DeviceTablePtr; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
+  VAR ch: CHAR; res: IOConsts.ReadResults; bp: BytePtr; addr: LONGCARD;
+BEGIN
+  charsRead := 0;
+  addr := CAST(LONGCARD, to);
+  DoLook(p, ch, res);
+  WHILE (charsRead < maxChars) & (res = IOConsts.allRight) DO
+    bp := CAST(BytePtr, addr + VAL(LONGCARD, charsRead));
+    bp^ := ch;
+    INC(charsRead);
+    IF charsRead < maxChars THEN
+      DoSkipLook(p, ch, res)
+    ELSE
+      DoSkip(p)
+    END
+  END
+END DoTextRead;
+
+PROCEDURE DoTextWrite(p: IOLink.DeviceTablePtr; from: ADDRESS; charsToWrite: CARDINAL);
+  VAR b: BufPtr; i: CARDINAL; bp: BytePtr; addr: LONGCARD;
+BEGIN
+  b := p^.cd;
+  addr := CAST(LONGCARD, from);
+  i := 0;
+  WHILE (i < charsToWrite) & (b^.len < CAP) DO
+    bp := CAST(BytePtr, addr + VAL(LONGCARD, i));
+    b^.data[b^.len] := bp^;
+    INC(b^.len);
+    INC(i)
+  END
+END DoTextWrite;
+
+PROCEDURE DoRawRead(p: IOLink.DeviceTablePtr; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
+  VAR b: BufPtr; bp: BytePtr; addr: LONGCARD;
+BEGIN
+  b := p^.cd;
+  locsRead := 0;
+  addr := CAST(LONGCARD, to);
+  WHILE (locsRead < maxLocs) & (b^.pos < b^.len) DO
+    bp := CAST(BytePtr, addr + VAL(LONGCARD, locsRead));
+    bp^ := b^.data[b^.pos];
+    INC(b^.pos);
+    INC(locsRead)
+  END;
+  IF locsRead > 0 THEN
+    p^.result := IOConsts.allRight
+  ELSE
+    p^.result := IOConsts.endOfInput
+  END
+END DoRawRead;
+
+PROCEDURE DoRawWrite(p: IOLink.DeviceTablePtr; from: ADDRESS; locsToWrite: CARDINAL);
+BEGIN
+  DoTextWrite(p, from, locsToWrite)
+END DoRawWrite;
+
+PROCEDURE DoGetName(p: IOLink.DeviceTablePtr; VAR s: ARRAY OF CHAR);
+BEGIN
+  Strings.Assign("MemChan0", s)
+END DoGetName;
+
+PROCEDURE DoReset(p: IOLink.DeviceTablePtr);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  b^.pos := 0;
+  p^.result := IOConsts.notKnown
+END DoReset;
+
+PROCEDURE DoFlush(p: IOLink.DeviceTablePtr);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  INC(b^.flushes)
+END DoFlush;
+
+PROCEDURE DoFree(p: IOLink.DeviceTablePtr);
+  VAR b: BufPtr;
+BEGIN
+  b := p^.cd;
+  DISPOSE(b);
+  p^.cd := NIL
+END DoFree;
+
+PROCEDURE Open(VAR cid: IOChan.ChanId; VAR res: ChanConsts.OpenResults);
+  VAR p: IOLink.DeviceTablePtr; b: BufPtr;
+BEGIN
+  IOLink.MakeChan(memDid, cid);
+  IF cid = IOChan.InvalidChan() THEN
+    res := ChanConsts.outOfChans;
+    RETURN
+  END;
+  p := IOLink.DeviceTablePtrValue(cid, memDid, IOChan.notAvailable, "bad");
+  NEW(b);
+  b^.len := 0;
+  b^.pos := 0;
+  b^.flushes := 0;
+  p^.cd := b;
+  p^.errNum := 42;
+  p^.flags := ChanConsts.read + ChanConsts.write + ChanConsts.text + ChanConsts.raw;
+  p^.doLook := DoLook;
+  p^.doSkip := DoSkip;
+  p^.doSkipLook := DoSkipLook;
+  p^.doLnWrite := DoWriteLn;
+  p^.doTextRead := DoTextRead;
+  p^.doTextWrite := DoTextWrite;
+  p^.doRawRead := DoRawRead;
+  p^.doRawWrite := DoRawWrite;
+  p^.doGetName := DoGetName;
+  p^.doReset := DoReset;
+  p^.doFlush := DoFlush;
+  p^.doFree := DoFree;
+  res := ChanConsts.opened
+END Open;
+
+PROCEDURE Close(VAR cid: IOChan.ChanId);
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  IF IOLink.IsDevice(cid, memDid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doFree(p);
+    IOLink.UnMakeChan(memDid, cid)
+  END
+END Close;
+
+PROCEDURE IsMemChan(cid: IOChan.ChanId): BOOLEAN;
+BEGIN
+  RETURN IOLink.IsDevice(cid, memDid)
+END IsMemChan;
+
+PROCEDURE OpenPartial(VAR cid: IOChan.ChanId);
+BEGIN
+  IOLink.MakeChan(otherDid, cid)
+END OpenPartial;
+
+PROCEDURE ClosePartial(VAR cid: IOChan.ChanId);
+BEGIN
+  IOLink.UnMakeChan(otherDid, cid)
+END ClosePartial;
+
+PROCEDURE TriggerWrongDevPtr(cid: IOChan.ChanId);
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  p := IOLink.DeviceTablePtrValue(cid, otherDid, IOChan.softDeviceError, "wrong device ptr")
+END TriggerWrongDevPtr;
+
+PROCEDURE TriggerWrongUnMake(cid: IOChan.ChanId);
+BEGIN
+  IOLink.UnMakeChan(otherDid, cid)
+END TriggerWrongUnMake;
+
+PROCEDURE TriggerSkipAtEnd(cid: IOChan.ChanId);
+BEGIN
+  IOChan.Skip(cid)
+END TriggerSkipAtEnd;
+
+PROCEDURE FlushCount(cid: IOChan.ChanId): CARDINAL;
+  VAR p: IOLink.DeviceTablePtr; b: BufPtr;
+BEGIN
+  p := CAST(IOLink.DeviceTablePtr, cid);
+  b := p^.cd;
+  RETURN b^.flushes
+END FlushCount;
+
+BEGIN
+  IOLink.AllocateDeviceId(memDid);
+  IOLink.AllocateDeviceId(otherDid)
+END MemChan.
+"#;
+
+    let main_src = r#"
+MODULE TestIOLinkAll;
+FROM SYSTEM IMPORT LOC;
+IMPORT IOChan, IOLink, IOConsts, ChanConsts, StdChans, TermFile,
+       TextIO, WholeIO, LongIO, LongComplexIO, RawIO, IOResult,
+       STextIO, SWholeIO, SIOResult, Strings, EXCEPTIONS, MemChan;
+
+PROCEDURE CatchNotAvail(cid: IOChan.ChanId): BOOLEAN;
+  VAR ch: CHAR; res: IOConsts.ReadResults;
+BEGIN
+  IOChan.Look(cid, ch, res);
+  RETURN FALSE
+EXCEPT
+  RETURN IOChan.IsChanException() & IOLink.IsIOException()
+         & (IOChan.ChanException() = IOChan.notAvailable)
+         & (IOLink.IOException() = IOChan.notAvailable)
+END CatchNotAvail;
+
+PROCEDURE CatchWrongPtr(cid: IOChan.ChanId): BOOLEAN;
+BEGIN
+  MemChan.TriggerWrongDevPtr(cid);
+  RETURN FALSE
+EXCEPT
+  RETURN IOChan.IsChanException() & (IOChan.ChanException() = IOChan.softDeviceError)
+END CatchWrongPtr;
+
+PROCEDURE CatchWrongUnMake(cid: IOChan.ChanId): BOOLEAN;
+BEGIN
+  MemChan.TriggerWrongUnMake(cid);
+  RETURN FALSE
+EXCEPT
+  RETURN IOChan.IsChanException() & (IOChan.ChanException() = IOChan.wrongDevice)
+END CatchWrongUnMake;
+
+PROCEDURE CatchSkipAtEnd(cid: IOChan.ChanId): BOOLEAN;
+  VAR msg: ARRAY [0..63] OF CHAR;
+BEGIN
+  MemChan.TriggerSkipAtEnd(cid);
+  RETURN FALSE
+EXCEPT
+  EXCEPTIONS.GetMessage(msg);
+  RETURN IOChan.IsChanException()
+         & (IOChan.ChanException() = IOChan.skipAtEnd)
+         & Strings.Equal(msg, "mem skip at end")
+END CatchSkipAtEnd;
+
+PROCEDURE Run(): INTEGER;
+VAR
+  score: INTEGER;
+  mc, part, tty: IOChan.ChanId;
+  ores: ChanConsts.OpenResults;
+  line, tok, name: ARRAY [0..63] OF CHAR;
+  iv: INTEGER;
+  cv: CARDINAL;
+  rv: LONGREAL;
+  zv: LONGCOMPLEX;
+  rawOut, rawIn: ARRAY [0..3] OF LOC;
+  ch: CHAR;
+BEGIN
+  score := 0;
+
+  (* 1. Open custom IOLink device, verify identity, flags, name, DeviceError *)
+  MemChan.Open(mc, ores);
+  IOChan.GetName(mc, name);
+  IF (ores = ChanConsts.opened) & MemChan.IsMemChan(mc)
+     & ~MemChan.IsMemChan(StdChans.StdOutChan())
+     & ~MemChan.IsMemChan(IOChan.InvalidChan())
+     & (IOChan.DeviceError(mc) = 42)
+     & (ChanConsts.textFlag IN IOChan.CurrentFlags(mc))
+     & Strings.Equal(name, "MemChan0") THEN
+    INC(score, 10)
+  END;
+
+  (* 2. Redirect StdChans InChan/OutChan to MemChan and write via STextIO/SWholeIO/LongIO/LongComplexIO *)
+  StdChans.SetOutChan(mc);
+  StdChans.SetInChan(mc);
+  STextIO.WriteString("hello world");
+  STextIO.WriteLn;
+  SWholeIO.WriteInt(-123, 5);
+  STextIO.WriteChar(' ');
+  SWholeIO.WriteCard(456, 0);
+  STextIO.WriteLn;
+  LongIO.WriteFixed(mc, 3.25, 2, 0);
+  STextIO.WriteLn;
+  LongComplexIO.WriteComplex(mc, CMPLX(LONGCOMPLEX, 1.5, -2.5), 0);
+  STextIO.WriteLn;
+  StdChans.Synchronize;
+
+  (* Verify StdOutChan/StdInChan/StdErrChan are distinct and untouched by redirection *)
+  IF (StdChans.OutChan() = mc) & (StdChans.InChan() = mc)
+     & (StdChans.StdOutChan() # mc) & (StdChans.StdOutChan() # StdChans.StdErrChan())
+     & (MemChan.FlushCount(mc) >= 1) THEN
+    INC(score, 10)
+  END;
+
+  (* 3. Reset and read everything back through STextIO/SWholeIO/SIOResult/LongIO/LongComplexIO *)
+  IOChan.Reset(mc);
+  STextIO.ReadToken(tok);
+  STextIO.ReadRestLine(line);
+  IF (SIOResult.ReadResult() = IOConsts.allRight)
+     & Strings.Equal(tok, "hello") & Strings.Equal(line, " world") THEN
+    INC(score, 10)
+  END;
+  STextIO.SkipLine;
+
+  SWholeIO.ReadInt(iv);
+  SWholeIO.ReadCard(cv);
+  IF (SIOResult.ReadResult() = IOConsts.allRight) & (iv = -123) & (cv = 456) THEN
+    INC(score, 10)
+  END;
+  STextIO.SkipLine;
+
+  LongIO.ReadReal(mc, rv);
+  IF (IOResult.ReadResult(mc) = IOConsts.allRight) & (rv > 3.24) & (rv < 3.26) THEN
+    INC(score, 10)
+  END;
+  TextIO.SkipLine(mc);
+
+  LongComplexIO.ReadComplex(mc, zv);
+  IF (IOResult.ReadResult(mc) = IOConsts.allRight)
+     & (RE(zv) > 1.49) & (RE(zv) < 1.51)
+     & (IM(zv) < -2.49) & (IM(zv) > -2.51) THEN
+    INC(score, 10)
+  END;
+  TextIO.SkipLine(mc);
+
+  (* Now at end of input -> Skip raises skipAtEnd via IOLink.RAISEdevException *)
+  IF CatchSkipAtEnd(mc) THEN INC(score, 10) END;
+
+  (* Restore standard channels *)
+  StdChans.SetOutChan(StdChans.StdOutChan());
+  StdChans.SetInChan(StdChans.StdInChan());
+  StdChans.SetErrChan(StdChans.StdErrChan());
+
+  (* 4. RawIO round-trip on MemChan *)
+  MemChan.Close(mc);
+  IF (mc = IOChan.InvalidChan()) & ~MemChan.IsMemChan(mc) THEN INC(score, 5) END;
+  MemChan.Open(mc, ores);
+  rawOut[0] := VAL(LOC, 65); rawOut[1] := VAL(LOC, 66);
+  rawOut[2] := VAL(LOC, 67); rawOut[3] := VAL(LOC, 68);
+  RawIO.Write(mc, rawOut);
+  IOChan.Reset(mc);
+  RawIO.Read(mc, rawIn);
+  IF (IOResult.ReadResult(mc) = IOConsts.allRight)
+     & (rawIn[0] = rawOut[0]) & (rawIn[3] = rawOut[3]) THEN
+    INC(score, 5)
+  END;
+
+  (* 5. IOLink exception paths: default notAvailable, wrong DeviceTablePtrValue, wrong UnMakeChan *)
+  MemChan.OpenPartial(part);
+  IOChan.GetName(part, name);
+  IF Strings.Equal(name, "")
+     & CatchNotAvail(part)
+     & CatchWrongPtr(mc)
+     & CatchWrongUnMake(mc) THEN
+    INC(score, 10)
+  END;
+  MemChan.ClosePartial(part);
+  MemChan.Close(mc);
+
+  (* 6. TermFile + built-in StdChans GetName *)
+  TermFile.Open(tty, TermFile.read + TermFile.write, ores);
+  IOChan.GetName(tty, name);
+  IF (ores = ChanConsts.opened) & TermFile.IsTermFile(tty)
+     & ~TermFile.IsTermFile(StdChans.StdOutChan())
+     & (ChanConsts.interactiveFlag IN IOChan.CurrentFlags(tty))
+     & (ChanConsts.textFlag IN IOChan.CurrentFlags(tty))
+     & Strings.Equal(name, "terminal") THEN
+    INC(score, 5)
+  END;
+  TermFile.Close(tty);
+  IOChan.GetName(StdChans.StdErrChan(), name);
+  IOChan.SetReadResult(StdChans.NullChan(), IOConsts.endOfInput);
+  IF ~TermFile.IsTermFile(tty) & (tty = IOChan.InvalidChan())
+     & Strings.Equal(name, "stderr")
+     & (IOChan.ReadResult(StdChans.NullChan()) = IOConsts.endOfInput) THEN
+    INC(score, 5)
+  END;
+
+  (* Avoid unused var warning *)
+  ch := 'x';
+  IF ch # 'x' THEN RETURN 0 END;
+  RETURN score
+END Run;
+
+BEGIN
+  HALT(Run())
+END TestIOLinkAll.
+"#;
+
+    let prog = compile_modules(&[dev_def], &[dev_imp], main_src, CompileOptions::default())
+        .expect("compile IOLink / TermFile / StdChans / IOChan test");
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM") as i32, 100);
+    assert_eq!(jit_run(&prog, &[]).expect("JIT -O0"), 100);
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O");
+        assert_eq!(jit_opt, 100);
+    }
+
+    // Regression test for data_align_marks / Symbol.data_align on native Mach-O & ELF codegen
+    // when exceptions + strings + globals are repacked in .data.
+    #[cfg(feature = "optimizer")]
+    {
+        use crate::c5::Target;
+        for target in [Target::MacOSAarch64, Target::LinuxAarch64, Target::LinuxX64] {
+            let tprog = compile_modules(
+                &[dev_def],
+                &[dev_imp],
+                main_src,
+                CompileOptions::for_target(target),
+            )
+            .unwrap_or_else(|e| panic!("compile IOLink native for {target:?} failed: {e:?}"));
+            let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+            let bytes = crate::c5::emit_native_with_options(&tprog, target, opts)
+                .unwrap_or_else(|e| panic!("emit IOLink native for {target:?} failed: {e}"));
+            assert!(!bytes.is_empty(), "empty native binary for {target:?}");
+        }
+    }
+}

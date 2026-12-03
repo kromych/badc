@@ -744,118 +744,106 @@ END LongIO.
 
 pub(super) const LONGIO_IMP: &str = "
 IMPLEMENTATION MODULE LongIO;
-FROM SYSTEM IMPORT CAST;
+FROM SYSTEM IMPORT ADR;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, __M2Chan, __M2RealConv;
+IMPORT IOChan, __M2RealConv;
+
+PROCEDURE WriteSpaces(cid: IOChan.ChanId; n: CARDINAL);
+  VAR sp: ARRAY [0..15] OF CHAR; chunk: CARDINAL;
+BEGIN
+  sp := '                ';
+  WHILE n > 0 DO
+    IF n > 16 THEN chunk := 16 ELSE chunk := n END;
+    IOChan.TextWrite(cid, ADR(sp[0]), chunk);
+    DEC(n, chunk)
+  END
+END WriteSpaces;
 
 PROCEDURE WritePadded(cid: IOChan.ChanId; s: ARRAY OF CHAR; width: CARDINAL);
-  VAR slot: LONGCARD; len, i: CARDINAL;
+  VAR len: CARDINAL;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  len := 0;
-  WHILE (len <= HIGH(s)) & (s[len] # 0C) DO
-    INC(len)
+  len := LENGTH(s);
+  IF len < width THEN
+    WriteSpaces(cid, width - len)
   END;
-  WHILE len < width DO
-    __M2Chan.PutByte(slot, 32);
-    DEC(width)
-  END;
-  i := 0;
-  WHILE i < len DO
-    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(s[i])));
-    INC(i)
+  IF len > 0 THEN
+    IOChan.TextWrite(cid, ADR(s[0]), len)
   END
 END WritePadded;
 
 PROCEDURE ReadReal(cid: IOChan.ChanId; VAR real: LONGREAL);
   VAR
-    slot: LONGCARD;
-    c: INTEGER;
+    ch: CHAR;
+    res: ReadResults;
     buf: ARRAY [0..127] OF CHAR;
     n, st: CARDINAL;
     v: LONGREAL;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c = 32) OR (c = 9) THEN
-      __M2Chan.Drop(slot)
-    ELSE
-      EXIT
-    END
+  IOChan.Look(cid, ch, res);
+  WHILE (res = allRight) & ((ch = ' ') OR (ch = 11C)) DO
+    IOChan.SkipLook(cid, ch, res)
   END;
-  IF c < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput);
-    RETURN
-  END;
-  IF (c = 10) OR (c = 13) THEN
-    __M2Chan.SetResult(slot, endOfLine);
+  IF res # allRight THEN
+    IOChan.SetReadResult(cid, res);
     RETURN
   END;
   n := 0;
-  IF (c = 43) OR (c = 45) THEN
-    buf[n] := CHR(c);
+  IF (ch = '+') OR (ch = '-') THEN
+    buf[n] := ch;
     INC(n);
-    __M2Chan.Drop(slot);
-    c := __M2Chan.Peek(slot)
+    IOChan.SkipLook(cid, ch, res)
   END;
-  WHILE (c >= 48) & (c <= 57) DO
+  WHILE (res = allRight) & (ch >= '0') & (ch <= '9') DO
     IF n < 126 THEN
-      buf[n] := CHR(c);
+      buf[n] := ch;
       INC(n)
     END;
-    __M2Chan.Drop(slot);
-    c := __M2Chan.Peek(slot)
+    IOChan.SkipLook(cid, ch, res)
   END;
-  IF c = 46 THEN
+  IF (res = allRight) & (ch = '.') THEN
     IF n < 126 THEN
       buf[n] := '.';
       INC(n)
     END;
-    __M2Chan.Drop(slot);
-    c := __M2Chan.Peek(slot);
-    WHILE (c >= 48) & (c <= 57) DO
+    IOChan.SkipLook(cid, ch, res);
+    WHILE (res = allRight) & (ch >= '0') & (ch <= '9') DO
       IF n < 126 THEN
-        buf[n] := CHR(c);
+        buf[n] := ch;
         INC(n)
       END;
-      __M2Chan.Drop(slot);
-      c := __M2Chan.Peek(slot)
+      IOChan.SkipLook(cid, ch, res)
     END
   END;
-  IF (c = 69) OR (c = 101) THEN
+  IF (res = allRight) & ((ch = 'E') OR (ch = 'e')) THEN
     IF n < 126 THEN
       buf[n] := 'E';
       INC(n)
     END;
-    __M2Chan.Drop(slot);
-    c := __M2Chan.Peek(slot);
-    IF (c = 43) OR (c = 45) THEN
+    IOChan.SkipLook(cid, ch, res);
+    IF (res = allRight) & ((ch = '+') OR (ch = '-')) THEN
       IF n < 126 THEN
-        buf[n] := CHR(c);
+        buf[n] := ch;
         INC(n)
       END;
-      __M2Chan.Drop(slot);
-      c := __M2Chan.Peek(slot)
+      IOChan.SkipLook(cid, ch, res)
     END;
-    WHILE (c >= 48) & (c <= 57) DO
+    WHILE (res = allRight) & (ch >= '0') & (ch <= '9') DO
       IF n < 126 THEN
-        buf[n] := CHR(c);
+        buf[n] := ch;
         INC(n)
       END;
-      __M2Chan.Drop(slot);
-      c := __M2Chan.Peek(slot)
+      IOChan.SkipLook(cid, ch, res)
     END
   END;
   buf[n] := 0C;
   __M2RealConv.ParseReal(buf, v, st);
   IF st = 0 THEN
     real := v;
-    __M2Chan.SetResult(slot, allRight)
+    IOChan.SetReadResult(cid, allRight)
   ELSIF st = 2 THEN
-    __M2Chan.SetResult(slot, outOfRange)
+    IOChan.SetReadResult(cid, outOfRange)
   ELSE
-    __M2Chan.SetResult(slot, wrongFormat)
+    IOChan.SetReadResult(cid, wrongFormat)
   END
 END ReadReal;
 
@@ -905,9 +893,8 @@ END RealIO.
 
 pub(super) const REALIO_IMP: &str = "
 IMPLEMENTATION MODULE RealIO;
-FROM SYSTEM IMPORT CAST;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, LongIO, __M2Chan;
+IMPORT IOChan, LongIO;
 
 PROCEDURE ReadReal(cid: IOChan.ChanId; VAR real: REAL);
   VAR v: LONGREAL;
@@ -915,7 +902,7 @@ BEGIN
   LongIO.ReadReal(cid, v);
   IF IOChan.ReadResult(cid) = allRight THEN
     IF (v > 3.4028234663852886E38) OR (v < -3.4028234663852886E38) THEN
-      __M2Chan.SetResult(CAST(LONGCARD, cid), outOfRange)
+      IOChan.SetReadResult(cid, outOfRange)
     ELSE
       real := VAL(REAL, v)
     END
@@ -960,97 +947,99 @@ END LongComplexIO.
 
 pub(super) const LONGCOMPLEXIO_IMP: &str = "
 IMPLEMENTATION MODULE LongComplexIO;
-FROM SYSTEM IMPORT CAST;
+FROM SYSTEM IMPORT ADR;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, LongIO, __M2Chan, __M2RealConv;
+IMPORT IOChan, LongIO, __M2RealConv;
 
-PROCEDURE SkipSpaces(slot: LONGCARD): INTEGER;
-  VAR c: INTEGER;
+PROCEDURE SkipSpaces(cid: IOChan.ChanId; VAR ch: CHAR; VAR res: ReadResults);
 BEGIN
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c = 32) OR (c = 9) THEN
-      __M2Chan.Drop(slot)
-    ELSE
-      RETURN c
-    END
+  IOChan.Look(cid, ch, res);
+  WHILE (res = allRight) & ((ch = ' ') OR (ch = 11C)) DO
+    IOChan.SkipLook(cid, ch, res)
   END
 END SkipSpaces;
 
-PROCEDURE WritePair(slot: LONGCARD; reStr, imStr: ARRAY OF CHAR; width: CARDINAL);
-  VAR reLen, imLen, total, i: CARDINAL;
+PROCEDURE WriteSpaces(cid: IOChan.ChanId; n: CARDINAL);
+  VAR sp: ARRAY [0..15] OF CHAR; chunk: CARDINAL;
+BEGIN
+  sp := '                ';
+  WHILE n > 0 DO
+    IF n > 16 THEN chunk := 16 ELSE chunk := n END;
+    IOChan.TextWrite(cid, ADR(sp[0]), chunk);
+    DEC(n, chunk)
+  END
+END WriteSpaces;
+
+PROCEDURE WritePair(cid: IOChan.ChanId; reStr, imStr: ARRAY OF CHAR; width: CARDINAL);
+  VAR
+    reLen, imLen, total: CARDINAL;
+    openP, closeP: CHAR;
+    sep: ARRAY [0..1] OF CHAR;
 BEGIN
   reLen := LENGTH(reStr);
   imLen := LENGTH(imStr);
   total := reLen + imLen + 4;
-  WHILE total < width DO
-    __M2Chan.PutByte(slot, 32);
-    INC(total)
+  IF total < width THEN
+    WriteSpaces(cid, width - total)
   END;
-  __M2Chan.PutByte(slot, 40);
-  i := 0;
-  WHILE i < reLen DO
-    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(reStr[i])));
-    INC(i)
+  openP := '(';
+  closeP := ')';
+  sep[0] := ',';
+  sep[1] := ' ';
+  IOChan.TextWrite(cid, ADR(openP), 1);
+  IF reLen > 0 THEN
+    IOChan.TextWrite(cid, ADR(reStr[0]), reLen)
   END;
-  __M2Chan.PutByte(slot, 44);
-  __M2Chan.PutByte(slot, 32);
-  i := 0;
-  WHILE i < imLen DO
-    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(imStr[i])));
-    INC(i)
+  IOChan.TextWrite(cid, ADR(sep[0]), 2);
+  IF imLen > 0 THEN
+    IOChan.TextWrite(cid, ADR(imStr[0]), imLen)
   END;
-  __M2Chan.PutByte(slot, 41)
+  IOChan.TextWrite(cid, ADR(closeP), 1)
 END WritePair;
 
 PROCEDURE ReadComplex(cid: IOChan.ChanId; VAR z: LONGCOMPLEX);
   VAR
-    slot: LONGCARD;
-    c: INTEGER;
+    ch: CHAR;
+    res, r1, r2: ReadResults;
     re, im: LONGREAL;
-    r1, r2: ReadResults;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  c := SkipSpaces(slot);
-  IF c < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput);
-    RETURN
-  ELSIF (c = 10) OR (c = 13) THEN
-    __M2Chan.SetResult(slot, endOfLine);
+  SkipSpaces(cid, ch, res);
+  IF res # allRight THEN
+    IOChan.SetReadResult(cid, res);
     RETURN
   END;
-  IF c = 40 THEN
-    __M2Chan.Drop(slot);
+  IF ch = '(' THEN
+    IOChan.Skip(cid);
     LongIO.ReadReal(cid, re);
     r1 := IOChan.ReadResult(cid);
     IF (r1 # allRight) & (r1 # outOfRange) THEN
-      __M2Chan.SetResult(slot, wrongFormat);
+      IOChan.SetReadResult(cid, wrongFormat);
       RETURN
     END;
-    c := SkipSpaces(slot);
-    IF c # 44 THEN
-      __M2Chan.SetResult(slot, wrongFormat);
+    SkipSpaces(cid, ch, res);
+    IF (res # allRight) OR (ch # ',') THEN
+      IOChan.SetReadResult(cid, wrongFormat);
       RETURN
     END;
-    __M2Chan.Drop(slot);
+    IOChan.Skip(cid);
     LongIO.ReadReal(cid, im);
     r2 := IOChan.ReadResult(cid);
     IF (r2 # allRight) & (r2 # outOfRange) THEN
-      __M2Chan.SetResult(slot, wrongFormat);
+      IOChan.SetReadResult(cid, wrongFormat);
       RETURN
     END;
-    c := SkipSpaces(slot);
-    IF c # 41 THEN
-      __M2Chan.SetResult(slot, wrongFormat);
+    SkipSpaces(cid, ch, res);
+    IF (res # allRight) OR (ch # ')') THEN
+      IOChan.SetReadResult(cid, wrongFormat);
       RETURN
     END;
-    __M2Chan.Drop(slot);
+    IOChan.Skip(cid);
     IF (r1 = outOfRange) OR (r2 = outOfRange) THEN
-      __M2Chan.SetResult(slot, outOfRange);
+      IOChan.SetReadResult(cid, outOfRange);
       RETURN
     END;
     z := CMPLX(LONGCOMPLEX, re, im);
-    __M2Chan.SetResult(slot, allRight)
+    IOChan.SetReadResult(cid, allRight)
   ELSE
     LongIO.ReadReal(cid, re);
     IF IOChan.ReadResult(cid) = allRight THEN
@@ -1064,7 +1053,7 @@ PROCEDURE WriteComplex(cid: IOChan.ChanId; z: LONGCOMPLEX; width: CARDINAL);
 BEGIN
   __M2RealConv.FormatReal(RE(z), 0, reBuf);
   __M2RealConv.FormatReal(IM(z), 0, imBuf);
-  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+  WritePair(cid, reBuf, imBuf, width)
 END WriteComplex;
 
 PROCEDURE WriteFloat(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
@@ -1072,7 +1061,7 @@ PROCEDURE WriteFloat(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; widt
 BEGIN
   __M2RealConv.FormatFloat(RE(z), sigFigs, reBuf);
   __M2RealConv.FormatFloat(IM(z), sigFigs, imBuf);
-  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+  WritePair(cid, reBuf, imBuf, width)
 END WriteFloat;
 
 PROCEDURE WriteEng(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
@@ -1080,7 +1069,7 @@ PROCEDURE WriteEng(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width:
 BEGIN
   __M2RealConv.FormatEng(RE(z), sigFigs, reBuf);
   __M2RealConv.FormatEng(IM(z), sigFigs, imBuf);
-  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+  WritePair(cid, reBuf, imBuf, width)
 END WriteEng;
 
 PROCEDURE WriteFixed(cid: IOChan.ChanId; z: LONGCOMPLEX; place: INTEGER; width: CARDINAL);
@@ -1088,7 +1077,7 @@ PROCEDURE WriteFixed(cid: IOChan.ChanId; z: LONGCOMPLEX; place: INTEGER; width: 
 BEGIN
   __M2RealConv.FormatFixed(RE(z), place, reBuf);
   __M2RealConv.FormatFixed(IM(z), place, imBuf);
-  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+  WritePair(cid, reBuf, imBuf, width)
 END WriteFixed;
 
 END LongComplexIO.
@@ -1109,9 +1098,8 @@ END ComplexIO.
 
 pub(super) const COMPLEXIO_IMP: &str = "
 IMPLEMENTATION MODULE ComplexIO;
-FROM SYSTEM IMPORT CAST;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, LongComplexIO, __M2Chan;
+IMPORT IOChan, LongComplexIO;
 
 PROCEDURE ToL(z: COMPLEX): LONGCOMPLEX;
 BEGIN
@@ -1127,7 +1115,7 @@ BEGIN
     im := IM(lz);
     IF (re > 3.4028234663852886E38) OR (re < -3.4028234663852886E38)
        OR (im > 3.4028234663852886E38) OR (im < -3.4028234663852886E38) THEN
-      __M2Chan.SetResult(CAST(LONGCARD, cid), outOfRange)
+      IOChan.SetReadResult(cid, outOfRange)
     ELSE
       z := CMPLX(COMPLEX, VAL(REAL, re), VAL(REAL, im))
     END

@@ -54,8 +54,10 @@ FROM IOConsts IMPORT ReadResults;
 FROM ChanConsts IMPORT FlagSet, OpenResults;
 
 PROCEDURE AllocStd(isOut: BOOLEAN): LONGCARD;
+PROCEDURE AllocStdErr(): LONGCARD;
 PROCEDURE AllocNull(): LONGCARD;
 PROCEDURE AllocMem(): LONGCARD;
+PROCEDURE AllocTerm(flags: FlagSet): LONGCARD;
 PROCEDURE SetMemData(slot: LONGCARD; ptr: ADDRESS; len: CARDINAL);
 PROCEDURE OpenFile(name: ARRAY OF CHAR; mode: ARRAY OF CHAR;
                    checkNotExists: BOOLEAN; flags: FlagSet; tag: CARDINAL;
@@ -63,6 +65,9 @@ PROCEDURE OpenFile(name: ARRAY OF CHAR; mode: ARRAY OF CHAR;
 PROCEDURE TruncateSlot(slot: LONGCARD): BOOLEAN;
 PROCEDURE CloseSlot(slot: LONGCARD);
 PROCEDURE IsFileTag(slot: LONGCARD; tag: CARDINAL): BOOLEAN;
+PROCEDURE IsTerm(slot: LONGCARD): BOOLEAN;
+PROCEDURE GetSlotName(slot: LONGCARD; VAR s: ARRAY OF CHAR);
+PROCEDURE ResetSlotState(slot: LONGCARD);
 PROCEDURE SeekSlot(slot: LONGCARD; offset: LONGINT; whence: INTEGER): INTEGER;
 PROCEDURE TellSlot(slot: LONGCARD): LONGINT;
 PROCEDURE GetFlags(slot: LONGCARD): FlagSet;
@@ -76,6 +81,12 @@ PROCEDURE PutByte(slot: LONGCARD; b: INTEGER);
 PROCEDURE FlushSlot(slot: LONGCARD);
 PROCEDURE RawReadBytes(slot: LONGCARD; to: ADDRESS; maxBytes: CARDINAL; VAR nRead: CARDINAL);
 PROCEDURE RawWriteBytes(slot: LONGCARD; from: ADDRESS; count: CARDINAL);
+PROCEDURE RegisterLink(p: ADDRESS): BOOLEAN;
+PROCEDURE UnregisterLink(p: ADDRESS);
+PROCEDURE IsLink(slot: LONGCARD): BOOLEAN;
+PROCEDURE RaiseChanExc(num: CARDINAL; msg: ARRAY OF CHAR);
+PROCEDURE IsChanExc(): BOOLEAN;
+PROCEDURE ChanExcNum(): CARDINAL;
 
 END __M2Chan.
 ";
@@ -85,22 +96,23 @@ IMPLEMENTATION MODULE __M2Chan;
 FROM SYSTEM IMPORT ADDRESS, ADR, CAST;
 FROM IOConsts IMPORT ReadResults;
 FROM ChanConsts IMPORT ChanFlags, FlagSet, OpenResults;
-IMPORT ChanConsts, __M2RT, __M2StdIO;
+IMPORT ChanConsts, EXCEPTIONS, __M2RT, __M2StdIO;
 
 CONST
   MAX_SLOTS = 64;
+  MAX_LINKS = 128;
   KIND_FREE = 0;
   KIND_FILE = 1;
   KIND_MEM = 2;
   KIND_STDIN = 3;
   KIND_STDOUT = 4;
   KIND_NULL = 5;
+  KIND_STDERR = 6;
+  KIND_TERM = 7;
 
   DIR_NONE = 0;
   DIR_READ = 1;
   DIR_WRITE = 2;
-
-  TAG_SEQ = 1;
 
 TYPE
   BytePtr = POINTER TO CHAR;
@@ -121,6 +133,8 @@ TYPE
 
 VAR
   slots: ARRAY [1..MAX_SLOTS] OF SlotRec;
+  linkChans: ARRAY [1..MAX_LINKS] OF ADDRESS;
+  chanExcSrc: EXCEPTIONS.ExceptionSource;
 
 PROCEDURE Valid(slot: LONGCARD): BOOLEAN;
 BEGIN
@@ -185,6 +199,18 @@ BEGIN
   RETURN s
 END AllocStd;
 
+PROCEDURE AllocStdErr(): LONGCARD;
+  VAR s: LONGCARD; idx: CARDINAL;
+BEGIN
+  s := FindFree();
+  IF s = 0 THEN RETURN 0 END;
+  idx := VAL(CARDINAL, s);
+  ResetSlot(idx);
+  slots[idx].kind := KIND_STDERR;
+  slots[idx].flags := FlagSet{writeFlag, textFlag};
+  RETURN s
+END AllocStdErr;
+
 PROCEDURE AllocNull(): LONGCARD;
   VAR s: LONGCARD; idx: CARDINAL;
 BEGIN
@@ -208,6 +234,18 @@ BEGIN
   slots[idx].flags := FlagSet{readFlag, textFlag};
   RETURN s
 END AllocMem;
+
+PROCEDURE AllocTerm(flags: FlagSet): LONGCARD;
+  VAR s: LONGCARD; idx: CARDINAL;
+BEGIN
+  s := FindFree();
+  IF s = 0 THEN RETURN 0 END;
+  idx := VAL(CARDINAL, s);
+  ResetSlot(idx);
+  slots[idx].kind := KIND_TERM;
+  slots[idx].flags := flags;
+  RETURN s
+END AllocTerm;
 
 PROCEDURE SetMemData(slot: LONGCARD; ptr: ADDRESS; len: CARDINAL);
   VAR
@@ -303,17 +341,15 @@ BEGIN
     res := ChanConsts.tooManyOpen;
     RETURN
   END;
-  IF tag = TAG_SEQ THEN
-    pcopy := __M2RT.Malloc(VAL(LONGCARD, i + 1));
-    IF pcopy # NIL THEN
-      dstAddr := CAST(LONGCARD, pcopy);
-      FOR j := 0 TO i DO
-        dp := CAST(BytePtr, dstAddr + VAL(LONGCARD, j));
-        dp^ := pathBuf[j]
-      END;
-      idx := VAL(CARDINAL, slot);
-      slots[idx].pathPtr := pcopy
-    END
+  pcopy := __M2RT.Malloc(VAL(LONGCARD, i + 1));
+  IF pcopy # NIL THEN
+    dstAddr := CAST(LONGCARD, pcopy);
+    FOR j := 0 TO i DO
+      dp := CAST(BytePtr, dstAddr + VAL(LONGCARD, j));
+      dp^ := pathBuf[j]
+    END;
+    idx := VAL(CARDINAL, slot);
+    slots[idx].pathPtr := pcopy
   END;
   res := ChanConsts.opened
 END OpenFile;
@@ -371,6 +407,88 @@ BEGIN
   idx := VAL(CARDINAL, slot);
   RETURN (slots[idx].kind = KIND_FILE) & (slots[idx].tag = tag)
 END IsFileTag;
+
+PROCEDURE IsTerm(slot: LONGCARD): BOOLEAN;
+BEGIN
+  IF ~Valid(slot) THEN RETURN FALSE END;
+  RETURN slots[VAL(CARDINAL, slot)].kind = KIND_TERM
+END IsTerm;
+
+PROCEDURE CopyLitName(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR);
+  VAR i, len, cap: CARDINAL;
+BEGIN
+  len := LENGTH(src);
+  cap := HIGH(dst) + 1;
+  i := 0;
+  WHILE (i < len) & (i < cap) DO
+    dst[i] := src[i];
+    INC(i)
+  END;
+  IF i < cap THEN
+    dst[i] := 0C
+  END
+END CopyLitName;
+
+PROCEDURE GetSlotName(slot: LONGCARD; VAR s: ARRAY OF CHAR);
+  VAR
+    idx, i, cap: CARDINAL;
+    bp: BytePtr;
+    addr: LONGCARD;
+BEGIN
+  cap := HIGH(s) + 1;
+  IF ~Valid(slot) THEN
+    IF cap > 0 THEN s[0] := 0C END;
+    RETURN
+  END;
+  idx := VAL(CARDINAL, slot);
+  IF slots[idx].kind = KIND_FILE THEN
+    IF slots[idx].pathPtr = NIL THEN
+      IF cap > 0 THEN s[0] := 0C END;
+      RETURN
+    END;
+    addr := CAST(LONGCARD, slots[idx].pathPtr);
+    i := 0;
+    WHILE i < cap DO
+      bp := CAST(BytePtr, addr + VAL(LONGCARD, i));
+      IF bp^ = 0C THEN
+        s[i] := 0C;
+        RETURN
+      END;
+      s[i] := bp^;
+      INC(i)
+    END
+  ELSIF slots[idx].kind = KIND_STDIN THEN
+    CopyLitName('stdin', s)
+  ELSIF slots[idx].kind = KIND_STDOUT THEN
+    CopyLitName('stdout', s)
+  ELSIF slots[idx].kind = KIND_STDERR THEN
+    CopyLitName('stderr', s)
+  ELSIF slots[idx].kind = KIND_NULL THEN
+    CopyLitName('null', s)
+  ELSIF slots[idx].kind = KIND_TERM THEN
+    CopyLitName('terminal', s)
+  ELSIF slots[idx].kind = KIND_MEM THEN
+    CopyLitName('ProgramArgs', s)
+  ELSE
+    IF cap > 0 THEN s[0] := 0C END
+  END
+END GetSlotName;
+
+PROCEDURE ResetSlotState(slot: LONGCARD);
+  VAR idx: CARDINAL;
+BEGIN
+  IF ~Valid(slot) THEN RETURN END;
+  FlushSlot(slot);
+  idx := VAL(CARDINAL, slot);
+  slots[idx].hasPeek := FALSE;
+  slots[idx].lastDir := DIR_NONE;
+  slots[idx].res := notKnown;
+  IF slots[idx].kind = KIND_STDIN THEN
+    __M2StdIO.SetResult(notKnown)
+  ELSIF slots[idx].kind = KIND_MEM THEN
+    slots[idx].memPos := 0
+  END
+END ResetSlotState;
 
 PROCEDURE PrepareRead(idx: CARDINAL);
   VAR rc: INTEGER;
@@ -464,7 +582,7 @@ PROCEDURE Peek(slot: LONGCARD): INTEGER;
 BEGIN
   IF ~Valid(slot) THEN RETURN -1 END;
   idx := VAL(CARDINAL, slot);
-  IF slots[idx].kind = KIND_STDIN THEN
+  IF (slots[idx].kind = KIND_STDIN) OR (slots[idx].kind = KIND_TERM) THEN
     RETURN __M2StdIO.Peek()
   ELSIF slots[idx].kind = KIND_MEM THEN
     IF (slots[idx].memPos >= slots[idx].memLen) OR (slots[idx].memPtr = NIL) THEN
@@ -490,7 +608,7 @@ PROCEDURE Drop(slot: LONGCARD);
 BEGIN
   IF ~Valid(slot) THEN RETURN END;
   idx := VAL(CARDINAL, slot);
-  IF slots[idx].kind = KIND_STDIN THEN
+  IF (slots[idx].kind = KIND_STDIN) OR (slots[idx].kind = KIND_TERM) THEN
     __M2StdIO.Drop()
   ELSIF slots[idx].kind = KIND_MEM THEN
     IF slots[idx].memPos < slots[idx].memLen THEN
@@ -516,7 +634,7 @@ PROCEDURE PutByte(slot: LONGCARD; b: INTEGER);
 BEGIN
   IF ~Valid(slot) THEN RETURN END;
   idx := VAL(CARDINAL, slot);
-  IF slots[idx].kind = KIND_STDOUT THEN
+  IF (slots[idx].kind = KIND_STDOUT) OR (slots[idx].kind = KIND_STDERR) OR (slots[idx].kind = KIND_TERM) THEN
     __M2RT.PutChar(b)
   ELSIF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
     PrepareWrite(idx);
@@ -529,7 +647,7 @@ PROCEDURE FlushSlot(slot: LONGCARD);
 BEGIN
   IF ~Valid(slot) THEN RETURN END;
   idx := VAL(CARDINAL, slot);
-  IF slots[idx].kind = KIND_STDOUT THEN
+  IF (slots[idx].kind = KIND_STDOUT) OR (slots[idx].kind = KIND_STDERR) OR (slots[idx].kind = KIND_TERM) THEN
     __M2RT.Flush()
   ELSIF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
     __M2RT.FlushStream(slots[idx].fp)
@@ -604,7 +722,7 @@ BEGIN
   IF (slots[idx].kind = KIND_FILE) & (slots[idx].fp # NIL) THEN
     PrepareWrite(idx);
     w := __M2RT.FWrite(from, 1, VAL(LONGCARD, count), slots[idx].fp)
-  ELSIF slots[idx].kind = KIND_STDOUT THEN
+  ELSIF (slots[idx].kind = KIND_STDOUT) OR (slots[idx].kind = KIND_STDERR) OR (slots[idx].kind = KIND_TERM) THEN
     addr := CAST(LONGCARD, from);
     i := 0;
     WHILE i < count DO
@@ -615,12 +733,67 @@ BEGIN
   END
 END RawWriteBytes;
 
+PROCEDURE RegisterLink(p: ADDRESS): BOOLEAN;
+  VAR i: CARDINAL;
+BEGIN
+  IF p = NIL THEN RETURN FALSE END;
+  FOR i := 1 TO MAX_LINKS DO
+    IF linkChans[i] = NIL THEN
+      linkChans[i] := p;
+      RETURN TRUE
+    END
+  END;
+  RETURN FALSE
+END RegisterLink;
+
+PROCEDURE UnregisterLink(p: ADDRESS);
+  VAR i: CARDINAL;
+BEGIN
+  FOR i := 1 TO MAX_LINKS DO
+    IF linkChans[i] = p THEN
+      linkChans[i] := NIL;
+      RETURN
+    END
+  END
+END UnregisterLink;
+
+PROCEDURE IsLink(slot: LONGCARD): BOOLEAN;
+  VAR i: CARDINAL;
+BEGIN
+  IF slot <= MAX_SLOTS THEN RETURN FALSE END;
+  FOR i := 1 TO MAX_LINKS DO
+    IF (linkChans[i] # NIL) & (CAST(LONGCARD, linkChans[i]) = slot) THEN
+      RETURN TRUE
+    END
+  END;
+  RETURN FALSE
+END IsLink;
+
+PROCEDURE RaiseChanExc(num: CARDINAL; msg: ARRAY OF CHAR);
+BEGIN
+  EXCEPTIONS.RAISE(chanExcSrc, num, msg)
+END RaiseChanExc;
+
+PROCEDURE IsChanExc(): BOOLEAN;
+BEGIN
+  RETURN EXCEPTIONS.IsCurrentSource(chanExcSrc)
+END IsChanExc;
+
+PROCEDURE ChanExcNum(): CARDINAL;
+BEGIN
+  RETURN EXCEPTIONS.CurrentNumber(chanExcSrc)
+END ChanExcNum;
+
 VAR
   initIdx: CARDINAL;
 BEGIN
   FOR initIdx := 1 TO MAX_SLOTS DO
     ResetSlot(initIdx)
-  END
+  END;
+  FOR initIdx := 1 TO MAX_LINKS DO
+    linkChans[initIdx] := NIL
+  END;
+  EXCEPTIONS.AllocateSource(chanExcSrc)
 FINALLY
   FOR initIdx := 1 TO MAX_SLOTS DO
     IF (slots[initIdx].kind = KIND_FILE) OR (slots[initIdx].kind = KIND_MEM) THEN
@@ -638,18 +811,35 @@ FROM ChanConsts IMPORT FlagSet;
 
 TYPE
   ChanId;
+  DeviceErrNum = INTEGER;
+  ChanExceptions = (
+    wrongDevice,
+    notAvailable,
+    skipAtEnd,
+    softDeviceError,
+    hardDeviceError,
+    textParseError,
+    notAChannel
+  );
 
 PROCEDURE InvalidChan(): ChanId;
-PROCEDURE ReadResult(cid: ChanId): ReadResults;
-PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
-PROCEDURE Flush(cid: ChanId);
 PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
 PROCEDURE Skip(cid: ChanId);
 PROCEDURE SkipLook(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+PROCEDURE WriteLn(cid: ChanId);
 PROCEDURE TextRead(cid: ChanId; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
 PROCEDURE TextWrite(cid: ChanId; from: ADDRESS; charsToWrite: CARDINAL);
 PROCEDURE RawRead(cid: ChanId; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
 PROCEDURE RawWrite(cid: ChanId; from: ADDRESS; locsToWrite: CARDINAL);
+PROCEDURE GetName(cid: ChanId; VAR s: ARRAY OF CHAR);
+PROCEDURE Reset(cid: ChanId);
+PROCEDURE Flush(cid: ChanId);
+PROCEDURE SetReadResult(cid: ChanId; res: ReadResults);
+PROCEDURE ReadResult(cid: ChanId): ReadResults;
+PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
+PROCEDURE IsChanException(): BOOLEAN;
+PROCEDURE ChanException(): ChanExceptions;
+PROCEDURE DeviceError(cid: ChanId): DeviceErrNum;
 
 END IOChan.
 ";
@@ -659,7 +849,7 @@ IMPLEMENTATION MODULE IOChan;
 FROM SYSTEM IMPORT ADDRESS, CAST;
 FROM IOConsts IMPORT ReadResults;
 FROM ChanConsts IMPORT FlagSet;
-IMPORT __M2Chan;
+IMPORT IOLink, __M2Chan;
 
 TYPE
   ChanId = LONGCARD;
@@ -671,23 +861,98 @@ BEGIN
 END InvalidChan;
 
 PROCEDURE ReadResult(cid: ChanId): ReadResults;
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    RETURN p^.result
+  END;
   RETURN __M2Chan.GetResult(cid)
 END ReadResult;
 
-PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
+PROCEDURE SetReadResult(cid: ChanId; res: ReadResults);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.result := res
+  ELSE
+    __M2Chan.SetResult(cid, res)
+  END
+END SetReadResult;
+
+PROCEDURE CurrentFlags(cid: ChanId): FlagSet;
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    RETURN p^.flags
+  END;
   RETURN __M2Chan.GetFlags(cid)
 END CurrentFlags;
 
-PROCEDURE Flush(cid: ChanId);
+PROCEDURE DeviceError(cid: ChanId): DeviceErrNum;
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  __M2Chan.FlushSlot(cid)
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    RETURN p^.errNum
+  END;
+  RETURN 0
+END DeviceError;
+
+PROCEDURE GetName(cid: ChanId; VAR s: ARRAY OF CHAR);
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doGetName(p, s)
+  ELSE
+    __M2Chan.GetSlotName(cid, s)
+  END
+END GetName;
+
+PROCEDURE Reset(cid: ChanId);
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doReset(p)
+  ELSE
+    __M2Chan.ResetSlotState(cid)
+  END
+END Reset;
+
+PROCEDURE Flush(cid: ChanId);
+  VAR p: IOLink.DeviceTablePtr;
+BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doFlush(p)
+  ELSE
+    __M2Chan.FlushSlot(cid)
+  END
 END Flush;
 
-PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
-  VAR c: INTEGER;
+PROCEDURE WriteLn(cid: ChanId);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doLnWrite(p)
+  ELSE
+    __M2Chan.PutByte(cid, 10)
+  END
+END WriteLn;
+
+PROCEDURE Look(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+  VAR p: IOLink.DeviceTablePtr; c: INTEGER;
+BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doLook(p, ch, res);
+    RETURN
+  END;
   c := __M2Chan.Peek(cid);
   IF c < 0 THEN
     res := endOfInput
@@ -701,8 +966,13 @@ BEGIN
 END Look;
 
 PROCEDURE Skip(cid: ChanId);
-  VAR c: INTEGER;
+  VAR p: IOLink.DeviceTablePtr; c: INTEGER;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doSkip(p);
+    RETURN
+  END;
   c := __M2Chan.Get(cid);
   IF c < 0 THEN
     __M2Chan.SetResult(cid, endOfInput)
@@ -715,17 +985,29 @@ BEGIN
 END Skip;
 
 PROCEDURE SkipLook(cid: ChanId; VAR ch: CHAR; VAR res: ReadResults);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doSkipLook(p, ch, res);
+    RETURN
+  END;
   Skip(cid);
   Look(cid, ch, res)
 END SkipLook;
 
 PROCEDURE TextRead(cid: ChanId; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
   VAR
+    p: IOLink.DeviceTablePtr;
     c: INTEGER;
     addr: LONGCARD;
     bp: BytePtr;
 BEGIN
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doTextRead(p, to, maxChars, charsRead);
+    RETURN
+  END;
   charsRead := 0;
   IF maxChars = 0 THEN
     __M2Chan.SetResult(cid, allRight);
@@ -751,34 +1033,284 @@ BEGIN
 END TextRead;
 
 PROCEDURE TextWrite(cid: ChanId; from: ADDRESS; charsToWrite: CARDINAL);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  __M2Chan.RawWriteBytes(cid, from, charsToWrite)
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doTextWrite(p, from, charsToWrite)
+  ELSE
+    __M2Chan.RawWriteBytes(cid, from, charsToWrite)
+  END
 END TextWrite;
 
 PROCEDURE RawRead(cid: ChanId; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  __M2Chan.RawReadBytes(cid, to, maxLocs, locsRead)
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doRawRead(p, to, maxLocs, locsRead)
+  ELSE
+    __M2Chan.RawReadBytes(cid, to, maxLocs, locsRead)
+  END
 END RawRead;
 
 PROCEDURE RawWrite(cid: ChanId; from: ADDRESS; locsToWrite: CARDINAL);
+  VAR p: IOLink.DeviceTablePtr;
 BEGIN
-  __M2Chan.RawWriteBytes(cid, from, locsToWrite)
+  IF __M2Chan.IsLink(cid) THEN
+    p := CAST(IOLink.DeviceTablePtr, cid);
+    p^.doRawWrite(p, from, locsToWrite)
+  ELSE
+    __M2Chan.RawWriteBytes(cid, from, locsToWrite)
+  END
 END RawWrite;
+
+PROCEDURE IsChanException(): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsChanExc()
+END IsChanException;
+
+PROCEDURE ChanException(): ChanExceptions;
+BEGIN
+  RETURN VAL(ChanExceptions, __M2Chan.ChanExcNum())
+END ChanException;
 
 END IOChan.
 ";
 
+pub(super) const IOLINK_DEF: &str = "
+DEFINITION MODULE IOLink;
+IMPORT IOChan, IOConsts, ChanConsts, SYSTEM;
+
+TYPE
+  DeviceId;
+  DeviceData = SYSTEM.ADDRESS;
+  DeviceTablePtr = POINTER TO DeviceTable;
+
+  LookProc = PROCEDURE(DeviceTablePtr, VAR CHAR, VAR IOConsts.ReadResults);
+  SkipProc = PROCEDURE(DeviceTablePtr);
+  SkipLookProc = PROCEDURE(DeviceTablePtr, VAR CHAR, VAR IOConsts.ReadResults);
+  WriteLnProc = PROCEDURE(DeviceTablePtr);
+  TextReadProc = PROCEDURE(DeviceTablePtr, SYSTEM.ADDRESS, CARDINAL, VAR CARDINAL);
+  TextWriteProc = PROCEDURE(DeviceTablePtr, SYSTEM.ADDRESS, CARDINAL);
+  RawReadProc = PROCEDURE(DeviceTablePtr, SYSTEM.ADDRESS, CARDINAL, VAR CARDINAL);
+  RawWriteProc = PROCEDURE(DeviceTablePtr, SYSTEM.ADDRESS, CARDINAL);
+  GetNameProc = PROCEDURE(DeviceTablePtr, VAR ARRAY OF CHAR);
+  ResetProc = PROCEDURE(DeviceTablePtr);
+  FlushProc = PROCEDURE(DeviceTablePtr);
+  FreeProc = PROCEDURE(DeviceTablePtr);
+
+  DeviceTable = RECORD
+    cd: DeviceData;
+    did: DeviceId;
+    cid: IOChan.ChanId;
+    result: IOConsts.ReadResults;
+    errNum: IOChan.DeviceErrNum;
+    flags: ChanConsts.FlagSet;
+    doLook: LookProc;
+    doSkip: SkipProc;
+    doSkipLook: SkipLookProc;
+    doLnWrite: WriteLnProc;
+    doTextRead: TextReadProc;
+    doTextWrite: TextWriteProc;
+    doRawRead: RawReadProc;
+    doRawWrite: RawWriteProc;
+    doGetName: GetNameProc;
+    doReset: ResetProc;
+    doFlush: FlushProc;
+    doFree: FreeProc;
+  END;
+
+  DevExceptionRange = [IOChan.notAvailable .. IOChan.textParseError];
+
+PROCEDURE AllocateDeviceId(VAR did: DeviceId);
+PROCEDURE MakeChan(did: DeviceId; VAR cid: IOChan.ChanId);
+PROCEDURE UnMakeChan(did: DeviceId; VAR cid: IOChan.ChanId);
+PROCEDURE DeviceTablePtrValue(cid: IOChan.ChanId; did: DeviceId;
+                              x: DevExceptionRange; s: ARRAY OF CHAR): DeviceTablePtr;
+PROCEDURE IsDevice(cid: IOChan.ChanId; did: DeviceId): BOOLEAN;
+PROCEDURE RAISEdevException(cid: IOChan.ChanId; did: DeviceId;
+                            x: DevExceptionRange; s: ARRAY OF CHAR);
+PROCEDURE IsIOException(): BOOLEAN;
+PROCEDURE IOException(): IOChan.ChanExceptions;
+
+END IOLink.
+";
+
+pub(super) const IOLINK_IMP: &str = "
+IMPLEMENTATION MODULE IOLink;
+FROM SYSTEM IMPORT ADDRESS, CAST;
+IMPORT IOChan, IOConsts, ChanConsts, __M2Chan, __M2RT;
+
+TYPE
+  DeviceId = CARDINAL;
+
+VAR
+  nextDid: CARDINAL;
+
+PROCEDURE DefaultLook(p: DeviceTablePtr; VAR ch: CHAR; VAR r: IOConsts.ReadResults);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'Look not available')
+END DefaultLook;
+
+PROCEDURE DefaultSkip(p: DeviceTablePtr);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'Skip not available')
+END DefaultSkip;
+
+PROCEDURE DefaultSkipLook(p: DeviceTablePtr; VAR ch: CHAR; VAR r: IOConsts.ReadResults);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'SkipLook not available')
+END DefaultSkipLook;
+
+PROCEDURE DefaultWriteLn(p: DeviceTablePtr);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'WriteLn not available')
+END DefaultWriteLn;
+
+PROCEDURE DefaultTextRead(p: DeviceTablePtr; to: ADDRESS; maxChars: CARDINAL; VAR charsRead: CARDINAL);
+BEGIN
+  charsRead := 0;
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'TextRead not available')
+END DefaultTextRead;
+
+PROCEDURE DefaultTextWrite(p: DeviceTablePtr; from: ADDRESS; charsToWrite: CARDINAL);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'TextWrite not available')
+END DefaultTextWrite;
+
+PROCEDURE DefaultRawRead(p: DeviceTablePtr; to: ADDRESS; maxLocs: CARDINAL; VAR locsRead: CARDINAL);
+BEGIN
+  locsRead := 0;
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'RawRead not available')
+END DefaultRawRead;
+
+PROCEDURE DefaultRawWrite(p: DeviceTablePtr; from: ADDRESS; locsToWrite: CARDINAL);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(IOChan.notAvailable), 'RawWrite not available')
+END DefaultRawWrite;
+
+PROCEDURE DefaultGetName(p: DeviceTablePtr; VAR s: ARRAY OF CHAR);
+BEGIN
+  s[0] := 0C
+END DefaultGetName;
+
+PROCEDURE DefaultNoOp(p: DeviceTablePtr);
+BEGIN
+END DefaultNoOp;
+
+PROCEDURE AllocateDeviceId(VAR did: DeviceId);
+BEGIN
+  INC(nextDid);
+  did := nextDid
+END AllocateDeviceId;
+
+PROCEDURE MakeChan(did: DeviceId; VAR cid: IOChan.ChanId);
+  VAR
+    raw: ADDRESS;
+    p: DeviceTablePtr;
+BEGIN
+  cid := IOChan.InvalidChan();
+  raw := __M2RT.Malloc(VAL(LONGCARD, SIZE(DeviceTable)));
+  IF raw = NIL THEN RETURN END;
+  IF ~__M2Chan.RegisterLink(raw) THEN
+    __M2RT.Free(raw);
+    RETURN
+  END;
+  p := CAST(DeviceTablePtr, raw);
+  cid := CAST(IOChan.ChanId, raw);
+  p^.cd := NIL;
+  p^.did := did;
+  p^.cid := cid;
+  p^.result := IOConsts.notKnown;
+  p^.errNum := 0;
+  p^.flags := ChanConsts.FlagSet{};
+  p^.doLook := DefaultLook;
+  p^.doSkip := DefaultSkip;
+  p^.doSkipLook := DefaultSkipLook;
+  p^.doLnWrite := DefaultWriteLn;
+  p^.doTextRead := DefaultTextRead;
+  p^.doTextWrite := DefaultTextWrite;
+  p^.doRawRead := DefaultRawRead;
+  p^.doRawWrite := DefaultRawWrite;
+  p^.doGetName := DefaultGetName;
+  p^.doReset := DefaultNoOp;
+  p^.doFlush := DefaultNoOp;
+  p^.doFree := DefaultNoOp
+END MakeChan;
+
+PROCEDURE IsDevice(cid: IOChan.ChanId; did: DeviceId): BOOLEAN;
+  VAR p: DeviceTablePtr;
+BEGIN
+  IF ~__M2Chan.IsLink(CAST(LONGCARD, cid)) THEN RETURN FALSE END;
+  p := CAST(DeviceTablePtr, cid);
+  RETURN p^.did = did
+END IsDevice;
+
+PROCEDURE DeviceTablePtrValue(cid: IOChan.ChanId; did: DeviceId;
+                              x: DevExceptionRange; s: ARRAY OF CHAR): DeviceTablePtr;
+BEGIN
+  IF IsDevice(cid, did) THEN
+    RETURN CAST(DeviceTablePtr, cid)
+  END;
+  __M2Chan.RaiseChanExc(ORD(x), s);
+  RETURN NIL
+END DeviceTablePtrValue;
+
+PROCEDURE UnMakeChan(did: DeviceId; VAR cid: IOChan.ChanId);
+  VAR raw: ADDRESS;
+BEGIN
+  IF ~IsDevice(cid, did) THEN
+    __M2Chan.RaiseChanExc(ORD(IOChan.wrongDevice), 'UnMakeChan: wrong device');
+    RETURN
+  END;
+  raw := CAST(ADDRESS, cid);
+  __M2Chan.UnregisterLink(raw);
+  __M2RT.Free(raw);
+  cid := IOChan.InvalidChan()
+END UnMakeChan;
+
+PROCEDURE RAISEdevException(cid: IOChan.ChanId; did: DeviceId;
+                            x: DevExceptionRange; s: ARRAY OF CHAR);
+BEGIN
+  __M2Chan.RaiseChanExc(ORD(x), s)
+END RAISEdevException;
+
+PROCEDURE IsIOException(): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsChanExc()
+END IsIOException;
+
+PROCEDURE IOException(): IOChan.ChanExceptions;
+BEGIN
+  RETURN VAL(IOChan.ChanExceptions, __M2Chan.ChanExcNum())
+END IOException;
+
+BEGIN
+  nextDid := 0
+END IOLink.
+";
+
 pub(super) const STDCHANS_DEF: &str = "
 DEFINITION MODULE StdChans;
-FROM IOChan IMPORT ChanId;
+IMPORT IOChan;
+
+TYPE
+  ChanId = IOChan.ChanId;
 
 PROCEDURE StdInChan(): ChanId;
 PROCEDURE StdOutChan(): ChanId;
 PROCEDURE StdErrChan(): ChanId;
+PROCEDURE NullChan(): ChanId;
+
 PROCEDURE InChan(): ChanId;
 PROCEDURE OutChan(): ChanId;
 PROCEDURE ErrChan(): ChanId;
-PROCEDURE NullChan(): ChanId;
+
+PROCEDURE SetInChan(cid: ChanId);
+PROCEDURE SetOutChan(cid: ChanId);
+PROCEDURE SetErrChan(cid: ChanId);
+PROCEDURE Synchronize;
 
 END StdChans.
 ";
@@ -786,52 +1318,145 @@ END StdChans.
 pub(super) const STDCHANS_IMP: &str = "
 IMPLEMENTATION MODULE StdChans;
 FROM SYSTEM IMPORT CAST;
-FROM IOChan IMPORT ChanId;
-IMPORT __M2Chan;
+IMPORT IOChan, __M2Chan;
 
 VAR
-  inCid, outCid, nullCid: ChanId;
+  stdInCid, stdOutCid, stdErrCid, nullCid: ChanId;
+  curInCid, curOutCid, curErrCid: ChanId;
 
 PROCEDURE StdInChan(): ChanId;
 BEGIN
-  RETURN inCid
+  RETURN stdInCid
 END StdInChan;
 
 PROCEDURE StdOutChan(): ChanId;
 BEGIN
-  RETURN outCid
+  RETURN stdOutCid
 END StdOutChan;
 
 PROCEDURE StdErrChan(): ChanId;
 BEGIN
-  RETURN outCid
+  RETURN stdErrCid
 END StdErrChan;
-
-PROCEDURE InChan(): ChanId;
-BEGIN
-  RETURN inCid
-END InChan;
-
-PROCEDURE OutChan(): ChanId;
-BEGIN
-  RETURN outCid
-END OutChan;
-
-PROCEDURE ErrChan(): ChanId;
-BEGIN
-  RETURN outCid
-END ErrChan;
 
 PROCEDURE NullChan(): ChanId;
 BEGIN
   RETURN nullCid
 END NullChan;
 
+PROCEDURE InChan(): ChanId;
 BEGIN
-  inCid := CAST(ChanId, __M2Chan.AllocStd(FALSE));
-  outCid := CAST(ChanId, __M2Chan.AllocStd(TRUE));
-  nullCid := CAST(ChanId, __M2Chan.AllocNull())
+  RETURN curInCid
+END InChan;
+
+PROCEDURE OutChan(): ChanId;
+BEGIN
+  RETURN curOutCid
+END OutChan;
+
+PROCEDURE ErrChan(): ChanId;
+BEGIN
+  RETURN curErrCid
+END ErrChan;
+
+PROCEDURE SetInChan(cid: ChanId);
+BEGIN
+  curInCid := cid
+END SetInChan;
+
+PROCEDURE SetOutChan(cid: ChanId);
+BEGIN
+  curOutCid := cid
+END SetOutChan;
+
+PROCEDURE SetErrChan(cid: ChanId);
+BEGIN
+  curErrCid := cid
+END SetErrChan;
+
+PROCEDURE Synchronize;
+BEGIN
+  IOChan.Flush(stdOutCid);
+  IOChan.Flush(stdErrCid);
+  IOChan.Flush(curOutCid);
+  IOChan.Flush(curErrCid)
+END Synchronize;
+
+BEGIN
+  stdInCid := CAST(ChanId, __M2Chan.AllocStd(FALSE));
+  stdOutCid := CAST(ChanId, __M2Chan.AllocStd(TRUE));
+  stdErrCid := CAST(ChanId, __M2Chan.AllocStdErr());
+  nullCid := CAST(ChanId, __M2Chan.AllocNull());
+  curInCid := stdInCid;
+  curOutCid := stdOutCid;
+  curErrCid := stdErrCid
 END StdChans.
+";
+
+pub(super) const TERMFILE_DEF: &str = "
+DEFINITION MODULE TermFile;
+IMPORT IOChan, ChanConsts;
+
+TYPE
+  ChanId = IOChan.ChanId;
+  FlagSet = ChanConsts.FlagSet;
+  OpenResults = ChanConsts.OpenResults;
+
+CONST
+  read = ChanConsts.read;
+  write = ChanConsts.write;
+  text = ChanConsts.text;
+  raw = ChanConsts.raw;
+  echo = ChanConsts.echo;
+
+PROCEDURE Open(VAR cid: ChanId; flags: FlagSet; VAR res: OpenResults);
+PROCEDURE IsTermFile(cid: ChanId): BOOLEAN;
+PROCEDURE Close(VAR cid: ChanId);
+
+END TermFile.
+";
+
+pub(super) const TERMFILE_IMP: &str = "
+IMPLEMENTATION MODULE TermFile;
+FROM SYSTEM IMPORT CAST;
+FROM ChanConsts IMPORT ChanFlags;
+IMPORT ChanConsts, IOChan, __M2Chan;
+
+PROCEDURE Open(VAR cid: ChanId; flags: FlagSet; VAR res: OpenResults);
+  VAR slot: LONGCARD;
+BEGIN
+  cid := IOChan.InvalidChan();
+  IF ~(readFlag IN flags) & ~(writeFlag IN flags) THEN
+    INCL(flags, readFlag)
+  END;
+  IF ~(textFlag IN flags) & ~(rawFlag IN flags) THEN
+    INCL(flags, textFlag)
+  END;
+  INCL(flags, interactiveFlag);
+  slot := __M2Chan.AllocTerm(flags);
+  IF slot = 0 THEN
+    res := ChanConsts.outOfChans
+  ELSE
+    cid := CAST(ChanId, slot);
+    res := ChanConsts.opened
+  END
+END Open;
+
+PROCEDURE IsTermFile(cid: ChanId): BOOLEAN;
+BEGIN
+  RETURN __M2Chan.IsTerm(CAST(LONGCARD, cid))
+END IsTermFile;
+
+PROCEDURE Close(VAR cid: ChanId);
+BEGIN
+  IF IsTermFile(cid) THEN
+    __M2Chan.FlushSlot(CAST(LONGCARD, cid));
+    __M2Chan.CloseSlot(CAST(LONGCARD, cid));
+    cid := IOChan.InvalidChan()
+  END
+END Close;
+
+END TermFile.
 ";
 
 pub(super) const STREAMFILE_DEF: &str = "
@@ -935,157 +1560,109 @@ END TextIO.
 
 pub(super) const TEXTIO_IMP: &str = "
 IMPLEMENTATION MODULE TextIO;
-FROM SYSTEM IMPORT CAST;
+FROM SYSTEM IMPORT ADR;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, __M2Chan;
-
-PROCEDURE IsEOL(c: INTEGER): BOOLEAN;
-BEGIN
-  RETURN (c = 10) OR (c = 13)
-END IsEOL;
+IMPORT IOChan;
 
 PROCEDURE ReadChar(cid: IOChan.ChanId; VAR ch: CHAR);
-  VAR slot: LONGCARD; c: INTEGER;
+  VAR res: ReadResults;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  c := __M2Chan.Peek(slot);
-  IF c < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput)
-  ELSIF IsEOL(c) THEN
-    __M2Chan.SetResult(slot, endOfLine)
-  ELSE
-    __M2Chan.Drop(slot);
-    ch := CHR(c);
-    __M2Chan.SetResult(slot, allRight)
+  IOChan.Look(cid, ch, res);
+  IF res = allRight THEN
+    IOChan.Skip(cid)
   END
 END ReadChar;
 
 PROCEDURE SkipLine(cid: IOChan.ChanId);
-  VAR slot: LONGCARD; c: INTEGER;
+  VAR ch: CHAR; res: ReadResults;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  LOOP
-    c := __M2Chan.Get(slot);
-    IF c < 0 THEN
-      __M2Chan.SetResult(slot, endOfInput);
-      RETURN
-    ELSIF c = 10 THEN
-      __M2Chan.SetResult(slot, allRight);
-      RETURN
-    ELSIF c = 13 THEN
-      IF __M2Chan.Peek(slot) = 10 THEN
-        __M2Chan.Drop(slot)
-      END;
-      __M2Chan.SetResult(slot, allRight);
-      RETURN
-    END
+  IOChan.Look(cid, ch, res);
+  WHILE res = allRight DO
+    IOChan.SkipLook(cid, ch, res)
+  END;
+  IF res = endOfLine THEN
+    IOChan.Skip(cid)
   END
 END SkipLine;
 
 PROCEDURE ReadString(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
-  VAR
-    slot: LONGCARD;
-    i, cap: CARDINAL;
-    c: INTEGER;
+  VAR got, cap: CARDINAL;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  i := 0;
   cap := HIGH(s) + 1;
-  LOOP
-    IF i >= cap THEN EXIT END;
-    c := __M2Chan.Peek(slot);
-    IF (c < 0) OR IsEOL(c) THEN EXIT END;
-    __M2Chan.Drop(slot);
-    s[i] := CHR(c);
-    INC(i)
+  IOChan.TextRead(cid, ADR(s[0]), cap, got);
+  IF got < cap THEN
+    s[got] := 0C
   END;
-  IF i < cap THEN
-    s[i] := 0C
-  END;
-  IF i > 0 THEN
-    __M2Chan.SetResult(slot, allRight)
-  ELSIF __M2Chan.Peek(slot) < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput)
-  ELSE
-    __M2Chan.SetResult(slot, endOfLine)
+  IF got > 0 THEN
+    IOChan.SetReadResult(cid, allRight)
   END
 END ReadString;
 
 PROCEDURE ReadRestLine(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
-  VAR slot: LONGCARD; c: INTEGER;
+  VAR ch: CHAR; res, saved: ReadResults;
 BEGIN
-  slot := CAST(LONGCARD, cid);
   ReadString(cid, s);
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c < 0) OR IsEOL(c) THEN EXIT END;
-    __M2Chan.Drop(slot)
+  saved := IOChan.ReadResult(cid);
+  IF saved = allRight THEN
+    IOChan.Look(cid, ch, res);
+    WHILE res = allRight DO
+      IOChan.SkipLook(cid, ch, res)
+    END;
+    IOChan.SetReadResult(cid, allRight)
   END
 END ReadRestLine;
 
-PROCEDURE IsTokenSpace(c: INTEGER): BOOLEAN;
+PROCEDURE IsTokenSpace(ch: CHAR): BOOLEAN;
 BEGIN
-  RETURN (c = 32) OR (c = 9) OR (c = 11) OR (c = 12)
+  RETURN (ch = ' ') OR (ch = 11C) OR (ch = 13C) OR (ch = 14C)
 END IsTokenSpace;
 
 PROCEDURE ReadToken(cid: IOChan.ChanId; VAR s: ARRAY OF CHAR);
   VAR
-    slot: LONGCARD;
+    ch: CHAR;
+    res: ReadResults;
     i, cap: CARDINAL;
-    c: INTEGER;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF IsTokenSpace(c) THEN
-      __M2Chan.Drop(slot)
-    ELSE
-      EXIT
-    END
+  IOChan.Look(cid, ch, res);
+  WHILE (res = allRight) & IsTokenSpace(ch) DO
+    IOChan.SkipLook(cid, ch, res)
   END;
   i := 0;
   cap := HIGH(s) + 1;
-  IF c < 0 THEN
+  IF res # allRight THEN
     s[0] := 0C;
-    __M2Chan.SetResult(slot, endOfInput);
-    RETURN
-  ELSIF IsEOL(c) THEN
-    s[0] := 0C;
-    __M2Chan.SetResult(slot, endOfLine);
+    IOChan.SetReadResult(cid, res);
     RETURN
   END;
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c < 0) OR IsEOL(c) OR IsTokenSpace(c) THEN EXIT END;
-    __M2Chan.Drop(slot);
+  WHILE (res = allRight) & ~IsTokenSpace(ch) DO
     IF i < cap THEN
-      s[i] := CHR(c);
+      s[i] := ch;
       INC(i)
-    END
+    END;
+    IOChan.SkipLook(cid, ch, res)
   END;
   IF i < cap THEN
     s[i] := 0C
   END;
-  __M2Chan.SetResult(slot, allRight)
+  IOChan.SetReadResult(cid, allRight)
 END ReadToken;
 
 PROCEDURE WriteChar(cid: IOChan.ChanId; ch: CHAR);
 BEGIN
-  __M2Chan.PutByte(CAST(LONGCARD, cid), VAL(INTEGER, ORD(ch)))
+  IOChan.TextWrite(cid, ADR(ch), 1)
 END WriteChar;
 
 PROCEDURE WriteLn(cid: IOChan.ChanId);
 BEGIN
-  __M2Chan.PutByte(CAST(LONGCARD, cid), 10)
+  IOChan.WriteLn(cid)
 END WriteLn;
 
 PROCEDURE WriteString(cid: IOChan.ChanId; s: ARRAY OF CHAR);
-  VAR slot: LONGCARD; i: CARDINAL;
+  VAR n: CARDINAL;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  FOR i := 0 TO HIGH(s) DO
-    IF s[i] = 0C THEN RETURN END;
-    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(s[i])))
+  n := LENGTH(s);
+  IF n > 0 THEN
+    IOChan.TextWrite(cid, ADR(s[0]), n)
   END
 END WriteString;
 
@@ -1106,46 +1683,37 @@ END WholeIO.
 
 pub(super) const WHOLEIO_IMP: &str = "
 IMPLEMENTATION MODULE WholeIO;
-FROM SYSTEM IMPORT CAST;
+FROM SYSTEM IMPORT ADR;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, __M2Chan;
+IMPORT IOChan;
 
-PROCEDURE SkipSpaces(slot: LONGCARD): INTEGER;
-  VAR c: INTEGER;
+PROCEDURE SkipSpaces(cid: IOChan.ChanId; VAR ch: CHAR; VAR res: ReadResults);
 BEGIN
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c = 32) OR (c = 9) THEN
-      __M2Chan.Drop(slot)
-    ELSE
-      RETURN c
-    END
+  IOChan.Look(cid, ch, res);
+  WHILE (res = allRight) & ((ch = ' ') OR (ch = 11C)) DO
+    IOChan.SkipLook(cid, ch, res)
   END
 END SkipSpaces;
 
 PROCEDURE ReadInt(cid: IOChan.ChanId; VAR int: INTEGER);
   VAR
-    slot: LONGCARD;
-    c: INTEGER;
+    ch: CHAR;
+    res: ReadResults;
     neg, overflow: BOOLEAN;
     digits: CARDINAL;
     acc, limit, d: LONGINT;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  c := SkipSpaces(slot);
-  IF c < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput);
-    RETURN
-  ELSIF (c = 10) OR (c = 13) THEN
-    __M2Chan.SetResult(slot, endOfLine);
+  SkipSpaces(cid, ch, res);
+  IF res # allRight THEN
+    IOChan.SetReadResult(cid, res);
     RETURN
   END;
   neg := FALSE;
-  IF c = 45 THEN
+  IF ch = '-' THEN
     neg := TRUE;
-    __M2Chan.Drop(slot)
-  ELSIF c = 43 THEN
-    __M2Chan.Drop(slot)
+    IOChan.SkipLook(cid, ch, res)
+  ELSIF ch = '+' THEN
+    IOChan.SkipLook(cid, ch, res)
   END;
   acc := 0;
   digits := 0;
@@ -1155,107 +1723,112 @@ BEGIN
   ELSE
     limit := 2147483647
   END;
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c < 48) OR (c > 57) THEN EXIT END;
-    __M2Chan.Drop(slot);
+  WHILE (res = allRight) & (ch >= '0') & (ch <= '9') DO
     INC(digits);
-    d := VAL(LONGINT, c - 48);
+    d := VAL(LONGINT, ORD(ch) - 48);
     IF acc > (limit - d) DIV 10 THEN
       overflow := TRUE
     ELSE
       acc := acc * 10 + d
-    END
+    END;
+    IOChan.SkipLook(cid, ch, res)
   END;
   IF digits = 0 THEN
-    __M2Chan.SetResult(slot, wrongFormat)
+    IOChan.SetReadResult(cid, wrongFormat)
   ELSIF overflow THEN
-    __M2Chan.SetResult(slot, outOfRange)
+    IOChan.SetReadResult(cid, outOfRange)
   ELSE
     IF neg THEN
       int := VAL(INTEGER, -acc)
     ELSE
       int := VAL(INTEGER, acc)
     END;
-    __M2Chan.SetResult(slot, allRight)
+    IOChan.SetReadResult(cid, allRight)
   END
 END ReadInt;
 
 PROCEDURE ReadCard(cid: IOChan.ChanId; VAR card: CARDINAL);
   VAR
-    slot: LONGCARD;
-    c: INTEGER;
+    ch: CHAR;
+    res: ReadResults;
     overflow: BOOLEAN;
     digits: CARDINAL;
     acc, limit, d: LONGCARD;
 BEGIN
-  slot := CAST(LONGCARD, cid);
-  c := SkipSpaces(slot);
-  IF c < 0 THEN
-    __M2Chan.SetResult(slot, endOfInput);
-    RETURN
-  ELSIF (c = 10) OR (c = 13) THEN
-    __M2Chan.SetResult(slot, endOfLine);
+  SkipSpaces(cid, ch, res);
+  IF res # allRight THEN
+    IOChan.SetReadResult(cid, res);
     RETURN
   END;
   acc := 0;
   digits := 0;
   overflow := FALSE;
   limit := 4294967295;
-  LOOP
-    c := __M2Chan.Peek(slot);
-    IF (c < 48) OR (c > 57) THEN EXIT END;
-    __M2Chan.Drop(slot);
+  WHILE (res = allRight) & (ch >= '0') & (ch <= '9') DO
     INC(digits);
-    d := VAL(LONGCARD, c - 48);
+    d := VAL(LONGCARD, ORD(ch) - 48);
     IF acc > (limit - d) DIV 10 THEN
       overflow := TRUE
     ELSE
       acc := acc * 10 + d
-    END
+    END;
+    IOChan.SkipLook(cid, ch, res)
   END;
   IF digits = 0 THEN
-    __M2Chan.SetResult(slot, wrongFormat)
+    IOChan.SetReadResult(cid, wrongFormat)
   ELSIF overflow THEN
-    __M2Chan.SetResult(slot, outOfRange)
+    IOChan.SetReadResult(cid, outOfRange)
   ELSE
     card := VAL(CARDINAL, acc);
-    __M2Chan.SetResult(slot, allRight)
+    IOChan.SetReadResult(cid, allRight)
   END
 END ReadCard;
 
-PROCEDURE WriteUnsigned(slot: LONGCARD; val: LONGCARD; width: CARDINAL; neg: BOOLEAN);
+PROCEDURE WriteSpaces(cid: IOChan.ChanId; n: CARDINAL);
+  VAR sp: ARRAY [0..15] OF CHAR; chunk: CARDINAL;
+BEGIN
+  sp := '                ';
+  WHILE n > 0 DO
+    IF n > 16 THEN chunk := 16 ELSE chunk := n END;
+    IOChan.TextWrite(cid, ADR(sp[0]), chunk);
+    DEC(n, chunk)
+  END
+END WriteSpaces;
+
+PROCEDURE WriteUnsigned(cid: IOChan.ChanId; val: LONGCARD; width: CARDINAL; neg: BOOLEAN);
   VAR
-    buf: ARRAY [0..31] OF CHAR;
-    len, total, i: CARDINAL;
+    rev: ARRAY [0..31] OF CHAR;
+    out: ARRAY [0..32] OF CHAR;
+    len, outLen, i: CARDINAL;
     d: LONGCARD;
 BEGIN
   len := 0;
   IF val = 0 THEN
-    buf[0] := '0';
+    rev[0] := '0';
     len := 1
   ELSE
     WHILE val > 0 DO
       d := val MOD 10;
-      buf[len] := CHR(48 + VAL(CARDINAL, d));
+      rev[len] := CHR(48 + VAL(CARDINAL, d));
       INC(len);
       val := val DIV 10
     END
   END;
-  total := len;
-  IF neg THEN INC(total) END;
-  WHILE total < width DO
-    __M2Chan.PutByte(slot, 32);
-    INC(total)
-  END;
+  outLen := 0;
   IF neg THEN
-    __M2Chan.PutByte(slot, 45)
+    out[0] := '-';
+    outLen := 1
   END;
   i := len;
   WHILE i > 0 DO
     DEC(i);
-    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(buf[i])))
-  END
+    out[outLen] := rev[i];
+    INC(outLen)
+  END;
+  IF outLen < width THEN
+    WriteSpaces(cid, width - outLen)
+  END;
+  IOChan.TextWrite(cid, ADR(out[0]), outLen)
 END WriteUnsigned;
 
 PROCEDURE WriteInt(cid: IOChan.ChanId; int: INTEGER; width: CARDINAL);
@@ -1263,15 +1836,15 @@ PROCEDURE WriteInt(cid: IOChan.ChanId; int: INTEGER; width: CARDINAL);
 BEGIN
   v := VAL(LONGINT, int);
   IF v < 0 THEN
-    WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, -v), width, TRUE)
+    WriteUnsigned(cid, VAL(LONGCARD, -v), width, TRUE)
   ELSE
-    WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, v), width, FALSE)
+    WriteUnsigned(cid, VAL(LONGCARD, v), width, FALSE)
   END
 END WriteInt;
 
 PROCEDURE WriteCard(cid: IOChan.ChanId; card: CARDINAL; width: CARDINAL);
 BEGIN
-  WriteUnsigned(CAST(LONGCARD, cid), VAL(LONGCARD, card), width, FALSE)
+  WriteUnsigned(cid, VAL(LONGCARD, card), width, FALSE)
 END WriteCard;
 
 END WholeIO.
@@ -1289,9 +1862,9 @@ END RawIO.
 
 pub(super) const RAWIO_IMP: &str = "
 IMPLEMENTATION MODULE RawIO;
-FROM SYSTEM IMPORT ADR, CAST, LOC;
+FROM SYSTEM IMPORT ADR, LOC;
 FROM IOConsts IMPORT ReadResults;
-IMPORT IOChan, __M2Chan;
+IMPORT IOChan;
 
 PROCEDURE Read(cid: IOChan.ChanId; VAR to: ARRAY OF LOC);
   VAR got, want: CARDINAL;
@@ -1299,7 +1872,7 @@ BEGIN
   want := HIGH(to) + 1;
   IOChan.RawRead(cid, ADR(to[0]), want, got);
   IF (got > 0) & (got < want) THEN
-    __M2Chan.SetResult(CAST(LONGCARD, cid), wrongFormat)
+    IOChan.SetReadResult(cid, wrongFormat)
   END
 END Read;
 

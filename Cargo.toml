@@ -166,6 +166,14 @@ hashbrown = { version = "0.17", default-features = false, features = ["default-h
 # `--no-default-features` (no_std) build working unchanged.
 libm = { version = "0.2", default-features = false }
 
+# The shipped binary: fat LTO over one codegen unit. `release` keeps Cargo's
+# defaults, since the test and validation builds use it and one codegen unit
+# would serialize code generation in every test binary.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 [lints.rust]
 # Keep the unused lints at their default `warn` level in the shipped
 # manifest. CI and the pre-push hook run `-D warnings` (RUSTFLAGS +

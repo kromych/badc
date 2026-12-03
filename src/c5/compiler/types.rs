@@ -105,6 +105,17 @@ pub(crate) fn plain_char_ty(signed: bool) -> i64 {
     if signed { ty } else { ty | UNSIGNED_BIT }
 }
 
+/// Whether `ty` is plain `char` ([`PLAIN_CHAR_BIT`]).
+pub(crate) fn is_plain_char_ty(ty: i64) -> bool {
+    ty & PLAIN_CHAR_BIT != 0
+}
+
+/// `ty` with the markers of `of` that tell types of one band apart: its
+/// signedness, plain `char` and `void`.
+pub(crate) fn with_identity_markers_of(ty: i64, of: i64) -> i64 {
+    ty | (of & (UNSIGNED_BIT | VOID_BIT | PLAIN_CHAR_BIT))
+}
+
 /// High-bit flag marking an enumerated type (C99 6.7.2.2). The tag keeps
 /// the band and bits of the integer type the enum's definition chose, which
 /// loads, stores, promotions and conversions read, and carries the enum's

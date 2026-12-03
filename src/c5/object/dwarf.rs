@@ -391,7 +391,7 @@ pub(super) fn base_key_for_leaf(
         // C99 6.2.5p15: three types; plain `char` is named as spelled at
         // the target's signedness.
         BaseTypeKey {
-            name: if leaf_tag & types::PLAIN_CHAR_BIT != 0 {
+            name: if types::is_plain_char_ty(leaf_tag) {
                 "char"
             } else if unsigned {
                 "unsigned char"

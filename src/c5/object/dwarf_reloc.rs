@@ -2206,9 +2206,7 @@ impl TypeKey {
 
 /// Split a c5 type tag into its catalog key.
 fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
-    use crate::c5::compiler::types::{
-        Derivation, PLAIN_CHAR_BIT, UNSIGNED_BIT, VOID_BIT, derivation_of,
-    };
+    use crate::c5::compiler::types::{Derivation, derivation_of, with_identity_markers_of};
     let (from, depth) = derivation_of(type_tag)?;
     let depth = depth as u8;
     let leaf = match from {
@@ -2218,7 +2216,7 @@ fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
     // The signedness, plain-char and void markers ride the leaf so the
     // three character types get distinct DIEs and `void *` stays
     // distinguishable from `unsigned char *`.
-    let leaf = leaf | (type_tag & (UNSIGNED_BIT | VOID_BIT | PLAIN_CHAR_BIT));
+    let leaf = with_identity_markers_of(leaf, type_tag);
     Some(TypeKey::Scalar { leaf, depth })
 }
 

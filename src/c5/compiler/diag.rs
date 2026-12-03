@@ -154,8 +154,11 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
 fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
-    use super::types::{ENUM_BIT, ptr_depth_of, struct_id_of};
-    if sign_blind(a) != sign_blind(b) || a & ENUM_BIT != 0 || ptr_depth_of(a) != 1 {
+    use super::types::{ptr_depth_of, struct_id_of};
+    if sign_blind(a) != sign_blind(b)
+        || super::types::enum_id_of(a).is_some()
+        || ptr_depth_of(a) != 1
+    {
         return false;
     }
     let pointee = remove_ptr_level(strip_unsigned(a));

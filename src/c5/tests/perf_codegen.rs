@@ -1647,7 +1647,7 @@ fn a_signed_char_binding_is_told_from_one_without_a_prototype() {
 #[test]
 fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     use crate::c5::codegen::return_rides_low_word;
-    use crate::c5::compiler::types::{PLAIN_CHAR_BIT, UNSIGNED_BIT, void_ty};
+    use crate::c5::compiler::types::{unsigned_ty, void_ty};
     use crate::c5::token::Ty;
     let targets = [
         Target::LinuxX64,
@@ -1657,12 +1657,12 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
     ];
     for target in targets {
         assert!(return_rides_low_word(
-            Ty::Char as i64 | PLAIN_CHAR_BIT,
+            crate::c5::compiler::types::plain_char_ty(true),
             target
         ));
         for ty in [Ty::Bool, Ty::Char, Ty::Short, Ty::Int] {
             assert!(return_rides_low_word(ty as i64, target), "{ty:?}");
-            assert!(return_rides_low_word(ty as i64 | UNSIGNED_BIT, target));
+            assert!(return_rides_low_word(unsigned_ty(ty as i64), target));
             assert!(!return_rides_low_word(
                 crate::c5::compiler::types::add_ptr_level(ty as i64),
                 target
@@ -1674,7 +1674,7 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
         let long = target.is_windows();
         assert_eq!(return_rides_low_word(Ty::Long as i64, target), long);
         assert_eq!(
-            return_rides_low_word(Ty::Long as i64 | UNSIGNED_BIT, target),
+            return_rides_low_word(unsigned_ty(Ty::Long as i64), target),
             long
         );
         assert!(!return_rides_low_word(void_ty(), target));

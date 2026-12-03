@@ -1047,6 +1047,9 @@ impl TypeTable {
     /// Deterministic, cross-TU ABI-stable 64-bit non-zero `typeid` derived from the
     /// canonical qualified type name.
     pub fn stable_typeid(&self, id: TypeId) -> u64 {
+        if id == TypeId::VOID {
+            return 0;
+        }
         fnv1a_64_nonzero(self.type_name(id).as_bytes())
     }
 

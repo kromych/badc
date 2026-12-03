@@ -31,6 +31,22 @@ impl Analyzer {
                 TypeId::INT
             }
             ExprKind::Ident(name) => {
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .cloned()
+                {
+                    return self.with_caller_context(
+                        binding.eval_mod,
+                        binding.caller_scope_depth,
+                        binding.caller_ret_depth,
+                        binding.caller_owner_depth,
+                        |this| this.resolve_type_or_expr_type(&binding.expr),
+                    );
+                }
                 if let Some(&tid) = self
                     .ct_type_env
                     .get(name)
@@ -159,6 +175,22 @@ impl Analyzer {
             ExprKind::StringLit(b) | ExprKind::BytesLit(b) => Some(ConstVal::String(b.clone())),
             ExprKind::Null => Some(ConstVal::Null),
             ExprKind::Ident(name) => {
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .cloned()
+                {
+                    return self.with_caller_context(
+                        binding.eval_mod,
+                        binding.caller_scope_depth,
+                        binding.caller_ret_depth,
+                        binding.caller_owner_depth,
+                        |this| this.eval_const_expr(&binding.expr),
+                    );
+                }
                 if let Some(cv) = self.ct_var_env.get(name) {
                     return Some(cv.clone());
                 }
@@ -197,6 +229,9 @@ impl Analyzer {
                     }
                     if let Some(fid) = self.lookup_fault_qualified(&prefix, leaf) {
                         return Some(ConstVal::Fault(fid.0));
+                    }
+                    if let Some((_, tid)) = self.lookup_type_qualified_with_mod(&prefix, leaf) {
+                        return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
                     }
                 }
                 None
@@ -494,8 +529,24 @@ impl Analyzer {
         use crate::c3c::ast::{FnBody, MacroParamKind};
         let mut new_vars = Vec::new();
         let mut new_types = Vec::new();
+        let mut expr_frame: alloc::collections::BTreeMap<String, super::MacroExprBinding> =
+            alloc::collections::BTreeMap::new();
+        let caller_scope_depth = self.scopes.len();
+        let caller_ret_depth = self.macro_ret_stack.len();
+        let caller_owner_depth = self.macro_owner_stack.len();
+        let caller_mod = self.cur_mod.clone();
         let mut arg_i = 0usize;
         for mp in &mdecl.params {
+            if mp.is_vararg_typed {
+                let mut items = Vec::new();
+                while arg_i < args.len() {
+                    let v = self.eval_const_expr(&args[arg_i].value)?;
+                    items.push(v);
+                    arg_i += 1;
+                }
+                new_vars.push((mp.name.clone(), ConstVal::List(items)));
+                continue;
+            }
             match mp.kind {
                 MacroParamKind::CtType => {
                     let a = args.get(arg_i)?;
@@ -503,13 +554,58 @@ impl Analyzer {
                     let tid = self.resolve_type_or_expr_type(&a.value);
                     new_types.push((mp.name.clone(), tid));
                 }
-                MacroParamKind::CtValue | MacroParamKind::Normal | MacroParamKind::Expr => {
+                MacroParamKind::Expr => {
+                    if let Some(a) = args.get(arg_i) {
+                        arg_i += 1;
+                        expr_frame.insert(
+                            mp.name.clone(),
+                            super::MacroExprBinding {
+                                expr: a.value.clone(),
+                                caller_scope_depth,
+                                caller_ret_depth,
+                                caller_owner_depth,
+                                eval_mod: caller_mod.clone(),
+                            },
+                        );
+                    } else if let Some(ref def) = mp.default {
+                        expr_frame.insert(
+                            mp.name.clone(),
+                            super::MacroExprBinding {
+                                expr: def.clone(),
+                                caller_scope_depth: 0,
+                                caller_ret_depth,
+                                caller_owner_depth,
+                                eval_mod: String::from(mmod),
+                            },
+                        );
+                    }
+                }
+                MacroParamKind::CtValue | MacroParamKind::Normal => {
                     let val = if let Some(a) = args.get(arg_i) {
                         arg_i += 1;
-                        self.eval_const_expr(&a.value)?
+                        let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
+                        let pty = mp.ty.as_ref().map(|t| self.resolve_type(t));
+                        self.cur_mod = saved_m;
+                        if let (Some(pt), ExprKind::Ident(vn)) = (pty, &a.value.kind)
+                            && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
+                        {
+                            ev
+                        } else {
+                            self.eval_const_expr(&a.value)?
+                        }
                     } else {
                         let def = mp.default.as_ref()?;
-                        self.eval_const_expr(def)?
+                        let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
+                        let pty = mp.ty.as_ref().map(|t| self.resolve_type(t));
+                        let v = if let (Some(pt), ExprKind::Ident(vn)) = (pty, &def.kind)
+                            && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
+                        {
+                            Some(ev)
+                        } else {
+                            self.eval_const_expr(def)
+                        };
+                        self.cur_mod = saved_m;
+                        v?
                     };
                     new_vars.push((mp.name.clone(), val));
                 }
@@ -519,6 +615,10 @@ impl Analyzer {
         let saved_mod = core::mem::replace(&mut self.cur_mod, String::from(mmod));
         let saved_vars = self.ct_var_env.clone();
         let saved_types = self.ct_type_env.clone();
+        let pushed_exprs = !expr_frame.is_empty();
+        if pushed_exprs {
+            self.macro_expr_frames.push(expr_frame);
+        }
         self.macro_depth += 1;
         for (k, v) in new_vars {
             self.ct_var_env.insert(k, v);
@@ -530,9 +630,9 @@ impl Analyzer {
             let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
             self.macro_va_frames.push(super::MacroVaFrame {
                 args: va_exprs,
-                caller_scope_depth: self.scopes.len(),
-                caller_ret_depth: self.macro_ret_stack.len(),
-                caller_owner_depth: self.macro_owner_stack.len(),
+                caller_scope_depth,
+                caller_ret_depth,
+                caller_owner_depth,
                 caller_mod: saved_mod.clone(),
             });
             true
@@ -545,6 +645,9 @@ impl Analyzer {
         };
         if pushed_va {
             self.macro_va_frames.pop();
+        }
+        if pushed_exprs {
+            self.macro_expr_frames.pop();
         }
         self.macro_depth -= 1;
         self.ct_var_env = saved_vars;
@@ -564,11 +667,28 @@ impl Analyzer {
                     }
                 }
                 StmtKind::VarDecl(vd) => {
-                    if let Some(ref init) = vd.init
-                        && let Some(cv) = self.eval_const_expr(init)
-                    {
-                        self.ct_var_env.insert(vd.name.clone(), cv);
+                    if let Some(ref init) = vd.init {
+                        if let Some(cv) = self.eval_const_expr(init) {
+                            self.ct_var_env.insert(vd.name.clone(), cv);
+                        }
+                    } else if vd.name.starts_with('$') {
+                        let zero = if let Some(ref ty_ast) = vd.ty {
+                            let tid = self.resolve_type(ty_ast);
+                            let u = self.types.underlying_repr(tid);
+                            match self.types.get(u).kind {
+                                TypeKind::Bool => ConstVal::Bool(false),
+                                TypeKind::Float { .. } => ConstVal::Float(0.0),
+                                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                                _ => ConstVal::Int(0),
+                            }
+                        } else {
+                            ConstVal::Int(0)
+                        };
+                        self.ct_var_env.insert(vd.name.clone(), zero);
                     }
+                }
+                StmtKind::Expr(e) => {
+                    self.exec_ct_step(e);
                 }
                 StmtKind::CtIf {
                     cond,
@@ -883,7 +1003,8 @@ impl Analyzer {
         key_expr: &Expr,
     ) -> Option<ConstVal> {
         let key = self.eval_const_str_name(key_expr)?;
-        for attr in attrs {
+        let expanded = self.expand_attrs(attrs);
+        for attr in &expanded {
             if attr.name != "tag" {
                 continue;
             }
@@ -957,7 +1078,22 @@ impl Analyzer {
         match prop {
             "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
             "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
-            "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
+            "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
+            "params" => match &self.types.get(unw).kind {
+                TypeKind::FnPtr { params, .. } => Some(ConstVal::List(
+                    params
+                        .iter()
+                        .map(|&p| ConstVal::Typeid(self.types.stable_typeid(p)))
+                        .collect(),
+                )),
+                _ => None,
+            },
+            "returns" => match &self.types.get(unw).kind {
+                TypeKind::FnPtr { ret, .. } => {
+                    Some(ConstVal::Typeid(self.types.stable_typeid(*ret)))
+                }
+                _ => None,
+            },
             "parent" | "parentof" => {
                 let parent = self.types.direct_inline_parent(tid).unwrap_or(TypeId::VOID);
                 Some(ConstVal::Typeid(self.types.stable_typeid(parent)))
@@ -1256,7 +1392,33 @@ impl Analyzer {
                 return self.ct_var_env.contains_key(n) || self.ct_type_env.contains_key(n);
             }
             if n.starts_with('#') {
-                // Evaluate hygienic `#expr` in caller scope via speculative check below.
+                // Follow hygienic `#expr` bindings across macro frames; an untyped `InitList`
+                // (e.g. `alloc::new(alloc, T, { .a = 1 })`) is defined even without a target type.
+                let mut cur_name = n.as_str();
+                let mut frame_limit = self.macro_expr_frames.len();
+                let mut found_binding = false;
+                while frame_limit > 0 {
+                    let Some(idx) = (0..frame_limit)
+                        .rev()
+                        .find(|&i| self.macro_expr_frames[i].contains_key(cur_name))
+                    else {
+                        break;
+                    };
+                    found_binding = true;
+                    let bound_expr = &self.macro_expr_frames[idx][cur_name].expr;
+                    match &bound_expr.kind {
+                        ExprKind::InitList(_) => return true,
+                        ExprKind::Ident(next) if next.starts_with('#') => {
+                            cur_name = next.as_str();
+                            frame_limit = idx;
+                        }
+                        _ => break,
+                    }
+                }
+                if !found_binding {
+                    return false;
+                }
+                // Otherwise evaluate hygienic `#expr` in caller scope via speculative check below.
             } else {
                 return self.lookup_scope(n).is_some()
                     || self.lookup_const_in_scope(n).is_some()
@@ -1555,6 +1717,14 @@ impl Analyzer {
                         .unwrap_or_else(|| self.const_default_type(&cv));
                     return Some((ty, cv));
                 }
+                if let Some(cv) = self.generic_const_env.get(name).cloned() {
+                    let ty = self
+                        .generic_const_types
+                        .get(name)
+                        .copied()
+                        .unwrap_or_else(|| self.const_default_type(&cv));
+                    return Some((ty, cv));
+                }
                 if let Some((ty, cv)) = self.lookup_const_in_scope(name) {
                     return Some((ty, cv));
                 }
@@ -1603,13 +1773,50 @@ impl Analyzer {
                 };
                 Some((rty, cv))
             }
-            ExprKind::Field { base, name } if name == "kind" => {
-                let cv = self.eval_const_field(base, name)?;
-                let tk_ty = self
-                    .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
-                    .map(|(_, t)| t)
-                    .unwrap_or(TypeId::INT);
-                Some((tk_ty, cv))
+            ExprKind::Field { base, name } => {
+                if name == "kind" {
+                    let cv = self.eval_const_field(base, name)?;
+                    let tk_ty = self
+                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
+                        .map(|(_, t)| t)
+                        .unwrap_or(TypeId::INT);
+                    return Some((tk_ty, cv));
+                }
+                if let Some(enum_tid) = match &base.kind {
+                    ExprKind::Ident(tname) => self.lookup_type_in_scope(tname),
+                    ExprKind::Path { segments, .. } if segments.len() >= 2 => {
+                        let prefix = segments[..segments.len() - 1].join("::");
+                        self.lookup_type_qualified_with_mod(&prefix, segments.last().unwrap())
+                            .map(|(_, t)| t)
+                    }
+                    _ => None,
+                } && matches!(self.types.get(enum_tid).kind, TypeKind::Enum(_))
+                    && let Some(cv) = self.lookup_enum_variant_const(enum_tid, name)
+                {
+                    return Some((enum_tid, cv));
+                }
+                let v = self.eval_const_expr(expr)?;
+                Some((self.const_default_type(&v), v))
+            }
+            ExprKind::Call { callee, .. } => {
+                let cv = self.eval_const_expr(expr)?;
+                if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, expr.span)
+                    && let Some(ref ret_te) = mdecl.ret
+                {
+                    let eff_mod = if mmod == "__prelude__" {
+                        self.prelude_macro_origin
+                            .get(&mdecl.name)
+                            .cloned()
+                            .unwrap_or(mmod)
+                    } else {
+                        mmod
+                    };
+                    let saved = core::mem::replace(&mut self.cur_mod, eff_mod);
+                    let rty = self.resolve_type(ret_te);
+                    self.cur_mod = saved;
+                    return Some((rty, cv));
+                }
+                Some((self.const_default_type(&cv), cv))
             }
             ExprKind::StringLit(b) => Some((TypeId::STRING, ConstVal::String(b.clone()))),
             ExprKind::BytesLit(b) => {
@@ -1869,6 +2076,43 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        let field_lookup = match &arg.kind {
+            ExprKind::Field { base, name } => {
+                let err_mark = self.errors.len();
+                let base_ty = self.resolve_type_or_expr_type(base);
+                self.errors.truncate(err_mark);
+                Some((base_ty, name.as_str()))
+            }
+            ExprKind::TypeProp { ty, prop: fname } => {
+                let err_mark = self.errors.len();
+                let base_ty = self.resolve_type(ty);
+                self.errors.truncate(err_mark);
+                Some((base_ty, fname.as_str()))
+            }
+            _ => None,
+        };
+        if let Some((base_ty, name)) = field_lookup {
+            let owner = self.types.ptr_elem(base_ty).unwrap_or(base_ty);
+            if let Some((offset, fty, _)) = self.types.lookup_field(owner, name) {
+                match prop {
+                    "offset" => return Some(ConstVal::Uint(u128::from(offset))),
+                    "name" | "nameof" => return Some(ConstVal::String(name.as_bytes().to_vec())),
+                    "qname" => {
+                        let q = format!("{}.{}", self.types.type_name(owner), name);
+                        return Some(ConstVal::String(q.into_bytes()));
+                    }
+                    "size" | "sizeof" => {
+                        return Some(ConstVal::Uint(u128::from(self.types.size_of(fty))));
+                    }
+                    "alignment" | "alignof" => {
+                        return Some(ConstVal::Uint(u128::from(self.types.align_of(fty))));
+                    }
+                    "type" => return Some(ConstVal::Typeid(self.types.stable_typeid(fty))),
+                    "is_optional" => return Some(ConstVal::Bool(self.types.is_optional(fty))),
+                    _ => return self.eval_type_prop_const(fty, prop),
+                }
+            }
+        }
         match prop {
             "is_const" => {
                 let err_mark = self.errors.len();
@@ -1892,7 +2136,11 @@ impl Analyzer {
                 let err_mark = self.errors.len();
                 let tid = self.resolve_type_or_expr_type(arg);
                 self.errors.truncate(err_mark);
-                let tid = self.types.unwrap_optional(tid);
+                let tid = if prop == "kind" {
+                    tid
+                } else {
+                    self.types.unwrap_optional(tid)
+                };
                 self.eval_type_prop_const(tid, prop)
             }
         }
@@ -2004,7 +2252,7 @@ impl Analyzer {
                     .to_vec(),
             ),
             (TypeKind::Ptr(_), ConstVal::Null) => Some(alloc::vec![0u8; 8]),
-            (_, ConstVal::Bytes(b)) => {
+            (_, ConstVal::Bytes(b) | ConstVal::String(b)) => {
                 let mut out = alloc::vec![0u8; sz];
                 let n = b.len().min(sz);
                 out[..n].copy_from_slice(&b[..n]);
@@ -2710,10 +2958,19 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
+        let suffix = format!("::{prefix}");
+        if let Some((orig, _)) = self.generic_inst_origin.get(&self.cur_mod)
+            && (orig == prefix || orig.ends_with(&suffix))
+            && let Some(v) = self
+                .modules
+                .get(&self.cur_mod)
+                .and_then(|m| m.consts.get(name))
+        {
+            return Some((self.cur_mod.clone(), v.clone()));
+        }
         if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name)) {
             return Some((String::from(prefix), v.clone()));
         }
-        let suffix = format!("::{prefix}");
         let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {

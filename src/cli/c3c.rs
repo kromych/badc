@@ -331,6 +331,127 @@ fn is_freestanding_only_stdlib_path(path: &Path) -> bool {
         .any(|c| matches!(c.as_os_str().to_str(), Some("_nolibc" | "_compiler_rt")))
 }
 
+/// Fast scan of `module <path>` declarations in a `.c3`/`.c3i` file so stdlib
+/// module discovery resolves multi-file modules, renamed directories (`threads/`
+/// -> `std::thread`), and non-`std::` root modules (`libc`, `libc::os`).
+fn scan_file_module_headers(src: &str) -> Vec<String> {
+    let mut mods = Vec::new();
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut line_start = true;
+    while i < n {
+        let b = bytes[i];
+        if b == b'\n' {
+            line_start = true;
+            i += 1;
+            continue;
+        }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        // Line comment
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'/' {
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Nestable block comment `/* ... */`
+        if b == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1u32;
+            while i + 1 < n && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Doc comment `<* ... *>`
+        if b == b'<' && i + 1 < n && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < n {
+                if bytes[i] == b'*' && bytes[i + 1] == b'>' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if line_start
+            && src[i..].starts_with("module")
+            && bytes.get(i + 6).is_some_and(|c| c.is_ascii_whitespace())
+        {
+            let mut j = i + 6;
+            while j < n && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let start = j;
+            while j < n
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b':')
+            {
+                j += 1;
+            }
+            if j > start {
+                let m = &src[start..j];
+                if !mods.iter().any(|existing| existing == m) {
+                    mods.push(m.to_string());
+                }
+            }
+            i = j;
+            line_start = false;
+            continue;
+        }
+        line_start = false;
+        i += 1;
+    }
+    mods
+}
+
+fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut index: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for f in collect_files_in_dir(std_dir, true, &["c3", "c3i"]) {
+        if !freestanding && is_freestanding_only_stdlib_path(&f) {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let mods = scan_file_module_headers(&src);
+        if mods.is_empty() {
+            let def = default_module_name(&f.to_string_lossy());
+            index.entry(def).or_default().push(f);
+        } else {
+            for m in mods {
+                index.entry(m).or_default().push(f.clone());
+            }
+        }
+    }
+    index
+}
+
+fn lookup_stdlib_index(index: &BTreeMap<String, Vec<PathBuf>>, mod_path: &str) -> Vec<PathBuf> {
+    let mut out = BTreeSet::new();
+    let prefix = format!("{mod_path}::");
+    for (k, files) in index {
+        if k == mod_path || k.starts_with(&prefix) {
+            for f in files {
+                out.insert(f.clone());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
 fn resolve_stdlib_dir(raw: &str) -> (PathBuf, bool) {
     let p = PathBuf::from(raw);
     let sub = p.join("std");
@@ -449,6 +570,9 @@ fn compile_c3_sources(
     let use_bundled_stdlib = !cli.front.c3_no_stdlib && stdlib_dir.is_none();
 
     // Recursively discover imported `.c3` / `.c3i` files from search dirs and `--c3-stdlib`.
+    let stdlib_index = stdlib_dir
+        .as_deref()
+        .map(|sd| build_stdlib_index(sd, cli.freestanding));
     let search_dirs = collect_search_dirs(cli, c3_sources, extra_search_dirs);
     let mut queue: VecDeque<String> = VecDeque::new();
     if stdlib_dir.is_some() && !cli.front.c3_no_stdlib {
@@ -460,16 +584,35 @@ fn compile_c3_sources(
         }
     }
     let mut queued: BTreeSet<String> = queue.iter().cloned().collect();
-    while let Some(mod_path) = queue.pop_front() {
-        if defined_mods.contains(&mod_path) {
-            continue;
+    let enqueue_parents = |m: &str, queued: &mut BTreeSet<String>, queue: &mut VecDeque<String>| {
+        let mut cur = m;
+        while let Some((parent, _)) = cur.rsplit_once("::") {
+            if parent.is_empty() || parent == "std" {
+                break;
+            }
+            let ps = parent.to_string();
+            if queued.insert(ps.clone()) {
+                queue.push_back(ps);
+            }
+            cur = parent;
         }
-        let found_files = find_module_files(
-            &mod_path,
-            &search_dirs,
-            stdlib_dir.as_deref(),
-            cli.freestanding,
-        );
+    };
+    for m in &defined_mods {
+        enqueue_parents(m, &mut queued, &mut queue);
+    }
+    while let Some(mod_path) = queue.pop_front() {
+        let mut found_files = Vec::new();
+        if let Some(ref idx) = stdlib_index {
+            found_files = lookup_stdlib_index(idx, &mod_path);
+        }
+        if found_files.is_empty() && !defined_mods.contains(&mod_path) {
+            found_files = find_module_files(
+                &mod_path,
+                &search_dirs,
+                stdlib_dir.as_deref(),
+                cli.freestanding,
+            );
+        }
         if !found_files.is_empty() {
             for found in found_files {
                 let canon = std::fs::canonicalize(&found).unwrap_or_else(|_| found.clone());
@@ -482,6 +625,7 @@ fn compile_c3_sources(
                     lu.unit.external_only = true;
                 }
                 for m in unit_defined_modules(&lu.unit) {
+                    enqueue_parents(&m, &mut queued, &mut queue);
                     defined_mods.insert(m);
                 }
                 for imp in collect_unit_imports(&lu.unit.file) {

@@ -137,7 +137,52 @@ impl Analyzer {
                 let hay = self.eval_const_string(args.first()?)?;
                 let from = self.eval_const_string(args.get(1)?)?;
                 let to = self.eval_const_string(args.get(2)?)?;
-                return Some(ConstVal::String(hay.replace(&from, &to).into_bytes()));
+                let limit =
+                    args.get(3)
+                        .and_then(|e| self.eval_const_expr(e))
+                        .and_then(|cv| match cv {
+                            ConstVal::Int(n) if n > 0 => Some(n as usize),
+                            ConstVal::Uint(n) if n > 0 => Some(n as usize),
+                            _ => None,
+                        });
+                let out = if let Some(n) = limit {
+                    hay.replacen(&from, &to, n)
+                } else {
+                    hay.replace(&from, &to)
+                };
+                return Some(ConstVal::String(out.into_bytes()));
+            }
+            "wstr16" => {
+                let s = self.eval_const_string(args.first()?)?;
+                let nul = args
+                    .get(1)
+                    .and_then(|e| self.eval_const_expr(e))
+                    .map(|cv| super::const_is_truthy(&cv))
+                    .unwrap_or(true);
+                let mut units: Vec<ConstVal> = s
+                    .encode_utf16()
+                    .map(|u| ConstVal::Uint(u128::from(u)))
+                    .collect();
+                if nul {
+                    units.push(ConstVal::Uint(0));
+                }
+                return Some(ConstVal::List(units));
+            }
+            "wstr32" => {
+                let s = self.eval_const_string(args.first()?)?;
+                let nul = args
+                    .get(1)
+                    .and_then(|e| self.eval_const_expr(e))
+                    .map(|cv| super::const_is_truthy(&cv))
+                    .unwrap_or(true);
+                let mut units: Vec<ConstVal> = s
+                    .chars()
+                    .map(|c| ConstVal::Uint(u128::from(c as u32)))
+                    .collect();
+                if nul {
+                    units.push(ConstVal::Uint(0));
+                }
+                return Some(ConstVal::List(units));
             }
             "sprintf" => {
                 let fmt = self.eval_const_string(args.first()?)?;
@@ -166,7 +211,7 @@ impl Analyzer {
         None
     }
 
-    fn eval_const_string(&mut self, expr: &Expr) -> Option<String> {
+    pub(crate) fn eval_const_string(&mut self, expr: &Expr) -> Option<String> {
         match self.eval_const_expr(expr)? {
             ConstVal::String(b) | ConstVal::Bytes(b) => String::from_utf8(b).ok(),
             _ => None,
@@ -206,25 +251,41 @@ impl Analyzer {
             name,
             "AUTHORS" | "AUTHOR_EMAILS" | "TEST_NAMES" | "BENCHMARK_NAMES"
         ) {
-            let ty = self.types.make_slice(TypeId::STRING);
-            return self.empty_slice_expr(TypeId::STRING, ty, span);
+            let sty = self
+                .lookup_type_qualified_with_mod("std::core::string", "String")
+                .map(|(_, t)| t)
+                .or_else(|| self.lookup_type_in_scope("String"))
+                .unwrap_or(TypeId::STRING);
+            let ty = self.types.make_slice(sty);
+            return self.empty_slice_expr(sty, ty, span);
         }
         if matches!(name, "TEST_FNS" | "BENCHMARK_FNS") {
-            let fn_ty = self.types.make_fn_ptr(TypeId::VOID, Vec::new(), false);
+            let fn_ty = self
+                .lookup_type_in_scope(if name == "TEST_FNS" {
+                    "TestFn"
+                } else {
+                    "BenchmarkFn"
+                })
+                .unwrap_or_else(|| self.types.make_fn_ptr(TypeId::VOID, Vec::new(), false));
             let ty = self.types.make_slice(fn_ty);
             return self.empty_slice_expr(fn_ty, ty, span);
         }
         if name == "PANIC_FN" {
-            let fn_ty = self.types.make_fn_ptr(
-                TypeId::VOID,
-                alloc::vec![
-                    TypeId::CHAR_PTR,
-                    TypeId::CHAR_PTR,
-                    TypeId::CHAR_PTR,
-                    TypeId::UINT,
-                ],
-                false,
-            );
+            let fn_ty = self
+                .lookup_type_qualified_with_mod("std::core::builtin", "PanicFn")
+                .map(|(_, t)| t)
+                .or_else(|| self.lookup_type_in_scope("PanicFn"))
+                .unwrap_or_else(|| {
+                    let sty = self
+                        .lookup_type_in_scope("String")
+                        .unwrap_or(TypeId::STRING);
+                    let any_sl = self.types.make_slice(TypeId::ANY);
+                    self.types.make_fn_ptr(
+                        TypeId::VOID,
+                        alloc::vec![sty, sty, sty, TypeId::INT, sty, any_sl],
+                        false,
+                    )
+                });
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Null),
                 ty: fn_ty,
@@ -238,7 +299,12 @@ impl Analyzer {
                 .first()
                 .and_then(|e| self.eval_const_string(e))
                 .unwrap_or_default();
-            let units: Vec<TypedExpr> = s
+            let nul = args
+                .get(1)
+                .and_then(|e| self.eval_const_expr(e))
+                .map(|cv| super::const_is_truthy(&cv))
+                .unwrap_or(true);
+            let mut units: Vec<TypedExpr> = s
                 .encode_utf16()
                 .map(|u| TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Uint(u128::from(u))),
@@ -246,6 +312,13 @@ impl Analyzer {
                     span,
                 })
                 .collect();
+            if nul {
+                units.push(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                    ty: TypeId::USHORT,
+                    span,
+                });
+            }
             let ty = self.types.make_array(TypeId::USHORT, units.len() as u64);
             return TypedExpr {
                 kind: TypedExprKind::ArrayLit(units),
@@ -258,7 +331,12 @@ impl Analyzer {
                 .first()
                 .and_then(|e| self.eval_const_string(e))
                 .unwrap_or_default();
-            let units: Vec<TypedExpr> = s
+            let nul = args
+                .get(1)
+                .and_then(|e| self.eval_const_expr(e))
+                .map(|cv| super::const_is_truthy(&cv))
+                .unwrap_or(true);
+            let mut units: Vec<TypedExpr> = s
                 .chars()
                 .map(|c| TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Uint(u128::from(c as u32))),
@@ -266,6 +344,13 @@ impl Analyzer {
                     span,
                 })
                 .collect();
+            if nul {
+                units.push(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                    ty: TypeId::UINT,
+                    span,
+                });
+            }
             let ty = self.types.make_array(TypeId::UINT, units.len() as u64);
             return TypedExpr {
                 kind: TypedExprKind::ArrayLit(units),

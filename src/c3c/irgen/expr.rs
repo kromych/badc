@@ -701,6 +701,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             } => {
                 self.emit_typeid_names(args, dst);
             }
+            TypedExprKind::Builtin {
+                kind: C3Builtin::FaultDescription,
+                args,
+            } => {
+                self.emit_fault_description(args, dst);
+            }
             TypedExprKind::Binary { op, lhs, rhs } if self.m.typed.types.is_vector(ty) => {
                 self.emit_vector_binary(*op, lhs, rhs, ty, dst);
             }
@@ -1068,6 +1074,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         if self.m.runtime_checks
             && let Some(limit) = bound
+            && limit > 0
         {
             let lim = self.b.imm(limit as i64);
             let ok = self.b.binop(BinOp::Ult, idx, lim);
@@ -2627,6 +2634,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else if let Some(desc) =
                     c3_param_agg_desc(&self.m.typed.types, self.m.target, expected_ty)
                 {
+                    // Snapshot lvalue aggregates before later arguments can mutate them.
+                    if i + 1 < args.len()
+                        && matches!(
+                            a.kind,
+                            TypedExprKind::Local(_)
+                                | TypedExprKind::Global(_)
+                                | TypedExprKind::Deref(_)
+                                | TypedExprKind::Field { .. }
+                                | TypedExprKind::Index { .. }
+                        )
+                    {
+                        let sz = self.m.typed.types.size_of(expected_ty) as i64;
+                        let al = self.m.typed.types.align_of(expected_ty).max(1) as i64;
+                        let cslot = self.b.alloc_synthetic_struct(sz.max(1), al);
+                        let cdst = self.b.local_addr(cslot);
+                        if sz > 0 {
+                            self.b.mcpy(cdst, addr, sz, al as u32);
+                        }
+                        addr = cdst;
+                    }
                     let d_idx = self.b.intern_agg_desc(desc);
                     if arg_aggs.len() <= arg_pos {
                         arg_aggs.resize(arg_pos + 1, None);

@@ -50,10 +50,60 @@ impl Analyzer {
         let checked = self.check_expr(init_expr, Some(gty));
         let coerced = self.coerce_expr(checked, gty);
         self.in_global_init = prev_ginit;
+        let locals = core::mem::take(&mut self.cur_locals);
+        if locals.is_empty()
+            && let Some(static_init) = self.try_extract_static_global_reloc(&coerced)
+        {
+            self.global_inits[gid.0 as usize] = Some(static_init);
+            return;
+        }
         self.global_inits[gid.0 as usize] = Some(GlobalInit::RuntimeExpr {
             expr: coerced,
-            locals: core::mem::take(&mut self.cur_locals),
+            locals,
         });
+    }
+
+    fn try_extract_static_global_reloc(&self, expr: &TypedExpr) -> Option<GlobalInit> {
+        let extract_gaddr = |e: &TypedExpr| -> Option<(GlobalId, i64)> {
+            let mut cur = e;
+            loop {
+                match &cur.kind {
+                    TypedExprKind::Cast { expr: sub, .. } => cur = sub,
+                    TypedExprKind::AddrOf(inner) => match &inner.kind {
+                        TypedExprKind::Global(tgid) => {
+                            let g = &self.globals[tgid.0 as usize];
+                            if !g.is_tlocal && !g.is_extern {
+                                return Some((*tgid, 0));
+                            }
+                            return None;
+                        }
+                        _ => return None,
+                    },
+                    TypedExprKind::Const(ConstVal::GlobalAddr { gid, offset }) => {
+                        let tgid = GlobalId(*gid);
+                        let g = &self.globals[tgid.0 as usize];
+                        if !g.is_tlocal && !g.is_extern {
+                            return Some((tgid, *offset));
+                        }
+                        return None;
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        if let Some((target, offset)) = extract_gaddr(expr) {
+            return Some(GlobalInit::GlobalAddr { target, offset });
+        }
+        if let TypedExprKind::AnyMake { ptr, typeid } = &expr.kind
+            && let TypedExprKind::Const(ConstVal::Typeid(tid)) = typeid.kind
+            && let Some((target, 0)) = extract_gaddr(ptr)
+        {
+            return Some(GlobalInit::AnyGlobal {
+                target,
+                typeid: tid,
+            });
+        }
+        None
     }
 
     pub(crate) fn check_fn_body(&mut self, mname: &str, fid: FnId, decl: &FnDecl) {
@@ -112,6 +162,26 @@ impl Analyzer {
                     for c in &ensures {
                         body.push(self.check_contract_assert(c));
                     }
+                } else if matches!(
+                    expr.kind,
+                    crate::c3c::ast::ExprKind::Call {
+                        trailing_body: Some(_),
+                        ..
+                    }
+                ) {
+                    let checked = self.check_expr(expr, Some(sig.ret));
+                    if checked.ty == TypeId::VOID {
+                        body.push(TypedStmt {
+                            span: expr.span,
+                            kind: TypedStmtKind::Expr(checked),
+                        });
+                    } else {
+                        let coerced = self.coerce_expr(checked, sig.ret);
+                        body.push(TypedStmt {
+                            span: expr.span,
+                            kind: TypedStmtKind::Return(Some(coerced)),
+                        });
+                    }
                 } else {
                     body.push(self.check_return_stmt(Some(expr), expr.span));
                 }
@@ -129,6 +199,7 @@ impl Analyzer {
             ret: sig.ret,
             is_exported: sig.is_exported,
             is_external_linkage: sig.is_external_linkage,
+            is_stdlib: sig.is_stdlib,
             is_noreturn: sig.is_noreturn,
             is_test: sig.is_test,
             source_file: self.cur_unit_idx as u32,
@@ -196,14 +267,35 @@ impl Analyzer {
         self.opt_local_from_expr(expr)
     }
 
-    fn try_target_opt_local(&self, cond: &IfCond) -> Option<(LocalId, TypeId)> {
-        let IfCond::Expr(e) = cond else {
-            return None;
-        };
-        let crate::c3c::ast::ExprKind::Try(sub) = &e.kind else {
-            return None;
-        };
-        self.opt_local_from_expr(sub)
+    pub(crate) fn collect_try_opt_locals(
+        &self,
+        expr: &crate::c3c::ast::Expr,
+        out: &mut Vec<(LocalId, TypeId)>,
+    ) {
+        match &expr.kind {
+            crate::c3c::ast::ExprKind::Try(sub) => {
+                if let Some(pair) = self.opt_local_from_expr(sub) {
+                    out.push(pair);
+                }
+            }
+            crate::c3c::ast::ExprKind::Binary {
+                op: BinaryOp::LogAnd,
+                lhs,
+                rhs,
+            } => {
+                self.collect_try_opt_locals(lhs, out);
+                self.collect_try_opt_locals(rhs, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn try_target_opt_locals(&self, cond: &IfCond) -> Vec<(LocalId, TypeId)> {
+        let mut out = Vec::new();
+        if let IfCond::Expr(e) = cond {
+            self.collect_try_opt_locals(e, &mut out);
+        }
+        out
     }
 
     fn opt_local_from_expr(&self, expr: &crate::c3c::ast::Expr) -> Option<(LocalId, TypeId)> {
@@ -220,13 +312,19 @@ impl Analyzer {
         }
     }
 
-    fn stmt_always_exits(&self, stmt: &TypedStmt, ignore_break_label: Option<u32>) -> bool {
+    pub(crate) fn stmt_always_exits(
+        &self,
+        stmt: &TypedStmt,
+        ignore_break_label: Option<u32>,
+    ) -> bool {
         match &stmt.kind {
             TypedStmtKind::Return(_)
             | TypedStmtKind::Continue(_)
             | TypedStmtKind::Nextcase { .. }
             | TypedStmtKind::Trap => true,
-            TypedStmtKind::Break(lbl) => ignore_break_label != Some(*lbl),
+            TypedStmtKind::Break(lbl) | TypedStmtKind::BreakCatch(lbl) => {
+                ignore_break_label != Some(*lbl)
+            }
             TypedStmtKind::Expr(e) => match &e.kind {
                 TypedExprKind::Call {
                     callee:
@@ -675,6 +773,44 @@ impl Analyzer {
             // Compile-time value variable: `var $x = ...;`, `typeid[] $types = {};`, `sz $i = 0;`
             if let Some(ref init_e) = vd.init {
                 let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
+                if let Some(dt) = declared_ty
+                    && let Some((elem_ty, arr_len)) = self
+                        .types
+                        .array_info(dt)
+                        .or_else(|| self.types.vector_info(dt))
+                    && let crate::c3c::ast::ExprKind::InitList(elems) = &init_e.kind
+                    && elems
+                        .iter()
+                        .all(|el| el.designator.is_none() && !el.is_splat)
+                {
+                    let mut items = Vec::with_capacity(arr_len as usize);
+                    let mut ok = true;
+                    for el in elems {
+                        if let Some(cv) = self.eval_const_expr(&el.value) {
+                            items.push(cv);
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if ok && (items.len() as u64) <= arr_len {
+                        let u = self.types.underlying_repr(elem_ty);
+                        let zero = match self.types.get(u).kind {
+                            TypeKind::Bool => ConstVal::Bool(false),
+                            TypeKind::Float { .. } => ConstVal::Float(0.0),
+                            TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                            _ => ConstVal::Int(0),
+                        };
+                        items.resize(arr_len as usize, zero);
+                        self.ct_var_env
+                            .insert(vd.name.clone(), ConstVal::List(items));
+                        self.ct_var_types.insert(vd.name.clone(), dt);
+                        return TypedStmt {
+                            kind: TypedStmtKind::Nop,
+                            span: vd.span,
+                        };
+                    }
+                }
                 if let Some((eval_ty, val)) = self.eval_const_typed(init_e) {
                     let final_ty = declared_ty.unwrap_or(eval_ty);
                     self.ct_var_env.insert(vd.name.clone(), val);
@@ -864,6 +1000,7 @@ impl Analyzer {
             is_extern: false,
             is_exported: false,
             is_external_linkage: false,
+            is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
         });
         self.global_inits.push(Some(const_init));
         self.scopes
@@ -884,6 +1021,7 @@ impl Analyzer {
                 is_extern: false,
                 is_exported: false,
                 is_external_linkage: false,
+                is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
             });
             self.global_inits.push(Some(GlobalInit::Zero));
 
@@ -1237,7 +1375,7 @@ impl Analyzer {
         else_br: Option<&Stmt>,
         span: Span,
     ) -> TypedStmt {
-        let try_narrow = self.try_target_opt_local(cond);
+        let try_narrows = self.try_target_opt_locals(cond);
         let catch_narrow = self.catch_target_opt_local(cond);
         self.scopes.push(BTreeMap::new());
         let cond_expr = match cond {
@@ -1317,7 +1455,7 @@ impl Analyzer {
             lid
         });
         let before_if = self.unwrapped_opt_locals.clone();
-        if let Some((lid, inner)) = try_narrow {
+        for &(lid, inner) in &try_narrows {
             self.unwrapped_opt_locals.insert(lid, inner);
         }
         let then_s = self.check_stmt(then_br);
@@ -1345,11 +1483,12 @@ impl Analyzer {
             && (else_s.is_none() || after_else.contains_key(&lid))
         {
             merged.insert(lid, inner);
-        } else if let Some((lid, inner)) = try_narrow
-            && else_exits
-            && after_then.contains_key(&lid)
-        {
-            merged.insert(lid, inner);
+        } else if !try_narrows.is_empty() && else_exits {
+            for &(lid, inner) in &try_narrows {
+                if after_then.contains_key(&lid) {
+                    merged.insert(lid, inner);
+                }
+            }
         }
         self.unwrapped_opt_locals = merged;
         if label_id.is_some() {
@@ -1625,7 +1764,15 @@ impl Analyzer {
         span: Span,
     ) -> TypedStmt {
         self.scopes.push(BTreeMap::new());
-        let coll = self.check_expr(collection, None);
+        let declared_elem_ty = elem_ty_expr.map(|te| self.resolve_type(te));
+        let coll_expected = if let crate::c3c::ast::ExprKind::InitList(ref elems) = collection.kind
+            && let Some(et) = declared_elem_ty
+        {
+            Some(self.types.make_array(et, elems.len() as u64))
+        } else {
+            None
+        };
+        let coll = self.check_expr(collection, coll_expected);
         let coll_ty = coll.ty;
         // For fixed arrays / operator containers that are lvalues, store a pointer instead of
         // copying so `foreach (&x : arr)` mutates in place and `@operator(&[])` takes `&self`.
@@ -1667,9 +1814,8 @@ impl Analyzer {
             span,
         };
 
-        let (coll_elem_ty, len_expr, access) =
+        let (coll_elem_ty, len_expr, access, op_idx_ty) =
             self.foreach_collection_info(coll_local, stored_ty, elem_by_ref, span);
-        let declared_elem_ty = elem_ty_expr.map(|te| self.resolve_type(te));
 
         let len_local = self.alloc_local(String::from("__fe_len"), TypeId::USZ, false);
         let init_len = TypedStmt {
@@ -1765,17 +1911,31 @@ impl Analyzer {
             let ity = idx_ty_opt
                 .as_ref()
                 .map(|t| self.resolve_type(t))
+                .or(op_idx_ty)
                 .unwrap_or(TypeId::USZ);
             let user_idx = self.alloc_local(idx_name.clone(), ity, false);
             self.bind_local(idx_name.clone(), user_idx);
-            let val = self.coerce_expr(
+            let raw_idx = TypedExpr {
+                kind: TypedExprKind::Local(idx_local),
+                ty: TypeId::USZ,
+                span,
+            };
+            let val = if matches!(
+                self.types.get(self.types.unwrap_distinct(ity)).kind,
+                crate::c3c::types::TypeKind::Enum(_)
+            ) {
                 TypedExpr {
-                    kind: TypedExprKind::Local(idx_local),
-                    ty: TypeId::USZ,
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(raw_idx),
+                        from: TypeId::USZ,
+                        to: ity,
+                    },
+                    ty: ity,
                     span,
-                },
-                ity,
-            );
+                }
+            } else {
+                self.coerce_expr(raw_idx, ity)
+            };
             body_prefix.push(TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: user_idx,
@@ -1790,6 +1950,19 @@ impl Analyzer {
             kind: TypedExprKind::Local(idx_local),
             ty: TypeId::USZ,
             span,
+        };
+        let op_idx_arg = if let Some(ety) = op_idx_ty {
+            TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(idx_ref.clone()),
+                    from: TypeId::USZ,
+                    to: ety,
+                },
+                ty: ety,
+                span,
+            }
+        } else {
+            idx_ref.clone()
         };
         let (bind_ty, bind_init) = match access {
             ForeachAccess::Ptr(base_ptr_expr) => {
@@ -1824,7 +1997,7 @@ impl Analyzer {
             }
             ForeachAccess::OpIndexRef(coll_obj, ref_fid) => {
                 let ptr_call =
-                    self.build_operator_call(ref_fid, coll_obj, alloc::vec![idx_ref], span);
+                    self.build_operator_call(ref_fid, coll_obj, alloc::vec![op_idx_arg], span);
                 if elem_by_ref {
                     let target_pty = match declared_elem_ty {
                         Some(dt) if self.types.is_ptr(dt) => dt,
@@ -1844,7 +2017,7 @@ impl Analyzer {
             }
             ForeachAccess::OpIndex(coll_obj, idx_fid) => {
                 let elem_val =
-                    self.build_operator_call(idx_fid, coll_obj, alloc::vec![idx_ref], span);
+                    self.build_operator_call(idx_fid, coll_obj, alloc::vec![op_idx_arg], span);
                 let target_ty = declared_elem_ty.unwrap_or(coll_elem_ty);
                 (target_ty, self.coerce_expr(elem_val, target_ty))
             }
@@ -1915,7 +2088,7 @@ impl Analyzer {
         coll_ty: TypeId,
         elem_by_ref: bool,
         span: Span,
-    ) -> (TypeId, TypedExpr, ForeachAccess) {
+    ) -> (TypeId, TypedExpr, ForeachAccess, Option<TypeId>) {
         let local_expr = TypedExpr {
             kind: TypedExprKind::Local(coll_local),
             ty: coll_ty,
@@ -1947,7 +2120,7 @@ impl Analyzer {
                 ty: pty,
                 span,
             };
-            return (elem, len, ForeachAccess::Ptr(ptr));
+            return (elem, len, ForeachAccess::Ptr(ptr), None);
         }
         if let Some((elem, n)) = self
             .types
@@ -1977,7 +2150,7 @@ impl Analyzer {
                     span,
                 }
             };
-            return (elem, len, ForeachAccess::Ptr(ptr));
+            return (elem, len, ForeachAccess::Ptr(ptr), None);
         }
         // User container implementing `@operator(len)` + `@operator(&[])` / `@operator([])`
         if let Some(len_fid) = self.find_operator(eff_ty, crate::c3c::sema::OperatorKind::Len) {
@@ -1995,6 +2168,16 @@ impl Analyzer {
                     self.build_operator_call(len_fid, eff_expr.clone(), Vec::new(), span);
                 let len = self.coerce_expr(len_call, TypeId::USZ);
                 let op_ret = self.fn_sigs[op_fid.0 as usize].ret;
+                let op_idx_ty = self.fn_sigs[op_fid.0 as usize]
+                    .params
+                    .get(1)
+                    .map(|p| p.ty)
+                    .filter(|&t| {
+                        matches!(
+                            self.types.get(self.types.unwrap_distinct(t)).kind,
+                            crate::c3c::types::TypeKind::Enum(_)
+                        )
+                    });
                 let elem = if is_ref_op {
                     self.types.ptr_elem(op_ret).unwrap_or(op_ret)
                 } else {
@@ -2005,7 +2188,7 @@ impl Analyzer {
                 } else {
                     ForeachAccess::OpIndex(eff_expr, op_fid)
                 };
-                return (elem, len, acc);
+                return (elem, len, acc, op_idx_ty);
             }
         }
         // Struct with `.entries` pointer and `.size` / `.len` (e.g. `List{T}`)
@@ -2037,7 +2220,7 @@ impl Analyzer {
                 ty: e_ty,
                 span,
             };
-            return (elem, len, ForeachAccess::Ptr(ptr));
+            return (elem, len, ForeachAccess::Ptr(ptr), None);
         }
         self.err(
             span,
@@ -2058,6 +2241,7 @@ impl Analyzer {
                 ty: TypeId::VOID_PTR,
                 span,
             }),
+            None,
         )
     }
 

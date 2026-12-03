@@ -75,6 +75,15 @@ pub enum TopDecl {
         msg: Expr,
         span: Span,
     },
+    AttrDef(AttrDefDecl),
+}
+
+#[derive(Debug, Clone)]
+pub struct AttrDefDecl {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Vec<Attribute>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +153,8 @@ pub struct MacroParam {
     pub name: String,
     pub kind: MacroParamKind,
     pub is_vararg_typed: bool,
+    pub is_kw_only: bool,
+    pub is_optional_ellipsis: bool,
     pub default: Option<Expr>,
     pub span: Span,
 }
@@ -153,7 +164,8 @@ pub struct Param {
     pub ty: Option<TypeExpr>,
     pub name: Option<String>,
     pub is_ref: bool,
-    pub is_vararg_typed: bool, // `Type... args`
+    pub is_vararg_typed: bool,   // `Type... args` or `args...`
+    pub is_vararg_untyped: bool, // untyped `args...` (always boxes by value into `any`)
     pub default: Option<Expr>,
     pub span: Span,
 }
@@ -182,12 +194,14 @@ pub enum StructMember {
         is_union: bool,
         name: Option<String>,
         members: Vec<StructMember>,
+        attrs: Vec<Attribute>,
         span: Span,
     },
     BitstructInline {
         name: Option<String>,
         backing: TypeExpr,
         fields: Vec<BitstructField>,
+        attrs: Vec<Attribute>,
         span: Span,
     },
 }

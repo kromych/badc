@@ -2,6 +2,7 @@
 
 mod abi;
 mod builtins;
+mod dce;
 mod dwarf;
 mod expr;
 mod float16;
@@ -94,6 +95,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) target: Target,
     pub(crate) runtime_checks: bool,
     pub(crate) test_mode: bool,
+    pub(crate) reachable: dce::ReachableSet,
     pub(crate) debug_sources: Vec<(String, LineMap)>,
     pub(crate) primary_source_idx: usize,
     pub(crate) data: Vec<u8>,
@@ -128,6 +130,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) iface_head_ptr_slot: Option<i64>,
     pub(crate) iface_tramp_pcs: BTreeMap<FnId, usize>,
     pub(crate) type_meta_table: Option<(i64, usize, i64)>,
+    pub(crate) fault_desc_table: Option<(i64, usize, i64)>,
     pub(crate) entry_pc: usize,
     pub(crate) dwarf: dwarf::DwarfBuilder,
     pub(crate) variables: Vec<VariableInfo>,
@@ -136,11 +139,13 @@ pub(crate) struct ModuleIrGen<'a> {
 impl<'a> ModuleIrGen<'a> {
     fn new(typed: &'a TypedProgram, target: Target, opts: LowerOptions) -> Self {
         let dwarf = dwarf::DwarfBuilder::from_types(&typed.types);
+        let reachable = dce::ReachableSet::compute(typed, opts.test_mode);
         Self {
             typed,
             target,
             runtime_checks: opts.runtime_checks,
             test_mode: opts.test_mode,
+            reachable,
             debug_sources: opts.debug_sources,
             primary_source_idx: opts.primary_source_idx,
             data: alloc::vec![0u8; crate::c5::layout::DATA_GUARD],
@@ -175,6 +180,7 @@ impl<'a> ModuleIrGen<'a> {
             iface_head_ptr_slot: None,
             iface_tramp_pcs: BTreeMap::new(),
             type_meta_table: None,
+            fault_desc_table: None,
             entry_pc: 0,
             dwarf,
             variables: Vec::new(),
@@ -336,8 +342,50 @@ impl<'a> ModuleIrGen<'a> {
         info
     }
 
+    pub(crate) fn ensure_fault_desc_table(&mut self) -> (i64, usize, i64) {
+        if let Some(info) = self.fault_desc_table {
+            return info;
+        }
+        let count = self.typed.faults.len();
+        let mut table_buf = Vec::with_capacity((count + 1) * 24);
+        let mut str_relocs: Vec<(usize, i64)> = Vec::with_capacity(count + 1);
+        for i in 0..count {
+            let tag = self.fault_ids[i];
+            let q = self.typed.faults[i].qualified.clone();
+            let soff = self.intern_bytes(q.as_bytes(), true);
+            table_buf.extend_from_slice(&tag.to_le_bytes());
+            table_buf.extend_from_slice(&(soff as u64).to_le_bytes());
+            table_buf.extend_from_slice(&(q.len() as u64).to_le_bytes());
+            str_relocs.push((i, soff));
+        }
+        let fallback_str = b"<fault>";
+        let foff = self.intern_bytes(fallback_str, true);
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&(foff as u64).to_le_bytes());
+        table_buf.extend_from_slice(&(fallback_str.len() as u64).to_le_bytes());
+        str_relocs.push((count, foff));
+
+        let table_off = self.alloc_data(&table_buf, 8, false);
+        for (idx, soff) in str_relocs {
+            self.data_relocs.push(DataReloc {
+                data_offset: (table_off + (idx * 24) as i64 + 8) as u64,
+                target_offset: soff as u64,
+                target_anchor: soff as u64,
+                target_sym: None,
+            });
+        }
+        let default_off = table_off + (count * 24) as i64;
+        let info = (table_off, count, default_off);
+        self.fault_desc_table = Some(info);
+        info
+    }
+
     fn layout_globals(&mut self) {
+        let mut pending_relocs: Vec<(bool, i64, GlobalId, i64)> = Vec::new();
         for g in &self.typed.globals {
+            if !self.reachable.globals.contains(&g.id) {
+                continue;
+            }
             let i = g.id.0 as usize;
             if g.is_extern {
                 let sym_idx = self.symbols.len() as u32;
@@ -381,6 +429,19 @@ impl<'a> ModuleIrGen<'a> {
                             target_anchor: str_off as u64,
                             target_sym: None,
                         });
+                    }
+                    Some(GlobalInit::GlobalAddr { target, offset }) => {
+                        let init_bytes = alloc::vec![0u8; sz.max(8)];
+                        self.tls_data.extend_from_slice(&init_bytes);
+                        self.tls_init_size = self.tls_data.len();
+                        pending_relocs.push((true, off, *target, *offset));
+                    }
+                    Some(GlobalInit::AnyGlobal { target, typeid }) => {
+                        let mut buf = alloc::vec![0u8; sz.max(16)];
+                        buf[8..16].copy_from_slice(&typeid.to_le_bytes());
+                        self.tls_data.extend_from_slice(&buf);
+                        self.tls_init_size = self.tls_data.len();
+                        pending_relocs.push((true, off, *target, 0));
                     }
                     _ => {
                         let init_bytes = alloc::vec![0u8; sz];
@@ -438,6 +499,19 @@ impl<'a> ModuleIrGen<'a> {
                     });
                     slice_off
                 }
+                Some(GlobalInit::GlobalAddr { target, offset }) => {
+                    let buf = alloc::vec![0u8; sz.max(8)];
+                    let slot = self.alloc_data(&buf, al.max(8), g.is_const);
+                    pending_relocs.push((false, slot, *target, *offset));
+                    slot
+                }
+                Some(GlobalInit::AnyGlobal { target, typeid }) => {
+                    let mut buf = alloc::vec![0u8; sz.max(16)];
+                    buf[8..16].copy_from_slice(&typeid.to_le_bytes());
+                    let slot = self.alloc_data(&buf, al.max(8), g.is_const);
+                    pending_relocs.push((false, slot, *target, 0));
+                    slot
+                }
                 _ => {
                     let buf = alloc::vec![0u8; sz];
                     self.alloc_data(&buf, al, false)
@@ -469,11 +543,35 @@ impl<'a> ModuleIrGen<'a> {
                 self.exported_objects.push(g.link_name.clone());
             }
         }
+
+        for (is_tls, slot_off, target, addend) in pending_relocs {
+            let Some(target_off) = self.global_offsets[target.0 as usize] else {
+                continue;
+            };
+            let abs_target = (target_off + addend) as u64;
+            let reloc = DataReloc {
+                data_offset: slot_off as u64,
+                target_offset: abs_target,
+                target_anchor: target_off as u64,
+                target_sym: None,
+            };
+            let s = slot_off as usize;
+            if is_tls {
+                self.tls_data[s..s + 8].copy_from_slice(&abs_target.to_le_bytes());
+                self.tls_data_relocs.push(reloc);
+            } else {
+                self.data[s..s + 8].copy_from_slice(&abs_target.to_le_bytes());
+                self.data_relocs.push(reloc);
+            }
+        }
     }
 
     fn predeclare_symbols(&mut self) {
-        // Assign ent_pcs and ABIs to every C3 function.
+        // Assign ent_pcs and ABIs to every reachable C3 function.
         for f in &self.typed.fns {
+            if !self.reachable.fns.contains(&f.id) {
+                continue;
+            }
             let pc = self.alloc_ent_pc();
             self.fn_ent_pcs.insert(f.id, pc);
             let params: Vec<TypeId> = f
@@ -522,8 +620,11 @@ impl<'a> ModuleIrGen<'a> {
             }
         }
 
-        // Predeclare extern functions (either known libc/libm binding or external object symbol).
+        // Predeclare reachable extern functions (known libc/libm binding or external object symbol).
         for ef in &self.typed.extern_fns {
+            if !self.reachable.extern_fns.contains(&ef.id) {
+                continue;
+            }
             let abi = compute_abi_sig(&self.typed.types, self.target, &ef.params, ef.ret);
             self.fn_abis.insert(ef.id, abi);
             if is_known_libc_fn(self.target, &ef.link_name) || is_known_libm_fn(&ef.link_name) {
@@ -621,6 +722,9 @@ impl<'a> ModuleIrGen<'a> {
 
     fn lower_all_fns(&mut self) {
         for f in self.typed.fns.clone() {
+            if !self.reachable.fns.contains(&f.id) {
+                continue;
+            }
             self.lower_fn(&f);
         }
     }
@@ -701,6 +805,7 @@ impl<'a> ModuleIrGen<'a> {
             .typed
             .globals
             .iter()
+            .filter(|g| self.reachable.globals.contains(&g.id))
             .filter_map(|g| match &g.init {
                 Some(GlobalInit::RuntimeExpr { expr, locals }) => {
                     Some((g.id, g.ty, expr.clone(), locals.clone()))
@@ -742,6 +847,7 @@ impl<'a> ModuleIrGen<'a> {
                 ret: TypeId::VOID,
                 is_exported: false,
                 is_external_linkage: false,
+                is_stdlib: false,
                 is_noreturn: false,
                 is_test: false,
                 source_file: 0,
@@ -905,6 +1011,7 @@ impl<'a> ModuleIrGen<'a> {
             ret: f.ret,
             is_exported: false,
             is_external_linkage: false,
+            is_stdlib: false,
             is_noreturn: false,
             is_test: false,
             source_file: 0,
@@ -1279,7 +1386,7 @@ impl<'a> ModuleIrGen<'a> {
             .typed
             .fns
             .iter()
-            .filter(|f| f.is_test && f.params.is_empty())
+            .filter(|f| f.is_test && f.params.is_empty() && self.reachable.fns.contains(&f.id))
             .map(|f| (f.id, f.name.clone(), f.ret))
             .collect();
 
@@ -1933,6 +2040,145 @@ pub(crate) fn is_known_libc_fn(target: Target, name: &str) -> bool {
                 | "realpath"
                 | "fileno"
                 | "fdopen"
+                | "stat64"
+                | "fstat64"
+                | "lstat64"
+                | "timegm"
+                | "gmtime_r"
+                | "localtime_r"
+                | "tzset"
+                | "arc4random"
+                | "arc4random_buf"
+                | "getentropy"
+                | "__error"
+                | "__errno_location"
+                | "posix_spawn"
+                | "posix_spawnp"
+                | "posix_spawn_file_actions_init"
+                | "posix_spawn_file_actions_destroy"
+                | "posix_spawn_file_actions_addclose"
+                | "posix_spawn_file_actions_adddup2"
+                | "posix_spawn_file_actions_addopen"
+                | "posix_spawnattr_init"
+                | "posix_spawnattr_destroy"
+                | "posix_spawnattr_setflags"
+                | "sched_yield"
+                | "getaddrinfo"
+                | "freeaddrinfo"
+                | "gai_strerror"
+                | "getnameinfo"
+                | "getsockname"
+                | "getpeername"
+                | "inet_ntop"
+                | "inet_pton"
+                | "htons"
+                | "htonl"
+                | "ntohs"
+                | "ntohl"
+                | "backtrace"
+                | "backtrace_symbols"
+                | "backtrace_symbols_fd"
+                | "sysctl"
+                | "sysctlbyname"
+                | "_dyld_image_count"
+                | "_dyld_get_image_name"
+                | "_dyld_get_image_header"
+                | "_dyld_get_image_vmaddr_slide"
+                | "getsegbyname"
+                | "getsectiondata"
+                | "pthread_attr_init"
+                | "pthread_attr_destroy"
+                | "pthread_attr_setstacksize"
+                | "pthread_attr_setdetachstate"
+                | "pthread_mutexattr_init"
+                | "pthread_mutexattr_destroy"
+                | "pthread_mutexattr_settype"
+                | "pthread_condattr_init"
+                | "pthread_condattr_destroy"
+                | "pthread_cond_timedwait"
+                | "pthread_equal"
+                | "pthread_exit"
+                | "pthread_once"
+                | "pthread_key_create"
+                | "pthread_key_delete"
+                | "pthread_getspecific"
+                | "pthread_setspecific"
+                | "pthread_rwlock_init"
+                | "pthread_rwlock_destroy"
+                | "pthread_rwlock_rdlock"
+                | "pthread_rwlock_tryrdlock"
+                | "pthread_rwlock_wrlock"
+                | "pthread_rwlock_trywrlock"
+                | "pthread_rwlock_unlock"
+                | "sem_open"
+                | "sem_close"
+                | "sem_unlink"
+                | "sem_wait"
+                | "sem_trywait"
+                | "sem_post"
+                | "mach_absolute_time"
+                | "mach_timebase_info"
+                | "kevent"
+                | "kqueue"
+                | "sigaction"
+                | "sigemptyset"
+                | "sigaddset"
+                | "sigprocmask"
+                | "popen"
+                | "pclose"
+                | "symlink"
+                | "readlink"
+                | "mkstemp"
+                | "mkdtemp"
+                | "strndup"
+                | "strcasecmp"
+                | "strncasecmp"
+                | "tcgetattr"
+                | "tcsetattr"
+                | "cfmakeraw"
+                | "uname"
+                | "gethostname"
+                | "fseeko"
+                | "ftello"
+                | "getline"
+                | "getdelim"
+                | "flock"
+                | "fchmod"
+                | "chown"
+                | "fchown"
+                | "umask"
+                | "utime"
+                | "utimes"
+                | "futimens"
+                | "utimensat"
+                | "openat"
+                | "unlinkat"
+                | "renameat"
+                | "mkdirat"
+                | "fstatat"
+                | "statvfs"
+                | "fstatvfs"
+                | "getrlimit"
+                | "setrlimit"
+                | "getrusage"
+                | "getpagesize"
+                | "madvise"
+                | "msync"
+                | "shm_open"
+                | "shm_unlink"
+                | "killpg"
+                | "getpgid"
+                | "setpgid"
+                | "setsid"
+                | "getgid"
+                | "getegid"
+                | "getpwuid"
+                | "getpwuid_r"
+                | "getpwnam"
+                | "getpwnam_r"
+                | "dladdr"
+                | "_NSGetExecutablePath"
+                | "proc_pidpath"
         );
     }
     false
@@ -1951,11 +2197,16 @@ pub(crate) fn is_known_libm_fn(name: &str) -> bool {
             | "sinh"
             | "cosh"
             | "tanh"
+            | "asinh"
+            | "acosh"
+            | "atanh"
             | "exp"
             | "exp2"
+            | "expm1"
             | "log"
             | "log2"
             | "log10"
+            | "log1p"
             | "pow"
             | "sqrt"
             | "cbrt"
@@ -1965,13 +2216,37 @@ pub(crate) fn is_known_libm_fn(name: &str) -> bool {
             | "round"
             | "trunc"
             | "fmod"
+            | "remainder"
+            | "remquo"
             | "hypot"
+            | "erf"
+            | "erfc"
+            | "tgamma"
+            | "lgamma"
+            | "scalbn"
+            | "ldexp"
+            | "frexp"
+            | "modf"
+            | "nextafter"
+            | "fdim"
+            | "fmax"
+            | "fmin"
+            | "ilogb"
+            | "logb"
+            | "lrint"
+            | "llrint"
+            | "lround"
+            | "llround"
+            | "sincos"
+            | "__sincos"
             | "sinf"
             | "cosf"
             | "tanf"
             | "expf"
+            | "expm1f"
             | "logf"
             | "log2f"
+            | "log1pf"
             | "powf"
             | "sqrtf"
             | "fabsf"
@@ -1980,6 +2255,8 @@ pub(crate) fn is_known_libm_fn(name: &str) -> bool {
             | "roundf"
             | "truncf"
             | "fmodf"
+            | "remainderf"
+            | "remquof"
             | "asinf"
             | "acosf"
             | "atanf"
@@ -1987,10 +2264,33 @@ pub(crate) fn is_known_libm_fn(name: &str) -> bool {
             | "sinhf"
             | "coshf"
             | "tanhf"
+            | "asinhf"
+            | "acoshf"
+            | "atanhf"
             | "exp2f"
             | "log10f"
             | "cbrtf"
             | "hypotf"
+            | "erff"
+            | "erfcf"
+            | "tgammaf"
+            | "lgammaf"
+            | "scalbnf"
+            | "ldexpf"
+            | "frexpf"
+            | "modff"
+            | "nextafterf"
+            | "fdimf"
+            | "fmaxf"
+            | "fminf"
+            | "ilogbf"
+            | "logbf"
+            | "lrintf"
+            | "llrintf"
+            | "lroundf"
+            | "llroundf"
+            | "sincosf"
+            | "__sincosf"
             | "rint"
             | "rintf"
             | "nearbyint"

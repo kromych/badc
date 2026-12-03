@@ -104,6 +104,9 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtError { .. } => {
             let _ = writeln!(out, "{pad}($error ...)");
         }
+        TopDecl::AttrDef(ad) => {
+            let _ = writeln!(out, "{pad}(attrdef {})", ad.name);
+        }
     }
 }
 

@@ -92,6 +92,7 @@ pub struct TypedGlobal {
     pub is_extern: bool,
     pub is_exported: bool,
     pub is_external_linkage: bool,
+    pub is_stdlib: bool,
     pub init: Option<GlobalInit>,
 }
 
@@ -106,6 +107,16 @@ pub enum GlobalInit {
     },
     /// String slice global `{ ptr, len }` initialized from static string data.
     StringSlice(Vec<u8>),
+    /// Static pointer global initialized to `&target + offset` (relocated in `.data`/`.tdata`).
+    GlobalAddr {
+        target: GlobalId,
+        offset: i64,
+    },
+    /// Static `any`/interface global initialized to `{ &target, typeid }` (relocated in `.data`/`.tdata`).
+    AnyGlobal {
+        target: GlobalId,
+        typeid: u64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +148,7 @@ pub struct TypedFn {
     pub ret: TypeId,
     pub is_exported: bool,
     pub is_external_linkage: bool,
+    pub is_stdlib: bool,
     pub is_noreturn: bool,
     pub is_test: bool,
     pub source_file: u32,
@@ -306,6 +318,7 @@ pub enum C3Builtin {
     TypeidInner,
     TypeidParent,
     TypeidNames,
+    FaultDescription,
 }
 
 #[derive(Debug, Clone)]

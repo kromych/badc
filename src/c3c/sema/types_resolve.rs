@@ -490,6 +490,9 @@ impl Analyzer {
                     attrs,
                     span,
                 } => {
+                    if !self.attrs_enabled(attrs) {
+                        continue;
+                    }
                     let fty = self.resolve_type(ty);
                     let fsz = self.types.size_of(fty);
                     let mut fal = if packed { 1 } else { self.types.align_of(fty) };
@@ -519,8 +522,12 @@ impl Analyzer {
                     is_union: sub_u,
                     name,
                     members: sub_m,
+                    attrs,
                     ..
                 } => {
+                    if !self.attrs_enabled(attrs) {
+                        continue;
+                    }
                     let (sub_fields, ssz, sal) = self.layout_member_list(sub_m, *sub_u, packed);
                     let al = if packed { 1 } else { sal };
                     max_align = max_align.max(al);
@@ -565,8 +572,12 @@ impl Analyzer {
                     name,
                     backing,
                     fields: bfields,
+                    attrs,
                     ..
                 } => {
+                    if !self.attrs_enabled(attrs) {
+                        continue;
+                    }
                     let bty = self.resolve_type(backing);
                     let bsz = self.types.size_of(bty);
                     let bal = if packed { 1 } else { self.types.align_of(bty) };
@@ -833,6 +844,15 @@ impl Analyzer {
             if let Some(common) = self.find_common_inline_distinct(a, b) {
                 return common;
             }
+            if matches!(
+                self.types.get(a).kind,
+                TypeKind::Enum(ref el) if el.is_inline_backing
+            ) || matches!(
+                self.types.get(b).kind,
+                TypeKind::Enum(ref el) if el.is_inline_backing
+            ) {
+                return ua;
+            }
             return a;
         }
         if self.types.is_float(ua) || self.types.is_float(ub) {
@@ -876,17 +896,20 @@ impl Analyzer {
         }
         let span = expr.span;
 
-        // Diverging expressions (`BAD~!`, `unreachable()`, `$$trap()`) coerce to any target type.
-        if expr.ty == TypeId::VOID
-            && matches!(
-                expr.kind,
+        // Diverging expressions (`BAD~!`, `unreachable()`, `$$trap()`, macro rethrow) coerce to any target type.
+        let is_diverging = expr.ty == TypeId::VOID
+            && match &expr.kind {
                 TypedExprKind::Rethrow(_)
-                    | TypedExprKind::Builtin {
-                        kind: C3Builtin::Trap,
-                        ..
-                    }
-            )
-        {
+                | TypedExprKind::Builtin {
+                    kind: C3Builtin::Trap,
+                    ..
+                } => true,
+                TypedExprKind::BlockExpr { stmts, value: None } => {
+                    stmts.iter().any(|s| self.stmt_always_exits(s, None))
+                }
+                _ => false,
+            };
+        if is_diverging {
             if self.types.is_aggregate(target_ty) {
                 let dummy = self.alloc_local(String::from("__c3_diverge"), target_ty, false);
                 return TypedExpr {
@@ -1677,10 +1700,20 @@ impl Analyzer {
         {
             return true;
         }
-        // Canonical C3: `T[] -> void*`, `T[] -> T*`, `any -> void*`, `Interface -> void*`.
+        // Canonical C3: `T[] -> void*`, `T[] -> T*`, `T[] -> T[N]*`, `void[] <-> T[]`, `any -> void*`, `Interface -> void*`.
         if let Some(se) = self.types.slice_elem(uf)
             && let Some(pe) = self.types.ptr_elem(ut)
-            && (pe == TypeId::VOID || pe == se || self.types.unwrap_inline_distinct(se) == pe)
+            && (pe == TypeId::VOID
+                || pe == se
+                || self.types.unwrap_inline_distinct(se) == pe
+                || self.types.array_info(pe).is_some_and(|(ae, _)| ae == se))
+        {
+            return true;
+        }
+        if let (Some(se_f), Some(se_t)) = (self.types.slice_elem(uf), self.types.slice_elem(ut))
+            && (se_f == TypeId::VOID
+                || se_t == TypeId::VOID
+                || self.types.unwrap_inline_distinct(se_f) == se_t)
         {
             return true;
         }
@@ -1760,7 +1793,12 @@ fn is_const_typed_expr(e: &TypedExpr) -> bool {
         | TypedExprKind::BytesLit(_)
         | TypedExprKind::FnRef(_) => true,
         TypedExprKind::AddrOf(sub) => matches!(sub.kind, TypedExprKind::FnRef(_)),
-        TypedExprKind::Cast { expr, .. } => is_const_typed_expr(expr),
+        TypedExprKind::Cast { expr, .. } | TypedExprKind::Unary { expr, .. } => {
+            is_const_typed_expr(expr)
+        }
+        TypedExprKind::Binary { lhs, rhs, .. } => {
+            is_const_typed_expr(lhs) && is_const_typed_expr(rhs)
+        }
         _ => false,
     }
 }

@@ -186,7 +186,9 @@ impl Parser {
     }
 
     fn parse_if_cond(&mut self) -> IfCond {
-        if self.eat(&TokenKind::Try) {
+        if *self.peek_kind() == TokenKind::Try {
+            let saved = self.pos;
+            self.bump();
             if self.looks_like_try_bind() {
                 let ty = if self.looks_like_typed_var_bind() {
                     Some(self.parse_type())
@@ -198,13 +200,12 @@ impl Parser {
                 let expr = self.parse_expr();
                 return IfCond::TryBind { ty, name, expr };
             }
-            let expr = self.parse_expr();
-            return IfCond::Expr(crate::c3c::ast::Expr {
-                span: expr.span,
-                kind: crate::c3c::ast::ExprKind::Try(Box::new(expr)),
-            });
+            self.pos = saved;
+            return IfCond::Expr(self.parse_expr());
         }
-        if self.eat(&TokenKind::Catch) {
+        if *self.peek_kind() == TokenKind::Catch {
+            let saved = self.pos;
+            self.bump();
             if matches!(self.peek_kind(), TokenKind::Ident(_)) && *self.peek_at(1) == TokenKind::Eq
             {
                 let (name, _) = self.expect_any_ident("fault variable");
@@ -215,8 +216,8 @@ impl Parser {
                     expr,
                 };
             }
-            let expr = self.parse_expr();
-            return IfCond::CatchBind { name: None, expr };
+            self.pos = saved;
+            return IfCond::Expr(self.parse_expr());
         }
         if self.eat(&TokenKind::Var) {
             let (name, _) = self.expect_any_ident("variable name");

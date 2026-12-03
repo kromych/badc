@@ -2500,9 +2500,12 @@ fn canonical_double_dollar_builtins_constants_and_ct_macros() {
         if (UP != "HELLO" || LO != "world") return 4;
         if (PASCAL != "FooBarBaz" || SNAKE != "foo_bar" || REPL != "a:b:c") return 5;
         if (FOUND != 2 || NOTFOUND != -1 || FMT != "x=42,hex=ff,s=ok") return 6;
-        ushort[2] w16 = $$wstr16("AB");
-        uint[2] w32 = $$wstr32("AB");
-        if (w16[0] != 65 || w16[1] != 66 || w32[0] != 65 || w32[1] != 66) return 7;
+        ushort[3] w16 = $$wstr16("AB");
+        ushort[2] w16_nonul = $$wstr16("AB", false);
+        uint[3] w32 = $$wstr32("AB");
+        uint[2] w32_nonul = $$wstr32("AB", false);
+        if (w16[0] != 65 || w16[1] != 66 || w16[2] != 0 || w16_nonul[1] != 66) return 7;
+        if (w32[0] != 65 || w32[1] != 66 || w32[2] != 0 || w32_nonul[1] != 66) return 7;
         double r = $$rnd();
         if (r < 0.0 || r >= 1.0) return 8;
 

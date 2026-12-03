@@ -6,10 +6,10 @@ use alloc::vec::Vec;
 
 use super::Parser;
 use crate::c3c::ast::{
-    AliasDecl, AliasTarget, BitstructDecl, BitstructField, ConstDecl, ContractClause, CtIfTop,
-    EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl, MacroParam,
-    MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind, TypedefDecl,
-    VarDecl,
+    AliasDecl, AliasTarget, AttrDefDecl, BitstructDecl, BitstructField, ConstDecl, ContractClause,
+    CtIfTop, EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl,
+    MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind,
+    TypedefDecl, VarDecl,
 };
 use crate::c3c::span::Span;
 use crate::c3c::token::TokenKind;
@@ -41,11 +41,15 @@ impl Parser {
                 Some(TopDecl::Enum(self.parse_enum_decl(true)))
             }
             TokenKind::Attrdef => {
-                self.skip_attrdef();
+                if let Some(ad) = self.parse_attrdef() {
+                    return Some(TopDecl::AttrDef(ad));
+                }
                 None
             }
             TokenKind::Ident(s) if s == "attrmacro" => {
-                self.skip_attrdef();
+                if let Some(ad) = self.parse_attrdef() {
+                    return Some(TopDecl::AttrDef(ad));
+                }
                 None
             }
             TokenKind::CtIf => Some(TopDecl::CtIf(self.parse_ct_if_top())),
@@ -320,6 +324,7 @@ impl Parser {
                     name: Some(name),
                     is_ref: false,
                     is_vararg_typed: true,
+                    is_vararg_untyped: true,
                     default: None,
                     span: pstart.merge(esp),
                 });
@@ -336,6 +341,7 @@ impl Parser {
                     name: Some(name),
                     is_ref: true,
                     is_vararg_typed: false,
+                    is_vararg_untyped: false,
                     default: None,
                     span: pstart.merge(nspan),
                 });
@@ -344,17 +350,25 @@ impl Parser {
                 }
                 continue;
             }
-            if params.is_empty()
-                && matches!(self.peek_kind(), TokenKind::Ident(_))
-                && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+            if matches!(self.peek_kind(), TokenKind::Ident(_))
+                && matches!(
+                    self.peek_at(1),
+                    TokenKind::Comma | TokenKind::RParen | TokenKind::Eq
+                )
             {
-                let (name, span) = self.expect_any_ident("receiver parameter name");
+                let (name, span) = self.expect_any_ident("parameter name");
+                let default = if self.eat(&TokenKind::Eq) {
+                    Some(self.parse_expr())
+                } else {
+                    None
+                };
                 params.push(Param {
                     ty: None,
                     name: Some(name),
                     is_ref: false,
                     is_vararg_typed: false,
-                    default: None,
+                    is_vararg_untyped: false,
+                    default,
                     span,
                 });
                 if !self.eat(&TokenKind::Comma) {
@@ -383,6 +397,7 @@ impl Parser {
                 name,
                 is_ref,
                 is_vararg_typed,
+                is_vararg_untyped: false,
                 default,
                 span: pstart.merge(pend),
             });
@@ -447,6 +462,8 @@ impl Parser {
                     name: pname,
                     kind: MacroParamKind::Normal,
                     is_vararg_typed: true,
+                    is_kw_only: false,
+                    is_optional_ellipsis: false,
                     default: None,
                     span: pstart.merge(pend),
                 });
@@ -491,14 +508,14 @@ impl Parser {
             if is_vararg_typed {
                 is_variadic = true;
             }
-            let default = if self.eat(&TokenKind::Eq) {
+            let (default, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
                 if self.eat(&TokenKind::Ellipsis) {
-                    None
+                    (None, true)
                 } else {
-                    Some(self.parse_expr())
+                    (Some(self.parse_expr()), false)
                 }
             } else {
-                None
+                (None, false)
             };
             let pend = self.prev_span();
             params.push(MacroParam {
@@ -506,6 +523,8 @@ impl Parser {
                 name: pname,
                 kind,
                 is_vararg_typed,
+                is_kw_only: is_variadic && !is_vararg_typed,
+                is_optional_ellipsis,
                 default,
                 span: pstart.merge(pend),
             });
@@ -678,13 +697,14 @@ impl Parser {
                 } else {
                     None
                 };
-                let _sub_attrs = self.parse_attributes();
+                let sub_attrs = self.parse_attributes();
                 let sub_members = self.parse_struct_members();
                 let end = self.prev_span();
                 members.push(StructMember::AnonSub {
                     is_union: sub_union,
                     name,
                     members: sub_members,
+                    attrs: sub_attrs,
                     span: mstart.merge(end),
                 });
                 continue;
@@ -697,13 +717,14 @@ impl Parser {
                 };
                 self.expect(&TokenKind::Colon, "`:`");
                 let backing = self.parse_type();
-                let _battrs = self.parse_attributes();
+                let battrs = self.parse_attributes();
                 let fields = self.parse_bitstruct_fields();
                 let end = self.prev_span();
                 members.push(StructMember::BitstructInline {
                     name,
                     backing,
                     fields,
+                    attrs: battrs,
                     span: mstart.merge(end),
                 });
                 continue;
@@ -1280,11 +1301,82 @@ impl Parser {
         }
     }
 
-    fn skip_attrdef(&mut self) {
-        self.bump();
-        while !self.at_eof() && !self.eat(&TokenKind::Semi) {
-            self.bump();
+    fn parse_attrdef(&mut self) -> Option<AttrDefDecl> {
+        let start = self.peek().span;
+        self.bump(); // `attrdef` / `attrmacro`
+        let name = match self.peek_kind().clone() {
+            TokenKind::AtIdent(s) | TokenKind::AtTypeIdent(s) | TokenKind::AtConstIdent(s) => {
+                self.bump();
+                s
+            }
+            TokenKind::Ident(s) | TokenKind::TypeIdent(s) | TokenKind::ConstIdent(s) => {
+                self.bump();
+                s
+            }
+            _ => {
+                while !self.at_eof() && !self.eat(&TokenKind::Semi) {
+                    self.bump();
+                }
+                return None;
+            }
+        };
+        let mut params = Vec::new();
+        if self.eat(&TokenKind::LParen) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                // Optional type before param name (`String name` or `name`)
+                let first = self.peek_kind().clone();
+                if matches!(
+                    first,
+                    TokenKind::Ident(_) | TokenKind::TypeIdent(_) | TokenKind::CtIdent(_)
+                ) {
+                    let s1 = match first {
+                        TokenKind::Ident(s) | TokenKind::TypeIdent(s) | TokenKind::CtIdent(s) => s,
+                        _ => unreachable!(),
+                    };
+                    self.bump();
+                    if let TokenKind::Ident(s2) | TokenKind::CtIdent(s2) = self.peek_kind().clone()
+                    {
+                        self.bump();
+                        params.push(s2);
+                    } else {
+                        params.push(s1);
+                    }
+                } else {
+                    self.bump();
+                }
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let _ = self.eat(&TokenKind::RParen);
         }
+        let mut body = Vec::new();
+        if self.eat(&TokenKind::Eq) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::Semi {
+                if matches!(
+                    self.peek_kind(),
+                    TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_) | TokenKind::AtConstIdent(_)
+                ) {
+                    let attrs = self.parse_attributes();
+                    body.extend(attrs);
+                    let _ = self.eat(&TokenKind::Comma);
+                } else {
+                    self.bump();
+                }
+            }
+        } else {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::Semi {
+                self.bump();
+            }
+        }
+        let end = self.prev_span();
+        let _ = self.eat(&TokenKind::Semi);
+        Some(AttrDefDecl {
+            name,
+            params,
+            body,
+            span: start.merge(end),
+        })
     }
 }
 

@@ -334,7 +334,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             | C3Builtin::TypeidLen
             | C3Builtin::TypeidInner
             | C3Builtin::TypeidParent => self.emit_typeid_prop(kind, vals[0]),
-            C3Builtin::TypeidNames => self.b.imm(0),
+            C3Builtin::TypeidNames | C3Builtin::FaultDescription => self.b.imm(0),
         }
     }
 
@@ -401,6 +401,67 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let entry = self.emit_typeid_lookup(tid_val);
         let ptr_addr = self.b.binop_imm(BinOp::Add, entry, 48);
         let len_addr = self.b.binop_imm(BinOp::Add, entry, 56);
+        let sptr = self.b.load(ptr_addr, LoadKind::I64);
+        let slen = self.b.load(len_addr, LoadKind::I64);
+        self.b.store(dst, sptr, StoreKind::I64);
+        let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
+        self.b.store(dst_len, slen, StoreKind::I64);
+    }
+
+    pub(crate) fn emit_fault_description(&mut self, args: &[TypedExpr], dst: ValueId) {
+        let Some(arg) = args.first() else {
+            let zero = self.b.imm(0);
+            self.b.store(dst, zero, StoreKind::I64);
+            let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
+            self.b.store(dst_len, zero, StoreKind::I64);
+            return;
+        };
+        let fval = self.emit_scalar_expr(arg);
+        if self.terminated {
+            return;
+        }
+        let (table_off, count, default_off) = self.m.ensure_fault_desc_table();
+        let base = self.b.imm_data(table_off);
+        let end = self.b.imm_data(default_off);
+        let entry = if count == 0 {
+            end
+        } else {
+            let cur_slot = self.b.alloc_synthetic_local();
+            let res_slot = self.b.alloc_synthetic_local();
+            self.b.store_local(cur_slot, base, StoreKind::I64);
+            self.b.store_local(res_slot, end, StoreKind::I64);
+
+            let loop_bb = self.b.new_block();
+            let check_bb = self.b.new_block();
+            let hit_bb = self.b.new_block();
+            let step_bb = self.b.new_block();
+            let done_bb = self.b.new_block();
+            self.b.jmp(loop_bb);
+
+            self.b.switch_to(loop_bb);
+            let cur = self.b.load_local(cur_slot, LoadKind::I64);
+            let in_bounds = self.b.binop(BinOp::Ult, cur, end);
+            self.b.branch_nonzero(in_bounds, check_bb, done_bb);
+
+            self.b.switch_to(check_bb);
+            let k = self.b.load(cur, LoadKind::I64);
+            let eq = self.b.binop(BinOp::Eq, k, fval);
+            self.b.branch_nonzero(eq, hit_bb, step_bb);
+
+            self.b.switch_to(hit_bb);
+            self.b.store_local(res_slot, cur, StoreKind::I64);
+            self.b.jmp(done_bb);
+
+            self.b.switch_to(step_bb);
+            let next = self.b.binop_imm(BinOp::Add, cur, 24);
+            self.b.store_local(cur_slot, next, StoreKind::I64);
+            self.b.jmp(loop_bb);
+
+            self.b.switch_to(done_bb);
+            self.b.load_local(res_slot, LoadKind::I64)
+        };
+        let ptr_addr = self.b.binop_imm(BinOp::Add, entry, 8);
+        let len_addr = self.b.binop_imm(BinOp::Add, entry, 16);
         let sptr = self.b.load(ptr_addr, LoadKind::I64);
         let slen = self.b.load(len_addr, LoadKind::I64);
         self.b.store(dst, sptr, StoreKind::I64);
@@ -1179,7 +1240,8 @@ fn builtin_min_args(kind: C3Builtin) -> usize {
         | C3Builtin::TypeidLen
         | C3Builtin::TypeidInner
         | C3Builtin::TypeidParent
-        | C3Builtin::TypeidNames => 1,
+        | C3Builtin::TypeidNames
+        | C3Builtin::FaultDescription => 1,
         C3Builtin::Min
         | C3Builtin::Max
         | C3Builtin::Copysign

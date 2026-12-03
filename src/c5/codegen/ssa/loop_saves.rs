@@ -36,7 +36,7 @@ use super::liveness::{BlockLiveness, Liveness};
 use crate::c5::codegen::passes::layout::{
     LoopForest, NaturalLoop, is_irreducible, natural_loops, rpo_numbers,
 };
-use crate::c5::codegen::ssa::mem2reg::{Preds, SuccGraph, dominators_of, successors};
+use crate::c5::codegen::ssa::mem2reg::{Preds, SuccGraph, dominators_of};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 const NO_REGION: u32 = u32::MAX;
@@ -323,22 +323,13 @@ fn regions<'a>(
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let loops = natural_loops(func, &idom, &preds, &rpo);
-    let succs: Vec<Vec<BlockId>> = (func.blocks.iter())
-        .map(|b| {
-            successors(
-                &b.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-        })
-        .collect();
-    let shapes = loop_shapes(&loops, &preds, &succs);
+    let shapes = loop_shapes(&loops, &preds, &graph);
     let forest = LoopForest::build(nb, &loops);
     let nest = Nesting::build(&idom, &rpo, &forest);
     let arms = if func.has_seh() || is_irreducible(func, &idom, &rpo) {
         Vec::new()
     } else {
-        arm_heads(func, &nest.order, &preds, &succs)
+        arm_heads(func, &nest.order, &preds, &graph)
     };
     if shapes.is_empty() && arms.is_empty() {
         return None;
@@ -439,14 +430,14 @@ fn regions<'a>(
         defs: Rows::build(0, Vec::new()),
         kept: Rows::build(0, Vec::new()),
     };
-    arm_exits(&mut out, func, (&preds, &succs), (&loops, &shapes));
+    arm_exits(&mut out, func, (&preds, &graph), (&loops, &shapes));
     node_rows(&mut out, func, node_of);
     Some(out)
 }
 
 /// The loops whose saves have a place: one predecessor outside, a reload
 /// on every exit, and a preheader no exit loads at the end of.
-fn loop_shapes(loops: &[NaturalLoop], preds: &Preds, succs: &[Vec<BlockId>]) -> Vec<Shape> {
+fn loop_shapes(loops: &[NaturalLoop], preds: &Preds, succs: &SuccGraph) -> Vec<Shape> {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
     let mut shapes: Vec<Shape> = Vec::new();
     for (natural, l) in loops.iter().enumerate() {
@@ -463,14 +454,14 @@ fn loop_shapes(loops: &[NaturalLoop], preds: &Preds, succs: &[Vec<BlockId>]) -> 
         let mut exits = Vec::new();
         let mut ok = true;
         for &b in &l.body {
-            for &s in &succs[b as usize] {
+            for &s in succs.of(b) {
                 if l.contains(s) {
                     continue;
                 }
                 let dedicated = preds[s as usize].iter().all(|&p| l.contains(p));
                 exits.push(if dedicated && !headers.contains(&s) {
                     (b, s, Reload::Start(s))
-                } else if succs[b as usize].len() == 1 {
+                } else if succs.of(b).len() == 1 {
                     (b, s, Reload::End(b))
                 } else {
                     ok = false;
@@ -590,7 +581,7 @@ fn arm_heads(
     func: &FunctionSsa,
     order: &[BlockId],
     preds: &Preds,
-    succs: &[Vec<BlockId>],
+    succs: &SuccGraph,
 ) -> Vec<BlockId> {
     let mut out = Vec::new();
     for &h in order.iter().filter(|&&h| h != 0) {
@@ -601,7 +592,7 @@ fn arm_heads(
             continue;
         };
         let p = p as usize;
-        let branches = succs[p].iter().any(|&s| s != h);
+        let branches = succs.of(p as BlockId).iter().any(|&s| s != h);
         if branches && !matches!(func.blocks[p].terminator, Terminator::AsmGoto { .. }) {
             out.push(h);
         }
@@ -646,7 +637,7 @@ std::thread_local! {
 fn arm_exits(
     out: &mut Regions<'_>,
     func: &FunctionSsa,
-    (preds, succs): (&Preds, &[Vec<BlockId>]),
+    (preds, succs): (&Preds, &SuccGraph),
     (loops, shapes): (&[NaturalLoop], &[Shape]),
 ) {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
@@ -656,9 +647,10 @@ fn arm_exits(
     let mut all_inside: BTreeMap<(u32, BlockId), bool> = BTreeMap::new();
     for (b, block) in func.blocks.iter().enumerate() {
         let jumps = matches!(block.terminator, Terminator::Jmp(_));
-        let end = (jumps && succs[b].len() == 1 && !preheaders.contains(&(b as BlockId)))
-            .then_some(Reload::End(b as BlockId));
-        for &s in &succs[b] {
+        let end =
+            (jumps && succs.of(b as BlockId).len() == 1 && !preheaders.contains(&(b as BlockId)))
+                .then_some(Reload::End(b as BlockId));
+        for &s in succs.of(b as BlockId) {
             let mut r = out.home[b];
             while r != NO_REGION && !out.holds(r, s) {
                 if !out.loops[r as usize].is_loop {

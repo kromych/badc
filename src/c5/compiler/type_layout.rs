@@ -528,9 +528,9 @@ impl Compiler {
     /// `ty` with its innermost element type made a vector of `n` bytes, each
     /// derivation keeping its qualifiers.
     fn vectorize_innermost(&mut self, ty: i64, n: i64) -> Result<i64, C5Error> {
-        use super::types::{DERIVATION_QUAL_MASK, ptr_depth_of};
-        let levels = ptr_depth_of(ty) * Ty::Ptr as i64;
-        let base = ty - levels;
+        use super::types::{DERIVATION_QUAL_MASK, add_ptr_levels, ptr_depth_of, strip_ptr_levels};
+        let depth = ptr_depth_of(ty);
+        let base = strip_ptr_levels(ty);
         let array = is_struct_ty(base)
             .then(|| struct_id_of(base))
             .filter(|&id| self.structs[id].is_array);
@@ -549,7 +549,7 @@ impl Compiler {
             };
             let elem = self.vectorize_innermost(field.ty, n)?;
             let agg = self.array_agg_type(elem, &dims);
-            return Ok((agg + levels) | super::types::ptr_quals_over_array(ty, 0));
+            return Ok(add_ptr_levels(agg, depth) | super::types::ptr_quals_over_array(ty, 0));
         }
         let elem = base & !DERIVATION_QUAL_MASK;
         use super::diag::Operand;
@@ -561,7 +561,7 @@ impl Compiler {
                 alloc::format!("invalid vector element type `{t}`"),
             ));
         }
-        Ok((self.make_vector_type(elem, n) + levels) | (ty & DERIVATION_QUAL_MASK))
+        Ok(add_ptr_levels(self.make_vector_type(elem, n), depth) | (ty & DERIVATION_QUAL_MASK))
     }
 
     /// `ty` with the pending `vector_size` and then `mode` attribute applied.

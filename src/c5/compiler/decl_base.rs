@@ -25,7 +25,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
     self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits,
-    is_decl_modifier, remove_ptr_level, struct_ty_for,
+    is_decl_modifier, ptr_depth_of, remove_ptr_level, struct_ty_for,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -547,15 +547,15 @@ impl Compiler {
                     "`typeof` of a variable-length array is not supported",
                 ));
             }
-            let levels = if !dims.is_empty() && inner >= Ty::Ptr as i64 {
+            let levels = if !dims.is_empty() && ptr_depth_of(inner) > 0 {
                 dims.len() as i64
             } else {
-                i64::from((n != 0 || bytes > 0) && inner >= Ty::Ptr as i64)
+                i64::from((n != 0 || bytes > 0) && ptr_depth_of(inner) > 0)
             };
             if let Some(fpi) = self.pending.fn_ptr_indirection.as_mut() {
                 *fpi -= levels;
             }
-            if !dims.is_empty() && inner >= Ty::Ptr as i64 {
+            if !dims.is_empty() && ptr_depth_of(inner) > 0 {
                 // The decay recorded the array's exact dimensions: the
                 // operand is that array type. -1 marks an unspecified bound
                 // and 0 a zero-length one; either makes the size carrier the
@@ -569,11 +569,11 @@ impl Compiler {
                 };
                 let zero_len = dims.first() == Some(&0);
                 self.pending.set_base_array(size, dims, zero_len);
-            } else if n != 0 && inner >= Ty::Ptr as i64 {
+            } else if n != 0 && ptr_depth_of(inner) > 0 {
                 inner = remove_ptr_level(inner);
                 self.pending
                     .set_base_array(n, alloc::vec::Vec::new(), false);
-            } else if bytes > 0 && inner >= Ty::Ptr as i64 {
+            } else if bytes > 0 && ptr_depth_of(inner) > 0 {
                 // Row size known by byte width: a pointer-to-array deref
                 // (`typeof(*p)`), a string literal, or a 1D row. Recover
                 // the element type and count so the specifier is the array,

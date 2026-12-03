@@ -2253,12 +2253,12 @@ pub(super) fn bitfield_value_ty(bit_width: u32, field_ty: i64) -> i64 {
     }
     // The promotion changes the type but not the member's qualifiers,
     // which drive the access's volatility and address space.
-    let quals = field_ty & (super::types::VOLATILE_MASK | super::types::SEG_MASK);
+    let quals = super::types::access_quals(field_ty);
     let unsigned = is_unsigned_ty(field_ty) && !is_bool_ty(field_ty);
     if bit_width == 32 && unsigned {
-        return unsigned_ty(Ty::Int as i64) | quals;
+        return super::types::with_quals(unsigned_ty(Ty::Int as i64), quals);
     }
-    Ty::Int as i64 | quals
+    super::types::with_quals(Ty::Int as i64, quals)
 }
 
 /// Recover the name as written from a label key. Keys minted for

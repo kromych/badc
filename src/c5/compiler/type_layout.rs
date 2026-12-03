@@ -529,7 +529,10 @@ impl Compiler {
     /// `ty` with its innermost element type made a vector of `n` bytes, each
     /// derivation keeping its qualifiers.
     fn vectorize_innermost(&mut self, ty: i64, n: i64) -> Result<i64, C5Error> {
-        use super::types::{DERIVATION_QUAL_MASK, add_ptr_levels, ptr_depth_of, strip_ptr_levels};
+        use super::types::{
+            add_ptr_levels, derivation_quals, ptr_depth_of, strip_ptr_levels, with_quals,
+            without_derivation_quals,
+        };
         let depth = ptr_depth_of(ty);
         let base = strip_ptr_levels(ty);
         let array = is_struct_ty(base)
@@ -552,7 +555,7 @@ impl Compiler {
             let agg = self.array_agg_type(elem, &dims);
             return Ok(add_ptr_levels(agg, depth) | super::types::ptr_quals_over_array(ty, 0));
         }
-        let elem = base & !DERIVATION_QUAL_MASK;
+        let elem = without_derivation_quals(base);
         use super::diag::Operand;
         let arithmetic = matches!(self.operand(elem), Operand::Integer | Operand::Floating);
         if !arithmetic || super::types::is_bool_ty(elem) {
@@ -562,7 +565,8 @@ impl Compiler {
                 alloc::format!("invalid vector element type `{t}`"),
             ));
         }
-        Ok(add_ptr_levels(self.make_vector_type(elem, n), depth) | (ty & DERIVATION_QUAL_MASK))
+        let vector = add_ptr_levels(self.make_vector_type(elem, n), depth);
+        Ok(with_quals(vector, derivation_quals(ty)))
     }
 
     /// `ty` with the pending `vector_size` and then `mode` attribute applied.
@@ -778,7 +782,7 @@ impl Compiler {
             return self.ptr_level(elem_ty);
         }
         let row = self.array_agg_type(elem_ty, &dims[1..]);
-        self.ptr_level(row | (elem_ty & super::types::VOLATILE_BIT))
+        self.ptr_level(super::types::with_volatile_bit_of(row, elem_ty))
     }
 
     /// The type of a variable-length array of `elem_ty` whose byte count the

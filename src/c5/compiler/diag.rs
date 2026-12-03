@@ -1298,8 +1298,8 @@ impl Compiler {
         // The key drops the qualifiers of the pointer and of what it points
         // to; ones further down are part of the pointed-to type's identity
         // (C99 6.7.3p9), and a difference there alone warns.
-        let nested = super::types::CONST_LVL_MASK | super::types::VOL_LVL_MASK;
-        if pointees_compatible(structs, d & !nested, a & !nested) {
+        let nested = super::types::without_level_qual_bits;
+        if pointees_compatible(structs, nested(d), nested(a)) {
             return TypeMismatch::warn(
                 Code::NESTED_QUALIFIERS,
                 "pointer targets differ in nested qualifiers",

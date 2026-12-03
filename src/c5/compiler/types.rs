@@ -190,6 +190,43 @@ pub(crate) fn volatile_levels(ty: i64) -> i64 {
     ty & VOL_LVL_MASK
 }
 
+/// The `const` and `volatile` `ty` records level by level.
+pub(crate) fn level_qual_bits(ty: i64) -> i64 {
+    ty & (CONST_LVL_MASK | VOL_LVL_MASK)
+}
+
+/// `ty` without [`level_qual_bits`].
+pub(crate) fn without_level_qual_bits(ty: i64) -> i64 {
+    ty & !(CONST_LVL_MASK | VOL_LVL_MASK)
+}
+
+/// The qualifiers an access through `ty` reads: its volatility and its
+/// address space.
+pub(crate) fn access_quals(ty: i64) -> i64 {
+    ty & (VOLATILE_MASK | SEG_MASK)
+}
+
+/// The qualifiers of `ty`'s derivations ([`DERIVATION_QUAL_MASK`]).
+pub(crate) fn derivation_quals(ty: i64) -> i64 {
+    ty & DERIVATION_QUAL_MASK
+}
+
+/// `ty` without [`derivation_quals`].
+pub(crate) fn without_derivation_quals(ty: i64) -> i64 {
+    ty & !DERIVATION_QUAL_MASK
+}
+
+/// `ty` with the qualifier bits `quals` taken from another tag by one of
+/// the extractors above.
+pub(crate) fn with_quals(ty: i64, quals: i64) -> i64 {
+    ty | quals
+}
+
+/// `ty` with [`VOLATILE_BIT`] where `of` has it.
+pub(crate) fn with_volatile_bit_of(ty: i64, of: i64) -> i64 {
+    ty | (of & VOLATILE_BIT)
+}
+
 /// The marker bits of `ty`: those [`strip_unsigned`] drops.
 pub(crate) fn markers_of(ty: i64) -> i64 {
     ty ^ strip_unsigned(ty)

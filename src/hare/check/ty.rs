@@ -86,7 +86,8 @@ impl Checker {
                     return self.err(te.loc, "zero-sized type is not a valid array member");
                 }
                 if self.types.size_of(elem_id) == SIZE_UNDEFINED
-                    && !(self.in_indirect_depth > 0 && self.types.is_unresolved_alias(elem_id))
+                    && !(self.in_indirect_depth > 0
+                        && self.types.contains_unresolved_alias(elem_id))
                 {
                     return self.err(te.loc, "array element type has undefined size");
                 }
@@ -144,7 +145,8 @@ impl Checker {
                         return self.err(e.loc, "never is not a valid tuple member");
                     }
                     if self.types.size_of(ety) == SIZE_UNDEFINED
-                        && !(self.in_indirect_depth > 0 && self.types.is_unresolved_alias(ety))
+                        && !(self.in_indirect_depth > 0
+                            && self.types.contains_unresolved_alias(ety))
                     {
                         return self.err(e.loc, "tuple element type has undefined size");
                     }
@@ -173,7 +175,8 @@ impl Checker {
                             return self.err(m.ty.loc, "never is not a valid tagged union member");
                         }
                         if self.types.size_of(mty) == SIZE_UNDEFINED
-                            && !(self.in_indirect_depth > 0 && self.types.is_unresolved_alias(mty))
+                            && !(self.in_indirect_depth > 0
+                                && self.types.contains_unresolved_alias(mty))
                         {
                             return self.err(m.ty.loc, "tagged union member has undefined size");
                         }
@@ -210,7 +213,8 @@ impl Checker {
         let mut seen_names = alloc::collections::BTreeSet::new();
         for (i, f) in fields.iter().enumerate() {
             let fty = self.resolve_type(&f.ty)?;
-            let unresolved_ind = self.in_indirect_depth > 0 && self.types.is_unresolved_alias(fty);
+            let unresolved_ind =
+                self.in_indirect_depth > 0 && self.types.contains_unresolved_alias(fty);
             if self.types.has_undefined_align(fty) && !unresolved_ind {
                 return self.err(f.loc, format!("{kind_name} field has undefined alignment"));
             }
@@ -247,8 +251,7 @@ impl Checker {
 
     fn resolve_indirect_type(&mut self, te: &TypeExpr) -> HareResult<TypeId> {
         if let TypeKind::Alias(ident) = &te.kind
-            && ident.is_single()
-            && let Some(&pidx) = self.unit_decls.get(&ident.0[0])
+            && let Some(&pidx) = self.unit_decls.get(&ident.unparse())
             && self.pending[pidx].state == super::ResolveState::Unresolved
             && let super::super::ast::DeclKind::Type { ident: dident, ty } =
                 &self.pending[pidx].decl.kind
@@ -271,7 +274,8 @@ impl Checker {
                 return self.err(p.loc, format!("duplicate parameter name '{}'", p.name));
             }
             let mut pty = self.resolve_type(&p.ty)?;
-            let unresolved_ind = self.in_indirect_depth > 0 && self.types.is_unresolved_alias(pty);
+            let unresolved_ind =
+                self.in_indirect_depth > 0 && self.types.contains_unresolved_alias(pty);
             if self.types.dealias(pty) == TypeId::NEVER
                 || (self.types.size_of(pty) == SIZE_UNDEFINED && !unresolved_ind)
             {
@@ -307,7 +311,7 @@ impl Checker {
         }
         let result = self.resolve_type(&ft.result)?;
         if self.types.size_of(result) == SIZE_UNDEFINED
-            && !(self.in_indirect_depth > 0 && self.types.is_unresolved_alias(result))
+            && !(self.in_indirect_depth > 0 && self.types.contains_unresolved_alias(result))
         {
             return self.err(ft.result.loc, "function return type must have defined size");
         }

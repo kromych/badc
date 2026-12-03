@@ -1514,6 +1514,34 @@ impl TypeStore {
         matches!(self.get(ty).kind, TyKind::Alias { target: None, .. })
     }
 
+    pub fn contains_unresolved_alias(&self, ty: TypeId) -> bool {
+        self.contains_unresolved_alias_rec(ty, 0)
+    }
+
+    fn contains_unresolved_alias_rec(&self, ty: TypeId, depth: u32) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        match &self.get(ty).kind {
+            TyKind::Alias { target: None, .. } => true,
+            TyKind::Alias {
+                target: Some(t), ..
+            }
+            | TyKind::Error(t)
+            | TyKind::Array { elem: t, .. } => self.contains_unresolved_alias_rec(*t, depth + 1),
+            TyKind::Tuple(elems) => elems
+                .iter()
+                .any(|el| self.contains_unresolved_alias_rec(el.ty, depth + 1)),
+            TyKind::Tagged(members) => members
+                .iter()
+                .any(|&m| self.contains_unresolved_alias_rec(m, depth + 1)),
+            TyKind::Struct { fields, .. } | TyKind::Union { fields } => fields
+                .iter()
+                .any(|f| self.contains_unresolved_alias_rec(f.ty, depth + 1)),
+            _ => false,
+        }
+    }
+
     /// Recomputes layouts of composite types that referenced a pre-allocated alias
     /// before its target was filled in.
     pub fn recompute_layouts(&mut self) {

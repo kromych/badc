@@ -211,7 +211,6 @@ impl<'a> DataBuilder<'a> {
             let sym = &self.unit.symbols[idx];
             let SymKind::Global {
                 ty,
-                is_const,
                 threadlocal,
                 defined_here,
                 ref init,
@@ -228,7 +227,10 @@ impl<'a> DataBuilder<'a> {
                     defined_here: false,
                     linkage: Linkage::External,
                     is_thread_local: threadlocal,
-                    storage_is_const: is_const,
+                    // Hare has no const-qualified pointer types, so `@init`
+                    // functions routinely initialize `const` globals through `&g`
+                    // (matching `harec`, which emits all globals into `.data`).
+                    storage_is_const: false,
                     ..C5Symbol::default()
                 };
                 let c5_sym = self.alloc_c5_sym(c5s);
@@ -245,7 +247,7 @@ impl<'a> DataBuilder<'a> {
                 zero_tls.push(idx);
                 continue;
             }
-            self.register_defined_global(idx, ty, is_const, threadlocal);
+            self.register_defined_global(idx, ty, threadlocal);
         }
         if !self.program.tls_data.is_empty() {
             let pad_align = self.program.tls_align.max(8);
@@ -255,20 +257,14 @@ impl<'a> DataBuilder<'a> {
         }
         for idx in zero_tls {
             let sym = &self.unit.symbols[idx];
-            let SymKind::Global { ty, is_const, .. } = sym.kind else {
+            let SymKind::Global { ty, .. } = sym.kind else {
                 continue;
             };
-            self.register_defined_global(idx, ty, is_const, true);
+            self.register_defined_global(idx, ty, true);
         }
     }
 
-    fn register_defined_global(
-        &mut self,
-        idx: usize,
-        ty: TypeId,
-        is_const: bool,
-        threadlocal: bool,
-    ) {
+    fn register_defined_global(&mut self, idx: usize, ty: TypeId, threadlocal: bool) {
         let sym = &self.unit.symbols[idx];
         let sym_id = sym.id;
         let link_name = sym.link_name.clone();
@@ -298,7 +294,7 @@ impl<'a> DataBuilder<'a> {
             data_byte_size: sz as i64,
             data_align: al as i64,
             is_thread_local: threadlocal,
-            storage_is_const: is_const,
+            storage_is_const: false,
             ..C5Symbol::default()
         };
         let c5_sym = self.alloc_c5_sym(c5s);

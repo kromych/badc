@@ -769,13 +769,14 @@ fn checks_ident_max_and_cli_define_rules() {
 fn extern_globals_keep_unmangled_link_name_and_tls_splits_tdata_tbss() {
     let src = r#"
 let stack_buf: [16]u8;
+const init_tbl: [4]i64 = [0...];
 @threadlocal let tls_init: i64 = 12345;
 @threadlocal let tls_zero: i64 = 0;
 
 export fn probe() i64 = {
     let p = &stack_buf[0];
     let _ = p;
-    return tls_init + tls_zero;
+    return init_tbl[0] + tls_init + tls_zero;
 };
 "#;
     let mut opts = CheckOptions::new(Target::LinuxAarch64);
@@ -790,6 +791,15 @@ export fn probe() i64 = {
     assert_eq!(sym.link_name, "pkg.stack_buf");
 
     let prog = super::lower::lower_unit(&hir, Target::LinuxAarch64);
+    let tbl_sym = prog
+        .symbols
+        .iter()
+        .find(|s| s.name.contains("init_tbl"))
+        .expect("init_tbl c5 sym");
+    assert!(
+        !tbl_sym.storage_is_const,
+        "Hare const globals live in writable .data so @init may initialize them via &g"
+    );
     assert_eq!(prog.tls_init_size, 8, "only non-zero TLS lives in .tdata");
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
 }
@@ -1573,8 +1583,8 @@ fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
         ("invalid_rune_enum", "type E = enum rune { BAD = 0xD800 };"),
         ("dup_fn_param", "fn f(a: int, a: int) void = { _ = a; };"),
         (
-            "union_lit_two_fields",
-            "type U = union { a: int, b: f64 }; fn f() U = U { a = 1, b = 2.0 };",
+            "const_union_lit_two_fields",
+            "type U = union { a: int, b: f64 }; const u: U = U { a = 1, b = 2.0 };",
         ),
         (
             "union_lit_empty",
@@ -1664,9 +1674,15 @@ fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
 export type fwd_u = union { h: holder, x: u8 };
 export type fwd_t = (holder | i64);
 export type holder = struct { a: [12]u8 };
+export type json_obj = struct { buckets: [4][](str, json_val), count: size };
+export type json_val = (f64 | str | bool | []json_val | json_obj);
+export type ev_req = struct { file: nullable *ev_file, tag: int };
+export type ev_file = struct { sock: nullable *ev_sockreq };
+export type ev_sockreq = struct { ev_req, flags: u32 };
 type err_v = void;
 static assert(size(fwd_u) == 12);
 static assert(size(fwd_t) == 16);
+static assert(size(json_obj) == 4 * 24 + 8);
 
 export def MIN_I8: i8 = -128i8;
 export def MIN_I16: i16 = -32768i16;
@@ -1713,6 +1729,8 @@ export fn main() void = {
     static assert(300u8 < 200u16 && 300u8: f64 == 44.0);
     let ev: (void | !err_v) = err_v;
     assert(ev is err_v && ev is !err_v);
+    let rt_u = fwd_u { x = 1, h = holder { a = [9...] } };
+    assert(rt_u.x == 9 && rt_u.h.a[11] == 9);
 };
 "#;
     let (_, td) = check_src(valid_src).expect("valid edge cases");

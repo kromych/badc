@@ -67,7 +67,7 @@ impl Checker {
                 }
                 Ok(ConstVal::Tuple(out))
             }
-            HirExprKind::StructLit { fields, .. } => self.eval_struct_lit(fields),
+            HirExprKind::StructLit { fields, .. } => self.eval_struct_lit(expr.ty, fields),
             HirExprKind::Field {
                 obj,
                 offset,
@@ -648,9 +648,21 @@ impl Checker {
         }
     }
 
-    fn eval_struct_lit(&mut self, fields: &[(u64, HirExpr)]) -> HareResult<ConstVal> {
+    fn eval_struct_lit(&mut self, ty: TypeId, fields: &[(u64, HirExpr)]) -> HareResult<ConstVal> {
+        let is_union = matches!(
+            self.types.get(self.types.dealias(ty)).kind,
+            TyKind::Union { .. }
+        );
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
         let mut out = Vec::with_capacity(fields.len());
         for (off, e) in fields {
+            if is_union {
+                let end = off.saturating_add(self.types.size_of(e.ty).max(1));
+                if ranges.iter().any(|&(s, t)| *off < t && s < end) {
+                    return self.err(e.loc, "overlapping fields in union initializer");
+                }
+                ranges.push((*off, end));
+            }
             out.push((*off, e.ty, self.eval_const(e)?));
         }
         out.sort_by_key(|(off, _, _)| *off);

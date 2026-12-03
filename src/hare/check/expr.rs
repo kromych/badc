@@ -600,16 +600,6 @@ impl Checker {
                     out.push((off, val));
                 }
             }
-            if !is_struct {
-                let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(out.len());
-                for (off, e) in &out {
-                    let end = off.saturating_add(self.types.size_of(e.ty).max(1));
-                    if ranges.iter().any(|&(s, t)| *off < t && s < end) {
-                        return self.err(e.loc, "overlapping fields in union initializer");
-                    }
-                    ranges.push((*off, end));
-                }
-            }
             if is_struct && !undefined {
                 self.check_struct_init_completeness(
                     loc,

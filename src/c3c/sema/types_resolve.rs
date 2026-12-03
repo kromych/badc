@@ -1022,6 +1022,23 @@ impl Analyzer {
                 span,
             };
         }
+        if let (Some(fe), Some((te, _))) = (
+            self.types.slice_elem(expr.ty),
+            self.types.vector_info(target_ty),
+        ) && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+            || self.can_implicitly_convert(fe, te))
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
         if let (Some((fe, fl)), Some((te, tl))) = (
             self.types.vector_info(expr.ty),
             self.types.vector_info(target_ty),
@@ -1508,11 +1525,18 @@ impl Analyzer {
         {
             return true;
         }
+        if let (Some(fe), Some((te, _))) = (self.types.slice_elem(from), self.types.vector_info(to))
+            && (self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+                || self.can_implicitly_convert_rec(fe, te, depth + 1))
+        {
+            return true;
+        }
         if let (Some((fe, fl)), Some((te, tl))) =
             (self.types.vector_info(from), self.types.vector_info(to))
             && fl == tl
-            && self.types.is_bool(self.types.underlying_repr(fe))
-            && self.types.is_int(self.types.underlying_repr(te))
+            && ((self.types.is_bool(self.types.underlying_repr(fe))
+                && self.types.is_int(self.types.underlying_repr(te)))
+                || self.can_implicitly_convert_rec(fe, te, depth + 1))
         {
             return true;
         }
@@ -1597,6 +1621,17 @@ impl Analyzer {
                 return true;
             }
             return false;
+        }
+        if self.types.is_ptr(uf) && (ut == TypeId::ANY || self.types.is_interface(ut)) {
+            if ut == TypeId::ANY {
+                return true;
+            }
+            if let Some(pe) = self.types.ptr_elem(uf) {
+                return self.type_implements_interface(pe, ut).is_ok();
+            }
+        }
+        if self.types.is_interface(uf) && ut == TypeId::ANY {
+            return true;
         }
         if self.types.is_ptr(uf) && self.types.is_bool(ut) {
             return true;

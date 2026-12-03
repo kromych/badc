@@ -921,9 +921,32 @@ impl Analyzer {
             IntSuffix::I16 => TypeId::SHORT,
             IntSuffix::U16 => TypeId::USHORT,
             IntSuffix::I32 => TypeId::INT,
-            IntSuffix::U32 | IntSuffix::Unsigned => TypeId::UINT,
-            IntSuffix::I64 | IntSuffix::SignedLong => TypeId::LONG,
-            IntSuffix::U64 | IntSuffix::UnsignedLong => TypeId::ULONG,
+            IntSuffix::U32 => TypeId::UINT,
+            IntSuffix::Unsigned => {
+                if v <= u32::MAX as u128 {
+                    TypeId::UINT
+                } else if v <= u64::MAX as u128 {
+                    TypeId::ULONG
+                } else {
+                    TypeId::UINT128
+                }
+            }
+            IntSuffix::I64 => TypeId::LONG,
+            IntSuffix::SignedLong => {
+                if v <= i64::MAX as u128 {
+                    TypeId::LONG
+                } else {
+                    TypeId::INT128
+                }
+            }
+            IntSuffix::U64 => TypeId::ULONG,
+            IntSuffix::UnsignedLong => {
+                if v <= u64::MAX as u128 {
+                    TypeId::ULONG
+                } else {
+                    TypeId::UINT128
+                }
+            }
             IntSuffix::I128 => TypeId::INT128,
             IntSuffix::U128 => TypeId::UINT128,
             IntSuffix::None => {
@@ -1353,25 +1376,7 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         match op {
-            UnaryOp::AddrOf => {
-                let e = self.check_expr(sub, None);
-                // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
-                // not a pointer-to-function-pointer.
-                if matches!(
-                    e.kind,
-                    TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
-                ) || (matches!(e.kind, TypedExprKind::AnyPtr(_))
-                    && matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }))
-                {
-                    return e;
-                }
-                let pty = self.types.make_ptr(e.ty);
-                TypedExpr {
-                    kind: TypedExprKind::AddrOf(Box::new(e)),
-                    ty: pty,
-                    span,
-                }
-            }
+            UnaryOp::AddrOf => self.check_addr_of(sub, span),
             UnaryOp::TempAddrOf => {
                 let e = self.check_expr(sub, None);
                 if self.types.is_optional(e.ty) {
@@ -1466,100 +1471,10 @@ impl Analyzer {
                     index,
                     from_end,
                 } = &sub.kind
+                    && let Some(res) = self
+                        .try_check_op_index_inc_dec(base, index, *from_end, delta, is_post, span)
                 {
-                    let obj = self.check_expr(base, None);
-                    if !self.types.is_ptr(obj.ty)
-                        && self.find_operator(obj.ty, OperatorKind::IndexRef).is_none()
-                        && let (Some(get_fid), Some(set_fid)) = (
-                            self.find_operator(obj.ty, OperatorKind::Index),
-                            self.find_operator(obj.ty, OperatorKind::IndexAssign),
-                        )
-                    {
-                        let idx = self.check_expr(index, None);
-                        let (mut setup, obj_once, final_idx) =
-                            self.prepare_operator_index(obj, idx, *from_end, span);
-                        let idx_ty = final_idx.ty;
-                        let idx_lid = self.alloc_local(String::from("__inc_idx"), idx_ty, false);
-                        setup.push(TypedStmt {
-                            kind: TypedStmtKind::VarInit {
-                                local: idx_lid,
-                                init: Some(final_idx),
-                                zero_init: false,
-                            },
-                            span,
-                        });
-                        let idx_ref = TypedExpr {
-                            kind: TypedExprKind::Local(idx_lid),
-                            ty: idx_ty,
-                            span,
-                        };
-                        let cur = self.build_operator_call(
-                            get_fid,
-                            obj_once.clone(),
-                            alloc::vec![idx_ref.clone()],
-                            span,
-                        );
-                        let elem_ty = cur.ty;
-                        let old_lid = self.alloc_local(String::from("__inc_old"), elem_ty, false);
-                        setup.push(TypedStmt {
-                            kind: TypedStmtKind::VarInit {
-                                local: old_lid,
-                                init: Some(cur),
-                                zero_init: false,
-                            },
-                            span,
-                        });
-                        let old_ref = TypedExpr {
-                            kind: TypedExprKind::Local(old_lid),
-                            ty: elem_ty,
-                            span,
-                        };
-                        let one = TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(1)),
-                            ty: TypeId::INT,
-                            span,
-                        };
-                        let bin_op = if delta > 0 {
-                            BinaryOp::Add
-                        } else {
-                            BinaryOp::Sub
-                        };
-                        let updated = self.check_binary_typed(bin_op, old_ref.clone(), one, span);
-                        let updated = self.coerce_expr(updated, elem_ty);
-                        let new_lid = self.alloc_local(String::from("__inc_new"), elem_ty, false);
-                        setup.push(TypedStmt {
-                            kind: TypedStmtKind::VarInit {
-                                local: new_lid,
-                                init: Some(updated),
-                                zero_init: false,
-                            },
-                            span,
-                        });
-                        let new_ref = TypedExpr {
-                            kind: TypedExprKind::Local(new_lid),
-                            ty: elem_ty,
-                            span,
-                        };
-                        let set_call = self.build_operator_call(
-                            set_fid,
-                            obj_once,
-                            alloc::vec![idx_ref, new_ref.clone()],
-                            span,
-                        );
-                        setup.push(TypedStmt {
-                            kind: TypedStmtKind::Expr(set_call),
-                            span,
-                        });
-                        let ret_expr = if is_post { old_ref } else { new_ref };
-                        return TypedExpr {
-                            kind: TypedExprKind::BlockExpr {
-                                stmts: setup,
-                                value: Some(Box::new(ret_expr)),
-                            },
-                            ty: elem_ty,
-                            span,
-                        };
-                    }
+                    return res;
                 }
                 let e = self.check_expr(sub, None);
                 if let TypedExprKind::VectorSwizzle {
@@ -1834,6 +1749,12 @@ impl Analyzer {
                 span,
             };
         }
+        if matches!(lhs.kind, ExprKind::InitList(_)) && !matches!(rhs.kind, ExprKind::InitList(_)) {
+            let r = self.check_expr(rhs, None);
+            let r_unwrapped = self.types.unwrap_optional(r.ty);
+            let l = self.check_expr(lhs, Some(r_unwrapped));
+            return self.check_binary_typed(op, l, r, span);
+        }
         let l = self.check_expr(lhs, None);
         let l_unwrapped = self.types.unwrap_optional(l.ty);
         let has_custom_op = matches!(
@@ -1846,7 +1767,7 @@ impl Analyzer {
                         .operators
                         .contains_key(&(l_unwrapped, OperatorKind::Eq)))
         });
-        let r_expected = if has_custom_op {
+        let r_expected = if has_custom_op && !matches!(rhs.kind, ExprKind::InitList(_)) {
             None
         } else {
             Some(l_unwrapped)
@@ -2215,6 +2136,11 @@ impl Analyzer {
                             span,
                         };
                     }
+                } else if let Some(sl_elem) = self.types.slice_elem(other_ty)
+                    && (self.types.underlying_repr(sl_elem) == self.types.underlying_repr(e)
+                        || self.can_implicitly_convert(sl_elem, e))
+                {
+                    // Allow slice -> vector coercion in vector binary ops (e.g. `x *= y[:2]`).
                 } else if self.types.is_aggregate(other_ty) && !self.types.is_int128(other_ty) {
                     self.err(
                         span,
@@ -2634,108 +2560,9 @@ impl Analyzer {
             from_end,
         } = &lhs.kind
         {
-            let obj = self.check_expr(base, None);
-            if !self.types.is_ptr(obj.ty)
-                && let Some(ref_fid) = self.find_operator(obj.ty, OperatorKind::IndexRef)
-            {
-                let idx = self.check_expr(index, None);
-                let (setup, obj_once, final_idx) =
-                    self.prepare_operator_index(obj, idx, *from_end, span);
-                let ptr_call =
-                    self.build_operator_call(ref_fid, obj_once, alloc::vec![final_idx], span);
-                let elem_ty = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
-                let deref_l = TypedExpr {
-                    kind: TypedExprKind::Deref(Box::new(ptr_call)),
-                    ty: elem_ty,
-                    span,
-                };
-                prechecked_lhs = Some(if setup.is_empty() {
-                    deref_l
-                } else {
-                    TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts: setup,
-                            value: Some(Box::new(deref_l)),
-                        },
-                        ty: elem_ty,
-                        span,
-                    }
-                });
-            } else if !self.types.is_ptr(obj.ty)
-                && let Some(set_fid) = self.find_operator(obj.ty, OperatorKind::IndexAssign)
-            {
-                let idx = self.check_expr(index, None);
-                let (mut setup, obj_once, final_idx) =
-                    self.prepare_operator_index(obj, idx, *from_end, span);
-                if op == AssignOp::Assign {
-                    let val_expected = self.fn_sigs[set_fid.0 as usize].params.get(2).map(|p| p.ty);
-                    let val = self.check_expr(rhs, val_expected);
-                    let call = self.build_operator_call(
-                        set_fid,
-                        obj_once,
-                        alloc::vec![final_idx, val],
-                        span,
-                    );
-                    let rty = call.ty;
-                    return if setup.is_empty() {
-                        call
-                    } else {
-                        TypedExpr {
-                            kind: TypedExprKind::BlockExpr {
-                                stmts: setup,
-                                value: Some(Box::new(call)),
-                            },
-                            ty: rty,
-                            span,
-                        }
-                    };
-                }
-                if let Some(get_fid) = self.find_operator(obj_once.ty, OperatorKind::Index) {
-                    let idx_ty = final_idx.ty;
-                    let idx_lid = self.alloc_local(String::from("__op_idx"), idx_ty, false);
-                    setup.push(TypedStmt {
-                        kind: TypedStmtKind::VarInit {
-                            local: idx_lid,
-                            init: Some(final_idx),
-                            zero_init: false,
-                        },
-                        span,
-                    });
-                    let idx_ref = TypedExpr {
-                        kind: TypedExprKind::Local(idx_lid),
-                        ty: idx_ty,
-                        span,
-                    };
-                    let cur = self.build_operator_call(
-                        get_fid,
-                        obj_once.clone(),
-                        alloc::vec![idx_ref.clone()],
-                        span,
-                    );
-                    let elem_ty = cur.ty;
-                    let r = self.check_expr(rhs, Some(elem_ty));
-                    let bin_op = assign_to_binary_op(op);
-                    let updated = self.check_binary_typed(bin_op, cur, r, span);
-                    let updated = self.coerce_expr(updated, elem_ty);
-                    let set_call = self.build_operator_call(
-                        set_fid,
-                        obj_once,
-                        alloc::vec![idx_ref, updated],
-                        span,
-                    );
-                    let rty = set_call.ty;
-                    return TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts: setup,
-                            value: Some(Box::new(set_call)),
-                        },
-                        ty: rty,
-                        span,
-                    };
-                }
-            } else {
-                let idx = self.check_expr(index, Some(TypeId::ISZ));
-                prechecked_lhs = Some(self.check_index_typed(obj, idx, *from_end, lhs.span));
+            match self.check_index_assign_target(op, base, index, *from_end, rhs, lhs.span, span) {
+                Ok(done) => return done,
+                Err(lval) => prechecked_lhs = Some(lval),
             }
         }
         // Reassigning a flow-unwrapped optional local (`x = ...`) targets the real `T?` slot.
@@ -2836,6 +2663,14 @@ impl Analyzer {
     fn stabilize_lvalue(&mut self, lval: TypedExpr, span: Span) -> (Vec<TypedStmt>, TypedExpr) {
         match lval.kind {
             TypedExprKind::Local(_) | TypedExprKind::Global(_) => (Vec::new(), lval),
+            TypedExprKind::OptionalVal(ref inner)
+                if matches!(
+                    inner.kind,
+                    TypedExprKind::Local(_) | TypedExprKind::Global(_)
+                ) =>
+            {
+                (Vec::new(), lval)
+            }
             TypedExprKind::Field {
                 base,
                 offset,
@@ -3125,14 +2960,26 @@ impl Analyzer {
             }
         }
 
-        // Macro call vs function call: prefer an accessible macro first; never let an inaccessible
-        // `@local`/`@private` macro from another module shadow an accessible function of the same name.
+        // Macro call vs function call: local/current-module items shadow imported items,
+        // and never let an inaccessible `@local`/`@private` macro shadow an accessible function.
         let mac_cand = self.resolve_macro_callee(callee, span);
         if let Some((ref mmod, ref mdecl)) = mac_cand
             && self.is_item_accessible(mmod, &mdecl.name)
         {
-            let (mmod, mdecl) = mac_cand.unwrap();
-            return self.invoke_resolved_macro(&mmod, &mdecl, args, trailing_body, expected, span);
+            let cur_mod_fn_shadows = mmod != &self.cur_mod
+                && matches!(&callee.kind, ExprKind::Ident(n)
+                    if self.lookup_scope(n).is_none() && self.cur_mod_defines_fn(n));
+            if !cur_mod_fn_shadows {
+                let (mmod, mdecl) = mac_cand.unwrap();
+                return self.invoke_resolved_macro(
+                    &mmod,
+                    &mdecl,
+                    args,
+                    trailing_body,
+                    expected,
+                    span,
+                );
+            }
         }
 
         // Direct or qualified function call
@@ -5596,7 +5443,13 @@ impl Analyzer {
         let idx = self.check_expr(index, Some(TypeId::ISZ));
         if self.types.is_optional(obj.ty) {
             return self.lift_one_opt(obj, span, |this, inner| {
-                this.check_index_typed(inner, idx, from_end, span)
+                if this.types.is_optional(idx.ty) {
+                    this.lift_one_opt(idx, span, |this2, inner_idx| {
+                        this2.check_index_typed(inner, inner_idx, from_end, span)
+                    })
+                } else {
+                    this.check_index_typed(inner, idx, from_end, span)
+                }
             });
         }
         if self.types.is_optional(idx.ty) {
@@ -5635,6 +5488,17 @@ impl Analyzer {
         idx: TypedExpr,
         from_end: bool,
         span: Span,
+    ) -> TypedExpr {
+        self.check_index_typed_rec(obj, idx, from_end, span, 0)
+    }
+
+    fn check_index_typed_rec(
+        &mut self,
+        obj: TypedExpr,
+        idx: TypedExpr,
+        from_end: bool,
+        span: Span,
+        depth: u32,
     ) -> TypedExpr {
         let idx = self.coerce_expr(idx, TypeId::ISZ);
         let oty = obj.ty;
@@ -5788,6 +5652,27 @@ impl Analyzer {
                     span,
                 }
             };
+        }
+        // Follow `inline` struct member recursively (`struct Outer { inline Box b; }`).
+        if depth < 32
+            && let TypeKind::Struct(ref sl) =
+                self.types.get(self.types.unwrap_inline_distinct(oty)).kind
+            && let Some((f_off, f_ty)) = sl
+                .fields
+                .iter()
+                .find(|f| f.is_inline)
+                .map(|f| (f.offset, f.ty))
+        {
+            let inner_obj = TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(obj),
+                    offset: f_off,
+                    bitfield: None,
+                },
+                ty: f_ty,
+                span,
+            };
+            return self.check_index_typed_rec(inner_obj, idx, from_end, span, depth + 1);
         }
         // Struct with `.entries` (e.g. `List{T}[i]`)
         if let Some((e_off, e_ty, _)) = self.types.lookup_field(oty, "entries")
@@ -7262,6 +7147,9 @@ impl Analyzer {
         }
         match &callee.kind {
             ExprKind::Ident(name) => {
+                if self.lookup_scope(name).is_some() {
+                    return None;
+                }
                 let mut fallback: Option<(String, MacroDecl)> = None;
                 let eff_unit = self.eff_unit_idx();
                 if let Some(m) = self.modules.get(&self.cur_mod) {
@@ -8297,6 +8185,649 @@ impl Analyzer {
             _ => None,
         }
     }
+
+    fn cur_mod_defines_fn(&self, name: &str) -> bool {
+        let eff_unit = self.eff_unit_idx();
+        self.modules.get(&self.cur_mod).is_some_and(|m| {
+            m.local_fns.contains_key(&(eff_unit, String::from(name)))
+                || (m.fns.contains_key(name) && self.is_item_accessible(&self.cur_mod, name))
+                || m.fn_aliases.contains_key(name)
+        })
+    }
+
+    fn lift_opt_lvalue_in_place(
+        &mut self,
+        opt_lval: TypedExpr,
+        span: Span,
+        build_inner: impl FnOnce(&mut Self, TypedExpr) -> TypedExpr,
+    ) -> TypedExpr {
+        let (mut stmts, opt_once) = self.stabilize_lvalue(opt_lval, span);
+        let inner_ty = self.types.unwrap_optional(opt_once.ty);
+        let unwrapped = TypedExpr {
+            kind: TypedExprKind::OptionalVal(Box::new(opt_once.clone())),
+            ty: inner_ty,
+            span,
+        };
+        let res = build_inner(self, unwrapped);
+        let res_opt_ty = self.types.make_optional(res.ty);
+        let out_lid = self.alloc_local(String::from("__opt_res"), res_opt_ty, false);
+        let out_ref = TypedExpr {
+            kind: TypedExprKind::Local(out_lid),
+            ty: res_opt_ty,
+            span,
+        };
+        let ok_rhs = if self.types.is_optional(res.ty) {
+            res
+        } else {
+            TypedExpr {
+                kind: TypedExprKind::OptionalOk(Box::new(res)),
+                ty: res_opt_ty,
+                span,
+            }
+        };
+        let ok_stmt = TypedStmt {
+            kind: TypedStmtKind::Expr(TypedExpr {
+                kind: TypedExprKind::Assign {
+                    lhs: Box::new(out_ref.clone()),
+                    rhs: Box::new(ok_rhs),
+                },
+                ty: res_opt_ty,
+                span,
+            }),
+            span,
+        };
+        let branch = make_opt_fault_branch_expr(opt_once, &out_ref, res_opt_ty, ok_stmt, span);
+        stmts.push(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: out_lid,
+                init: None,
+                zero_init: true,
+            },
+            span,
+        });
+        stmts.push(branch);
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(out_ref)),
+            },
+            ty: res_opt_ty,
+            span,
+        }
+    }
+
+    fn base_expr_can_addr(&self, base: &Expr) -> bool {
+        match &base.kind {
+            ExprKind::Ident(id) => {
+                !id.starts_with('$')
+                    && (self.lookup_scope(id).is_some()
+                        || self.lookup_global_in_scope(id).is_some())
+            }
+            ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    fn check_addr_of(&mut self, sub: &Expr, span: Span) -> TypedExpr {
+        if let ExprKind::Field { base, name } = &sub.kind
+            && self.base_expr_can_addr(base)
+        {
+            let bp = self.check_addr_of(base, base.span);
+            if self.types.is_optional(bp.ty) {
+                return self.lift_one_opt(bp, span, |this, ptr_val| {
+                    let base_ty = this.types.ptr_elem(ptr_val.ty).unwrap_or(TypeId::INT);
+                    let deref = TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(ptr_val)),
+                        ty: base_ty,
+                        span,
+                    };
+                    let fld = this.check_field_typed(deref, name, span);
+                    let pty = this.types.make_ptr(fld.ty);
+                    TypedExpr {
+                        kind: TypedExprKind::AddrOf(Box::new(fld)),
+                        ty: pty,
+                        span,
+                    }
+                });
+            }
+            if let TypedExprKind::AddrOf(inner_base) = bp.kind {
+                let fld = self.check_field_typed(*inner_base, name, span);
+                let pty = self.types.make_ptr(fld.ty);
+                return TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(fld)),
+                    ty: pty,
+                    span,
+                };
+            }
+        }
+        if let ExprKind::Index {
+            base,
+            index,
+            from_end,
+        } = &sub.kind
+            && self.base_expr_can_addr(base)
+        {
+            let bp = self.check_addr_of(base, base.span);
+            let idx = self.check_expr(index, Some(TypeId::ISZ));
+            if self.types.is_optional(bp.ty) {
+                return self.lift_one_opt(bp, span, |this, ptr_val| {
+                    let base_ty = this.types.ptr_elem(ptr_val.ty).unwrap_or(TypeId::INT);
+                    let deref = TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(ptr_val)),
+                        ty: base_ty,
+                        span,
+                    };
+                    if this.types.is_optional(idx.ty) {
+                        this.lift_one_opt(idx, span, |this2, inner_idx| {
+                            let elem = this2.check_index_typed(deref, inner_idx, *from_end, span);
+                            let pty = this2.types.make_ptr(elem.ty);
+                            TypedExpr {
+                                kind: TypedExprKind::AddrOf(Box::new(elem)),
+                                ty: pty,
+                                span,
+                            }
+                        })
+                    } else {
+                        let elem = this.check_index_typed(deref, idx, *from_end, span);
+                        let pty = this.types.make_ptr(elem.ty);
+                        TypedExpr {
+                            kind: TypedExprKind::AddrOf(Box::new(elem)),
+                            ty: pty,
+                            span,
+                        }
+                    }
+                });
+            }
+            if let TypedExprKind::AddrOf(inner_base) = bp.kind {
+                if self.types.is_optional(idx.ty) {
+                    let (stmts, base_once) = self.stabilize_lvalue(*inner_base, span);
+                    let lifted = self.lift_one_opt(idx, span, |this, inner_idx| {
+                        let elem = this.check_index_typed(base_once, inner_idx, *from_end, span);
+                        let pty = this.types.make_ptr(elem.ty);
+                        TypedExpr {
+                            kind: TypedExprKind::AddrOf(Box::new(elem)),
+                            ty: pty,
+                            span,
+                        }
+                    });
+                    let rty = lifted.ty;
+                    return if stmts.is_empty() {
+                        lifted
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts,
+                                value: Some(Box::new(lifted)),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    };
+                }
+                let elem = self.check_index_typed(*inner_base, idx, *from_end, span);
+                let pty = self.types.make_ptr(elem.ty);
+                return TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(elem)),
+                    ty: pty,
+                    span,
+                };
+            }
+        }
+        let e = self.check_expr(sub, None);
+        // In C3, `&func` produces a function pointer value of type `fn Ret(Params...)`,
+        // not a pointer-to-function-pointer.
+        if matches!(
+            e.kind,
+            TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
+        ) || (matches!(e.kind, TypedExprKind::AnyPtr(_))
+            && matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }))
+        {
+            return e;
+        }
+        if self.types.is_optional(e.ty) {
+            if matches!(
+                e.kind,
+                TypedExprKind::Local(_)
+                    | TypedExprKind::Global(_)
+                    | TypedExprKind::Deref(_)
+                    | TypedExprKind::Field { .. }
+                    | TypedExprKind::Index { .. }
+            ) {
+                return self.lift_opt_lvalue_in_place(e, span, |this, inner| {
+                    let pty = this.types.make_ptr(inner.ty);
+                    TypedExpr {
+                        kind: TypedExprKind::AddrOf(Box::new(inner)),
+                        ty: pty,
+                        span,
+                    }
+                });
+            }
+            return self.lift_one_opt(e, span, |this, inner| {
+                let pty = this.types.make_ptr(inner.ty);
+                TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(inner)),
+                    ty: pty,
+                    span,
+                }
+            });
+        }
+        let pty = self.types.make_ptr(e.ty);
+        TypedExpr {
+            kind: TypedExprKind::AddrOf(Box::new(e)),
+            ty: pty,
+            span,
+        }
+    }
+
+    fn unwrap_inline_for_operator(
+        &self,
+        mut obj: TypedExpr,
+        op: OperatorKind,
+        span: Span,
+    ) -> Option<(TypedExpr, FnId)> {
+        for _ in 0..32 {
+            if self.types.is_ptr(obj.ty) {
+                return None;
+            }
+            if let Some(fid) = self.find_operator(obj.ty, op) {
+                return Some((obj, fid));
+            }
+            let u = self.types.unwrap_inline_distinct(obj.ty);
+            let TypeKind::Struct(ref sl) = self.types.get(u).kind else {
+                return None;
+            };
+            let (f_off, f_ty) = sl
+                .fields
+                .iter()
+                .find(|f| f.is_inline)
+                .map(|f| (f.offset, f.ty))?;
+            obj = TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(obj),
+                    offset: f_off,
+                    bitfield: None,
+                },
+                ty: f_ty,
+                span,
+            };
+        }
+        None
+    }
+
+    fn has_inline_operator(&self, mut ty: TypeId, op: OperatorKind) -> bool {
+        for _ in 0..32 {
+            if self.types.is_ptr(ty) {
+                return false;
+            }
+            if self.find_operator(ty, op).is_some() {
+                return true;
+            }
+            let u = self.types.unwrap_inline_distinct(ty);
+            let TypeKind::Struct(ref sl) = self.types.get(u).kind else {
+                return false;
+            };
+            let Some(f_ty) = sl.fields.iter().find(|f| f.is_inline).map(|f| f.ty) else {
+                return false;
+            };
+            ty = f_ty;
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_op_index_mutate_inner(
+        &mut self,
+        obj: TypedExpr,
+        get_fid: FnId,
+        set_fid: FnId,
+        idx: TypedExpr,
+        from_end: bool,
+        bin_op: BinaryOp,
+        rhs_expr: Option<&Expr>,
+        is_post: bool,
+        span: Span,
+    ) -> TypedExpr {
+        let (mut setup, obj_once, final_idx) =
+            self.prepare_operator_index(obj, idx, from_end, span);
+        let idx_ty = final_idx.ty;
+        let idx_lid = self.alloc_local(String::from("__op_idx"), idx_ty, false);
+        setup.push(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: idx_lid,
+                init: Some(final_idx),
+                zero_init: false,
+            },
+            span,
+        });
+        let idx_ref = TypedExpr {
+            kind: TypedExprKind::Local(idx_lid),
+            ty: idx_ty,
+            span,
+        };
+        let cur = self.build_operator_call(
+            get_fid,
+            obj_once.clone(),
+            alloc::vec![idx_ref.clone()],
+            span,
+        );
+        let mutate_val = |this: &mut Self, old_val: TypedExpr| -> TypedExpr {
+            let val_ty = old_val.ty;
+            let old_lid = this.alloc_local(String::from("__op_old"), val_ty, false);
+            let old_init = TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: old_lid,
+                    init: Some(old_val),
+                    zero_init: false,
+                },
+                span,
+            };
+            let old_ref = TypedExpr {
+                kind: TypedExprKind::Local(old_lid),
+                ty: val_ty,
+                span,
+            };
+            let rhs_val = match rhs_expr {
+                Some(re) => this.check_expr(re, Some(val_ty)),
+                None => TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(1)),
+                    ty: TypeId::INT,
+                    span,
+                },
+            };
+            let updated = this.check_binary_typed(bin_op, old_ref.clone(), rhs_val, span);
+            let finish_set = |this2: &mut Self, new_raw: TypedExpr| -> TypedExpr {
+                let new_coerced = this2.coerce_expr(new_raw, val_ty);
+                let new_lid = this2.alloc_local(String::from("__op_new"), val_ty, false);
+                let new_init = TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: new_lid,
+                        init: Some(new_coerced),
+                        zero_init: false,
+                    },
+                    span,
+                };
+                let new_ref = TypedExpr {
+                    kind: TypedExprKind::Local(new_lid),
+                    ty: val_ty,
+                    span,
+                };
+                let set_call = this2.build_operator_call(
+                    set_fid,
+                    obj_once.clone(),
+                    alloc::vec![idx_ref.clone(), new_ref.clone()],
+                    span,
+                );
+                let ret_expr = if is_post { old_ref.clone() } else { new_ref };
+                if this2.types.is_optional(set_call.ty) {
+                    let lifted = this2.lift_one_opt(set_call, span, |_, _| ret_expr);
+                    let rty = lifted.ty;
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: alloc::vec![new_init],
+                            value: Some(Box::new(lifted)),
+                        },
+                        ty: rty,
+                        span,
+                    }
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: alloc::vec![
+                                new_init,
+                                TypedStmt {
+                                    kind: TypedStmtKind::Expr(set_call),
+                                    span,
+                                },
+                            ],
+                            value: Some(Box::new(ret_expr)),
+                        },
+                        ty: val_ty,
+                        span,
+                    }
+                }
+            };
+            let body = if this.types.is_optional(updated.ty) {
+                this.lift_one_opt(updated, span, finish_set)
+            } else {
+                finish_set(this, updated)
+            };
+            let bty = body.ty;
+            TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: alloc::vec![old_init],
+                    value: Some(Box::new(body)),
+                },
+                ty: bty,
+                span,
+            }
+        };
+        let res = if self.types.is_optional(cur.ty) {
+            self.lift_one_opt(cur, span, mutate_val)
+        } else {
+            mutate_val(self, cur)
+        };
+        let rty = res.ty;
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: setup,
+                value: Some(Box::new(res)),
+            },
+            ty: rty,
+            span,
+        }
+    }
+
+    fn try_check_op_index_inc_dec(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        from_end: bool,
+        delta: i64,
+        is_post: bool,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let obj = self.check_expr(base, None);
+        let inner_ty = self.types.unwrap_optional(obj.ty);
+        if self.types.is_ptr(inner_ty)
+            || self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
+            || !self.has_inline_operator(inner_ty, OperatorKind::Index)
+            || !self.has_inline_operator(inner_ty, OperatorKind::IndexAssign)
+        {
+            return None;
+        }
+        let idx = self.check_expr(index, None);
+        let bin_op = if delta > 0 {
+            BinaryOp::Add
+        } else {
+            BinaryOp::Sub
+        };
+        let run = |this: &mut Self, target: TypedExpr, idx_val: TypedExpr| -> TypedExpr {
+            let (t_obj, get_fid) = this
+                .unwrap_inline_for_operator(target, OperatorKind::Index, span)
+                .unwrap();
+            let set_fid = this
+                .find_operator(t_obj.ty, OperatorKind::IndexAssign)
+                .unwrap();
+            this.emit_op_index_mutate_inner(
+                t_obj, get_fid, set_fid, idx_val, from_end, bin_op, None, is_post, span,
+            )
+        };
+        Some(if self.types.is_optional(obj.ty) {
+            self.lift_opt_lvalue_in_place(obj, span, |this, inner_obj| {
+                if this.types.is_optional(idx.ty) {
+                    this.lift_one_opt(idx, span, |this2, inner_idx| {
+                        run(this2, inner_obj, inner_idx)
+                    })
+                } else {
+                    run(this, inner_obj, idx)
+                }
+            })
+        } else if self.types.is_optional(idx.ty) {
+            let (setup, obj_once) = self.stabilize_lvalue(obj, span);
+            let lifted =
+                self.lift_one_opt(idx, span, |this, inner_idx| run(this, obj_once, inner_idx));
+            let rty = lifted.ty;
+            if setup.is_empty() {
+                lifted
+            } else {
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: setup,
+                        value: Some(Box::new(lifted)),
+                    },
+                    ty: rty,
+                    span,
+                }
+            }
+        } else {
+            run(self, obj, idx)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_index_assign_target(
+        &mut self,
+        op: AssignOp,
+        base: &Expr,
+        index: &Expr,
+        from_end: bool,
+        rhs: &Expr,
+        lhs_span: Span,
+        span: Span,
+    ) -> Result<TypedExpr, TypedExpr> {
+        let obj = self.check_expr(base, None);
+        let inner_ty = self.types.unwrap_optional(obj.ty);
+        if !self.types.is_ptr(inner_ty)
+            && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
+        {
+            let idx = self.check_expr(index, None);
+            if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
+                let (t_obj, ref_fid) = self
+                    .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
+                    .unwrap();
+                let (setup, obj_once, final_idx) =
+                    self.prepare_operator_index(t_obj, idx, from_end, span);
+                let ptr_call =
+                    self.build_operator_call(ref_fid, obj_once, alloc::vec![final_idx], span);
+                let elem_ty = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
+                let deref_l = TypedExpr {
+                    kind: TypedExprKind::Deref(Box::new(ptr_call)),
+                    ty: elem_ty,
+                    span,
+                };
+                return Err(if setup.is_empty() {
+                    deref_l
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: setup,
+                            value: Some(Box::new(deref_l)),
+                        },
+                        ty: elem_ty,
+                        span,
+                    }
+                });
+            }
+        }
+        if !self.types.is_ptr(inner_ty)
+            && self.has_inline_operator(inner_ty, OperatorKind::IndexAssign)
+            && (op == AssignOp::Assign || self.has_inline_operator(inner_ty, OperatorKind::Index))
+        {
+            let idx = self.check_expr(index, None);
+            let run = |this: &mut Self, target: TypedExpr, idx_val: TypedExpr| -> TypedExpr {
+                let (t_obj, set_fid) = this
+                    .unwrap_inline_for_operator(target, OperatorKind::IndexAssign, span)
+                    .unwrap();
+                if op == AssignOp::Assign {
+                    let (setup, obj_once, final_idx) =
+                        this.prepare_operator_index(t_obj, idx_val, from_end, span);
+                    let val_expected = this.fn_sigs[set_fid.0 as usize].params.get(2).map(|p| p.ty);
+                    let val = this.check_expr(rhs, val_expected);
+                    let call = if this.types.is_optional(val.ty)
+                        && !val_expected.is_some_and(|t| this.types.is_optional(t))
+                    {
+                        this.lift_one_opt(val, span, |this2, iv| {
+                            this2.build_operator_call(
+                                set_fid,
+                                obj_once,
+                                alloc::vec![final_idx, iv],
+                                span,
+                            )
+                        })
+                    } else {
+                        this.build_operator_call(
+                            set_fid,
+                            obj_once,
+                            alloc::vec![final_idx, val],
+                            span,
+                        )
+                    };
+                    let rty = call.ty;
+                    return if setup.is_empty() {
+                        call
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: setup,
+                                value: Some(Box::new(call)),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    };
+                }
+                let get_fid = this.find_operator(t_obj.ty, OperatorKind::Index).unwrap();
+                let bin_op = assign_to_binary_op(op);
+                this.emit_op_index_mutate_inner(
+                    t_obj,
+                    get_fid,
+                    set_fid,
+                    idx_val,
+                    from_end,
+                    bin_op,
+                    Some(rhs),
+                    false,
+                    span,
+                )
+            };
+            return Ok(if self.types.is_optional(obj.ty) {
+                self.lift_opt_lvalue_in_place(obj, span, |this, inner_obj| {
+                    if this.types.is_optional(idx.ty) {
+                        this.lift_one_opt(idx, span, |this2, inner_idx| {
+                            run(this2, inner_obj, inner_idx)
+                        })
+                    } else {
+                        run(this, inner_obj, idx)
+                    }
+                })
+            } else if self.types.is_optional(idx.ty) {
+                let (setup, obj_once) = self.stabilize_lvalue(obj, span);
+                let lifted =
+                    self.lift_one_opt(idx, span, |this, inner_idx| run(this, obj_once, inner_idx));
+                let rty = lifted.ty;
+                if setup.is_empty() {
+                    lifted
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: setup,
+                            value: Some(Box::new(lifted)),
+                        },
+                        ty: rty,
+                        span,
+                    }
+                }
+            } else {
+                run(self, obj, idx)
+            });
+        }
+        let idx = self.check_expr(index, Some(TypeId::ISZ));
+        Err(self.check_index_typed(obj, idx, from_end, lhs_span))
+    }
 }
 
 fn make_opt_fault_branch(
@@ -8307,12 +8838,28 @@ fn make_opt_fault_branch(
     ok_stmt: TypedStmt,
     span: Span,
 ) -> TypedStmt {
-    let fault_e = TypedExpr {
-        kind: TypedExprKind::OptionalFault(Box::new(TypedExpr {
+    make_opt_fault_branch_expr(
+        TypedExpr {
             kind: TypedExprKind::Local(opt_lid),
             ty: oty,
             span,
-        })),
+        },
+        out_ref,
+        res_opt_ty,
+        ok_stmt,
+        span,
+    )
+}
+
+fn make_opt_fault_branch_expr(
+    opt_expr: TypedExpr,
+    out_ref: &TypedExpr,
+    res_opt_ty: TypeId,
+    ok_stmt: TypedStmt,
+    span: Span,
+) -> TypedStmt {
+    let fault_e = TypedExpr {
+        kind: TypedExprKind::OptionalFault(Box::new(opt_expr)),
         ty: TypeId::FAULT,
         span,
     };

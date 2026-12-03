@@ -1704,6 +1704,20 @@ impl Analyzer {
                     "overflow_sub" => C3Builtin::OverflowSub,
                     _ => C3Builtin::OverflowMul,
                 };
+                if let Some((lane_ty, vlen)) = self.types.vector_info(elem_ty)
+                    && targs.len() >= 3
+                {
+                    return self.lower_vector_overflow_builtin(
+                        k,
+                        targs.remove(0),
+                        targs.remove(0),
+                        targs.remove(0),
+                        elem_ty,
+                        lane_ty,
+                        vlen,
+                        span,
+                    );
+                }
                 (k, TypeId::BOOL)
             }
             "copysign" => {
@@ -1801,6 +1815,146 @@ impl Analyzer {
         };
         TypedExpr {
             kind: TypedExprKind::Builtin { kind, args: targs },
+            ty: ret_ty,
+            span,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_vector_overflow_builtin(
+        &mut self,
+        kind: C3Builtin,
+        a: TypedExpr,
+        b: TypedExpr,
+        out_ptr: TypedExpr,
+        vec_ty: TypeId,
+        lane_ty: TypeId,
+        vlen: u64,
+        span: Span,
+    ) -> TypedExpr {
+        let a_lid = self.alloc_local(String::from("__vov_a"), vec_ty, false);
+        let b_lid = self.alloc_local(String::from("__vov_b"), vec_ty, false);
+        let out_ptr_ty = out_ptr.ty;
+        let out_lid = self.alloc_local(String::from("__vov_out"), out_ptr_ty, false);
+        let lane_ptr_ty = self.types.make_ptr(lane_ty);
+        let lane_sz = self.types.size_of(lane_ty);
+        let stmts = alloc::vec![
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: a_lid,
+                    init: Some(a),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: b_lid,
+                    init: Some(b),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: out_lid,
+                    init: Some(out_ptr),
+                    zero_init: false,
+                },
+                span,
+            },
+        ];
+        let a_base = TypedExpr {
+            kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                kind: TypedExprKind::Local(a_lid),
+                ty: vec_ty,
+                span,
+            })),
+            ty: lane_ptr_ty,
+            span,
+        };
+        let b_base = TypedExpr {
+            kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                kind: TypedExprKind::Local(b_lid),
+                ty: vec_ty,
+                span,
+            })),
+            ty: lane_ptr_ty,
+            span,
+        };
+        let out_base = TypedExpr {
+            kind: TypedExprKind::Cast {
+                expr: Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(out_lid),
+                    ty: out_ptr_ty,
+                    span,
+                }),
+                from: out_ptr_ty,
+                to: lane_ptr_ty,
+            },
+            ty: lane_ptr_ty,
+            span,
+        };
+        let mut flags = Vec::with_capacity(vlen as usize);
+        for i in 0..vlen {
+            let idx = TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(i as i128)),
+                ty: TypeId::ISZ,
+                span,
+            };
+            let ai = TypedExpr {
+                kind: TypedExprKind::Index {
+                    base: Box::new(a_base.clone()),
+                    index: Box::new(idx.clone()),
+                    elem_size: lane_sz,
+                    bound: Some(vlen),
+                },
+                ty: lane_ty,
+                span,
+            };
+            let bi = TypedExpr {
+                kind: TypedExprKind::Index {
+                    base: Box::new(b_base.clone()),
+                    index: Box::new(idx.clone()),
+                    elem_size: lane_sz,
+                    bound: Some(vlen),
+                },
+                ty: lane_ty,
+                span,
+            };
+            let oi_ptr = TypedExpr {
+                kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                    kind: TypedExprKind::Index {
+                        base: Box::new(out_base.clone()),
+                        index: Box::new(idx),
+                        elem_size: lane_sz,
+                        bound: None,
+                    },
+                    ty: lane_ty,
+                    span,
+                })),
+                ty: lane_ptr_ty,
+                span,
+            };
+            flags.push(TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind,
+                    args: alloc::vec![ai, bi, oi_ptr],
+                },
+                ty: TypeId::BOOL,
+                span,
+            });
+        }
+        let ret_ty = self.types.make_vector(TypeId::BOOL, vlen);
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::ArrayLit(flags),
+                    ty: ret_ty,
+                    span,
+                })),
+            },
             ty: ret_ty,
             span,
         }

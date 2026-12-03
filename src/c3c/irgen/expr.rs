@@ -1854,6 +1854,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_cast(&mut self, sub: &TypedExpr, from: TypeId, to: TypeId) -> ValueId {
+        if to == TypeId::VOID {
+            if self.m.typed.types.is_aggregate(sub.ty) {
+                let _ = self.emit_aggregate_to_temp(sub);
+            } else {
+                let _ = self.emit_scalar_expr(sub);
+            }
+            return self.b.imm(0);
+        }
         let uf_raw = self.m.typed.types.underlying_repr(from);
         let ut_raw = self.m.typed.types.underlying_repr(to);
         if self.m.typed.types.is_ptr(ut_raw)

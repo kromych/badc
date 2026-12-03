@@ -1235,9 +1235,32 @@ impl Analyzer {
                     IntSuffix::I16 => TypeId::SHORT,
                     IntSuffix::U16 => TypeId::USHORT,
                     IntSuffix::I32 => TypeId::INT,
-                    IntSuffix::U32 | IntSuffix::Unsigned => TypeId::UINT,
-                    IntSuffix::I64 | IntSuffix::SignedLong => TypeId::LONG,
-                    IntSuffix::U64 | IntSuffix::UnsignedLong => TypeId::ULONG,
+                    IntSuffix::U32 => TypeId::UINT,
+                    IntSuffix::Unsigned => {
+                        if *v <= u32::MAX as u128 {
+                            TypeId::UINT
+                        } else if *v <= u64::MAX as u128 {
+                            TypeId::ULONG
+                        } else {
+                            TypeId::UINT128
+                        }
+                    }
+                    IntSuffix::I64 => TypeId::LONG,
+                    IntSuffix::SignedLong => {
+                        if *v <= i64::MAX as u128 {
+                            TypeId::LONG
+                        } else {
+                            TypeId::INT128
+                        }
+                    }
+                    IntSuffix::U64 => TypeId::ULONG,
+                    IntSuffix::UnsignedLong => {
+                        if *v <= u64::MAX as u128 {
+                            TypeId::ULONG
+                        } else {
+                            TypeId::UINT128
+                        }
+                    }
                     IntSuffix::I128 => TypeId::INT128,
                     IntSuffix::U128 => TypeId::UINT128,
                     IntSuffix::None => {

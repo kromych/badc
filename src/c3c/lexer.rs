@@ -466,8 +466,10 @@ impl<'a> Lexer<'a> {
             "i128" => IntSuffix::I128,
             "u128" => IntSuffix::U128,
             "u" | "U" => IntSuffix::Unsigned,
-            "l" | "L" | "ll" | "LL" => IntSuffix::SignedLong,
-            "ul" | "UL" | "lu" | "LU" | "ull" | "ULL" => IntSuffix::UnsignedLong,
+            "l" | "L" => IntSuffix::SignedLong,
+            "ll" | "LL" => IntSuffix::I128,
+            "ul" | "UL" | "lu" | "LU" => IntSuffix::UnsignedLong,
+            "ull" | "ULL" | "llu" | "LLU" => IntSuffix::U128,
             _ => {
                 self.err(start, format!("unknown integer suffix `{suf}`"));
                 IntSuffix::None

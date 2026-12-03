@@ -697,9 +697,9 @@ fn double exp10(double x) => pow(10.0, x);
 macro min(a, b) => a < b ? a : b;
 macro max(a, b) => a > b ? a : b;
 macro clamp(x, lo, hi) => x < lo ? lo : (x > hi ? hi : x);
-macro overflow_add(a, b) { $Typeof(a) out; if ($$overflow_add(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
-macro overflow_sub(a, b) { $Typeof(a) out; if ($$overflow_sub(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
-macro overflow_mul(a, b) { $Typeof(a) out; if ($$overflow_mul(a, ($Typeof(a))b, &out)) return OVERFLOW~; return out; }
+macro overflow_add(a, b, out) => $$overflow_add(a, b, out);
+macro overflow_sub(a, b, out) => $$overflow_sub(a, b, out);
+macro overflow_mul(a, b, out) => $$overflow_mul(a, b, out);
 "#;
 
 const STD_LIBC_SRC: &str = r#"
@@ -1245,6 +1245,18 @@ module std::libc;
 import libc @public;
 "#;
 
+const STD_COMPILER_RT_SRC: &str = r#"
+module compiler_rt;
+
+fn int128 __divti3(int128 a, int128 b) => a / b;
+fn uint128 __udivti3(uint128 a, uint128 b) => a / b;
+fn int128 __modti3(int128 a, int128 b) => a % b;
+fn uint128 __umodti3(uint128 a, uint128 b) => a % b;
+fn uint128 __lshrti3(uint128 a, uint b) => a >> b;
+fn int128 __ashrti3(int128 a, uint b) => a >> b;
+fn int128 __ashlti3(int128 a, uint b) => a << b;
+"#;
+
 const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::core::builtin", STD_CORE_BUILTIN_SRC),
     ("std::core::test", STD_CORE_TEST_SRC),
@@ -1258,6 +1270,7 @@ const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::atomic", STD_ATOMIC_SRC),
     ("libc", STD_LIBC_SRC),
     ("std::libc", STD_STD_LIBC_SRC),
+    ("compiler_rt", STD_COMPILER_RT_SRC),
     ("std::collections::list", STD_LIST_SRC),
     ("std::collections::map", STD_MAP_SRC),
 ];

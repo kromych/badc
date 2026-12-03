@@ -2558,6 +2558,28 @@ fn a64_immediate_targets_are_offsets_from_the_instruction() {
     assert_eq!(errors.len(), 4, "{errors:?}");
 }
 
+/// The blend and SHA-256 rounds instructions read `%xmm0` implicitly; AT&T
+/// may write it as the first operand, which encodes as the two-operand form.
+/// Another register there is an error.
+#[test]
+fn an_implicit_xmm0_may_be_written_out() {
+    for (insn, want) in [
+        ("blendvps %xmm0, %xmm1, %xmm2", "66 0f 38 14 d1"),
+        ("blendvps %xmm1, %xmm2", "66 0f 38 14 d1"),
+        ("blendvpd %xmm0, (%rax), %xmm3", "66 0f 38 15 18"),
+        ("pblendvb %xmm0, %xmm9, %xmm10", "66 45 0f 38 10 d1"),
+        ("sha256rnds2 %xmm0, %xmm1, %xmm2", "0f 38 cb d1"),
+    ] {
+        let hex: Vec<String> = text_of("implicit-xmm0", &format!("{insn}\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{insn}");
+    }
+    let errors = assembly_errors("linux-x64", "xmm0.s", "blendvps %xmm1, %xmm2, %xmm3\n", &[]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

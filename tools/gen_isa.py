@@ -543,7 +543,9 @@ def simd_row(sig, enc):
                 'l': {16: 0, 32: 1}.get(l, l or 0),
                 'w': str(w in (True, 8) or rexw).lower(),
                 'reg': reg or 'NONE', 'rm': rm or 'NONE', 'vvvv': vvvv or 'NONE',
-                'is4': is4i or 'NONE', 'src': f'{sig.strip()}  {enc.strip()}'})
+                'is4': is4i or 'NONE', 'src': f'{sig.strip()}  {enc.strip()}',
+                # A trailing `<xmm0>` the form reads, which AT&T may write out.
+                'xmm0': str(bool(re.search(r'(?:^|,\s*)<xmm0>\s*$', sig))).lower()})
     return out
 
 
@@ -564,7 +566,7 @@ def emit_simd(forms, out):
             f'    VForm {{ mnemonic: "{f["mnem"]}", ops: &[{f["ops"]}], '
             f'vex: {f["vex"]}, pp: {f["pp"]}, map: {f["map"]}, opcode: {f["opcode"]}, '
             f'l: {f["l"]}, w: {f["w"]}, reg: {f["reg"]}, rm: {f["rm"]}, '
-            f'vvvv: {f["vvvv"]}, is4: {f["is4"]} }},  // {f["src"]}')
+            f'vvvv: {f["vvvv"]}, is4: {f["is4"]}, xmm0: {f["xmm0"]} }},  // {f["src"]}')
     lines += ['];', '']
     names = []
     for f in forms:

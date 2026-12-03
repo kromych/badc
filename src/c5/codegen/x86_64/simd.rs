@@ -49,6 +49,9 @@ pub(crate) struct VForm {
     pub rm: u8,
     pub vvvv: u8,
     pub is4: u8,
+    /// The form reads `%xmm0` implicitly, which AT&T may also write as its
+    /// first operand (`blendvps %xmm0, %xmm1, %xmm2`).
+    pub xmm0: bool,
 }
 
 pub(crate) use super::isa_x86_simd_table::SMnem;
@@ -248,6 +251,19 @@ fn encode_best(
     width: Option<u8>,
 ) -> Result<InsnBuf, String> {
     let name = m.name();
+    // An implicit `%xmm0` a form reads may be written out: AT&T's first
+    // operand, so the last one here.
+    let ops = match ops.split_last() {
+        Some((last, rest))
+            if in_bank(last, XMM_BASE, 16) == Some(0)
+                && m.forms()
+                    .iter()
+                    .any(|f| f.xmm0 && f.ops.len() == rest.len()) =>
+        {
+            rest
+        }
+        _ => ops,
+    };
     let fits =
         |f: &&VForm| f.ops.len() == ops.len() && f.ops.iter().zip(ops).all(|(&p, o)| matches(p, o));
     let stated = |f: &&VForm| {

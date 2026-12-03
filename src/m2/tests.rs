@@ -1091,6 +1091,7 @@ END Cyc.
         "MODULE M; VAR a: POINTER TO INTEGER; b: POINTER TO REAL; BEGIN IF a = b THEN END END M.",
         "MODULE M; TYPE S1 = SET OF [0..7]; S2 = SET OF [0..15]; VAR a: S1; b: S2; BEGIN a := a + b END M.",
         "MODULE M; PROCEDURE Outer; PROCEDURE Inner; FORWARD; BEGIN END Outer; BEGIN END M.",
+        "MODULE M; CONST X = TRUNC(1.0E30); END M.",
     ] {
         let u = parse_ok(bad);
         assert!(
@@ -1098,4 +1099,37 @@ END Cyc.
             "expected semantic error for: {bad}"
         );
     }
+
+    // ParseOptions forwards defines and undefines to conditional pragmas.
+    let def_src = "
+MODULE DefOpts;
+CONST
+<* IF FLAG & (VER = 2) & ~DEFINED(BADC) THEN *>
+  V = 42;
+<* ELSE *>
+  V = 0;
+<* END *>
+BEGIN
+END DefOpts.
+";
+    let u_def = parse_with_options(
+        def_src,
+        ParseOptions::iso()
+            .with_define("FLAG", "1")
+            .with_define("VER", "2")
+            .with_undefine("BADC"),
+    )
+    .expect("parse with defines and undefines");
+    let UnitKind::Program(m) = &u_def.kind else {
+        panic!("expected program");
+    };
+    assert_eq!(m.block.decls.len(), 1);
+    let DeclKind::Const(cd) = &u_def.decl(m.block.decls[0]).kind else {
+        panic!("expected const");
+    };
+    assert_eq!(cd.name.name, "V");
+    assert!(matches!(
+        u_def.expr(cd.value).kind,
+        ExprKind::Int { value: 42, .. }
+    ));
 }

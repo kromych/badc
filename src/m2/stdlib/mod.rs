@@ -55,6 +55,14 @@ pub const STDLIB_MODULE_NAMES: &[&str] = &[
     "RealIO",
     "SeqFile",
     "RndFile",
+    "WholeConv",
+    "RealConv",
+    "LongConv",
+    "SRawIO",
+    "ComplexIO",
+    "LongComplexIO",
+    "SComplexIO",
+    "SLongComplexIO",
 ];
 
 struct StdModule {
@@ -146,6 +154,26 @@ const STD_MODULES: &[StdModule] = &[
     std_mod!("RealIO", real_io::REALIO_DEF, real_io::REALIO_IMP),
     std_mod!("SeqFile", chan_io::SEQFILE_DEF, chan_io::SEQFILE_IMP),
     std_mod!("RndFile", chan_io::RNDFILE_DEF, chan_io::RNDFILE_IMP),
+    std_mod!("WholeConv", extra::WHOLECONV_DEF, extra::WHOLECONV_IMP),
+    std_mod!("LongConv", extra::LONGCONV_DEF, extra::LONGCONV_IMP),
+    std_mod!("RealConv", extra::REALCONV_DEF, extra::REALCONV_IMP),
+    std_mod!("SRawIO", chan_io::SRAWIO_DEF, chan_io::SRAWIO_IMP),
+    std_mod!(
+        "LongComplexIO",
+        real_io::LONGCOMPLEXIO_DEF,
+        real_io::LONGCOMPLEXIO_IMP
+    ),
+    std_mod!("ComplexIO", real_io::COMPLEXIO_DEF, real_io::COMPLEXIO_IMP),
+    std_mod!(
+        "SLongComplexIO",
+        real_io::SLONGCOMPLEXIO_DEF,
+        real_io::SLONGCOMPLEXIO_IMP
+    ),
+    std_mod!(
+        "SComplexIO",
+        real_io::SCOMPLEXIO_DEF,
+        real_io::SCOMPLEXIO_IMP
+    ),
 ];
 
 pub fn is_stdlib_module(name: &str) -> bool {

@@ -649,3 +649,410 @@ pub(super) const ASCII_IMP: &str = "
 IMPLEMENTATION MODULE ASCII;
 END ASCII.
 ";
+
+pub(super) const WHOLECONV_DEF: &str = "
+DEFINITION MODULE WholeConv;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE ScanInt(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                  VAR nextState: ConvTypes.ScanState);
+PROCEDURE FormatInt(str: ARRAY OF CHAR): ConvResults;
+PROCEDURE ValueInt(str: ARRAY OF CHAR): INTEGER;
+PROCEDURE LengthInt(int: INTEGER): CARDINAL;
+PROCEDURE ScanCard(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+PROCEDURE FormatCard(str: ARRAY OF CHAR): ConvResults;
+PROCEDURE ValueCard(str: ARRAY OF CHAR): CARDINAL;
+PROCEDURE LengthCard(card: CARDINAL): CARDINAL;
+PROCEDURE IsWholeConvException(): BOOLEAN;
+
+END WholeConv.
+";
+
+pub(super) const WHOLECONV_IMP: &str = "
+IMPLEMENTATION MODULE WholeConv;
+IMPORT ConvTypes, WholeStr, EXCEPTIONS;
+
+VAR
+  excSource: EXCEPTIONS.ExceptionSource;
+
+PROCEDURE ScanIntDigits(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                        VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid
+  ELSE
+    chClass := ConvTypes.terminator
+  END;
+  nextState := ScanIntDigits
+END ScanIntDigits;
+
+PROCEDURE ScanIntSign(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                      VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntDigits
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanIntSign
+  END
+END ScanIntSign;
+
+PROCEDURE ScanInt(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                  VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh = ' ') OR (inputCh = 11C) THEN
+    chClass := ConvTypes.padding;
+    nextState := ScanInt
+  ELSIF (inputCh = '+') OR (inputCh = '-') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntSign
+  ELSIF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntDigits
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanInt
+  END
+END ScanInt;
+
+PROCEDURE ScanCardDigits(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                         VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid
+  ELSE
+    chClass := ConvTypes.terminator
+  END;
+  nextState := ScanCardDigits
+END ScanCardDigits;
+
+PROCEDURE ScanCard(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh = ' ') OR (inputCh = 11C) THEN
+    chClass := ConvTypes.padding;
+    nextState := ScanCard
+  ELSIF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanCardDigits
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanCard
+  END
+END ScanCard;
+
+PROCEDURE FormatInt(str: ARRAY OF CHAR): ConvResults;
+  VAR v: INTEGER; res: ConvResults;
+BEGIN
+  WholeStr.StrToInt(str, v, res);
+  RETURN res
+END FormatInt;
+
+PROCEDURE ValueInt(str: ARRAY OF CHAR): INTEGER;
+  VAR v: INTEGER; res: ConvResults;
+BEGIN
+  WholeStr.StrToInt(str, v, res);
+  IF res # ConvTypes.strAllRight THEN
+    EXCEPTIONS.RAISE(excSource, ORD(res), 'WholeConv: invalid INTEGER string');
+    RETURN 0
+  END;
+  RETURN v
+END ValueInt;
+
+PROCEDURE LengthInt(int: INTEGER): CARDINAL;
+  VAR buf: ARRAY [0..31] OF CHAR;
+BEGIN
+  WholeStr.IntToStr(int, buf);
+  RETURN LENGTH(buf)
+END LengthInt;
+
+PROCEDURE FormatCard(str: ARRAY OF CHAR): ConvResults;
+  VAR v: CARDINAL; res: ConvResults;
+BEGIN
+  WholeStr.StrToCard(str, v, res);
+  RETURN res
+END FormatCard;
+
+PROCEDURE ValueCard(str: ARRAY OF CHAR): CARDINAL;
+  VAR v: CARDINAL; res: ConvResults;
+BEGIN
+  WholeStr.StrToCard(str, v, res);
+  IF res # ConvTypes.strAllRight THEN
+    EXCEPTIONS.RAISE(excSource, ORD(res), 'WholeConv: invalid CARDINAL string');
+    RETURN 0
+  END;
+  RETURN v
+END ValueCard;
+
+PROCEDURE LengthCard(card: CARDINAL): CARDINAL;
+  VAR buf: ARRAY [0..31] OF CHAR;
+BEGIN
+  WholeStr.CardToStr(card, buf);
+  RETURN LENGTH(buf)
+END LengthCard;
+
+PROCEDURE IsWholeConvException(): BOOLEAN;
+BEGIN
+  RETURN EXCEPTIONS.IsCurrentSource(excSource)
+END IsWholeConvException;
+
+BEGIN
+  EXCEPTIONS.AllocateSource(excSource)
+END WholeConv.
+";
+
+pub(super) const LONGCONV_DEF: &str = "
+DEFINITION MODULE LongConv;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE ScanReal(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+PROCEDURE FormatReal(str: ARRAY OF CHAR): ConvResults;
+PROCEDURE ValueReal(str: ARRAY OF CHAR): LONGREAL;
+PROCEDURE LengthFloatReal(real: LONGREAL; sigFigs: CARDINAL): CARDINAL;
+PROCEDURE LengthEngReal(real: LONGREAL; sigFigs: CARDINAL): CARDINAL;
+PROCEDURE LengthFixedReal(real: LONGREAL; place: INTEGER): CARDINAL;
+PROCEDURE IsRConvException(): BOOLEAN;
+
+END LongConv.
+";
+
+pub(super) const LONGCONV_IMP: &str = "
+IMPLEMENTATION MODULE LongConv;
+IMPORT ConvTypes, LongStr, EXCEPTIONS;
+
+VAR
+  excSource: EXCEPTIONS.ExceptionSource;
+
+PROCEDURE ScanExpDigits(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                        VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid
+  ELSE
+    chClass := ConvTypes.terminator
+  END;
+  nextState := ScanExpDigits
+END ScanExpDigits;
+
+PROCEDURE ScanExpSign(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                      VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanExpDigits
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanExpSign
+  END
+END ScanExpSign;
+
+PROCEDURE ScanExpMark(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                      VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh = '+') OR (inputCh = '-') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanExpSign
+  ELSIF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanExpDigits
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanExpMark
+  END
+END ScanExpMark;
+
+PROCEDURE ScanFracPart(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                       VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanFracPart
+  ELSIF (inputCh = 'E') OR (inputCh = 'e') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanExpMark
+  ELSE
+    chClass := ConvTypes.terminator;
+    nextState := ScanFracPart
+  END
+END ScanFracPart;
+
+PROCEDURE ScanIntPart(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                      VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntPart
+  ELSIF inputCh = '.' THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanFracPart
+  ELSIF (inputCh = 'E') OR (inputCh = 'e') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanExpMark
+  ELSE
+    chClass := ConvTypes.terminator;
+    nextState := ScanIntPart
+  END
+END ScanIntPart;
+
+PROCEDURE ScanSign(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntPart
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanSign
+  END
+END ScanSign;
+
+PROCEDURE ScanReal(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+BEGIN
+  IF (inputCh = ' ') OR (inputCh = 11C) THEN
+    chClass := ConvTypes.padding;
+    nextState := ScanReal
+  ELSIF (inputCh = '+') OR (inputCh = '-') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanSign
+  ELSIF (inputCh >= '0') & (inputCh <= '9') THEN
+    chClass := ConvTypes.valid;
+    nextState := ScanIntPart
+  ELSE
+    chClass := ConvTypes.invalid;
+    nextState := ScanReal
+  END
+END ScanReal;
+
+PROCEDURE FormatReal(str: ARRAY OF CHAR): ConvResults;
+  VAR v: LONGREAL; res: ConvResults;
+BEGIN
+  LongStr.StrToReal(str, v, res);
+  RETURN res
+END FormatReal;
+
+PROCEDURE ValueReal(str: ARRAY OF CHAR): LONGREAL;
+  VAR v: LONGREAL; res: ConvResults;
+BEGIN
+  LongStr.StrToReal(str, v, res);
+  IF res # ConvTypes.strAllRight THEN
+    EXCEPTIONS.RAISE(excSource, ORD(res), 'LongConv: invalid LONGREAL string');
+    RETURN 0.0
+  END;
+  RETURN v
+END ValueReal;
+
+PROCEDURE LengthFloatReal(real: LONGREAL; sigFigs: CARDINAL): CARDINAL;
+  VAR buf: ARRAY [0..127] OF CHAR;
+BEGIN
+  LongStr.RealToFloat(real, sigFigs, buf);
+  RETURN LENGTH(buf)
+END LengthFloatReal;
+
+PROCEDURE LengthEngReal(real: LONGREAL; sigFigs: CARDINAL): CARDINAL;
+  VAR buf: ARRAY [0..127] OF CHAR;
+BEGIN
+  LongStr.RealToEng(real, sigFigs, buf);
+  RETURN LENGTH(buf)
+END LengthEngReal;
+
+PROCEDURE LengthFixedReal(real: LONGREAL; place: INTEGER): CARDINAL;
+  VAR buf: ARRAY [0..511] OF CHAR;
+BEGIN
+  LongStr.RealToFixed(real, place, buf);
+  RETURN LENGTH(buf)
+END LengthFixedReal;
+
+PROCEDURE IsRConvException(): BOOLEAN;
+BEGIN
+  RETURN EXCEPTIONS.IsCurrentSource(excSource)
+END IsRConvException;
+
+BEGIN
+  EXCEPTIONS.AllocateSource(excSource)
+END LongConv.
+";
+
+pub(super) const REALCONV_DEF: &str = "
+DEFINITION MODULE RealConv;
+IMPORT ConvTypes;
+
+TYPE
+  ConvResults = ConvTypes.ConvResults;
+
+PROCEDURE ScanReal(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+PROCEDURE FormatReal(str: ARRAY OF CHAR): ConvResults;
+PROCEDURE ValueReal(str: ARRAY OF CHAR): REAL;
+PROCEDURE LengthFloatReal(real: REAL; sigFigs: CARDINAL): CARDINAL;
+PROCEDURE LengthEngReal(real: REAL; sigFigs: CARDINAL): CARDINAL;
+PROCEDURE LengthFixedReal(real: REAL; place: INTEGER): CARDINAL;
+PROCEDURE IsRConvException(): BOOLEAN;
+
+END RealConv.
+";
+
+pub(super) const REALCONV_IMP: &str = "
+IMPLEMENTATION MODULE RealConv;
+IMPORT ConvTypes, RealStr, LongConv, EXCEPTIONS;
+
+VAR
+  excSource: EXCEPTIONS.ExceptionSource;
+
+PROCEDURE ScanReal(inputCh: CHAR; VAR chClass: ConvTypes.ScanClass;
+                   VAR nextState: ConvTypes.ScanState);
+BEGIN
+  LongConv.ScanReal(inputCh, chClass, nextState)
+END ScanReal;
+
+PROCEDURE FormatReal(str: ARRAY OF CHAR): ConvResults;
+  VAR v: REAL; res: ConvResults;
+BEGIN
+  RealStr.StrToReal(str, v, res);
+  RETURN res
+END FormatReal;
+
+PROCEDURE ValueReal(str: ARRAY OF CHAR): REAL;
+  VAR v: REAL; res: ConvResults;
+BEGIN
+  RealStr.StrToReal(str, v, res);
+  IF res # ConvTypes.strAllRight THEN
+    EXCEPTIONS.RAISE(excSource, ORD(res), 'RealConv: invalid REAL string');
+    RETURN 0.0
+  END;
+  RETURN v
+END ValueReal;
+
+PROCEDURE LengthFloatReal(real: REAL; sigFigs: CARDINAL): CARDINAL;
+BEGIN
+  RETURN LongConv.LengthFloatReal(VAL(LONGREAL, real), sigFigs)
+END LengthFloatReal;
+
+PROCEDURE LengthEngReal(real: REAL; sigFigs: CARDINAL): CARDINAL;
+BEGIN
+  RETURN LongConv.LengthEngReal(VAL(LONGREAL, real), sigFigs)
+END LengthEngReal;
+
+PROCEDURE LengthFixedReal(real: REAL; place: INTEGER): CARDINAL;
+BEGIN
+  RETURN LongConv.LengthFixedReal(VAL(LONGREAL, real), place)
+END LengthFixedReal;
+
+PROCEDURE IsRConvException(): BOOLEAN;
+BEGIN
+  RETURN EXCEPTIONS.IsCurrentSource(excSource)
+END IsRConvException;
+
+BEGIN
+  EXCEPTIONS.AllocateSource(excSource)
+END RealConv.
+";

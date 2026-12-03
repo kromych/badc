@@ -944,3 +944,303 @@ END WriteReal;
 
 END RealIO.
 ";
+
+pub(super) const LONGCOMPLEXIO_DEF: &str = "
+DEFINITION MODULE LongComplexIO;
+IMPORT IOChan;
+
+PROCEDURE ReadComplex(cid: IOChan.ChanId; VAR z: LONGCOMPLEX);
+PROCEDURE WriteComplex(cid: IOChan.ChanId; z: LONGCOMPLEX; width: CARDINAL);
+PROCEDURE WriteFloat(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteEng(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteFixed(cid: IOChan.ChanId; z: LONGCOMPLEX; place: INTEGER; width: CARDINAL);
+
+END LongComplexIO.
+";
+
+pub(super) const LONGCOMPLEXIO_IMP: &str = "
+IMPLEMENTATION MODULE LongComplexIO;
+FROM SYSTEM IMPORT CAST;
+FROM IOConsts IMPORT ReadResults;
+IMPORT IOChan, LongIO, __M2Chan, __M2RealConv;
+
+PROCEDURE SkipSpaces(slot: LONGCARD): INTEGER;
+  VAR c: INTEGER;
+BEGIN
+  LOOP
+    c := __M2Chan.Peek(slot);
+    IF (c = 32) OR (c = 9) THEN
+      __M2Chan.Drop(slot)
+    ELSE
+      RETURN c
+    END
+  END
+END SkipSpaces;
+
+PROCEDURE WritePair(slot: LONGCARD; reStr, imStr: ARRAY OF CHAR; width: CARDINAL);
+  VAR reLen, imLen, total, i: CARDINAL;
+BEGIN
+  reLen := LENGTH(reStr);
+  imLen := LENGTH(imStr);
+  total := reLen + imLen + 4;
+  WHILE total < width DO
+    __M2Chan.PutByte(slot, 32);
+    INC(total)
+  END;
+  __M2Chan.PutByte(slot, 40);
+  i := 0;
+  WHILE i < reLen DO
+    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(reStr[i])));
+    INC(i)
+  END;
+  __M2Chan.PutByte(slot, 44);
+  __M2Chan.PutByte(slot, 32);
+  i := 0;
+  WHILE i < imLen DO
+    __M2Chan.PutByte(slot, VAL(INTEGER, ORD(imStr[i])));
+    INC(i)
+  END;
+  __M2Chan.PutByte(slot, 41)
+END WritePair;
+
+PROCEDURE ReadComplex(cid: IOChan.ChanId; VAR z: LONGCOMPLEX);
+  VAR
+    slot: LONGCARD;
+    c: INTEGER;
+    re, im: LONGREAL;
+    r1, r2: ReadResults;
+BEGIN
+  slot := CAST(LONGCARD, cid);
+  c := SkipSpaces(slot);
+  IF c < 0 THEN
+    __M2Chan.SetResult(slot, endOfInput);
+    RETURN
+  ELSIF (c = 10) OR (c = 13) THEN
+    __M2Chan.SetResult(slot, endOfLine);
+    RETURN
+  END;
+  IF c = 40 THEN
+    __M2Chan.Drop(slot);
+    LongIO.ReadReal(cid, re);
+    r1 := IOChan.ReadResult(cid);
+    IF (r1 # allRight) & (r1 # outOfRange) THEN
+      __M2Chan.SetResult(slot, wrongFormat);
+      RETURN
+    END;
+    c := SkipSpaces(slot);
+    IF c # 44 THEN
+      __M2Chan.SetResult(slot, wrongFormat);
+      RETURN
+    END;
+    __M2Chan.Drop(slot);
+    LongIO.ReadReal(cid, im);
+    r2 := IOChan.ReadResult(cid);
+    IF (r2 # allRight) & (r2 # outOfRange) THEN
+      __M2Chan.SetResult(slot, wrongFormat);
+      RETURN
+    END;
+    c := SkipSpaces(slot);
+    IF c # 41 THEN
+      __M2Chan.SetResult(slot, wrongFormat);
+      RETURN
+    END;
+    __M2Chan.Drop(slot);
+    IF (r1 = outOfRange) OR (r2 = outOfRange) THEN
+      __M2Chan.SetResult(slot, outOfRange);
+      RETURN
+    END;
+    z := CMPLX(LONGCOMPLEX, re, im);
+    __M2Chan.SetResult(slot, allRight)
+  ELSE
+    LongIO.ReadReal(cid, re);
+    IF IOChan.ReadResult(cid) = allRight THEN
+      z := CMPLX(LONGCOMPLEX, re, 0.0)
+    END
+  END
+END ReadComplex;
+
+PROCEDURE WriteComplex(cid: IOChan.ChanId; z: LONGCOMPLEX; width: CARDINAL);
+  VAR reBuf, imBuf: ARRAY [0..127] OF CHAR;
+BEGIN
+  __M2RealConv.FormatReal(RE(z), 0, reBuf);
+  __M2RealConv.FormatReal(IM(z), 0, imBuf);
+  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+END WriteComplex;
+
+PROCEDURE WriteFloat(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+  VAR reBuf, imBuf: ARRAY [0..127] OF CHAR;
+BEGIN
+  __M2RealConv.FormatFloat(RE(z), sigFigs, reBuf);
+  __M2RealConv.FormatFloat(IM(z), sigFigs, imBuf);
+  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+END WriteFloat;
+
+PROCEDURE WriteEng(cid: IOChan.ChanId; z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+  VAR reBuf, imBuf: ARRAY [0..127] OF CHAR;
+BEGIN
+  __M2RealConv.FormatEng(RE(z), sigFigs, reBuf);
+  __M2RealConv.FormatEng(IM(z), sigFigs, imBuf);
+  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+END WriteEng;
+
+PROCEDURE WriteFixed(cid: IOChan.ChanId; z: LONGCOMPLEX; place: INTEGER; width: CARDINAL);
+  VAR reBuf, imBuf: ARRAY [0..511] OF CHAR;
+BEGIN
+  __M2RealConv.FormatFixed(RE(z), place, reBuf);
+  __M2RealConv.FormatFixed(IM(z), place, imBuf);
+  WritePair(CAST(LONGCARD, cid), reBuf, imBuf, width)
+END WriteFixed;
+
+END LongComplexIO.
+";
+
+pub(super) const COMPLEXIO_DEF: &str = "
+DEFINITION MODULE ComplexIO;
+IMPORT IOChan;
+
+PROCEDURE ReadComplex(cid: IOChan.ChanId; VAR z: COMPLEX);
+PROCEDURE WriteComplex(cid: IOChan.ChanId; z: COMPLEX; width: CARDINAL);
+PROCEDURE WriteFloat(cid: IOChan.ChanId; z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteEng(cid: IOChan.ChanId; z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteFixed(cid: IOChan.ChanId; z: COMPLEX; place: INTEGER; width: CARDINAL);
+
+END ComplexIO.
+";
+
+pub(super) const COMPLEXIO_IMP: &str = "
+IMPLEMENTATION MODULE ComplexIO;
+FROM SYSTEM IMPORT CAST;
+FROM IOConsts IMPORT ReadResults;
+IMPORT IOChan, LongComplexIO, __M2Chan;
+
+PROCEDURE ToL(z: COMPLEX): LONGCOMPLEX;
+BEGIN
+  RETURN CMPLX(LONGCOMPLEX, VAL(LONGREAL, RE(z)), VAL(LONGREAL, IM(z)))
+END ToL;
+
+PROCEDURE ReadComplex(cid: IOChan.ChanId; VAR z: COMPLEX);
+  VAR lz: LONGCOMPLEX; re, im: LONGREAL;
+BEGIN
+  LongComplexIO.ReadComplex(cid, lz);
+  IF IOChan.ReadResult(cid) = allRight THEN
+    re := RE(lz);
+    im := IM(lz);
+    IF (re > 3.4028234663852886E38) OR (re < -3.4028234663852886E38)
+       OR (im > 3.4028234663852886E38) OR (im < -3.4028234663852886E38) THEN
+      __M2Chan.SetResult(CAST(LONGCARD, cid), outOfRange)
+    ELSE
+      z := CMPLX(COMPLEX, VAL(REAL, re), VAL(REAL, im))
+    END
+  END
+END ReadComplex;
+
+PROCEDURE WriteComplex(cid: IOChan.ChanId; z: COMPLEX; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteComplex(cid, ToL(z), width)
+END WriteComplex;
+
+PROCEDURE WriteFloat(cid: IOChan.ChanId; z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteFloat(cid, ToL(z), sigFigs, width)
+END WriteFloat;
+
+PROCEDURE WriteEng(cid: IOChan.ChanId; z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteEng(cid, ToL(z), sigFigs, width)
+END WriteEng;
+
+PROCEDURE WriteFixed(cid: IOChan.ChanId; z: COMPLEX; place: INTEGER; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteFixed(cid, ToL(z), place, width)
+END WriteFixed;
+
+END ComplexIO.
+";
+
+pub(super) const SLONGCOMPLEXIO_DEF: &str = "
+DEFINITION MODULE SLongComplexIO;
+
+PROCEDURE ReadComplex(VAR z: LONGCOMPLEX);
+PROCEDURE WriteComplex(z: LONGCOMPLEX; width: CARDINAL);
+PROCEDURE WriteFloat(z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteEng(z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteFixed(z: LONGCOMPLEX; place: INTEGER; width: CARDINAL);
+
+END SLongComplexIO.
+";
+
+pub(super) const SLONGCOMPLEXIO_IMP: &str = "
+IMPLEMENTATION MODULE SLongComplexIO;
+IMPORT LongComplexIO, StdChans;
+
+PROCEDURE ReadComplex(VAR z: LONGCOMPLEX);
+BEGIN
+  LongComplexIO.ReadComplex(StdChans.InChan(), z)
+END ReadComplex;
+
+PROCEDURE WriteComplex(z: LONGCOMPLEX; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteComplex(StdChans.OutChan(), z, width)
+END WriteComplex;
+
+PROCEDURE WriteFloat(z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteFloat(StdChans.OutChan(), z, sigFigs, width)
+END WriteFloat;
+
+PROCEDURE WriteEng(z: LONGCOMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteEng(StdChans.OutChan(), z, sigFigs, width)
+END WriteEng;
+
+PROCEDURE WriteFixed(z: LONGCOMPLEX; place: INTEGER; width: CARDINAL);
+BEGIN
+  LongComplexIO.WriteFixed(StdChans.OutChan(), z, place, width)
+END WriteFixed;
+
+END SLongComplexIO.
+";
+
+pub(super) const SCOMPLEXIO_DEF: &str = "
+DEFINITION MODULE SComplexIO;
+
+PROCEDURE ReadComplex(VAR z: COMPLEX);
+PROCEDURE WriteComplex(z: COMPLEX; width: CARDINAL);
+PROCEDURE WriteFloat(z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteEng(z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+PROCEDURE WriteFixed(z: COMPLEX; place: INTEGER; width: CARDINAL);
+
+END SComplexIO.
+";
+
+pub(super) const SCOMPLEXIO_IMP: &str = "
+IMPLEMENTATION MODULE SComplexIO;
+IMPORT ComplexIO, StdChans;
+
+PROCEDURE ReadComplex(VAR z: COMPLEX);
+BEGIN
+  ComplexIO.ReadComplex(StdChans.InChan(), z)
+END ReadComplex;
+
+PROCEDURE WriteComplex(z: COMPLEX; width: CARDINAL);
+BEGIN
+  ComplexIO.WriteComplex(StdChans.OutChan(), z, width)
+END WriteComplex;
+
+PROCEDURE WriteFloat(z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  ComplexIO.WriteFloat(StdChans.OutChan(), z, sigFigs, width)
+END WriteFloat;
+
+PROCEDURE WriteEng(z: COMPLEX; sigFigs: CARDINAL; width: CARDINAL);
+BEGIN
+  ComplexIO.WriteEng(StdChans.OutChan(), z, sigFigs, width)
+END WriteEng;
+
+PROCEDURE WriteFixed(z: COMPLEX; place: INTEGER; width: CARDINAL);
+BEGIN
+  ComplexIO.WriteFixed(StdChans.OutChan(), z, place, width)
+END WriteFixed;
+
+END SComplexIO.
+";

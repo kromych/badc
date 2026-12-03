@@ -105,6 +105,8 @@ Modula-2 CLI options:
 - `-I <dir>`: search `<dir>` (alongside the input files' directories) to
   auto-discover imported `<Module>.def`/`.DEF`/`.md` and
   `<Module>.mod`/`.MOD`/`.mi`/`.m2` files.
+- `-D <NAME>[=<VAL>]` / `-U <NAME>`: define or undefine conditional pragma
+  symbols evaluated by `<* IF ... THEN *>` directives in ISO mode.
 
 ## Rust Library Usage
 
@@ -179,8 +181,8 @@ For library-only Modula-2 compilation without a program `MODULE`, call
 
 Each stage is also exposed under `badc::m2`:
 
-- `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` -> `LexOutput` (`tokens`, `pragmas`, `errors`, `line_map`)
-- `parse(source)` / `parse_with_options(source, ParseOptions)` -> `Result<CompilationUnit, Vec<ParseError>>`; `parse_recovering(source, options)` -> `ParseOutput` (`unit`, `errors`, `pragmas`, `line_map`)
+- `lex(source, dialect)` / `lex_with_defines(source, dialect, defines)` / `lex_with_defines_and_undefines(source, dialect, defines, undefines)` -> `LexOutput` (`tokens`, `pragmas`, `errors`)
+- `parse(source)` / `parse_with_options(source, ParseOptions)` -> `Result<CompilationUnit, Vec<ParseError>>`; `parse_recovering(source, options)` -> `ParseOutput` (`unit`, `errors`, `line_map`)
 - `dump_ast(&unit)` -> deterministic S-expression dump of the AST
 - `resolve_stdlib_modules(defs, impls, main)` / `resolve_stdlib_modules_opt(defs, impls, main)` -> bundled stdlib modules referenced transitively
 - `analyze_unit(&unit)` / `analyze_modules(defs, impls, main)` / `analyze_modules_opt(defs, impls, main)` -> `TypedProgram`
@@ -197,7 +199,7 @@ or `to_c5_error(&errors, file, source, &line_map)`, which maps onto existing
 
 When `CompileOptions::use_stdlib` is enabled (the default; disable with
 `CompileOptions::with_stdlib(false)` or `--m2-no-stdlib`), imported standard
-modules (41 public modules) are loaded on demand in ISO mode (so PIM programs
+modules (49 public modules) are loaded on demand in ISO mode (so PIM programs
 can import them too). User-supplied modules with the same name override the
 bundled versions. Programs that do not import I/O or heap modules emit zero
 external library dependencies when compiled with `--m2-no-checks` and without
@@ -221,12 +223,18 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `SIOResult` | `ReadResult(): IOConsts.ReadResults` |
 | `ConvTypes` | `TYPE ConvResults = (strAllRight, strOutOfRange, strWrongFormat, strEmpty)`, `ScanClass`, `ScanState` |
 | `WholeStr` | `TYPE ConvResults`, `StrToInt`, `IntToStr`, `StrToCard`, `CardToStr` |
+| `WholeConv` | ISO low-level whole conversions: `ConvResults`, `ScanInt`, `FormatInt`, `ValueInt`, `LengthInt`, `ScanCard`, `FormatCard`, `ValueCard`, `LengthCard`, `IsWholeConvException` |
 | `RealStr` | `TYPE ConvResults`, `StrToReal`, `RealToFloat`, `RealToEng`, `RealToFixed`, `RealToStr` (`REAL`) |
+| `RealConv` | ISO low-level `REAL` conversions: `ConvResults`, `ScanReal`, `FormatReal`, `ValueReal`, `LengthFloatReal`, `LengthEngReal`, `LengthFixedReal`, `IsRConvException` |
 | `LongStr` | `TYPE ConvResults`, `StrToReal`, `RealToFloat`, `RealToEng`, `RealToFixed`, `RealToStr` (`LONGREAL`) |
+| `LongConv` | ISO low-level `LONGREAL` conversions: `ConvResults`, `ScanReal`, `FormatReal`, `ValueReal`, `LengthFloatReal`, `LengthEngReal`, `LengthFixedReal`, `IsRConvException` |
 | `STextIO` | `ReadChar`, `ReadRestLine`, `ReadString`, `ReadToken`, `SkipLine`, `WriteChar`, `WriteLn`, `WriteString` |
 | `SWholeIO` | `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
 | `SRealIO` | `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`REAL`) |
 | `SLongIO` | `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`LONGREAL`) |
+| `SRawIO` | Standard-channel raw I/O: `Read(VAR to: ARRAY OF SYSTEM.LOC)`, `Write(from: ARRAY OF SYSTEM.LOC)` |
+| `SComplexIO` | Standard-channel `COMPLEX` I/O: `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` |
+| `SLongComplexIO` | Standard-channel `LONGCOMPLEX` I/O: `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` |
 | `ChanConsts` | `TYPE ChanFlags`, `FlagSet`, `OpenResults`, `CONST read`, `write`, `old`, `text`, `raw`, `interactive`, `echo` |
 | `IOChan` | `TYPE ChanId` (opaque), `InvalidChan`, `ReadResult`, `CurrentFlags`, `Flush`, `Look`, `Skip`, `SkipLook`, `TextRead`, `TextWrite`, `RawRead`, `RawWrite` |
 | `StdChans` | `StdInChan`, `StdOutChan`, `StdErrChan` (aliases `StdOutChan`), `InChan`, `OutChan`, `ErrChan` (aliases `OutChan`), `NullChan` |
@@ -237,6 +245,8 @@ and `Vm`'s built-in shims under `--interp` and `no_std`).
 | `WholeIO` | Channel-based `ReadInt`, `WriteInt`, `ReadCard`, `WriteCard` |
 | `RealIO` | Channel-based `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`REAL`) |
 | `LongIO` | Channel-based `ReadReal`, `WriteFloat`, `WriteEng`, `WriteFixed`, `WriteReal` (`LONGREAL`) |
+| `ComplexIO` | Channel-based `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` (`COMPLEX`) |
+| `LongComplexIO` | Channel-based `ReadComplex`, `WriteComplex`, `WriteFloat`, `WriteEng`, `WriteFixed` (`LONGCOMPLEX`) |
 | `RawIO` | Channel-based `Read(cid, VAR to: ARRAY OF SYSTEM.LOC)`, `Write(cid, from: ARRAY OF SYSTEM.LOC)` |
 | `ProgramArgs` | ISO `ArgChan`, `IsArgPresent`, `NextArg`, plus `ArgCount(): CARDINAL`, `GetArg(index: CARDINAL; VAR arg: ARRAY OF CHAR): CARDINAL` |
 | `SysClock` | ISO calendar clock: `DateTime`, `CanGetClock`, `CanSetClock`, `IsValidDateTime`, `GetClock`, `SetClock` |

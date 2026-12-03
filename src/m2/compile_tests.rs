@@ -3466,3 +3466,237 @@ END CoroTrack.
         .expect("VM --track-pointers with coroutine") as i32;
     assert_eq!(vm_exit, 42);
 }
+
+#[test]
+fn exec_iso_wholeconv_realconv_longconv_srawio_and_complex_io() {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "badc_m2_conv_complex_io_{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&tmp_path);
+    let path_str = tmp_path.to_str().unwrap().replace('\\', "/");
+
+    let src = format!(
+        "
+MODULE IsoConvComplexDemo;
+IMPORT ConvTypes, WholeConv, RealConv, LongConv,
+       ComplexIO, LongComplexIO, SeqFile, IOChan, TextIO, Strings;
+FROM IOConsts IMPORT ReadResults;
+
+VAR
+  score: INTEGER;
+  st: ConvTypes.ScanState;
+  cl: ConvTypes.ScanClass;
+  cid: IOChan.ChanId;
+  ores: SeqFile.OpenResults;
+  z32: COMPLEX;
+  z64: LONGCOMPLEX;
+  buf: ARRAY [0..63] OF CHAR;
+  s: ARRAY [0..15] OF CHAR;
+  i, validCount: CARDINAL;
+  lr: LONGREAL;
+  r32: REAL;
+
+PROCEDURE CatchWholeConv(str: ARRAY OF CHAR): BOOLEAN;
+  VAR v: INTEGER;
+BEGIN
+  v := WholeConv.ValueInt(str);
+  RETURN v = 99999
+EXCEPT
+  RETURN WholeConv.IsWholeConvException()
+END CatchWholeConv;
+
+PROCEDURE CatchCardConv(str: ARRAY OF CHAR): BOOLEAN;
+  VAR v: CARDINAL;
+BEGIN
+  v := WholeConv.ValueCard(str);
+  RETURN v = 99999
+EXCEPT
+  RETURN WholeConv.IsWholeConvException()
+END CatchCardConv;
+
+PROCEDURE CatchRealConv(str: ARRAY OF CHAR): BOOLEAN;
+  VAR v: REAL;
+BEGIN
+  v := RealConv.ValueReal(str);
+  RETURN v = 99.0
+EXCEPT
+  RETURN RealConv.IsRConvException()
+END CatchRealConv;
+
+PROCEDURE CatchLongConv(str: ARRAY OF CHAR): BOOLEAN;
+  VAR v: LONGREAL;
+BEGIN
+  v := LongConv.ValueReal(str);
+  RETURN v = 99.0
+EXCEPT
+  RETURN LongConv.IsRConvException()
+END CatchLongConv;
+
+BEGIN
+  score := 0;
+
+  (* WholeConv: ScanInt / ScanCard FSM, Format*, Value*, Length*, exceptions *)
+  IF (WholeConv.FormatInt(' -42') = ConvTypes.strAllRight)
+     & (WholeConv.FormatInt('99999999999') = ConvTypes.strOutOfRange)
+     & (WholeConv.FormatInt('abc') = ConvTypes.strWrongFormat)
+     & (WholeConv.FormatInt('   ') = ConvTypes.strEmpty)
+     & (WholeConv.ValueInt(' -42') = -42)
+     & (WholeConv.LengthInt(-42) = 3)
+     & (WholeConv.ValueCard('4294967295') = MAX(CARDINAL))
+     & (WholeConv.LengthCard(4294967295) = 10) THEN
+    INC(score, 10)
+  END;
+
+  IF CatchWholeConv('bad') & CatchWholeConv('99999999999')
+     & CatchCardConv('-1') & CatchCardConv('99999999999') THEN
+    INC(score, 10)
+  END;
+
+  s := ' -123x';
+  st := WholeConv.ScanInt;
+  validCount := 0;
+  FOR i := 0 TO 5 DO
+    st(s[i], cl, st);
+    IF cl = ConvTypes.valid THEN INC(validCount) END
+  END;
+  IF (validCount = 4) & (cl = ConvTypes.terminator) THEN INC(score, 10) END;
+
+  (* RealConv & LongConv: ScanReal FSM, FormatReal, ValueReal, Length*, exceptions *)
+  s := ' +1.5E-2!';
+  st := RealConv.ScanReal;
+  validCount := 0;
+  FOR i := 0 TO 8 DO
+    st(s[i], cl, st);
+    IF cl = ConvTypes.valid THEN INC(validCount) END
+  END;
+  IF (validCount = 7) & (cl = ConvTypes.terminator) THEN INC(score, 10) END;
+
+  r32 := RealConv.ValueReal(' 3.25');
+  lr := LongConv.ValueReal('1.7976931348623157E308');
+  IF (RealConv.FormatReal('1.0E50') = ConvTypes.strOutOfRange)
+     & (LongConv.FormatReal('2.0E308') = ConvTypes.strOutOfRange)
+     & (r32 > 3.2) & (r32 < 3.3) & (lr > 1.79E308)
+     & (RealConv.LengthFixedReal(12.5, 2) = 5)
+     & (LongConv.LengthFloatReal(1.25, 3) >= 7)
+     & (LongConv.LengthEngReal(1250.0, 4) >= 7) THEN
+    INC(score, 10)
+  END;
+
+  IF CatchRealConv('1.0E50') & CatchRealConv('nope')
+     & CatchLongConv('2.0E308') & CatchLongConv('') THEN
+    INC(score, 10)
+  END;
+
+  (* ComplexIO / LongComplexIO round-trip over SeqFile *)
+  SeqFile.OpenWrite(cid, '{path_str}', SeqFile.write + SeqFile.old + SeqFile.text, ores);
+  IF ores = SeqFile.opened THEN
+    LongComplexIO.WriteComplex(cid, CMPLX(LONGCOMPLEX, 1.5, -2.25), 0);
+    TextIO.WriteLn(cid);
+    ComplexIO.WriteFixed(cid, CMPLX(COMPLEX, 3.5, 4.25), 2, 0);
+    TextIO.WriteLn(cid);
+    TextIO.WriteString(cid, '7.5');
+    TextIO.WriteLn(cid);
+    TextIO.WriteString(cid, '(1.0E50, 0.0)');
+    TextIO.WriteLn(cid);
+    SeqFile.Reread(cid);
+
+    LongComplexIO.ReadComplex(cid, z64);
+    IF (IOChan.ReadResult(cid) = allRight)
+       & (ABS(RE(z64) - 1.5) < 1.0E-9) & (ABS(IM(z64) + 2.25) < 1.0E-9) THEN
+      INC(score, 10)
+    END;
+    TextIO.SkipLine(cid);
+
+    ComplexIO.ReadComplex(cid, z32);
+    IF (IOChan.ReadResult(cid) = allRight)
+       & (ABS(RE(z32) - 3.5) < 1.0E-5) & (ABS(IM(z32) - 4.25) < 1.0E-5) THEN
+      INC(score, 10)
+    END;
+    TextIO.SkipLine(cid);
+
+    LongComplexIO.ReadComplex(cid, z64);
+    IF (IOChan.ReadResult(cid) = allRight)
+       & (ABS(RE(z64) - 7.5) < 1.0E-9) & (IM(z64) = 0.0) THEN
+      INC(score, 10)
+    END;
+    TextIO.SkipLine(cid);
+
+    ComplexIO.ReadComplex(cid, z32);
+    IF IOChan.ReadResult(cid) = outOfRange THEN
+      INC(score, 10)
+    END;
+    SeqFile.Close(cid)
+  END;
+
+  HALT(score)
+END IsoConvComplexDemo.
+"
+    );
+    run_all_backends(&src, 100);
+    let _ = std::fs::remove_file(&tmp_path);
+
+    // SRawIO, SComplexIO, SLongComplexIO over standard channels via Vm stdio buffers.
+    let stdio_src = "
+MODULE StdRawComplex;
+IMPORT SRawIO, SComplexIO, SLongComplexIO, SIOResult, STextIO, SYSTEM;
+FROM IOConsts IMPORT ReadResults;
+VAR
+  tagIn, tagOut: ARRAY [0..3] OF CHAR;
+  c32: COMPLEX;
+  c64: LONGCOMPLEX;
+  score: INTEGER;
+BEGIN
+  score := 0;
+  SRawIO.Read(tagIn);
+  IF (SIOResult.ReadResult() = allRight)
+     & (tagIn[0] = 'M') & (tagIn[1] = '2') & (tagIn[2] = '!') & (tagIn[3] = 12C) THEN
+    INC(score, 10)
+  END;
+  SComplexIO.ReadComplex(c32);
+  IF (SIOResult.ReadResult() = allRight)
+     & (ABS(RE(c32) - 2.5) < 1.0E-5) & (ABS(IM(c32) + 1.25) < 1.0E-5) THEN
+    INC(score, 10)
+  END;
+  STextIO.SkipLine;
+  SLongComplexIO.ReadComplex(c64);
+  IF (SIOResult.ReadResult() = allRight)
+     & (ABS(RE(c64) + 3.0) < 1.0E-9) & (ABS(IM(c64) - 4.5) < 1.0E-9) THEN
+    INC(score, 10)
+  END;
+  tagOut := 'OK:';
+  SRawIO.Write(tagOut);
+  SComplexIO.WriteFixed(c32, 2, 0);
+  SLongComplexIO.WriteFixed(c64, 1, 0);
+  HALT(score)
+END StdRawComplex.
+";
+    let stdio_prog = compile(stdio_src).expect("compile SRawIO/SComplexIO/SLongComplexIO");
+    let (host, out_buf) = SharedBufHost::new("M2!\n(2.5, -1.25)\n(-3.0, 4.5)\n");
+    let rc = Vm::with_host(stdio_prog, host).run().expect("run stdio vm") as i32;
+    assert_eq!(rc, 30);
+    let out_bytes = out_buf.borrow().clone();
+    assert_eq!(out_bytes, b"OK:\0(2.50, -1.25)(-3.0, 4.5)");
+
+    // CompileOptions::with_define / with_undefine select conditional pragma branches.
+    let def_prog = compile_with_options(
+        "
+MODULE PragmaDefines;
+CONST
+<* IF MODE = 2 & ~DEFINED(BADC) THEN *>
+  CODE = 42;
+<* ELSE *>
+  CODE = 1;
+<* END *>
+BEGIN
+  HALT(CODE)
+END PragmaDefines.
+",
+        CompileOptions::default()
+            .with_define("MODE", "2")
+            .with_undefine("BADC"),
+    )
+    .expect("compile with defines");
+    assert_eq!(Vm::new(def_prog.clone()).run().expect("VM") as i32, 42);
+    assert_eq!(jit_run(&def_prog, &[]).expect("JIT"), 42);
+}

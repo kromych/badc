@@ -1802,4 +1802,53 @@ fn cli_modula2_adversarial_arg_parsing_separate_compile_and_jit_halt_finally() {
         "unexpected -m32 stderr: {}",
         String::from_utf8_lossy(&bad_m32.stderr)
     );
+
+    // 5. `-D` and `-U` defines control `<* IF ... *>` conditional compilation pragmas.
+    let pragma_mod = dir.write(
+        "PragmaCli.mod",
+        "
+MODULE PragmaCli;
+IMPORT WholeConv, STextIO, SComplexIO;
+CONST
+<* IF ENABLED & (LEVEL = 3) & ~DEFINED(BADC) THEN *>
+  RESULT = 42;
+<* ELSE *>
+  RESULT = 7;
+<* END *>
+BEGIN
+  SComplexIO.WriteFixed(CMPLX(COMPLEX, 1.5, -2.5), 1, 0);
+  STextIO.WriteLn;
+  HALT(WholeConv.ValueInt('42') - 42 + RESULT)
+END PragmaCli.
+",
+    );
+    let run_def = Command::new(badc_bin())
+        .args([
+            "--jit",
+            "-DENABLED",
+            "-D",
+            "LEVEL=3",
+            "-UBADC",
+            pragma_mod.to_str().unwrap(),
+        ])
+        .output()
+        .expect("jit with -D/-U defines");
+    assert_eq!(
+        run_def.status.code(),
+        Some(42),
+        "-D/-U jit stderr: {}",
+        String::from_utf8_lossy(&run_def.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_def.stdout), "(1.5, -2.5)\n");
+
+    let run_undef = Command::new(badc_bin())
+        .args(["--jit", pragma_mod.to_str().unwrap()])
+        .output()
+        .expect("jit without -D");
+    assert_eq!(
+        run_undef.status.code(),
+        Some(7),
+        "default pragma jit stderr: {}",
+        String::from_utf8_lossy(&run_undef.stderr)
+    );
 }

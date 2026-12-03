@@ -1311,6 +1311,34 @@ END Write;
 END RawIO.
 ";
 
+pub(super) const SRAWIO_DEF: &str = "
+DEFINITION MODULE SRawIO;
+IMPORT SYSTEM;
+
+PROCEDURE Read(VAR to: ARRAY OF SYSTEM.LOC);
+PROCEDURE Write(from: ARRAY OF SYSTEM.LOC);
+
+END SRawIO.
+";
+
+pub(super) const SRAWIO_IMP: &str = "
+IMPLEMENTATION MODULE SRawIO;
+FROM SYSTEM IMPORT LOC;
+IMPORT RawIO, StdChans;
+
+PROCEDURE Read(VAR to: ARRAY OF LOC);
+BEGIN
+  RawIO.Read(StdChans.InChan(), to)
+END Read;
+
+PROCEDURE Write(from: ARRAY OF LOC);
+BEGIN
+  RawIO.Write(StdChans.OutChan(), from)
+END Write;
+
+END SRawIO.
+";
+
 pub(super) const PROGRAMARGS_DEF: &str = "
 DEFINITION MODULE ProgramArgs;
 IMPORT IOChan;

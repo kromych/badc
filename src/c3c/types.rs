@@ -93,6 +93,8 @@ pub struct EnumVariantLayout {
 pub struct EnumLayout {
     pub name: String,
     pub backing: TypeId,
+    pub is_constset: bool,
+    pub is_inline_backing: bool,
     pub assoc_fields: Vec<(String, TypeId)>,
     pub variants: Vec<EnumVariantLayout>,
 }

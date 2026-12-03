@@ -9,7 +9,7 @@ use super::{Analyzer, attr_int, has_attr};
 use crate::c3c::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
 };
-use crate::c3c::hir::{TypedExpr, TypedExprKind};
+use crate::c3c::hir::{C3Builtin, TypedExpr, TypedExprKind};
 use crate::c3c::span::Span;
 use crate::c3c::types::{
     BitFieldInfo, BitstructLayout, ConstVal, EnumLayout, EnumVariantLayout, FieldLayout,
@@ -492,14 +492,31 @@ impl Analyzer {
             .as_ref()
             .map(|t| self.resolve_type(t))
             .unwrap_or(TypeId::INT);
+        let mut variants = Vec::new();
+        let mut next_val = 0i128;
+        for v in &decl.variants {
+            let val = if let Some(ref ve) = v.value {
+                self.eval_const_int(ve).unwrap_or(next_val)
+            } else {
+                next_val
+            };
+            next_val = val + 1;
+            variants.push(EnumVariantLayout {
+                name: v.name.clone(),
+                value: val,
+                assoc_values: Vec::new(),
+            });
+        }
         let bsz = self.types.size_of(backing);
         let bal = self.types.align_of(backing);
         self.types.entries[tid.index()] = crate::c3c::types::TypeEntry {
             kind: TypeKind::Enum(EnumLayout {
                 name: format!("{mname}::{}", decl.name),
                 backing,
+                is_constset: decl.is_constset,
+                is_inline_backing: decl.is_inline_backing,
                 assoc_fields: Vec::new(),
-                variants: Vec::new(),
+                variants,
             }),
             size: bsz,
             align: bal,
@@ -552,6 +569,8 @@ impl Analyzer {
             kind: TypeKind::Enum(EnumLayout {
                 name: format!("{mname}::{}", decl.name),
                 backing,
+                is_constset: decl.is_constset,
+                is_inline_backing: decl.is_inline_backing,
                 assoc_fields,
                 variants,
             }),
@@ -651,6 +670,73 @@ impl Analyzer {
             return expr;
         }
         let span = expr.span;
+
+        // Diverging expressions (`BAD~!`, `unreachable()`, `$$trap()`) coerce to any target type.
+        if expr.ty == TypeId::VOID
+            && matches!(
+                expr.kind,
+                TypedExprKind::Rethrow(_)
+                    | TypedExprKind::Builtin {
+                        kind: C3Builtin::Trap,
+                        ..
+                    }
+            )
+        {
+            if self.types.is_aggregate(target_ty) {
+                let dummy = self.alloc_local(String::from("__c3_diverge"), target_ty, false);
+                return TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![
+                            crate::c3c::hir::TypedStmt {
+                                kind: crate::c3c::hir::TypedStmtKind::Expr(expr),
+                                span,
+                            },
+                            crate::c3c::hir::TypedStmt {
+                                kind: crate::c3c::hir::TypedStmtKind::VarInit {
+                                    local: dummy,
+                                    init: None,
+                                    zero_init: true,
+                                },
+                                span,
+                            },
+                        ],
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(dummy),
+                            ty: target_ty,
+                            span,
+                        })),
+                    },
+                    ty: target_ty,
+                    span,
+                };
+            }
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: alloc::vec![crate::c3c::hir::TypedStmt {
+                        kind: crate::c3c::hir::TypedStmtKind::Expr(expr),
+                        span,
+                    }],
+                    value: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: target_ty,
+                        span,
+                    })),
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // Re-type an optional fault (`BAD~` typed as `void?`) to any `T?`.
+        if self.types.is_optional(target_ty)
+            && let TypedExprKind::OptionalErr(fe) = expr.kind
+        {
+            return TypedExpr {
+                kind: TypedExprKind::OptionalErr(fe),
+                ty: target_ty,
+                span,
+            };
+        }
 
         // Wrap non-optional `T` into `T?`.
         if self.types.is_optional(target_ty) && !self.types.is_optional(expr.ty) {
@@ -970,14 +1056,20 @@ impl Analyzer {
         if uf == ut {
             return true;
         }
-        // Enums / bitstructs only match themselves or their explicit cast target (or bool in conditions).
-        if matches!(
-            self.types.get(uf).kind,
-            TypeKind::Enum(_) | TypeKind::Bitstruct(_)
-        ) || matches!(
-            self.types.get(ut).kind,
-            TypeKind::Enum(_) | TypeKind::Bitstruct(_)
-        ) {
+        // Enums / bitstructs only match themselves or their explicit cast target (or bool in conditions),
+        // except `constset : inline T` / `enum : inline T` which implicitly converts to its backing type.
+        if let TypeKind::Enum(ref el) = self.types.get(uf).kind {
+            if el.is_inline_backing && self.can_implicitly_convert(el.backing, ut) {
+                return true;
+            }
+            return self.types.is_bool(ut);
+        }
+        if matches!(self.types.get(uf).kind, TypeKind::Bitstruct(_))
+            || matches!(
+                self.types.get(ut).kind,
+                TypeKind::Enum(_) | TypeKind::Bitstruct(_)
+            )
+        {
             return self.types.is_bool(ut);
         }
         // Integer <-> Integer, Integer -> Float, Integer/Float/Ptr/Fault/Typeid -> Bool.

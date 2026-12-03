@@ -207,22 +207,158 @@ impl Analyzer {
                 let v = self.eval_const_expr(sub)?;
                 self.cast_const_val(v, target)
             }
+            ExprKind::Call { callee, args, .. } => {
+                if let ExprKind::Ident(ref name) = callee.kind
+                    && name == "bitcast"
+                    && args.len() == 2
+                {
+                    let val = self.eval_const_expr(&args[0].value)?;
+                    let target = self.resolve_type_or_expr_type(&args[1].value);
+                    return self.eval_const_bitcast(val, target);
+                }
+                if args.len() == 1
+                    && let Some(enum_ty) = self.resolve_enum_from_ordinal_callee(callee)
+                    && let Some(ord) = self.eval_const_int(&args[0].value)
+                    && ord >= 0
+                    && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind
+                    && let Some(v) = el.variants.get(ord as usize)
+                {
+                    return Some(ConstVal::Int(v.value));
+                }
+                None
+            }
             _ => None,
+        }
+    }
+
+    fn eval_const_bitcast(&self, val: ConstVal, target: TypeId) -> Option<ConstVal> {
+        let ut = self.types.underlying_repr(target);
+        match self.types.get(ut).kind {
+            TypeKind::Float { bits: 32 } => {
+                let bits = match val {
+                    ConstVal::Int(n) => n as u32,
+                    ConstVal::Uint(n) => n as u32,
+                    ConstVal::Float(f) => (f as f32).to_bits(),
+                    ConstVal::Bytes(ref b) if b.len() >= 4 => {
+                        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+                    }
+                    _ => return None,
+                };
+                Some(ConstVal::Float(f64::from(f32::from_bits(bits))))
+            }
+            TypeKind::Float { bits: 64 } => {
+                let bits = match val {
+                    ConstVal::Int(n) => n as u64,
+                    ConstVal::Uint(n) => n as u64,
+                    ConstVal::Float(f) => f.to_bits(),
+                    ConstVal::Bytes(ref b) if b.len() >= 8 => {
+                        u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+                    }
+                    _ => return None,
+                };
+                Some(ConstVal::Float(f64::from_bits(bits)))
+            }
+            TypeKind::Int { bits, signed } => {
+                let raw: u128 = match val {
+                    ConstVal::Int(n) => n as u128,
+                    ConstVal::Uint(n) => n,
+                    ConstVal::Bool(b) => u128::from(b),
+                    ConstVal::Float(f) => {
+                        if bits <= 32 {
+                            u128::from((f as f32).to_bits())
+                        } else {
+                            u128::from(f.to_bits())
+                        }
+                    }
+                    ConstVal::Bytes(ref b) => {
+                        let mut acc = 0u128;
+                        for (i, &byte) in b.iter().take(16).enumerate() {
+                            acc |= u128::from(byte) << (i * 8);
+                        }
+                        acc
+                    }
+                    _ => return None,
+                };
+                let masked = if bits == 128 {
+                    raw
+                } else {
+                    raw & ((1u128 << bits) - 1)
+                };
+                if signed {
+                    let sign_bit = 1u128 << (bits - 1);
+                    let sv = if (masked & sign_bit) != 0 && bits < 128 {
+                        (masked | !((1u128 << bits) - 1)) as i128
+                    } else {
+                        masked as i128
+                    };
+                    Some(ConstVal::Int(sv))
+                } else {
+                    Some(ConstVal::Uint(masked))
+                }
+            }
+            TypeKind::Bool => Some(ConstVal::Bool(super::const_is_truthy(&val))),
+            _ => Some(val),
         }
     }
 
     pub(crate) fn eval_type_prop_const(&self, tid: TypeId, prop: &str) -> Option<ConstVal> {
         match prop {
-            "sizeof" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
-            "alignof" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
+            "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
+            "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
             "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
-            "elements" => match &self.types.get(tid).kind {
+            "elements" | "len" => match &self.types.get(tid).kind {
                 TypeKind::Enum(e) => Some(ConstVal::Uint(e.variants.len() as u128)),
                 TypeKind::Array { len, .. } | TypeKind::Vector { len, .. } => {
                     Some(ConstVal::Uint(u128::from(*len)))
                 }
                 _ => None,
             },
+            "inf" => match self.types.get(self.types.underlying_repr(tid)).kind {
+                TypeKind::Float { .. } => Some(ConstVal::Float(f64::INFINITY)),
+                _ => None,
+            },
+            "nan" => match self.types.get(self.types.underlying_repr(tid)).kind {
+                TypeKind::Float { .. } => Some(ConstVal::Float(f64::NAN)),
+                _ => None,
+            },
+            "qname" => Some(ConstVal::String(self.types.type_name(tid).into_bytes())),
+            "name" => {
+                let full = self.types.type_name(tid);
+                let short = full.rsplit("::").next().unwrap_or(&full);
+                Some(ConstVal::String(short.as_bytes().to_vec()))
+            }
+            "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
+            "is_generic" => Some(ConstVal::Bool(false)),
+            "is_ordered" => {
+                let ut = self.types.underlying_repr(tid);
+                let ordered = matches!(
+                    self.types.get(ut).kind,
+                    TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Bool
+                        | TypeKind::Ptr(_)
+                ) || matches!(self.types.get(tid).kind, TypeKind::Enum(_));
+                Some(ConstVal::Bool(ordered))
+            }
+            "has_equals" => {
+                let ut = self.types.unwrap_distinct(tid);
+                let eq = matches!(
+                    self.types.get(ut).kind,
+                    TypeKind::Int { .. }
+                        | TypeKind::Float { .. }
+                        | TypeKind::Bool
+                        | TypeKind::Ptr(_)
+                        | TypeKind::Enum(_)
+                        | TypeKind::Slice(_)
+                        | TypeKind::Array { .. }
+                        | TypeKind::Vector { .. }
+                        | TypeKind::Fault
+                        | TypeKind::Typeid
+                        | TypeKind::Any
+                        | TypeKind::FnPtr { .. }
+                );
+                Some(ConstVal::Bool(eq))
+            }
             "min" => self.type_min_val(tid),
             "max" => self.type_max_val(tid),
             _ => {
@@ -235,6 +371,42 @@ impl Analyzer {
                 }
                 None
             }
+        }
+    }
+
+    pub(crate) fn canonical_type_kind(&self, tid: TypeId) -> i128 {
+        match &self.types.get(tid).kind {
+            TypeKind::Void => 0,
+            TypeKind::Bool => 1,
+            TypeKind::Int { signed: true, .. } => 2,
+            TypeKind::Int { signed: false, .. } => 3,
+            TypeKind::Float { .. } => 4,
+            TypeKind::Typeid => 5,
+            TypeKind::Fault => 6,
+            TypeKind::Any => 7,
+            TypeKind::Enum(e) => {
+                if e.is_constset {
+                    9
+                } else {
+                    8
+                }
+            }
+            TypeKind::Struct(s) => {
+                if s.is_union {
+                    11
+                } else {
+                    10
+                }
+            }
+            TypeKind::Bitstruct(_) => 12,
+            TypeKind::FnPtr { .. } => 13,
+            TypeKind::Optional(_) => 14,
+            TypeKind::Array { .. } => 15,
+            TypeKind::Slice(_) => 16,
+            TypeKind::Vector { .. } => 17,
+            TypeKind::Distinct { .. } => 18,
+            TypeKind::Ptr(_) => 19,
+            TypeKind::Interface(_) => 20,
         }
     }
 
@@ -546,14 +718,31 @@ impl Analyzer {
                         buf[..end].copy_from_slice(&bytes[..end]);
                         continue;
                     }
-                    let (off, fty, bf_opt) = if let Some(ref des) = elem.designator {
-                        let (o, ft, bf) = self.resolve_designator_path(ty, des)?;
-                        (o as usize, ft, bf)
-                    } else {
-                        let f = s.fields.get(pos)?;
-                        pos += 1;
-                        (f.offset as usize, f.ty, f.bitfield)
-                    };
+                    if let Some(ref des) = elem.designator {
+                        let targets = self.resolve_designator_paths(ty, des);
+                        if targets.is_empty() {
+                            return None;
+                        }
+                        for (o, fty, bf_opt) in targets {
+                            let off = o as usize;
+                            let cv = self.eval_const_for_type(&elem.value, fty)?;
+                            if let Some(bf) = bf_opt {
+                                let raw = const_val_to_u64(&cv)?;
+                                let bsz = self.types.size_of(bf.backing) as usize;
+                                pack_const_bitfield(&mut buf, off, bf, bsz, raw);
+                            } else {
+                                let bytes = self.serialize_const_bytes(&cv, fty)?;
+                                if off < buf.len() {
+                                    let end = (off + bytes.len()).min(buf.len());
+                                    buf[off..end].copy_from_slice(&bytes[..end - off]);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let f = s.fields.get(pos)?;
+                    pos += 1;
+                    let (off, fty, bf_opt) = (f.offset as usize, f.ty, f.bitfield);
                     let cv = self.eval_const_for_type(&elem.value, fty)?;
                     if let Some(bf) = bf_opt {
                         let raw = const_val_to_u64(&cv)?;
@@ -561,8 +750,10 @@ impl Analyzer {
                         pack_const_bitfield(&mut buf, off, bf, bsz, raw);
                     } else {
                         let bytes = self.serialize_const_bytes(&cv, fty)?;
-                        let end = (off + bytes.len()).min(buf.len());
-                        buf[off..end].copy_from_slice(&bytes[..end - off]);
+                        if off < buf.len() {
+                            let end = (off + bytes.len()).min(buf.len());
+                            buf[off..end].copy_from_slice(&bytes[..end - off]);
+                        }
                     }
                 }
                 Some(buf)
@@ -605,6 +796,24 @@ impl Analyzer {
                 let esz = self.types.size_of(ety) as usize;
                 let mut idx = 0usize;
                 for item in elems {
+                    if let Some(crate::c3c::ast::Designator::IndexRange(lo_e, hi_e)) =
+                        &item.designator
+                    {
+                        let lo = self.eval_const_int(lo_e)? as usize;
+                        let hi = self.eval_const_int(hi_e)? as usize;
+                        let cv = self.eval_const_for_type(&item.value, ety)?;
+                        let bytes = self.serialize_const_bytes(&cv, ety)?;
+                        let last = hi.min((len as usize).saturating_sub(1));
+                        for i in lo..=last {
+                            let off = i * esz;
+                            if off < buf.len() {
+                                let end = (off + bytes.len()).min(buf.len());
+                                buf[off..end].copy_from_slice(&bytes[..end - off]);
+                            }
+                        }
+                        idx = last + 1;
+                        continue;
+                    }
                     if let Some(crate::c3c::ast::Designator::Index(ie)) = &item.designator {
                         idx = self.eval_const_int(ie)? as usize;
                     }
@@ -614,8 +823,10 @@ impl Analyzer {
                     let cv = self.eval_const_for_type(&item.value, ety)?;
                     let bytes = self.serialize_const_bytes(&cv, ety)?;
                     let off = idx * esz;
-                    let end = (off + bytes.len()).min(buf.len());
-                    buf[off..end].copy_from_slice(&bytes[..end - off]);
+                    if off < buf.len() {
+                        let end = (off + bytes.len()).min(buf.len());
+                        buf[off..end].copy_from_slice(&bytes[..end - off]);
+                    }
                     idx += 1;
                 }
                 Some(buf)
@@ -624,57 +835,77 @@ impl Analyzer {
         }
     }
 
-    /// Resolve a simple or nested initializer designator (`.a.b`, `.data[0]`, bitstruct field)
-    /// to `(byte_offset, field_type, optional_bitfield_info)`.
-    pub(crate) fn resolve_designator_path(
+    /// Resolve a simple, nested, or range initializer designator (`.a.b`, `.data[0]`,
+    /// `.c[0..1]`, `[0..2]`, bitstruct field) to all target `(byte_offset, field_type, bitfield)` entries.
+    pub(crate) fn resolve_designator_paths(
         &mut self,
         root_ty: TypeId,
         des: &crate::c3c::ast::Designator,
-    ) -> Option<(u64, TypeId, Option<crate::c3c::types::BitFieldInfo>)> {
+    ) -> Vec<(u64, TypeId, Option<crate::c3c::types::BitFieldInfo>)> {
         use crate::c3c::ast::Designator;
         let parts: &[Designator] = match des {
             Designator::Nested(ps) => ps.as_slice(),
             single => core::slice::from_ref(single),
         };
-        let mut cur_ty = self.types.unwrap_distinct(root_ty);
-        let mut cur_off: u64 = 0;
-        let mut cur_bf: Option<crate::c3c::types::BitFieldInfo> = None;
+        let mut states: Vec<(u64, TypeId, Option<crate::c3c::types::BitFieldInfo>)> =
+            alloc::vec![(0u64, self.types.unwrap_distinct(root_ty), None)];
         for part in parts {
-            cur_ty = self.types.unwrap_distinct(cur_ty);
-            match part {
-                Designator::Field(name) => {
-                    if let TypeKind::Bitstruct(ref b) = self.types.get(cur_ty).kind {
-                        let (_, fty, lo, w) = b.fields.iter().find(|f| &f.0 == name)?;
-                        cur_bf = Some(crate::c3c::types::BitFieldInfo {
-                            backing: b.backing,
-                            bit_lo: *lo,
-                            bit_width: *w,
-                            is_bigendian: b.is_bigendian,
-                        });
-                        cur_ty = *fty;
-                    } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
-                        cur_off += off;
-                        cur_ty = fty;
-                        cur_bf = bf;
-                    } else {
-                        return None;
+            let mut next_states = Vec::new();
+            for (cur_off, cur_ty, _) in states {
+                let cur_ty = self.types.unwrap_distinct(cur_ty);
+                match part {
+                    Designator::Field(name) => {
+                        if let TypeKind::Bitstruct(ref b) = self.types.get(cur_ty).kind {
+                            if let Some((_, fty, lo, w)) = b.fields.iter().find(|f| &f.0 == name) {
+                                let bf = crate::c3c::types::BitFieldInfo {
+                                    backing: b.backing,
+                                    bit_lo: *lo,
+                                    bit_width: *w,
+                                    is_bigendian: b.is_bigendian,
+                                };
+                                next_states.push((cur_off, *fty, Some(bf)));
+                            }
+                        } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
+                            next_states.push((cur_off + off, fty, bf));
+                        }
                     }
+                    Designator::Index(ie) => {
+                        if let Some(idx) = self.eval_const_int(ie)
+                            && idx >= 0
+                            && let TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } =
+                                self.types.get(cur_ty).kind
+                        {
+                            let esz = self.types.size_of(elem);
+                            next_states.push((cur_off + (idx as u64) * esz, elem, None));
+                        }
+                    }
+                    Designator::IndexRange(lo_e, hi_e) => {
+                        if let (Some(lo), Some(hi)) =
+                            (self.eval_const_int(lo_e), self.eval_const_int(hi_e))
+                            && lo >= 0
+                            && hi >= lo
+                            && let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
+                                self.types.get(cur_ty).kind
+                        {
+                            let esz = self.types.size_of(elem);
+                            let last = (hi as u64).min(len.saturating_sub(1));
+                            for i in (lo as u64)..=last {
+                                next_states.push((cur_off + i * esz, elem, None));
+                                if next_states.len() >= 4096 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Designator::Nested(_) => {}
                 }
-                Designator::Index(ie) => {
-                    let idx = self.eval_const_int(ie)? as u64;
-                    let elem = match self.types.get(cur_ty).kind {
-                        TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => elem,
-                        _ => return None,
-                    };
-                    let esz = self.types.size_of(elem);
-                    cur_off += idx * esz;
-                    cur_ty = elem;
-                    cur_bf = None;
-                }
-                _ => return None,
             }
+            if next_states.is_empty() {
+                return Vec::new();
+            }
+            states = next_states;
         }
-        Some((cur_off, cur_ty, cur_bf))
+        states
     }
 
     pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<(TypeId, ConstVal)> {

@@ -254,7 +254,7 @@ impl<'a> ModuleIrGen<'a> {
         sym.is_weak = true;
         self.symbols.push(sym);
 
-        let ptr_slot = self.alloc_data(&[0u8; 8], 8, false);
+        let ptr_slot = self.alloc_data(&(head_off as u64).to_le_bytes(), 8, false);
         self.data_relocs.push(DataReloc {
             data_offset: ptr_slot as u64,
             target_offset: head_off as u64,
@@ -300,6 +300,7 @@ impl<'a> ModuleIrGen<'a> {
                     Some(GlobalInit::StringSlice(sbytes)) => {
                         let str_off = self.intern_bytes(sbytes, true);
                         let mut buf = alloc::vec![0u8; 16];
+                        buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
                         buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
                         self.tls_data.extend_from_slice(&buf);
                         self.tls_init_size = self.tls_data.len();
@@ -355,6 +356,7 @@ impl<'a> ModuleIrGen<'a> {
                 Some(GlobalInit::StringSlice(sbytes)) => {
                     let str_off = self.intern_bytes(sbytes, true);
                     let mut buf = alloc::vec![0u8; 16];
+                    buf[0..8].copy_from_slice(&(str_off as u64).to_le_bytes());
                     buf[8..16].copy_from_slice(&(sbytes.len() as u64).to_le_bytes());
                     let slice_off = self.alloc_data(&buf, 8, g.is_const);
                     self.data_relocs.push(DataReloc {

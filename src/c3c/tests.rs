@@ -2234,3 +2234,139 @@ fn canonical_c3_08_syntax_and_semantics() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+fn canonical_core_semantics_bitcast_slice_assign_rethrow_and_props() {
+    let src = r#"
+    module helper;
+    int priv_secret @private = 7;
+    macro int @read_secret() => priv_secret;
+    const int BUILTIN_MAGIC @builtin = 13;
+    excuse { BUILTIN_ERR @builtin }
+
+    module main;
+    import helper;
+
+    constset Flags : inline int {
+        A = 2,
+        B = 4,
+    }
+    enum Color : int { RED, GREEN, BLUE }
+    const Color CONST_GREEN = Color::from_ordinal(1);
+
+    interface BaseIface { fn int base_val(); }
+    interface ChildIface : BaseIface { fn int child_val(); }
+    struct Impl (ChildIface) { int v; }
+    fn int Impl.base_val(&self) => self.v;
+    fn int Impl.child_val(&self) => self.v * 2;
+
+    struct Ranged { int[4] c; }
+    struct VecWrap { int[3] data; }
+    fn usz VecWrap.len(&self) @operator(len) => 3;
+    fn int* VecWrap.at_ref(&self, usz i) @operator(&[]) => &self.data[i];
+
+    int mac_defer_cnt = 0;
+    fn int? maybe_ok(int x) => x > 0 ? x : BUILTIN_ERR~;
+    macro int? @opt_mac(int x) {
+        defer mac_defer_cnt += 1;
+        int v = maybe_ok(x)!;
+        return v + 10;
+    }
+    fn void run_void_with_defer_mac(int x) {
+        defer (void)@opt_mac(x);
+    }
+
+    fn int sum3(int a, int b, int c) => a + b + c;
+    alias IntFn = fn int(int);
+    fn int double_it(int x) => x * 2;
+    fn int count_any_args(args...) => (int)args.len;
+
+    // @feat(NONEXISTENT_FEAT) should exclude invalid decls cleanly
+    fn void skip_me() @feat(NONEXISTENT_FEAT) {
+        unknown_symbol_that_would_error();
+    }
+
+    const uint BITCAST_CONST = bitcast(1.0f, uint);
+
+    fn int main() {
+        // bitcast runtime & const
+        float f = 1.0f;
+        uint bits = bitcast(f, uint);
+        if (bits != 0x3f80_0000 || BITCAST_CONST != 0x3f80_0000) return 1;
+        float f2 = bitcast(bits, float);
+        if (f2 != 1.0f) return 2;
+
+        // Type properties: size, alignment, kind, name, is_ordered, has_equals, inf, nan
+        if (int::size != 4 || int::alignment != 4 || int::kind != 2) return 3;
+        if (Color::kind != 8 || Flags::kind != 9) return 4;
+        if (!int::is_ordered || !int::has_equals || Color::len != 3) return 5;
+        if (CONST_GREEN != Color.GREEN || Color::from_ordinal(2) != Color.BLUE) return 6;
+
+        // constset : inline implicit conversion to int
+        int fl = Flags.A + Flags.B; // 6
+        if (fl != 6) return 7;
+
+        // Interface inheritance
+        Impl im = { 5 };
+        ChildIface ci = &im;
+        if (ci.base_val() + ci.child_val() != 15) return 8;
+
+        // any == any and typeid expression
+        int x = 1;
+        int y = 2;
+        any a1 = &x;
+        any a2 = &x;
+        any a3 = &y;
+        if (!(a1 == a2) || (a1 == a3) || (a1 != a2) || !(a1 != a3)) return 9;
+        if (a1.type != int) return 10;
+
+        // Slice copy & scalar fill assignment
+        int[8] sl;
+        sl[2..3] = { 1, 2 }[..];
+        sl[5..7] = 5;
+        if (sl[0] != 0 || sl[2] != 1 || sl[3] != 2 || sl[4] != 0 || sl[5] != 5 || sl[7] != 5) return 11;
+
+        // Designator::IndexRange in struct & array init
+        Ranged rg = { .c[1..2] = 7 };
+        int[4] ar = { [1..3] = 4 };
+        if (rg.c[0] != 0 || rg.c[1] != 7 || rg.c[2] != 7 || rg.c[3] != 0) return 12;
+        if (ar[0] != 0 || ar[1] != 4 || ar[2] != 4 || ar[3] != 4) return 13;
+
+        // Fixed array ...splat in regular function call & args... shorthand
+        int[3] triple = { 3, 4, 5 };
+        if (sum3(...triple) != 12) return 14;
+        if (count_any_args(1, 2, 3, 4) != 4) return 15;
+
+        // Optional FnPtr call lifting
+        IntFn? opt_fn = &double_it;
+        int? lifted = opt_fn(21);
+        if ((lifted ?? 0) != 42) return 16;
+
+        // Macro-scoped rethrow from non-optional fn + defer
+        mac_defer_cnt = 0;
+        run_void_with_defer_mac(0);
+        run_void_with_defer_mac(5);
+        if (mac_defer_cnt != 2) return 17;
+
+        // foreach over pointer-to-array (mutating via &v) & @operator(len)/@operator(&[])
+        int[3] nums = { 1, 2, 3 };
+        foreach (&n : &nums) { *n += 10; }
+        if (nums[0] != 11 || nums[1] != 12 || nums[2] != 13) return 18;
+        VecWrap vw = { { 2, 4, 6 } };
+        int vsum = 0;
+        foreach (&el : vw) { *el += 1; }
+        foreach (el : vw) { vsum += el; }
+        if (vsum != 15) return 19;
+
+        // Macro defining-module visibility & @builtin prelude auto-import
+        if (helper::@read_secret() != 7 || BUILTIN_MAGIC != 13) return 20;
+
+        // Always-failing BAD~! coercion
+        int? div_res = (x > 0) ? 99 : BUILTIN_ERR~;
+        if ((div_res ?? 0) != 99) return 21;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

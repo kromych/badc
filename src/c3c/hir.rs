@@ -170,6 +170,7 @@ pub enum TypedStmtKind {
         default_idx: Option<usize>,
     },
     Break(u32),
+    BreakCatch(u32),
     Continue(u32),
     Nextcase {
         label_id: u32,
@@ -302,6 +303,7 @@ pub enum TypedExprKind {
         from: TypeId,
         to: TypeId,
     },
+    Bitcast(Box<TypedExpr>),
     Assign {
         lhs: Box<TypedExpr>,
         rhs: Box<TypedExpr>,

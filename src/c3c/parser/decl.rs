@@ -306,6 +306,28 @@ impl Parser {
                 // Optional `...` only, or named `...`
                 break;
             }
+            // Untyped `any...` shorthand parameter: `fn void foo(String fmt, args...)`
+            if matches!(self.peek_kind(), TokenKind::Ident(_))
+                && *self.peek_at(1) == TokenKind::Ellipsis
+            {
+                let (name, nspan) = self.expect_any_ident("parameter name");
+                let esp = self.bump().span; // `...`
+                params.push(Param {
+                    ty: Some(TypeExpr {
+                        kind: TypeExprKind::Prim(crate::c3c::ast::PrimType::Any),
+                        span: nspan,
+                    }),
+                    name: Some(name),
+                    is_ref: false,
+                    is_vararg_typed: true,
+                    default: None,
+                    span: pstart.merge(esp),
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
+            }
             // Method `&self` or `self` shorthand parameter
             if self.eat(&TokenKind::Amp) {
                 let (name, nspan) = self.expect_any_ident("parameter name");
@@ -887,6 +909,7 @@ impl Parser {
     fn parse_faultdef_decl(&mut self) -> FaultDefDecl {
         let start = self.bump().span; // `faultdef` or `excuse`
         let mut names = Vec::new();
+        let mut item_attrs = Vec::new();
         let mut attrs = Vec::new();
         let end = if self.eat(&TokenKind::LBrace) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
@@ -897,8 +920,9 @@ impl Parser {
                     break;
                 }
                 let (name, sp) = self.expect_any_ident("fault name");
-                let _fattrs = self.parse_attributes();
+                let fattrs = self.parse_attributes();
                 names.push((name, sp));
+                item_attrs.push(fattrs);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -910,9 +934,9 @@ impl Parser {
         } else {
             loop {
                 let (name, sp) = self.expect_any_ident("fault name");
-                let item_attrs = self.parse_attributes();
-                attrs.extend(item_attrs);
+                let fattrs = self.parse_attributes();
                 names.push((name, sp));
+                item_attrs.push(fattrs);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -922,6 +946,7 @@ impl Parser {
         };
         FaultDefDecl {
             names,
+            item_attrs,
             attrs,
             span: start.merge(end),
         }

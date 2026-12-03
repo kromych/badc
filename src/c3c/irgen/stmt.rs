@@ -170,6 +170,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     }
                 }
             }
+            TypedStmtKind::BreakCatch(lid) => {
+                if let Some(t) = self.find_loop(*lid).cloned() {
+                    self.run_defers_down_to(t.defer_depth, DeferMode::ReturnErr);
+                    if !self.terminated {
+                        self.b.jmp(t.break_bb);
+                        self.terminated = true;
+                    }
+                }
+            }
             TypedStmtKind::Continue(lid) => {
                 if let Some(t) = self.find_loop(*lid).cloned()
                     && let Some(cont_bb) = t.continue_bb

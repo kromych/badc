@@ -136,6 +136,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 from,
                 to,
             } => self.emit_cast(sub, *from, *to),
+            TypedExprKind::Bitcast(sub) => self.emit_bitcast_scalar(sub, ty),
             TypedExprKind::Assign { lhs, rhs } => {
                 if let TypedExprKind::Field {
                     base,
@@ -554,6 +555,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mcpy(dst, src, copy_sz, al);
                 }
             }
+            TypedExprKind::Bitcast(sub) => {
+                if self.m.typed.types.is_aggregate(sub.ty) {
+                    let src = self.emit_aggregate_addr(sub);
+                    let copy_sz = sz.min(self.m.typed.types.size_of(sub.ty) as i64);
+                    if copy_sz > 0 {
+                        self.b.mcpy(dst, src, copy_sz, al);
+                    }
+                } else {
+                    let v = self.emit_scalar_expr(sub);
+                    let sk = store_kind_for(&self.m.typed.types, sub.ty);
+                    self.b.store(dst, v, sk);
+                }
+            }
             TypedExprKind::Ternary {
                 cond,
                 then_expr,
@@ -599,9 +613,74 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             } => {
                 self.emit_enum_assoc_agg(*enum_ty, ev, *assoc_idx, ty, dst);
             }
-            _ => {
+            TypedExprKind::Binary { op, lhs, rhs }
+                if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) =>
+            {
+                let la = self.emit_aggregate_addr(lhs);
+                let ra = self.emit_aggregate_addr(rhs);
+                let bop = match op {
+                    BinaryOp::BitAnd => BinOp::And,
+                    BinaryOp::BitOr => BinOp::Or,
+                    _ => BinOp::Xor,
+                };
+                for i in 0..sz {
+                    let lp = if i == 0 {
+                        la
+                    } else {
+                        self.b.binop_imm(BinOp::Add, la, i)
+                    };
+                    let rp = if i == 0 {
+                        ra
+                    } else {
+                        self.b.binop_imm(BinOp::Add, ra, i)
+                    };
+                    let dp = if i == 0 {
+                        dst
+                    } else {
+                        self.b.binop_imm(BinOp::Add, dst, i)
+                    };
+                    let lb = self.b.load(lp, LoadKind::U8);
+                    let rb = self.b.load(rp, LoadKind::U8);
+                    let v = self.b.binop(bop, lb, rb);
+                    self.b.store(dp, v, StoreKind::I8);
+                }
+            }
+            TypedExprKind::Unary {
+                op: TypedUnaryOp::BitNot,
+                expr: sub,
+            } => {
+                let sa = self.emit_aggregate_addr(sub);
+                for i in 0..sz {
+                    let sp = if i == 0 {
+                        sa
+                    } else {
+                        self.b.binop_imm(BinOp::Add, sa, i)
+                    };
+                    let dp = if i == 0 {
+                        dst
+                    } else {
+                        self.b.binop_imm(BinOp::Add, dst, i)
+                    };
+                    let sb = self.b.load(sp, LoadKind::U8);
+                    let v = self.b.binop_imm(BinOp::Xor, sb, 0xFF);
+                    self.b.store(dp, v, StoreKind::I8);
+                }
+            }
+            TypedExprKind::Local(_)
+            | TypedExprKind::Global(_)
+            | TypedExprKind::OptionalVal(_)
+            | TypedExprKind::Deref(_)
+            | TypedExprKind::Field { .. }
+            | TypedExprKind::Index { .. } => {
                 let src = self.emit_lvalue_addr(expr);
-                self.b.mcpy(dst, src, sz, al);
+                if sz > 0 {
+                    self.b.mcpy(dst, src, sz, al);
+                }
+            }
+            _ => {
+                if sz > 0 {
+                    self.b.mzero(dst, sz, al);
+                }
             }
         }
     }
@@ -946,6 +1025,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let sz = self.m.typed.types.size_of(lhs.ty);
                 return self.emit_bytes_eq_addrs(a_addr, b_addr, sz, op == BinaryOp::Ne);
             }
+            if (lhs.ty == TypeId::ANY || self.m.typed.types.is_interface(lhs.ty))
+                && (rhs.ty == TypeId::ANY || self.m.typed.types.is_interface(rhs.ty))
+            {
+                let a_addr = self.emit_aggregate_addr(lhs);
+                let b_addr = self.emit_aggregate_addr(rhs);
+                let a_ptr = self.b.load(a_addr, LoadKind::I64);
+                let a_tid_addr = self.b.binop_imm(BinOp::Add, a_addr, 8);
+                let a_tid = self.b.load(a_tid_addr, LoadKind::I64);
+                let b_ptr = self.b.load(b_addr, LoadKind::I64);
+                let b_tid_addr = self.b.binop_imm(BinOp::Add, b_addr, 8);
+                let b_tid = self.b.load(b_tid_addr, LoadKind::I64);
+                let peq = self.b.binop(BinOp::Eq, a_ptr, b_ptr);
+                let teq = self.b.binop(BinOp::Eq, a_tid, b_tid);
+                let eq = self.b.binop(BinOp::And, peq, teq);
+                return if op == BinaryOp::Ne {
+                    self.b.binop_imm(BinOp::Eq, eq, 0)
+                } else {
+                    eq
+                };
+            }
         }
         let lv = self.emit_scalar_expr(lhs);
         let rv = self.emit_scalar_expr(rhs);
@@ -1280,6 +1379,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             _ => {}
         }
         self.truncate_to_type(v, ut)
+    }
+
+    fn emit_bitcast_scalar(&mut self, sub: &TypedExpr, to: TypeId) -> ValueId {
+        if self.m.typed.types.is_aggregate(sub.ty) {
+            let src = self.emit_aggregate_addr(sub);
+            return self.emit_load_scalar(src, to);
+        }
+        let v = self.emit_scalar_expr(sub);
+        let slot = self.b.alloc_synthetic_local();
+        let sk = store_kind_for(&self.m.typed.types, sub.ty);
+        self.b.store_local(slot, v, sk);
+        let addr = self.b.local_addr(slot);
+        self.emit_load_scalar(addr, to)
     }
 
     pub(crate) fn truncate_to_type(&mut self, v: ValueId, ty: TypeId) -> ValueId {

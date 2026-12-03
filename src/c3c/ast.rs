@@ -233,6 +233,7 @@ pub struct BitstructField {
 #[derive(Debug, Clone)]
 pub struct FaultDefDecl {
     pub names: Vec<(String, Span)>,
+    pub item_attrs: Vec<Vec<Attribute>>,
     pub attrs: Vec<Attribute>,
     pub span: Span,
 }

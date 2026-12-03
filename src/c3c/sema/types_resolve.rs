@@ -414,14 +414,19 @@ impl Analyzer {
         mod_prefix: &str,
         name: &str,
     ) -> Option<(String, TypeId)> {
-        if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name)) {
-            return Some((String::from(mod_prefix), tid));
-        }
         let suffix = format!("::{mod_prefix}");
+        if self.cur_mod_matches_qualified(mod_prefix, &suffix)
+            && let Some(&tid) = self
+                .modules
+                .get(&self.cur_mod)
+                .and_then(|m| m.types.get(name))
+        {
+            return Some((self.cur_mod.clone(), tid));
+        }
         let mut fallback: Option<(String, TypeId)> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {
-                if imp.ends_with(&suffix)
+                if (imp == mod_prefix || imp.ends_with(&suffix))
                     && let Some(&tid) = self.modules.get(imp).and_then(|m| m.types.get(name))
                 {
                     if self.is_item_accessible(imp, name) {
@@ -431,6 +436,19 @@ impl Analyzer {
                         fallback = Some((imp.clone(), tid));
                     }
                 }
+            }
+        }
+        if let Some(gmod) = self.generic_infer_mod_matching(mod_prefix, &suffix)
+            && let Some(&tid) = self.modules.get(gmod).and_then(|m| m.types.get(name))
+        {
+            return Some((String::from(gmod), tid));
+        }
+        if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name)) {
+            if self.is_item_accessible(mod_prefix, name) {
+                return Some((String::from(mod_prefix), tid));
+            }
+            if fallback.is_none() {
+                fallback = Some((String::from(mod_prefix), tid));
             }
         }
         for (mname, m) in &self.modules {

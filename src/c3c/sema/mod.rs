@@ -317,6 +317,7 @@ pub(crate) struct Analyzer {
     pub(crate) macro_depth: u32,
     pub(crate) generic_depth: u32,
     pub(crate) generic_limit_exceeded: bool,
+    pub(crate) generic_infer_mod: Option<String>,
     /// Hygienic `#expr` macro parameter frames.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, MacroExprBinding>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
@@ -488,6 +489,7 @@ impl Analyzer {
             macro_depth: 0,
             generic_depth: 0,
             generic_limit_exceeded: false,
+            generic_infer_mod: None,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
@@ -737,6 +739,55 @@ impl Analyzer {
                 }
             }
         }
+    }
+
+    pub(crate) fn generic_inst_mod_of_type(&self, mut ty: TypeId) -> Option<String> {
+        for _ in 0..16 {
+            ty = self.types.unwrap_optional(ty);
+            let name_opt = match &self.types.get(ty).kind {
+                super::types::TypeKind::Struct(s) => Some(s.name.as_str()),
+                super::types::TypeKind::Enum(e) => Some(e.name.as_str()),
+                super::types::TypeKind::Bitstruct(b) => Some(b.name.as_str()),
+                super::types::TypeKind::Distinct { name, .. } => Some(name.as_str()),
+                super::types::TypeKind::Interface(i) => Some(i.name.as_str()),
+                _ => None,
+            };
+            if let Some(full_name) = name_opt
+                && let Some((mname, _)) = full_name.rsplit_once("::")
+                && self.generic_inst_mods.contains(mname)
+            {
+                return Some(String::from(mname));
+            }
+            match self.types.get(ty).kind {
+                super::types::TypeKind::Ptr(inner)
+                | super::types::TypeKind::Slice(inner)
+                | super::types::TypeKind::Array { elem: inner, .. }
+                | super::types::TypeKind::Vector { elem: inner, .. }
+                | super::types::TypeKind::Distinct { inner, .. } => ty = inner,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn generic_infer_mod_matching(&self, prefix: &str, suffix: &str) -> Option<&str> {
+        let gmod = self.generic_infer_mod.as_deref()?;
+        let (orig, _) = self.generic_inst_origin.get(gmod)?;
+        if orig == prefix || orig.ends_with(suffix) {
+            Some(gmod)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn cur_mod_matches_qualified(&self, prefix: &str, suffix: &str) -> bool {
+        if self.cur_mod == prefix || self.cur_mod.ends_with(suffix) {
+            return true;
+        }
+        if let Some((orig, _)) = self.generic_inst_origin.get(&self.cur_mod) {
+            return orig == prefix || orig.ends_with(suffix);
+        }
+        false
     }
 
     pub(crate) fn alloc_label(&mut self) -> u32 {

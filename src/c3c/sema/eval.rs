@@ -501,7 +501,8 @@ impl Analyzer {
                     return self.eval_const_bitcast(Some(src_ty), val, target);
                 }
                 if args.len() == 1
-                    && let Some(enum_ty) = self.resolve_enum_from_ordinal_callee(callee)
+                    && let Some(enum_ty) =
+                        self.resolve_enum_type_prop_callee(callee, "from_ordinal")
                     && let Some(ord) = self.eval_const_int(&args[0].value)
                     && ord >= 0
                     && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind
@@ -2267,6 +2268,16 @@ impl Analyzer {
     /// (struct, union, array, vector) or scalar `ConstVal` for enum associated
     /// values and static initializers.
     pub(crate) fn eval_const_for_type(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
+        if let Some(gmod) = self.generic_inst_mod_of_type(ty) {
+            let prev = self.generic_infer_mod.replace(gmod);
+            let res = self.eval_const_for_type_inner(expr, ty);
+            self.generic_infer_mod = prev;
+            return res;
+        }
+        self.eval_const_for_type_inner(expr, ty)
+    }
+
+    fn eval_const_for_type_inner(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
         let ut = self.types.unwrap_distinct(ty);
         match &expr.kind {
             ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
@@ -2405,7 +2416,7 @@ impl Analyzer {
         ))
     }
 
-    fn const_val_to_init_expr(
+    pub(crate) fn const_val_to_init_expr(
         &mut self,
         cv: ConstVal,
         ty: TypeId,
@@ -2958,8 +2969,7 @@ impl Analyzer {
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
         let suffix = format!("::{prefix}");
-        if let Some((orig, _)) = self.generic_inst_origin.get(&self.cur_mod)
-            && (orig == prefix || orig.ends_with(&suffix))
+        if self.cur_mod_matches_qualified(prefix, &suffix)
             && let Some(v) = self
                 .modules
                 .get(&self.cur_mod)
@@ -2967,13 +2977,10 @@ impl Analyzer {
         {
             return Some((self.cur_mod.clone(), v.clone()));
         }
-        if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name)) {
-            return Some((String::from(prefix), v.clone()));
-        }
         let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {
-                if imp.ends_with(&suffix)
+                if (imp == prefix || imp.ends_with(&suffix))
                     && let Some(v) = self.modules.get(imp).and_then(|m| m.consts.get(name))
                 {
                     if self.is_item_accessible(imp, name) {
@@ -2983,6 +2990,19 @@ impl Analyzer {
                         fallback = Some((imp.clone(), v.clone()));
                     }
                 }
+            }
+        }
+        if let Some(gmod) = self.generic_infer_mod_matching(prefix, &suffix)
+            && let Some(v) = self.modules.get(gmod).and_then(|m| m.consts.get(name))
+        {
+            return Some((String::from(gmod), v.clone()));
+        }
+        if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name)) {
+            if self.is_item_accessible(prefix, name) {
+                return Some((String::from(prefix), v.clone()));
+            }
+            if fallback.is_none() {
+                fallback = Some((String::from(prefix), v.clone()));
             }
         }
         for (mname, m) in &self.modules {
@@ -3028,14 +3048,19 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<crate::c3c::hir::FaultId> {
-        if let Some(&f) = self.modules.get(prefix).and_then(|m| m.faults.get(name)) {
+        let suffix = format!("::{prefix}");
+        if self.cur_mod_matches_qualified(prefix, &suffix)
+            && let Some(&f) = self
+                .modules
+                .get(&self.cur_mod)
+                .and_then(|m| m.faults.get(name))
+        {
             return Some(f);
         }
-        let suffix = format!("::{prefix}");
         let mut fallback = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {
-                if imp.ends_with(&suffix)
+                if (imp == prefix || imp.ends_with(&suffix))
                     && let Some(&f) = self.modules.get(imp).and_then(|m| m.faults.get(name))
                 {
                     if self.is_item_accessible(imp, name) {
@@ -3045,6 +3070,19 @@ impl Analyzer {
                         fallback = Some(f);
                     }
                 }
+            }
+        }
+        if let Some(gmod) = self.generic_infer_mod_matching(prefix, &suffix)
+            && let Some(&f) = self.modules.get(gmod).and_then(|m| m.faults.get(name))
+        {
+            return Some(f);
+        }
+        if let Some(&f) = self.modules.get(prefix).and_then(|m| m.faults.get(name)) {
+            if self.is_item_accessible(prefix, name) {
+                return Some(f);
+            }
+            if fallback.is_none() {
+                fallback = Some(f);
             }
         }
         for (mname, m) in &self.modules {

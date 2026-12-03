@@ -1518,9 +1518,10 @@ fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
     let reject_cases = [
         ("bad_int_suffix", "let x = 123is;"),
         ("bad_hex_suffix", "let x = 0x10g;"),
-        ("u8_lit_overflow", "let x = 256u8;"),
-        ("i8_lit_overflow", "let x = 128i8;"),
-        ("i8_neg_overflow", "let x = -129i8;"),
+        ("u8_lit_overflow", "let x: u8 = 256;"),
+        ("i8_lit_overflow", "let x: i8 = 128;"),
+        ("i8_neg_overflow", "let x: i8 = -129;"),
+        ("u64_lit_overflow", "let x = 18446744073709551616u64;"),
         ("unterminated_adj_str", "let s = \"ok\" \"bad;"),
         ("unterminated_sym_str", "@symbol(\"a\" \"bad) fn f() void;"),
         (
@@ -1659,6 +1660,7 @@ fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
 export type fwd_u = union { h: holder, x: u8 };
 export type fwd_t = (holder | i64);
 export type holder = struct { a: [12]u8 };
+type err_v = void;
 static assert(size(fwd_u) == 12);
 static assert(size(fwd_t) == 16);
 
@@ -1699,6 +1701,14 @@ export fn main() void = {
     _ = switch_yield_or_void(1);
     assert(if_let_yield(41) == 42);
     assert(if_let_yield(void) == 0);
+    let adj_kw = if (true) 5else 10;
+    assert(adj_kw == 5);
+    let u32_sum: u32 = 0;
+    for (let x: u32 .. [1, 2, 3]) { u32_sum += x; };
+    assert(u32_sum == 6);
+    static assert(300u8 < 200u16 && 300u8: f64 == 44.0);
+    let ev: (void | !err_v) = err_v;
+    assert(ev is err_v && ev is !err_v);
 };
 "#;
     let (_, td) = check_src(valid_src).expect("valid edge cases");

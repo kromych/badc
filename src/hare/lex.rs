@@ -378,13 +378,13 @@ impl<'a> Lexer<'a> {
         let Some(b) = self.peek_byte() else {
             return Ok(NumSuffix::None);
         };
-        if !(b.is_ascii_alphabetic() || b == b'_') {
+        if !matches!(b, b'i' | b'u' | b'z' | b'f') {
             return Ok(NumSuffix::None);
         }
         let start = self.pos;
         self.bump_byte();
         while let Some(c) = self.peek_byte() {
-            if c.is_ascii_alphanumeric() || c == b'_' {
+            if c.is_ascii_digit() || c == b'_' {
                 self.bump_byte();
             } else {
                 break;

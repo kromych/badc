@@ -258,18 +258,6 @@ impl Checker {
             NumSuffix::U64 => TypeId::U64,
             NumSuffix::F32 | NumSuffix::F64 => unreachable!(),
         };
-        if suffix != NumSuffix::None
-            && let Some((lo, hi)) = self.types.int_bounds(ty)
-            && ((val as i128) < lo || (val as i128) > hi)
-        {
-            return self.err(
-                loc,
-                format!(
-                    "integer literal {val} out of range for '{}'",
-                    self.types.format_type(ty)
-                ),
-            );
-        }
         let cv = if self.types.is_signed(ty) {
             let sz = self.types.size_of(ty);
             let sv = match sz {
@@ -1159,21 +1147,17 @@ impl Checker {
                     };
                     if let Some(ty) = signed_ty {
                         let neg = -(val as i128);
-                        if let Some((lo, hi)) = self.types.int_bounds(ty)
-                            && (neg < lo || neg > hi)
-                        {
-                            return self.err(
-                                loc,
-                                format!(
-                                    "integer literal -{val} out of range for '{}'",
-                                    self.types.format_type(ty)
-                                ),
-                            );
-                        }
+                        let sz = self.types.size_of(ty);
+                        let sv = match sz {
+                            1 => (neg as i8) as i128,
+                            2 => (neg as i16) as i128,
+                            4 => (neg as i32) as i128,
+                            _ => (neg as i64) as i128,
+                        };
                         return Ok(HirExpr {
                             loc,
                             ty,
-                            kind: HirExprKind::Const(ConstVal::Int(neg)),
+                            kind: HirExprKind::Const(ConstVal::Int(sv)),
                         });
                     }
                 }

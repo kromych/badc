@@ -583,7 +583,32 @@ impl Checker {
                     return self.err(loc, "expected binding in for-each loop");
                 };
                 let it = &items[0];
-                let hsrc = self.check_expr(&it.init, None)?;
+                let explicit_ty = match &it.ty {
+                    Some(t) => Some((t.loc, self.resolve_type(t)?)),
+                    None => None,
+                };
+                let init_hint = explicit_ty.and_then(|(_, rty)| match kind {
+                    ForKind::EachValue => Some(self.types.mk_array(rty, ArrayKind::Unbounded)),
+                    ForKind::EachPointer => match self.types.get(self.types.dealias(rty)).kind {
+                        TyKind::Pointer { referent, .. } => {
+                            Some(self.types.mk_array(referent, ArrayKind::Unbounded))
+                        }
+                        _ => None,
+                    },
+                    ForKind::EachIterator => {
+                        let mut members = Vec::new();
+                        if let TyKind::Tagged(ref ms) = self.types.get(self.types.dealias(rty)).kind
+                        {
+                            members.extend_from_slice(ms);
+                        } else {
+                            members.push(rty);
+                        }
+                        members.push(TypeId::DONE);
+                        Some(self.types.mk_tagged(members))
+                    }
+                    ForKind::Accumulator => None,
+                });
+                let hsrc = self.check_expr(&it.init, init_hint)?;
                 let elem_ty = match kind {
                     ForKind::EachValue | ForKind::EachPointer => {
                         let cty = self.deref_collection_ty(hsrc.ty, it.loc)?;
@@ -653,12 +678,11 @@ impl Checker {
                     }
                     ForKind::Accumulator => unreachable!(),
                 };
-                let bind_ty = match &it.ty {
-                    Some(t) => {
-                        let resolved = self.resolve_type(t)?;
+                let bind_ty = match explicit_ty {
+                    Some((tloc, resolved)) => {
                         if !self.types.is_assignable(resolved, elem_ty) {
                             return self.err(
-                                t.loc,
+                                tloc,
                                 format!(
                                     "for-each element type '{}' is not assignable to '{}'",
                                     self.types.format_type(elem_ty),

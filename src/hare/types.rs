@@ -940,10 +940,10 @@ impl TypeStore {
             return Some(m);
         }
         let mut found = None;
+        let st = self.strip_error(target);
         for &m in members {
-            if self.strip_error(m) == self.strip_error(target)
-                && (self.dealias(m) != TypeId::VOID || self.is_error(m) == self.is_error(target))
-            {
+            let sm = self.strip_error(m);
+            if sm == st && (sm != TypeId::VOID || self.is_error(m) == self.is_error(target)) {
                 if found.is_some() {
                     return None;
                 }
@@ -975,7 +975,10 @@ impl TypeStore {
         let td = self.dealias(target);
         for &m in members {
             let md = self.dealias(m);
-            if md == td && (md != TypeId::VOID || self.is_error(m) == self.is_error(target)) {
+            if md == td
+                && (self.strip_error(m) != TypeId::VOID
+                    || self.is_error(m) == self.is_error(target))
+            {
                 return true;
             }
             if matches!(self.get(md).kind, TyKind::Tagged(_))
@@ -1011,8 +1014,7 @@ impl TypeStore {
             let stripped = self.strip_error(subtype);
             for &m in members {
                 if self.strip_error(m) == stripped
-                    && (self.dealias(m) != TypeId::VOID
-                        || self.is_error(m) == self.is_error(subtype))
+                    && (stripped != TypeId::VOID || self.is_error(m) == self.is_error(subtype))
                 {
                     return Some(m);
                 }

@@ -4565,7 +4565,7 @@ fn run_inline_asm(
                     }
                 }
             }
-            Mnemonic::Evex(_) | Mnemonic::Simd(_) => {
+            Mnemonic::Avx512 { .. } | Mnemonic::Simd(_) => {
                 // The interpreter has no XMM register file; SSE inline asm is a
                 // native / JIT construct, refused here rather than mis-modeled.
                 return Err(C5Error::Runtime(alloc::string::String::from(

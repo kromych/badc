@@ -7,6 +7,7 @@ pub(crate) mod emit;
 pub(crate) mod encode;
 pub(crate) mod evex;
 pub(crate) mod intel;
+pub(crate) mod isa_x86_evex_table;
 pub(crate) mod isa_x86_simd_table;
 mod isa_x86_table;
 pub(crate) mod simd;

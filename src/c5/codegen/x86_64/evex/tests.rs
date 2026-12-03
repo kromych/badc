@@ -1244,13 +1244,13 @@ fn non_temporal_moves() {
         "vmovntdq (%rax),%ymm1",
         "`vmovntdq` takes (xmm, m128) or (ymm, m256)",
     );
-    refused("vmovntdq %zmm1,%zmm2", "memory destination");
-    refused("vmovntdq (%rax),%zmm1", "memory destination");
+    refused("vmovntdq %zmm1,%zmm2", "no AVX-512 form of `vmovntdq`");
+    refused("vmovntdq (%rax),%zmm1", "no AVX-512 form of `vmovntdq`");
     refused(
         "vmovntdqa %ymm1,%ymm2",
         "`vmovntdqa` takes (m128, xmm) or (m256, ymm)",
     );
-    refused("vmovntdqa %zmm1,%zmm2", "memory source");
+    refused("vmovntdqa %zmm1,%zmm2", "no AVX-512 form of `vmovntdqa`");
 }
 
 /// Register names match without regard to case.
@@ -1501,31 +1501,45 @@ fn refusals() {
     refused("vmaxps {sae},%zmm2,%zmm1,%zmm0", "rounding / SAE");
     // Decorators that do not apply.
     refused("vpaddd %zmm2,%zmm1,%zmm0{%k0}", "not a write mask");
-    refused("vpaddd %zmm2,%zmm1,%zmm0{z}", "needs a `{%k1}`");
+    refused("vpaddd %zmm2,%zmm1,%zmm0{z}", "no AVX-512 form of `vpaddd`");
     refused(
         "vpshufb 64(%rsi){1to16},%zmm1,%zmm0",
-        "no `{1toN}` broadcast",
+        "no AVX-512 form of `vpshufb`",
     );
-    refused("vpaddd 4(%rsi){1to8},%zmm1,%zmm0", "does not match");
+    refused(
+        "vpaddd 4(%rsi){1to8},%zmm1,%zmm0",
+        "no AVX-512 form of `vpaddd`",
+    );
     refused("vpaddd %zmm2,%zmm1,%zmm0{%k9}", "no mask register");
     // Gather / scatter addressing: a vector index never reaches the encoder,
     // the address parse having refused it.
     refused("vpaddd (%rsi,%zmm2,8),%zmm1,%zmm0", "unsupported operand");
     refused("vpaddd (%rsi,%xmm2,8),%zmm1,%zmm0", "unsupported operand");
     // A sub-vector broadcast reads memory only.
-    refused("vbroadcasti32x4 %xmm1,%zmm0", "memory source");
+    refused(
+        "vbroadcasti32x4 %xmm1,%zmm0",
+        "no AVX-512 form of `vbroadcasti32x4`",
+    );
     // `vmovd` has no vector-register pair form.
-    refused("vmovd %xmm16,%xmm17", "general register or memory");
-    // `vpextrw`'s register-destination form puts the general register in
-    // ModRM.reg, inverting the shape; it is left out of the EVEX table rather
-    // than encoded as the memory form, which writes 16 bits.
-    refused("vpextrw $3,%xmm16,%eax", "no EVEX");
+    refused("vmovd %xmm16,%xmm17", "no AVX-512 form of `vmovd`");
+    // `vpextrw`'s register-destination form (`C5`) puts the general register
+    // in ModRM.reg; the memory form (`0F3A 15`) writes 16 bits.
+    gas(
+        "vpextrw $3,%xmm16,%eax",
+        &[0x62, 0xB1, 0x7D, 0x08, 0xC5, 0xC0, 0x03],
+    );
     // Opmask operand class mismatches.
-    refused("vpcmpeqd %zmm1,%zmm2,%zmm3", "writes an opmask register");
-    refused("vpmovm2d (%rax),%zmm1", "reads an opmask register");
-    refused("vpmovd2m (%rax),%k1", "vector register source");
-    refused("vpaddd %k1,%zmm1,%zmm0", "vector register or memory");
-    refused("vpcmpeqd %zmm1,%zmm2,%k3{%k4}{z}", "opmask destination");
+    refused(
+        "vpcmpeqd %zmm1,%zmm2,%zmm3",
+        "no AVX-512 form of `vpcmpeqd`",
+    );
+    refused("vpmovm2d (%rax),%zmm1", "no AVX-512 form of `vpmovm2d`");
+    refused("vpmovd2m (%rax),%k1", "no AVX-512 form of `vpmovd2m`");
+    refused("vpaddd %k1,%zmm1,%zmm0", "no AVX-512 form of `vpaddd`");
+    refused(
+        "vpcmpeqd %zmm1,%zmm2,%k3{%k4}{z}",
+        "no AVX-512 form of `vpcmpeqd`",
+    );
     refused("kmovq %eax,%k1", "`kmovq` takes (");
     refused("kandw %k1,%k2,%eax", "`kandw` takes (k, k, k)");
     // GFNI: the field multiply reads bytes and has no broadcast form; the
@@ -1533,11 +1547,11 @@ fn refusals() {
     // vector length. The legacy-SSE names have no EVEX row at all.
     refused(
         "vgf2p8mulb (%rax){1to8},%zmm1,%zmm0",
-        "no `{1toN}` broadcast",
+        "no AVX-512 form of `vgf2p8mulb`",
     );
     refused(
         "vgf2p8affineqb $1,(%rax){1to4},%xmm2,%xmm3",
-        "does not match the operand",
+        "no AVX-512 form of `vgf2p8affineqb`",
     );
     refused("gf2p8affineqb $1,%zmm1,%zmm0", "no EVEX");
     refused("gf2p8mulb %ymm1,%ymm0", "`gf2p8mulb` takes (xmm/m128, xmm)");
@@ -1546,50 +1560,6 @@ fn refusals() {
         "`vgf2p8affineqb` takes (imm8, ",
     );
     refused("vgf2p8mulb $1,%xmm1,%xmm2,%xmm3", "`vgf2p8mulb` takes (");
-}
-
-/// The tuple table is the SDM's, restated as a function; these are the factors
-/// the byte-parity cases above exercise.
-#[test]
-fn tuple_scale_factors() {
-    use super::Tuple::*;
-    let n = |t: super::Tuple, vl, w, b| t.disp8_n(vl, w, b);
-    assert_eq!(
-        [n(Full, 16, false, false), n(Full, 32, false, false)],
-        [16, 32]
-    );
-    assert_eq!([n(Full, 64, false, true), n(Full, 64, true, true)], [4, 8]);
-    assert_eq!(
-        [n(Half, 64, false, false), n(Half, 64, false, true)],
-        [32, 4]
-    );
-    assert_eq!(n(FullMem, 64, true, false), 64);
-    assert_eq!(
-        [n(Group(2), 64, false, false), n(Group(2), 64, true, false)],
-        [8, 16]
-    );
-    assert_eq!(
-        [n(Group(4), 64, false, false), n(Group(4), 64, true, false)],
-        [16, 32]
-    );
-    assert_eq!(n(Group(8), 64, false, false), 32);
-    assert_eq!(
-        [
-            n(HalfMem, 64, false, false),
-            n(QuarterMem, 64, false, false),
-            n(EighthMem, 64, false, false)
-        ],
-        [32, 16, 8]
-    );
-    assert_eq!(
-        [n(ElemW, 64, false, false), n(ElemW, 64, true, false)],
-        [4, 8]
-    );
-    assert_eq!(
-        [n(Elem(1), 64, false, false), n(Elem(2), 64, false, false)],
-        [1, 2]
-    );
-    assert_eq!([n(Dup, 16, true, false), n(Dup, 64, true, false)], [8, 64]);
 }
 
 /// The lane-crossing quadword permutes. Each name has two members: an
@@ -1681,18 +1651,15 @@ fn lane_permutes() {
         &[0x62, 0xE2, 0xF5, 0x28, 0x16, 0xC2],
     );
     // Neither member has a 128-bit form.
-    refused("vpermq $0x2,%xmm19,%xmm3", "`vpermq` has no 128-bit form");
-    refused(
-        "vpermpd $0x1b,%xmm2,%xmm19",
-        "`vpermpd` has no 128-bit form",
-    );
+    refused("vpermq $0x2,%xmm19,%xmm3", "no AVX-512 form of `vpermq`");
+    refused("vpermpd $0x1b,%xmm2,%xmm19", "no AVX-512 form of `vpermpd`");
     refused(
         "vpermq %xmm2,%xmm1,%xmm0",
         "`vpermq` takes (imm8, ymm/m256, ymm)",
     );
     refused(
         "vpermpd %xmm18,%xmm17,%xmm16",
-        "`vpermpd` has no 128-bit form",
+        "no AVX-512 form of `vpermpd`",
     );
 }
 
@@ -1771,10 +1738,22 @@ fn broadcast_from_general_register() {
         &[0x62, 0x72, 0x7D, 0x48, 0x58, 0x08],
     );
     // The other widths are refused.
-    refused("vpbroadcastq %eax,%zmm0", "64-bit general register");
-    refused("vpbroadcastd %rax,%zmm0", "32-bit general register");
-    refused("vpbroadcastw %ax,%zmm0", "32-bit general register");
-    refused("vpbroadcastb %al,%zmm0", "32-bit general register");
+    refused(
+        "vpbroadcastq %eax,%zmm0",
+        "no AVX-512 form of `vpbroadcastq`",
+    );
+    refused(
+        "vpbroadcastd %rax,%zmm0",
+        "no AVX-512 form of `vpbroadcastd`",
+    );
+    refused(
+        "vpbroadcastw %ax,%zmm0",
+        "no AVX-512 form of `vpbroadcastw`",
+    );
+    refused(
+        "vpbroadcastb %al,%zmm0",
+        "no AVX-512 form of `vpbroadcastb`",
+    );
 }
 
 /// The widening 32x32 multiplies, whose EVEX members broadcast a qword and so
@@ -1836,274 +1815,6 @@ fn permutes_and_broadcasts_across_code_modes() {
 // ------------------------------------------------------------------
 // Differential sweep against the system assembler.
 // ------------------------------------------------------------------
-
-/// Cross-check every row of [`super::TABLE`] against the system assembler over
-/// the operand shapes and displacements the row admits. Gated on
-/// `BADC_FUZZ_ASM=1` and the presence of `cc` + `objdump`, so a bare
-/// `cargo test` skips it; the golden cases above cover that run.
-#[cfg(feature = "std")]
-mod differential {
-    use alloc::format;
-    use alloc::string::{String, ToString};
-    use alloc::vec::Vec;
-    use std::process::Command;
-
-    use super::super::{Form, Shape, TABLE, Tuple};
-
-    fn enabled() -> bool {
-        std::env::var("BADC_FUZZ_ASM").is_ok()
-            && Command::new("cc").arg("--version").output().is_ok()
-            && Command::new("objdump").arg("--version").output().is_ok()
-    }
-
-    /// AT&T name of vector register `n` at `bytes` wide.
-    fn v(bytes: u32, n: u8) -> String {
-        let bank = match bytes {
-            16 => "xmm",
-            32 => "ymm",
-            _ => "zmm",
-        };
-        format!("%{bank}{n}")
-    }
-
-    /// AT&T name of general register `n` at `bytes` wide.
-    fn g(bytes: u32, n: u8) -> String {
-        const R32: &[&str] = &["%eax", "%ecx", "%edx", "%ebx"];
-        const R64: &[&str] = &["%rax", "%rcx", "%rdx", "%rbx"];
-        String::from(if bytes >= 8 { R64 } else { R32 }[n as usize])
-    }
-
-    /// The width of a form's r/m operand: the size of its memory operand,
-    /// which is also the width of the register that may stand in its place.
-    fn rm_bytes(f: Form, vl: u32) -> u32 {
-        f.tuple.disp8_n(vl, f.w, false).max(16)
-    }
-
-    /// The displacements worth encoding for a scale of `n`: zero, one step,
-    /// the extremes a signed byte holds, and the neighbors that must fall
-    /// back to disp32.
-    fn disps(n: i32) -> Vec<i32> {
-        alloc::vec![0, n, 127 * n, 128 * n, -128 * n, -129 * n, n + 1]
-    }
-
-    /// The r/m operand spellings to try for one form at one vector length: a
-    /// register, then each displacement, with and without a broadcast.
-    fn rms(f: Form, vl: u32) -> Vec<String> {
-        let mut out = Vec::new();
-        out.push(if f.gpr_rm {
-            g(rm_bytes(f, vl), 1)
-        } else {
-            v(rm_bytes(f, vl), 1)
-        });
-        if f.shape == Shape::RmMem {
-            out.clear();
-        }
-        let n = f.tuple.disp8_n(vl, f.w, false) as i32;
-        for d in disps(n) {
-            out.push(format!("{d}(%rcx)"));
-        }
-        out.push("(%rdx,%r14,8)".to_string());
-        out.push("64(%r13,%r14,4)".to_string());
-        if matches!(f.tuple, Tuple::Full | Tuple::Half) {
-            let (whole, one) = (
-                f.tuple.disp8_n(vl, f.w, false),
-                f.tuple.disp8_n(vl, f.w, true),
-            );
-            let nb = f.tuple.disp8_n(vl, f.w, true) as i32;
-            for d in [nb, 127 * nb, 128 * nb] {
-                out.push(format!("{d}(%rcx){{1to{}}}", whole / one));
-            }
-        }
-        out
-    }
-
-    /// Every instruction spelling this sweep tries for one table row.
-    fn cases(name: &str, f: Form) -> Vec<String> {
-        let mut out = Vec::new();
-        for vl in [16u32, 32, 64] {
-            let dst = |n: u8| v(vl, n);
-            for rm in rms(f, vl) {
-                let line = match f.shape {
-                    Shape::Rvm => format!("{name} {rm},{},{}", v(vl, 2), dst(0)),
-                    Shape::RvmI => format!("{name} $0x1,{rm},{},{}", v(vl, 2), dst(0)),
-                    Shape::Rm | Shape::RmMem => format!("{name} {rm},{}", dst(0)),
-                    Shape::RmI => format!("{name} $0x1,{rm},{}", dst(0)),
-                    Shape::MrI => format!("{name} $0x1,{},{rm}", v(vl, 0)),
-                    Shape::VmI(_) => format!("{name} $0x1,{rm},{}", v(vl, 0)),
-                    Shape::Mov => format!("{name} {rm},{}", v(vl, 0)),
-                };
-                out.push(line);
-            }
-            // The store direction of a move, and the extended register file.
-            if f.shape == Shape::Mov {
-                out.push(format!("{name} {},16(%rcx)", v(vl, 0)));
-                if !f.gpr_rm {
-                    out.push(format!("{name} {},{}", v(vl, 0), v(rm_bytes(f, vl), 1)));
-                }
-            }
-            let hi = if f.gpr_rm {
-                g(rm_bytes(f, vl), 2)
-            } else {
-                v(rm_bytes(f, vl), 31)
-            };
-            let (a, b) = (v(vl, 29), v(vl, 30));
-            match f.shape {
-                Shape::Rvm => {
-                    out.push(format!("{name} {hi},{b},{a}"));
-                    out.push(format!("{name} {hi},{b},{a}{{%k3}}"));
-                    out.push(format!("{name} {hi},{b},{a}{{%k7}}{{z}}"));
-                }
-                Shape::RvmI => {
-                    out.push(format!("{name} $0x2,{hi},{b},{a}"));
-                    out.push(format!("{name} $0x2,{hi},{b},{a}{{%k5}}{{z}}"));
-                }
-                Shape::Rm => {
-                    out.push(format!("{name} {hi},{a}"));
-                    out.push(format!("{name} {hi},{a}{{%k1}}"));
-                }
-                Shape::RmI => out.push(format!("{name} $0x2,{hi},{a}")),
-                Shape::MrI => out.push(format!("{name} $0x2,{},{hi}", v(vl, 29))),
-                Shape::VmI(_) => {
-                    out.push(format!("{name} $0x2,{hi},{a}"));
-                    out.push(format!("{name} $0x2,{hi},{a}{{%k2}}{{z}}"));
-                }
-                // A scalar transfer with no vector-register pair form takes
-                // only its general-register and memory spellings.
-                Shape::Mov if f.gpr_rm && f.alt_op == 0 => {}
-                Shape::Mov => {
-                    out.push(format!("{name} {hi},{a}"));
-                    out.push(format!("{name} {a},{hi}"));
-                }
-                Shape::RmMem => {}
-            }
-        }
-        out
-    }
-
-    /// Assemble `lines`, dropping the ones the assembler rejects, and return
-    /// the surviving lines with their bytes. Each instruction is bracketed by
-    /// an eight-byte nop run so the stream splits without decoding it.
-    fn assemble(mut lines: Vec<String>) -> Vec<(String, Vec<u8>)> {
-        let base = crate::c5::tests::unique_temp_path("badc-evex", "table", "");
-        let (s, o) = (base.with_extension("s"), base.with_extension("o"));
-        let bytes = loop {
-            let mut src = String::from(".text\n");
-            for l in &lines {
-                src.push_str("\t.byte 0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90\n\t");
-                src.push_str(l);
-                src.push('\n');
-            }
-            src.push_str("\t.byte 0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90\n");
-            std::fs::write(&s, &src).expect("write assembler input");
-            let out = Command::new("cc")
-                .args(["-c", "-x", "assembler"])
-                .arg(&s)
-                .arg("-o")
-                .arg(&o)
-                .output()
-                .expect("spawn cc");
-            if out.status.success() {
-                break Command::new("objdump")
-                    .args(["-d", "--insn-width=16"])
-                    .arg(&o)
-                    .output()
-                    .expect("spawn objdump")
-                    .stdout;
-            }
-            // Errors carry a line number into the file written above: two
-            // header lines precede the first instruction's `.byte` line, and
-            // each instruction takes two lines.
-            let text = String::from_utf8_lossy(&out.stderr).to_string();
-            let mut bad: Vec<usize> = text
-                .lines()
-                .filter_map(|l| l.split(':').nth(1)?.parse::<usize>().ok())
-                .filter_map(|n| n.checked_sub(2))
-                .filter(|n| n % 2 == 1)
-                .map(|n| n / 2)
-                .filter(|&i| i < lines.len())
-                .collect();
-            bad.sort_unstable();
-            bad.dedup();
-            assert!(
-                !bad.is_empty(),
-                "cc rejected the input with no usable line numbers:\n{text}"
-            );
-            for i in bad.into_iter().rev() {
-                lines.remove(i);
-            }
-        };
-        let _ = std::fs::remove_file(&s);
-        let _ = std::fs::remove_file(&o);
-        let text = String::from_utf8_lossy(&bytes);
-        let mut stream: Vec<u8> = Vec::new();
-        for l in text.lines() {
-            let Some(tab) = l.find(':') else { continue };
-            if !l[..tab].trim_start().chars().all(|c| c.is_ascii_hexdigit())
-                || l[..tab].trim().is_empty()
-            {
-                continue;
-            }
-            for tok in l[tab + 1..].split_whitespace() {
-                match u8::from_str_radix(tok, 16) {
-                    Ok(b) if tok.len() == 2 => stream.push(b),
-                    _ => break,
-                }
-            }
-        }
-        let nop8 = [0x90u8; 8];
-        let (mut out, mut i) = (Vec::new(), 0usize);
-        while i < stream.len() {
-            if stream[i..].starts_with(&nop8) {
-                i += 8;
-                let start = i;
-                while i < stream.len() && !stream[i..].starts_with(&nop8) {
-                    i += 1;
-                }
-                if i > start {
-                    out.push(stream[start..i].to_vec());
-                }
-            } else {
-                i += 1;
-            }
-        }
-        assert_eq!(
-            out.len(),
-            lines.len(),
-            "chunk count does not match line count"
-        );
-        lines.into_iter().zip(out).collect()
-    }
-
-    #[test]
-    fn table_matches_system_assembler() {
-        if !enabled() {
-            return;
-        }
-        let lines: Vec<String> = TABLE.iter().flat_map(|&(n, f)| cases(n, f)).collect();
-        let total = lines.len();
-        let pairs = assemble(lines);
-        let mut mismatch = Vec::new();
-        for (text, want) in &pairs {
-            match super::enc(text) {
-                Ok(got) if got == *want => {}
-                Ok(got) => mismatch.push(format!("{text}\n  badc {got:02x?}\n  as   {want:02x?}")),
-                Err(e) => mismatch.push(format!("{text}\n  badc refused: {e}")),
-            }
-        }
-        assert!(
-            mismatch.is_empty(),
-            "{} of {} compared ({total} generated) disagree with the system assembler:\n{}",
-            mismatch.len(),
-            pairs.len(),
-            mismatch.join("\n")
-        );
-        assert!(
-            pairs.len() > 2000,
-            "only {} of {total} spellings survived assembly; the sweep is not covering the table",
-            pairs.len()
-        );
-    }
-}
 
 /// The VEX forms of the SSE integer instructions -- saturating, averaging,
 /// min/max, multiply-high, horizontal, interleave and pack -- at 128 and

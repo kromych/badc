@@ -2205,14 +2205,17 @@ fn encode_masked(
     ops: &[super::asm::Concrete],
     zeroing: bool,
 ) -> Emit {
-    let lead_imm = matches!(ops.first(), Some(super::asm::Concrete::Imm(_)));
-    let Some(mut f) = super::evex::op(mnem, lead_imm) else {
+    let Some((name, width)) = super::simd::evex_mnemonic(mnem) else {
         return fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form"));
     };
-    (f.mask, f.zeroing) = (1, zeroing);
+    let decor = super::simd::Decor {
+        mask: 1,
+        zeroing,
+        bcast: 0,
+    };
+    let m = super::asm::Mnemonic::Avx512 { name, decor, width };
     let at = code.len();
-    super::asm::encode(code, 8, super::asm::Mnemonic::Evex(f), None, ops)
-        .or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
+    super::asm::encode(code, 8, m, None, ops).or_else(|e| fail(alloc::format!("x86 simd: {e}")))?;
     code.describe(at, || {
         let z = if zeroing { " {z}" } else { "" };
         alloc::format!("{} {{%k1}}{z}", t::att(mnem, ops))
@@ -2287,9 +2290,12 @@ pub(super) fn encode_wide(
         .iter()
         .any(|o| matches!(*o, Concrete::Reg { reg, .. } if super::evex::reg_needs_evex(reg)));
     let m = if zmm {
-        let lead_imm = matches!(ops.first(), Some(Concrete::Imm(_)));
-        match super::evex::op(mnem, lead_imm) {
-            Some(f) => Mnemonic::Evex(f),
+        match super::simd::evex_mnemonic(mnem) {
+            Some((name, width)) => Mnemonic::Avx512 {
+                name,
+                decor: super::simd::Decor::default(),
+                width,
+            },
             None => return fail(alloc::format!("x86 simd: `{mnem}` has no EVEX form")),
         }
     } else {

@@ -2029,4 +2029,190 @@ mod differential {
         );
         assert_eq!(t.1, 0, "SIMD encodings disagree with the assembler");
     }
+
+    /// The AVX-512 catalog against the assembler: every form with low and
+    /// high registers, a memory operand whose displacement compresses to a
+    /// disp8 and one whose does not, masked and zeroing, and broadcast.
+    #[test]
+    fn evex_differential_sweep() {
+        use crate::c5::codegen::x86_64::asm::{Concrete, MASK_BASE, XMM_BASE, YMM_BASE, ZMM_BASE};
+        use crate::c5::codegen::x86_64::simd::{self, Decor, VPat};
+        use crate::c5::ir::AsmRegSize;
+        if !enabled() {
+            return;
+        }
+        let q = AsmRegSize::Quad;
+        let mut t = (0usize, 0usize, 0usize, Vec::new());
+        for f in crate::c5::codegen::x86_64::isa_x86_evex_table::FORMS {
+            let has_mem = f
+                .ops
+                .iter()
+                .any(|p| matches!(p, VPat::M(_) | VPat::VM(..) | VPat::RM(..) | VPat::KM(_)));
+            let n = i32::from(f.n);
+            let mut variants: Vec<(bool, Option<i32>, Decor)> = Vec::new();
+            for high in [false, true] {
+                variants.push((high, None, Decor::default()));
+            }
+            if has_mem {
+                variants.push((false, Some(2 * n), Decor::default()));
+                variants.push((true, Some(n + 1), Decor::default()));
+            }
+            if f.masking >= 1 {
+                variants.push((
+                    false,
+                    None,
+                    Decor {
+                        mask: 3,
+                        zeroing: f.masking == 2,
+                        bcast: 0,
+                    },
+                ));
+            }
+            // A broadcast repeats one element over the memory operand.
+            let mem = f.ops.iter().find_map(|&p| match p {
+                VPat::VM(_, b) | VPat::M(b) => Some(b),
+                _ => None,
+            });
+            if f.bcast != 0
+                && let Some(m) = mem
+            {
+                let bcast = m / f.bcast;
+                variants.push((
+                    false,
+                    Some(0),
+                    Decor {
+                        mask: 0,
+                        zeroing: false,
+                        bcast,
+                    },
+                ));
+            }
+            for (high, disp, d) in variants {
+                let mut ops = Vec::new();
+                let mut text = Vec::new();
+                let mut skip = false;
+                for (i, &p) in f.ops.iter().enumerate() {
+                    let n = i as u8 + 1;
+                    let (o, mut s) = match (p, disp) {
+                        (VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b), Some(dp)) => {
+                            let base = if high { 9 } else { 0 };
+                            let kw = if d.bcast != 0 {
+                                match f.bcast {
+                                    2 => "word ptr ",
+                                    4 => "dword ptr ",
+                                    _ => "qword ptr ",
+                                }
+                            } else {
+                                match b {
+                                    1 => "byte ptr ",
+                                    2 => "word ptr ",
+                                    4 => "dword ptr ",
+                                    8 => "qword ptr ",
+                                    16 => "xmmword ptr ",
+                                    32 => "ymmword ptr ",
+                                    64 => "zmmword ptr ",
+                                    _ => "",
+                                }
+                            };
+                            let r = if high { "r9" } else { "rax" };
+                            let mut s = alloc::format!("{kw}[{r} + {dp}]");
+                            if d.bcast != 0 {
+                                s.push_str(&alloc::format!("{{1to{}}}", d.bcast));
+                            }
+                            (
+                                Concrete::Mem {
+                                    base,
+                                    index: None,
+                                    scale: 1,
+                                    disp: dp,
+                                    size: q,
+                                },
+                                s,
+                            )
+                        }
+                        (VPat::M(_), None) => {
+                            skip = true;
+                            break;
+                        }
+                        (VPat::V(w) | VPat::VM(w, _), _) => {
+                            let n = n + if high { 16 } else { 0 };
+                            let (base, bank) = match w {
+                                16 => (XMM_BASE, "xmm"),
+                                32 => (YMM_BASE, "ymm"),
+                                _ => (ZMM_BASE, "zmm"),
+                            };
+                            (
+                                Concrete::Reg {
+                                    reg: base + n,
+                                    size: q,
+                                },
+                                alloc::format!("{bank}{n}"),
+                            )
+                        }
+                        (VPat::R(w) | VPat::RM(w, _), _) => {
+                            let n = n + if high { 8 } else { 0 };
+                            let size = if w == 8 { q } else { AsmRegSize::Long };
+                            (Concrete::Reg { reg: n, size }, String::from(rname(n, w)))
+                        }
+                        (VPat::K | VPat::KM(_), _) => (
+                            Concrete::Reg {
+                                reg: MASK_BASE + n % 8,
+                                size: q,
+                            },
+                            alloc::format!("k{}", n % 8),
+                        ),
+                        (VPat::Imm8, _) => (Concrete::Imm(0x5a), String::from("0x5a")),
+                    };
+                    if i == 0 && d.mask != 0 {
+                        s.push_str(&alloc::format!(" {{k{}}}", d.mask));
+                        if d.zeroing {
+                            s.push_str(" {z}");
+                        }
+                    }
+                    ops.push(o);
+                    text.push(s);
+                }
+                if skip {
+                    continue;
+                }
+                let itxt = alloc::format!("{{evex}} {} {}", f.mnemonic, text.join(", "));
+                let Some(intent) = clang_intent(&itxt) else {
+                    t.2 += 1;
+                    continue;
+                };
+                let mut code = Vec::new();
+                let width = disp.and_then(|_| {
+                    f.ops.iter().find_map(|&p| match p {
+                        VPat::M(b) | VPat::VM(_, b) | VPat::RM(_, b) | VPat::KM(b) => Some(b),
+                        _ => None,
+                    })
+                });
+                let r = simd::encode_evex(&mut code, Mode::Bits64, f.mnemonic, &ops, d, width);
+                match r.and_then(|()| disasm(&code)) {
+                    Ok(got) if agrees(&got, &intent) => t.0 += 1,
+                    other => {
+                        t.1 += 1;
+                        if std::env::var("BADC_FUZZ_DEBUG").is_ok() || t.3.len() < 40 {
+                            t.3.push(alloc::format!(
+                                "{itxt}: {:?} bytes={} ref={}",
+                                other.as_ref().map(|g| &g.insn),
+                                hex(&code),
+                                hex(&intent.bytes)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for f in &t.3 {
+            std::eprintln!("  FAIL {f}");
+        }
+        std::eprintln!(
+            "evex_differential_sweep: OK={} BAD={} SKIP={}",
+            t.0,
+            t.1,
+            t.2
+        );
+        assert_eq!(t.1, 0, "AVX-512 encodings disagree with the assembler");
+    }
 }

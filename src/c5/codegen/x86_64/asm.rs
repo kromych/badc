@@ -67,11 +67,14 @@ pub(crate) enum Mnemonic {
         opw: Option<u8>,
         stack: bool,
     },
-    /// An EVEX-encoded (AVX-512) op. The form carries the opcode fields, the
-    /// operand arrangement, the memory tuple type that fixes the compressed
-    /// displacement scale, and the `{%kN}` / `{z}` / `{1toN}` decorators the
-    /// operand syntax spells. See [`super::evex`].
-    Evex(super::evex::Form),
+    /// An AVX-512 instruction of the EVEX catalog ([`super::simd`]): its
+    /// catalog spelling, the decorators written, and the memory width an
+    /// `x` / `y` / `z` suffix states.
+    Avx512 {
+        name: &'static str,
+        decor: super::simd::Decor,
+        width: Option<u8>,
+    },
     /// Privileged / model-specific operandless forms (operands, where any,
     /// ride fixed registers via the statement's constraints). `cli` / `sti`
     /// clear / set the interrupt flag; `invd` / `wbinvd` invalidate caches;
@@ -724,14 +727,6 @@ pub(crate) fn is_mask_reg(reg: u8) -> bool {
     (MASK_BASE..MASK_BASE + 8).contains(&reg)
 }
 
-/// The opmask number of a resolved operand, or `None`.
-pub(crate) fn mask_reg_num(c: &Concrete) -> Option<u8> {
-    match *c {
-        Concrete::Reg { reg, .. } if is_mask_reg(reg) => Some(reg - MASK_BASE),
-        _ => None,
-    }
-}
-
 /// Operand for an opmask register named in a template. The size marker is
 /// unused: the mnemonic's width letter fixes the operation width.
 fn mask_reg_operand(name: &str) -> Option<AsmOpnd> {
@@ -1041,7 +1036,13 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
                 .map(Mnemonic::Prefix)
                 .or_else(|| string_op(name))
                 .or_else(|| simd_by_name(name))
-                .or_else(|| super::evex::op(name, false).map(Mnemonic::Evex));
+                .or_else(|| {
+                    super::simd::evex_mnemonic(name).map(|(name, width)| Mnemonic::Avx512 {
+                        name,
+                        decor: super::simd::Decor::default(),
+                        width,
+                    })
+                });
         }
     })
 }
@@ -1275,7 +1276,7 @@ fn simd_by_name(name: &str) -> Option<Mnemonic> {
     let gp = base.is_some_and(|b| {
         table_mnemonic(b).is_some()
             || mnemonic_by_name(b)
-                .is_some_and(|m| !matches!(m, Mnemonic::Simd(_) | Mnemonic::Evex(_)))
+                .is_some_and(|m| !matches!(m, Mnemonic::Simd(_) | Mnemonic::Avx512 { .. }))
     });
     super::simd::mnemonic(name)
         .filter(|_| !gp)
@@ -2340,15 +2341,6 @@ fn resolve_evex(
                 | AsmOpnd::SymMem { .. }
         )
     };
-    // A vector register or memory in the leading position rules out the
-    // immediate-led shapes; anything else there admits one, an operand
-    // reference included -- it is substituted after this point, and every
-    // immediate-led shape takes its immediate there. This is what tells apart
-    // the rows of a name the ISA gives both an immediate-controlled and an
-    // index-vector-controlled member.
-    let lead_vec_or_mem = operands.first().is_some_and(is_mem)
-        || matches!(operands.first(), Some(&AsmOpnd::Reg { reg, .. }) if reg >= XMM_BASE);
-    let lead_imm = !lead_vec_or_mem;
     // Operands no VEX or legacy form takes, which AVX-512 added: a memory
     // source of a shift by immediate, a general-register broadcast source,
     // an index vector in a permute's immediate position.
@@ -2367,18 +2359,30 @@ fn resolve_evex(
         }
         _ => false,
     };
-    let mut f = match mnemonic {
-        // The name-only lookup that built this mnemonic could not see the
-        // operands, so a name with more than one row resolves here.
-        Mnemonic::Evex(f) => super::evex::op(name, lead_imm).unwrap_or(f),
-        _ if evex_reg || evex_only_operand || decor.any() => super::evex::op(name, lead_imm)
-            .ok_or_else(|| {
-                format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
-            })?,
-        _ => return Ok(mnemonic),
+    let d = super::simd::Decor {
+        mask: decor.mask,
+        zeroing: decor.zeroing,
+        bcast: decor.bcast,
     };
-    (f.mask, f.zeroing, f.bcast) = (decor.mask, decor.zeroing, decor.bcast);
-    Ok(Mnemonic::Evex(f))
+    match mnemonic {
+        // A name only AVX-512 has; the catalog picks its row from the operands.
+        Mnemonic::Avx512 { name, width, .. } => Ok(Mnemonic::Avx512 {
+            name,
+            decor: d,
+            width,
+        }),
+        _ if evex_reg || evex_only_operand || decor.any() => {
+            let (name, width) = super::simd::evex_mnemonic(name).ok_or_else(|| {
+                format!("inline asm: `{name}` has no EVEX (AVX-512) form these operands can take")
+            })?;
+            Ok(Mnemonic::Avx512 {
+                name,
+                decor: d,
+                width,
+            })
+        }
+        _ => Ok(mnemonic),
+    }
 }
 
 // ------------------------------------------------------------------
@@ -3312,7 +3316,11 @@ fn encode_bespoke(
             }
             Ok(())
         }
-        Mnemonic::Evex(f) => super::evex::encode(code, f, ops),
+        Mnemonic::Avx512 { name, decor, width } => {
+            let intel: Vec<Concrete> = ops.iter().rev().copied().collect();
+            let width = width.or(suffix.map(|s| s.bytes()));
+            super::simd::encode_evex(code, mode, name, &intel, decor, width)
+        }
         // AT&T lists the operands in the reverse of the catalog's Intel order.
         Mnemonic::Simd(m) => {
             let intel: Vec<Concrete> = ops.iter().rev().copied().collect();

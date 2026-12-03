@@ -361,7 +361,7 @@ def simd_pattern(raw, lx, wy):
     """The VPat of an operand spelling at vector length `lx` (16 / 32) and
     `ry` width `wy` (4 / 8), or None outside the model."""
     raw = re.sub(r'\[[^\]]*\]', '', raw)
-    vec = {'mm': 8, 'xmm': 16, 'ymm': 32, 'xy': lx}
+    vec = {'mm': 8, 'xmm': 16, 'ymm': 32, 'zmm': 64, 'xy': lx}
     mem = {'m8': 1, 'm16': 2, 'm32': 4, 'm64': 8, 'm128': 16, 'm256': 32,
            'm384': 48, 'm512': 64, 'mxy': lx, 'my': wy}
     gp = {'r32': 4, 'r64': 8, 'ry': wy}
@@ -483,7 +483,7 @@ def simd_row(sig, enc):
             if reg and rm and pats[int(reg)].startswith('M(') and not pats[int(rm)].startswith(('M(', 'VM', 'RM', 'KM')):
                 reg, rm = rm, reg
             if ext is not None:
-                reg = f'EXT | {ext}'
+                reg = f'EXT | {ext}' if ext else 'EXT'
             out.append({
                 'mnem': mnem, 'ops': ', '.join(pats), 'vex': str(vex).lower(),
                 'pp': pp, 'map': mp, 'opcode': f'0x{opcode:02X}',
@@ -548,6 +548,144 @@ def emit_simd(forms, out):
     print(f'wrote {len(forms)} forms to {out}', file=sys.stderr)
 
 
+# The EVEX catalog: the AVX-512 rows. Under a broadcast the disp8 scale is the
+# element; otherwise it is the memory operand's width, but for the compress /
+# expand forms (`t1s` over a full vector), whose scale is one element.
+EVEX_CATS = ('AVX512 SIMD', 'AVX512 SIMD CRYPTO_HASH', 'AVX512 MASK')
+EVEX_MAP = {'0F': 1, '0F38': 2, '0F3A': 3, 'MAP5': 5, 'MAP6': 6}
+# `vandnps` is `NP 0F 55` and `vmovntps` `NP 0F 2B`; the database gives both
+# the `66` prefix, and the first no map. A row with no W field (`vpabsb`,
+# `vpminub`) ignores W. A row tagged `rm` with three register operands
+# (`vgetmantss`, `vpshufbitqmb`) reads its middle one from EVEX.vvvv.
+EVEX_FIXES = {'vandnps': ('EVEX.xyz.66.W0', 'EVEX.xyz.0F.W0'),
+              'vmovntps': ('EVEX.xyz.66.0F.W0', 'EVEX.xyz.0F.W0')}
+# Rows the database lets take an opmask they have none of; the qword
+# `vpconflictq`, whose broadcast element it gives as a dword; the GF2^8
+# affine transforms, whose `m64bcst` it leaves out.
+EVEX_UNMASKED = ('vmovw', 'vpinsrb', 'vpinsrd', 'vpinsrq', 'vpinsrw')
+EVEX_BCAST = {'vpconflictq': 8, 'vgf2p8affineqb': 8, 'vgf2p8affineinvqb': 8}
+
+
+def evex_forms(d):
+    forms = []
+    for g in d['instructions']:
+        if g['category'] not in EVEX_CATS:
+            continue
+        for it in g['instructions']:
+            enc = it.get('any') or it.get('x64')
+            if enc and enc.partition(':')[2].split()[0].startswith('EVEX.'):
+                forms += evex_row(it['inst'], enc, it.get('tt', ''))
+    forms.sort(key=lambda f: f['mnem'])
+    return forms
+
+
+def evex_row(sig, enc, tt):
+    mnem, ops = sig_ops(sig)
+    if mnem in EVEX_FIXES:
+        enc = enc.replace(*EVEX_FIXES[mnem])
+    tag, _, enc = enc.partition(':')
+    roles = SIMD_TAGS.get(tag.strip())
+    if roles is None or roles[3] is not None:
+        return []
+    toks = enc.split()
+    fields = toks.pop(0).split('.')[1:]
+    lens = {'xyz': [16, 32, 64], '128': [16], '256': [32], '512': [64], 'LIG': [0]}.get(fields.pop(0))
+    if lens is None:
+        return []
+    pp = SIMD_PP[fields.pop(0)] if fields[0] in SIMD_PP else 0
+    mp = EVEX_MAP.get(fields.pop(0))
+    ws = {'W0': [False], 'WIG': [False], 'W1': [True], 'Wy': [4, 8]}.get(fields.pop(0) if fields else 'WIG')
+    if mp is None or ws is None:
+        return []
+    opcode, ext = int(toks.pop(0), 16), None
+    for t in toks:
+        mo = re.match(r'^/([0-7])$', t) or re.match(r'^(?:!\(11\)|11):([01]{3}):bbb$', t)
+        if mo:
+            ext = int(mo.group(1), 2) if len(mo.group(1)) == 3 else int(mo.group(1))
+        elif t not in ('/r', 'ib') and not re.match(r'^(?:!\(11\)|11):rrr:bbb$', t):
+            return []
+    written = [o for o in ops if not o['implicit']]
+    out = []
+    for l in lens:
+        for w in ws:
+            lx = l or 16
+            wy = w if w in (4, 8) else 4
+            pats, masking, bcast = [], 0, 0
+            for o in written:
+                raw = o['raw']
+                deco = re.findall(r'\{([^}]*)\}', raw)
+                raw = re.sub(r'\s*\{[^}]*\}', '', raw).strip()
+                for dd in deco:
+                    if dd.startswith('k'):
+                        # `k_zeroing` on a mask destination zeroes under
+                        # the mask with EVEX.z clear: merge-masking only.
+                        masking = 2 if 'z' in dd.split('|') else 1
+                mb = re.search(r'/b(16|32|64)$', raw)
+                if mb:
+                    bcast = int(mb.group(1)) // 8
+                    raw = raw[:mb.start()]
+                # `xxy` / `xxx`: the register holding half / a quarter of the
+                # vector, and memory of that width.
+                name = {16: 'xmm', 32: 'ymm', 64: 'zmm'}
+                for k, reg, mem in (('xyz', lx, lx), ('xxy', max(16, lx // 2), lx // 2),
+                                    ('xxx', 16, lx // 4)):
+                    raw = raw.replace('m' + k, f'm{mem * 8}').replace(k, name[reg])
+                pat = simd_pattern(raw, lx, wy)
+                if pat is None:
+                    break
+                pats.append(pat)
+            if len(pats) != len(written):
+                break
+            idx = [r if r is None else str(r) for r in roles]
+            if any(r is not None and int(r) >= len(pats) for r in idx):
+                ROW_ERRORS.append(f'{sig}: tag {tag.strip()} names an operand it lacks')
+                break
+            if tag.strip() == 'rm' and sum(p != 'Imm8' for p in pats) == 3:
+                idx = [str(r) for r in (0, 2, 1)] + [None]
+            reg, rm, vvvv, _ = idx
+            if reg and rm and pats[int(reg)].startswith('M(') and not pats[int(rm)].startswith(('M(', 'VM', 'RM', 'KM')):
+                reg, rm = rm, reg
+            if ext is not None:
+                reg = f'EXT | {ext}' if ext else 'EXT'
+            if mnem in EVEX_UNMASKED:
+                masking = 0
+            bcast = EVEX_BCAST.get(mnem, bcast)
+            mems = [int(m) for p in pats for m in re.findall(r'(?:VM|RM|KM)\(\d+, (\d+)\)|M\((\d+)\)', p) for m in m if m]
+            n = mems[0] if mems else 1
+            if tt == 't1s' and mems and n == lx and l:
+                n = {'b': 1, 'w': 2}.get(mnem[-1], 8 if w in (True, 8) else 4) if mnem.startswith(('vpcompress', 'vpexpand')) else (8 if w in (True, 8) else 4)
+            out.append({
+                'mnem': mnem, 'ops': ', '.join(pats), 'pp': pp, 'map': mp,
+                'opcode': f'0x{opcode:02X}', 'l': {0: 0, 16: 0, 32: 1, 64: 2}[l],
+                'w': str(w in (True, 8)).lower(), 'reg': reg or 'NONE', 'rm': rm or 'NONE',
+                'vvvv': vvvv or 'NONE', 'masking': masking, 'n': n, 'bcast': bcast,
+                'src': f'{sig.strip()}  {enc.strip()}'})
+    return out
+
+
+def emit_evex(forms, out):
+    lines = [
+        '// @generated by tools/gen_isa.py from an external instruction-set',
+        '// database. Do not edit by hand; re-run the generator to update.',
+        '//',
+        '// The x86 AVX-512 catalog interpreted by `super::simd`.',
+        '',
+        'use super::simd::{EForm, EXT, NONE, VPat::*};',
+        '',
+        '#[rustfmt::skip]',
+        'pub(crate) static FORMS: &[EForm] = &[',
+    ]
+    for f in forms:
+        lines.append(
+            f'    EForm {{ mnemonic: "{f["mnem"]}", ops: &[{f["ops"]}], pp: {f["pp"]}, '
+            f'map: {f["map"]}, opcode: {f["opcode"]}, l: {f["l"]}, w: {f["w"]}, '
+            f'reg: {f["reg"]}, rm: {f["rm"]}, vvvv: {f["vvvv"]}, masking: {f["masking"]}, '
+            f'n: {f["n"]}, bcast: {f["bcast"]} }},  // {f["src"]}')
+    lines += ['];', '']
+    open(out, 'w').write('\n'.join(lines))
+    print(f'wrote {len(forms)} forms to {out}', file=sys.stderr)
+
+
 def schema_row(it):
     """A row in the schema `main` reads: the signature under its mode key and
     the encoding under `op`. The current database puts the signature under
@@ -566,10 +704,13 @@ def main():
     ap.add_argument('--db', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--simd-out')
+    ap.add_argument('--evex-out')
     args = ap.parse_args()
     d = json.load(open(args.db))
     if args.simd_out:
         emit_simd(simd_forms(d), args.simd_out)
+    if args.evex_out:
+        emit_evex(evex_forms(d), args.evex_out)
     aliases = d.get('aliases', {})
     # AT&T spellings the database does not carry; GCC inline asm uses these for
     # the accumulator sign-extends.

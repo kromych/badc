@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::asm::{
-    Concrete, MASK_BASE, MMX_BASE, MemRm, XMM_BASE, YMM_BASE, emit_vex, modrm_reg, rex,
+    Concrete, MASK_BASE, MMX_BASE, MemRm, XMM_BASE, YMM_BASE, ZMM_BASE, emit_vex, modrm_reg, rex,
 };
 use super::table::{Bytes, InsnBuf, Mode};
 
@@ -120,13 +120,14 @@ fn shape_fits(p: VPat, sh: &Option<Shape>) -> bool {
 /// memory or a general register for a vector, an index vector or memory for
 /// an immediate where every form reads one and an EVEX row reads none.
 pub(crate) fn evex_only(m: SMnem, shapes: &[Option<Shape>]) -> bool {
-    let name = m.name();
-    if super::evex::op(name, false).is_none() {
+    let evex = evex_forms(m.name());
+    if evex.is_empty() {
         return false;
     }
     let fs = m.forms();
     let arity = || fs.iter().filter(|f| f.ops.len() == shapes.len());
-    let imm_only = arity().all(|f| f.ops.contains(&VPat::Imm8)) && super::evex::has_unled_row(name);
+    let imm_only = arity().all(|f| f.ops.contains(&VPat::Imm8))
+        && evex.iter().any(|f| !f.ops.contains(&VPat::Imm8));
     let added = |p: VPat, sh: &Option<Shape>| match (p, sh) {
         (VPat::V(_), Some(Shape::Mem)) => true,
         (VPat::Imm8, Some(Shape::Mem)) => imm_only,
@@ -342,6 +343,191 @@ fn encode_form(
     if let Some(n) = reg_at(f.is4) {
         code.push(n << 4);
     } else if let Some(i) = f.ops.iter().position(|&p| p == VPat::Imm8)
+        && let Concrete::Imm(v) = ops[i]
+    {
+        code.push(v as u8);
+    }
+    Ok(())
+}
+
+/// One AVX-512 catalog entry, its fields as [`VForm`]'s: `masking` admits
+/// no opmask (0), merging (1) or merging and zeroing (2); `n` scales the
+/// memory operand's disp8, and under a broadcast `bcast`, the element's
+/// size (0: no broadcast form).
+#[derive(Debug)]
+pub(crate) struct EForm {
+    pub mnemonic: &'static str,
+    pub ops: &'static [VPat],
+    pub pp: u8,
+    pub map: u8,
+    pub opcode: u8,
+    pub l: u8,
+    pub w: bool,
+    pub reg: u8,
+    pub rm: u8,
+    pub vvvv: u8,
+    pub masking: u8,
+    pub n: u8,
+    pub bcast: u8,
+}
+
+/// The EVEX decorators: the opmask register (0: none), `{z}`, and the
+/// element count a `{1toN}` broadcast names (0: none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Decor {
+    pub mask: u8,
+    pub zeroing: bool,
+    pub bcast: u8,
+}
+
+/// The AVX-512 catalog's spelling of `name`, and the memory width an AT&T
+/// `x` / `y` / `z` suffix on it states.
+pub(crate) fn evex_mnemonic(name: &str) -> Option<(&'static str, Option<u8>)> {
+    if let Some(f) = evex_forms(name).first() {
+        return Some((f.mnemonic, None));
+    }
+    let width = match name.as_bytes().last()? {
+        b'x' => 16,
+        b'y' => 32,
+        b'z' => 64,
+        _ => return None,
+    };
+    evex_forms(&name[..name.len() - 1])
+        .first()
+        .map(|f| (f.mnemonic, Some(width)))
+}
+
+fn evex_forms(name: &str) -> &'static [EForm] {
+    let t = super::isa_x86_evex_table::FORMS;
+    let lo = t.partition_point(|f| f.mnemonic < name);
+    let n = t[lo..].partition_point(|f| f.mnemonic == name);
+    &t[lo..lo + n]
+}
+
+/// The register an operand names in its slot's bank, the vector banks
+/// thirty-two registers wide.
+fn evex_reg_of(p: VPat, o: &Concrete) -> Option<u8> {
+    match p {
+        VPat::V(w) | VPat::VM(w, _) => match w {
+            16 => in_bank(o, XMM_BASE, 32),
+            32 => in_bank(o, YMM_BASE, 32),
+            64 => in_bank(o, ZMM_BASE, 32),
+            _ => None,
+        },
+        _ => reg_of(p, o),
+    }
+}
+
+fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
+    let fits = f.ops.len() == ops.len()
+        && f.ops.iter().zip(ops).all(|(&p, o)| match p {
+            VPat::VM(..) | VPat::RM(..) | VPat::KM(_) => {
+                evex_reg_of(p, o).is_some() || MemRm::of(o).is_some()
+            }
+            VPat::M(_) => MemRm::of(o).is_some(),
+            VPat::Imm8 => matches(p, o),
+            _ => evex_reg_of(p, o).is_some(),
+        });
+    // A broadcast repeats one element over the memory operand's width.
+    let mem = f
+        .ops
+        .iter()
+        .zip(ops)
+        .find_map(|(&p, o)| MemRm::of(o).and(mem_width(p)));
+    let stated = width.is_none_or(|w| {
+        f.ops
+            .iter()
+            .zip(ops)
+            .all(|(&p, o)| MemRm::of(o).is_none() || mem_width(p) == Some(w))
+    });
+    fits && stated
+        && (d.mask == 0 || f.masking >= 1)
+        && (!d.zeroing || (d.mask != 0 && f.masking == 2))
+        && (d.bcast == 0 || (f.bcast != 0 && mem.is_some_and(|m| m / f.bcast == d.bcast)))
+}
+
+/// Encode `name`'s AVX-512 form over `ops`, in Intel order, under the
+/// decorators `d`. A stated memory `width` selects among forms differing
+/// there; a memory operand takes a general-register-or-memory slot before a
+/// vector-or-memory one, as GNU as does (`vmovq 8(%rcx), %xmm16` is `6E`).
+pub(crate) fn encode_evex(
+    code: &mut impl Bytes,
+    mode: Mode,
+    name: &str,
+    ops: &[Concrete],
+    d: Decor,
+    width: Option<u8>,
+) -> Result<(), String> {
+    let gp_mem = |f: &&EForm| {
+        f.ops
+            .iter()
+            .zip(ops)
+            .any(|(&p, o)| matches!(p, VPat::RM(..)) && MemRm::of(o).is_some())
+    };
+    // Of the register forms, the one with the destination in ModR/M.reg
+    // (`vmovss xmm, xmm, xmm` is `10`, not `11`).
+    let rank = |f: &&EForm| (!gp_mem(f), f.reg != 0);
+    let fits = || {
+        evex_forms(name)
+            .iter()
+            .filter(|f| evex_fits(f, ops, d, width))
+    };
+    if width.is_none()
+        && ops.iter().any(|o| MemRm::of(o).is_some())
+        && fits().fold(0u8, |a, f| a | 1 << f.l).count_ones() > 1
+    {
+        return Err(format!(
+            "inline asm: `{name}` with a memory operand needs its vector length: `{name}x`, `{name}y` or `{name}z`"
+        ));
+    }
+    let f = fits()
+        .min_by_key(rank)
+        .ok_or_else(|| format!("inline asm: no AVX-512 form of `{name}` takes these operands"))?;
+    let reg_at =
+        |i: u8| (i != NONE).then(|| evex_reg_of(f.ops[i as usize], &ops[i as usize]).unwrap_or(0));
+    let reg = match f.reg {
+        NONE => 0,
+        r if r & EXT != 0 => r & 7,
+        i => reg_at(i).unwrap_or(0),
+    };
+    let rm = (f.rm != NONE).then(|| &ops[f.rm as usize]);
+    let mem = rm.and_then(MemRm::of);
+    let rm_reg = if mem.is_none() {
+        reg_at(f.rm).unwrap_or(0)
+    } else {
+        0
+    };
+    let ext = f.reg & EXT != 0;
+    let (r, r2) = (!ext && reg & 8 != 0, !ext && reg & 16 != 0);
+    let x = mem.map_or(rm_reg & 16 != 0, MemRm::rex_x);
+    let b = mem.map_or(rm_reg & 8 != 0, MemRm::rex_b);
+    let vvvv = reg_at(f.vvvv).unwrap_or(0);
+    let bc = d.bcast != 0;
+    if mode != Mode::Bits64 && (r || r2 || x || b || vvvv >= 8) {
+        return Err(format!(
+            "inline asm: `{name}` names a register past the eighth, which only 64-bit mode has"
+        ));
+    }
+    code.extend_from_slice(&[
+        0x62,
+        (u8::from(!r) << 7)
+            | (u8::from(!x) << 6)
+            | (u8::from(!b) << 5)
+            | (u8::from(!r2) << 4)
+            | f.map,
+        (u8::from(f.w) << 7) | ((!vvvv & 0xF) << 3) | 0x04 | f.pp,
+        (u8::from(d.zeroing) << 7)
+            | (f.l << 5)
+            | (u8::from(bc) << 4)
+            | (u8::from(vvvv & 16 == 0) << 3)
+            | d.mask,
+        f.opcode,
+    ]);
+    match mem {
+        Some(m) => m.emit_scaled(code, reg, i32::from(if bc { f.bcast } else { f.n })),
+        None => code.push(modrm_reg(reg, rm_reg)),
+    }
+    if let Some(i) = f.ops.iter().position(|&p| p == VPat::Imm8)
         && let Concrete::Imm(v) = ops[i]
     {
         code.push(v as u8);

@@ -42,8 +42,10 @@
 //! only this translation unit can reach. `Inst::ParamRef` is the
 //! parameter's entry value, so that range bounds every read of it.
 
-use hashbrown::HashMap;
 use alloc::vec::Vec;
+use hashbrown::HashMap;
+
+use crate::c5::codegen::ssa::mem2reg::SuccGraph;
 
 use crate::c5::ir::{
     BinOp, BitCountOp, BlockId, FunctionSsa, Inst, LoadKind, StoreKind, Terminator, ValueId,
@@ -1232,18 +1234,18 @@ fn edge_condition(func: &FunctionSsa, pred: BlockId, succ: BlockId) -> Option<(V
 
 /// The predecessor over whose edge alone `b` is entered. The entry block
 /// is entered at the function's start as well.
-fn sole_pred(preds: &[Vec<BlockId>], b: BlockId) -> Option<BlockId> {
-    match preds.get(b as usize).map(Vec::as_slice) {
-        Some(&[p]) if b != 0 => Some(p),
+fn sole_pred(graph: &SuccGraph, b: BlockId) -> Option<BlockId> {
+    match graph.preds_of(b) {
+        &[p] if b != 0 => Some(p as BlockId),
         _ => None,
     }
 }
 
 /// Dominator-tree entry / exit stamps per block, `u32::MAX` off the tree:
 /// `a` dominates `b` exactly when `tin[a] <= tin[b] && tout[b] <= tout[a]`.
-fn dom_stamps(func: &FunctionSsa) -> (Vec<u32>, Vec<u32>) {
+fn dom_stamps(func: &FunctionSsa, graph: &SuccGraph) -> (Vec<u32>, Vec<u32>) {
     let n = func.blocks.len();
-    let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
+    let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(graph);
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     for (b, &d) in idom.iter().enumerate().take(n).skip(1) {
         if d != BlockId::MAX && (d as usize) != b {
@@ -1270,13 +1272,12 @@ fn dom_stamps(func: &FunctionSsa) -> (Vec<u32>, Vec<u32>) {
 }
 
 impl Guards {
-    fn new(func: &FunctionSsa, numbers: &Numbering, params: &[Range]) -> Self {
+    fn new(func: &FunctionSsa, graph: &SuccGraph, numbers: &Numbering, params: &[Range]) -> Self {
         let n = func.blocks.len();
-        let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
-        let (tin, tout) = dom_stamps(func);
+        let (tin, tout) = dom_stamps(func, graph);
         let mut on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
         for b in 0..n as BlockId {
-            let Some(p) = sole_pred(&preds, b) else {
+            let Some(p) = sole_pred(graph, b) else {
                 continue;
             };
             if tin[b as usize] == u32::MAX {
@@ -1333,8 +1334,18 @@ impl Ranges {
         params: &[Range],
         assumed: &[Option<LoadKind>],
     ) -> Self {
+        Self::compute_over(func, &SuccGraph::new(func), params, assumed)
+    }
+
+    /// [`Self::compute_assuming`] over the function's successor graph.
+    fn compute_over(
+        func: &FunctionSsa,
+        graph: &SuccGraph,
+        params: &[Range],
+        assumed: &[Option<LoadKind>],
+    ) -> Self {
         let numbers = value_numbers(func);
-        let guards = Guards::new(func, &numbers, params);
+        let guards = Guards::new(func, graph, &numbers, params);
         let def = settle(func, params, &numbers, &guards, assumed);
         Ranges {
             def,
@@ -1942,9 +1953,9 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     if n == 0 {
         return false;
     }
-    let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
-    let preds = crate::c5::codegen::ssa::mem2reg::predecessors(func);
-    let ranges = Ranges::compute(func, params);
+    let graph = SuccGraph::new(func);
+    let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
+    let ranges = Ranges::compute_over(func, &graph, params, &[]);
     let (numbers, def) = (ranges.numbers, ranges.def);
     let canon = numbers.canon.as_slice();
     // Dominator-tree children, so the walk visits each block once with
@@ -1994,7 +2005,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
         // condition; with more than one predecessor the paths disagree,
         // and a joined-over path may have written the memory a load
         // fact describes.
-        if let Some(p) = sole_pred(&preds, b) {
+        if let Some(p) = sole_pred(&graph, b) {
             let holds = match func.blocks[p as usize].terminator {
                 Terminator::Bz {
                     target,

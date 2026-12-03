@@ -210,7 +210,7 @@ pub(crate) fn assumptions(func: &FunctionSsa) -> Vec<Option<LoadKind>> {
     if !may_step(func) {
         return Vec::new();
     }
-    let (tin, tout) = super::dom_stamps(func);
+    let (tin, tout) = super::dom_stamps(func, &super::SuccGraph::new(func));
     find_in(func, &tin, &tout)
 }
 

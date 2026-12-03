@@ -2843,10 +2843,8 @@ pub(crate) struct FunctionSsa {
     /// The use counts of the body, held with the state of `insts`,
     /// `blocks` and `fenv_access` they were counted at.
     pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
-    /// The state of the body and the parameter ranges at which the range
-    /// fold (`value_range::run_one`) last found nothing to change.
-    pub range_fold_settled:
-        Derived<(BodyKey, Vec<crate::c5::codegen::passes::value_range::Range>), ()>,
+    /// The states at which passes found nothing to change.
+    pub settled: crate::c5::codegen::ssa::settled::Settled,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -3500,7 +3498,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             inst_src: _,
             blocks: _,
             use_counts: _,
-            range_fold_settled: _,
+            settled: _,
             extern_call_refs: _,
             extern_imm_code_refs: _,
             extern_imm_data_refs: _,

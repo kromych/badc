@@ -245,7 +245,7 @@ impl SsaBuilder {
             inst_src: Vec::new(),
             blocks: Default::default(),
             use_counts: Default::default(),
-            range_fold_settled: Default::default(),
+            settled: Default::default(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

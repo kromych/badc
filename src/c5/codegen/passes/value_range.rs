@@ -1964,21 +1964,9 @@ fn held(facts: &Facts, def: &[Range], key: Key, v: ValueId) -> Range {
 /// point can re-run the branch fold and the prune on the result. A body
 /// the fold left unchanged under the same `params` is not walked again.
 pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
-    if (func.range_fold_settled)
-        .held(&(func.body_key(), params.to_vec()))
-        .is_some()
-    {
-        debug_assert!(
-            !fold(&mut func.clone(), params),
-            "the range fold settled on a body it changes"
-        );
-        return false;
-    }
-    let changed = fold(func, params);
-    if !changed {
-        (func.range_fold_settled).hold((func.body_key(), params.to_vec()), ());
-    }
-    changed
+    crate::c5::codegen::ssa::settled::unless_settled(func, "value_range", params, |f| {
+        fold(f, params)
+    })
 }
 
 fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
@@ -2318,9 +2306,7 @@ mod tests {
     fn a_settled_body_is_walked_again_only_once_it_changes() {
         let mut f = fresh(vec![Inst::Imm(1), Inst::Imm(2)], 0);
         let settled = |f: &FunctionSsa, params: &[Range]| {
-            (f.range_fold_settled)
-                .held(&(f.body_key(), params.to_vec()))
-                .is_some()
+            f.settled.holds("value_range", f.body_key(), params)
         };
         assert!(!run_one(&mut f, &[]));
         assert!(settled(&f, &[]));

@@ -9647,7 +9647,7 @@ int main(void) { return 0; }
         ];
         let func = FunctionSsa {
             use_counts: Default::default(),
-            range_fold_settled: Default::default(),
+            settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9906,7 +9906,7 @@ int main(void) { return 0; }
         let n = insts.len();
         FunctionSsa {
             use_counts: Default::default(),
-            range_fold_settled: Default::default(),
+            settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),

@@ -1802,7 +1802,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             use_counts: Default::default(),
-            range_fold_settled: Default::default(),
+            settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),

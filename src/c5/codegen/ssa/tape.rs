@@ -61,7 +61,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         inst_src,
         blocks,
         use_counts: _,
-        range_fold_settled: _,
+        settled: _,
         extern_call_refs,
         extern_imm_code_refs,
         extern_imm_data_refs,

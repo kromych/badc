@@ -2457,6 +2457,50 @@ fn x87_and_string_forms_encode() {
     assert_eq!(at, text.len(), "bytes past the last statement");
 }
 
+/// A string operation's `rDI` operand is in the ES segment, which no prefix
+/// overrides: `%es:` on it emits nothing, another segment is an error, and
+/// the other operand's override is the prefix. Its memory operands share one
+/// address size, valid in the mode.
+#[test]
+fn string_operation_operands_follow_the_segment_and_address_rules() {
+    for (mode, insn, want) in [
+        (".code64", "movsw %fs:(%rsi), %es:(%rdi)", "64 66 a5"),
+        (".code64", "cmpsb %es:(%rdi), %fs:(%rsi)", "64 a6"),
+        (".code64", "stosb %al, %es:(%rdi)", "aa"),
+        (".code64", "lodsb %fs:(%rsi), %al", "64 ac"),
+        (".code64", "rep movsl (%esi), (%edi)", "67 f3 a5"),
+        (".code16", "rep movsl (%esi), (%edi)", "67 66 f3 a5"),
+    ] {
+        let hex: Vec<String> = text_of("string-ops", &format!("{mode}\n{insn}\n.code64\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{mode} {insn}");
+    }
+    let errors = assembly_errors(
+        "linux-x64",
+        "strings.s",
+        concat!(
+            ".code64\n",
+            "stosb %al, %fs:(%rdi)\n",
+            "scasb %fs:(%rdi), %al\n",
+            "movsb (%rsi), %fs:(%rdi)\n",
+            "cmpsb %fs:(%rdi), (%rsi)\n",
+            ".code32\n",
+            "movsb (%rsi), (%rdi)\n",
+            "movsb (%esi), (%di)\n",
+        ),
+        &[],
+    );
+    assert_eq!(errors.len(), 6, "{errors:?}");
+    assert!(
+        errors[..4].iter().all(|e| e.contains("ES segment")),
+        "{errors:?}"
+    );
+    assert!(errors[4].contains("address size 8"), "{errors:?}");
+    assert!(errors[5].contains("differ in address size"), "{errors:?}");
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

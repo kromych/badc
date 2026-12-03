@@ -2073,8 +2073,8 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             continue;
         }
         let mut operands = Vec::new();
-        let mut seg: Option<u8> = None;
-        let mut seg_at = 0usize;
+        // The segment overrides written on the operands, by operand.
+        let mut segs: Vec<(usize, u8)> = Vec::new();
         // Displacement and immediate expressions the operands name by index.
         let mut sym_exprs: Vec<String> = Vec::new();
         // `{%kN}` / `{z}` / `{1toN}` decorate an operand but encode as EVEX
@@ -2089,11 +2089,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
                 // displacement.
                 let tok = match split_seg_prefix(op) {
                     Some((byte, rem)) => {
-                        seg_at = operands.len();
-                        if seg.is_some_and(|s| s != byte) {
-                            return Err(String::from("inline asm: conflicting segment overrides"));
-                        }
-                        seg = Some(byte);
+                        segs.push((operands.len(), byte));
                         if let Some(v) = parse_int(rem) {
                             let disp = i32::try_from(v)
                                 .map_err(|_| format!("inline asm: bad displacement `{op}`"))?;
@@ -2174,20 +2170,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             }
             false => resolve_evex(mnemonic, mnem_tok, &operands, decor)?,
         };
-        // A string operation's `%rdi` operand is always in the ES segment,
-        // which no prefix overrides: an `%es:` written on it is dropped.
-        if let Mnemonic::StringOp { opcode, .. } = mnemonic
-            && seg == Some(0x26)
-        {
-            let fixed = match opcode & !1 {
-                0xA4 | 0xAA | 0x6C => operands.len().checked_sub(1),
-                0xA6 | 0xAE => Some(0),
-                _ => None,
-            };
-            if fixed == Some(seg_at) {
-                seg = None;
-            }
-        }
+        let seg = instruction_segment(mnemonic, &operands, &segs)?;
         insns.push(AsmInsn {
             name: String::from(mnem_tok),
             mnemonic,
@@ -2818,6 +2801,59 @@ pub(crate) fn imm_field_tail(mnemonic: Mnemonic) -> usize {
     }
 }
 
+/// The segment override an instruction carries, from those written on its
+/// operands. A string operation's `rDI` operand is in the ES segment, which
+/// no prefix overrides (SDM, MOVS / CMPS / STOS / SCAS / INS): `%es:` on it
+/// emits nothing and another segment is an error, while its other operand's
+/// override is the prefix. The memory operands of a string operation share
+/// one address size.
+fn instruction_segment(
+    mnemonic: Mnemonic,
+    operands: &[AsmOpnd],
+    segs: &[(usize, u8)],
+) -> Result<Option<u8>, String> {
+    let Mnemonic::StringOp { opcode, .. } = mnemonic else {
+        return match segs {
+            [] => Ok(None),
+            [(_, s), rest @ ..] if rest.iter().all(|(_, r)| r == s) => Ok(Some(*s)),
+            _ => Err(String::from("inline asm: conflicting segment overrides")),
+        };
+    };
+    let es_operand = match opcode & !1 {
+        0xA4 | 0xAA | 0x6C => operands.len().checked_sub(1),
+        0xA6 | 0xAE => Some(0),
+        _ => None,
+    };
+    let mut seg = None;
+    for &(at, byte) in segs {
+        if Some(at) == es_operand {
+            if byte != 0x26 {
+                return Err(String::from(
+                    "inline asm: a string operation's `rDI` operand is in the ES segment, \
+                     which no prefix overrides",
+                ));
+            }
+        } else if seg.replace(byte).is_some_and(|s| s != byte) {
+            return Err(String::from("inline asm: conflicting segment overrides"));
+        }
+    }
+    let sizes = operands.iter().filter_map(|o| match *o {
+        AsmOpnd::Mem {
+            base: AsmMemBase::Reg { size, .. },
+            ..
+        } => Some(size),
+        _ => None,
+    });
+    let mut sizes = sizes.collect::<Vec<_>>();
+    sizes.dedup();
+    if sizes.len() > 1 {
+        return Err(String::from(
+            "inline asm: a string operation's operands differ in address size",
+        ));
+    }
+    Ok(seg)
+}
+
 /// Address size of an instruction's memory operand in bytes: the width of the
 /// base or index register it names, or the mode default when the operand names
 /// no register or the register comes from a template operand (always 64-bit).
@@ -3011,15 +3047,25 @@ fn encode_bespoke(
 ) -> Result<(), String> {
     // Address-size prefix: `67` selects the non-default address size, ahead
     // of any operand-size prefix an arm emits. A form with no memory operand
-    // addresses nothing and takes none.
-    if addr != mode.addrsize()
-        && ops.iter().any(|o| {
-            matches!(
-                o,
-                Concrete::Mem { .. } | Concrete::AbsMem { .. } | Concrete::IndexMem { .. }
-            )
-        })
-    {
+    // addresses nothing and takes none. Long mode addresses at 64 or 32 bits,
+    // the other modes at 32 or 16.
+    let ok_addr: [u8; 2] = if mode == super::table::Mode::Bits64 {
+        [8, 4]
+    } else {
+        [4, 2]
+    };
+    let addresses = ops.iter().any(|o| {
+        matches!(
+            o,
+            Concrete::Mem { .. } | Concrete::AbsMem { .. } | Concrete::IndexMem { .. }
+        )
+    });
+    if addresses && !ok_addr.contains(&addr) {
+        return Err(format!(
+            "inline asm: address size {addr} is not encodable in this mode"
+        ));
+    }
+    if addresses && addr != mode.addrsize() {
         code.push(0x67);
     }
     match mnemonic {

@@ -662,6 +662,9 @@ pub struct LdsLinker<'a> {
     script_now: HashMap<String, ScriptSym>,
     script_prev: HashMap<String, ScriptSym>,
     dot: u64,
+    /// The end of the `SHF_TLS` sections placed so far in a run of them:
+    /// the next `.tbss` starts there, as `dot` does not advance past one.
+    tls_dot: Option<u64>,
     cur_out: Option<usize>,
     /// ld's dot-attachment state for assignments outside output
     /// sections: the last allocated output section visited, whether a
@@ -992,6 +995,7 @@ impl<'a> LdsLinker<'a> {
             script_now: HashMap::new(),
             script_prev: HashMap::new(),
             dot: 0,
+            tls_dot: None,
             cur_out: None,
             dot_section: None,
             prefer_next: false,

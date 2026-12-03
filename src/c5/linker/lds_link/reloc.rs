@@ -14,12 +14,84 @@ use super::inputs::RawReloc;
 use super::preempt::Reach;
 use super::sections::{is_debug_section, is_unwind_section};
 use super::{
-    EM_386, EM_AARCH64, EM_X86_64, EmittedReloc, LdsLinker, MODULE, R_NONE, SHN_ABS, SHN_COMMON,
-    SHN_UNDEF, SHT_NOBITS, STB_LOCAL, STB_WEAK, SecFate,
+    EM_386, EM_AARCH64, EM_X86_64, EmittedReloc, LdsLinker, MODULE, R_NONE, SHF_TLS, SHN_ABS,
+    SHN_COMMON, SHN_UNDEF, SHT_NOBITS, STB_LOCAL, STB_WEAK, SecFate, Stmt, align_up,
 };
 use crate::c5::linker::link_err;
 
 impl<'a> LdsLinker<'a> {
+    /// Extent `(start_vaddr, memsz, align)` of the image's `PT_TLS` block
+    /// across all kept allocatable `SHF_TLS` sections, or `None` if absent.
+    pub(super) fn tls_block(&self) -> Option<(u64, u64, u64)> {
+        let mut first_addr: Option<u64> = None;
+        let mut mem_end = 0u64;
+        let mut align = 1u64;
+        for st in &self.stmts {
+            let Stmt::Open(oi) = *st else { continue };
+            let o = &self.outs[oi];
+            if o.removed
+                || !o.alloc
+                || o.size == 0
+                || o.flags & SHF_TLS == 0
+                || o.name == "/DISCARD/"
+            {
+                continue;
+            }
+            if first_addr.is_none() {
+                first_addr = Some(o.addr);
+            }
+            mem_end = mem_end.max(o.addr + o.size);
+            align = align.max(o.align);
+        }
+        let start = first_addr?;
+        Some((start, mem_end.saturating_sub(start), align.max(1)))
+    }
+
+    /// Thread-pointer-relative offset (`TPREL(S + A)`) of TLS address `sa`
+    /// for local-exec relocations on the current machine (ELF TLS ABI:
+    /// Variant II on x86_64, Variant I with 16-byte TCB on aarch64).
+    pub(super) fn tls_tp_offset(&self, sa: u64) -> Option<i64> {
+        let (start, memsz, align) = self.tls_block()?;
+        let tls_off = sa.wrapping_sub(start);
+        let misalign = start % align;
+        match self.machine {
+            EM_X86_64 => {
+                let block = align_up(memsz + misalign, align) - misalign;
+                Some(tls_off.wrapping_sub(block) as i64)
+            }
+            EM_AARCH64 => {
+                let tcb = 16u64;
+                let base = tcb + ((misalign + align - (tcb % align)) % align);
+                Some(base.wrapping_add(tls_off) as i64)
+            }
+            _ => None,
+        }
+    }
+
+    /// Validate and resolve a local-exec TLS relocation's `TPREL(S + A)` offset,
+    /// recording a diagnostic on shared objects or missing `PT_TLS`.
+    pub(super) fn resolve_local_exec_tls(
+        &self,
+        sa: u64,
+        reloc_desc: &str,
+        sym_name: &str,
+        errors: &mut Vec<String>,
+    ) -> Option<i64> {
+        if self.opts.shared {
+            errors.push(format!(
+                "local-exec TLS relocation {reloc_desc} against `{sym_name}' cannot be used in a shared object; recompile with -fPIC"
+            ));
+            return None;
+        }
+        let Some(v) = self.tls_tp_offset(sa) else {
+            errors.push(format!(
+                "{reloc_desc} against `{sym_name}' with no PT_TLS segment"
+            ));
+            return None;
+        };
+        Some(v)
+    }
+
     pub(super) fn apply_relocations(
         &mut self,
         contents: &mut HashMap<usize, Vec<u8>>,
@@ -426,6 +498,27 @@ impl<'a> LdsLinker<'a> {
                         ));
                     }
                     w(buf, site, &(v as i32).to_le_bytes());
+                }
+                rt::R_X86_64_TPOFF32 | rt::R_X86_64_TPOFF64 => {
+                    let Some(v) = self.resolve_local_exec_tls(
+                        sa,
+                        &rt::x86_64_reloc_desc(r.rtype),
+                        &name(),
+                        errors,
+                    ) else {
+                        return;
+                    };
+                    if let Some((width, check)) = rt::x86_64_tpoff_field(r.rtype) {
+                        if !check.admits(v, width) {
+                            errors.push(format!(
+                                "relocation truncated: {} against `{}' ({v})",
+                                rt::x86_64_reloc_desc(r.rtype),
+                                name()
+                            ));
+                        }
+                        let n = width as usize;
+                        w(buf, site, &v.to_le_bytes()[..n]);
+                    }
                 }
                 other => {
                     errors.push(format!(

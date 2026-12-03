@@ -19132,6 +19132,109 @@ fn an_insert_script_adds_its_sections_to_the_default_script() {
     }
 }
 
+/// Thread-local objects linked by a script get a `PT_TLS` segment over
+/// `.tdata` and `.tbss`, and their local-exec offsets from the thread
+/// pointer are the ELF TLS ABI's: below it by the block's aligned size on
+/// x86-64 (variant II), above it past the 16-byte TCB on AArch64
+/// (variant I). `.tbss` takes no room in the load image, so `.data` follows
+/// `.tdata`.
+#[test]
+fn a_script_link_lays_out_thread_local_storage() {
+    use crate::c5::Target;
+    use crate::c5::linker::default_script::default_script;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    use crate::c5::object::elf_abi::PT_TLS;
+    let src = "_Thread_local int counter = 5;\n\
+               _Thread_local long zeroed[4];\n\
+               long data_word = 3;\n\
+               int bump(void) { zeroed[1] += 2; return ++counter + (int)zeroed[1]; }\n\
+               void _start(void) { bump(); }\n";
+    let script = parse_linker_script(&default_script(false)).expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let obj = reloc_tu(src, target, false);
+        let objs = alloc::vec![parse_lds_object("a.o", obj).expect("parses")];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let img = &res.image;
+        let u64le = |o: usize| u64::from_le_bytes(img[o..o + 8].try_into().unwrap());
+        let phoff = u64le(0x20) as usize;
+        let phnum = u16::from_le_bytes(img[0x38..0x3a].try_into().unwrap()) as usize;
+        let tls = (0..phnum)
+            .map(|i| phoff + i * 56)
+            .find(|&p| u32::from_le_bytes(img[p..p + 4].try_into().unwrap()) == PT_TLS)
+            .unwrap_or_else(|| panic!("{target:?}: no PT_TLS"));
+        let (vaddr, filesz, memsz, align) = (
+            u64le(tls + 0x10),
+            u64le(tls + 0x20),
+            u64le(tls + 0x28),
+            u64le(tls + 0x30),
+        );
+        let (tdata, _, tdata_align, _) = section_header(img, ".tdata");
+        let (tbss, _, tbss_align, _) = section_header(img, ".tbss");
+        let (data, _, data_align, _) = section_header(img, ".data");
+        let tdata_size = elf_sections(img)
+            .into_iter()
+            .find(|s| s.0 == ".tdata")
+            .expect(".tdata")
+            .3
+            .len() as u64;
+        assert_eq!(vaddr, tdata, "{target:?}");
+        assert_eq!(
+            (filesz, memsz, align),
+            (tdata_size, tbss + 32 - tdata, tdata_align.max(tbss_align)),
+            "{target:?}"
+        );
+        assert_eq!(
+            data,
+            (tdata + tdata_size).next_multiple_of(data_align),
+            "{target:?}: `.data` follows `.tdata`"
+        );
+        // A symbol of type STT_TLS holds its offset in the block.
+        let syms = elf_symbols(img);
+        let offset = |name: &str| syms.iter().find(|s| s.0 == name).expect(name).3;
+        let zeroed = tbss - tdata;
+        assert_eq!(
+            (offset("counter"), offset("zeroed")),
+            (0, zeroed),
+            "{target:?}"
+        );
+        let text = elf_sections(img)
+            .into_iter()
+            .find(|s| s.0 == ".text")
+            .expect(".text")
+            .3;
+        let misalign = vaddr % align;
+        let mut got: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
+        let base = match target {
+            Target::LinuxX64 => {
+                // `add $tpoff, %reg` other than %rsp: REX.W 81 /0 id.
+                for w in text.windows(7) {
+                    if w[..2] == [0x48, 0x81] && w[2] & 0xf8 == 0xc0 && w[2] != 0xc4 {
+                        got.push(i32::from_le_bytes(w[3..7].try_into().unwrap()).into());
+                    }
+                }
+                -(((memsz + misalign).next_multiple_of(align) - misalign) as i64)
+            }
+            _ => {
+                // `add xd, xn, #hi, lsl #12` then `add xd, xd, #lo`.
+                let words: alloc::vec::Vec<u32> = (text.as_chunks::<4>().0.iter())
+                    .map(|c| u32::from_le_bytes(*c))
+                    .collect();
+                for w in words.windows(2) {
+                    if w[0] & 0xffc0_0000 == 0x9140_0000 && w[1] & 0xffc0_0000 == 0x9100_0000 {
+                        let imm = |x: u32| i64::from((x >> 10) & 0xfff);
+                        got.push((imm(w[0]) << 12) + imm(w[1]));
+                    }
+                }
+                (16 + (vaddr.wrapping_sub(16) & (align - 1))) as i64
+            }
+        };
+        got.sort_unstable();
+        got.dedup();
+        assert_eq!(got, [base, base + zeroed as i64], "{target:?}");
+    }
+}
+
 /// A recoverable link diagnostic that `-Werror=<sel>` raises: the
 /// linker places the image and then fails on the raised level.
 #[test]

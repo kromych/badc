@@ -104,6 +104,12 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtError { .. } => {
             let _ = writeln!(out, "{pad}($error ...)");
         }
+        TopDecl::CtEcho { .. } => {
+            let _ = writeln!(out, "{pad}($echo ...)");
+        }
+        TopDecl::CtExpand { .. } => {
+            let _ = writeln!(out, "{pad}($expand ...)");
+        }
         TopDecl::AttrDef(ad) => {
             let _ = writeln!(out, "{pad}(attrdef {})", ad.name);
         }
@@ -211,5 +217,6 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
         TypeExprKind::CtTypefrom(_) => String::from("$typefrom(...)"),
         TypeExprKind::TypeAssoc { ty, prop } => format!("{}::{prop}", fmt_type(ty)),
+        TypeExprKind::Simd(inner) => format!("{} @simd", fmt_type(inner)),
     }
 }

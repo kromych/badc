@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 
 use super::{Analyzer, GlobalInfo, LoopTarget, ScopeBinding, const_is_truthy};
 use crate::c3c::ast::{
-    BinaryOp, CasePattern, FnBody, FnDecl, IfCond, Stmt, StmtKind, TypeExprKind, VarDecl,
+    BinaryOp, CasePattern, FnBody, FnDecl, IfCond, Stmt, StmtKind, TryChainElem, TypeExpr,
+    TypeExprKind, VarDecl,
 };
 use crate::c3c::hir::{
     FnId, GlobalId, GlobalInit, LocalId, LocalInfo, TypedCasePattern, TypedExpr, TypedExprKind,
@@ -23,12 +24,13 @@ impl Analyzer {
         if decl.is_extern {
             return;
         }
-        let gty = self.globals[gid.0 as usize].ty;
+        let mut gty = self.globals[gid.0 as usize].ty;
+        let is_zero_inferred = self.types.array_info(gty).is_some_and(|(_, n)| n == 0);
         let Some(ref init_expr) = decl.init else {
             self.global_inits[gid.0 as usize] = Some(GlobalInit::Zero);
             return;
         };
-        if let Some(cv) = self.eval_const_for_type(init_expr, gty) {
+        if !is_zero_inferred && let Some(cv) = self.eval_const_for_type(init_expr, gty) {
             if let ConstVal::String(bytes) = &cv
                 && self.types.is_slice(gty)
             {
@@ -47,7 +49,16 @@ impl Analyzer {
         self.scopes.push(BTreeMap::new());
         let prev_ginit = self.in_global_init;
         self.in_global_init = true;
-        let checked = self.check_expr(init_expr, Some(gty));
+        let checked = self.check_expr(init_expr, if is_zero_inferred { None } else { Some(gty) });
+        if is_zero_inferred
+            && self
+                .types
+                .array_info(checked.ty)
+                .is_some_and(|(_, n)| n > 0)
+        {
+            gty = checked.ty;
+            self.globals[gid.0 as usize].ty = gty;
+        }
         let coerced = self.coerce_expr(checked, gty);
         self.in_global_init = prev_ginit;
         let locals = core::mem::take(&mut self.cur_locals);
@@ -109,6 +120,7 @@ impl Analyzer {
     pub(crate) fn check_fn_body(&mut self, mname: &str, fid: FnId, decl: &FnDecl) {
         self.cur_mod = String::from(mname);
         let sig = self.fn_sigs[fid.0 as usize].clone();
+        self.cur_fn_id = Some(fid);
         self.cur_fn_name = decl.name.clone();
         self.cur_fn_ret = sig.ret;
         self.cur_fn_ensures = decl
@@ -118,6 +130,7 @@ impl Analyzer {
             .cloned()
             .collect();
         self.cur_locals.clear();
+        self.local_tags.clear();
         self.local_const_vals.clear();
         self.scopes.clear();
         self.unwrapped_opt_locals.clear();
@@ -206,6 +219,7 @@ impl Analyzer {
             None => {}
         }
         self.cur_fn_ensures.clear();
+        self.cur_fn_id = None;
 
         self.typed_fns.push(TypedFn {
             id: fid,
@@ -272,16 +286,31 @@ impl Analyzer {
         out
     }
 
-    fn catch_target_opt_local(&self, cond: &IfCond) -> Option<(LocalId, TypeId)> {
-        let expr = match cond {
-            IfCond::CatchBind { expr, .. } => expr,
-            IfCond::Expr(e) => match &e.kind {
-                crate::c3c::ast::ExprKind::Catch(sub) => sub,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        self.opt_local_from_expr(expr)
+    fn catch_target_opt_locals(&self, cond: &IfCond) -> Vec<(LocalId, TypeId)> {
+        let mut out = Vec::new();
+        match cond {
+            IfCond::CatchBind {
+                expr, extra_exprs, ..
+            } => {
+                if let Some(pair) = self.opt_local_from_expr(expr) {
+                    out.push(pair);
+                }
+                for ex in extra_exprs {
+                    if let Some(pair) = self.opt_local_from_expr(ex) {
+                        out.push(pair);
+                    }
+                }
+            }
+            IfCond::Expr(e) => {
+                if let crate::c3c::ast::ExprKind::Catch(sub) = &e.kind
+                    && let Some(pair) = self.opt_local_from_expr(sub)
+                {
+                    out.push(pair);
+                }
+            }
+            _ => {}
+        }
+        out
     }
 
     pub(crate) fn collect_try_opt_locals(
@@ -309,8 +338,16 @@ impl Analyzer {
 
     fn try_target_opt_locals(&self, cond: &IfCond) -> Vec<(LocalId, TypeId)> {
         let mut out = Vec::new();
-        if let IfCond::Expr(e) = cond {
-            self.collect_try_opt_locals(e, &mut out);
+        match cond {
+            IfCond::Expr(e) => self.collect_try_opt_locals(e, &mut out),
+            IfCond::TryBind { chain, .. } => {
+                for el in chain {
+                    if let TryChainElem::Cond(c) = el {
+                        self.collect_try_opt_locals(c, &mut out);
+                    }
+                }
+            }
+            _ => {}
         }
         out
     }
@@ -421,6 +458,15 @@ impl Analyzer {
                             span,
                         };
                     }
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span,
+                    };
+                }
+                if let crate::c3c::ast::ExprKind::Ident(n) = &e.kind
+                    && n.starts_with('$')
+                    && (self.ct_var_env.contains_key(n) || self.ct_type_env.contains_key(n))
+                {
                     return TypedStmt {
                         kind: TypedStmtKind::Nop,
                         span,
@@ -662,55 +708,7 @@ impl Analyzer {
                 val_var,
                 iterable,
                 body,
-            } => {
-                let items = self.eval_ct_iterable(iterable);
-                let prev_idx_v = idx_var
-                    .as_ref()
-                    .and_then(|k| self.ct_var_env.get(k).cloned());
-                let prev_idx_t = idx_var
-                    .as_ref()
-                    .and_then(|k| self.ct_var_types.get(k).copied());
-                let prev_val_v = self.ct_var_env.get(val_var).cloned();
-                let prev_val_t = self.ct_var_types.get(val_var).copied();
-                let mut out = Vec::new();
-                for (i, item) in items.into_iter().enumerate() {
-                    if let Some(iv) = idx_var {
-                        self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
-                        self.ct_var_types.remove(iv);
-                    }
-                    self.ct_var_env.insert(val_var.clone(), item);
-                    self.ct_var_types.remove(val_var);
-                    for s in body {
-                        out.push(self.check_stmt(s));
-                    }
-                }
-                if let Some(v) = prev_val_v {
-                    self.ct_var_env.insert(val_var.clone(), v);
-                } else {
-                    self.ct_var_env.remove(val_var);
-                }
-                if let Some(t) = prev_val_t {
-                    self.ct_var_types.insert(val_var.clone(), t);
-                } else {
-                    self.ct_var_types.remove(val_var);
-                }
-                if let Some(iv) = idx_var {
-                    if let Some(v) = prev_idx_v {
-                        self.ct_var_env.insert(iv.clone(), v);
-                    } else {
-                        self.ct_var_env.remove(iv);
-                    }
-                    if let Some(t) = prev_idx_t {
-                        self.ct_var_types.insert(iv.clone(), t);
-                    } else {
-                        self.ct_var_types.remove(iv);
-                    }
-                }
-                TypedStmt {
-                    kind: TypedStmtKind::FlatBlock(out),
-                    span,
-                }
-            }
+            } => self.check_ct_foreach_stmt(idx_var.as_ref(), val_var, iterable, body, span),
             StmtKind::CtSwitch {
                 expr,
                 cases,
@@ -807,7 +805,158 @@ impl Analyzer {
         }
     }
 
+    fn check_ct_foreach_stmt(
+        &mut self,
+        idx_var: Option<&String>,
+        val_var: &String,
+        iterable: &crate::c3c::ast::Expr,
+        body: &[Stmt],
+        span: Span,
+    ) -> TypedStmt {
+        let enum_item_ty = self.ct_foreach_enum_item_ty(iterable);
+        let items = self.eval_ct_iterable(iterable);
+        let prev_idx_v = idx_var.and_then(|k| self.ct_var_env.get(k).cloned());
+        let prev_idx_t = idx_var.and_then(|k| self.ct_var_types.get(k).copied());
+        let prev_val_v = self.ct_var_env.get(val_var).cloned();
+        let prev_val_t = self.ct_var_types.get(val_var).copied();
+        let mut out = Vec::new();
+        for (i, item) in items.into_iter().enumerate() {
+            if let Some(iv) = idx_var {
+                self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
+                self.ct_var_types.remove(iv);
+            }
+            self.ct_var_env.insert(val_var.clone(), item);
+            if let Some(etid) = enum_item_ty {
+                self.ct_var_types.insert(val_var.clone(), etid);
+            } else {
+                self.ct_var_types.remove(val_var);
+            }
+            for s in body {
+                out.push(self.check_stmt(s));
+            }
+        }
+        if let Some(v) = prev_val_v {
+            self.ct_var_env.insert(val_var.clone(), v);
+        } else {
+            self.ct_var_env.remove(val_var);
+        }
+        if let Some(t) = prev_val_t {
+            self.ct_var_types.insert(val_var.clone(), t);
+        } else {
+            self.ct_var_types.remove(val_var);
+        }
+        if let Some(iv) = idx_var {
+            if let Some(v) = prev_idx_v {
+                self.ct_var_env.insert(iv.clone(), v);
+            } else {
+                self.ct_var_env.remove(iv);
+            }
+            if let Some(t) = prev_idx_t {
+                self.ct_var_types.insert(iv.clone(), t);
+            } else {
+                self.ct_var_types.remove(iv);
+            }
+        }
+        TypedStmt {
+            kind: TypedStmtKind::FlatBlock(out),
+            span,
+        }
+    }
+
+    fn ct_zero_elem(&self, elem_ty: TypeId) -> ConstVal {
+        let u = self.types.underlying_repr(elem_ty);
+        if self.types.is_slice(u) {
+            ConstVal::String(Vec::new())
+        } else {
+            match self.types.get(u).kind {
+                TypeKind::Bool => ConstVal::Bool(false),
+                TypeKind::Float { .. } => ConstVal::Float(0.0),
+                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                TypeKind::Ptr(_) | TypeKind::FnPtr { .. } => ConstVal::Null,
+                _ => ConstVal::Int(0),
+            }
+        }
+    }
+
+    fn resolve_local_type_with_init(
+        &mut self,
+        te: &TypeExpr,
+        init: Option<&crate::c3c::ast::Expr>,
+    ) -> TypeId {
+        if let TypeExprKind::Optional(ref inner) = te.kind {
+            let inner_ty = self.resolve_local_type_with_init(inner, init);
+            return self.types.make_optional(inner_ty);
+        }
+        if let TypeExprKind::InferredArray(ref elem_te)
+        | TypeExprKind::InferredVector(ref elem_te) = te.kind
+        {
+            let is_vec = matches!(te.kind, TypeExprKind::InferredVector(_));
+            let elem_ty = self.resolve_type(elem_te);
+            let len = match init.map(|e| &e.kind) {
+                Some(
+                    crate::c3c::ast::ExprKind::InitList(elems)
+                    | crate::c3c::ast::ExprKind::TypedInit { elems, .. },
+                ) => {
+                    let mut count = 0u64;
+                    for el in elems {
+                        if let crate::c3c::ast::ExprKind::CtVasplat(ref range) = el.value.kind {
+                            count +=
+                                self.vasplat_range_indices(range.as_ref(), el.span).len() as u64;
+                        } else {
+                            count += 1;
+                        }
+                    }
+                    count
+                }
+                Some(crate::c3c::ast::ExprKind::VectorLit(elems)) => elems.len() as u64,
+                Some(crate::c3c::ast::ExprKind::StringLit(b))
+                | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => {
+                    let esz = self.types.size_of(elem_ty).max(1);
+                    (b.len() as u64) / esz
+                }
+                _ => {
+                    if let Some(init_e) = init {
+                        let peek_ty = self.resolve_type_or_expr_type(init_e);
+                        if let Some((_, n)) = self
+                            .types
+                            .array_info(peek_ty)
+                            .or_else(|| self.types.vector_info(peek_ty))
+                        {
+                            n
+                        } else if let Some(cv) = self.eval_const_expr(init_e) {
+                            match cv {
+                                ConstVal::Bytes(b) | ConstVal::String(b) => {
+                                    let esz = self.types.size_of(elem_ty).max(1);
+                                    (b.len() as u64) / esz
+                                }
+                                ConstVal::List(items) => items.len() as u64,
+                                _ => u64::from(is_vec),
+                            }
+                        } else {
+                            u64::from(is_vec)
+                        }
+                    } else {
+                        u64::from(is_vec)
+                    }
+                }
+            };
+            if is_vec {
+                self.types.make_vector(elem_ty, len.max(1))
+            } else {
+                self.types.make_array(elem_ty, len)
+            }
+        } else {
+            self.resolve_type(te)
+        }
+    }
+
     fn check_local_var(&mut self, vd: &VarDecl) -> TypedStmt {
+        if !self.attrs_enabled(&vd.attrs) {
+            return TypedStmt {
+                kind: TypedStmtKind::Nop,
+                span: vd.span,
+            };
+        }
         if vd.name.starts_with('$') && !vd.is_static && !vd.is_tlocal {
             let rest = &vd.name[1..];
             // Compile-time type variable: `var $FunctionType = $Typeof(...);` or `var $Rep;`
@@ -816,21 +965,32 @@ impl Analyzer {
                     match self.eval_const_expr(init_e) {
                         Some(ConstVal::Typeid(raw)) => self
                             .find_type_by_stable_id(raw)
-                            .unwrap_or_else(|| self.resolve_type_or_expr_type(init_e)),
-                        _ => self.resolve_type_or_expr_type(init_e),
+                            .unwrap_or_else(|| self.resolve_typeof_preserving_fn(init_e)),
+                        _ => self.resolve_typeof_preserving_fn(init_e),
                     }
                 } else {
                     TypeId::INT
                 };
-                self.ct_type_env.insert(String::from(rest), tid);
+                self.ct_type_env.insert(vd.name.clone(), tid);
                 return TypedStmt {
                     kind: TypedStmtKind::Nop,
                     span: vd.span,
                 };
             }
             // Compile-time value variable: `var $x = ...;`, `typeid[] $types = {};`, `sz $i = 0;`
+            let is_untyped_list_decl = vd.ty.as_ref().is_some_and(|te| {
+                matches!(
+                    &te.kind,
+                    TypeExprKind::Named { path, generic_args }
+                        if generic_args.is_empty() && path.len() == 1 && path[0] == "untypedlist"
+                )
+            });
             if let Some(ref init_e) = vd.init {
-                let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
+                let declared_ty = if is_untyped_list_decl {
+                    None
+                } else {
+                    vd.ty.as_ref().map(|t| self.resolve_type(t))
+                };
                 if let Some(dt) = declared_ty
                     && let Some((elem_ty, arr_len)) = self
                         .types
@@ -852,17 +1012,7 @@ impl Analyzer {
                         }
                     }
                     if ok && (items.len() as u64) <= arr_len {
-                        let u = self.types.underlying_repr(elem_ty);
-                        let zero = if self.types.is_slice(u) {
-                            ConstVal::String(Vec::new())
-                        } else {
-                            match self.types.get(u).kind {
-                                TypeKind::Bool => ConstVal::Bool(false),
-                                TypeKind::Float { .. } => ConstVal::Float(0.0),
-                                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                                _ => ConstVal::Int(0),
-                            }
-                        };
+                        let zero = self.ct_zero_elem(elem_ty);
                         items.resize(arr_len as usize, zero);
                         self.ct_var_env
                             .insert(vd.name.clone(), ConstVal::List(items));
@@ -872,6 +1022,29 @@ impl Analyzer {
                             span: vd.span,
                         };
                     }
+                }
+                if declared_ty.is_none()
+                    && matches!(init_e.kind, crate::c3c::ast::ExprKind::InitList(_))
+                    && let Some(val) = self.eval_const_expr(init_e)
+                {
+                    self.ct_var_env.insert(vd.name.clone(), val);
+                    self.ct_var_types.remove(&vd.name);
+                    self.ct_untyped_vars.insert(vd.name.clone());
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span: vd.span,
+                    };
+                }
+                if let Some(dt) = declared_ty
+                    && let Some(val) = self.eval_const_for_type(init_e, dt)
+                {
+                    self.ct_var_env.insert(vd.name.clone(), val);
+                    self.ct_var_types.insert(vd.name.clone(), dt);
+                    self.ct_untyped_vars.remove(&vd.name);
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span: vd.span,
+                    };
                 }
                 if let Some((eval_ty, val)) = self.eval_const_typed(init_e) {
                     let final_ty = declared_ty.unwrap_or(eval_ty);
@@ -887,9 +1060,38 @@ impl Analyzer {
                         span: vd.span,
                     };
                 }
+                if let crate::c3c::ast::ExprKind::Field { base, name } = &init_e.kind
+                    && let Some(owner_tid) = self.try_resolve_expr_as_type_id(base)
+                    && let Some(mval) = self.resolve_type_member_const(owner_tid, name)
+                {
+                    self.ct_var_env.insert(vd.name.clone(), mval);
+                    self.ct_var_types.remove(&vd.name);
+                    self.ct_untyped_vars.insert(vd.name.clone());
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span: vd.span,
+                    };
+                }
             } else {
-                let declared_ty = vd.ty.as_ref().map(|t| self.resolve_type(t));
-                self.ct_var_env.insert(vd.name.clone(), ConstVal::Int(0));
+                let declared_ty = if is_untyped_list_decl {
+                    None
+                } else {
+                    vd.ty.as_ref().map(|t| self.resolve_type(t))
+                };
+                let init_val = if is_untyped_list_decl {
+                    ConstVal::List(Vec::new())
+                } else if let Some(dt) = declared_ty
+                    && let Some((elem_ty, arr_len)) = self
+                        .types
+                        .array_info(dt)
+                        .or_else(|| self.types.vector_info(dt))
+                {
+                    let zero = self.ct_zero_elem(elem_ty);
+                    ConstVal::List(alloc::vec![zero; arr_len as usize])
+                } else {
+                    ConstVal::Int(0)
+                };
+                self.ct_var_env.insert(vd.name.clone(), init_val);
                 if let Some(dt) = declared_ty {
                     self.ct_var_types.insert(vd.name.clone(), dt);
                     self.ct_untyped_vars.remove(&vd.name);
@@ -903,73 +1105,27 @@ impl Analyzer {
                 };
             }
         }
-        // Handle inferred-size array `int[*] a = { 1, 2, 3 };` and vector `int[<*>] v = { 1, 2 };`
-        let resolved_ty = if let Some(ref te) = vd.ty {
-            if let TypeExprKind::InferredArray(ref elem_te)
-            | TypeExprKind::InferredVector(ref elem_te) = te.kind
-            {
-                let is_vec = matches!(te.kind, TypeExprKind::InferredVector(_));
-                let elem_ty = self.resolve_type(elem_te);
-                let len = match vd.init.as_ref().map(|e| &e.kind) {
-                    Some(crate::c3c::ast::ExprKind::InitList(elems)) => {
-                        let mut count = 0u64;
-                        for el in elems {
-                            if let crate::c3c::ast::ExprKind::CtVasplat(ref range) = el.value.kind {
-                                count += self.vasplat_range_indices(range.as_ref(), el.span).len()
-                                    as u64;
-                            } else {
-                                count += 1;
-                            }
-                        }
-                        count
-                    }
-                    Some(crate::c3c::ast::ExprKind::VectorLit(elems)) => elems.len() as u64,
-                    Some(crate::c3c::ast::ExprKind::StringLit(b))
-                    | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => {
-                        let esz = self.types.size_of(elem_ty).max(1);
-                        (b.len() as u64) / esz
-                    }
-                    _ => {
-                        if let Some(ref init_e) = vd.init {
-                            let peek_ty = self.resolve_type_or_expr_type(init_e);
-                            if let Some((_, n)) = self
-                                .types
-                                .array_info(peek_ty)
-                                .or_else(|| self.types.vector_info(peek_ty))
-                            {
-                                n
-                            } else if let Some(cv) = self.eval_const_expr(init_e) {
-                                match cv {
-                                    ConstVal::Bytes(b) | ConstVal::String(b) => {
-                                        let esz = self.types.size_of(elem_ty).max(1);
-                                        (b.len() as u64) / esz
-                                    }
-                                    ConstVal::List(items) => items.len() as u64,
-                                    _ => u64::from(is_vec),
-                                }
-                            } else {
-                                u64::from(is_vec)
-                            }
-                        } else {
-                            u64::from(is_vec)
-                        }
-                    }
-                };
-                if is_vec {
-                    Some(self.types.make_vector(elem_ty, len.max(1)))
-                } else {
-                    Some(self.types.make_array(elem_ty, len))
-                }
-            } else {
-                Some(self.resolve_type(te))
-            }
-        } else {
-            None
-        };
+        let resolved_ty = vd
+            .ty
+            .as_ref()
+            .map(|te| self.resolve_local_type_with_init(te, vd.init.as_ref()));
 
         if vd.is_static || vd.is_tlocal {
             return self.check_static_local_var(vd, resolved_ty);
         }
+
+        let prebound_lid = if let Some(t) = resolved_ty
+            && !self.types.array_info(t).is_some_and(|(_, n)| n == 0)
+            && self.lookup_scope(&vd.name).is_none()
+            && self.lookup_global_in_scope(&vd.name).is_none()
+            && self.lookup_const_in_scope(&vd.name).is_none()
+        {
+            let lid = self.alloc_local(vd.name.clone(), t, false);
+            self.bind_local(vd.name.clone(), lid);
+            Some(lid)
+        } else {
+            None
+        };
 
         let (ty, init) = match (resolved_ty, &vd.init) {
             (Some(t), Some(init_e)) => {
@@ -989,8 +1145,23 @@ impl Analyzer {
             }
         };
 
-        let lid = self.alloc_local(vd.name.clone(), ty, false);
-        self.bind_local(vd.name.clone(), lid);
+        let lid = if let Some(existing) = prebound_lid {
+            existing
+        } else {
+            let lid = self.alloc_local(vd.name.clone(), ty, false);
+            self.bind_local(vd.name.clone(), lid);
+            lid
+        };
+        if !vd.attrs.is_empty() {
+            let ltags: Vec<crate::c3c::ast::Attribute> = self
+                .expand_attrs(&vd.attrs)
+                .into_iter()
+                .filter(|a| a.name == "tag")
+                .collect();
+            if !ltags.is_empty() {
+                self.local_tags.insert(lid, ltags);
+            }
+        }
         if vd.is_const
             && let Some(ref init_e) = vd.init
             && let Some(cv) = self
@@ -1184,13 +1355,34 @@ impl Analyzer {
                 Some(e) => {
                     let void_opt = self.types.make_optional(TypeId::VOID);
                     let cur_expected = self.macro_ret_stack.last().and_then(|t| t.expected_ty);
-                    let cur_result = self.macro_ret_stack.last().and_then(|t| t.result_ty);
-                    let hint = if cur_expected.is_none() && cur_result == Some(void_opt) {
+                    let pre_result = self.macro_ret_stack.last().and_then(|t| t.result_ty);
+                    if cur_expected.is_none()
+                        && pre_result.is_none()
+                        && matches!(&e.kind, crate::c3c::ast::ExprKind::InitList(elems) if elems.is_empty())
+                    {
+                        let lid = self
+                            .macro_ret_stack
+                            .last()
+                            .and_then(|t| t.result_local)
+                            .unwrap_or_else(|| {
+                                self.alloc_local(String::from("__c3_macro_ret"), TypeId::INT, false)
+                            });
+                        if let Some(t) = self.macro_ret_stack.last_mut() {
+                            t.result_local = Some(lid);
+                            t.used_return = true;
+                        }
+                        return TypedStmt {
+                            kind: TypedStmtKind::Break(exit_label),
+                            span,
+                        };
+                    }
+                    let hint = if cur_expected.is_none() && pre_result == Some(void_opt) {
                         None
                     } else {
                         want_ty
                     };
                     let checked = self.check_expr(e, hint);
+                    let cur_result = self.macro_ret_stack.last().and_then(|t| t.result_ty);
                     let mut rty = cur_expected.or(cur_result).unwrap_or(checked.ty);
                     if cur_expected.is_none() {
                         if cur_result == Some(void_opt)
@@ -1436,7 +1628,7 @@ impl Analyzer {
         span: Span,
     ) -> TypedStmt {
         let try_narrows = self.try_target_opt_locals(cond);
-        let catch_narrow = self.catch_target_opt_local(cond);
+        let catch_narrows = self.catch_target_opt_locals(cond);
         self.scopes.push(BTreeMap::new());
         let cond_expr = match cond {
             IfCond::Expr(e) => {
@@ -1485,23 +1677,17 @@ impl Analyzer {
                     span: expr.span,
                 }
             }
-            IfCond::TryBind { ty, name, expr } => self.check_try_bind_cond(ty.as_ref(), name, expr),
-            IfCond::CatchBind { name, expr } => {
-                let oe = self.check_expr(expr, None);
-                let lid = name.as_ref().map(|n| {
-                    let id = self.alloc_local(n.clone(), TypeId::FAULT, false);
-                    self.bind_local(n.clone(), id);
-                    id
-                });
-                TypedExpr {
-                    kind: TypedExprKind::CatchBind {
-                        local: lid,
-                        expr: Box::new(oe),
-                    },
-                    ty: TypeId::BOOL,
-                    span: expr.span,
-                }
-            }
+            IfCond::TryBind {
+                ty,
+                name,
+                expr,
+                chain,
+            } => self.check_try_bind_cond(ty.as_ref(), name, expr, chain),
+            IfCond::CatchBind {
+                name,
+                expr,
+                extra_exprs,
+            } => self.check_catch_bind_cond(name.as_ref(), expr, extra_exprs),
         };
         let label_id = label.map(|lbl| {
             let lid = self.alloc_label();
@@ -1522,7 +1708,7 @@ impl Analyzer {
         let after_then = self.unwrapped_opt_locals.clone();
         self.scopes.pop();
         self.unwrapped_opt_locals = before_if.clone();
-        if let Some((lid, inner)) = catch_narrow {
+        for &(lid, inner) in &catch_narrows {
             self.unwrapped_opt_locals.insert(lid, inner);
         }
         let else_s = else_br.map(|eb| Box::new(self.check_stmt(eb)));
@@ -1538,11 +1724,12 @@ impl Analyzer {
         if !else_exits {
             merged.retain(|k, _| after_else.contains_key(k));
         }
-        if let Some((lid, inner)) = catch_narrow
-            && then_exits
-            && (else_s.is_none() || after_else.contains_key(&lid))
-        {
-            merged.insert(lid, inner);
+        if !catch_narrows.is_empty() && then_exits {
+            for &(lid, inner) in &catch_narrows {
+                if else_s.is_none() || after_else.contains_key(&lid) {
+                    merged.insert(lid, inner);
+                }
+            }
         } else if !try_narrows.is_empty() && else_exits {
             for &(lid, inner) in &try_narrows {
                 if after_then.contains_key(&lid) {
@@ -1565,23 +1752,60 @@ impl Analyzer {
         }
     }
 
-    fn check_try_bind_cond(
+    fn check_catch_bind_cond(
         &mut self,
-        ty: Option<&crate::c3c::ast::TypeExpr>,
-        name: &str,
+        name: Option<&String>,
         expr: &crate::c3c::ast::Expr,
+        extra_exprs: &[crate::c3c::ast::Expr],
     ) -> TypedExpr {
-        // Split `if/while (try v = lhs && rhs)` so `v` is bound in `rhs` as well as the body.
-        let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
-            op: BinaryOp::LogAnd,
-            ref lhs,
-            ref rhs,
-        } = expr.kind
-        {
-            (lhs.as_ref(), Some(rhs.as_ref()))
+        let lid = if let Some(n) = name {
+            let id = self.alloc_local(n.clone(), TypeId::FAULT, false);
+            self.bind_local(n.clone(), id);
+            Some(id)
+        } else if !extra_exprs.is_empty() {
+            Some(self.alloc_local(String::from("__catch_tmp"), TypeId::FAULT, false))
         } else {
-            (expr, None)
+            None
         };
+        let oe = self.check_expr(expr, None);
+        let mut acc = TypedExpr {
+            kind: TypedExprKind::CatchBind {
+                local: lid,
+                expr: Box::new(oe),
+            },
+            ty: TypeId::BOOL,
+            span: expr.span,
+        };
+        for ex in extra_exprs {
+            let next_oe = self.check_expr(ex, None);
+            let next_cb = TypedExpr {
+                kind: TypedExprKind::CatchBind {
+                    local: lid,
+                    expr: Box::new(next_oe),
+                },
+                ty: TypeId::BOOL,
+                span: ex.span,
+            };
+            let merged_span = acc.span.merge(ex.span);
+            acc = TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op: BinaryOp::LogOr,
+                    lhs: Box::new(acc),
+                    rhs: Box::new(next_cb),
+                },
+                ty: TypeId::BOOL,
+                span: merged_span,
+            };
+        }
+        acc
+    }
+
+    fn check_single_try_bind(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        name: &str,
+        bind_expr: &crate::c3c::ast::Expr,
+    ) -> TypedExpr {
         let explicit_inner = ty.map(|t| self.resolve_type(t));
         let expected_opt = explicit_inner.map(|t| self.types.make_optional(t));
         let mut oe = self.check_expr(bind_expr, expected_opt);
@@ -1599,7 +1823,7 @@ impl Analyzer {
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Bool(false)),
                 ty: TypeId::BOOL,
-                span: expr.span,
+                span: bind_expr.span,
             };
         } else {
             let src_inner = self.types.unwrap_optional(oe.ty);
@@ -1611,7 +1835,7 @@ impl Analyzer {
                 return TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Bool(false)),
                     ty: TypeId::BOOL,
-                    span: expr.span,
+                    span: bind_expr.span,
                 };
             }
             if let Some(want_inner) = explicit_inner {
@@ -1624,29 +1848,72 @@ impl Analyzer {
         };
         let lid = self.alloc_local(String::from(name), inner_ty, false);
         self.bind_local(String::from(name), lid);
-        let try_e = TypedExpr {
+        TypedExpr {
             kind: TypedExprKind::TryBind {
                 local: lid,
                 expr: Box::new(oe),
             },
             ty: TypeId::BOOL,
             span: bind_expr.span,
+        }
+    }
+
+    fn check_try_bind_cond(
+        &mut self,
+        ty: Option<&TypeExpr>,
+        name: &str,
+        expr: &crate::c3c::ast::Expr,
+        chain: &[TryChainElem],
+    ) -> TypedExpr {
+        let (bind_expr, tail_cond) = if chain.is_empty()
+            && let crate::c3c::ast::ExprKind::Binary {
+                op: BinaryOp::LogAnd,
+                ref lhs,
+                ref rhs,
+            } = expr.kind
+        {
+            (lhs.as_ref(), Some(rhs.as_ref()))
+        } else {
+            (expr, None)
         };
+        let mut acc = self.check_single_try_bind(ty, name, bind_expr);
         if let Some(rhs_e) = tail_cond {
             let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
             let rc = self.coerce_to_bool(rc);
-            TypedExpr {
+            acc = TypedExpr {
                 kind: TypedExprKind::Binary {
                     op: BinaryOp::LogAnd,
-                    lhs: Box::new(try_e),
+                    lhs: Box::new(acc),
                     rhs: Box::new(rc),
                 },
                 ty: TypeId::BOOL,
                 span: expr.span,
-            }
-        } else {
-            try_e
+            };
         }
+        for el in chain {
+            let rhs = match el {
+                TryChainElem::Bind {
+                    ty: bty,
+                    name: bname,
+                    expr: bexpr,
+                } => self.check_single_try_bind(bty.as_ref(), bname, bexpr),
+                TryChainElem::Cond(ce) => {
+                    let rc = self.check_expr(ce, Some(TypeId::BOOL));
+                    self.coerce_to_bool(rc)
+                }
+            };
+            let merged_span = acc.span.merge(rhs.span);
+            acc = TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op: BinaryOp::LogAnd,
+                    lhs: Box::new(acc),
+                    rhs: Box::new(rhs),
+                },
+                ty: TypeId::BOOL,
+                span: merged_span,
+            };
+        }
+        acc
     }
 
     fn check_while_stmt(
@@ -1705,23 +1972,17 @@ impl Analyzer {
                     span: expr.span,
                 }
             }
-            IfCond::TryBind { ty, name, expr } => self.check_try_bind_cond(ty.as_ref(), name, expr),
-            IfCond::CatchBind { name, expr } => {
-                let oe = self.check_expr(expr, None);
-                let var = name.as_ref().map(|n| {
-                    let id = self.alloc_local(n.clone(), TypeId::FAULT, false);
-                    self.bind_local(n.clone(), id);
-                    id
-                });
-                TypedExpr {
-                    kind: TypedExprKind::CatchBind {
-                        local: var,
-                        expr: Box::new(oe),
-                    },
-                    ty: TypeId::BOOL,
-                    span: expr.span,
-                }
-            }
+            IfCond::TryBind {
+                ty,
+                name,
+                expr,
+                chain,
+            } => self.check_try_bind_cond(ty.as_ref(), name, expr, chain),
+            IfCond::CatchBind {
+                name,
+                expr,
+                extra_exprs,
+            } => self.check_catch_bind_cond(name.as_ref(), expr, extra_exprs),
         };
         self.loop_stack.push(LoopTarget {
             label,

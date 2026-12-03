@@ -99,7 +99,15 @@ impl Analyzer {
                     .unwrap_or_else(|| sp.start.max(1));
                 return Some(ConstVal::Int(i128::from(line)));
             }
-            "FILE" => {
+            "LINE_RAW" => {
+                let line = self
+                    .unit_line_maps
+                    .get(self.cur_unit_idx)
+                    .map(|m| m.line_col(span.start).line)
+                    .unwrap_or_else(|| span.start.max(1));
+                return Some(ConstVal::Int(i128::from(line)));
+            }
+            "FILE" | "FILEPATH" => {
                 let uidx = self
                     .macro_call_site
                     .as_ref()
@@ -122,7 +130,7 @@ impl Analyzer {
             }
             "FUNC" => return Some(ConstVal::String(self.cur_fn_name.as_bytes().to_vec())),
             "TIME" => return Some(ConstVal::String(b"00:00:00".to_vec())),
-            "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),
+            "DATE" | "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),
             "BUILD_HASH" => return Some(ConstVal::String(b"badc".to_vec())),
             "PROJECT_VERSION" => return Some(ConstVal::String(b"0.8.7".to_vec())),
             "PROJECT_PATH" => return Some(ConstVal::String(Vec::new())),
@@ -179,6 +187,12 @@ impl Analyzer {
             }
             "wstr16" => {
                 let s = self.eval_const_string(args.first()?)?;
+                if s.chars().any(|ch| (ch as u32) > 0xFFFF) {
+                    self.err(
+                        span,
+                        "Invalid codepoint in string: a 16-bit wide-string cannot accommodate codepoints over U+FFFF.",
+                    );
+                }
                 let nul = args
                     .get(1)
                     .and_then(|e| self.eval_const_expr(e))
@@ -326,6 +340,25 @@ impl Analyzer {
                 span,
             };
         }
+        if name == "FUNCTION" {
+            if let Some(fid) = self.cur_fn_id {
+                let sig = &self.fn_sigs[fid.0 as usize];
+                let ptypes: Vec<TypeId> = sig.params.iter().map(|p| p.ty).collect();
+                let fn_ty = self.types.make_fn_ptr(sig.ret, ptypes, sig.is_variadic);
+                return TypedExpr {
+                    kind: TypedExprKind::FnRef(fid),
+                    ty: fn_ty,
+                    span,
+                };
+            }
+            self.err(span, "$$FUNCTION can only be used inside a function");
+            let fn_ty = self.types.make_fn_ptr(TypeId::VOID, Vec::new(), false);
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: fn_ty,
+                span,
+            };
+        }
 
         // 2. Wide string literals (`$$wstr16`, `$$wstr32`)
         if name == "wstr16" {
@@ -333,6 +366,12 @@ impl Analyzer {
                 .first()
                 .and_then(|e| self.eval_const_string(e))
                 .unwrap_or_default();
+            if s.chars().any(|ch| (ch as u32) > 0xFFFF) {
+                self.err(
+                    span,
+                    "Invalid codepoint in string: a 16-bit wide-string cannot accommodate codepoints over U+FFFF.",
+                );
+            }
             let nul = args
                 .get(1)
                 .and_then(|e| self.eval_const_expr(e))
@@ -1084,6 +1123,7 @@ impl Analyzer {
                 self.lower_vec_masked_mem(name, args, span)
             }
             "matrix_mul" if args.len() >= 5 => self.lower_vec_matrix_mul(args, span),
+            "matrix_transpose" if args.len() >= 3 => self.lower_vec_matrix_transpose(args, span),
             _ => None,
         }
     }
@@ -1507,9 +1547,21 @@ impl Analyzer {
         if alen == 0 || blen == 0 {
             return None;
         }
-        let m = self.eval_const_int(&args[2]).unwrap_or(1).clamp(1, 1024) as u64;
-        let k = self.eval_const_int(&args[3]).unwrap_or(1).clamp(1, 1024) as u64;
-        let n = self.eval_const_int(&args[4]).unwrap_or(1).clamp(1, 1024) as u64;
+        let m_raw = self.eval_const_int(&args[2]).unwrap_or(0);
+        let k_raw = self.eval_const_int(&args[3]).unwrap_or(0);
+        let n_raw = self.eval_const_int(&args[4]).unwrap_or(0);
+        if m_raw <= 0
+            || k_raw <= 0
+            || n_raw <= 0
+            || (m_raw as u128).saturating_mul(k_raw as u128) != u128::from(alen)
+            || (k_raw as u128).saturating_mul(n_raw as u128) != u128::from(blen)
+        {
+            self.err(span, "Invalid matrix_mul dimensions for input vectors");
+            return Some(a);
+        }
+        let m = (m_raw as u64).clamp(1, 1024);
+        let k = (k_raw as u64).clamp(1, 1024);
+        let n = (n_raw as u64).clamp(1, 1024);
         if m.saturating_mul(n) > 4096 {
             self.err(span, "matrix_mul output exceeds maximum vector size");
             return None;
@@ -1598,6 +1650,49 @@ impl Analyzer {
         })
     }
 
+    fn lower_vec_matrix_transpose(&mut self, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        let v = self.check_expr(&args[0], None);
+        let (elem, len) = self.types.vector_info(v.ty)?;
+        let r_raw = self.eval_const_int(&args[1]).unwrap_or(0);
+        let c_raw = self.eval_const_int(&args[2]).unwrap_or(0);
+        if r_raw <= 0
+            || c_raw <= 0
+            || (r_raw as u128).saturating_mul(c_raw as u128) != u128::from(len)
+        {
+            self.err(span, format!("Expected row * col to equal {len}"));
+            return Some(v);
+        }
+        let r = r_raw as u64;
+        let c = c_raw as u64;
+        let vty = v.ty;
+        let vlid = self.alloc_local(String::from("__mt_v"), vty, false);
+        let mut lanes = Vec::with_capacity(len as usize);
+        for out_col in 0..r {
+            for out_row in 0..c {
+                lanes.push(self.vec_lane_expr((vlid, vty), elem, len, out_row * r + out_col, span));
+            }
+        }
+        Some(TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: vlid,
+                        init: Some(v),
+                        zero_init: false,
+                    },
+                    span,
+                }],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::ArrayLit(lanes),
+                    ty: vty,
+                    span,
+                })),
+            },
+            ty: vty,
+            span,
+        })
+    }
+
     pub(crate) fn materialize_vec_pair(
         &mut self,
         a: TypedExpr,
@@ -1673,11 +1768,15 @@ impl Analyzer {
         // Enforce required minimum arity before lowering so IRgen never indexes OOB.
         let min_arity: Option<usize> = match name {
             "trap" | "unreachable" | "breakpoint" => Some(0),
-            "abs" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint"
-            | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
-            | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz" | "ctz"
-            | "popcount" | "bswap" | "bitreverse" | "atomic_load" => Some(1),
-            "min"
+            "abs" | "neg" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven"
+            | "rint" | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh"
+            | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz"
+            | "ctz" | "popcount" | "bswap" | "bitreverse" | "atomic_load" => Some(1),
+            "add"
+            | "sub"
+            | "mul"
+            | "div"
+            | "min"
             | "max"
             | "sat_add"
             | "sat_sub"
@@ -1711,6 +1810,47 @@ impl Analyzer {
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: TypeId::INT,
+                span,
+            };
+        }
+
+        if name == "neg" {
+            let a0 = targs.remove(0);
+            let ty = a0.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Unary {
+                    op: crate::c3c::hir::TypedUnaryOp::Neg,
+                    expr: Box::new(a0),
+                },
+                ty,
+                span,
+            };
+        }
+        if matches!(name, "add" | "sub" | "mul" | "div")
+            || (name == "mod"
+                && !self.types.is_float(targs[0].ty)
+                && !self
+                    .types
+                    .vector_info(targs[0].ty)
+                    .is_some_and(|(e, _)| self.types.is_float(e)))
+        {
+            let a0 = targs.remove(0);
+            let ty = a0.ty;
+            let a1 = self.coerce_expr(targs.remove(0), ty);
+            let op = match name {
+                "add" => BinaryOp::Add,
+                "sub" => BinaryOp::Sub,
+                "mul" => BinaryOp::Mul,
+                "div" => BinaryOp::Div,
+                _ => BinaryOp::Mod,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op,
+                    lhs: Box::new(a0),
+                    rhs: Box::new(a1),
+                },
+                ty,
                 span,
             };
         }
@@ -2306,6 +2446,7 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                         out.push_str(&format!("[{len} items]"));
                     }
                     (_, ConstVal::GlobalValue(gid)) => out.push_str(&format!("g{gid}")),
+                    (_, ConstVal::Fn(fid)) => out.push_str(&format!("fn#{fid}")),
                     (_, ConstVal::Member { field_idx, .. }) => {
                         out.push_str(&format!("member#{field_idx}"))
                     }

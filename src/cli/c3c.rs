@@ -542,6 +542,24 @@ fn compile_c3_sources(
     stdin: &StdinSource,
     discovered_external_only: bool,
 ) -> badc::Program {
+    compile_c3_sources_with_siblings(
+        cli,
+        c3_sources,
+        &[],
+        extra_search_dirs,
+        stdin,
+        discovered_external_only,
+    )
+}
+
+fn compile_c3_sources_with_siblings(
+    cli: &Cli,
+    c3_sources: &[String],
+    sibling_sources: &[String],
+    extra_search_dirs: &[PathBuf],
+    stdin: &StdinSource,
+    discovered_external_only: bool,
+) -> badc::Program {
     let mut loaded: Vec<LoadedUnit> = Vec::new();
     let mut loaded_paths: BTreeSet<PathBuf> = BTreeSet::new();
     let mut defined_mods: BTreeSet<String> = BTreeSet::new();
@@ -552,6 +570,22 @@ fn compile_c3_sources(
             loaded_paths.insert(p);
         }
         let lu = load_unit(src, stdin);
+        for m in unit_defined_modules(&lu.unit) {
+            defined_mods.insert(m);
+        }
+        loaded.push(lu);
+    }
+
+    for sib in sibling_sources {
+        if sib == "-" {
+            continue;
+        }
+        let p = std::fs::canonicalize(sib).unwrap_or_else(|_| PathBuf::from(sib));
+        if !loaded_paths.insert(p) {
+            continue;
+        }
+        let mut lu = load_unit(sib, stdin);
+        lu.unit.external_only = true;
         for m in unit_defined_modules(&lu.unit) {
             defined_mods.insert(m);
         }
@@ -856,9 +890,10 @@ fn compile_c3_objects(
     }
 
     for src in c3_sources {
-        let program = compile_c3_sources(
+        let program = compile_c3_sources_with_siblings(
             cli,
             core::slice::from_ref(src),
+            c3_sources,
             extra_search_dirs,
             stdin,
             true,

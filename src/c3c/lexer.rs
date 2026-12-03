@@ -42,14 +42,20 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(src: &'a str) -> Self {
-        let pos = if src.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let bytes = src.as_bytes();
+        let mut pos = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
             3
         } else {
             0
         };
+        if bytes[pos..].starts_with(b"#!") {
+            while pos < bytes.len() && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+        }
         Self {
             src,
-            bytes: src.as_bytes(),
+            bytes,
             pos,
             errors: Vec::new(),
         }
@@ -210,6 +216,15 @@ impl<'a> Lexer<'a> {
     fn lex_ident_or_keyword(&mut self) -> Token {
         let start = self.pos as u32;
         let text = self.lex_ident_slice();
+        if text.len() > 127 {
+            self.err(
+                start,
+                format!(
+                    "An identifier cannot be longer than 127 characters, but this one was {} characters",
+                    text.len()
+                ),
+            );
+        }
         let kind = keyword_of(text).unwrap_or_else(|| classify_plain_ident(text));
         Token {
             kind,
@@ -230,6 +245,15 @@ impl<'a> Lexer<'a> {
         }
         if is_ident_start(self.peek()) {
             let name = self.lex_ident_slice();
+            if name.len() > 127 {
+                self.err(
+                    start,
+                    format!(
+                        "An identifier cannot be longer than 127 characters, but this one was {} characters",
+                        name.len()
+                    ),
+                );
+            }
             let kind = ct_keyword_of(name).unwrap_or_else(|| match ident_case(name) {
                 IdentCase::Const => TokenKind::CtConstIdent(String::from(name)),
                 IdentCase::Type => TokenKind::CtTypeIdent(String::from(name)),
@@ -250,6 +274,15 @@ impl<'a> Lexer<'a> {
         let start = self.pos as u32;
         self.pos += 1;
         let name = self.lex_ident_slice();
+        if name.len() > 127 {
+            self.err(
+                start,
+                format!(
+                    "An identifier cannot be longer than 127 characters, but this one was {} characters",
+                    name.len()
+                ),
+            );
+        }
         let kind = if prefix == b'#' {
             TokenKind::HashIdent(String::from(name))
         } else {
@@ -316,6 +349,9 @@ impl<'a> Lexer<'a> {
             }
         }
         let num_end = self.pos;
+        if self.src[digit_start..num_end].contains("__") {
+            self.err(start, "consecutive underscores are not allowed in numbers");
+        }
         let suf_start = self.pos;
         while !self.eof() && is_ident_continue(self.peek()) {
             self.pos += 1;
@@ -374,6 +410,9 @@ impl<'a> Lexer<'a> {
                 }
             }
             let frac_end = self.pos;
+            if self.src[dig_start..frac_end].contains("__") {
+                self.err(start, "consecutive underscores are not allowed in numbers");
+            }
             let mut exp: i32 = 0;
             if matches!(self.peek(), b'p' | b'P') {
                 self.pos += 1;
@@ -387,10 +426,19 @@ impl<'a> Lexer<'a> {
                     1
                 };
                 let es = self.pos;
-                while !self.eof() && self.peek().is_ascii_digit() {
+                while !self.eof() && (self.peek().is_ascii_digit() || self.peek() == b'_') {
                     self.pos += 1;
                 }
-                exp = sign * self.src[es..self.pos].parse::<i32>().unwrap_or(0);
+                if self.src[es..self.pos].contains("__") {
+                    self.err(start, "consecutive underscores are not allowed in numbers");
+                }
+                let exp_clean: String = self.src[es..self.pos]
+                    .chars()
+                    .filter(|&c| c != '_')
+                    .collect();
+                exp = sign * exp_clean.parse::<i32>().unwrap_or(0);
+            } else {
+                self.err(start, "Hex floating points must end with 'p' or 'P'");
             }
             let ss = self.pos;
             while !self.eof() && is_ident_continue(self.peek()) {
@@ -412,6 +460,9 @@ impl<'a> Lexer<'a> {
             };
         }
         let num_end = self.pos;
+        if self.src[dig_start..num_end].contains("__") {
+            self.err(start, "consecutive underscores are not allowed in numbers");
+        }
         let ss = self.pos;
         while !self.eof() && is_ident_continue(self.peek()) {
             self.pos += 1;
@@ -420,7 +471,10 @@ impl<'a> Lexer<'a> {
             self.err(start, "hexadecimal literal overflows 128 bits");
             0
         });
-        let suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        let mut suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        if suf == IntSuffix::None {
+            suf = IntSuffix::NonDecimal;
+        }
         Token {
             kind: TokenKind::IntLit(val, suf),
             span: Span::new(start, self.pos as u32),
@@ -440,6 +494,9 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let num_end = self.pos;
+        if self.src[dig_start..num_end].contains("__") {
+            self.err(start, "consecutive underscores are not allowed in numbers");
+        }
         let ss = self.pos;
         while !self.eof() && is_ident_continue(self.peek()) {
             self.pos += 1;
@@ -448,7 +505,10 @@ impl<'a> Lexer<'a> {
             self.err(start, "integer literal overflows 128 bits");
             0
         });
-        let suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        let mut suf = self.parse_int_suffix(start, &self.src[ss..self.pos]);
+        if suf == IntSuffix::None {
+            suf = IntSuffix::NonDecimal;
+        }
         Token {
             kind: TokenKind::IntLit(val, suf),
             span: Span::new(start, self.pos as u32),
@@ -587,15 +647,23 @@ impl<'a> Lexer<'a> {
         let mut bytes = Vec::new();
         let mut unicode_cp: Option<(u32, u8)> = None;
         let mut raw_byte_count = 0usize;
+        let mut had_unicode = false;
         while !self.eof() && self.peek() != b'\'' {
             if self.peek() == b'\\' {
                 self.pos += 1;
                 if !self.eof() && matches!(self.peek(), b'u' | b'U') {
+                    had_unicode = true;
                     let esc = self.bump();
                     let digits = if esc == b'U' { 8 } else { 4 };
                     let cp = self.lex_hex_digits(digits, start);
                     if raw_byte_count == 0 && unicode_cp.is_none() {
-                        let w = if esc == b'U' || cp > 0xffff { 4 } else { 2 };
+                        let w = if esc == b'U' || cp > 0xffff {
+                            4
+                        } else if cp > 0xff {
+                            2
+                        } else {
+                            1
+                        };
                         unicode_cp = Some((cp, w));
                     } else {
                         push_utf8(&mut bytes, cp);
@@ -607,8 +675,15 @@ impl<'a> Lexer<'a> {
                 }
             } else if self.peek() >= 0x80 && raw_byte_count == 0 && unicode_cp.is_none() {
                 if let Some(ch) = self.src[self.pos..].chars().next() {
+                    had_unicode = true;
                     let cp = ch as u32;
-                    let w = if cp > 0xffff { 4 } else { 2 };
+                    let w = if cp > 0xffff {
+                        4
+                    } else if cp > 0xff {
+                        2
+                    } else {
+                        1
+                    };
                     self.pos += ch.len_utf8();
                     unicode_cp = Some((cp, w));
                     raw_byte_count += 1;
@@ -617,6 +692,9 @@ impl<'a> Lexer<'a> {
                     raw_byte_count += 1;
                 }
             } else {
+                if self.peek() >= 0x80 {
+                    had_unicode = true;
+                }
                 bytes.push(self.bump());
                 raw_byte_count += 1;
             }
@@ -625,6 +703,12 @@ impl<'a> Lexer<'a> {
             self.err(start, "unterminated character literal");
         } else {
             self.pos += 1;
+        }
+        if had_unicode && raw_byte_count > 1 {
+            self.err(
+                start,
+                "unicode character literal can only contain one character",
+            );
         }
         if let Some((cp, w)) = unicode_cp
             && raw_byte_count == 1
@@ -673,6 +757,9 @@ impl<'a> Lexer<'a> {
             self.err(start, "unterminated hex byte literal");
         } else {
             self.pos += 1;
+            if out.is_empty() && hi.is_none() {
+                self.err(start, "byte literal must be at least 1 byte");
+            }
         }
         Token {
             kind: TokenKind::BytesLit(out),
@@ -696,10 +783,18 @@ impl<'a> Lexer<'a> {
         } else {
             self.pos += 1;
         }
-        let out = decode_base64(&raw).unwrap_or_else(|| {
-            self.err(start, "invalid base64 byte literal");
-            Vec::new()
-        });
+        let out = match decode_base64(&raw) {
+            Some(v) => {
+                if v.is_empty() {
+                    self.err(start, "byte literal must be at least 1 byte");
+                }
+                v
+            }
+            None => {
+                self.err(start, "invalid base64 byte literal");
+                Vec::new()
+            }
+        };
         Token {
             kind: TokenKind::BytesLit(out),
             span: Span::new(start, self.pos as u32),
@@ -1025,9 +1120,17 @@ fn decode_base64(input: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = 0u32;
     let mut bits = 0u32;
+    let mut eq_count = 0usize;
     for &b in input {
         if b == b'=' {
-            break;
+            eq_count += 1;
+            if eq_count > 2 {
+                return None;
+            }
+            continue;
+        }
+        if eq_count > 0 {
+            return None;
         }
         let v = match b {
             b'A'..=b'Z' => b - b'A',

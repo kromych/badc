@@ -40,13 +40,9 @@ impl Analyzer {
                         .and_then(|o| o.as_ref())
                         .cloned()
                 {
-                    return self.with_caller_context(
-                        binding.eval_mod,
-                        binding.caller_scope_depth,
-                        binding.caller_ret_depth,
-                        binding.caller_owner_depth,
-                        |this| this.resolve_type_or_expr_type(&binding.expr),
-                    );
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.resolve_type_or_expr_type(&binding.expr)
+                    });
                 }
                 if let Some(&tid) = self
                     .ct_type_env
@@ -58,7 +54,7 @@ impl Analyzer {
                 if let Some(tid) = self.lookup_type_in_scope(name) {
                     return tid;
                 }
-                self.check_expr(expr, None).ty
+                self.check_expr_recording_fn_params(expr)
             }
             ExprKind::Path {
                 segments,
@@ -121,7 +117,7 @@ impl Analyzer {
                         return tid;
                     }
                 }
-                self.check_expr(expr, None).ty
+                self.check_expr_recording_fn_params(expr)
             }
             _ => {
                 if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr)
@@ -129,8 +125,129 @@ impl Analyzer {
                 {
                     return tid;
                 }
-                self.check_expr(expr, None).ty
+                self.check_expr_recording_fn_params(expr)
             }
+        }
+    }
+
+    fn check_expr_recording_fn_params(&mut self, expr: &Expr) -> TypeId {
+        let te = self.check_expr(expr, None);
+        if let crate::c3c::hir::TypedExprKind::FnRef(fid) = te.kind {
+            let pnames: Vec<String> = self.fn_sigs[fid.0 as usize]
+                .params
+                .iter()
+                .map(|p| p.name.clone().unwrap_or_default())
+                .collect();
+            self.fn_type_param_names.insert(te.ty, pnames);
+        }
+        te.ty
+    }
+
+    pub(crate) fn try_resolve_expr_as_type_id(&mut self, expr: &Expr) -> Option<TypeId> {
+        match &expr.kind {
+            ExprKind::TypeProp { ty, prop } if prop == "typeid" => Some(self.resolve_type(ty)),
+            ExprKind::Ident(name) => {
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .and_then(|o| o.as_ref())
+                        .cloned()
+                {
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.try_resolve_expr_as_type_id(&binding.expr)
+                    });
+                }
+                if name.starts_with('$')
+                    && let Some(ConstVal::Typeid(raw)) = self.ct_var_env.get(name).cloned()
+                {
+                    return self.find_type_by_stable_id(raw);
+                }
+                if let Some(&tid) = self
+                    .ct_type_env
+                    .get(name)
+                    .or_else(|| self.generic_type_env.get(name))
+                {
+                    return Some(tid);
+                }
+                self.lookup_type_in_scope(name)
+            }
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => {
+                let err_mark = self.errors.len();
+                let res = if segments.len() == 1 && !generic_args.is_empty() {
+                    let tid = self.resolve_type_or_expr_type(expr);
+                    if self.errors.len() == err_mark {
+                        Some(tid)
+                    } else {
+                        None
+                    }
+                } else if segments.len() >= 2 {
+                    let prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if generic_args.is_empty() {
+                        self.lookup_type_qualified_with_mod(&prefix, leaf)
+                            .map(|(_, t)| t)
+                    } else {
+                        let tid = self.resolve_type_or_expr_type(expr);
+                        if self.errors.len() == err_mark {
+                            Some(tid)
+                        } else {
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                self.errors.truncate(err_mark);
+                res
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn resolve_type_member_const(
+        &self,
+        owner_tid: TypeId,
+        field: &str,
+    ) -> Option<ConstVal> {
+        let base = self.types.ptr_elem(owner_tid).unwrap_or(owner_tid);
+        let unw = self.types.unwrap_distinct(base);
+        if let Some(dm) = self.struct_direct_members.get(&unw)
+            && let Some(idx) = dm.iter().position(|m| m.name == field)
+        {
+            return Some(ConstVal::Member {
+                owner_ty: unw,
+                field_idx: idx as u32,
+            });
+        }
+        match &self.types.get(unw).kind {
+            TypeKind::Struct(sl) => {
+                let flat_idx = sl.fields.iter().position(|f| f.name == field)?;
+                Some(ConstVal::Member {
+                    owner_ty: unw,
+                    field_idx: 0x8000_0000 | (flat_idx as u32),
+                })
+            }
+            TypeKind::Bitstruct(bl) => {
+                let idx = bl.fields.iter().position(|f| f.0 == field)?;
+                Some(ConstVal::Member {
+                    owner_ty: unw,
+                    field_idx: idx as u32,
+                })
+            }
+            TypeKind::Enum(el) => {
+                let idx = el.assoc_fields.iter().position(|f| f.0 == field)?;
+                Some(ConstVal::Member {
+                    owner_ty: unw,
+                    field_idx: idx as u32,
+                })
+            }
+            _ => None,
         }
     }
 
@@ -166,7 +283,7 @@ impl Analyzer {
     pub(crate) fn eval_const_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
         match &expr.kind {
             ExprKind::IntLit(v, suf) => {
-                if matches!(
+                let is_unsigned = matches!(
                     suf,
                     crate::c3c::token::IntSuffix::U8
                         | crate::c3c::token::IntSuffix::U16
@@ -175,7 +292,8 @@ impl Analyzer {
                         | crate::c3c::token::IntSuffix::U128
                         | crate::c3c::token::IntSuffix::Unsigned
                         | crate::c3c::token::IntSuffix::UnsignedLong
-                ) {
+                ) || *v > i128::MAX as u128;
+                if is_unsigned {
                     Some(ConstVal::Uint(*v))
                 } else {
                     Some(ConstVal::Int(*v as i128))
@@ -196,13 +314,9 @@ impl Analyzer {
                         .and_then(|o| o.as_ref())
                         .cloned()
                 {
-                    return self.with_caller_context(
-                        binding.eval_mod,
-                        binding.caller_scope_depth,
-                        binding.caller_ret_depth,
-                        binding.caller_owner_depth,
-                        |this| this.eval_const_expr(&binding.expr),
-                    );
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.eval_const_expr(&binding.expr)
+                    });
                 }
                 if let Some(cv) = self.ct_var_env.get(name) {
                     return Some(cv.clone());
@@ -233,22 +347,15 @@ impl Analyzer {
                 }
                 None
             }
-            ExprKind::Path { segments, .. } => {
-                if segments.len() >= 2 {
-                    let prefix = segments[..segments.len() - 1].join("::");
-                    let leaf = segments.last().unwrap();
-                    if let Some((_, cv)) = self.lookup_const_qualified(&prefix, leaf) {
-                        return Some(cv);
-                    }
-                    if let Some(fid) = self.lookup_fault_qualified(&prefix, leaf) {
-                        return Some(ConstVal::Fault(fid.0));
-                    }
-                    if let Some((_, tid)) = self.lookup_type_qualified_with_mod(&prefix, leaf) {
-                        return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
-                    }
-                }
-                None
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => self.eval_const_path_expr(segments, generic_args, expr.span),
+            ExprKind::TypedInit { ty, .. } => {
+                let target = self.resolve_type(ty);
+                self.eval_const_for_type(expr, target)
             }
+            ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
             ExprKind::TypeProp { ty, prop } => {
                 let tid = self.resolve_type(ty);
                 self.eval_type_prop_const(tid, prop)
@@ -313,6 +420,20 @@ impl Analyzer {
                 res
             }
             ExprKind::Unary { op, expr: sub } => {
+                if *op == UnaryOp::AddrOf {
+                    return self.eval_const_addr_of_symbol(sub);
+                }
+                if *op == UnaryOp::MaybeDeref {
+                    let (src_ty, v) = self.eval_const_typed(sub)?;
+                    if matches!(self.types.get(src_ty).kind, TypeKind::Ptr(_)) {
+                        if let ConstVal::String(b) | ConstVal::Bytes(b) = v {
+                            let elem = self.types.ptr_elem(src_ty).unwrap_or(TypeId::CHAR);
+                            return self.decode_const_elem(&b, 0, elem);
+                        }
+                        return None;
+                    }
+                    return Some(v);
+                }
                 if *op == UnaryOp::Deref {
                     let (src_ty, v) = self.eval_const_typed(sub)?;
                     if let ConstVal::String(b) | ConstVal::Bytes(b) = v {
@@ -348,6 +469,9 @@ impl Analyzer {
                     }
                     let rv = self.eval_const_expr(rhs)?;
                     return Some(ConstVal::Bool(super::const_is_truthy(&rv)));
+                }
+                if *op == BinaryOp::CtConcat {
+                    return self.eval_const_ct_concat(lhs, rhs).map(|(_, v)| v);
                 }
                 let (lty, lv) = self.eval_const_typed(lhs)?;
                 let rv = if let ExprKind::Ident(rn) = &rhs.kind
@@ -486,73 +610,293 @@ impl Analyzer {
             }
             ExprKind::Field { base, name } => self.eval_const_field(base, name),
             ExprKind::FieldEval { base, name_expr } => {
-                let name = self.eval_const_str_name(name_expr)?;
+                let name = if let Some(s) = self.eval_const_str_name(name_expr) {
+                    s
+                } else if let Some(ConstVal::Member {
+                    owner_ty,
+                    field_idx,
+                }) = self.eval_const_expr(name_expr)
+                    && let Some(ConstVal::String(b)) =
+                        self.eval_member_prop(owner_ty, field_idx, "name")
+                {
+                    String::from_utf8(b).ok()?
+                } else {
+                    return None;
+                };
                 self.eval_const_field(base, &name)
+            }
+            ExprKind::Lambda {
+                ret,
+                params,
+                attrs,
+                body,
+            } => {
+                if ret.is_none() || params.iter().any(|p| p.ty.is_none()) {
+                    return None;
+                }
+                let te = self.check_lambda(ret.as_ref(), params, attrs, body, None, expr.span);
+                match te.kind {
+                    crate::c3c::hir::TypedExprKind::FnRef(fid) => Some(ConstVal::Fn(fid.0)),
+                    _ => None,
+                }
             }
             ExprKind::BuiltinCall { name, args } => self.eval_builtin_const(name, args, expr.span),
             ExprKind::Call { callee, args, .. } => {
-                if let ExprKind::Field { base, name } = &callee.kind
-                    && matches!(name.as_str(), "has_tag" | "tagof" | "get_tag")
-                    && args.len() == 1
-                    && let Some(cv) = self.eval_expr_tag_query(base, name, &args[0].value)
-                {
-                    return Some(cv);
-                }
-                if let ExprKind::Ident(ref name) = callee.kind
-                    && name == "$reflect"
-                    && args.len() == 1
-                {
-                    let tid = self.resolve_type_or_expr_type(&args[0].value);
-                    return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
-                }
-                if let ExprKind::Ident(ref name) = callee.kind
-                    && name == "bitcast"
-                    && args.len() == 2
-                {
-                    let (src_ty, val) = self.eval_const_typed(&args[0].value)?;
-                    let target = self.resolve_type_or_expr_type(&args[1].value);
-                    return self.eval_const_bitcast(Some(src_ty), val, target);
-                }
-                if args.len() == 1
-                    && let ExprKind::TypeProp { ty, prop } = &callee.kind
-                    && prop == "is_generic"
-                {
-                    let tid = self.resolve_type(ty);
-                    let target_name = match &args[0].value.kind {
-                        ExprKind::Ident(n) => Some(n.as_str()),
-                        ExprKind::Path { segments, .. } => segments.last().map(String::as_str),
-                        ExprKind::TypeProp {
-                            ty: arg_ty,
-                            prop: arg_prop,
-                        } if arg_prop == "typeid" => match &arg_ty.kind {
-                            crate::c3c::ast::TypeExprKind::Named { path, .. } => {
-                                path.last().map(String::as_str)
-                            }
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    return Some(ConstVal::Bool(self.type_is_generic_of(tid, target_name)));
-                }
-                if args.len() == 1
-                    && let Some(enum_ty) =
-                        self.resolve_enum_type_prop_callee(callee, "from_ordinal")
-                    && let Some(ord) = self.eval_const_int(&args[0].value)
-                    && ord >= 0
-                    && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind
-                    && let Some(v) = el.variants.get(ord as usize)
-                {
-                    return Some(ConstVal::Int(v.value));
-                }
-                if self.macro_depth < 32
-                    && let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, expr.span)
-                {
-                    return self.eval_ct_macro_call(&mmod, &mdecl, args);
-                }
-                None
+                self.eval_const_call_expr(callee, args, expr.span)
             }
             _ => None,
         }
+    }
+
+    fn eval_const_path_expr(
+        &mut self,
+        segments: &[String],
+        generic_args: &[crate::c3c::ast::GenericArg],
+        span: crate::c3c::span::Span,
+    ) -> Option<ConstVal> {
+        if !generic_args.is_empty() {
+            if segments.len() == 1 {
+                let name = &segments[0];
+                if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(name)
+                    && let Some(inst) =
+                        self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+                    && let Some(m) = self.modules.get(&inst)
+                {
+                    if let Some((_, cv)) = m.consts.get(&item_name) {
+                        return Some(cv.clone());
+                    }
+                    if let Some(&tid) = m.types.get(&item_name) {
+                        return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                    }
+                    if let Some(&fid) = m.fns.get(&item_name) {
+                        return Some(ConstVal::Fn(fid.0));
+                    }
+                }
+            } else if segments.len() >= 2 {
+                let prefix = segments[..segments.len() - 1].join("::");
+                let leaf = segments.last().unwrap();
+                if let Some((owner_mod, item_name)) =
+                    self.find_generic_item_qualified(&prefix, leaf)
+                    && let Some(inst) =
+                        self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+                    && let Some(m) = self.modules.get(&inst)
+                {
+                    if let Some((_, cv)) = m.consts.get(&item_name) {
+                        return Some(cv.clone());
+                    }
+                    if let Some(&tid) = m.types.get(&item_name) {
+                        return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                    }
+                    if let Some(&fid) = m.fns.get(&item_name) {
+                        return Some(ConstVal::Fn(fid.0));
+                    }
+                }
+                if let Some(tmpl) = self.find_generic_template(&prefix)
+                    && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                        &tmpl,
+                        Some(leaf),
+                        generic_args,
+                        span,
+                    )
+                    && let Some(m) = self.modules.get(&inst)
+                {
+                    if let Some((_, cv)) = m.consts.get(leaf) {
+                        return Some(cv.clone());
+                    }
+                    if let Some(&tid) = m.types.get(leaf) {
+                        return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                    }
+                    if let Some(&fid) = m.fns.get(leaf) {
+                        return Some(ConstVal::Fn(fid.0));
+                    }
+                }
+            }
+            return None;
+        }
+        if segments.len() >= 2 {
+            let prefix = segments[..segments.len() - 1].join("::");
+            let leaf = segments.last().unwrap();
+            if let Some((_, cv)) = self.lookup_const_qualified(&prefix, leaf) {
+                return Some(cv);
+            }
+            if let Some(fid) = self.lookup_fault_qualified(&prefix, leaf) {
+                return Some(ConstVal::Fault(fid.0));
+            }
+            if let Some((_, tid)) = self.lookup_type_qualified_with_mod(&prefix, leaf) {
+                return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn eval_const_addr_of_symbol(&mut self, sub: &Expr) -> Option<ConstVal> {
+        match &sub.kind {
+            ExprKind::Ident(name) => {
+                if let Some(gid) = self.lookup_global_in_scope(name) {
+                    return Some(ConstVal::GlobalAddr {
+                        gid: gid.0,
+                        offset: 0,
+                    });
+                }
+                if let Some(fid) = self.lookup_fn_in_scope(name) {
+                    return Some(ConstVal::Fn(fid.0));
+                }
+            }
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => {
+                if !generic_args.is_empty() {
+                    if let Some(ConstVal::Fn(fid)) =
+                        self.eval_const_path_expr(segments, generic_args, sub.span)
+                    {
+                        return Some(ConstVal::Fn(fid));
+                    }
+                } else if segments.len() >= 2 {
+                    let prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
+                        return Some(ConstVal::GlobalAddr {
+                            gid: gid.0,
+                            offset: 0,
+                        });
+                    }
+                    if let Some((_, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
+                        return Some(ConstVal::Fn(fid.0));
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn eval_const_assign_expr(&mut self, expr: &Expr) -> Option<ConstVal> {
+        let ExprKind::Assign { lhs, .. } = &expr.kind else {
+            return None;
+        };
+        let target_ct: Option<(String, Option<(Expr, bool)>)> = match &lhs.kind {
+            ExprKind::Ident(n) if n.starts_with('$') && self.ct_var_env.contains_key(n) => {
+                Some((n.clone(), None))
+            }
+            ExprKind::Index {
+                base,
+                index,
+                from_end,
+            } => {
+                if let ExprKind::Ident(n) = &base.kind
+                    && n.starts_with('$')
+                    && self.ct_var_env.contains_key(n)
+                {
+                    Some((n.clone(), Some((index.as_ref().clone(), *from_end))))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let (name, idx_opt) = target_ct?;
+        self.exec_ct_step(expr);
+        if let Some((idx_e, from_end)) = idx_opt {
+            let synth = Expr {
+                kind: ExprKind::Index {
+                    base: Box::new(Expr {
+                        kind: ExprKind::Ident(name),
+                        span: lhs.span,
+                    }),
+                    index: Box::new(idx_e),
+                    from_end,
+                },
+                span: lhs.span,
+            };
+            self.eval_const_expr(&synth)
+        } else {
+            self.ct_var_env.get(&name).cloned()
+        }
+    }
+
+    fn eval_const_call_expr(
+        &mut self,
+        callee: &Expr,
+        args: &[crate::c3c::ast::CallArg],
+        span: crate::c3c::span::Span,
+    ) -> Option<ConstVal> {
+        if let ExprKind::Field { base, name } = &callee.kind
+            && matches!(name.as_str(), "has_tag" | "tagof" | "get_tag")
+            && args.len() == 1
+            && let Some(cv) = self.eval_expr_tag_query(base, name, &args[0].value)
+        {
+            return Some(cv);
+        }
+        if let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && matches!(prop.as_str(), "has_tag" | "tagof" | "get_tag")
+            && args.len() == 1
+        {
+            let tid = self.resolve_type(ty);
+            return self.eval_type_tag_query(tid, prop, &args[0].value);
+        }
+        if let ExprKind::Ident(ref name) = callee.kind
+            && name == "$reflect"
+            && args.len() == 1
+        {
+            let err_mark = self.errors.len();
+            if let Some(m @ ConstVal::Member { .. }) = self.eval_const_expr(&args[0].value)
+                && self.errors.len() == err_mark
+            {
+                return Some(m);
+            }
+            self.errors.truncate(err_mark);
+            let tid = self.resolve_typeof_preserving_fn(&args[0].value);
+            return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+        }
+        if let ExprKind::Ident(ref name) = callee.kind
+            && name == "bitcast"
+            && args.len() == 2
+            && !self
+                .modules
+                .get(&self.cur_mod)
+                .is_some_and(|m| m.macros.contains_key("bitcast"))
+        {
+            let (src_ty, val) = self.eval_const_typed(&args[0].value)?;
+            let target = self.resolve_type_or_expr_type(&args[1].value);
+            return self.eval_const_bitcast(Some(src_ty), val, target);
+        }
+        if args.len() == 1
+            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && prop == "is_generic"
+        {
+            let tid = self.resolve_type(ty);
+            let target_name = match &args[0].value.kind {
+                ExprKind::Ident(n) => Some(n.as_str()),
+                ExprKind::Path { segments, .. } => segments.last().map(String::as_str),
+                ExprKind::TypeProp {
+                    ty: arg_ty,
+                    prop: arg_prop,
+                } if arg_prop == "typeid" => match &arg_ty.kind {
+                    crate::c3c::ast::TypeExprKind::Named { path, .. } => {
+                        path.last().map(String::as_str)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            return Some(ConstVal::Bool(self.type_is_generic_of(tid, target_name)));
+        }
+        if args.len() == 1
+            && let Some(enum_ty) = self.resolve_enum_type_prop_callee(callee, "from_ordinal")
+            && let Some(ord) = self.eval_const_int(&args[0].value)
+            && ord >= 0
+            && let TypeKind::Enum(ref el) = self.types.get(enum_ty).kind
+            && let Some(v) = el.variants.get(ord as usize)
+        {
+            return Some(ConstVal::Int(v.value));
+        }
+        if self.macro_depth < 32
+            && let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, span)
+        {
+            return self.eval_ct_macro_call(&mmod, &mdecl, args);
+        }
+        None
     }
 
     fn eval_ct_macro_call(
@@ -598,9 +942,17 @@ impl Analyzer {
             }
             match mp.kind {
                 MacroParamKind::CtType => {
-                    let a = args.get(arg_i)?;
-                    arg_i += 1;
-                    let tid = self.resolve_type_or_expr_type(&a.value);
+                    let tid = if let Some(a) = args.get(arg_i) {
+                        arg_i += 1;
+                        self.resolve_type_or_expr_type(&a.value)
+                    } else if let Some(ref def) = mp.default {
+                        let saved_m = core::mem::replace(&mut self.cur_mod, String::from(mmod));
+                        let t = self.resolve_type_or_expr_type(def);
+                        self.cur_mod = saved_m;
+                        t
+                    } else {
+                        return None;
+                    };
                     new_types.push((mp.name.clone(), tid));
                 }
                 MacroParamKind::Expr => {
@@ -614,6 +966,7 @@ impl Analyzer {
                                 caller_ret_depth,
                                 caller_owner_depth,
                                 eval_mod: caller_mod.clone(),
+                                snapshot: None,
                             }),
                         );
                     } else if let Some(ref def) = mp.default {
@@ -625,6 +978,7 @@ impl Analyzer {
                                 caller_ret_depth,
                                 caller_owner_depth,
                                 eval_mod: String::from(mmod),
+                                snapshot: None,
                             }),
                         );
                     } else {
@@ -707,6 +1061,7 @@ impl Analyzer {
         } else {
             false
         };
+        let saved_var_tys = self.ct_var_types.clone();
         let res = match &mdecl.body {
             FnBody::Expr(e) => self.eval_const_expr(e),
             FnBody::Block(stmts, _) => self.eval_ct_stmts(stmts),
@@ -719,6 +1074,7 @@ impl Analyzer {
         }
         self.macro_depth -= 1;
         self.ct_var_env = saved_vars;
+        self.ct_var_types = saved_var_tys;
         self.ct_type_env = saved_types;
         self.cur_mod = saved_mod;
         res
@@ -728,7 +1084,13 @@ impl Analyzer {
         use crate::c3c::ast::StmtKind;
         for s in stmts {
             match &s.kind {
-                StmtKind::Return(Some(e)) => return self.eval_const_expr(e),
+                StmtKind::Return(Some(e)) => {
+                    if let Some((rty, cv)) = self.eval_const_typed(e) {
+                        self.last_ct_ret_ty = Some(rty);
+                        return Some(cv);
+                    }
+                    return self.eval_const_expr(e);
+                }
                 StmtKind::Block(inner) => {
                     if let Some(v) = self.eval_ct_stmts(inner) {
                         return Some(v);
@@ -777,6 +1139,14 @@ impl Analyzer {
                                 continue;
                             }
                         }
+                        if let Some(dt) = declared_ty
+                            && let Some(cv) = self.eval_const_for_type(init, dt)
+                        {
+                            self.ct_var_env.insert(vd.name.clone(), cv);
+                            self.ct_var_types.insert(vd.name.clone(), dt);
+                            self.ct_untyped_vars.remove(&vd.name);
+                            continue;
+                        }
                         if let Some((eval_ty, cv)) = self.eval_const_typed(init) {
                             let final_ty = declared_ty.unwrap_or(eval_ty);
                             self.ct_var_env.insert(vd.name.clone(), cv);
@@ -790,11 +1160,26 @@ impl Analyzer {
                     } else if vd.name.starts_with('$') {
                         let zero = if let Some(tid) = declared_ty {
                             let u = self.types.underlying_repr(tid);
-                            match self.types.get(u).kind {
-                                TypeKind::Bool => ConstVal::Bool(false),
-                                TypeKind::Float { .. } => ConstVal::Float(0.0),
-                                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                                _ => ConstVal::Int(0),
+                            if let Some((elem_ty, arr_len)) = self
+                                .types
+                                .array_info(u)
+                                .or_else(|| self.types.vector_info(u))
+                            {
+                                let eu = self.types.underlying_repr(elem_ty);
+                                let ezero = match self.types.get(eu).kind {
+                                    TypeKind::Bool => ConstVal::Bool(false),
+                                    TypeKind::Float { .. } => ConstVal::Float(0.0),
+                                    TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                                    _ => ConstVal::Int(0),
+                                };
+                                ConstVal::List(alloc::vec![ezero; arr_len as usize])
+                            } else {
+                                match self.types.get(u).kind {
+                                    TypeKind::Bool => ConstVal::Bool(false),
+                                    TypeKind::Float { .. } => ConstVal::Float(0.0),
+                                    TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                                    _ => ConstVal::Int(0),
+                                }
                             }
                         } else {
                             ConstVal::Int(0)
@@ -903,12 +1288,19 @@ impl Analyzer {
                     iterable,
                     body,
                 } => {
+                    let enum_item_ty = self.ct_foreach_enum_item_ty(iterable);
                     let items = self.eval_ct_iterable(iterable);
                     for (i, item) in items.into_iter().enumerate() {
                         if let Some(iv) = idx_var {
                             self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
+                            self.ct_var_types.remove(iv);
                         }
                         self.ct_var_env.insert(val_var.clone(), item);
+                        if let Some(etid) = enum_item_ty {
+                            self.ct_var_types.insert(val_var.clone(), etid);
+                        } else {
+                            self.ct_var_types.remove(val_var);
+                        }
                         if let Some(v) = self.eval_ct_stmts(body) {
                             return Some(v);
                         }
@@ -1074,6 +1466,17 @@ impl Analyzer {
     }
 
     fn eval_const_field(&mut self, base: &Expr, name: &str) -> Option<ConstVal> {
+        let resolved_ct_name: Option<String> = if name.starts_with('$') {
+            match self.ct_var_env.get(name) {
+                Some(ConstVal::String(b) | ConstVal::Bytes(b)) => {
+                    core::str::from_utf8(b).ok().map(String::from)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let name = resolved_ct_name.as_deref().unwrap_or(name);
         if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
             let n = self
                 .macro_va_frames
@@ -1093,13 +1496,26 @@ impl Analyzer {
             match bv {
                 ConstVal::Typeid(raw) => {
                     let tid = self.find_type_by_stable_id(raw)?;
-                    return self.eval_type_prop_const(tid, name);
+                    return self
+                        .eval_type_prop_const(tid, name)
+                        .or_else(|| self.resolve_type_member_const(tid, name));
                 }
                 ConstVal::Member {
                     owner_ty,
                     field_idx,
                 } => {
-                    return self.eval_member_prop(owner_ty, field_idx, name);
+                    if let Some(v) = self.eval_member_prop(owner_ty, field_idx, name) {
+                        return Some(v);
+                    }
+                    if let Some(ConstVal::Typeid(raw)) =
+                        self.eval_member_prop(owner_ty, field_idx, "type")
+                        && let Some(fty) = self.find_type_by_stable_id(raw)
+                    {
+                        return self
+                            .resolve_type_member_const(fty, name)
+                            .or_else(|| self.eval_type_prop_const(fty, name));
+                    }
+                    return None;
                 }
                 ConstVal::Fault(fid) if name == "description" => {
                     let q = if fid > 0 {
@@ -1128,6 +1544,20 @@ impl Analyzer {
                         return Some(ConstVal::Uint((b.len() / esz) as u128));
                     }
                     return Some(ConstVal::Uint(b.len() as u128));
+                }
+                ConstVal::Bytes(b) => {
+                    let unw = self.types.unwrap_distinct(bty);
+                    let lookup_ty = match &self.types.get(unw).kind {
+                        TypeKind::Enum(el) if el.is_inline_backing => el.backing,
+                        _ => bty,
+                    };
+                    if let Some((off, fty, None)) = self.types.lookup_field(lookup_ty, name) {
+                        let start = off as usize;
+                        let sz = self.types.size_of(fty) as usize;
+                        if start + sz <= b.len() {
+                            return self.decode_const_elem(&b[start..start + sz], 0, fty);
+                        }
+                    }
                 }
                 ConstVal::List(v) if name == "len" => {
                     return Some(ConstVal::Uint(v.len() as u128));
@@ -1174,35 +1604,149 @@ impl Analyzer {
         }
     }
 
+    pub(crate) fn collect_tag_keys(&mut self, attrs: &[crate::c3c::ast::Attribute]) -> ConstVal {
+        let expanded = self.expand_attrs(attrs);
+        let mut keys = Vec::new();
+        for attr in &expanded {
+            if attr.name == "tag"
+                && let Some(kexpr) = attr.args.first()
+                && let Some(s) = self.eval_const_str_name(kexpr)
+            {
+                keys.push(ConstVal::String(s.into_bytes()));
+            }
+        }
+        ConstVal::List(keys)
+    }
+
     pub(crate) fn eval_member_prop(
-        &self,
+        &mut self,
         owner_ty: TypeId,
         field_idx: u32,
         prop: &str,
     ) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(owner_ty);
-        let (fname, fty, offset) = match &self.types.get(unw).kind {
+        if prop == "default_value" {
+            let fid = *self.fn_type_origin.get(&owner_ty)?;
+            let sig = self.fn_sigs[fid.0 as usize].clone();
+            let ps = sig.params.get(field_idx as usize)?;
+            let def = ps.default.as_ref()?;
+            let saved = core::mem::replace(&mut self.cur_mod, sig.module);
+            let cv = self
+                .eval_const_for_type(def, ps.ty)
+                .or_else(|| self.eval_const_expr(def));
+            self.cur_mod = saved;
+            return cv;
+        }
+        if prop == "tags" {
+            if let Some(&fid) = self.fn_type_origin.get(&owner_ty) {
+                let attrs = self
+                    .param_tags
+                    .get(&(fid, field_idx as usize))
+                    .cloned()
+                    .unwrap_or_default();
+                return Some(self.collect_tag_keys(&attrs));
+            }
+            if (field_idx & 0x8000_0000) == 0
+                && let Some(dm) = self
+                    .struct_direct_members
+                    .get(&unw)
+                    .and_then(|v| v.get(field_idx as usize))
+            {
+                let attrs = dm.tags.clone();
+                return Some(self.collect_tag_keys(&attrs));
+            }
+            let flat = (field_idx & 0x7FFF_FFFF) as usize;
+            let attrs = self
+                .field_tags
+                .get(&(unw, flat))
+                .or_else(|| self.field_tags.get(&(owner_ty, flat)))
+                .cloned()
+                .unwrap_or_default();
+            return Some(self.collect_tag_keys(&attrs));
+        }
+        let (fname, fty, offset, bit_info, is_nested, is_anonymous): (
+            String,
+            TypeId,
+            u64,
+            Option<(u32, u32)>,
+            bool,
+            bool,
+        ) = match &self.types.get(unw).kind {
             TypeKind::Struct(sl) => {
-                let f = sl.fields.get(field_idx as usize)?;
-                (f.name.as_str(), f.ty, f.offset)
+                if (field_idx & 0x8000_0000) == 0
+                    && let Some(dm) = self
+                        .struct_direct_members
+                        .get(&unw)
+                        .and_then(|v| v.get(field_idx as usize))
+                {
+                    (
+                        dm.name.clone(),
+                        dm.ty,
+                        dm.offset,
+                        None,
+                        dm.is_nested,
+                        dm.is_anonymous,
+                    )
+                } else {
+                    let flat = (field_idx & 0x7FFF_FFFF) as usize;
+                    let f = sl.fields.get(flat)?;
+                    let bf = f.bitfield.map(|b| (b.bit_lo, b.bit_width));
+                    (f.name.clone(), f.ty, f.offset, bf, false, false)
+                }
             }
             TypeKind::Bitstruct(bl) => {
-                let (n, t, lo, _) = bl.fields.get(field_idx as usize)?;
-                (n.as_str(), *t, u64::from(*lo / 8))
+                let (n, t, lo, w) = bl.fields.get(field_idx as usize)?;
+                (
+                    n.clone(),
+                    *t,
+                    u64::from(*lo / 8),
+                    Some((*lo, *w)),
+                    false,
+                    false,
+                )
+            }
+            TypeKind::Enum(el) => {
+                let (n, t) = el.assoc_fields.get(field_idx as usize)?;
+                (n.clone(), *t, 0, None, false, false)
             }
             TypeKind::FnPtr { params, .. } => {
                 let pty = *params.get(field_idx as usize)?;
-                ("", pty, 0)
+                let pname = if let Some(&fid) = self.fn_type_origin.get(&owner_ty) {
+                    self.fn_sigs[fid.0 as usize]
+                        .params
+                        .get(field_idx as usize)
+                        .and_then(|p| p.name.clone())
+                        .unwrap_or_default()
+                } else {
+                    self.fn_type_param_names
+                        .get(&owner_ty)
+                        .or_else(|| self.fn_type_param_names.get(&unw))
+                        .and_then(|v| v.get(field_idx as usize))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                (pname, pty, 0, None, false, false)
             }
             _ => return None,
         };
         match prop {
-            "name" | "nameof" => Some(ConstVal::String(fname.as_bytes().to_vec())),
+            "name" | "nameof" => Some(ConstVal::String(fname.into_bytes())),
             "type" | "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(fty))),
             "offsetof" | "offset" => Some(ConstVal::Uint(u128::from(offset))),
+            "bitoffset" => {
+                let (lo, _) = bit_info?;
+                Some(ConstVal::Int(i128::from(lo)))
+            }
+            "bitsize" => {
+                let (_, w) = bit_info?;
+                Some(ConstVal::Int(i128::from(w)))
+            }
             "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(fty)))),
             "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(fty)))),
             "kindof" | "kind" => self.eval_type_prop_const(fty, "kind"),
+            "is_nested" => Some(ConstVal::Bool(is_nested)),
+            "is_anonymous" => Some(ConstVal::Bool(is_anonymous)),
+            "members" => self.eval_type_prop_const(fty, "members"),
             _ => None,
         }
     }
@@ -1214,12 +1758,48 @@ impl Analyzer {
         method_name: &str,
         key_expr: &Expr,
     ) -> Option<ConstVal> {
+        if let Some(&fid) = self.fn_type_origin.get(&owner_ty) {
+            let attrs = self
+                .param_tags
+                .get(&(fid, field_idx as usize))
+                .cloned()
+                .unwrap_or_default();
+            return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
+        }
         let unw = self.types.unwrap_distinct(owner_ty);
+        if (field_idx & 0x8000_0000) == 0
+            && let Some(dm) = self
+                .struct_direct_members
+                .get(&unw)
+                .and_then(|v| v.get(field_idx as usize))
+        {
+            let attrs = dm.tags.clone();
+            return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
+        }
+        let flat = (field_idx & 0x7FFF_FFFF) as usize;
         let attrs = self
             .field_tags
-            .get(&(unw, field_idx as usize))
-            .or_else(|| self.field_tags.get(&(owner_ty, field_idx as usize)))
+            .get(&(unw, flat))
+            .or_else(|| self.field_tags.get(&(owner_ty, flat)))
             .cloned()
+            .unwrap_or_default();
+        self.eval_attrs_tag_query(&attrs, method_name, key_expr)
+    }
+
+    pub(crate) fn eval_type_tag_query(
+        &mut self,
+        tid: TypeId,
+        method_name: &str,
+        key_expr: &Expr,
+    ) -> Option<ConstVal> {
+        let attrs = self
+            .type_tags
+            .get(&tid)
+            .cloned()
+            .or_else(|| {
+                let fid = self.fn_type_origin.get(&tid)?;
+                self.fn_tags.get(fid).cloned()
+            })
             .unwrap_or_default();
         self.eval_attrs_tag_query(&attrs, method_name, key_expr)
     }
@@ -1234,18 +1814,50 @@ impl Analyzer {
         self.eval_attrs_tag_query(&attrs, method_name, key_expr)
     }
 
-    fn eval_expr_tag_query(
+    pub(crate) fn eval_expr_tag_query(
         &mut self,
         base: &Expr,
         method_name: &str,
         key_expr: &Expr,
     ) -> Option<ConstVal> {
+        if let ExprKind::Call { callee, args, .. } = &base.kind
+            && let ExprKind::Ident(ref cname) = callee.kind
+            && cname == "$reflect"
+            && args.len() == 1
+        {
+            return self.eval_expr_tag_query(&args[0].value, method_name, key_expr);
+        }
+        if let ExprKind::CtEval(inner) = &base.kind
+            && let Some(s) = self.eval_const_str_name(inner)
+        {
+            let synth = if s.contains("::") {
+                Expr {
+                    kind: ExprKind::Path {
+                        segments: s.split("::").map(String::from).collect(),
+                        generic_args: Vec::new(),
+                    },
+                    span: base.span,
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Ident(s),
+                    span: base.span,
+                }
+            };
+            return self.eval_expr_tag_query(&synth, method_name, key_expr);
+        }
+        let err_mark = self.errors.len();
+        let maybe_member = self.eval_const_expr(base);
+        self.errors.truncate(err_mark);
         if let Some(ConstVal::Member {
             owner_ty,
             field_idx,
-        }) = self.eval_const_expr(base)
+        }) = maybe_member
         {
             return self.eval_field_tag_query(owner_ty, field_idx, method_name, key_expr);
+        }
+        if let Some(tid) = self.try_resolve_expr_as_type_id(base) {
+            return self.eval_type_tag_query(tid, method_name, key_expr);
         }
         if let ExprKind::Ident(n) = &base.kind
             && n.starts_with('#')
@@ -1261,14 +1873,42 @@ impl Analyzer {
         }
         match &base.kind {
             ExprKind::Ident(n) => {
-                let fid = self.lookup_fn_in_scope(n)?;
-                self.eval_fn_tag_query(fid, method_name, key_expr)
+                if let Some((super::ScopeBinding::Local(lid), _)) = self.lookup_scope(n) {
+                    let attrs = self.local_tags.get(&lid).cloned().unwrap_or_default();
+                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
+                }
+                if let Some(gid) = self.lookup_global_in_scope(n) {
+                    let attrs = self.global_tags.get(&gid).cloned().unwrap_or_default();
+                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
+                }
+                if let Some(fid) = self.lookup_fn_in_scope(n) {
+                    return self.eval_fn_tag_query(fid, method_name, key_expr);
+                }
+                if let Some((mmod, mdecl)) = self.resolve_macro_callee(base, base.span) {
+                    let saved = core::mem::replace(&mut self.cur_mod, mmod);
+                    let res = self.eval_attrs_tag_query(&mdecl.attrs, method_name, key_expr);
+                    self.cur_mod = saved;
+                    return res;
+                }
+                None
             }
             ExprKind::Path { segments, .. } if segments.len() >= 2 => {
                 let prefix = segments[..segments.len() - 1].join("::");
                 let leaf = segments.last()?;
-                let (_, fid) = self.lookup_fn_qualified_with_mod(&prefix, leaf)?;
-                self.eval_fn_tag_query(fid, method_name, key_expr)
+                if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
+                    let attrs = self.global_tags.get(&gid).cloned().unwrap_or_default();
+                    return self.eval_attrs_tag_query(&attrs, method_name, key_expr);
+                }
+                if let Some((_, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
+                    return self.eval_fn_tag_query(fid, method_name, key_expr);
+                }
+                if let Some((mmod, mdecl)) = self.resolve_macro_callee(base, base.span) {
+                    let saved = core::mem::replace(&mut self.cur_mod, mmod);
+                    let res = self.eval_attrs_tag_query(&mdecl.attrs, method_name, key_expr);
+                    self.cur_mod = saved;
+                    return res;
+                }
+                None
             }
             ExprKind::Lambda { attrs, .. } => {
                 self.eval_attrs_tag_query(attrs, method_name, key_expr)
@@ -1277,17 +1917,85 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn eval_type_prop_const(&self, tid: TypeId, prop: &str) -> Option<ConstVal> {
+    pub(crate) fn canonical_type_qname(&self, tid: TypeId) -> String {
+        let full = self.types.type_name(tid);
+        if let Some((mod_part, short)) = full.rsplit_once("::")
+            && let Some((origin_mod, _)) = self.generic_inst_origin.get(mod_part)
+            && let Some(gargs) = self.generic_inst_args.get(mod_part)
+        {
+            let mut arg_strs = Vec::with_capacity(gargs.len());
+            for ga in gargs {
+                match ga {
+                    ConstVal::Typeid(raw) => {
+                        let s = self
+                            .find_type_by_stable_id(*raw)
+                            .map(|gt| self.canonical_type_short_name(gt))
+                            .unwrap_or_else(|| String::from("void"));
+                        arg_strs.push(s);
+                    }
+                    ConstVal::Int(n) => arg_strs.push(format!("{n}")),
+                    ConstVal::Uint(n) => arg_strs.push(format!("{n}")),
+                    ConstVal::Bool(b) => arg_strs.push(format!("{b}")),
+                    ConstVal::String(b) => {
+                        arg_strs.push(String::from_utf8_lossy(b).into_owned());
+                    }
+                    _ => arg_strs.push(String::from("?")),
+                }
+            }
+            let (head, tail) = match short.find('.') {
+                Some(pos) => (&short[..pos], &short[pos..]),
+                None => (short, ""),
+            };
+            return format!("{origin_mod}::{head}{{{}}}{tail}", arg_strs.join(", "));
+        }
+        full
+    }
+
+    pub(crate) fn canonical_type_short_name(&self, tid: TypeId) -> String {
+        let q = self.canonical_type_qname(tid);
+        String::from(q.rsplit("::").next().unwrap_or(&q))
+    }
+
+    pub(crate) fn canonical_type_cname(&self, tid: TypeId) -> String {
+        if tid == TypeId::STRING {
+            return String::from("String");
+        }
+        let q = self.canonical_type_qname(tid);
+        if let Some(rest) = q.strip_prefix("std::core::builtin::") {
+            return String::from(rest);
+        }
+        q.replace("::", ".")
+    }
+
+    pub(crate) fn eval_type_prop_const(&mut self, tid: TypeId, prop: &str) -> Option<ConstVal> {
         let unw = self.types.unwrap_distinct(tid);
         match prop {
             "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
             "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
             "typeid" | "type" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
+            "param_struct" => {
+                let stid = self.get_or_build_param_struct_for_type(tid)?;
+                Some(ConstVal::Typeid(self.types.stable_typeid(stid)))
+            }
+            "tags" => {
+                let attrs = self
+                    .type_tags
+                    .get(&tid)
+                    .cloned()
+                    .or_else(|| {
+                        let fid = self.fn_type_origin.get(&tid)?;
+                        self.fn_tags.get(fid).cloned()
+                    })
+                    .unwrap_or_default();
+                Some(self.collect_tag_keys(&attrs))
+            }
             "params" => match &self.types.get(unw).kind {
                 TypeKind::FnPtr { params, .. } => Some(ConstVal::List(
-                    params
-                        .iter()
-                        .map(|&p| ConstVal::Typeid(self.types.stable_typeid(p)))
+                    (0..params.len())
+                        .map(|i| ConstVal::Member {
+                            owner_ty: tid,
+                            field_idx: i as u32,
+                        })
                         .collect(),
                 )),
                 _ => None,
@@ -1340,16 +2048,30 @@ impl Analyzer {
                 _ => None,
             },
             "members" => match &self.types.get(unw).kind {
-                TypeKind::Struct(sl) => Some(ConstVal::List(
-                    (0..sl.fields.len())
+                TypeKind::Struct(sl) => {
+                    let count = self
+                        .struct_direct_members
+                        .get(&unw)
+                        .map_or(sl.fields.len(), Vec::len);
+                    Some(ConstVal::List(
+                        (0..count)
+                            .map(|i| ConstVal::Member {
+                                owner_ty: unw,
+                                field_idx: i as u32,
+                            })
+                            .collect(),
+                    ))
+                }
+                TypeKind::Bitstruct(bl) => Some(ConstVal::List(
+                    (0..bl.fields.len())
                         .map(|i| ConstVal::Member {
                             owner_ty: unw,
                             field_idx: i as u32,
                         })
                         .collect(),
                 )),
-                TypeKind::Bitstruct(bl) => Some(ConstVal::List(
-                    (0..bl.fields.len())
+                TypeKind::Enum(el) => Some(ConstVal::List(
+                    (0..el.assoc_fields.len())
                         .map(|i| ConstVal::Member {
                             owner_ty: unw,
                             field_idx: i as u32,
@@ -1375,11 +2097,31 @@ impl Analyzer {
                 TypeKind::Float { .. } => Some(ConstVal::Float(f64::NAN)),
                 _ => None,
             },
-            "qname" => Some(ConstVal::String(self.types.type_name(tid).into_bytes())),
-            "name" => {
+            "qname" => Some(ConstVal::String(
+                self.canonical_type_qname(tid).into_bytes(),
+            )),
+            "name" => Some(ConstVal::String(
+                self.canonical_type_short_name(tid).into_bytes(),
+            )),
+            "cname" => Some(ConstVal::String(
+                self.canonical_type_cname(tid).into_bytes(),
+            )),
+            "is_anonymous" => Some(ConstVal::Bool(self.anon_sub_types.contains(&unw))),
+            "is_nested" => Some(ConstVal::Bool(false)),
+            "generic_args" => {
                 let full = self.types.type_name(tid);
-                let short = full.rsplit("::").next().unwrap_or(&full);
-                Some(ConstVal::String(short.as_bytes().to_vec()))
+                let (mod_part, _) = full.rsplit_once("::")?;
+                let args = self.generic_inst_args.get(mod_part)?;
+                Some(ConstVal::List(args.clone()))
+            }
+            "generic_qname" => {
+                let full = self.types.type_name(tid);
+                let (mod_part, short) = full.rsplit_once("::")?;
+                let (origin_mod, _) = self.generic_inst_origin.get(mod_part)?;
+                let head = short.split('.').next().unwrap_or(short);
+                Some(ConstVal::String(
+                    format!("{origin_mod}::{head}").into_bytes(),
+                ))
             }
             "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
             "is_generic" => Some(ConstVal::Bool(self.type_is_generic_of(tid, None))),
@@ -1395,7 +2137,7 @@ impl Analyzer {
                         }
                     }
                 }
-                None
+                self.resolve_type_member_const(tid, prop)
             }
         }
     }
@@ -1853,7 +2595,7 @@ impl Analyzer {
                     return match &self.types.get(unw).kind {
                         TypeKind::FnPtr { params, .. } => (0..params.len())
                             .map(|i| ConstVal::Member {
-                                owner_ty: unw,
+                                owner_ty: tid,
                                 field_idx: i as u32,
                             })
                             .collect(),
@@ -1862,13 +2604,25 @@ impl Analyzer {
                 }
                 if prop == "members" {
                     return match &self.types.get(unw).kind {
-                        TypeKind::Struct(sl) => (0..sl.fields.len())
+                        TypeKind::Struct(sl) => {
+                            let count = self
+                                .struct_direct_members
+                                .get(&unw)
+                                .map_or(sl.fields.len(), Vec::len);
+                            (0..count)
+                                .map(|i| ConstVal::Member {
+                                    owner_ty: unw,
+                                    field_idx: i as u32,
+                                })
+                                .collect()
+                        }
+                        TypeKind::Bitstruct(bl) => (0..bl.fields.len())
                             .map(|i| ConstVal::Member {
                                 owner_ty: unw,
                                 field_idx: i as u32,
                             })
                             .collect(),
-                        TypeKind::Bitstruct(bl) => (0..bl.fields.len())
+                        TypeKind::Enum(el) => (0..el.assoc_fields.len())
                             .map(|i| ConstVal::Member {
                                 owner_ty: unw,
                                 field_idx: i as u32,
@@ -1962,6 +2716,7 @@ impl Analyzer {
                     && let crate::c3c::ast::TypeExprKind::Named { path, generic_args } = &ty.kind
                     && generic_args.is_empty()
                     && path.len() == 1
+                    && path[0].starts_with('$')
                 {
                     let tid = self.resolve_type_or_expr_type(rhs);
                     self.ct_type_env.insert(path[0].clone(), tid);
@@ -1975,63 +2730,115 @@ impl Analyzer {
                     && let ExprKind::Ident(name) = &base.kind
                     && let Some(idx_raw) = self.eval_const_int(index)
                     && let Some(rv) = self.eval_const_expr(rhs)
-                    && let Some(ConstVal::List(mut items)) = self.ct_var_env.get(name).cloned()
                 {
-                    let len = items.len() as i128;
-                    let idx = if *from_end { len - idx_raw } else { idx_raw };
-                    if idx >= 0 && (idx as usize) < items.len() {
-                        let slot = idx as usize;
-                        if *op == AssignOp::Assign {
-                            items[slot] = rv;
-                        } else {
-                            let bin = match op {
-                                AssignOp::AddAssign => BinaryOp::Add,
-                                AssignOp::SubAssign => BinaryOp::Sub,
-                                AssignOp::MulAssign => BinaryOp::Mul,
-                                AssignOp::DivAssign => BinaryOp::Div,
-                                AssignOp::ModAssign => BinaryOp::Mod,
-                                AssignOp::ShlAssign => BinaryOp::Shl,
-                                AssignOp::ShrAssign => BinaryOp::Shr,
-                                AssignOp::BitAndAssign => BinaryOp::BitAnd,
-                                AssignOp::BitOrAssign => BinaryOp::BitOr,
-                                AssignOp::BitXorAssign => BinaryOp::BitXor,
-                                AssignOp::CtConcatEq => BinaryOp::CtConcat,
-                                AssignOp::Assign => unreachable!(),
+                    if let Some(ConstVal::List(mut items)) = self.ct_var_env.get(name).cloned() {
+                        let len = items.len() as i128;
+                        let idx = if *from_end { len - idx_raw } else { idx_raw };
+                        if idx >= 0 && (idx as usize) < items.len() {
+                            let slot = idx as usize;
+                            if *op == AssignOp::Assign {
+                                items[slot] = rv;
+                            } else {
+                                let bin = assign_op_to_bin(*op);
+                                if let Some(nv) = eval_const_binop(bin, items[slot].clone(), rv) {
+                                    items[slot] = nv;
+                                }
+                            }
+                            self.ct_var_env.insert(name.clone(), ConstVal::List(items));
+                        }
+                        return;
+                    }
+                    if let Some(cur) = self.ct_var_env.get(name).cloned()
+                        && matches!(cur, ConstVal::String(_) | ConstVal::Bytes(_))
+                    {
+                        let is_str = matches!(cur, ConstVal::String(_));
+                        let mut bytes = match cur {
+                            ConstVal::String(b) | ConstVal::Bytes(b) => b,
+                            _ => unreachable!(),
+                        };
+                        let elem_ty = self
+                            .ct_var_types
+                            .get(name)
+                            .copied()
+                            .and_then(|t| {
+                                self.types
+                                    .array_info(t)
+                                    .map(|(e, _)| e)
+                                    .or_else(|| self.types.vector_info(t).map(|(e, _)| e))
+                                    .or_else(|| self.types.slice_elem(t))
+                            })
+                            .unwrap_or(TypeId::CHAR);
+                        let esz = self.types.size_of(elem_ty).max(1) as usize;
+                        let len = (bytes.len() / esz) as i128;
+                        let idx = if *from_end { len - idx_raw } else { idx_raw };
+                        if idx >= 0 && (idx as usize) < (len as usize) {
+                            let slot = idx as usize;
+                            let next_val = if *op == AssignOp::Assign {
+                                Some(rv)
+                            } else if let Some(old_v) =
+                                self.decode_const_elem(&bytes, slot, elem_ty)
+                            {
+                                eval_const_binop(assign_op_to_bin(*op), old_v, rv)
+                            } else {
+                                None
                             };
-                            if let Some(nv) = eval_const_binop(bin, items[slot].clone(), rv) {
-                                items[slot] = nv;
+                            if let Some(nv) = next_val
+                                && let Some(casted) = self.cast_const_val(nv, elem_ty)
+                                && let Some(enc) = self.serialize_const_bytes(&casted, elem_ty)
+                                && enc.len() == esz
+                            {
+                                bytes[slot * esz..(slot + 1) * esz].copy_from_slice(&enc);
+                                let wrapped = if is_str {
+                                    ConstVal::String(bytes)
+                                } else {
+                                    ConstVal::Bytes(bytes)
+                                };
+                                self.ct_var_env.insert(name.clone(), wrapped);
                             }
                         }
-                        self.ct_var_env.insert(name.clone(), ConstVal::List(items));
+                        return;
                     }
-                    return;
                 }
                 if let ExprKind::Ident(name) = &lhs.kind
                     && let Some((rty, rv)) = self.eval_const_typed(rhs)
                 {
                     if *op == AssignOp::Assign {
-                        self.ct_var_env.insert(name.clone(), rv);
-                        if self.ct_untyped_vars.contains(name)
+                        if let ConstVal::List(ref items) = rv
+                            && !self.ct_untyped_vars.contains(name)
+                            && let Some(&old_ty) = self.ct_var_types.get(name)
+                            && let Some((elem_ty, _)) = self.types.array_info(old_ty)
+                        {
+                            let new_ty = self.types.make_array(elem_ty, items.len() as u64);
+                            self.ct_var_types.insert(name.clone(), new_ty);
+                        } else if let ConstVal::Bytes(ref bytes) = rv
+                            && !self.ct_untyped_vars.contains(name)
+                            && let Some(&old_ty) = self.ct_var_types.get(name)
+                            && let Some((elem_ty, _)) = self.types.array_info(old_ty)
+                        {
+                            let esz = self.types.size_of(elem_ty).max(1);
+                            let new_ty = self.types.make_array(elem_ty, bytes.len() as u64 / esz);
+                            self.ct_var_types.insert(name.clone(), new_ty);
+                        } else if self.ct_untyped_vars.contains(name)
                             || !self.ct_var_types.contains_key(name)
                         {
                             self.ct_var_types.insert(name.clone(), rty);
                         }
+                        self.ct_var_env.insert(name.clone(), rv);
                     } else if let Some(lv) = self.ct_var_env.get(name).cloned() {
-                        let bin = match op {
-                            AssignOp::AddAssign => BinaryOp::Add,
-                            AssignOp::SubAssign => BinaryOp::Sub,
-                            AssignOp::MulAssign => BinaryOp::Mul,
-                            AssignOp::DivAssign => BinaryOp::Div,
-                            AssignOp::ModAssign => BinaryOp::Mod,
-                            AssignOp::ShlAssign => BinaryOp::Shl,
-                            AssignOp::ShrAssign => BinaryOp::Shr,
-                            AssignOp::BitAndAssign => BinaryOp::BitAnd,
-                            AssignOp::BitOrAssign => BinaryOp::BitOr,
-                            AssignOp::BitXorAssign => BinaryOp::BitXor,
-                            AssignOp::CtConcatEq => BinaryOp::CtConcat,
-                            AssignOp::Assign => unreachable!(),
+                        let lty = self
+                            .ct_var_types
+                            .get(name)
+                            .copied()
+                            .unwrap_or_else(|| self.const_default_type(&lv));
+                        let nv_opt = if *op == AssignOp::CtConcatEq {
+                            self.eval_const_ct_concat_vals(lty, lv, rty, rv)
+                        } else {
+                            eval_const_binop(assign_op_to_bin(*op), lv, rv).map(|v| (lty, v))
                         };
-                        if let Some(nv) = eval_const_binop(bin, lv, rv) {
+                        if let Some((new_ty, nv)) = nv_opt {
+                            if *op == AssignOp::CtConcatEq {
+                                self.ct_var_types.insert(name.clone(), new_ty);
+                            }
                             self.ct_var_env.insert(name.clone(), nv);
                         }
                     }
@@ -2084,8 +2891,23 @@ impl Analyzer {
                             TypeId::INT
                         } else if *v <= i64::MAX as u128 {
                             TypeId::LONG
+                        } else if *v <= i128::MAX as u128 {
+                            TypeId::INT128
+                        } else {
+                            TypeId::UINT128
+                        }
+                    }
+                    IntSuffix::NonDecimal => {
+                        if *v <= i32::MAX as u128 {
+                            TypeId::INT
+                        } else if *v <= u32::MAX as u128 {
+                            TypeId::UINT
+                        } else if *v <= i64::MAX as u128 {
+                            TypeId::LONG
                         } else if *v <= u64::MAX as u128 {
                             TypeId::ULONG
+                        } else if *v <= i128::MAX as u128 {
+                            TypeId::INT128
                         } else {
                             TypeId::UINT128
                         }
@@ -2146,11 +2968,88 @@ impl Analyzer {
                 let v = self.eval_const_expr(expr)?;
                 Some((self.const_default_type(&v), v))
             }
-            ExprKind::Path { segments, .. } if segments.len() >= 2 => {
-                let mod_prefix = segments[..segments.len() - 1].join("::");
-                let leaf = segments.last().unwrap();
-                if let Some((ty, cv)) = self.lookup_const_qualified(&mod_prefix, leaf) {
+            ExprKind::Binary {
+                op: BinaryOp::CtConcat,
+                lhs,
+                rhs,
+            } => self.eval_const_ct_concat(lhs, rhs),
+            ExprKind::Unary {
+                op: op @ (UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot | UnaryOp::LogNot),
+                expr: sub,
+            } => {
+                if *op == UnaryOp::Neg
+                    && let ExprKind::IntLit(
+                        v,
+                        crate::c3c::token::IntSuffix::None
+                        | crate::c3c::token::IntSuffix::NonDecimal,
+                    ) = &sub.kind
+                    && *v <= (1u128 << 127)
+                {
+                    let ty = if *v <= 0x8000_0000 {
+                        TypeId::INT
+                    } else if *v <= 0x8000_0000_0000_0000 {
+                        TypeId::LONG
+                    } else {
+                        TypeId::INT128
+                    };
+                    let neg = (*v).wrapping_neg() as i128;
+                    return Some((ty, ConstVal::Int(neg)));
+                }
+                let (sub_ty, sv) = self.eval_const_typed(sub)?;
+                if *op == UnaryOp::LogNot {
+                    return Some((TypeId::BOOL, ConstVal::Bool(!super::const_is_truthy(&sv))));
+                }
+                let u = self.types.underlying_repr(sub_ty);
+                if let Some((bits, _)) = self.types.int_info(u) {
+                    let res_ty = if bits < 32 { TypeId::INT } else { sub_ty };
+                    let raw = match op {
+                        UnaryOp::Pos => Some(sv),
+                        UnaryOp::Neg => match sv {
+                            ConstVal::Int(n) => Some(ConstVal::Int(n.wrapping_neg())),
+                            ConstVal::Uint(n) => Some(ConstVal::Uint(n.wrapping_neg())),
+                            _ => None,
+                        },
+                        UnaryOp::BitNot => match sv {
+                            ConstVal::Int(n) => Some(ConstVal::Int(!n)),
+                            ConstVal::Uint(n) => Some(ConstVal::Uint(!n)),
+                            _ => None,
+                        },
+                        _ => None,
+                    }?;
+                    let masked = self.cast_const_val(raw.clone(), res_ty).unwrap_or(raw);
+                    return Some((res_ty, masked));
+                }
+                let v = self.eval_const_expr(expr)?;
+                Some((self.const_default_type(&v), v))
+            }
+            ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                expr: sub,
+            } => {
+                if let Some(cv) = self.eval_const_addr_of_symbol(sub) {
+                    let ty = match cv {
+                        ConstVal::GlobalAddr { gid, .. } => {
+                            let gty = self.globals[gid as usize].ty;
+                            self.types.make_ptr(gty)
+                        }
+                        ConstVal::Fn(fid) => self.wrap_fn_typeof_tid(crate::c3c::hir::FnId(fid)),
+                        _ => TypeId::VOID_PTR,
+                    };
                     return Some((ty, cv));
+                }
+                let v = self.eval_const_expr(expr)?;
+                Some((self.const_default_type(&v), v))
+            }
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => {
+                if generic_args.is_empty() && segments.len() >= 2 {
+                    let mod_prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if let Some((ty, cv)) = self.lookup_const_qualified(&mod_prefix, leaf) {
+                        return Some((ty, cv));
+                    }
                 }
                 let v = self.eval_const_expr(expr)?;
                 Some((self.const_default_type(&v), v))
@@ -2208,7 +3107,9 @@ impl Analyzer {
                 Some((self.const_default_type(&v), v))
             }
             ExprKind::Call { callee, .. } => {
+                self.last_ct_ret_ty = None;
                 let cv = self.eval_const_expr(expr)?;
+                let inferred_ret = self.last_ct_ret_ty.take();
                 if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, expr.span)
                     && let Some(ref ret_te) = mdecl.ret
                 {
@@ -2225,7 +3126,36 @@ impl Analyzer {
                     self.cur_mod = saved;
                     return Some((rty, cv));
                 }
-                Some((self.const_default_type(&cv), cv))
+                let rty = inferred_ret.unwrap_or_else(|| self.const_default_type(&cv));
+                Some((rty, cv))
+            }
+            ExprKind::Slice { base, .. } => {
+                let (bty, _) = self.eval_const_typed(base)?;
+                let cv = self.eval_const_expr(expr)?;
+                let bu = self.types.unwrap_distinct(bty);
+                let elem = self
+                    .types
+                    .array_info(bu)
+                    .map(|(e, _)| e)
+                    .or_else(|| self.types.vector_info(bu).map(|(e, _)| e))
+                    .or_else(|| self.types.slice_elem(bu));
+                let rty = elem
+                    .map(|e| self.types.make_slice(e))
+                    .unwrap_or_else(|| self.const_default_type(&cv));
+                Some((rty, cv))
+            }
+            ExprKind::Index { base, .. } => {
+                let (bty, _) = self.eval_const_typed(base)?;
+                let cv = self.eval_const_expr(expr)?;
+                let bu = self.types.unwrap_distinct(bty);
+                let elem = self
+                    .types
+                    .array_info(bu)
+                    .map(|(e, _)| e)
+                    .or_else(|| self.types.vector_info(bu).map(|(e, _)| e))
+                    .or_else(|| self.types.slice_elem(bu));
+                let rty = elem.unwrap_or_else(|| self.const_default_type(&cv));
+                Some((rty, cv))
             }
             ExprKind::StringLit(b) => Some((TypeId::STRING, ConstVal::String(b.clone()))),
             ExprKind::BytesLit(b) => {
@@ -2447,6 +3377,36 @@ impl Analyzer {
                 };
                 Some(ConstVal::Float(f))
             }
+            TypeKind::Array { elem, len } => match v {
+                ConstVal::String(b) | ConstVal::Bytes(b)
+                    if self.types.size_of(elem) == 1 && b.len() <= len as usize =>
+                {
+                    let mut out = alloc::vec![0u8; len as usize];
+                    out[..b.len()].copy_from_slice(&b);
+                    Some(ConstVal::Bytes(out))
+                }
+                ConstVal::List(items) if items.len() == len as usize => {
+                    let esz = self.types.size_of(elem) as usize;
+                    let mut out = Vec::with_capacity((len as usize).saturating_mul(esz));
+                    let mut all_bytes = true;
+                    for item in &items {
+                        if let Some(conv) = self.cast_const_val(item.clone(), elem)
+                            && let Some(enc) = self.serialize_const_bytes(&conv, elem)
+                        {
+                            out.extend_from_slice(&enc);
+                        } else {
+                            all_bytes = false;
+                            break;
+                        }
+                    }
+                    if all_bytes {
+                        Some(ConstVal::Bytes(out))
+                    } else {
+                        Some(ConstVal::List(items))
+                    }
+                }
+                _ => Some(v),
+            },
             _ => Some(v),
         }
     }
@@ -2480,12 +3440,56 @@ impl Analyzer {
             ConstVal::List(_)
             | ConstVal::GlobalAddr { .. }
             | ConstVal::GlobalSlice { .. }
-            | ConstVal::GlobalValue(_) => TypeId::VOID_PTR,
+            | ConstVal::GlobalValue(_)
+            | ConstVal::Fn(_) => TypeId::VOID_PTR,
             ConstVal::Member { .. } => TypeId::INT,
         }
     }
 
     pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        if let ExprKind::CtEval(inner) = &arg.kind
+            && let Some(s) = self.eval_const_str_name(inner)
+        {
+            let synth = if s.contains("::") {
+                Expr {
+                    kind: ExprKind::Path {
+                        segments: s.split("::").map(String::from).collect(),
+                        generic_args: Vec::new(),
+                    },
+                    span: arg.span,
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Ident(s),
+                    span: arg.span,
+                }
+            };
+            return self.eval_reflect_prop(&synth, prop);
+        }
+        let err_mark = self.errors.len();
+        let maybe_member = self.eval_const_expr(arg);
+        let member_ok = self.errors.len() == err_mark;
+        self.errors.truncate(err_mark);
+        if member_ok
+            && let Some(ConstVal::Member {
+                owner_ty,
+                field_idx,
+            }) = maybe_member
+        {
+            if let Some(v) = self.eval_member_prop(owner_ty, field_idx, prop) {
+                return Some(v);
+            }
+            if let Some(ConstVal::Typeid(raw)) = self.eval_member_prop(owner_ty, field_idx, "type")
+                && let Some(fty) = self.find_type_by_stable_id(raw)
+            {
+                return self.eval_type_prop_const(fty, prop);
+            }
+        }
+        if matches!(prop, "name" | "nameof" | "qname" | "cname")
+            && let Some(sym_res) = self.eval_reflect_symbol_name(arg, prop)
+        {
+            return sym_res;
+        }
         let field_lookup = match &arg.kind {
             ExprKind::Field { base, name } => {
                 let err_mark = self.errors.len();
@@ -2508,7 +3512,7 @@ impl Analyzer {
                     "offset" => return Some(ConstVal::Uint(u128::from(offset))),
                     "name" | "nameof" => return Some(ConstVal::String(name.as_bytes().to_vec())),
                     "qname" => {
-                        let q = format!("{}.{}", self.types.type_name(owner), name);
+                        let q = format!("{}.{}", self.canonical_type_qname(owner), name);
                         return Some(ConstVal::String(q.into_bytes()));
                     }
                     "size" | "sizeof" => {
@@ -2524,6 +3528,13 @@ impl Analyzer {
             }
         }
         match prop {
+            "param_struct" => {
+                let err_mark = self.errors.len();
+                let tid = self.resolve_typeof_preserving_fn(arg);
+                self.errors.truncate(err_mark);
+                let stid = self.get_or_build_param_struct_for_type(tid)?;
+                Some(ConstVal::Typeid(self.types.stable_typeid(stid)))
+            }
             "is_const" => {
                 let err_mark = self.errors.len();
                 let ok = self.eval_const_expr(arg).is_some() && self.errors.len() == err_mark;
@@ -2536,10 +3547,8 @@ impl Analyzer {
                 self.errors.truncate(err_mark);
                 Some(ConstVal::Bool(self.types.is_optional(tid)))
             }
-            "qname" | "name" => {
-                let err_mark = self.errors.len();
-                let tid = self.resolve_type_or_expr_type(arg);
-                self.errors.truncate(err_mark);
+            "qname" | "name" | "cname" => {
+                let tid = self.try_resolve_expr_as_type_id(arg)?;
                 self.eval_type_prop_const(tid, prop)
             }
             _ => {
@@ -2553,6 +3562,136 @@ impl Analyzer {
                 };
                 self.eval_type_prop_const(tid, prop)
             }
+        }
+    }
+
+    /// Returns `Some(Some(val))` for matched symbol property, `Some(None)` when the property does
+    /// not exist on that symbol kind (e.g. `cname` on a local), or `None` if `arg` is not a symbol.
+    fn eval_reflect_symbol_name(&mut self, arg: &Expr, prop: &str) -> Option<Option<ConstVal>> {
+        match &arg.kind {
+            ExprKind::Ident(name) => {
+                if name.starts_with('#')
+                    && let Some(binding) = self
+                        .macro_expr_frames
+                        .iter()
+                        .rev()
+                        .find_map(|f| f.get(name))
+                        .and_then(|o| o.as_ref())
+                        .cloned()
+                {
+                    return self.with_macro_binding_context(&binding, |this| {
+                        this.eval_reflect_symbol_name(&binding.expr, prop)
+                    });
+                }
+                if self.ct_type_env.contains_key(name)
+                    || self.generic_type_env.contains_key(name)
+                    || self.lookup_type_in_scope(name).is_some()
+                {
+                    return None;
+                }
+                if let Some((binding, _)) = self.lookup_scope(name) {
+                    return match binding {
+                        super::ScopeBinding::Local(lid) => {
+                            let lname = self.cur_locals[lid.0 as usize].name.clone();
+                            match prop {
+                                "name" | "nameof" | "qname" => {
+                                    Some(Some(ConstVal::String(lname.into_bytes())))
+                                }
+                                "cname" => Some(None),
+                                _ => None,
+                            }
+                        }
+                        super::ScopeBinding::StaticGlobal(gid) => {
+                            let g = &self.globals[gid.0 as usize];
+                            match prop {
+                                "name" | "nameof" | "qname" => {
+                                    Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
+                                }
+                                "cname" => {
+                                    Some(Some(ConstVal::String(g.link_name.as_bytes().to_vec())))
+                                }
+                                _ => None,
+                            }
+                        }
+                    };
+                }
+                if let Some((gmod, gid)) = self.lookup_global_in_scope_with_mod(name) {
+                    let g = &self.globals[gid.0 as usize];
+                    let cname = if g.is_extern {
+                        g.link_name.clone()
+                    } else {
+                        format!("{}.{}", gmod.replace("::", "."), g.name)
+                    };
+                    return match prop {
+                        "name" | "nameof" => {
+                            Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
+                        }
+                        "qname" => Some(Some(ConstVal::String(
+                            format!("{gmod}::{}", g.name).into_bytes(),
+                        ))),
+                        "cname" => Some(Some(ConstVal::String(cname.into_bytes()))),
+                        _ => None,
+                    };
+                }
+                if let Some((fmod, fid)) = self.lookup_fn_in_scope_with_mod(name) {
+                    let sig = &self.fn_sigs[fid.0 as usize];
+                    let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
+                    let cname = format!("{}.{short}", fmod.replace("::", "."));
+                    return match prop {
+                        "name" | "nameof" => {
+                            Some(Some(ConstVal::String(short.as_bytes().to_vec())))
+                        }
+                        "qname" => Some(Some(ConstVal::String(
+                            format!("{fmod}::{short}").into_bytes(),
+                        ))),
+                        "cname" => Some(Some(ConstVal::String(cname.into_bytes()))),
+                        _ => None,
+                    };
+                }
+                None
+            }
+            ExprKind::Path { segments, .. } if segments.len() >= 2 => {
+                let prefix = segments[..segments.len() - 1].join("::");
+                let leaf = segments.last().unwrap();
+                if self.lookup_type_qualified_with_mod(&prefix, leaf).is_some() {
+                    return None;
+                }
+                if let Some((gmod, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf) {
+                    let g = &self.globals[gid.0 as usize];
+                    let cname = if g.is_extern {
+                        g.link_name.clone()
+                    } else {
+                        format!("{}.{}", gmod.replace("::", "."), g.name)
+                    };
+                    return match prop {
+                        "name" | "nameof" => {
+                            Some(Some(ConstVal::String(g.name.as_bytes().to_vec())))
+                        }
+                        "qname" => Some(Some(ConstVal::String(
+                            format!("{gmod}::{}", g.name).into_bytes(),
+                        ))),
+                        "cname" => Some(Some(ConstVal::String(cname.into_bytes()))),
+                        _ => None,
+                    };
+                }
+                if let Some((fmod, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
+                    let sig = &self.fn_sigs[fid.0 as usize];
+                    let short = sig.name.rsplit("::").next().unwrap_or(&sig.name);
+                    let cname = format!("{}.{short}", fmod.replace("::", "."));
+                    return match prop {
+                        "name" | "nameof" => {
+                            Some(Some(ConstVal::String(short.as_bytes().to_vec())))
+                        }
+                        "qname" => Some(Some(ConstVal::String(
+                            format!("{fmod}::{short}").into_bytes(),
+                        ))),
+                        "cname" => Some(Some(ConstVal::String(cname.into_bytes()))),
+                        _ => None,
+                    };
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -2676,6 +3815,26 @@ impl Analyzer {
     /// Evaluate a constant expression into packed bytes for an aggregate type
     /// (struct, union, array, vector) or scalar `ConstVal` for enum associated
     /// values and static initializers.
+    pub(crate) fn ct_foreach_enum_item_ty(&mut self, iterable: &Expr) -> Option<TypeId> {
+        if let ExprKind::TypeProp { ty, prop } = &iterable.kind
+            && prop == "values"
+        {
+            let etid = self.resolve_type(ty);
+            if let TypeKind::Enum(ref el) = self.types.get(self.types.unwrap_distinct(etid)).kind
+                && (el.is_inline_backing
+                    || (!el.is_constset
+                        && el
+                            .variants
+                            .iter()
+                            .enumerate()
+                            .all(|(i, v)| v.value == i as i128)))
+            {
+                return Some(etid);
+            }
+        }
+        None
+    }
+
     pub(crate) fn eval_const_for_type(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
         if let Some(gmod) = self.generic_inst_mod_of_type(ty) {
             let prev = self.generic_infer_mod.replace(gmod);
@@ -2688,6 +3847,34 @@ impl Analyzer {
 
     fn eval_const_for_type_inner(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
         let ut = self.types.unwrap_distinct(ty);
+        if matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. }) {
+            if let ExprKind::Ident(name) = &expr.kind
+                && name.starts_with('#')
+                && let Some(binding) = self
+                    .macro_expr_frames
+                    .iter()
+                    .rev()
+                    .find_map(|f| f.get(name))
+                    .and_then(|o| o.as_ref())
+                    .cloned()
+            {
+                return self.with_macro_binding_context(&binding, |this| {
+                    this.eval_const_for_type(&binding.expr, ty)
+                });
+            }
+            if let ExprKind::Lambda {
+                ret,
+                params,
+                attrs,
+                body,
+            } = &expr.kind
+            {
+                let te = self.check_lambda(ret.as_ref(), params, attrs, body, Some(ty), expr.span);
+                if let crate::c3c::hir::TypedExprKind::FnRef(fid) = te.kind {
+                    return Some(ConstVal::Fn(fid.0));
+                }
+            }
+        }
         match &expr.kind {
             ExprKind::Ident(name) if matches!(self.types.get(ut).kind, TypeKind::Enum(_)) => {
                 if let Some(ev) = self.lookup_enum_variant_const(ut, name) {
@@ -2791,27 +3978,8 @@ impl Analyzer {
                 op: UnaryOp::AddrOf,
                 expr: sub,
             } => {
-                match &sub.kind {
-                    ExprKind::Ident(name) => {
-                        if let Some(gid) = self.lookup_global_in_scope(name) {
-                            return Some(ConstVal::GlobalAddr {
-                                gid: gid.0,
-                                offset: 0,
-                            });
-                        }
-                    }
-                    ExprKind::Path { segments, .. } if segments.len() >= 2 => {
-                        let prefix = segments[..segments.len() - 1].join("::");
-                        let leaf = segments.last().unwrap();
-                        if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf)
-                        {
-                            return Some(ConstVal::GlobalAddr {
-                                gid: gid.0,
-                                offset: 0,
-                            });
-                        }
-                    }
-                    _ => {}
+                if let Some(cv) = self.eval_const_addr_of_symbol(sub) {
+                    return Some(cv);
                 }
                 let pointee = self.types.ptr_elem(ut)?;
                 let sub_cv = self.eval_const_for_type(sub, pointee)?;
@@ -2914,6 +4082,7 @@ impl Analyzer {
         let kind = match cv {
             ConstVal::String(b) => TypedExprKind::StringLit(b),
             ConstVal::Bytes(b) => TypedExprKind::BytesLit(b),
+            ConstVal::Fn(fid) => TypedExprKind::FnRef(crate::c3c::hir::FnId(fid)),
             ConstVal::List(items) => {
                 if let Some(elem_ty) = self.types.slice_elem(ty)
                     && let Some(gid) = self.alloc_const_slice_backing(&items, elem_ty)
@@ -2948,6 +4117,19 @@ impl Analyzer {
             return Some(self.alloc_static_const_global(
                 ty,
                 crate::c3c::hir::GlobalInit::StringSlice(bytes.clone()),
+            ));
+        }
+        if let ConstVal::Fn(fid) = cv {
+            return Some(self.alloc_static_const_global(
+                ty,
+                crate::c3c::hir::GlobalInit::RuntimeExpr {
+                    expr: crate::c3c::hir::TypedExpr {
+                        kind: crate::c3c::hir::TypedExprKind::FnRef(crate::c3c::hir::FnId(fid)),
+                        ty,
+                        span,
+                    },
+                    locals: Vec::new(),
+                },
             ));
         }
         if matches!(
@@ -3070,6 +4252,18 @@ impl Analyzer {
                 let mut pos = 0usize;
                 for elem in elems {
                     if elem.is_splat {
+                        if let Some((src_ty, src_cv)) = self.eval_const_typed(&elem.value)
+                            && self.types.unwrap_distinct(src_ty) != ty
+                            && let Some((sub_off, _)) = self.find_inline_struct_offset(ty, src_ty)
+                            && let Some(bytes) = self.serialize_const_bytes(&src_cv, src_ty)
+                        {
+                            let o = sub_off as usize;
+                            if o < buf.len() {
+                                let end = (o + bytes.len()).min(buf.len());
+                                buf[o..end].copy_from_slice(&bytes[..end - o]);
+                                continue;
+                            }
+                        }
                         let cv = self.eval_const_for_type(&elem.value, ty)?;
                         let bytes = self.serialize_const_bytes(&cv, ty)?;
                         let end = bytes.len().min(buf.len());
@@ -3123,6 +4317,18 @@ impl Analyzer {
                 let mut pos = 0usize;
                 for elem in elems {
                     if elem.is_splat {
+                        if let Some((src_ty, src_cv)) = self.eval_const_typed(&elem.value)
+                            && self.types.unwrap_distinct(src_ty) != ty
+                            && let Some((sub_off, _)) = self.find_inline_struct_offset(ty, src_ty)
+                            && let Some(bytes) = self.serialize_const_bytes(&src_cv, src_ty)
+                        {
+                            let o = sub_off as usize;
+                            if o < buf.len() {
+                                let end = (o + bytes.len()).min(buf.len());
+                                buf[o..end].copy_from_slice(&bytes[..end - o]);
+                                continue;
+                            }
+                        }
                         let cv = self.eval_const_for_type(&elem.value, ty)?;
                         let bytes = self.serialize_const_bytes(&cv, ty)?;
                         let end = bytes.len().min(buf.len());
@@ -3132,6 +4338,11 @@ impl Analyzer {
                     let (fty, lo, width) = match &elem.designator {
                         Some(crate::c3c::ast::Designator::Field(name)) => {
                             let (_, ft, lo, w) = b.fields.iter().find(|f| &f.0 == name)?;
+                            (*ft, *lo, *w)
+                        }
+                        Some(crate::c3c::ast::Designator::FieldEval(fe)) => {
+                            let name = self.eval_const_str_name(fe)?;
+                            let (_, ft, lo, w) = b.fields.iter().find(|f| f.0 == name)?;
                             (*ft, *lo, *w)
                         }
                         _ => {
@@ -3261,6 +4472,26 @@ impl Analyzer {
                             }
                         } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
                             next_states.push((cur_off + off, fty, bf));
+                        }
+                    }
+                    Designator::FieldEval(fe) => {
+                        if let Some(name) = self.eval_const_str_name(fe) {
+                            if let TypeKind::Bitstruct(ref b) = self.types.get(cur_ty).kind {
+                                if let Some((_, fty, lo, w)) = b.fields.iter().find(|f| f.0 == name)
+                                {
+                                    let bf = crate::c3c::types::BitFieldInfo {
+                                        backing: b.backing,
+                                        bit_lo: *lo,
+                                        bit_width: *w,
+                                        is_bigendian: b.is_bigendian,
+                                    };
+                                    next_states.push((cur_off, *fty, Some(bf)));
+                                }
+                            } else if let Some((off, fty, bf)) =
+                                self.types.lookup_field(cur_ty, &name)
+                            {
+                                next_states.push((cur_off + off, fty, bf));
+                            }
                         }
                     }
                     Designator::Index(ie) => {
@@ -3591,6 +4822,319 @@ impl Analyzer {
             }
         }
         fallback
+    }
+
+    pub(crate) fn eval_const_ct_concat(
+        &mut self,
+        lhs: &Expr,
+        rhs: &Expr,
+    ) -> Option<(TypeId, ConstVal)> {
+        let (lty, lv) = self.eval_ct_concat_operand(lhs)?;
+        let (rty, rv) = self.eval_ct_concat_operand(rhs)?;
+        self.eval_const_ct_concat_vals(lty, lv, rty, rv)
+    }
+
+    fn eval_ct_concat_operand(&mut self, expr: &Expr) -> Option<(TypeId, ConstVal)> {
+        if let ExprKind::TypedInit { ty, elems } = &expr.kind {
+            let target = self.resolve_type(ty);
+            let ut = self.types.unwrap_distinct(target);
+            if let TypeKind::Array { elem, len } = self.types.get(ut).kind
+                && elems
+                    .iter()
+                    .all(|el| el.designator.is_none() && !el.is_splat)
+                && (elems.len() as u64) <= len
+            {
+                let mut items = Vec::with_capacity(len as usize);
+                let mut ok = true;
+                for el in elems {
+                    if let Some(cv) = self
+                        .eval_const_for_type(&el.value, elem)
+                        .or_else(|| self.eval_const_expr(&el.value))
+                    {
+                        items.push(cv);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    while (items.len() as u64) < len {
+                        items.push(ConstVal::Int(0));
+                    }
+                    return Some((target, ConstVal::List(items)));
+                }
+            }
+        }
+        self.eval_const_typed(expr)
+    }
+
+    fn unpack_ct_seq(&self, ty: TypeId, v: &ConstVal) -> Option<(Option<TypeId>, Vec<ConstVal>)> {
+        let unw = self.types.unwrap_distinct(ty);
+        if let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
+            self.types.get(unw).kind
+        {
+            match v {
+                ConstVal::List(items) => return Some((Some(elem), items.clone())),
+                ConstVal::Bytes(b) | ConstVal::String(b) => {
+                    let items: Option<Vec<ConstVal>> = (0..len as usize)
+                        .map(|i| self.decode_const_elem(b, i, elem))
+                        .collect();
+                    return items.map(|it| (Some(elem), it));
+                }
+                _ => {}
+            }
+        }
+        if let TypeKind::Slice(elem) = self.types.get(unw).kind {
+            if unw == TypeId::STRING && matches!(v, ConstVal::String(_)) {
+                return None;
+            }
+            match v {
+                ConstVal::List(items) => return Some((Some(elem), items.clone())),
+                ConstVal::Bytes(b) => {
+                    let esz = self.types.size_of(elem).max(1) as usize;
+                    let count = b.len() / esz;
+                    let items: Option<Vec<ConstVal>> = (0..count)
+                        .map(|i| self.decode_const_elem(b, i, elem))
+                        .collect();
+                    return items.map(|it| (Some(elem), it));
+                }
+                _ => {}
+            }
+        }
+        if let ConstVal::List(items) = v {
+            return Some((None, items.clone()));
+        }
+        None
+    }
+
+    fn const_val_to_byte(v: &ConstVal) -> Option<u8> {
+        match v {
+            ConstVal::Int(n) => Some(*n as u8),
+            ConstVal::Uint(n) => Some(*n as u8),
+            _ => None,
+        }
+    }
+
+    fn eval_const_ct_concat_vals(
+        &mut self,
+        lty: TypeId,
+        lv: ConstVal,
+        rty: TypeId,
+        rv: ConstVal,
+    ) -> Option<(TypeId, ConstVal)> {
+        let lu = self.types.unwrap_distinct(lty);
+        let ru = self.types.unwrap_distinct(rty);
+        // 1. String concatenation (`"hello" +++ " world"`, `"foo" +++ '!'`, `"foo" +++ char[]` / `{55, 57}`).
+        if let ConstVal::String(mut a) = lv.clone()
+            && lu == TypeId::STRING
+            && !matches!(self.types.get(ru).kind, TypeKind::Array { elem, .. } if self.types.unwrap_distinct(elem) == TypeId::STRING)
+        {
+            match &rv {
+                ConstVal::String(b) | ConstVal::Bytes(b) => {
+                    a.extend_from_slice(b);
+                    return Some((TypeId::STRING, ConstVal::String(a)));
+                }
+                ConstVal::Int(c) => {
+                    a.push(*c as u8);
+                    return Some((TypeId::STRING, ConstVal::String(a)));
+                }
+                ConstVal::Uint(c) => {
+                    a.push(*c as u8);
+                    return Some((TypeId::STRING, ConstVal::String(a)));
+                }
+                ConstVal::List(items) => {
+                    let bytes: Option<Vec<u8>> =
+                        items.iter().map(Self::const_val_to_byte).collect();
+                    if let Some(bs) = bytes {
+                        a.extend_from_slice(&bs);
+                        return Some((TypeId::STRING, ConstVal::String(a)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let ConstVal::String(mut b) = rv.clone()
+            && ru == TypeId::STRING
+            && let Some(c) = Self::const_val_to_byte(&lv)
+        {
+            b.insert(0, c);
+            return Some((TypeId::STRING, ConstVal::String(b)));
+        }
+        // 2. Raw byte-array concatenation (`x'403322' +++ "baz"`, `x'40334a' +++ 55`, `$bytes +++ $char_slice`).
+        let lhs_is_byte_arr = matches!(
+            (&lv, &self.types.get(lu).kind),
+            (ConstVal::Bytes(_), TypeKind::Array { elem, .. }) if *elem == TypeId::CHAR
+        );
+        if lhs_is_byte_arr && let ConstVal::Bytes(mut a) = lv.clone() {
+            match &rv {
+                ConstVal::String(b) | ConstVal::Bytes(b) => {
+                    a.extend_from_slice(b);
+                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
+                    return Some((arr_ty, ConstVal::Bytes(a)));
+                }
+                ConstVal::Int(c) => {
+                    a.push(*c as u8);
+                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
+                    return Some((arr_ty, ConstVal::Bytes(a)));
+                }
+                ConstVal::Uint(c) => {
+                    a.push(*c as u8);
+                    let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
+                    return Some((arr_ty, ConstVal::Bytes(a)));
+                }
+                ConstVal::List(items) => {
+                    let bytes: Option<Vec<u8>> =
+                        items.iter().map(Self::const_val_to_byte).collect();
+                    if let Some(bs) = bytes {
+                        a.extend_from_slice(&bs);
+                        let arr_ty = self.types.make_array(TypeId::CHAR, a.len() as u64);
+                        return Some((arr_ty, ConstVal::Bytes(a)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // `(char[2]){1, 2} +++ "foo"` -> `char[5]`.
+        if matches!(self.types.get(lu).kind, TypeKind::Array { elem, .. } if elem == TypeId::CHAR)
+            && ru == TypeId::STRING
+            && let ConstVal::String(ref b) = rv
+            && let Some((_, l_items)) = self.unpack_ct_seq(lty, &lv)
+        {
+            let mut out: Vec<u8> = l_items.iter().filter_map(Self::const_val_to_byte).collect();
+            if out.len() == l_items.len() {
+                out.extend_from_slice(b);
+                let arr_ty = self.types.make_array(TypeId::CHAR, out.len() as u64);
+                return Some((arr_ty, ConstVal::Bytes(out)));
+            }
+        }
+        // 3. Array / Slice / UntypedList sequence concatenation.
+        let l_seq = self.unpack_ct_seq(lty, &lv);
+        let r_seq = self.unpack_ct_seq(rty, &rv);
+        // Check if one side is an element of the other side's sequence first (e.g. `(String[1]){"a"} +++ "b"` or `int[3][3] +++ int[3]`).
+        let lhs_elem = l_seq.as_ref().and_then(|(e, _)| *e);
+        let rhs_elem = r_seq.as_ref().and_then(|(e, _)| *e);
+        let (elem_opt, mut out_items, lhs_is_slice) = match (l_seq, r_seq) {
+            (Some((Some(le), mut li)), _)
+                if self.types.unwrap_distinct(rty) == self.types.unwrap_distinct(le)
+                    || (rhs_elem.is_none()
+                        && !matches!(rv, ConstVal::List(_))
+                        && self.can_implicitly_convert(rty, le)) =>
+            {
+                let conv = self
+                    .cast_const_val(rv, le)
+                    .unwrap_or_else(|| ConstVal::Int(0));
+                li.push(conv);
+                (Some(le), li, self.types.is_slice(lu))
+            }
+            (_, Some((Some(re), mut ri)))
+                if self.types.unwrap_distinct(lty) == self.types.unwrap_distinct(re)
+                    || (lhs_elem.is_none()
+                        && !matches!(lv, ConstVal::List(_))
+                        && self.can_implicitly_convert(lty, re)) =>
+            {
+                let conv = self
+                    .cast_const_val(lv, re)
+                    .unwrap_or_else(|| ConstVal::Int(0));
+                ri.insert(0, conv);
+                (Some(re), ri, self.types.is_slice(ru))
+            }
+            (Some((le, mut li)), Some((re, ri))) => {
+                let target_elem = match (le, re) {
+                    (Some(a), Some(b)) => {
+                        if self.types.unwrap_distinct(a) == self.types.unwrap_distinct(b) {
+                            Some(a)
+                        } else if self.types.size_of(a) == 1
+                            && self.types.size_of(b) == 1
+                            && self.types.is_int(self.types.underlying_repr(a))
+                            && self.types.is_int(self.types.underlying_repr(b))
+                        {
+                            Some(a)
+                        } else {
+                            None
+                        }
+                    }
+                    (Some(a), None) if li.is_empty() && !ri.is_empty() => Some(a),
+                    (None, _) | (_, None) => None,
+                };
+                if let Some(te) = target_elem {
+                    let mut converted_r = Vec::with_capacity(ri.len());
+                    for item in ri {
+                        converted_r.push(self.cast_const_val(item.clone(), te).unwrap_or(item));
+                    }
+                    li.extend(converted_r);
+                    (
+                        Some(te),
+                        li,
+                        self.types.is_slice(lu) || self.types.is_slice(ru),
+                    )
+                } else {
+                    li.extend(ri);
+                    (None, li, false)
+                }
+            }
+            (Some((Some(te), mut li)), None) => {
+                let item = self.cast_const_val(rv.clone(), te).unwrap_or(rv);
+                li.push(item);
+                (Some(te), li, self.types.is_slice(lu))
+            }
+            (None, Some((Some(te), mut ri))) => {
+                let item = self.cast_const_val(lv.clone(), te).unwrap_or(lv);
+                ri.insert(0, item);
+                (Some(te), ri, self.types.is_slice(ru))
+            }
+            (Some((None, mut li)), None) => {
+                li.push(rv);
+                (None, li, false)
+            }
+            (None, Some((None, mut ri))) => {
+                ri.insert(0, lv);
+                (None, ri, false)
+            }
+            _ => return None,
+        };
+        if let Some(elem_ty) = elem_opt {
+            if lhs_is_slice {
+                let sl_ty = self.types.make_slice(elem_ty);
+                return Some((sl_ty, ConstVal::List(out_items)));
+            }
+            let arr_ty = self.types.make_array(elem_ty, out_items.len() as u64);
+            let esz = self.types.size_of(elem_ty) as usize;
+            let mut packed = Vec::with_capacity(out_items.len().saturating_mul(esz));
+            let mut all_bytes = true;
+            for item in &mut out_items {
+                if let Some(conv) = self.cast_const_val(item.clone(), elem_ty) {
+                    *item = conv;
+                }
+                if let Some(enc) = self.serialize_const_bytes(item, elem_ty) {
+                    packed.extend_from_slice(&enc);
+                } else {
+                    all_bytes = false;
+                }
+            }
+            if all_bytes {
+                return Some((arr_ty, ConstVal::Bytes(packed)));
+            }
+            return Some((arr_ty, ConstVal::List(out_items)));
+        }
+        Some((TypeId::VOID_PTR, ConstVal::List(out_items)))
+    }
+}
+
+fn assign_op_to_bin(op: crate::c3c::ast::AssignOp) -> BinaryOp {
+    use crate::c3c::ast::AssignOp;
+    match op {
+        AssignOp::AddAssign => BinaryOp::Add,
+        AssignOp::SubAssign => BinaryOp::Sub,
+        AssignOp::MulAssign => BinaryOp::Mul,
+        AssignOp::DivAssign => BinaryOp::Div,
+        AssignOp::ModAssign => BinaryOp::Mod,
+        AssignOp::ShlAssign => BinaryOp::Shl,
+        AssignOp::ShrAssign => BinaryOp::Shr,
+        AssignOp::BitAndAssign => BinaryOp::BitAnd,
+        AssignOp::BitOrAssign => BinaryOp::BitOr,
+        AssignOp::BitXorAssign => BinaryOp::BitXor,
+        AssignOp::CtConcatEq => BinaryOp::CtConcat,
+        AssignOp::Assign => unreachable!(),
     }
 }
 

@@ -59,6 +59,7 @@ pub enum ConstVal {
     GlobalAddr { gid: u32, offset: i64 },
     GlobalSlice { gid: u32, len: u64 },
     GlobalValue(u32),
+    Fn(u32),
     Member { owner_ty: TypeId, field_idx: u32 },
 }
 
@@ -126,6 +127,7 @@ pub struct InterfaceMethodSig {
 #[derive(Debug, Clone)]
 pub struct InterfaceLayout {
     pub name: String,
+    pub parents: Vec<TypeId>,
     pub methods: Vec<InterfaceMethodSig>,
 }
 
@@ -188,7 +190,9 @@ pub struct TypeTable {
     slice_cache: BTreeMap<TypeId, TypeId>,
     array_cache: BTreeMap<(TypeId, u64), TypeId>,
     vec_cache: BTreeMap<(TypeId, u64), TypeId>,
+    simd_vec_cache: BTreeMap<(TypeId, u64), TypeId>,
     opt_cache: BTreeMap<TypeId, TypeId>,
+    fn_ptr_cache: BTreeMap<(TypeId, Vec<TypeId>, bool), TypeId>,
 }
 
 impl TypeTable {
@@ -200,7 +204,9 @@ impl TypeTable {
             slice_cache: BTreeMap::new(),
             array_cache: BTreeMap::new(),
             vec_cache: BTreeMap::new(),
+            simd_vec_cache: BTreeMap::new(),
             opt_cache: BTreeMap::new(),
+            fn_ptr_cache: BTreeMap::new(),
         };
         t.push_raw(TypeKind::Void, 0, 1); // 0 VOID
         t.push_raw(TypeKind::Bool, 1, 1); // 1 BOOL
@@ -435,6 +441,19 @@ impl TypeTable {
         id
     }
 
+    pub fn make_simd_vector(&mut self, elem: TypeId, len: u64) -> TypeId {
+        if let Some(&id) = self.simd_vec_cache.get(&(elem, len)) {
+            return id;
+        }
+        let esz = self.size_of(elem);
+        let size = esz.saturating_mul(len);
+        let ealign = self.align_of(elem).max(1);
+        let simd_align = size.max(1).next_power_of_two().clamp(ealign, 64);
+        let id = self.push_raw(TypeKind::Vector { elem, len }, size, simd_align);
+        self.simd_vec_cache.insert((elem, len), id);
+        id
+    }
+
     pub fn make_optional(&mut self, inner: TypeId) -> TypeId {
         if self.is_optional(inner) {
             return inner;
@@ -470,6 +489,29 @@ impl TypeTable {
     }
 
     pub fn make_fn_ptr(&mut self, ret: TypeId, params: Vec<TypeId>, variadic: bool) -> TypeId {
+        let key = (ret, params.clone(), variadic);
+        if let Some(&id) = self.fn_ptr_cache.get(&key) {
+            return id;
+        }
+        let id = self.push_raw(
+            TypeKind::FnPtr {
+                ret,
+                params,
+                variadic,
+            },
+            8,
+            8,
+        );
+        self.fn_ptr_cache.insert(key, id);
+        id
+    }
+
+    pub fn make_unique_fn_ptr(
+        &mut self,
+        ret: TypeId,
+        params: Vec<TypeId>,
+        variadic: bool,
+    ) -> TypeId {
         self.push_raw(
             TypeKind::FnPtr {
                 ret,
@@ -586,9 +628,18 @@ impl TypeTable {
                         let esz = self.entries[elem.index()].size;
                         let eal = self.entries[elem.index()].align.max(1);
                         let sz = esz.saturating_mul(len);
-                        if self.entries[idx].size != sz || self.entries[idx].align != eal {
+                        let is_simd = self
+                            .simd_vec_cache
+                            .get(&(elem, len))
+                            .is_some_and(|&sid| sid.index() == idx);
+                        let al = if is_simd {
+                            sz.max(1).next_power_of_two().clamp(eal, 64)
+                        } else {
+                            eal
+                        };
+                        if self.entries[idx].size != sz || self.entries[idx].align != al {
                             self.entries[idx].size = sz;
-                            self.entries[idx].align = eal;
+                            self.entries[idx].align = al;
                             changed = true;
                         }
                     }
@@ -680,6 +731,7 @@ impl TypeTable {
         self.push_raw(
             TypeKind::Interface(InterfaceLayout {
                 name,
+                parents: Vec::new(),
                 methods: Vec::new(),
             }),
             16,
@@ -707,6 +759,18 @@ impl TypeTable {
             TypeKind::Interface(l) => Some(l),
             _ => None,
         }
+    }
+
+    pub fn interface_inherits(&self, child: TypeId, parent: TypeId) -> bool {
+        let uc = self.underlying_repr(child);
+        let up = self.underlying_repr(parent);
+        if uc == up {
+            return true;
+        }
+        let Some(il) = self.interface_layout(uc) else {
+            return false;
+        };
+        il.parents.iter().any(|&p| self.underlying_repr(p) == up)
     }
 
     pub fn add_distinct(&mut self, name: String, inner: TypeId, is_inline: bool) -> TypeId {
@@ -1141,7 +1205,15 @@ impl TypeTable {
                 format!("{}[<*>]", self.type_name_rec(*elem, depth + 1))
             }
             TypeKind::Vector { elem, len } => {
-                format!("{}[<{len}>]", self.type_name_rec(*elem, depth + 1))
+                let is_simd = self
+                    .simd_vec_cache
+                    .get(&(*elem, *len))
+                    .is_some_and(|&sid| sid == id);
+                if is_simd {
+                    format!("{}[<{len}>] @simd", self.type_name_rec(*elem, depth + 1))
+                } else {
+                    format!("{}[<{len}>]", self.type_name_rec(*elem, depth + 1))
+                }
             }
             TypeKind::Struct(s) => s.name.clone(),
             TypeKind::Enum(e) => e.name.clone(),

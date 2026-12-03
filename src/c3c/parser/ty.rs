@@ -49,8 +49,8 @@ impl Parser {
             | TokenKind::CtTypeof
             | TokenKind::CtEvalType
             | TokenKind::CtTypefrom => true,
-            // Qualified type path `mod::sub::Type`
-            TokenKind::Ident(_) => self.looks_like_qualified_type(),
+            // Qualified type path `mod::sub::Type` or `untypedlist`
+            TokenKind::Ident(s) => s == "untypedlist" || self.looks_like_qualified_type(),
             _ => false,
         }
     }
@@ -131,8 +131,9 @@ impl Parser {
                 path.push(seg);
                 span = span.merge(seg_sp);
             }
+            let is_ct_ty = matches!(self.peek_kind(), TokenKind::CtTypeIdent(_));
             let (tname, tsp) = self.expect_any_ident("type name");
-            path.push(tname);
+            path.push(if is_ct_ty { format!("${tname}") } else { tname });
             span = span.merge(tsp);
             let mut generic_args = Vec::new();
             if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
@@ -162,6 +163,23 @@ impl Parser {
             if self.eat(&TokenKind::Ellipsis) {
                 variadic = true;
                 break;
+            }
+            if matches!(self.peek_kind(), TokenKind::Ident(_))
+                && *self.peek_at(1) == TokenKind::Ellipsis
+            {
+                let (_, nsp) = self.expect_any_ident("parameter name");
+                let esp = self.bump().span;
+                params.push(TypeExpr {
+                    kind: TypeExprKind::Slice(Box::new(TypeExpr {
+                        kind: TypeExprKind::Prim(PrimType::Any),
+                        span: nsp,
+                    })),
+                    span: nsp.merge(esp),
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                continue;
             }
             let mut pty = self.parse_type();
             if self.eat(&TokenKind::Ellipsis) {
@@ -272,6 +290,14 @@ impl Parser {
                             ty: Box::new(ty),
                             prop,
                         },
+                        span,
+                    };
+                }
+                TokenKind::AtIdent(s) if s == "simd" => {
+                    let sp = self.bump().span;
+                    let span = ty.span.merge(sp);
+                    ty = TypeExpr {
+                        kind: TypeExprKind::Simd(Box::new(ty)),
                         span,
                     };
                 }
@@ -427,6 +453,7 @@ impl Parser {
                     }
                 }
             }
+            Some(TokenKind::Ident(s)) if s == "untypedlist" => idx += 1,
             Some(TokenKind::Ident(_)) => {
                 while matches!(
                     self.tokens.get(idx).map(|t| &t.kind),
@@ -518,6 +545,9 @@ impl Parser {
                     ) =>
                 {
                     idx += 2;
+                }
+                Some(TokenKind::AtIdent(s)) if s == "simd" => {
+                    idx += 1;
                 }
                 _ => break,
             }

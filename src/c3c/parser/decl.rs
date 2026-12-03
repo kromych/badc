@@ -15,15 +15,25 @@ use crate::c3c::span::Span;
 use crate::c3c::token::TokenKind;
 
 impl Parser {
-    pub(crate) fn parse_top_decl(&mut self) -> Option<TopDecl> {
+    pub(crate) fn parse_top_decls(&mut self, out: &mut Vec<TopDecl>) -> bool {
         let mut contracts = Vec::new();
         let mut ref_params = Vec::new();
         while let TokenKind::DocComment(body) = self.peek_kind().clone() {
             let sp = self.bump().span;
             self.parse_doc_contracts(&body, sp, &mut contracts, &mut ref_params);
         }
-        match self.peek_kind() {
-            TokenKind::Extern => self.parse_extern_decl(contracts, ref_params),
+        let single = match self.peek_kind() {
+            TokenKind::Extern => {
+                self.bump(); // `extern`
+                if *self.peek_kind() == TokenKind::Fn {
+                    Some(TopDecl::Fn(self.parse_fn_decl(true, contracts, ref_params)))
+                } else {
+                    for gv in self.parse_global_var_decls(true) {
+                        out.push(TopDecl::GlobalVar(gv));
+                    }
+                    return true;
+                }
+            }
             TokenKind::Fn => Some(TopDecl::Fn(
                 self.parse_fn_decl(false, contracts, ref_params),
             )),
@@ -43,18 +53,8 @@ impl Parser {
             TokenKind::Constdef | TokenKind::Constset => {
                 Some(TopDecl::Enum(self.parse_enum_decl(true)))
             }
-            TokenKind::Attrdef => {
-                if let Some(ad) = self.parse_attrdef() {
-                    return Some(TopDecl::AttrDef(ad));
-                }
-                None
-            }
-            TokenKind::Ident(s) if s == "attrmacro" => {
-                if let Some(ad) = self.parse_attrdef() {
-                    return Some(TopDecl::AttrDef(ad));
-                }
-                None
-            }
+            TokenKind::Attrdef => self.parse_attrdef().map(TopDecl::AttrDef),
+            TokenKind::Ident(s) if s == "attrmacro" => self.parse_attrdef().map(TopDecl::AttrDef),
             TokenKind::CtIf => Some(TopDecl::CtIf(self.parse_ct_if_top())),
             TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
             TokenKind::CtError => {
@@ -66,10 +66,32 @@ impl Parser {
                     span: start.merge(end),
                 })
             }
+            TokenKind::CtEcho => {
+                let start = self.bump().span;
+                let expr = self.parse_expr();
+                let end = self.expect(&TokenKind::Semi, "`;`");
+                Some(TopDecl::CtEcho {
+                    expr,
+                    span: start.merge(end),
+                })
+            }
+            TokenKind::CtIdent(s) if s == "expand" => {
+                let start = self.bump().span;
+                self.expect(&TokenKind::LParen, "`(`");
+                let expr = self.parse_expr();
+                let mut end = self.expect(&TokenKind::RParen, "`)`");
+                if self.eat(&TokenKind::Semi) {
+                    end = self.prev_span();
+                }
+                Some(TopDecl::CtExpand {
+                    expr,
+                    span: start.merge(end),
+                })
+            }
             TokenKind::CtAssert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr();
-                let msg = if self.eat(&TokenKind::Comma) {
+                let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
                     Some(self.parse_expr())
                 } else {
                     None
@@ -82,12 +104,24 @@ impl Parser {
                 })
             }
             TokenKind::Tlocal | TokenKind::Static => {
-                Some(TopDecl::GlobalVar(self.parse_global_var_decl(false)))
+                for gv in self.parse_global_var_decls(false) {
+                    out.push(TopDecl::GlobalVar(gv));
+                }
+                return true;
             }
             _ if self.looks_like_var_decl() => {
-                Some(TopDecl::GlobalVar(self.parse_global_var_decl(false)))
+                for gv in self.parse_global_var_decls(false) {
+                    out.push(TopDecl::GlobalVar(gv));
+                }
+                return true;
             }
             _ => None,
+        };
+        if let Some(d) = single {
+            out.push(d);
+            true
+        } else {
+            false
         }
     }
 
@@ -185,19 +219,6 @@ impl Parser {
             } else {
                 self.err(span, format!("invalid expression in contract `{cond_raw}`"));
             }
-        }
-    }
-
-    fn parse_extern_decl(
-        &mut self,
-        contracts: Vec<ContractClause>,
-        ref_params: Vec<String>,
-    ) -> Option<TopDecl> {
-        self.bump(); // `extern`
-        if *self.peek_kind() == TokenKind::Fn {
-            Some(TopDecl::Fn(self.parse_fn_decl(true, contracts, ref_params)))
-        } else {
-            Some(TopDecl::GlobalVar(self.parse_global_var_decl(true)))
         }
     }
 
@@ -340,6 +361,7 @@ impl Parser {
                         idx += 1;
                     }
                 }
+                Some(TokenKind::AtIdent(s)) if s == "simd" => idx += 1,
                 _ => break,
             }
         }
@@ -372,6 +394,7 @@ impl Parser {
                     is_ref: false,
                     is_vararg_typed: true,
                     is_vararg_untyped: true,
+                    attrs: Vec::new(),
                     default: None,
                     span: pstart.merge(esp),
                 });
@@ -389,6 +412,7 @@ impl Parser {
                     is_ref: true,
                     is_vararg_typed: false,
                     is_vararg_untyped: false,
+                    attrs: Vec::new(),
                     default: None,
                     span: pstart.merge(nspan),
                 });
@@ -415,6 +439,7 @@ impl Parser {
                     is_ref: false,
                     is_vararg_typed: false,
                     is_vararg_untyped: false,
+                    attrs: Vec::new(),
                     default,
                     span,
                 });
@@ -432,7 +457,7 @@ impl Parser {
             } else {
                 None
             };
-            let _pattrs = self.parse_attributes();
+            let pattrs = self.parse_attributes();
             let default = if self.eat(&TokenKind::Eq) {
                 Some(self.parse_expr())
             } else {
@@ -445,6 +470,7 @@ impl Parser {
                 is_ref,
                 is_vararg_typed,
                 is_vararg_untyped: false,
+                attrs: pattrs,
                 default,
                 span: pstart.merge(pend),
             });
@@ -526,19 +552,7 @@ impl Parser {
                     let mut bparams = Vec::new();
                     if self.eat(&TokenKind::LParen) {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                            let (bty, bp) = if matches!(self.peek_kind(), TokenKind::Ident(_))
-                                && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
-                            {
-                                (None, self.expect_any_ident("body parameter").0)
-                            } else {
-                                let bty = self.parse_type();
-                                let bn = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
-                                    self.expect_any_ident("body parameter").0
-                                } else {
-                                    String::new()
-                                };
-                                (Some(bty), bn)
-                            };
+                            let (bty, bp) = self.parse_body_param_item();
                             body_param_types.push(bty);
                             bparams.push(bp);
                             if !self.eat(&TokenKind::Comma) {
@@ -622,6 +636,56 @@ impl Parser {
         }
     }
 
+    pub(crate) fn parse_body_param_item(&mut self) -> (Option<TypeExpr>, String) {
+        if self.eat(&TokenKind::Amp) {
+            let (n, _) = self.expect_any_ident("body parameter");
+            return (None, n);
+        }
+        if matches!(
+            self.peek_kind(),
+            TokenKind::Ident(_)
+                | TokenKind::CtIdent(_)
+                | TokenKind::CtConstIdent(_)
+                | TokenKind::CtTypeIdent(_)
+                | TokenKind::HashIdent(_)
+        ) && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+        {
+            let is_ct = matches!(
+                self.peek_kind(),
+                TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
+            );
+            let is_hash = matches!(self.peek_kind(), TokenKind::HashIdent(_));
+            let (n, _) = self.expect_any_ident("body parameter");
+            let formatted = if is_ct {
+                format!("${n}")
+            } else if is_hash {
+                format!("#{n}")
+            } else {
+                n
+            };
+            return (None, formatted);
+        }
+        let bty = self.parse_type();
+        let _by_ref = self.eat(&TokenKind::Amp);
+        if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+            return (Some(bty), String::new());
+        }
+        let is_ct = matches!(
+            self.peek_kind(),
+            TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
+        );
+        let is_hash = matches!(self.peek_kind(), TokenKind::HashIdent(_));
+        let (n, _) = self.expect_any_ident("body parameter");
+        let formatted = if is_ct {
+            format!("${n}")
+        } else if is_hash {
+            format!("#{n}")
+        } else {
+            n
+        };
+        (Some(bty), formatted)
+    }
+
     fn is_macro_name_next(&self) -> bool {
         matches!(
             self.peek_kind(),
@@ -637,7 +701,7 @@ impl Parser {
             }
             TokenKind::CtTypeIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro type parameter");
-                (None, MacroParamKind::CtType, n, false)
+                (None, MacroParamKind::CtType, format!("${n}"), false)
             }
             TokenKind::HashIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro expr parameter");
@@ -923,6 +987,16 @@ impl Parser {
     fn parse_bitstruct_decl(&mut self) -> BitstructDecl {
         let start = self.expect(&TokenKind::Bitstruct, "`bitstruct`");
         let (name, _) = self.expect_any_ident("bitstruct name");
+        let mut interfaces = Vec::new();
+        if self.eat(&TokenKind::LParen) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                interfaces.push(self.parse_type());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen, "`)`");
+        }
         self.expect(&TokenKind::Colon, "`:`");
         let backing = self.parse_type();
         let attrs = self.parse_attributes();
@@ -930,6 +1004,7 @@ impl Parser {
         let end = self.prev_span();
         BitstructDecl {
             name,
+            interfaces,
             backing,
             attrs,
             fields,
@@ -966,13 +1041,14 @@ impl Parser {
             } else {
                 (None, None)
             };
-            let _fattrs = self.parse_attributes();
+            let fattrs = self.parse_attributes();
             let fend = self.expect(&TokenKind::Semi, "`;`");
             fields.push(BitstructField {
                 ty,
                 name: fname,
                 bit_lo,
                 bit_hi,
+                attrs: fattrs,
                 span: fstart.merge(fend),
             });
             if self.pos == before {
@@ -1031,7 +1107,22 @@ impl Parser {
 
     fn parse_alias_decl(&mut self) -> AliasDecl {
         let start = self.expect(&TokenKind::Alias, "`alias`");
-        let (name, _) = self.expect_any_ident("alias name");
+        let is_at = matches!(
+            self.peek_kind(),
+            TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_) | TokenKind::AtConstIdent(_)
+        );
+        let (raw_name, _) = self.expect_any_ident("alias name");
+        let name = if is_at {
+            format!("@{raw_name}")
+        } else {
+            raw_name
+        };
+        let is_type_alias = !is_at
+            && name
+                .trim_start_matches('_')
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_uppercase());
         let generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -1045,26 +1136,10 @@ impl Parser {
                 path,
                 generic_args: Vec::new(),
             }
-        } else if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
-            AliasTarget::Type(self.parse_type())
-        } else {
-            // Could be `alias Path = cond ? TypeA : TypeB;` or `alias foo = mod::bar{Args};`
-            let saved = self.pos;
-            let saved_errs = self.errors.len();
-            let (path, _) = self.parse_path();
-            let mut generic_args = Vec::new();
-            if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
-                generic_args = self.parse_generic_args().0;
-            }
-            if matches!(
-                self.peek_kind(),
-                TokenKind::Semi | TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_)
-            ) {
-                AliasTarget::Path { path, generic_args }
+        } else if is_type_alias {
+            if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
+                AliasTarget::Type(self.parse_type())
             } else {
-                // Rewind and parse conditional type expression `cond ? TypeA : TypeB`.
-                self.pos = saved;
-                self.errors.truncate(saved_errs);
                 let cond = self.parse_log_or();
                 if self.eat(&TokenKind::Question) || self.eat(&TokenKind::CtTernary) {
                     let then_ty = self.parse_type();
@@ -1078,6 +1153,26 @@ impl Parser {
                 } else {
                     AliasTarget::ConstType(cond)
                 }
+            }
+        } else {
+            let saved = self.pos;
+            let saved_errs = self.errors.len();
+            let (path, _) = self.parse_path();
+            let mut generic_args = Vec::new();
+            if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
+                generic_args = self.parse_generic_args().0;
+            }
+            if self.errors.len() == saved_errs
+                && matches!(
+                    self.peek_kind(),
+                    TokenKind::Semi | TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_)
+                )
+            {
+                AliasTarget::Path { path, generic_args }
+            } else {
+                self.pos = saved;
+                self.errors.truncate(saved_errs);
+                AliasTarget::Expr(self.parse_expr())
             }
         };
         attrs.extend(self.parse_attributes());
@@ -1182,8 +1277,10 @@ impl Parser {
     fn parse_const_decl(&mut self) -> ConstDecl {
         let start = self.expect(&TokenKind::Const, "`const`");
         let (ty, name) = if matches!(self.peek_kind(), TokenKind::ConstIdent(_))
-            && matches!(self.peek_at(1), TokenKind::Eq | TokenKind::AtIdent(_))
-        {
+            && matches!(
+                self.peek_at(1),
+                TokenKind::Eq | TokenKind::AtIdent(_) | TokenKind::Lt
+            ) {
             let (n, _) = self.expect_any_ident("constant name");
             (None, n)
         } else {
@@ -1191,7 +1288,15 @@ impl Parser {
             let (n, _) = self.expect_any_ident("constant name");
             (Some(t), n)
         };
+        let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
         let mut attrs = self.parse_attributes();
+        if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
+            generic_params = self.parse_optional_generic_params();
+        }
         self.expect(&TokenKind::Eq, "`=`");
         let value = self.parse_expr();
         attrs.extend(self.parse_attributes());
@@ -1199,13 +1304,14 @@ impl Parser {
         ConstDecl {
             ty,
             name,
+            generic_params,
             value,
             attrs,
             span: start.merge(end),
         }
     }
 
-    pub(crate) fn parse_global_var_decl(&mut self, is_extern: bool) -> VarDecl {
+    pub(crate) fn parse_global_var_decls(&mut self, is_extern: bool) -> Vec<VarDecl> {
         let start = self.peek().span;
         let mut is_static = false;
         let mut is_tlocal = false;
@@ -1222,28 +1328,59 @@ impl Parser {
             }
         }
         let ty = self.parse_type();
-        let (name, _) = self.expect_any_ident("variable name");
-        let mut attrs = self.parse_attributes();
-        let init = if self.eat(&TokenKind::Eq) {
-            Some(self.parse_expr())
-        } else {
-            None
-        };
-        attrs.extend(self.parse_attributes());
-        let no_init = attrs.iter().any(|a| a.name == "noinit");
-        let end = self.expect(&TokenKind::Semi, "`;`");
-        VarDecl {
-            ty: Some(ty),
-            name,
-            is_static,
-            is_tlocal,
-            is_extern,
-            is_const,
-            no_init,
-            attrs,
-            init,
-            span: start.merge(end),
+        let mut decls = Vec::new();
+        loop {
+            let dstart = if decls.is_empty() {
+                start
+            } else {
+                self.peek().span
+            };
+            let (name, _) = self.expect_any_ident("variable name");
+            let mut attrs = self.parse_attributes();
+            let init = if self.eat(&TokenKind::Eq) {
+                Some(self.parse_expr())
+            } else {
+                None
+            };
+            attrs.extend(self.parse_attributes());
+            let no_init = attrs.iter().any(|a| a.name == "noinit");
+            let dend = self.prev_span();
+            decls.push(VarDecl {
+                ty: Some(ty.clone()),
+                name,
+                is_static,
+                is_tlocal,
+                is_extern,
+                is_const,
+                no_init,
+                attrs,
+                init,
+                span: dstart.merge(dend),
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
         }
+        let end = self.expect(&TokenKind::Semi, "`;`");
+        if decls.len() > 1 {
+            let shared_attrs = decls
+                .last()
+                .filter(|d| d.init.is_none() && !d.attrs.is_empty())
+                .map(|d| d.attrs.clone());
+            if let Some(shared) = shared_attrs {
+                let last_idx = decls.len() - 1;
+                for d in &mut decls[..last_idx] {
+                    if d.init.is_none() && d.attrs.is_empty() {
+                        d.attrs = shared.clone();
+                        d.no_init = d.attrs.iter().any(|a| a.name == "noinit");
+                    }
+                }
+            }
+        }
+        if let Some(last) = decls.last_mut() {
+            last.span = last.span.merge(end);
+        }
+        decls
     }
 
     fn parse_ct_if_top(&mut self) -> CtIfTop {
@@ -1254,9 +1391,7 @@ impl Parser {
         while !self.at_eof() && !matches!(self.peek_kind(), TokenKind::CtElse | TokenKind::CtEndif)
         {
             let before = self.pos;
-            if let Some(d) = self.parse_top_decl() {
-                then_decls.push(d);
-            } else if self.pos == before {
+            if !self.parse_top_decls(&mut then_decls) && self.pos == before {
                 self.bump();
             }
         }
@@ -1265,9 +1400,7 @@ impl Parser {
             self.eat(&TokenKind::Colon);
             while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndif {
                 let before = self.pos;
-                if let Some(d) = self.parse_top_decl() {
-                    else_decls.push(d);
-                } else if self.pos == before {
+                if !self.parse_top_decls(&mut else_decls) && self.pos == before {
                     self.bump();
                 }
             }
@@ -1325,9 +1458,7 @@ impl Parser {
                     )
                 {
                     let before = self.pos;
-                    if let Some(d) = self.parse_top_decl() {
-                        decls.push(d);
-                    } else if self.pos == before {
+                    if !self.parse_top_decls(&mut decls) && self.pos == before {
                         self.bump();
                     }
                 }
@@ -1346,9 +1477,7 @@ impl Parser {
                     )
                 {
                     let before = self.pos;
-                    if let Some(d) = self.parse_top_decl() {
-                        def_decls.push(d);
-                    } else if self.pos == before {
+                    if !self.parse_top_decls(&mut def_decls) && self.pos == before {
                         self.bump();
                     }
                 }

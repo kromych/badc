@@ -1167,6 +1167,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.imm_data(off)
                 }
             }
+            ConstVal::Fn(fid) => {
+                if let Some(&pc) = self.m.fn_ent_pcs.get(&FnId(*fid)) {
+                    self.b.imm_code(pc)
+                } else {
+                    self.b.imm(0)
+                }
+            }
             ConstVal::Member { .. } => self.b.imm(0),
         }
     }

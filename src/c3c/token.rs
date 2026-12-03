@@ -9,6 +9,7 @@ use super::span::Span;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntSuffix {
     None,
+    NonDecimal,
     I8,
     U8,
     I16,

@@ -1449,8 +1449,39 @@ fn collect_decl_embeds(decl: &super::ast::TopDecl, out: &mut Vec<String>) {
     }
 }
 
+fn collect_if_cond_embeds(cond: &super::ast::IfCond, out: &mut Vec<String>) {
+    use super::ast::{IfCond, TryChainElem};
+    match cond {
+        IfCond::Expr(e) => collect_expr_embeds(e, out),
+        IfCond::VarBind { expr, extra, .. } => {
+            collect_expr_embeds(expr, out);
+            if let Some(ex) = extra {
+                collect_expr_embeds(ex, out);
+            }
+        }
+        IfCond::TryBind { expr, chain, .. } => {
+            collect_expr_embeds(expr, out);
+            for item in chain {
+                match item {
+                    TryChainElem::Bind { expr: e, .. } | TryChainElem::Cond(e) => {
+                        collect_expr_embeds(e, out);
+                    }
+                }
+            }
+        }
+        IfCond::CatchBind {
+            expr, extra_exprs, ..
+        } => {
+            collect_expr_embeds(expr, out);
+            for ex in extra_exprs {
+                collect_expr_embeds(ex, out);
+            }
+        }
+    }
+}
+
 fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
-    use super::ast::{IfCond, StmtKind};
+    use super::ast::StmtKind;
     match &stmt.kind {
         StmtKind::Block(stmts) => stmts.iter().for_each(|s| collect_stmt_embeds(s, out)),
         StmtKind::VarDecl(v) => {
@@ -1475,25 +1506,14 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
             else_br,
             ..
         } => {
-            match cond {
-                IfCond::Expr(e)
-                | IfCond::VarBind { expr: e, .. }
-                | IfCond::TryBind { expr: e, .. }
-                | IfCond::CatchBind { expr: e, .. } => {
-                    collect_expr_embeds(e, out);
-                }
-            }
+            collect_if_cond_embeds(cond, out);
             collect_stmt_embeds(then_br, out);
             if let Some(eb) = else_br {
                 collect_stmt_embeds(eb, out);
             }
         }
         StmtKind::While { cond, body, .. } => {
-            let (IfCond::Expr(e)
-            | IfCond::VarBind { expr: e, .. }
-            | IfCond::TryBind { expr: e, .. }
-            | IfCond::CatchBind { expr: e, .. }) = cond;
-            collect_expr_embeds(e, out);
+            collect_if_cond_embeds(cond, out);
             collect_stmt_embeds(body, out);
         }
         StmtKind::DoWhile { body, cond, .. } => {

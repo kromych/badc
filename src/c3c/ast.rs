@@ -75,6 +75,14 @@ pub enum TopDecl {
         msg: Expr,
         span: Span,
     },
+    CtEcho {
+        expr: Expr,
+        span: Span,
+    },
+    CtExpand {
+        expr: Expr,
+        span: Span,
+    },
     AttrDef(AttrDefDecl),
 }
 
@@ -170,6 +178,7 @@ pub struct Param {
     pub is_ref: bool,
     pub is_vararg_typed: bool,   // `Type... args` or `args...`
     pub is_vararg_untyped: bool, // untyped `args...` (always boxes by value into `any`)
+    pub attrs: Vec<Attribute>,
     pub default: Option<Expr>,
     pub span: Span,
 }
@@ -234,6 +243,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct BitstructDecl {
     pub name: String,
+    pub interfaces: Vec<TypeExpr>,
     pub backing: TypeExpr,
     pub attrs: Vec<Attribute>,
     pub fields: Vec<BitstructField>,
@@ -246,6 +256,7 @@ pub struct BitstructField {
     pub name: String,
     pub bit_lo: Option<Expr>,
     pub bit_hi: Option<Expr>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -279,6 +290,7 @@ pub enum AliasTarget {
         else_ty: TypeExpr,
     },
     ConstType(Expr),
+    Expr(Expr),
 }
 
 #[derive(Debug, Clone)]
@@ -306,6 +318,7 @@ pub struct InterfaceDecl {
 pub struct ConstDecl {
     pub ty: Option<TypeExpr>,
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub value: Expr,
     pub attrs: Vec<Attribute>,
     pub span: Span,
@@ -391,6 +404,7 @@ pub enum TypeExprKind {
         ty: Box<TypeExpr>,
         prop: String,
     },
+    Simd(Box<TypeExpr>),
 }
 
 #[derive(Debug, Clone)]
@@ -499,6 +513,16 @@ pub enum StmtKind {
 }
 
 #[derive(Debug, Clone)]
+pub enum TryChainElem {
+    Bind {
+        ty: Option<TypeExpr>,
+        name: String,
+        expr: Expr,
+    },
+    Cond(Expr),
+}
+
+#[derive(Debug, Clone)]
 pub enum IfCond {
     Expr(Expr),
     /// `if (int x = expr)`, `if (var x = expr, x < 5)`, or `while (sz n = read()!)`
@@ -508,16 +532,18 @@ pub enum IfCond {
         expr: Expr,
         extra: Option<Box<Expr>>,
     },
-    /// `if (try x = opt)` or `if (try int x = opt)`
+    /// `if (try x = opt)` or `if (try int x = opt && try int y = opt2 && cond)`
     TryBind {
         ty: Option<TypeExpr>,
         name: String,
         expr: Expr,
+        chain: Vec<TryChainElem>,
     },
-    /// `if (catch err = opt)` or `if (catch opt)`
+    /// `if (catch err = opt, opt2)` or `if (catch opt1, opt2)`
     CatchBind {
         name: Option<String>,
         expr: Expr,
+        extra_exprs: Vec<Expr>,
     },
 }
 
@@ -549,6 +575,7 @@ pub enum UnaryOp {
     LogNot,
     BitNot,
     Deref,
+    MaybeDeref,
     AddrOf,
     TempAddrOf,
     PreInc,
@@ -601,6 +628,7 @@ pub enum AssignOp {
 #[derive(Debug, Clone)]
 pub struct CallArg {
     pub name: Option<String>,
+    pub name_expr: Option<Expr>,
     pub value: Expr,
     pub is_splat: bool,
     pub span: Span,
@@ -617,6 +645,7 @@ pub struct InitElem {
 #[derive(Debug, Clone)]
 pub enum Designator {
     Field(String),
+    FieldEval(Expr),
     Index(Expr),
     IndexRange(Expr, Expr),
     Nested(Vec<Designator>),

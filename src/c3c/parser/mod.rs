@@ -27,6 +27,26 @@ pub fn parse(source: &str) -> Result<ModuleFile, Vec<C3Error>> {
     }
 }
 
+/// Parse a C3 top-level declaration snippet produced by `$expand(...)`.
+pub(crate) fn parse_top_decls_snippet(
+    source: &str,
+) -> Result<Vec<super::ast::TopDecl>, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new(tokens);
+    let mut decls = Vec::new();
+    while !parser.at_eof() {
+        let before = parser.pos;
+        if !parser.parse_top_decls(&mut decls) && parser.pos == before {
+            parser.bump();
+        }
+    }
+    if parser.errors.is_empty() {
+        Ok(decls)
+    } else {
+        Err(parser.errors)
+    }
+}
+
 /// Parse a C3 statement snippet produced by `$expand(...)`.
 pub(crate) fn parse_stmts_snippet(source: &str) -> Result<Vec<super::ast::Stmt>, Vec<C3Error>> {
     let tokens = lex(source)?;
@@ -177,11 +197,21 @@ impl Parser {
     }
 
     pub(crate) fn parse_path(&mut self) -> (Vec<String>, Span) {
+        let first_at = matches!(
+            self.peek_kind(),
+            TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_) | TokenKind::AtConstIdent(_)
+        );
         let (first, first_span) = self.expect_any_ident("identifier");
+        let first = if first_at { format!("@{first}") } else { first };
         let mut segs = alloc::vec![first];
         let mut span = first_span;
         while self.eat(&TokenKind::Scope) {
+            let seg_at = matches!(
+                self.peek_kind(),
+                TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_) | TokenKind::AtConstIdent(_)
+            );
             let (seg, seg_span) = self.expect_any_ident("path segment");
+            let seg = if seg_at { format!("@{seg}") } else { seg };
             segs.push(seg);
             span = span.merge(seg_span);
         }
@@ -424,8 +454,8 @@ impl Parser {
                 self.parse_import_list(&mut imports);
             } else {
                 let before = self.pos;
-                if let Some(d) = self.parse_top_decl() {
-                    decls.push(d);
+                if self.parse_top_decls(&mut decls) {
+                    // parsed one or more declarations
                 } else if self.pos == before {
                     let sp = self.peek().span;
                     self.err(

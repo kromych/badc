@@ -130,6 +130,7 @@ impl ReachableSet {
 fn walk_const_val(
     cv: &ConstVal,
     reachable: &mut ReachableSet,
+    fn_queue: &mut VecDeque<FnId>,
     glob_queue: &mut VecDeque<GlobalId>,
 ) {
     match cv {
@@ -141,9 +142,15 @@ fn walk_const_val(
                 glob_queue.push_back(id);
             }
         }
+        ConstVal::Fn(fid) => {
+            let id = FnId(*fid);
+            if reachable.fns.insert(id) {
+                fn_queue.push_back(id);
+            }
+        }
         ConstVal::List(items) => {
             for it in items {
-                walk_const_val(it, reachable, glob_queue);
+                walk_const_val(it, reachable, fn_queue, glob_queue);
             }
         }
         ConstVal::Int(_)
@@ -373,7 +380,7 @@ fn walk_expr(
     live_iface_hashes: &mut BTreeSet<u64>,
 ) {
     match &expr.kind {
-        TypedExprKind::Const(cv) => walk_const_val(cv, reachable, glob_queue),
+        TypedExprKind::Const(cv) => walk_const_val(cv, reachable, fn_queue, glob_queue),
         TypedExprKind::StringLit(_)
         | TypedExprKind::CStringLit(_)
         | TypedExprKind::BytesLit(_)
@@ -646,7 +653,7 @@ fn walk_expr(
             {
                 for v in &el.variants {
                     for av in &v.assoc_values {
-                        walk_const_val(av, reachable, glob_queue);
+                        walk_const_val(av, reachable, fn_queue, glob_queue);
                     }
                 }
             }

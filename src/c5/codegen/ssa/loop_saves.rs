@@ -86,9 +86,8 @@ struct Rows {
 }
 
 impl Rows {
-    fn build(n: usize, mut pairs: Vec<(u32, u32)>) -> Self {
-        pairs.sort_unstable();
-        pairs.dedup();
+    /// Placed by key, then each row sorted and deduplicated in place.
+    fn build(n: usize, pairs: Vec<(u32, u32)>) -> Self {
         let mut start = alloc::vec![0u32; n + 1];
         for &(k, _) in &pairs {
             start[k as usize + 1] += 1;
@@ -96,7 +95,26 @@ impl Rows {
         for i in 0..n {
             start[i + 1] += start[i];
         }
-        let items = pairs.into_iter().map(|(_, x)| x).collect();
+        let mut fill = start.clone();
+        let mut items = alloc::vec![0u32; pairs.len()];
+        for (k, x) in pairs {
+            items[fill[k as usize] as usize] = x;
+            fill[k as usize] += 1;
+        }
+        let mut kept = 0;
+        for k in 0..n {
+            let (a, b) = (start[k] as usize, start[k + 1] as usize);
+            items[a..b].sort_unstable();
+            start[k] = kept as u32;
+            for i in a..b {
+                if i == a || items[i] != items[i - 1] {
+                    items[kept] = items[i];
+                    kept += 1;
+                }
+            }
+        }
+        start[n] = kept as u32;
+        items.truncate(kept);
         Rows { start, items }
     }
 
@@ -765,6 +783,18 @@ mod tests {
             inst_range: range,
             terminator,
         }
+    }
+
+    #[test]
+    fn rows_hold_each_keys_items_ascending_once() {
+        let pairs = alloc::vec![(2, 7), (0, 3), (2, 1), (2, 7), (0, 3), (3, 0), (2, 4)];
+        let rows = Rows::build(4, pairs);
+        assert_eq!(rows.row(0), &[3]);
+        assert_eq!(rows.row(1), &[] as &[u32]);
+        assert_eq!(rows.row(2), &[1, 4, 7]);
+        assert_eq!(rows.row(3), &[0]);
+        assert_eq!(rows.row(4), &[] as &[u32]);
+        assert_eq!(rows.items.len(), 5);
     }
 
     /// `v0` is read past an if whose arms are b1 and b2; b1 reads it not,

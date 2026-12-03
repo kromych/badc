@@ -278,6 +278,9 @@ pub struct LdsOptions {
     /// where the link defines them.
     pub init_function: String,
     pub fini_function: String,
+    /// The `-dT` script an `INSERT` script augments; `None` takes the
+    /// built-in default script.
+    pub default_script: Option<String>,
 }
 
 /// An entry no symbol names, read as an address: in C's bases, `0x`
@@ -334,6 +337,7 @@ impl Default for LdsOptions {
             fix_cortex_a53_843419: false,
             init_function: String::from("_init"),
             fini_function: String::from("_fini"),
+            default_script: None,
         }
     }
 }
@@ -582,6 +586,8 @@ struct DynReloc {
 
 pub struct LdsLinker<'a> {
     script: &'a LinkerScript,
+    /// Per merged `SECTIONS` item, whether an `INSERT` script added it.
+    overlay: Vec<bool>,
     objects: Vec<LdsObject>,
     opts: LdsOptions,
     machine: u16,
@@ -802,7 +808,21 @@ pub fn link_with_script(
     inputs: Vec<LdsObject>,
     opts: &LdsOptions,
 ) -> Result<LdsResult, C5Error> {
-    let mut linker = LdsLinker::new(script, inputs, opts.clone())?;
+    if script.has_insert() {
+        let base_text;
+        let base_src = match opts.default_script.as_deref() {
+            Some(t) => t,
+            None => {
+                base_text = super::default_script::default_script(opts.emit == LdsEmit::Dyn);
+                &base_text
+            }
+        };
+        let base = super::lds::parse_linker_script(base_src)?;
+        let (merged, overlay) = script.merge_inserts(&base)?;
+        let mut linker = LdsLinker::new(&merged, overlay, inputs, opts.clone())?;
+        return linker.run();
+    }
+    let mut linker = LdsLinker::new(script, Vec::new(), inputs, opts.clone())?;
     linker.run()
 }
 
@@ -821,6 +841,7 @@ struct FinalSym {
 impl<'a> LdsLinker<'a> {
     fn new(
         script: &'a LinkerScript,
+        overlay: Vec<bool>,
         mut objects: Vec<LdsObject>,
         opts: LdsOptions,
     ) -> Result<Self, C5Error> {
@@ -936,6 +957,7 @@ impl<'a> LdsLinker<'a> {
         }
         let mut linker = LdsLinker {
             script,
+            overlay,
             objects,
             opts,
             machine,

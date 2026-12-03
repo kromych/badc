@@ -7998,6 +7998,124 @@ fn gc_sections_roots_the_default_entry() {
     assert!(!syms.iter().any(|s| s.0 == "dead"));
 }
 
+/// `INSERT BEFORE` / `INSERT AFTER` sections claim their inputs ahead of the
+/// default script's patterns, `KEEP` holds them under `--gc-sections`, and an
+/// empty one still defines its `PROVIDE_HIDDEN` bounds.
+#[test]
+fn insert_before_and_after_augment_the_default_script() {
+    let text = [
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __hooks_start(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __hooks_end(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __empty_start(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea __empty_end(%rip), %rax
+        0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea live_data(%rip), %rax
+        0xc3,
+    ];
+    let hook_fn = [0xc3];
+    let dead_fn = [0xc3];
+    // Symtab: null(0), sections(1..=6), _start(7), hook_fn(8), dead_fn(9),
+    // live_data(10), __hooks_start(11), __hooks_end(12), __empty_start(13),
+    // __empty_end(14).
+    let raw = TestObj::new()
+        .sec(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 16, &text)
+        .sec(
+            ".text.hook",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &hook_fn,
+        )
+        .sec(
+            ".text.dead",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &dead_fn,
+        )
+        .sec(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, 8, &[1; 8])
+        .sec(
+            ".data.hooks",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &[0; 8],
+        )
+        .sec(
+            ".data.tail",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_WRITE,
+            8,
+            &[2; 16],
+        )
+        .sym("_start", STB_GLOBAL, STT_FUNC, 0, 0, text.len() as u64)
+        .sym("hook_fn", STB_GLOBAL, STT_FUNC, 1, 0, 1)
+        .sym("dead_fn", STB_GLOBAL, STT_FUNC, 2, 0, 1)
+        .sym("live_data", STB_GLOBAL, STT_OBJECT, 3, 0, 8)
+        .sym("__hooks_start", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__hooks_end", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__empty_start", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .sym("__empty_end", STB_GLOBAL, STT_NOTYPE, usize::MAX, 0, 0)
+        .reloc(0, 3, 11, rt::R_X86_64_PC32, -4)
+        .reloc(0, 10, 12, rt::R_X86_64_PC32, -4)
+        .reloc(0, 17, 13, rt::R_X86_64_PC32, -4)
+        .reloc(0, 24, 14, rt::R_X86_64_PC32, -4)
+        .reloc(0, 31, 10, rt::R_X86_64_PC32, -4)
+        .reloc(4, 0, 8, rt::R_X86_64_64, 0)
+        .build(EM_X86_64);
+    let script = parse_linker_script(
+        r#"
+        SECTIONS {
+            .data.hooks : {
+                PROVIDE_HIDDEN (__hooks_start = .);
+                KEEP (*(.data.hooks))
+                PROVIDE_HIDDEN (__hooks_end = .);
+            }
+            .data.empty_hooks : {
+                PROVIDE_HIDDEN (__empty_start = .);
+                KEEP (*(.data.empty_hooks))
+                PROVIDE_HIDDEN (__empty_end = .);
+            }
+        } INSERT BEFORE .data
+        SECTIONS {
+            .data.tail : {
+                KEEP (*(.data.tail))
+            }
+        } INSERT AFTER .data
+        "#,
+    )
+    .expect("parses");
+    let opts = LdsOptions {
+        gc_sections: true,
+        exec_stack: Some(false),
+        ..LdsOptions::default()
+    };
+    let obj = parse_lds_object("u.o", raw).expect("parses");
+    let res = link_with_script(&script, alloc::vec![obj], &opts).expect("links");
+    assert!(res.warnings.is_empty(), "warnings: {:?}", res.warnings);
+    let img = &res.image;
+    let hooks_a = section_addr(img, ".data.hooks").expect(".data.hooks");
+    let data_a = section_addr(img, ".data").expect(".data");
+    let tail_a = section_addr(img, ".data.tail").expect(".data.tail");
+    assert!(hooks_a < data_a, "INSERT BEFORE .data");
+    assert!(data_a < tail_a, "INSERT AFTER .data");
+    let syms = image_symbols(img);
+    assert_eq!(find_sym(&syms, "__hooks_start"), hooks_a);
+    assert_eq!(find_sym(&syms, "__hooks_end"), hooks_a + 8);
+    assert_eq!(
+        find_sym(&syms, "__empty_start"),
+        find_sym(&syms, "__empty_end")
+    );
+    // KEEP on `.data.hooks` keeps `hook_fn`, while unreferenced `dead_fn` is GC'd.
+    assert!(syms.iter().any(|s| s.0 == "hook_fn"));
+    assert!(!syms.iter().any(|s| s.0 == "dead_fn"));
+    // No LOAD segment is both writable and executable.
+    for p in image_phdrs(img) {
+        if p.p_type == PT_LOAD {
+            assert_ne!(p.p_flags & (PF_W | PF_X), PF_W | PF_X);
+        }
+    }
+}
+
 /// The NUL-terminated string at `off` of a string table, empty past it.
 fn strz(tab: &[u8], off: usize) -> String {
     let Some(rest) = tab.get(off..) else {

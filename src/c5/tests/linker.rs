@@ -19081,6 +19081,57 @@ fn gc_sections_keeps_the_default_entry_and_what_it_reaches() {
     }
 }
 
+/// `SECTIONS` followed by `INSERT BEFORE` / `INSERT AFTER` (the GNU ld manual,
+/// "INSERT") add to the default script: the hooks land before `.data` between
+/// their bounds, and the tail after it although `.data`'s pattern matches it.
+#[test]
+fn an_insert_script_adds_its_sections_to_the_default_script() {
+    use crate::c5::Target;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    let src = "extern char __hooks_start[], __hooks_end[];\n\
+               __attribute__((section(\".data.hooks\"))) long hook_a = 1;\n\
+               __attribute__((section(\".data.hooks\"))) long hook_b = 2;\n\
+               long data_word = 3;\n\
+               __attribute__((section(\".data.tail\"))) long tail_word = 4;\n\
+               long hooks_size(void) { return __hooks_end - __hooks_start; }\n\
+               void _start(void) { hooks_size(); }\n";
+    let script = parse_linker_script(
+        "SECTIONS {\n\
+           .data.hooks : {\n\
+             PROVIDE_HIDDEN(__hooks_start = .);\n\
+             KEEP(*(.data.hooks))\n\
+             PROVIDE_HIDDEN(__hooks_end = .);\n\
+           }\n\
+         } INSERT BEFORE .data\n\
+         SECTIONS { .data.tail : { *(.data.tail) } } INSERT AFTER .data\n",
+    )
+    .expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let objs =
+            alloc::vec![parse_lds_object("a.o", reloc_tu(src, target, false)).expect("parses")];
+        let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
+        let addr = |name: &str| section_header(&res.image, name).0;
+        let (text, hooks, data, tail) = (
+            addr(".text"),
+            addr(".data.hooks"),
+            addr(".data"),
+            addr(".data.tail"),
+        );
+        assert!(text < hooks && hooks < data && data < tail, "{target:?}");
+        let syms = elf_symbols(&res.image);
+        let value = |name: &str| {
+            syms.iter()
+                .find(|s| s.0 == name)
+                .unwrap_or_else(|| panic!("{target:?}: no {name}"))
+                .3
+        };
+        assert_eq!(value("__hooks_start"), hooks, "{target:?}");
+        assert_eq!(value("__hooks_end"), hooks + 16, "{target:?}");
+        assert_eq!(value("tail_word"), tail, "{target:?}");
+    }
+}
+
 /// A recoverable link diagnostic that `-Werror=<sel>` raises: the
 /// linker places the image and then fails on the raised level.
 #[test]

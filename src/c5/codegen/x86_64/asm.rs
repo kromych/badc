@@ -97,7 +97,8 @@ pub(crate) enum Mnemonic {
     /// statement (`rep stosw`); the parser emits it as its own entry either
     /// way, so it precedes the operand-size prefix the instruction adds.
     Prefix(u8),
-    /// An operandless instruction with a fixed encoding, such as `fninit`.
+    /// An operandless instruction the catalog's database omits, with its
+    /// fixed encoding: `wrpkru`.
     Fixed(&'static [u8]),
     /// An x87 instruction ([`super::x87`]), with the memory width its
     /// suffix names.
@@ -134,9 +135,9 @@ pub(crate) enum Mnemonic {
         opw: Option<u8>,
     },
     /// A single-memory-operand instruction on the 0F map, the ModR/M reg field
-    /// carrying the opcode extension: `cmpxchg16b` (REX.W 0F C7 /1), `ldmxcsr`
-    /// / `stmxcsr` (0F AE /2, /3). REX.W comes from `rex_w`, REX.B from the
-    /// base register.
+    /// carrying the opcode extension: `cmpxchg16b` (REX.W 0F C7 /1), which the
+    /// catalog's database omits. REX.W comes from `rex_w`, REX.B from the base
+    /// register.
     MemExt0F {
         opcode: u8,
         ext: u8,
@@ -989,19 +990,6 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         // Protection-key register write (the read form is cataloged).
         "wrpkru" => Mnemonic::Fixed(&[0x0F, 0x01, 0xEF]),
         "crc32" => Mnemonic::Crc32,
-        // MMX state clear.
-        "emms" => Mnemonic::Fixed(&[0x0F, 0x77]),
-        // SSE control/status register load / store (0F AE /2, /3).
-        "ldmxcsr" => Mnemonic::MemExt0F {
-            opcode: 0xAE,
-            ext: 2,
-            rex_w: false,
-        },
-        "stmxcsr" => Mnemonic::MemExt0F {
-            opcode: 0xAE,
-            ext: 3,
-            rex_w: false,
-        },
         // Far branch: FF /3 indirect and 9A direct for `lcall`, FF /5 and EA
         // for `ljmp`. The AT&T suffix sets the offset width, absent it the
         // mode default.

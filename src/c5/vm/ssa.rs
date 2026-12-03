@@ -4315,6 +4315,7 @@ fn run_inline_asm(
     site: ValueId,
 ) -> Result<(), C5Error> {
     use crate::c5::codegen::x86_64::asm::{AsmOpnd, Mnemonic, parse_template};
+    use crate::c5::codegen::x86_64::simd::SMnem;
     use crate::c5::ir::AsmRegSize;
 
     // `%zN` prints operand N's size suffix into its mnemonic, as the
@@ -4541,11 +4542,7 @@ fn run_inline_asm(
             }
             // `stmxcsr` / `ldmxcsr` of a memory operand, whose register in the
             // model holds the stored value or, for an input, the address.
-            Mnemonic::MemExt0F {
-                opcode: 0xAE,
-                ext: ext @ (2 | 3),
-                ..
-            } => {
+            Mnemonic::Simd(mnem @ (SMnem::Ldmxcsr | SMnem::Stmxcsr)) => {
                 let AsmOpnd::Ref { idx, .. } = ops[0] else {
                     return Err(C5Error::Runtime(alloc::string::String::from(
                         "inline asm: MXCSR access needs a memory operand under --interp",
@@ -4554,7 +4551,7 @@ fn run_inline_asm(
                 let Some(r) = op_reg[idx as usize] else {
                     continue;
                 };
-                if ext == 3 {
+                if mnem == SMnem::Stmxcsr {
                     xregs[r as usize] = mem.fp.mxcsr() as i64;
                 } else {
                     let v = load_from_memory(mem, xregs[r as usize] as usize, LoadKind::U32)?;

@@ -32,7 +32,7 @@ use super::const_expr::ConstVal;
 use super::diag::Category;
 use super::types::{
     format_type, integer_promote, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
-    narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty,
+    narrow_const_int, strip_unsigned, struct_ptr_depth, unqualified_version_ty, unsigned_ty,
 };
 
 /// A registered `__attribute__((cleanup(fn)))` variable. The fields the
@@ -2194,7 +2194,7 @@ impl Compiler {
             {
                 self.ast_node(Expr::Cast {
                     child: e,
-                    to_ty: Ty::LongLong as i64 | super::types::UNSIGNED_BIT,
+                    to_ty: unsigned_ty(Ty::LongLong as i64),
                 })
             } else {
                 e

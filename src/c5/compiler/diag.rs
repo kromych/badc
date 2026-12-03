@@ -18,9 +18,9 @@ use super::super::irgen::fold_const_int_binop;
 use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
-    UNSIGNED_BIT, bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level,
-    strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
+    bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level, sign_blind,
+    signed_ty, strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
 };
 
 /// A target-vs-source type mismatch reported by
@@ -153,9 +153,8 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
 /// neither enumerated nor `_Bool`, that differ only in signedness, plain
 /// `char` being a type of its own (C99 6.2.5p15).
 fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
-    use super::types::{ENUM_BIT, PLAIN_CHAR_BIT, ptr_depth_of, struct_id_of};
-    if (a ^ b) & !(UNSIGNED_BIT | PLAIN_CHAR_BIT) != 0 || a & ENUM_BIT != 0 || ptr_depth_of(a) != 1
-    {
+    use super::types::{ENUM_BIT, ptr_depth_of, struct_id_of};
+    if sign_blind(a) != sign_blind(b) || a & ENUM_BIT != 0 || ptr_depth_of(a) != 1 {
         return false;
     }
     let pointee = remove_ptr_level(strip_unsigned(a));
@@ -1215,7 +1214,7 @@ impl Compiler {
             // marker is dropped -- a named address space on the pointee is
             // a real difference. The 128-bit integer is the aggregate this
             // reaches.
-            if declared & !UNSIGNED_BIT == actual & !UNSIGNED_BIT {
+            if signed_ty(declared) == signed_ty(actual) {
                 return None;
             }
             // C99 6.5.16.1p1 offers no conversion involving a structure or

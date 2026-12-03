@@ -18,9 +18,10 @@ use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    UNSIGNED_BIT, add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty,
-    is_struct_ty, is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty,
-    strip_unsigned, struct_id_of, struct_ptr_depth, struct_ty_for, usual_arith_common_ty,
+    add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
+    struct_id_of, struct_ptr_depth, struct_ty_for, unsigned_ty, usual_arith_common_ty,
+    with_signedness_of,
 };
 use super::{StructDef, StructField};
 
@@ -197,14 +198,14 @@ impl Compiler {
                 _ => Ty::Double as i64,
             });
         }
-        let unsigned = ty & UNSIGNED_BIT;
-        Ok(match bytes {
-            1 => Ty::Char as i64 | unsigned,
-            2 => Ty::Short as i64 | unsigned,
-            4 => Ty::Int as i64 | unsigned,
-            8 => Ty::LongLong as i64 | unsigned,
-            _ => self.builtin_int128_tag() | unsigned,
-        })
+        let base = match bytes {
+            1 => Ty::Char as i64,
+            2 => Ty::Short as i64,
+            4 => Ty::Int as i64,
+            8 => Ty::LongLong as i64,
+            _ => self.builtin_int128_tag(),
+        };
+        Ok(with_signedness_of(base, ty))
     }
 
     /// The ACLE SVE type the current identifier names on AArch64.
@@ -390,7 +391,7 @@ impl Compiler {
     /// same carrier an array-typedef base uses.
     pub(super) fn builtin_va_list_tag(&mut self) -> i64 {
         let ptr = self.ptr_level(super::types::void_ty());
-        let uint = Ty::Int as i64 | UNSIGNED_BIT;
+        let uint = unsigned_ty(Ty::Int as i64);
         let (fields, size): (&[(&str, usize, i64)], usize) = match self.target {
             Target::LinuxX64 => (
                 &[
@@ -476,7 +477,7 @@ impl Compiler {
         let unsigned =
             saw_unsigned || self.symbols[self.lex.curr_id_idx].name.as_str() == "__uint128_t";
         let tag = self.builtin_int128_tag();
-        if unsigned { tag | UNSIGNED_BIT } else { tag }
+        if unsigned { unsigned_ty(tag) } else { tag }
     }
 
     /// True when `t` is the 128-bit `__int128` as a value (not a
@@ -505,7 +506,7 @@ impl Compiler {
     /// signedness, since it represents every value of that type.
     pub(super) fn arith_common_ty(&self, a: i64, b: i64) -> i64 {
         match (self.is_int128_ty(a), self.is_int128_ty(b)) {
-            (true, true) => a | (b & UNSIGNED_BIT),
+            (true, true) => with_signedness_of(a, b),
             (true, false) => a,
             (false, true) => b,
             (false, false) => usual_arith_common_ty(a, b, self.target),

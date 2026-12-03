@@ -36,10 +36,10 @@ use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, add_ptr_level, integer_promote, is_floating_scalar,
-    is_floating_ty, is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
-    is_unsigned_ty, is_void_ty, narrow_const_int, pointee_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, unqualified_version_ty, void_ty,
+    LONG_DOUBLE_BIT, add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty,
+    is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
+    narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
+    unqualified_version_ty, unsigned_ty, void_ty,
 };
 
 /// Compile-time arithmetic value of a constant expression. Integer
@@ -1083,17 +1083,17 @@ impl Compiler {
             }
             Intrinsic::Bswap16 => ConstVal::Int {
                 val: (arg as u16).swap_bytes() as i128,
-                ty: Ty::Short as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::Short as i64),
                 enumeration: None,
             },
             Intrinsic::Bswap32 => ConstVal::Int {
                 val: (arg as u32).swap_bytes() as i128,
-                ty: Ty::Int as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::Int as i64),
                 enumeration: None,
             },
             Intrinsic::Bswap64 => ConstVal::Int {
                 val: (arg as u64).swap_bytes() as i128,
-                ty: Ty::LongLong as i64 | UNSIGNED_BIT,
+                ty: unsigned_ty(Ty::LongLong as i64),
                 enumeration: None,
             },
             _ => unreachable!("filtered to is_int_bit_unary / is_bswap above"),
@@ -2115,15 +2115,15 @@ impl Compiler {
     /// `unsigned long long` on LLP64.
     pub(super) fn size_t_ty(&self) -> i64 {
         if self.target.is_windows() {
-            Ty::LongLong as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::LongLong as i64)
         } else {
-            Ty::Long as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::Long as i64)
         }
     }
 
     /// The `ptrdiff_t` type tag: the signed type of `size_t`'s width.
     pub(super) fn ptrdiff_t_ty(&self) -> i64 {
-        self.size_t_ty() & !UNSIGNED_BIT
+        signed_ty(self.size_t_ty())
     }
 
     /// Evaluate the operand of a unary `&` in a constant expression to the

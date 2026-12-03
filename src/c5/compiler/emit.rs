@@ -24,6 +24,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
     is_bool_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, load_op_for,
+    unsigned_ty,
 };
 
 #[cfg(test)]
@@ -2255,7 +2256,7 @@ pub(super) fn bitfield_value_ty(bit_width: u32, field_ty: i64) -> i64 {
     let quals = field_ty & (super::types::VOLATILE_MASK | super::types::SEG_MASK);
     let unsigned = is_unsigned_ty(field_ty) && !is_bool_ty(field_ty);
     if bit_width == 32 && unsigned {
-        return Ty::Int as i64 | super::types::UNSIGNED_BIT | quals;
+        return unsigned_ty(Ty::Int as i64) | quals;
     }
     Ty::Int as i64 | quals
 }

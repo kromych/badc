@@ -71,8 +71,8 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::expr::{MAX_MEM_TRANSFER_ALIGN, mem_transfer_fits};
 use super::types::{
-    UNSIGNED_BIT, VOLATILE_MASK, add_ptr_level, is_bool_ty, is_floating_ty, is_pointer_ty,
-    is_struct_value_ty, is_unsigned_ty, narrow_const_int, strip_object_const,
+    VOLATILE_MASK, add_ptr_level, is_bool_ty, is_floating_ty, is_pointer_ty, is_struct_value_ty,
+    is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
 };
 
 /// A counted loop that passed the shape match: `for (init; i < limit;
@@ -748,7 +748,7 @@ impl Compiler {
             )
         };
         let guard = self.disjoint_guard(walk.dst, walk.src, bytes, pos);
-        let ptr_ty = add_ptr_level(Ty::Char as i64 + UNSIGNED_BIT);
+        let ptr_ty = add_ptr_level(unsigned_ty(Ty::Char as i64));
         self.symbols[callee].binding.was_referenced = true;
         let callee_ty = self.symbols[callee].type_;
         let callee = self.ast_synthesize_callee(callee as u32, callee_ty);
@@ -1075,7 +1075,7 @@ impl Compiler {
     /// Build the transfer expression, or `None` when neither the inline
     /// expansion nor the library call is available for it.
     fn build_transfer(&mut self, loop_: &Counted, xfer: &Transfer, pos: SrcPos) -> Option<ExprId> {
-        let ptr_ty = add_ptr_level(Ty::Char as i64 + UNSIGNED_BIT);
+        let ptr_ty = add_ptr_level(unsigned_ty(Ty::Char as i64));
         let bytes = self.const_bytes(loop_, xfer)?;
         // The loop's first element sits at `start * width` from the
         // base; a constant start folds the offset, a runtime one reuses
@@ -1187,7 +1187,11 @@ impl Compiler {
     /// the loop's comparison converted its operands to, so the
     /// difference is the trip count whenever the guard holds.
     fn trip_bytes(&mut self, loop_: &Counted, width: i64, pos: SrcPos) -> ExprId {
-        let wide = Ty::LongLong as i64 | if loop_.unsigned_cmp { UNSIGNED_BIT } else { 0 };
+        let wide = if loop_.unsigned_cmp {
+            unsigned_ty(Ty::LongLong as i64)
+        } else {
+            Ty::LongLong as i64
+        };
         let limit = self.ast.push_expr(
             Expr::Cast {
                 child: loop_.limit,

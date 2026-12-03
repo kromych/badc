@@ -24,8 +24,8 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits,
-    is_decl_modifier, ptr_depth_of, remove_ptr_level, struct_ty_for,
+    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, is_decl_modifier,
+    ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -139,7 +139,7 @@ impl IntModifiers {
             Ty::Int as i64
         };
         if self.saw_unsigned {
-            base | UNSIGNED_BIT
+            unsigned_ty(base)
         } else {
             base
         }
@@ -153,7 +153,7 @@ impl IntModifiers {
         if self.saw_signed {
             Ty::Char as i64
         } else if self.saw_unsigned {
-            Ty::Char as i64 | UNSIGNED_BIT
+            unsigned_ty(Ty::Char as i64)
         } else {
             super::types::plain_char_ty(plain_char_signed)
         }
@@ -2117,7 +2117,7 @@ impl Compiler {
                 bt |= super::types::LONG_DOUBLE_BIT;
             } else if m.saw_unsigned && self.is_int128_ty(bt) {
                 // Trailing modifier form `__int128 unsigned`.
-                bt |= UNSIGNED_BIT;
+                bt = unsigned_ty(bt);
             }
         }
 

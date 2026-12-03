@@ -100,7 +100,7 @@ impl EnumDef {
     /// 1/2/4/8; a plain enum is 4. Target-independent: the underlying
     /// type is never `long`.
     pub fn byte_size(&self) -> u8 {
-        let t = self.underlying_ty & !types::UNSIGNED_BIT;
+        let t = types::signed_ty(self.underlying_ty);
         if t == super::token::Ty::Char as i64 {
             1
         } else if t == super::token::Ty::Short as i64 {

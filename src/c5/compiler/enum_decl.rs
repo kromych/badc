@@ -23,7 +23,7 @@ use super::super::error::C5Error;
 use super::super::symbol::{FnParams, FnType};
 use super::super::token::{Token, Ty};
 use super::types::{
-    UNSIGNED_BIT, enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for,
+    enum_id_of, enum_ty, is_pointer_ty, rebase_enum_placeholder, struct_ty_for, unsigned_ty,
 };
 use super::{Compiler, EnumDef};
 
@@ -96,9 +96,9 @@ fn enum_compatible_ty(min: i64, max: i64, wide: i64) -> i64 {
             wide
         }
     } else if max <= u32::MAX as i64 {
-        Ty::Int as i64 | UNSIGNED_BIT
+        unsigned_ty(Ty::Int as i64)
     } else {
-        wide | UNSIGNED_BIT
+        unsigned_ty(wide)
     }
 }
 
@@ -415,13 +415,13 @@ impl Compiler {
     fn packed_enum_underlying_ty(min: i64, max: i64, wide: i64) -> i64 {
         if min >= 0 {
             if max <= 0xFF {
-                Ty::Char as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Char as i64)
             } else if max <= 0xFFFF {
-                Ty::Short as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Short as i64)
             } else if max <= 0xFFFF_FFFF {
-                Ty::Int as i64 | UNSIGNED_BIT
+                unsigned_ty(Ty::Int as i64)
             } else {
-                wide | UNSIGNED_BIT
+                unsigned_ty(wide)
             }
         } else if min >= -128 && max <= 127 {
             Ty::Char as i64

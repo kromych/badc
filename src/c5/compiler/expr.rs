@@ -64,12 +64,12 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type,
-    fp_result_ty, integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
+    CONST_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty,
+    integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
     is_void_ty, narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty,
     remove_ptr_level, segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth,
-    unqualified_version_ty, void_ty,
+    unqualified_version_ty, unsigned_ty, void_ty,
 };
 
 impl Compiler {
@@ -95,7 +95,7 @@ impl Compiler {
             _ => None,
         };
         if let Some(ty) = sized {
-            return if is_unsigned { ty | UNSIGNED_BIT } else { ty };
+            return if is_unsigned { unsigned_ty(ty) } else { ty };
         }
         // C99 6.4.4.1: a hexadecimal, octal, or binary constant may take
         // an unsigned type at a rank when no signed type at that rank
@@ -151,7 +151,7 @@ impl Compiler {
             _ => Ty::Int as i64,
         };
         if is_unsigned {
-            ty |= UNSIGNED_BIT;
+            ty = unsigned_ty(ty);
         }
         ty
     }
@@ -188,8 +188,8 @@ impl Compiler {
             // `uint_least32_t`: unsigned, and the same width on every
             // target. `wchar_t` takes both its width and its signedness
             // from the target ABI, so neither is derived from the other.
-            StrPrefix::Char16 => Some(Ty::Short as i64 | UNSIGNED_BIT),
-            StrPrefix::Char32 => Some(Ty::Int as i64 | UNSIGNED_BIT),
+            StrPrefix::Char16 => Some(unsigned_ty(Ty::Short as i64)),
+            StrPrefix::Char32 => Some(unsigned_ty(Ty::Int as i64)),
             StrPrefix::Wide => {
                 let base = if self.lex.wchar_bytes == 2 {
                     Ty::Short as i64
@@ -199,7 +199,7 @@ impl Compiler {
                 Some(if self.lex.wchar_signed {
                     base
                 } else {
-                    base | UNSIGNED_BIT
+                    unsigned_ty(base)
                 })
             }
             _ => None,
@@ -644,7 +644,7 @@ impl Compiler {
                     } else {
                         Ty::Int as i64
                     };
-                    let to = if signed { to } else { to | UNSIGNED_BIT };
+                    let to = if signed { to } else { unsigned_ty(to) };
                     self.convert_assign_rhs(to);
                     self.ast_acc
                         .ok_or_else(|| self.compile_err(Code::SYNTAX, "expression expected"))?
@@ -804,7 +804,7 @@ impl Compiler {
                 Some((size, kind)) if size < 3 && !simd::sve_widening_sum(op) => {
                     let t = [Ty::Char, Ty::Short, Ty::Int][usize::from(size)] as i64;
                     if kind == SveElem::Unsigned {
-                        t | UNSIGNED_BIT
+                        unsigned_ty(t)
                     } else {
                         t
                     }
@@ -841,7 +841,7 @@ impl Compiler {
                 format!("{what} must be an integer"),
             ));
         }
-        self.convert_assign_rhs(Ty::LongLong as i64 | UNSIGNED_BIT);
+        self.convert_assign_rhs(unsigned_ty(Ty::LongLong as i64));
         self.ast_acc
             .ok_or_else(|| self.compile_err(Code::SYNTAX, "expression expected"))
     }
@@ -989,7 +989,7 @@ impl Compiler {
         let elem = match (kind, size) {
             (SveElem::Float, 2) => Ty::Float as i64,
             (SveElem::Float, _) => Ty::Double as i64,
-            (SveElem::Unsigned, _) => Ty::LongLong as i64 | UNSIGNED_BIT,
+            (SveElem::Unsigned, _) => unsigned_ty(Ty::LongLong as i64),
             _ => Ty::LongLong as i64,
         };
         self.convert_assign_rhs(elem);
@@ -2695,7 +2695,7 @@ impl Compiler {
                     Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                     _ => Ty::Int as i64,
                 };
-                base | super::types::UNSIGNED_BIT
+                unsigned_ty(base)
             } else if is_clrsb {
                 // clrsb counts sign bits: the operand is signed,
                 // so sign-extend into the register.
@@ -2705,9 +2705,9 @@ impl Compiler {
                     Ty::Int as i64
                 }
             } else if is_bit_unary_64 {
-                Ty::LongLong as i64 | super::types::UNSIGNED_BIT
+                unsigned_ty(Ty::LongLong as i64)
             } else {
-                Ty::Int as i64 | super::types::UNSIGNED_BIT
+                unsigned_ty(Ty::Int as i64)
             };
             let (start, before) = (self.lex.position(), self.operator_at);
             self.parse_converted_operand(elem_ty, &mut ast_intrinsic_args, fn_name, 0)?;
@@ -3200,11 +3200,11 @@ impl Compiler {
         } else if is_bswap {
             // The result is the unsigned type of the operand
             // width: uint16_t / uint32_t / uint64_t.
-            (match intr_kind {
+            unsigned_ty(match intr_kind {
                 Some(crate::c5::op::Intrinsic::Bswap16) => Ty::Short as i64,
                 Some(crate::c5::op::Intrinsic::Bswap64) => Ty::LongLong as i64,
                 _ => Ty::Int as i64,
-            }) | super::types::UNSIGNED_BIT
+            })
         } else {
             // `alloca`, `__builtin_frame_address` and
             // `__builtin_return_address` are `void *` in GNU C.
@@ -4390,9 +4390,7 @@ impl Compiler {
     /// and a cast between a vector and a vector or an integer (not `_Bool`)
     /// of the same size, and no other.
     pub(super) fn check_cast(&self, to: i64, from: i64) -> Result<(), C5Error> {
-        let bare = |ty: i64| {
-            super::types::unqualified_object_ty(ty) & !(UNSIGNED_BIT | super::types::PLAIN_CHAR_BIT)
-        };
+        let bare = |ty: i64| super::types::sign_blind(super::types::unqualified_object_ty(ty));
         let vector = |ty: i64| is_vector_ty(&self.structs, ty);
         let lane_bits = |ty: i64| {
             vector(ty) || (self.operand(ty) == Operand::Integer && !super::types::is_bool_ty(ty))

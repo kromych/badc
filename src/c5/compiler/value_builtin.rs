@@ -15,7 +15,7 @@ use super::super::vm::eval::apply_binop;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, is_pointer_ty, plain_char_ty, pointer_to_const, void_ptr_ty,
+    LONG_DOUBLE_BIT, is_pointer_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ptr_ty,
     void_ty,
 };
 
@@ -314,7 +314,7 @@ impl Compiler {
             },
             (ValueBuiltin::IsDigit, &[Arg::Value(c)]) => {
                 // In a 64-bit unsigned type no wrap reaches the range.
-                let u64 = Ty::LongLong as i64 | UNSIGNED_BIT;
+                let u64 = unsigned_ty(Ty::LongLong as i64);
                 let c = self.ast_node(Expr::Cast {
                     child: c,
                     to_ty: u64,
@@ -433,7 +433,7 @@ impl Compiler {
     /// m`, `m` the sign spread across the width, in the unsigned type so the
     /// most negative value wraps.
     fn ast_int_abs(&mut self, x: ExprId, ty: i64) -> ExprId {
-        let unsigned = ty | UNSIGNED_BIT;
+        let unsigned = unsigned_ty(ty);
         let (set, (sym, slot)) = self.bind_temp(x, ty);
         let width = self.size_of_type(ty) as i64 * 8;
         let mut sign = || {

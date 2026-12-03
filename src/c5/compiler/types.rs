@@ -72,6 +72,19 @@ pub(crate) fn unsigned_ty(ty: i64) -> i64 {
     ty | UNSIGNED_BIT
 }
 
+/// `ty` without the unsigned marker; [`strip_unsigned`] drops the other
+/// markers as well.
+pub(crate) fn signed_ty(ty: i64) -> i64 {
+    ty & !UNSIGNED_BIT
+}
+
+/// `ty` with its signedness forgotten: the unsigned and plain-`char`
+/// markers dropped, so the three character types and an integer's two
+/// signednesses compare equal.
+pub(crate) fn sign_blind(ty: i64) -> i64 {
+    ty & !(UNSIGNED_BIT | PLAIN_CHAR_BIT)
+}
+
 /// `ty` tagged with the signedness `of` carries.
 pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
     ty | (of & UNSIGNED_BIT)

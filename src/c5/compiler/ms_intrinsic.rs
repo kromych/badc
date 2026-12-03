@@ -13,7 +13,7 @@ use super::super::op::Intrinsic;
 use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, void_ptr_ty, void_ty,
+    CONST_BIT, VOLATILE_BIT, apply_qual_bits, plain_char_ty, unsigned_ty, void_ptr_ty, void_ty,
 };
 
 enum Operand {
@@ -30,7 +30,7 @@ impl Compiler {
     }
 
     fn ms_scalar_ty(&self, s: Scalar) -> i64 {
-        let unsigned = |t: Ty| t as i64 | UNSIGNED_BIT;
+        let unsigned = |t: Ty| unsigned_ty(t as i64);
         match s {
             Scalar::Char => plain_char_ty(self.lex.char_signed),
             Scalar::UChar => unsigned(Ty::Char),
@@ -140,7 +140,7 @@ impl Compiler {
             Op::CompilerBarrier => intrinsic(self, Intrinsic::AtomicSignalFence, ret),
             Op::ReturnAddress => intrinsic(self, Intrinsic::ReturnAddress, ret),
             Op::AddressOfReturnAddress => {
-                let u64_ty = Ty::LongLong as i64 | UNSIGNED_BIT;
+                let u64_ty = unsigned_ty(Ty::LongLong as i64);
                 let frame = intrinsic(self, Intrinsic::FrameAddress, ret);
                 let frame = self.ast_node(Expr::Cast {
                     child: frame,

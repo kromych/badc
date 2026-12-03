@@ -8,7 +8,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::ATOMIC_LIBCALLS;
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, is_struct_value_ty, plain_char_ty, pointer_to_const, void_ty,
+    LONG_DOUBLE_BIT, is_struct_value_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
 };
 use crate::c5::symbol::FnParams;
 
@@ -155,8 +155,8 @@ impl Compiler {
             "wint_t" => {
                 use crate::c5::codegen::Target;
                 match self.target {
-                    Target::WindowsX64 | Target::WindowsAarch64 => Ty::Short as i64 | UNSIGNED_BIT,
-                    Target::LinuxX64 | Target::LinuxAarch64 => Ty::Int as i64 | UNSIGNED_BIT,
+                    Target::WindowsX64 | Target::WindowsAarch64 => unsigned_ty(Ty::Short as i64),
+                    Target::LinuxX64 | Target::LinuxAarch64 => unsigned_ty(Ty::Int as i64),
                     Target::MacOSAarch64 => Ty::Int as i64,
                 }
             }

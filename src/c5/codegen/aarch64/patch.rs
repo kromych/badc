@@ -617,7 +617,7 @@ mod tests {
     /// assembly: group `n` over `16 * (n + 1)` bits for both signs, which
     /// for a signed group is one bit tighter than the link's rule.
     #[test]
-    fn movw_assembly_ranges_match_gnu_as() {
+    fn movw_assembly_ranges_assemble() {
         assert!(movw_fits(0x7fff, 16, true));
         assert!(!movw_fits(0x8000, 16, true));
         assert!(movw_fits(-0x8000, 16, true));

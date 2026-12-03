@@ -2,7 +2,7 @@
 """Probe: tally directives / mnemonics / gas-macro use across preprocessed .S.
 
 Emits JSON: {directives: {name: [nfiles, nuses]}, mnemonics: {...},
-gas_macros_defined: {...}, gas_macro_calls: {...}, features: {...}}
+macros_defined: {...}, macro_calls: {...}, features: {...}}
 """
 import json, re, sys
 from pathlib import Path
@@ -106,8 +106,8 @@ out = {
     "nfiles": len(per_file),
     "directives": {k: [len(dir_f[k]), dir_n[k]] for k in sorted(dir_f, key=lambda x: -len(dir_f[x]))},
     "mnemonics": {k: [len(mn_f[k]), mn_n[k]] for k in sorted(mn_f, key=lambda x: -len(mn_f[x]))},
-    "gas_macros_defined": {k: len(v) for k, v in sorted(mac_def.items(), key=lambda x: -len(x[1]))},
-    "gas_macro_calls": {k: [len(mac_call_f[k]), mac_call_n[k]] for k in sorted(mac_call_f, key=lambda x: -len(mac_call_f[x]))},
+    "macros_defined": {k: len(v) for k, v in sorted(mac_def.items(), key=lambda x: -len(x[1]))},
+    "macro_calls": {k: [len(mac_call_f[k]), mac_call_n[k]] for k in sorted(mac_call_f, key=lambda x: -len(mac_call_f[x]))},
     "features": {k: len(v) for k, v in sorted(feat_f.items(), key=lambda x: -len(x[1]))},
     "per_file": per_file,
 }

@@ -1835,7 +1835,7 @@ mod code_mode_tests {
     /// assembled, so a backward difference takes the narrow field and a
     /// forward one keeps the wide one. Bytes from GNU as 2.46.1.
     #[test]
-    fn file_scope_x86_label_difference_operand_matches_gnu_as() {
+    fn file_scope_x86_label_difference_operand_assembles() {
         let (bytes, relocs) = assemble_relocs(
             ".pushsection .t,\"ax\"\n\
              1:\n\
@@ -2060,10 +2060,9 @@ mod code_mode_tests {
 
     /// `crc32` encodes `r32, r/m8|r/m16|r/m32` and `r64, r/m8|r/m64`: REX.W is
     /// the accumulator width, a register source names the source width, and the
-    /// size suffix supplies it only for a memory source. Bytes measured with
-    /// GNU as 2.46.1.
+    /// size suffix supplies it only for a memory source.
     #[test]
-    fn crc32_operand_widths_match_gnu_as() {
+    fn crc32_operand_widths_assemble() {
         for (src, want) in [
             ("crc32 %al, %edi\n", &[0xf2, 0x0f, 0x38, 0xf0, 0xf8][..]),
             (
@@ -2313,8 +2312,7 @@ mod code_mode_tests {
 
     /// `.code16` / `.code32` / `.code64` select the encoding mode of the
     /// instructions that follow, and the state carries across a section switch
-    /// as it does in the assembler's input stream. Bytes measured with GNU as
-    /// 2.46.1 for the same source.
+    /// as it does in the assembler's input stream.
     #[test]
     fn code_directives_select_the_encoding_mode() {
         assert_eq!(
@@ -2362,7 +2360,6 @@ mod code_mode_tests {
     /// destination row at all; a 32-bit member of either under `.code16` is
     /// what the x86 real-mode trampoline runs. A group with no 16-bit member
     /// is the `y` class, which REX.W alone selects and `66` does not reach.
-    /// Bytes measured with GNU as 2.46.1 for the same source.
     #[test]
     fn spelled_out_width_class_takes_the_operand_size_prefix() {
         for (src, want) in [
@@ -2427,7 +2424,7 @@ mod code_mode_tests {
     /// The prefixes go in the order segment, address size, operand size,
     /// then repeat / lock, whatever the mode.
     #[test]
-    fn prefix_order_matches_gnu_as() {
+    fn prefix_order_assembles() {
         assert_eq!(assemble(".code16\nrep movsl\n"), [0x66, 0xf3, 0xa5]);
         assert_eq!(assemble(".code16\nrep movsw\n"), [0xf3, 0xa5]);
         assert_eq!(assemble(".code32\nrep movsw\n"), [0x66, 0xf3, 0xa5]);
@@ -2458,10 +2455,9 @@ mod code_mode_tests {
     /// The direct far branch `ljmp` / `lcall $seg, $off` is `ptr16:16` or
     /// `ptr16:32` (EA / 9A) with the offset first and the selector after it.
     /// The offset width is the mode default unless the AT&T suffix names the
-    /// other one, which the 0x66 prefix then selects. Bytes measured with GNU
-    /// as 2.46.1 for the same source.
+    /// other one, which the 0x66 prefix then selects.
     #[test]
-    fn direct_far_branch_matches_gnu_as() {
+    fn direct_far_branch_assembles() {
         for (src, bytes) in [
             (
                 ".code16\nljmp $0x1234, $0x5678\n",
@@ -2534,12 +2530,12 @@ mod code_mode_tests {
 
     /// The indirect far branch's operand-size prefix follows the mode the
     /// same way: the AT&T suffix names the offset width, and 0x66 appears
-    /// only where it differs from the mode default. Bytes measured with GNU
-    /// as 2.46.1 for the same source. The operands stay at the mode's default
-    /// address size; the bespoke encoder does not yet model the other one.
-    /// TODO 16-bit addressing and the 0x67 prefix in the bespoke encoder.
+    /// only where it differs from the mode default. The operands stay at the
+    /// mode's default address size; the bespoke encoder does not yet model
+    /// the other one. TODO 16-bit addressing and the 0x67 prefix in the
+    /// bespoke encoder.
     #[test]
-    fn indirect_far_branch_operand_size_matches_gnu_as() {
+    fn indirect_far_branch_operand_size_assembles() {
         for (src, bytes) in [
             (".code32\nljmp *(%eax)\n", &[0xff, 0x28][..]),
             (".code32\nljmpw *(%eax)\n", &[0x66, 0xff, 0x28][..]),
@@ -2564,7 +2560,7 @@ mod code_mode_tests {
     /// `ff 14 25 34 12 00 00`, and `jmp *sym` the same with a signed 32-bit
     /// relocation in the displacement.
     #[test]
-    fn near_indirect_branch_through_an_absolute_address_matches_gnu_as() {
+    fn near_indirect_branch_through_an_absolute_address_assembles() {
         for (src, bytes) in [
             ("jmp *0x1234\n", &[0xff, 0x24, 0x25, 0x34, 0x12, 0, 0][..]),
             ("call *0x1234\n", &[0xff, 0x14, 0x25, 0x34, 0x12, 0, 0][..]),
@@ -2595,8 +2591,7 @@ mod code_mode_tests {
     /// A near indirect branch outside long mode: the reference carries no
     /// width of its own, so it takes the mode's default operand size, and the
     /// address size decides the r/m form and the `67` prefix. The same rule
-    /// values a stack operand. Bytes measured with GNU as 2.46.1 and llvm-mc
-    /// 21 for the same source.
+    /// values a stack operand.
     #[test]
     fn a_near_indirect_branch_follows_the_mode_outside_long_mode() {
         #[rustfmt::skip]
@@ -2624,10 +2619,9 @@ mod code_mode_tests {
 
     /// A symbol in a direct far branch's offset relocates in that field,
     /// which the trailing selector keeps off the end of the encoding; a
-    /// symbol in the selector relocates in its own 16-bit field. Bytes and
-    /// relocations measured with GNU as 2.46.1 for the same source.
+    /// symbol in the selector relocates in its own 16-bit field.
     #[test]
-    fn far_branch_symbol_immediate_matches_gnu_as() {
+    fn far_branch_symbol_immediate_assembles() {
         for (src, bytes, reloc) in [
             // ea <16 sym> 08 00
             (
@@ -2682,10 +2676,9 @@ mod code_mode_tests {
     /// A `$symbol` immediate relocates in whatever field the instruction's
     /// operand size gives it, not only `push`'s imm32. The field is
     /// sign-extended (`R_X86_64_32S`, `signed`) exactly when the form's
-    /// immediate slot is the signed imm32 class. Bytes and relocations
-    /// measured with GNU as 2.46.1 for the same source.
+    /// immediate slot is the signed imm32 class.
     #[test]
-    fn symbol_immediate_field_matches_gnu_as() {
+    fn symbol_immediate_field_assembles() {
         for (src, bytes, reloc) in [
             // 48 c7 c0 <32S sym>
             (
@@ -2728,10 +2721,9 @@ mod code_mode_tests {
 
     /// The legacy high-byte registers are a distinct operand class: their
     /// ModRM field values 4..8 name `spl`/`bpl`/`sil`/`dil` under a REX
-    /// prefix, so no encoding carrying one can reach them. Bytes measured
-    /// with GNU as 2.46.1.
+    /// prefix, so no encoding carrying one can reach them.
     #[test]
-    fn high_byte_registers_match_gnu_as() {
+    fn high_byte_registers_assemble() {
         for (src, want) in [
             ("xchg %al, %ah\n", &[0x86u8, 0xc4][..]),
             ("xchg %ah, %al\n", &[0x86, 0xe0]),
@@ -2795,7 +2787,7 @@ mod code_mode_tests {
     /// operand-size prefix whatever width the source wrote; a 32-bit register
     /// destination is the 16-bit encoding without the 0x66.
     #[test]
-    fn descriptor_table_memory_forms_match_gnu_as() {
+    fn descriptor_table_memory_forms_assemble() {
         for (src, want) in [
             ("sldt (%rax)\n", &[0x0fu8, 0x00, 0x00][..]),
             ("sldt (%r12)\n", &[0x41, 0x0f, 0x00, 0x04, 0x24]),
@@ -2822,7 +2814,7 @@ mod code_mode_tests {
     /// Packed integer absolute value, VEX and legacy. VEX.L follows the
     /// destination; the source may be a register or memory.
     #[test]
-    fn packed_absolute_value_matches_gnu_as() {
+    fn packed_absolute_value_assembles() {
         for (src, want) in [
             (
                 "vpabsb %xmm13, %xmm13\n",
@@ -2853,7 +2845,7 @@ mod code_mode_tests {
     /// destination width, so it takes ModRM.rm and VEX.L follows the
     /// destination and source; a ymm count has no encoding.
     #[test]
-    fn variable_count_packed_shifts_match_gnu_as() {
+    fn variable_count_packed_shifts_assemble() {
         for (src, want) in [
             (
                 "vpslld %xmm11, %xmm8, %xmm15\n",
@@ -2895,7 +2887,7 @@ mod code_mode_tests {
     /// memory. VEX.W selects the width of a general-register transfer; the
     /// xmm and memory forms are W-ignored and take the two-byte VEX.
     #[test]
-    fn vex_lane_moves_match_gnu_as() {
+    fn vex_lane_moves_assemble() {
         for (src, want) in [
             ("vmovd %edi, %xmm0\n", &[0xc5u8, 0xf9, 0x6e, 0xc7][..]),
             ("vmovd %xmm0, %edi\n", &[0xc5, 0xf9, 0x7e, 0xc7]),
@@ -2917,7 +2909,7 @@ mod code_mode_tests {
     /// A character constant is an expression leaf wherever a number is, with
     /// the C escapes plus GNU as's octal and hex forms.
     #[test]
-    fn character_constants_match_gnu_as() {
+    fn character_constants_assemble() {
         for (src, want) in [
             ("addb $('a' - '0' - 10), %al\n", &[0x04u8, 0x27][..]),
             ("movl $'A', %eax\n", &[0xb8, 0x41, 0x00, 0x00, 0x00]),
@@ -2939,7 +2931,7 @@ mod code_mode_tests {
     /// effect when the stream returns to an earlier one: the `lea` below
     /// encodes 64-bit (`48 8d 3d`), not 32-bit.
     #[test]
-    fn code_mode_carries_across_section_switches_like_gnu_as() {
+    fn code_mode_carries_across_section_switches() {
         let (bytes, relocs) = assemble_relocs(
             ".code32\n.text\nnop\n.section \".head.text\",\"ax\"\n.code32\nnop\n\
              .code64\nnop\n.text\nleaq _bss(%rip), %rdi\n",
@@ -2961,7 +2953,7 @@ mod code_mode_tests {
     /// jump is the one exception: `jmp` / `jcc` to a same-section target
     /// resolves unless the symbol is weak.
     #[test]
-    fn same_section_binding_decides_the_relocation_like_gnu_as() {
+    fn same_section_binding_decides_the_relocation() {
         let defs = ".text\n.Lloc:\nret\n.globl glob\nglob:\nret\n.weak wk\nwk:\nret\n";
         let relocs_of = |body: &str| assemble_relocs(&alloc::format!("{defs}{body}")).1;
         let names = |body: &str| -> alloc::vec::Vec<alloc::string::String> {
@@ -3011,7 +3003,7 @@ mod code_mode_tests {
     /// same-section target resolves to the byte displacement with no
     /// relocation.
     #[test]
-    fn short_branches_match_gnu_as() {
+    fn short_branches_assemble() {
         assert_eq!(
             assemble("1:\nnop\nloop 1b\n"),
             [0x90, 0xe2, 0xfd],
@@ -3049,7 +3041,7 @@ mod code_mode_tests {
     /// A `.code16` stub's symbol immediate takes the 16-bit field, and the
     /// constant term folds into the relocation addend.
     #[test]
-    fn symbol_immediate_in_code16_matches_gnu_as() {
+    fn symbol_immediate_in_code16_assembles() {
         let (bytes, relocs) = assemble_relocs(".code16\nmovw $_end+3, %cx\n");
         assert_eq!(bytes, [0xb9, 0, 0]);
         assert_eq!(
@@ -3086,10 +3078,9 @@ mod code_mode_tests {
     /// The SSSE3 / SSE4.1 / AES / SHA / carry-less families sit on the 0F38 and
     /// 0F3A maps, whose escape byte and operand direction the two-operand and
     /// immediate SSE shapes now carry. The extract forms write their r/m
-    /// operand, so their vector operand is the ModRM.reg one. Bytes measured
-    /// with GNU as 2.46.1 for the same source.
+    /// operand, so their vector operand is the ModRM.reg one.
     #[test]
-    fn sse_map38_and_map3a_forms_match_gnu_as() {
+    fn sse_map38_and_map3a_forms_assemble() {
         for (src, want) in [
             ("pshufb %xmm7, %xmm2\n", &[0x66, 0x0f, 0x38, 0x00, 0xd7][..]),
             (
@@ -3152,9 +3143,9 @@ mod code_mode_tests {
     /// The AVX counterparts: the 0F38 three-operand set, the packed shifts
     /// (destination in VEX.vvvv), the 0F3A lane ops, the lane extracts (whose
     /// `L` follows the wide ModRM.reg source), and the operandless upper-lane
-    /// clears. Bytes measured with GNU as 2.46.1 for the same source.
+    /// clears.
     #[test]
-    fn vex_map38_shift_and_lane_forms_match_gnu_as() {
+    fn vex_map38_shift_and_lane_forms_assemble() {
         for (src, want) in [
             (
                 "vpshufb %xmm13, %xmm4, %xmm4\n",
@@ -3216,7 +3207,7 @@ mod code_mode_tests {
     /// the absolute address the boot stubs patch through. The whole stream's
     /// bytes and relocations, measured with GNU as 2.46.1.
     #[test]
-    fn label_operands_match_gnu_as() {
+    fn label_operands_assemble() {
         let (bytes, relocs) = assemble_relocs(concat!(
             ".code16\n",
             "cmpb %al, 3f\n",
@@ -3267,9 +3258,9 @@ mod code_mode_tests {
     /// AT&T spells an absolute memory reference without the `$` an immediate
     /// carries, so a bare symbol is an address. Its disp32 is sign-extended
     /// into a 64-bit address (`R_X86_64_32S`) and is the whole address under a
-    /// narrower address size. Bytes measured with GNU as 2.46.1.
+    /// narrower address size.
     #[test]
-    fn absolute_symbol_memory_operands_match_gnu_as() {
+    fn absolute_symbol_memory_operands_assemble() {
         for (src, bytes, reloc) in [
             (
                 "lock btsl $0, tr_lock\n",
@@ -3318,12 +3309,11 @@ mod code_mode_tests {
     /// An operand's displacement or immediate is an expression over symbols,
     /// not only a symbol name: a difference of two labels of the section folds
     /// into the field, what keeps a symbol relocates against it with the rest
-    /// as the addend, and the addend is not confined to the field's width.
-    /// The displacement and the immediate relocate independently, so one
-    /// instruction may carry both. Bytes and relocations measured with GNU as
-    /// 2.46.1 for the same source.
+    /// as the addend, and the addend is not confined to the field's width. The
+    /// displacement and the immediate relocate independently, so one
+    /// instruction may carry both.
     #[test]
-    fn operand_symbol_expressions_match_gnu_as() {
+    fn operand_symbol_expressions_assemble() {
         let at = |name: &str| alloc::string::String::from(name);
         // A symbol less a constant wider than the field: the addend rides the
         // relocation, so it is not truncated to the imm32 it lands in.
@@ -3425,10 +3415,9 @@ mod code_mode_tests {
     }
 
     /// A `.fill` count is an expression over the layout, the location counter
-    /// included, so a table entry pads itself to a fixed stride. Bytes
-    /// measured with GNU as 2.46.1 for the same source.
+    /// included, so a table entry pads itself to a fixed stride.
     #[test]
-    fn fill_count_over_location_counter_matches_gnu_as() {
+    fn fill_count_over_location_counter_assembles() {
         assert_eq!(
             assemble("base:\nnop\n.fill base + 4 - ., 1, 0xcc\nnop\n"),
             [0x90, 0xcc, 0xcc, 0xcc, 0x90]
@@ -3437,9 +3426,9 @@ mod code_mode_tests {
 
     /// A scaled index addresses memory in the hand-written SSE / VEX shapes as
     /// it does in the catalog: the SIB byte with REX.X / VEX.X carrying the
-    /// index's high bit. Bytes measured with GNU as 2.46.1.
+    /// index's high bit.
     #[test]
-    fn scaled_index_memory_operands_match_gnu_as() {
+    fn scaled_index_memory_operands_assemble() {
         for (src, want) in [
             (
                 "crc32q (%rsi,%rcx), %r8\n",
@@ -3479,9 +3468,9 @@ mod code_mode_tests {
     /// The BMI / BMI2 set encodes with VEX but names no vector register:
     /// VEX.W follows the operand width and VEX.L is zero. The shift-like ops
     /// hold their count in VEX.vvvv, so their AT&T sources are the other way
-    /// round from `andn` and friends. Bytes measured with GNU as 2.46.1.
+    /// round from `andn` and friends.
     #[test]
-    fn vex_general_register_forms_match_gnu_as() {
+    fn vex_general_register_forms_assemble() {
         for (src, want) in [
             (
                 "rorx $2, %esi, %esi\n",
@@ -3537,8 +3526,7 @@ mod code_mode_tests {
     /// quadword moves, segment moves, crc32, and the indirect far branches)
     /// follow the address size: a 16-bit address takes the 16-bit r/m
     /// numbering and a non-default one the `67` prefix, ahead of any
-    /// operand-size or mandatory prefix. Bytes measured with GNU as 2.46.1
-    /// and clang for the same source.
+    /// operand-size or mandatory prefix.
     #[test]
     fn bespoke_memory_forms_follow_the_address_size() {
         #[rustfmt::skip]
@@ -3659,8 +3647,7 @@ mod code_mode_tests {
     /// one, `0F 22` / `0F 23` write one, over a single register row per mode
     /// -- `r64` in 64-bit mode, `r32` in the other two -- and no memory row.
     /// The width is the row's rather than the mode's, so `.code16` takes no
-    /// `66`. Bytes measured with GNU as 2.46.1 and clang 22 in all three
-    /// modes.
+    /// `66`.
     #[test]
     fn control_debug_register_move_operand_widths() {
         #[rustfmt::skip]
@@ -3723,8 +3710,7 @@ mod code_mode_tests {
     /// An explicit size suffix on `push` / `pop` selects the stack operand
     /// size in every mode: the `66` prefix when it is not the mode default,
     /// the immediate field width, and the shortest immediate form. Long mode
-    /// has no 32-bit stack operand and the other modes no 64-bit one. Bytes
-    /// measured with GNU as 2.46.1 and clang for the same source.
+    /// has no 32-bit stack operand and the other modes no 64-bit one.
     #[test]
     fn push_pop_suffix_selects_the_stack_operand_size() {
         #[rustfmt::skip]

@@ -92,7 +92,7 @@ use crate::c5::asm::AsmSectionSink;
 /// same-section branches, `adr`, and the literal `ldr` fold with no
 /// relocation; `adrp` / `:lo12:` / `bl ext` keep theirs.
 #[test]
-fn file_scope_a64_symbol_relocs_match_gnu_as() {
+fn file_scope_a64_symbol_relocs_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
@@ -162,7 +162,7 @@ fn file_scope_a64_symbol_relocs_match_gnu_as() {
 /// s / d / q views with all three addressing modes, and the `mov` aliases
 /// of the element insert / duplicate / extract forms.
 #[test]
-fn file_scope_a64_simd_match_gnu_as() {
+fn file_scope_a64_simd_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -291,7 +291,7 @@ fn file_scope_a64_simd_match_gnu_as() {
 /// arrangement; `rbit` is byte arrangements only; `uxtw` is the 32-bit
 /// `orr`, whose W-register write does the widening.
 #[test]
-fn file_scope_a64_dup_rbit_uxtw_match_gnu_as() {
+fn file_scope_a64_dup_rbit_uxtw_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -350,7 +350,7 @@ fn file_scope_a64_dup_rbit_uxtw_match_gnu_as() {
 /// is 0x91000041 with ADD_ABS_LO12_NC, and the addend rides the relocation
 /// rather than the immediate field.
 #[test]
-fn file_scope_a64_hash_lo12_matches_gnu_as() {
+fn file_scope_a64_hash_lo12_assembles() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
@@ -424,7 +424,7 @@ fn materialize_one_section(text: &str) -> Result<AsmSectionSink, alloc::string::
 /// assembly with no relocation. Words from `as`; the value is negative,
 /// so the signed group's `movz` becomes a `movn` over the complement.
 #[test]
-fn file_scope_a64_abs_g_over_section_symbol_matches_gnu_as() {
+fn file_scope_a64_abs_g_over_section_symbol_assembles() {
     let text = ".pushsection .entry.tramp.text,\"ax\"\n\
                 tramp_start:\n\
                 nop\n\
@@ -547,7 +547,7 @@ fn file_scope_a64_abs_g_over_undefined_symbol_relocates() {
 /// messages measured with `as`: `:abs_g0_s:` admits [-0x8000, 0x8000),
 /// `:abs_g0:` admits [0, 0x10000).
 #[test]
-fn file_scope_a64_abs_g_range_matches_gnu_as() {
+fn file_scope_a64_abs_g_range_assembles() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -608,7 +608,7 @@ fn file_scope_a64_abs_g_range_matches_gnu_as() {
 /// the two groups that fit its width, the rest rejected for a `w`
 /// register. Words from `as`.
 #[test]
-fn file_scope_a64_abs_g_32bit_register_matches_gnu_as() {
+fn file_scope_a64_abs_g_32bit_register_assembles() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -645,7 +645,7 @@ fn file_scope_a64_abs_g_32bit_register_matches_gnu_as() {
 /// negative value), and there is no `:abs_g3_s:` / `:abs_g3_nc:` /
 /// `:abs_g0_s_nc:` spelling.
 #[test]
-fn file_scope_a64_abs_g_rejects_what_gnu_as_rejects() {
+fn file_scope_a64_abs_g_rejects_invalid_operands() {
     let one = |insn: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\n{insn}\n.popsection\n"
@@ -676,7 +676,7 @@ fn file_scope_a64_abs_g_rejects_what_gnu_as_rejects() {
 /// becomes `ldur`, and `mov` of a negative value becomes `movn`. Words
 /// from `as`, which emits no relocation for any of them.
 #[test]
-fn file_scope_a64_label_difference_operand_matches_gnu_as() {
+fn file_scope_a64_label_difference_operand_assembles() {
     let text = ".pushsection .t,\"ax\"\n\
                 vs:\n\
                 nop\n\
@@ -724,7 +724,7 @@ fn file_scope_a64_label_difference_operand_matches_gnu_as() {
 /// An operand expression must reduce to an absolute value: an undefined
 /// symbol or a difference across sections has no relocation to carry it.
 #[test]
-fn file_scope_a64_operand_expression_rejects_what_gnu_as_rejects() {
+fn file_scope_a64_operand_expression_rejects_invalid_operands() {
     let one = |body: &str| {
         materialize_one_section(&alloc::format!(
             ".pushsection .t,\"ax\"\nvs:\nnop\n{body}\n.popsection\n"
@@ -752,7 +752,7 @@ fn file_scope_a64_operand_expression_rejects_what_gnu_as_rejects() {
 /// `as`, which emits no relocation for any of them. Each section carries
 /// its own counter.
 #[test]
-fn file_scope_a64_location_counter_operand_matches_gnu_as() {
+fn file_scope_a64_location_counter_operand_assembles() {
     let text = ".pushsection .t,\"ax\"\n\
                 1:\n\
                 nop\n\
@@ -839,7 +839,7 @@ fn file_scope_a64_location_counter_in_a_deferred_rept_is_rejected() {
 /// included. The scalar 64-bit `add` / `sub` and `sha1h` are covered here
 /// too; all match `as` byte for byte.
 #[test]
-fn file_scope_a64_negative_addsub_imm_matches_gnu_as() {
+fn file_scope_a64_negative_addsub_imm_assembles() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -896,7 +896,7 @@ fn file_scope_a64_negative_addsub_imm_matches_gnu_as() {
 /// read/write option suffixes, with the registers varied so the
 /// destination / size / source fields are each pinned.
 #[test]
-fn file_scope_a64_mops_match_gnu_as() {
+fn file_scope_a64_mops_assemble() {
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::materialize_asm_sections;
     let text = ".pushsection .t,\"ax\"\n\
@@ -963,7 +963,7 @@ fn file_scope_a64_mops_match_gnu_as() {
 /// resolves at layout. Bytes match GNU as for the same input: the main
 /// stream first, the subsection-1 content appended after.
 #[test]
-fn file_scope_a64_subsection_org_rept_match_gnu_as() {
+fn file_scope_a64_subsection_org_rept_assemble() {
     use crate::c5::asm::AsmComments;
     use crate::c5::asm::extract_file_scope_asm_sections;
     use crate::c5::asm::{materialize_asm_sections, prepare_file_asm_text};
@@ -1044,7 +1044,7 @@ fn a64_file_asm_sink(text: &str) -> AsmSectionSink {
 /// vector table can use -- numeric labels through macro parameters, and
 /// `\@`-unique labels -- and an `.else` arm.
 #[test]
-fn file_scope_a64_deferred_if_matches_gnu_as() {
+fn file_scope_a64_deferred_if_assembles() {
     let text = ".macro check_preamble_length start, end\n\
                 .if ((\\end-\\start) != (2 * 4))\n\
                 .error \"vector preamble length mismatch\"\n\
@@ -1106,9 +1106,8 @@ fn file_scope_a64_deferred_if_reports_a_failed_guard() {
 /// symbols, not only a symbol with a constant addend: a label difference
 /// in the addend folds against the layout and the symbol keeps the
 /// relocation, as a branch to one slot of a vector table is written.
-/// Words and relocations measured with GNU as 2.46.1 for the same source.
 #[test]
-fn file_scope_a64_operand_symbol_expressions_match_gnu_as() {
+fn file_scope_a64_operand_symbol_expressions_assemble() {
     let text = ".text\n1:\nnop\nnop\n2:\nb vector_base + (2b - 1b + (2 * 4))\n\
                 adr x0, sym + (2b - 1b)\nadrp x1, sym + (2b - 1b)\n\
                 add x1, x1, :lo12:(sym + (2b - 1b))\ncbz x2, sym + (2b - 1b)\n";
@@ -1145,9 +1144,9 @@ fn file_scope_a64_operand_symbol_expressions_match_gnu_as() {
 }
 
 /// A `.rept` count and a `.fill` count are expressions over the layout,
-/// the location counter included. Bytes measured with GNU as 2.46.1.
+/// the location counter included.
 #[test]
-fn file_scope_a64_counts_over_the_layout_match_gnu_as() {
+fn file_scope_a64_counts_over_the_layout_assemble() {
     let text = ".text\na:\nnop\nnop\nb:\n.rept (b - a) / 4\nnop\n.endr\n\
                 .fill b + 20 - ., 1, 0xcc\n";
     let sec = a64_file_asm_section(text, ".text");
@@ -1176,7 +1175,7 @@ fn file_scope_a64_deferred_if_rejects_a_cross_section_difference() {
 /// takes an `R_AARCH64_ABS64`, and what no `.ltorg` flushed is deposited
 /// at the end of the section.
 #[test]
-fn file_scope_a64_literal_pool_matches_gnu_as() {
+fn file_scope_a64_literal_pool_assembles() {
     use crate::c5::asm::{AsmRelocKind, AsmSectionTarget};
     let text = ".text\n.globl f\nf:\n\
                 ldr x0, =some_sym\n\
@@ -1243,7 +1242,7 @@ fn file_scope_a64_literal_pool_matches_gnu_as() {
 /// `d`/`x` and `s`/`w` requests of one value take one entry each, and a
 /// symbol addend distinguishes entries. Bytes are GNU as's.
 #[test]
-fn file_scope_a64_literal_pool_widths_match_gnu_as() {
+fn file_scope_a64_literal_pool_widths_assemble() {
     let text = ".text\n.globl h\nh:\n\
                 ldr d2, =0x1111111122222222\n\
                 ldr x3, =0x1111111122222222\n\
@@ -1284,7 +1283,7 @@ fn file_scope_a64_literal_pool_widths_match_gnu_as() {
 /// pads to it: the 4-, 8- and 16-byte cases take alignment 4, 8 and 16,
 /// and a `q` entry zero-extends its 64-bit value.
 #[test]
-fn file_scope_a64_literal_pool_alignment_matches_gnu_as() {
+fn file_scope_a64_literal_pool_alignment_assembles() {
     for (reg, value, align, want) in [
         (
             "w0",
@@ -1319,7 +1318,7 @@ fn file_scope_a64_literal_pool_alignment_matches_gnu_as() {
 /// Every LDR (literal) destination view encodes with the same-section
 /// target folded into the 19-bit displacement.
 #[test]
-fn file_scope_a64_ldr_literal_views_match_gnu_as() {
+fn file_scope_a64_ldr_literal_views_assemble() {
     let text = ".section .lit,\"ax\",@progbits\nlit0:\n.word 1\n\
                 ldr w0, lit0\nldr x1, lit0\nldr s2, lit0\nldr d3, lit0\n\
                 ldr q4, lit0\nldrsw x5, lit0\n";

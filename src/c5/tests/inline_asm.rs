@@ -2715,7 +2715,7 @@ fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn aarch64_function_body_layout_directives_match_gnu_as() {
+fn aarch64_function_body_layout_directives_assemble() {
     // `.balign` / `.skip` / `.org` in the main instruction stream. GNU as
     // 2.46.1 for the same statements in a `.text` body emits 44 bytes: the
     // `.balign 16` pads with three NOP words, the `.skip` deposits eight
@@ -2740,7 +2740,7 @@ fn aarch64_function_body_layout_directives_match_gnu_as() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn aarch64_alignment_fill_max_skip_and_zero_match_gnu_as() {
+fn aarch64_alignment_fill_max_skip_and_zero_assemble() {
     // An explicit fill byte, a max skip that drops the alignment, a sub-word
     // gap after data, and a zero alignment, which reads as one. GNU as
     // 2.46.1 for the same statements emits 28 bytes.
@@ -2843,7 +2843,7 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn alignment_fill_width_family_matches_gnu_as() {
+fn alignment_fill_width_family_assembles() {
     // `.balignw` / `.balignl` / `.p2alignw` / `.p2alignl` repeat a 2- or
     // 4-byte little-endian fill over the gap, truncating a wider value; with
     // no fill they pad like the unsuffixed spelling. GNU as 2.46.1 emits
@@ -2917,7 +2917,7 @@ fn alignment_fill_width_rejects_a_partial_unit() {
 // Emits a relocatable object, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]
-fn alignment_over_a_label_difference_matches_gnu_as() {
+fn alignment_over_a_label_difference_assembles() {
     // A backward label difference is a constant where the directive stands,
     // so it is an alignment operand like any other. GNU as 2.46.1 emits these
     // bytes; the padding is the section's default fill, which is the AArch64

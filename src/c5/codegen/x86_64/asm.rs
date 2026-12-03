@@ -3660,10 +3660,9 @@ mod tests {
 
     /// The forms whose operand size the mnemonic spells and the mode's default
     /// decides: the flag and general-register stack pushes, the interrupt and
-    /// far returns, and the segment-register pushes. Bytes measured with GNU
-    /// as 2.46.1 under each `.code` directive.
+    /// far returns, and the segment-register pushes.
     #[test]
-    fn mode_dependent_nullary_forms_match_gnu_as() {
+    fn mode_dependent_nullary_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -3751,9 +3750,9 @@ mod tests {
 
     /// The stack-adjusting returns (`ret $imm` C2 iw, `lret` / `retf` `$imm`
     /// CA iw) and the bespoke single-memory-operand forms over an absolute
-    /// address. Bytes measured with GNU as 2.46 under each `.code` directive.
+    /// address.
     #[test]
-    fn ret_imm_and_absolute_memory_forms_match_gnu_as() {
+    fn ret_imm_and_absolute_memory_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -3824,7 +3823,7 @@ mod tests {
     /// implicit register spelled or not. Bytes measured with GNU as 2.46.1
     /// under each `.code` directive; llvm-mc 22.1.8 agrees in long mode.
     #[test]
-    fn waitpkg_and_svm_forms_match_gnu_as() {
+    fn waitpkg_and_svm_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -3874,7 +3873,7 @@ mod tests {
     /// Bytes and refusals measured with GNU as 2.46.1 (`--64` and `--32`);
     /// llvm-mc 22.1.8 refuses the three-operand spelling.
     #[test]
-    fn waitpkg_deadline_operands_match_gnu_as() {
+    fn waitpkg_deadline_operands_assemble() {
         use super::super::table::Mode::{Bits32, Bits64};
         for (insn, prefix) in [("umwait", 0xF2u8), ("tpause", 0x66)] {
             #[rustfmt::skip]
@@ -5021,8 +5020,7 @@ mod tests {
     /// The forms whose operands are legitimately of two widths: the 128-bit
     /// lane inserts and extracts, the widening conversions, the packed
     /// extends, the broadcasts and the variable-count shifts, whose count is
-    /// xmm/m128 at every destination width. Bytes measured with GNU as
-    /// 2.46.1.
+    /// xmm/m128 at every destination width.
     #[test]
     fn vex_mixed_widths_that_are_legal() {
         #[rustfmt::skip]
@@ -5063,8 +5061,7 @@ mod tests {
 
     /// The narrowing converts take their source's width as VEX.L: a
     /// register's own, a memory operand's from the AT&T `x` / `y` suffix,
-    /// which an unsuffixed memory source lacks. Bytes and refusals measured
-    /// with GNU as 2.47.
+    /// which an unsuffixed memory source lacks.
     #[test]
     fn narrowing_converts_take_the_sources_width() {
         #[rustfmt::skip]
@@ -5238,7 +5235,6 @@ mod tests {
 
     /// SSE and AVX integer rows: the packed compares, `ptest`, the widening
     /// and high multiplies, the non-temporal load and the word element pair.
-    /// Bytes measured with GNU as 2.46.1.
     #[test]
     fn sse_and_avx_integer_rows() {
         #[rustfmt::skip]
@@ -5282,8 +5278,7 @@ mod tests {
     /// GFNI outside AVX-512: the legacy-SSE forms (128-bit, xmm0..15) and the
     /// VEX ones (128/256-bit). The affine transforms operate on qword
     /// elements, which VEX spells as W=1 and the legacy encoding leaves
-    /// implicit; the field multiply operates on bytes and takes W=0. Bytes
-    /// measured with GNU as 2.46.1.
+    /// implicit; the field multiply operates on bytes and takes W=0.
     #[test]
     fn gfni_ops() {
         #[rustfmt::skip]
@@ -5409,7 +5404,7 @@ mod tests {
 
     /// The rows the instruction-set database omits or spells with an explicit
     /// ModRM byte: SGX's leaf dispatch (`encls`, `enclu`, `enclv`) and the
-    /// shadow-stack stores. Bytes measured with GNU as 2.46.1.
+    /// shadow-stack stores.
     #[test]
     fn sgx_and_shadow_stack_rows() {
         #[rustfmt::skip]
@@ -5457,7 +5452,7 @@ mod tests {
     /// 32-bit base adds the address-size prefix, and an 8C register
     /// destination keeps the width its name spells, a 64-bit one taking the
     /// REX.W row (see `segment_register_move_spellings`). 8E takes no
-    /// operand-size prefix. Bytes measured with GNU as 2.46.1 and clang 22.
+    /// operand-size prefix.
     #[test]
     fn segment_register_moves() {
         let sreg = |n: u8| Concrete::Reg {
@@ -5520,8 +5515,7 @@ mod tests {
     }
 
     /// A 32-bit base or index takes the `67` address-size prefix in 64-bit
-    /// mode, ahead of the operand-size prefix and REX. Bytes measured with
-    /// GNU as 2.46.1.
+    /// mode, ahead of the operand-size prefix and REX.
     #[test]
     fn address_size_prefix_follows_the_base_register_width() {
         let gas: &[(&[u8], &[u8])] = &[
@@ -5725,10 +5719,9 @@ mod string_and_prefix_tests {
     /// The `rex[.WRXB]` prefix. Leading an instruction on one statement its
     /// bits merge into that instruction's own REX byte; a statement of its
     /// own deposits the byte and the next instruction encodes independently.
-    /// The letters name the bits in W, R, X, B order. Bytes measured with
-    /// GNU as 2.46.1.
+    /// The letters name the bits in W, R, X, B order.
     #[test]
-    fn rex_prefix_forms_match_gnu_as() {
+    fn rex_prefix_forms_assemble() {
         assert_eq!(asm_bytes(b"rex.W ljmp *(%rax)"), [0x48, 0xFF, 0x28]);
         // The prefix's B joins the instruction's own REX, so one byte
         // carries both and the operand register is extended.
@@ -5798,9 +5791,9 @@ mod string_and_prefix_tests {
 
     /// `push $imm`: the `6A` byte is sign-extended to the operand size, so it
     /// carries only a value that fits a signed byte; the rest take the `68`
-    /// operand-width form. Bytes measured with GNU as 2.46.1.
+    /// operand-width form.
     #[test]
-    fn push_immediate_forms_match_gnu_as() {
+    fn push_immediate_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
         #[rustfmt::skip]
         let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
@@ -6008,8 +6001,7 @@ mod string_and_prefix_tests {
     /// followed by a base whose width is the operation size -- so the AT&T
     /// size suffix names that base. Long mode has only the `m16&64` row, and
     /// the other modes the `m16&16` and `m16&32` ones, whichever of the two
-    /// is not the mode default taking the operand-size prefix. Bytes measured
-    /// with GNU as 2.46.1 and clang 22, which agree on every spelling here.
+    /// is not the mode default taking the operand-size prefix.
     #[test]
     fn pseudo_descriptor_spellings() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -6267,9 +6259,7 @@ mod string_and_prefix_tests {
     /// register in ModRM.reg with REX.R reaching `cr8`. The row is `r64` in
     /// 64-bit mode and `r32` in the other two, and its width is the row's
     /// rather than the mode's, so the 64-bit rows carry no REX.W and
-    /// `.code16` no `66`. An AT&T size suffix names that width. Bytes
-    /// measured with GNU as 2.46.1 and clang 22, which agree here in all
-    /// three modes.
+    /// `.code16` no `66`. An AT&T size suffix names that width.
     #[test]
     fn control_debug_register_move_spellings() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};

@@ -1693,7 +1693,7 @@ fn parse_incbin_directive(rest: &str) -> Result<AsmSectionItem, alloc::string::S
         })?;
     let args = args.trim();
     let args = match args.strip_prefix(',') {
-        Some(a) => super::gas::split_top_commas(a),
+        Some(a) => super::macros::split_top_commas(a),
         None if args.is_empty() => alloc::vec::Vec::new(),
         None => {
             return Err(alloc::format!(

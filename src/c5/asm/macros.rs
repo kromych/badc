@@ -9,25 +9,25 @@ use super::*;
 /// invocation supplies no argument, and whether `:vararg` makes it swallow
 /// the remaining argument text.
 #[derive(Clone)]
-struct GasParam {
+struct MacroParam {
     name: alloc::string::String,
     default: alloc::string::String,
     vararg: bool,
 }
 
-type GasParams = alloc::vec::Vec<GasParam>;
+type MacroParams = alloc::vec::Vec<MacroParam>;
 
 /// A local macro defined by `.macro` inside one inline-asm block.
-struct GasMacro {
-    params: GasParams,
+struct AsmMacro {
+    params: MacroParams,
     body: alloc::vec::Vec<alloc::string::String>,
     lines: alloc::vec::Vec<u32>,
 }
 
 /// An error that ends the expansion, recorded in the state's list.
-struct GasStop;
+struct ExpandStop;
 
-const GAS_MACRO_DEPTH_LIMIT: usize = 64;
+const MACRO_DEPTH_LIMIT: usize = 64;
 
 /// Expand the GNU as macro directives an inline-asm block uses to generate
 /// instructions: `.rept`/`.rep`/`.irp`/`.irpc`/`.endr` (repeat),
@@ -45,16 +45,16 @@ const GAS_MACRO_DEPTH_LIMIT: usize = 64;
 /// register-number table (`.L__gpr_num_x1 = 1`) resolves it. The macro and
 /// symbol tables are call-local, giving two expansions in one unit the
 /// independence of a `.purgem`'d macro.
-pub(crate) fn expand_asm_gas_macros(
+pub(crate) fn expand_asm_macros(
     text: &str,
     inst_width: usize,
     subst: &dyn Fn(&str) -> Option<alloc::string::String>,
-) -> Result<GasExpanded, alloc::string::String> {
-    let Some(ex) = expand_gas_macros(text, inst_width, subst, false) else {
-        return Ok(GasExpanded::default());
+) -> Result<AsmExpanded, alloc::string::String> {
+    let Some(ex) = expand_macros(text, inst_width, subst, false) else {
+        return Ok(AsmExpanded::default());
     };
     let warnings = AsmErrors::split(ex.errors.into_iter().map(|(_, e)| e).collect())?;
-    Ok(GasExpanded {
+    Ok(AsmExpanded {
         text: Some(ex.text),
         warnings: warnings.into_iter().map(|e| e.text).collect(),
     })
@@ -63,23 +63,23 @@ pub(crate) fn expand_asm_gas_macros(
 /// A template's expansion, `None` when it needed none, and the warnings its
 /// `.warning` directives raised.
 #[derive(Debug, Default)]
-pub(crate) struct GasExpanded {
+pub(crate) struct AsmExpanded {
     pub text: Option<alloc::string::String>,
     pub warnings: alloc::vec::Vec<alloc::string::String>,
 }
 
-/// As [`expand_asm_gas_macros`], over a unit's file-scope text. Every folded
+/// As [`expand_asm_macros`], over a unit's file-scope text. Every folded
 /// assignment stays in the stream there: an assembly-time assignment is
 /// an `SHN_ABS` symbol of the object, and the section layer
 /// defines it from the directive. A function body's template is an
 /// instruction stream with no carrier for such a symbol, so the entry point
 /// above keeps only the assignments a later read needs. The lines a macro
 /// invocation, `.rept` or `.irp` expands to come from the invocation's line.
-pub(crate) fn expand_file_asm_gas_macros(text: &str, inst_width: usize) -> Option<AsmPrepared> {
-    expand_gas_macros(text, inst_width, &|_| None, true)
+pub(crate) fn expand_file_asm_macros(text: &str, inst_width: usize) -> Option<AsmPrepared> {
+    expand_macros(text, inst_width, &|_| None, true)
 }
 
-fn expand_gas_macros(
+fn expand_macros(
     text: &str,
     inst_width: usize,
     subst: &dyn Fn(&str) -> Option<alloc::string::String>,
@@ -96,7 +96,7 @@ fn expand_gas_macros(
         || text.contains(".if")
         || text.contains(".error")
         || text.contains(".warning")
-        || has_gas_assignment(text))
+        || has_assignment(text))
     {
         return None;
     }
@@ -106,14 +106,14 @@ fn expand_gas_macros(
             .into_iter()
             .map(|(line, s)| (line, alloc::string::String::from(s.trim())))
             .unzip();
-    let mut st = GasExpandState {
+    let mut st = ExpandState {
         keep_sets,
-        exported: gas_exported_names(&stmts),
-        forward_set: gas_forward_set_names(&stmts),
+        exported: asm_exported_names(&stmts),
+        forward_set: forward_set_names(&stmts),
         ..Default::default()
     };
     let mut out = alloc::string::String::with_capacity(text.len());
-    let _ = expand_gas_statements(&stmts, &lines, &mut st, &mut out, inst_width, 0);
+    let _ = expand_statements(&stmts, &lines, &mut st, &mut out, inst_width, 0);
     st.note_line(&out, 0);
     Some(AsmPrepared {
         text: out,
@@ -127,8 +127,8 @@ fn expand_gas_macros(
 /// Nested expansions share one instance, so a definition or a mode change
 /// inside a macro body is visible to what it invokes.
 #[derive(Default)]
-struct GasExpandState {
-    macros: alloc::collections::BTreeMap<alloc::string::String, GasMacro>,
+struct ExpandState {
+    macros: alloc::collections::BTreeMap<alloc::string::String, AsmMacro>,
     equ: alloc::collections::BTreeMap<alloc::string::String, i64>,
     aliases: alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
     altmacro: bool,
@@ -158,7 +158,7 @@ struct GasExpandState {
     errors: alloc::vec::Vec<(u32, AsmError)>,
 }
 
-impl GasExpandState {
+impl ExpandState {
     fn error(&mut self, text: alloc::string::String) {
         self.report(crate::c5::diag::Code::ASSEMBLER, text);
     }
@@ -173,9 +173,9 @@ impl GasExpandState {
         self.errors.push((self.origin.len() as u32, e));
     }
 
-    fn fatal(&mut self, text: alloc::string::String) -> GasStop {
+    fn fatal(&mut self, text: alloc::string::String) -> ExpandStop {
         self.error(text);
-        GasStop
+        ExpandStop
     }
 
     /// Attribute the lines written since the last call to `self.line`; go on to `line`.
@@ -205,7 +205,7 @@ impl GasExpandState {
 /// A reassignment is not one of these: every read after the first assignment
 /// folds, so re-emitting it would put a directive in a stream that only holds
 /// instructions.
-fn gas_forward_set_names(
+fn forward_set_names(
     stmts: &[alloc::string::String],
 ) -> alloc::collections::BTreeSet<alloc::string::String> {
     let ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$');
@@ -230,7 +230,7 @@ fn gas_forward_set_names(
 }
 
 /// The `.globl` / `.global` / `.weak` names a statement list declares.
-fn gas_exported_names(
+fn asm_exported_names(
     stmts: &[alloc::string::String],
 ) -> alloc::collections::BTreeSet<alloc::string::String> {
     let mut out = alloc::collections::BTreeSet::new();
@@ -252,16 +252,16 @@ fn gas_exported_names(
 /// Expand a macro, `.rept` or `.irp` body one level down; a macro body
 /// (`invoked`) runs in a context naming the invoking line.
 #[allow(clippy::too_many_arguments)]
-fn expand_gas_body(
+fn expand_body(
     stmts: &[alloc::string::String],
     lines: &[u32],
     invoked: bool,
-    st: &mut GasExpandState,
+    st: &mut ExpandState,
     out: &mut alloc::string::String,
     inst_width: usize,
     depth: usize,
-) -> Result<(), GasStop> {
-    if depth > GAS_MACRO_DEPTH_LIMIT {
+) -> Result<(), ExpandStop> {
+    if depth > MACRO_DEPTH_LIMIT {
         let m = alloc::string::String::from("inline asm: macro expansion nested too deep");
         return Err(st.fatal(m));
     }
@@ -270,7 +270,7 @@ fn expand_gas_body(
     if invoked {
         st.ctx = st.origin.enter(line, outer);
     }
-    let r = expand_gas_statements(stmts, lines, st, out, inst_width, depth);
+    let r = expand_statements(stmts, lines, st, out, inst_width, depth);
     st.note_line(out, line);
     st.ctx = outer;
     r
@@ -278,14 +278,14 @@ fn expand_gas_body(
 
 /// `lines` gives each statement's input line. A bad statement's error goes
 /// to `st`; an `Err` ends the whole expansion.
-fn expand_gas_statements(
+fn expand_statements(
     stmts: &[alloc::string::String],
     lines: &[u32],
-    st: &mut GasExpandState,
+    st: &mut ExpandState,
     out: &mut alloc::string::String,
     inst_width: usize,
     depth: usize,
-) -> Result<(), GasStop> {
+) -> Result<(), ExpandStop> {
     // Conditional-assembly stack, evaluated as the macro expands so a `.ifc` /
     // `.if` can test a `.set` symbol or a substituted operand: each frame is
     // (this branch emits, some branch already taken, the `.if` line).
@@ -345,8 +345,8 @@ fn expand_gas_statements(
                 // difference is fixed at the `.if` only while the two labels
                 // sit in one fixed-size run.
                 if emitting(&cond)
-                    && gas_cond_reads_symbols(rest, &st.equ)
-                    && let Some(next) = gas_cond_region_is_diagnostic_only(stmts, i)
+                    && cond_reads_symbols(rest, &st.equ)
+                    && let Some(next) = cond_region_is_diagnostic_only(stmts, i)
                 {
                     for k in i - 1..next {
                         st.note_line(out, lines[k]);
@@ -360,7 +360,7 @@ fn expand_gas_statements(
                 let frame = if !emitting(&cond) {
                     (false, false, st.line)
                 } else {
-                    match gas_if_taken(tok, rest, &st.equ) {
+                    match if_taken(tok, rest, &st.equ) {
                         Ok(taken) => (taken, taken, st.line),
                         Err(m) => {
                             st.error(m);
@@ -372,7 +372,7 @@ fn expand_gas_statements(
                 continue;
             }
             ".ifc" | ".ifnc" => {
-                let taken = emitting(&cond) && gas_ifc_taken(tok, rest);
+                let taken = emitting(&cond) && ifc_taken(tok, rest);
                 cond.push((taken, taken, st.line));
                 continue;
             }
@@ -403,7 +403,7 @@ fn expand_gas_statements(
                 };
                 let taken = outer
                     && !done
-                    && gas_if_taken(".if", rest, &st.equ).unwrap_or_else(|m| {
+                    && if_taken(".if", rest, &st.equ).unwrap_or_else(|m| {
                         st.error(m);
                         false
                     });
@@ -439,8 +439,8 @@ fn expand_gas_statements(
             // A dead branch: skip it, but consume any macro / repeat body so its
             // `.endm` / `.endr` does not leak into the enclosing stream.
             let skipped = match tok {
-                ".macro" => collect_gas_body(stmts, i, ".macro", ".endm"),
-                ".irp" | ".irpc" | ".rept" | ".rep" => collect_gas_repeat_body(stmts, i),
+                ".macro" => collect_body(stmts, i, ".macro", ".endm"),
+                ".irp" | ".irpc" | ".rept" | ".rep" => collect_repeat_body(stmts, i),
                 _ => continue,
             };
             i = skipped.map_err(|m| st.fatal(m))?.1;
@@ -459,15 +459,15 @@ fn expand_gas_statements(
                 );
             }
             ".macro" => {
-                let header = parse_gas_macro_header(rest);
+                let header = parse_macro_header(rest);
                 let (body, next) =
-                    collect_gas_body(stmts, i, ".macro", ".endm").map_err(|m| st.fatal(m))?;
+                    collect_body(stmts, i, ".macro", ".endm").map_err(|m| st.fatal(m))?;
                 let lines = lines[i..next - 1].to_vec();
                 match header {
                     Ok((name, params)) => {
                         st.macros.insert(
                             name,
-                            GasMacro {
+                            AsmMacro {
                                 params,
                                 body,
                                 lines,
@@ -494,8 +494,8 @@ fn expand_gas_statements(
             // where an invocation written inside a macro body reads it.
             ".altmacro" | ".noaltmacro" => st.altmacro = tok == ".altmacro",
             ".irp" | ".irpc" => {
-                let header = parse_gas_irp_header(rest, tok == ".irpc");
-                let (body, next) = collect_gas_repeat_body(stmts, i).map_err(|m| st.fatal(m))?;
+                let header = parse_irp_header(rest, tok == ".irpc");
+                let (body, next) = collect_repeat_body(stmts, i).map_err(|m| st.fatal(m))?;
                 let body_lines = &lines[i..next - 1];
                 i = next;
                 let (var, values) = match header {
@@ -508,12 +508,12 @@ fn expand_gas_statements(
                 for val in &values {
                     let mut map = alloc::collections::BTreeMap::new();
                     map.insert(var.clone(), val.clone());
-                    let (lines, expanded) = subst_gas_body(&body, body_lines, &map, None);
-                    expand_gas_body(&expanded, &lines, false, st, out, inst_width, depth + 1)?;
+                    let (lines, expanded) = subst_body(&body, body_lines, &map, None);
+                    expand_body(&expanded, &lines, false, st, out, inst_width, depth + 1)?;
                 }
             }
             ".rept" | ".rep" => {
-                let (body, next) = collect_gas_repeat_body(stmts, i).map_err(|m| st.fatal(m))?;
+                let (body, next) = collect_repeat_body(stmts, i).map_err(|m| st.fatal(m))?;
                 let body_lines = &lines[i..next - 1];
                 i = next;
                 let table = &st.equ;
@@ -533,7 +533,7 @@ fn expand_gas_statements(
                         }
                         for _ in 0..n.max(0) {
                             let d = depth + 1;
-                            expand_gas_body(&body, body_lines, false, st, out, inst_width, d)?;
+                            expand_body(&body, body_lines, false, st, out, inst_width, d)?;
                         }
                     }
                     // A count over labels (`(662b-661b) / 4`) defers to the
@@ -543,7 +543,7 @@ fn expand_gas_statements(
                         out.push_str(".rept ");
                         out.push_str(rest);
                         out.push('\n');
-                        expand_gas_body(&body, body_lines, false, st, out, inst_width, depth + 1)?;
+                        expand_body(&body, body_lines, false, st, out, inst_width, depth + 1)?;
                         out.push_str(".endr\n");
                     }
                 }
@@ -645,10 +645,10 @@ fn expand_gas_statements(
                     // the body (which may define, invoke, or purge st.macros).
                     // Each invocation takes a fresh `\@` instance number.
                     let def = &st.macros[tok];
-                    let map = bind_gas_macro_args(&def.params, rest, st.altmacro);
+                    let map = bind_macro_args(&def.params, rest, st.altmacro);
                     let inst = next_asm_instance();
-                    let (lines, expanded) = subst_gas_body(&def.body, &def.lines, &map, Some(inst));
-                    expand_gas_body(&expanded, &lines, true, st, out, inst_width, depth + 1)?;
+                    let (lines, expanded) = subst_body(&def.body, &def.lines, &map, Some(inst));
+                    expand_body(&expanded, &lines, true, st, out, inst_width, depth + 1)?;
                 } else {
                     // A pass-through line. Resolve any `.equ` symbol and
                     // register alias so a `.short`/`.long` value (the
@@ -689,7 +689,7 @@ fn expand_gas_statements(
 /// `.set`. An `=` that is part of a comparison or a compound operator is not
 /// one, and neither is a macro parameter's `=default`, which the directives
 /// above already trigger on.
-fn has_gas_assignment(text: &str) -> bool {
+fn has_assignment(text: &str) -> bool {
     const OPS: &[u8] = b"=!<>+-*/%&|^";
     let b = text.as_bytes();
     (0..b.len()).any(|i| {
@@ -703,7 +703,7 @@ fn has_gas_assignment(text: &str) -> bool {
 /// binding `name .req reg` makes. Records the alias and reports that the
 /// assignment defined no symbol; a value that is neither a register name nor
 /// an established alias leaves the assignment for the section parser.
-fn bind_register_equate(name: &str, expr: &str, st: &mut GasExpandState) -> bool {
+fn bind_register_equate(name: &str, expr: &str, st: &mut ExpandState) -> bool {
     let reg = match st.aliases.get(expr) {
         Some(r) => r.clone(),
         None => {
@@ -721,19 +721,19 @@ fn bind_register_equate(name: &str, expr: &str, st: &mut GasExpandState) -> bool
 /// Whether an `.if`-family directive takes its branch: evaluate the
 /// condition expression against the current `.set` symbol table and apply the
 /// directive's relation to zero.
-fn gas_if_taken(
+fn if_taken(
     tok: &str,
     rest: &str,
     equ: &alloc::collections::BTreeMap<alloc::string::String, i64>,
 ) -> Result<bool, alloc::string::String> {
     let v = eval_asm_expr_with_labels(rest, &|t| equ.get(t).copied())
         .ok_or_else(|| alloc::format!("inline asm: non-constant `{tok}` condition `{rest}`"))?;
-    gas_if_relation(tok, v)
+    asm_if_relation(tok, v)
 }
 
 /// The relation to zero a `.if`-family directive applies to its condition's
 /// value.
-pub(crate) fn gas_if_relation(tok: &str, v: i64) -> Result<bool, alloc::string::String> {
+pub(crate) fn asm_if_relation(tok: &str, v: i64) -> Result<bool, alloc::string::String> {
     Ok(match tok {
         ".ifeq" => v == 0,
         ".ifne" | ".if" => v != 0,
@@ -753,7 +753,7 @@ pub(crate) fn gas_if_relation(tok: &str, v: i64) -> Result<bool, alloc::string::
 /// label, or a symbol defined elsewhere in the unit. Numeric literals,
 /// assignments the expansion has made, and the register text a `%`-prefixed
 /// name spells are all valued here.
-fn gas_cond_reads_symbols(
+fn cond_reads_symbols(
     rest: &str,
     equ: &alloc::collections::BTreeMap<alloc::string::String, i64>,
 ) -> bool {
@@ -786,10 +786,7 @@ fn gas_cond_reads_symbols(
 /// and the condition may be valued after it. `from` is the statement after
 /// the `.if`. `None` when a branch emits, or when the region nests another
 /// conditional, whose liveness the outer condition would decide.
-fn gas_cond_region_is_diagnostic_only(
-    stmts: &[alloc::string::String],
-    from: usize,
-) -> Option<usize> {
+fn cond_region_is_diagnostic_only(stmts: &[alloc::string::String], from: usize) -> Option<usize> {
     for (n, s) in stmts.iter().enumerate().skip(from) {
         let (labels, s) = split_leading_labels(s);
         if !labels.is_empty() {
@@ -810,7 +807,7 @@ fn gas_cond_region_is_diagnostic_only(
 /// Whether an `.ifc` / `.ifnc` string-comparison takes its branch. The
 /// two arguments are separated by a comma and compared after trimming
 /// surrounding whitespace (`.ifc %eax, %eax`).
-fn gas_ifc_taken(tok: &str, rest: &str) -> bool {
+fn ifc_taken(tok: &str, rest: &str) -> bool {
     let (a, b) = match rest.split_once(',') {
         Some((a, b)) => (a.trim(), b.trim()),
         None => (rest.trim(), ""),
@@ -844,7 +841,7 @@ fn fold_char_consts(a: &str) -> alloc::string::String {
 
 /// Strip one level of enclosing double quotes from a macro / `.irp`
 /// argument.
-fn unquote_gas_arg(a: &str) -> &str {
+fn unquote_arg(a: &str) -> &str {
     a.strip_prefix('"')
         .and_then(|r| r.strip_suffix('"'))
         .unwrap_or(a)
@@ -856,8 +853,8 @@ fn unquote_gas_arg(a: &str) -> &str {
 /// is stripped from each bound value. An unsupplied parameter binds to its
 /// `=default`, or to the empty string; a `:vararg` parameter takes the whole
 /// remaining argument text.
-fn bind_gas_macro_args(
-    params: &GasParams,
+fn bind_macro_args(
+    params: &MacroParams,
     rest: &str,
     altmacro: bool,
 ) -> alloc::collections::BTreeMap<alloc::string::String, alloc::string::String> {
@@ -868,9 +865,9 @@ fn bind_gas_macro_args(
     let value = |a: &str| match altmacro.then(|| a.strip_prefix('%')).flatten() {
         Some(e) => match eval_const_expr(e) {
             Some(v) => alloc::format!("{v}"),
-            None => alloc::string::String::from(unquote_gas_arg(a)),
+            None => alloc::string::String::from(unquote_arg(a)),
         },
-        None => fold_char_consts(unquote_gas_arg(a)),
+        None => fold_char_consts(unquote_arg(a)),
     };
     let is_keyword = |a: &str| {
         a.split_once('=')
@@ -883,7 +880,7 @@ fn bind_gas_macro_args(
             map.insert(alloc::string::String::from(k.trim()), value(v.trim()));
         }
     }
-    let unbound: alloc::vec::Vec<&GasParam> = params
+    let unbound: alloc::vec::Vec<&MacroParam> = params
         .iter()
         .filter(|p| !map.contains_key(&p.name))
         .collect();
@@ -927,7 +924,7 @@ fn stmt_directive(s: &str) -> &str {
 }
 
 /// Collect a `.macro` body up to its matching `close`, nesting-aware.
-fn collect_gas_body(
+fn collect_body(
     stmts: &[alloc::string::String],
     start: usize,
     open: &str,
@@ -955,7 +952,7 @@ fn collect_gas_body(
 /// Collect a `.rept` / `.irp` body up to its matching `.endr`. Every repeat
 /// directive closes with `.endr`, so the nesting count spans the family
 /// rather than one spelling: a `.rept` inside an `.irp` closes first.
-fn collect_gas_repeat_body(
+fn collect_repeat_body(
     stmts: &[alloc::string::String],
     start: usize,
 ) -> Result<(alloc::vec::Vec<alloc::string::String>, usize), alloc::string::String> {
@@ -985,9 +982,9 @@ fn collect_gas_repeat_body(
 /// `=default` (bound when the invocation supplies no argument), a `:req`
 /// qualifier (dropped; binding is positional either way), or `:vararg`
 /// (binds the rest of the argument text).
-fn parse_gas_macro_header(
+fn parse_macro_header(
     rest: &str,
-) -> Result<(alloc::string::String, GasParams), alloc::string::String> {
+) -> Result<(alloc::string::String, MacroParams), alloc::string::String> {
     // Parameters split like invocation arguments: a parenthesised
     // `=default` may contain spaces.
     let toks = split_macro_args(rest);
@@ -1006,7 +1003,7 @@ fn parse_gas_macro_header(
                 Some((n, q)) => (n.trim_end(), q.trim()),
                 None => (head, ""),
             };
-            GasParam {
+            MacroParam {
                 name: alloc::string::String::from(pname),
                 default,
                 vararg: qual == "vararg",
@@ -1019,7 +1016,7 @@ fn parse_gas_macro_header(
 /// Parse a `.irp` header `VAR,v1,v2,...`; with no values the body expands once
 /// with the symbol empty. `per_char` selects `.irpc`,
 /// whose values are the individual characters of the operands.
-fn parse_gas_irp_header(
+fn parse_irp_header(
     rest: &str,
     per_char: bool,
 ) -> Result<
@@ -1058,7 +1055,7 @@ fn parse_gas_irp_header(
 /// statements, each on its body line. An argument may hold `;`-separated statements (a
 /// whole instruction sequence passed as one argument), and the expansion is
 /// re-scanned, so a separator that arrives through a parameter separates.
-fn subst_gas_body(
+fn subst_body(
     body: &[alloc::string::String],
     lines: &[u32],
     map: &alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
@@ -1066,7 +1063,7 @@ fn subst_gas_body(
 ) -> (alloc::vec::Vec<u32>, alloc::vec::Vec<alloc::string::String>) {
     let mut out = (alloc::vec::Vec::new(), alloc::vec::Vec::new());
     for (&at, stmt) in lines.iter().zip(body) {
-        let stmt = subst_gas_params(stmt, map, instance);
+        let stmt = subst_params(stmt, map, instance);
         if stmt.contains(';') {
             for s in split_asm_statements(&stmt) {
                 out.0.push(at);
@@ -1083,7 +1080,7 @@ fn subst_gas_body(
 /// Substitute `\param` in a macro / `.irp` body with its bound value. `\()`
 /// is an empty name separator; `\@` is the macro-instance counter when one
 /// is given (a macro invocation); an unbound `\name` stays verbatim.
-fn subst_gas_params(
+fn subst_params(
     line: &str,
     map: &alloc::collections::BTreeMap<alloc::string::String, alloc::string::String>,
     instance: Option<u32>,

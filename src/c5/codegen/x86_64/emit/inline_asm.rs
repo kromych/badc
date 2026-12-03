@@ -1832,8 +1832,8 @@ fn prepare_template(
             }
         }
     };
-    let gas = match crate::c5::asm::expand_asm_gas_macros(text, 4, &|tok| {
-        gas_operand_subst(stmt, &op_reg, tok)
+    let gas = match crate::c5::asm::expand_asm_macros(text, 4, &|tok| {
+        macro_operand_subst(stmt, &op_reg, tok)
     }) {
         Ok(e) => e,
         Err(m) => return fail(m),
@@ -1912,7 +1912,7 @@ fn prepare_template(
 /// The text a template operand reference substitutes to in a macro
 /// directive: a register operand's assigned AT&T name, so the macro's
 /// register-name comparisons resolve, or an `i`-class constant.
-fn gas_operand_subst(
+fn macro_operand_subst(
     stmt: &AsmStmt,
     op_reg: &[Option<u8>],
     tok: &str,

@@ -24,12 +24,12 @@ fn block_of(blocks: &[AsmSectionBlock], label: &str) -> alloc::string::String {
 /// emits a table entry through `.section` / `.previous` inside a
 /// `.pushsection`-bracketed function.
 /// The expansion's text alone.
-fn gas_text(
+fn expanded_text(
     text: &str,
     inst_width: usize,
     subst: &dyn Fn(&str) -> Option<alloc::string::String>,
 ) -> Result<Option<alloc::string::String>, alloc::string::String> {
-    expand_asm_gas_macros(text, inst_width, subst).map(|e| e.text)
+    expand_asm_macros(text, inst_width, subst).map(|e| e.text)
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn align_fill_and_max_skip() {
 }
 
 #[test]
-fn a64_exec_align_fill_matches_gnu_as() {
+fn a64_exec_align_fill_assembles() {
     // An AArch64 code-section alignment gap splits into the gap's
     // sub-word remainder as zeros, then whole NOPs. The split is by the
     // gap, not by the offset, so a `.balign 2` over one byte writes one
@@ -513,7 +513,7 @@ fn an_alignment_of_one_leaves_the_mapping_state_alone() {
 /// an instruction, as `(gap, data_fill, insn_fill)`. Measured by
 /// assembling `.fill n, 1, 0xcc` / `n` one-byte NOPs followed by
 /// `.balign 64` and reading back the padding.
-const GAS_ALIGN_FILL: &[(usize, &[u8], &[u8])] = &[
+const ALIGN_FILL: &[(usize, &[u8], &[u8])] = &[
     (1, &[0x90], &[0x90]),
     (2, &[0x90, 0x90], &[0x66, 0x90]),
     (3, &[0x90, 0x66, 0x90], &[0x0f, 0x1f, 0x00]),
@@ -665,7 +665,7 @@ const GAS_ALIGN_FILL: &[(usize, &[u8], &[u8])] = &[
 
 /// GNU as output for an 88-byte x86-64 alignment gap after an instruction:
 /// the first gap over seven maximal NOPs, so the first one jumped over.
-const GAS_ALIGN_FILL_88: &[u8] = &[
+const ALIGN_FILL_88: &[u8] = &[
     0xeb, 0x56, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x2e, 0x0f, 0x1f,
     0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x2e, 0x0f,
@@ -676,8 +676,8 @@ const GAS_ALIGN_FILL_88: &[u8] = &[
 
 /// The jump GNU as opens a wide x86-64 alignment gap with, as `(gap, jump)`:
 /// the `rel8` form up to the last displacement it reaches, the `rel32` form
-/// past it. Measured the same way as [`GAS_ALIGN_FILL`].
-const GAS_ALIGN_JUMP: &[(usize, &[u8])] = &[
+/// past it. Measured the same way as [`ALIGN_FILL`].
+const ALIGN_JUMP: &[(usize, &[u8])] = &[
     (88, &[0xeb, 0x56]),
     (89, &[0xeb, 0x57]),
     (129, &[0xeb, 0x7f]),
@@ -686,10 +686,10 @@ const GAS_ALIGN_JUMP: &[(usize, &[u8])] = &[
 ];
 
 /// GNU as output for a `.code16` executable-section alignment gap of 1..=16
-/// bytes, in the same columns as [`GAS_ALIGN_FILL`] and measured the same
+/// bytes, in the same columns as [`ALIGN_FILL`] and measured the same
 /// way. The 16-bit no-op forms run to five bytes and only two maximal ones
 /// are laid before the padding is jumped over, so the jump appears at 15.
-const GAS_ALIGN_FILL_16: &[(usize, &[u8], &[u8])] = &[
+const ALIGN_FILL_16: &[(usize, &[u8], &[u8])] = &[
     (1, &[0x90], &[0x90]),
     (2, &[0x90, 0x90], &[0x89, 0xf6]),
     (3, &[0x90, 0x89, 0xf6], &[0x8d, 0x74, 0x00]),
@@ -750,7 +750,7 @@ const GAS_ALIGN_FILL_16: &[(usize, &[u8], &[u8])] = &[
 /// The jump GNU as opens a wide `.code16` alignment gap with. Past the `rel8`
 /// range the 32-bit displacement takes the operand-size prefix, so the jump
 /// is six bytes rather than five.
-const GAS_ALIGN_JUMP_16: &[(usize, &[u8])] = &[
+const ALIGN_JUMP_16: &[(usize, &[u8])] = &[
     (15, &[0xeb, 0x0d]),
     (129, &[0xeb, 0x7f]),
     (130, &[0x66, 0xe9, 0x7c, 0x00, 0x00, 0x00]),
@@ -758,13 +758,13 @@ const GAS_ALIGN_JUMP_16: &[(usize, &[u8])] = &[
 ];
 
 #[test]
-fn code16_exec_align_fill_matches_gnu_as() {
+fn code16_exec_align_fill_assembles() {
     let fill = |gap: usize, after_insn: bool| {
         let mut out = alloc::vec::Vec::new();
         push_x86_exec_align_fill(&mut out, gap, after_insn, AlignNops::X86Bits16);
         out
     };
-    for &(gap, data_fill, insn_fill) in GAS_ALIGN_FILL_16 {
+    for &(gap, data_fill, insn_fill) in ALIGN_FILL_16 {
         for (after_insn, want) in [(false, data_fill), (true, insn_fill)] {
             assert_eq!(
                 fill(gap, after_insn),
@@ -773,7 +773,7 @@ fn code16_exec_align_fill_matches_gnu_as() {
             );
         }
     }
-    for &(gap, jump) in GAS_ALIGN_JUMP_16 {
+    for &(gap, jump) in ALIGN_JUMP_16 {
         let got = fill(gap, true);
         assert_eq!(got.len(), gap);
         assert_eq!(
@@ -784,21 +784,21 @@ fn code16_exec_align_fill_matches_gnu_as() {
     }
     // The widest gap the 16-bit NOP count still covers takes no jump.
     let last_plain = X86_NOPS_16.len() * (X86_MAX_NOPS_16 + 1) - 1;
-    assert_ne!(fill(last_plain, true)[0], GAS_ALIGN_JUMP_16[0].1[0]);
+    assert_ne!(fill(last_plain, true)[0], ALIGN_JUMP_16[0].1[0]);
 }
 
 #[test]
-fn x86_exec_align_fill_jumps_over_a_wide_gap_like_gnu_as() {
+fn x86_exec_align_fill_jumps_over_a_wide_gap() {
     let fill = |gap: usize, after_insn: bool| {
         let mut out = alloc::vec::Vec::new();
         push_x86_exec_align_fill(&mut out, gap, after_insn, AlignNops::X86);
         out
     };
-    assert_eq!(fill(GAS_ALIGN_FILL_88.len(), true), GAS_ALIGN_FILL_88);
+    assert_eq!(fill(ALIGN_FILL_88.len(), true), ALIGN_FILL_88);
     // The widest gap the NOP count still covers takes no jump.
     let last_plain = X86_NOPS.len() * (X86_MAX_NOPS + 1) - 1;
-    assert_ne!(fill(last_plain, true)[0], GAS_ALIGN_JUMP[0].1[0]);
-    for &(gap, jump) in GAS_ALIGN_JUMP {
+    assert_ne!(fill(last_plain, true)[0], ALIGN_JUMP[0].1[0]);
+    for &(gap, jump) in ALIGN_JUMP {
         let got = fill(gap, true);
         assert_eq!(got.len(), gap);
         assert_eq!(
@@ -821,8 +821,8 @@ fn x86_exec_align_fill_jumps_over_a_wide_gap_like_gnu_as() {
 }
 
 #[test]
-fn x86_exec_align_fill_matches_gnu_as() {
-    for &(gap, data_fill, insn_fill) in GAS_ALIGN_FILL {
+fn x86_exec_align_fill_assembles() {
+    for &(gap, data_fill, insn_fill) in ALIGN_FILL {
         for (after_insn, want) in [(false, data_fill), (true, insn_fill)] {
             let mut got = alloc::vec::Vec::new();
             push_x86_exec_align_fill(&mut got, gap, after_insn, AlignNops::X86);
@@ -979,7 +979,7 @@ fn operand_reloc_subtracts_a_location() {
 }
 
 #[test]
-fn shift_right_is_logical_like_gnu_as() {
+fn shift_right_is_logical() {
     // `>>` is a logical shift of the 64-bit value, so it never replicates
     // the sign bit. Verified against `as` (`.quad` of each expression): the
     // bit-mask expression below reduces to 1, not -1, which is what makes it
@@ -994,7 +994,7 @@ fn shift_right_is_logical_like_gnu_as() {
 }
 
 #[test]
-fn octa_and_cfi_match_gnu_as() {
+fn octa_and_cfi_assemble() {
     // GNU as reference (x86-64 `as`, section `.probe,"a"`). `.octa` takes a
     // 16-byte little-endian field: a literal too wide for 64 bits keeps its
     // full value, a narrower expression sign-extends. `.cfi_*` deposits no
@@ -1029,7 +1029,7 @@ fn octa_and_cfi_match_gnu_as() {
 }
 
 #[test]
-fn location_valued_expressions_match_gnu_as() {
+fn location_valued_expressions_assemble() {
     // GNU as reference (x86-64 `as`, one section `.probe,"a"`):
     //   a: .long 8
     //   b: .long b - a          -> 4 (constant)
@@ -1344,7 +1344,7 @@ fn asm_conditionals_keep_the_taken_branch() {
     // result keeps the branch. A true comparison is -1.
     // `.else` / `.elseif` select the live arm, and a dropped branch takes
     // its `.pushsection` with it.
-    let reduce = |t: &str| gas_text(t, 4, &|_| None).unwrap().unwrap();
+    let reduce = |t: &str| expanded_text(t, 4, &|_| None).unwrap().unwrap();
     assert_eq!(reduce(".if 1 == 1\nnop\n.endif\n"), "nop\n");
     assert_eq!(reduce(".if (1 == 1) == -1\nnop\n.endif\n"), "nop\n");
     assert_eq!(reduce(".if 1 != 1\nbad\n.else\ngood\n.endif\n"), "good\n");
@@ -1367,15 +1367,15 @@ fn asm_conditionals_keep_the_taken_branch() {
     };
     let distinct =
         alloc::format!("{table}.if .L__gpr_num_%0 == .L__gpr_num_%1\nsame\n.else\napart\n.endif\n");
-    let out = gas_text(&distinct, 4, &subst).unwrap().unwrap();
+    let out = expanded_text(&distinct, 4, &subst).unwrap().unwrap();
     assert!(out.contains("apart") && !out.contains("same"), "{out}");
     let one = alloc::format!("{table}.if .L__gpr_num_%0 == .L__gpr_num_%0\nsame\n.endif\n");
-    let out = gas_text(&one, 4, &subst).unwrap().unwrap();
+    let out = expanded_text(&one, 4, &subst).unwrap().unwrap();
     assert!(out.contains("same"), "{out}");
     // Non-constant conditions are rejected; a template with neither a
     // conditional nor a macro directive is left untouched.
-    assert!(gas_text(".if x\nnop\n.endif\n", 4, &|_| None).is_err());
-    assert!(gas_text("nop\n", 4, &|_| None).unwrap().is_none());
+    assert!(expanded_text(".if x\nnop\n.endif\n", 4, &|_| None).is_err());
+    assert!(expanded_text("nop\n", 4, &|_| None).unwrap().is_none());
 }
 
 #[test]
@@ -1503,7 +1503,7 @@ fn cross_section_label_difference_across_sections_is_rejected() {
 }
 
 #[test]
-fn skip_count_expression_matches_gnu_as() {
+fn skip_count_expression_assembles() {
     // The replacement-padding `.skip` count `-(((rlen)-(slen)) > 0) * ((rlen)-(slen))`
     // pads by `max(0, rlen - slen)`: a relational is -1 for true,
     // so a longer replacement yields a positive count and a shorter one
@@ -2000,7 +2000,7 @@ fn tab_separated_directives_and_trailing_whitespace() {
 }
 
 #[test]
-fn gas_macro_sysreg_read_folds_to_inst_word() {
+fn asm_macro_sysreg_read_folds_to_inst_word() {
     // A system-register read: an `.irp`-generated `.L__gpr_num_*`
     // table, a local `mrs_s` macro, its invocation, and `.purgem`. `%0`
     // stands for the destination register x1.
@@ -2018,7 +2018,7 @@ fn gas_macro_sysreg_read_folds_to_inst_word() {
         "\t.purgem\tmrs_s\n",
     );
     let subst = |t: &str| (t == "%0").then(|| alloc::string::String::from("x1"));
-    let out = gas_text(text, 4, &subst).unwrap().unwrap();
+    let out = expanded_text(text, 4, &subst).unwrap().unwrap();
     // sys_reg(3,0,0,0,0) is 0x180000, mrs base 0xd5200000, Rt=1: 0xd5380001.
     assert_eq!(
         out.trim(),
@@ -2032,11 +2032,11 @@ fn gas_macro_sysreg_read_folds_to_inst_word() {
 /// still takes its `=default`. Both hold at every level of a macro that
 /// passes its arguments on (`m \rq, ..., 8b,, sh1, ...`).
 #[test]
-fn gas_macro_empty_arguments_bind_like_gnu_as() {
+fn asm_macro_empty_arguments_bind() {
     let expand = |invocation: &str, params: &str| {
         let text =
             alloc::format!(".macro m {params}\n.ascii \"[\\a][\\b][\\c]\"\n.endm\n{invocation}\n");
-        gas_text(&text, 4, &|_| None)
+        expanded_text(&text, 4, &|_| None)
             .unwrap()
             .unwrap()
             .trim()
@@ -2069,7 +2069,7 @@ fn gas_macro_empty_arguments_bind_like_gnu_as() {
 }
 
 #[test]
-fn gas_macro_expansions_are_independent_per_call() {
+fn asm_macro_expansions_are_independent_per_call() {
     // A second expansion redefines the macro and equates cleanly: the
     // per-call tables are what makes two system-register reads in one unit work.
     let block = |sreg: &str, reg: &str| {
@@ -2087,7 +2087,7 @@ fn gas_macro_expansions_are_independent_per_call() {
             sreg = sreg
         );
         let subst = move |t: &str| (t == "%0").then(|| alloc::string::String::from(reg));
-        gas_text(&text, 4, &subst)
+        expanded_text(&text, 4, &subst)
             .unwrap()
             .unwrap()
             .trim()
@@ -2104,7 +2104,7 @@ fn gas_macro_expansions_are_independent_per_call() {
 }
 
 #[test]
-fn gas_macro_extable_short_resolves_register_field() {
+fn asm_macro_extable_short_resolves_register_field() {
     // The exception-table register field: a `.short` inside a section
     // whose value references the `.L__gpr_num_*` table with a `%w0`
     // operand. The operand substitutes to w2, then the table resolves it.
@@ -2118,7 +2118,7 @@ fn gas_macro_extable_short_resolves_register_field() {
         "\t.popsection\n",
     );
     let subst = |t: &str| (t == "%w0").then(|| alloc::string::String::from("w2"));
-    let out = gas_text(text, 4, &subst).unwrap().unwrap();
+    let out = expanded_text(text, 4, &subst).unwrap().unwrap();
     assert!(out.contains(".short (((2) << 0) | ((31) << 5))"), "{out}");
     assert!(out.contains(".pushsection __ex_table"), "{out}");
 }
@@ -2130,7 +2130,7 @@ fn gas_macro_extable_short_resolves_register_field() {
 /// function-body template is an instruction stream, and no backend
 /// encodes `.set` as an instruction.
 #[test]
-fn gas_macro_repeated_extable_leaves_no_assignment_in_the_stream() {
+fn asm_macro_repeated_extable_leaves_no_assignment_in_the_stream() {
     let block = concat!(
         "\t.irp\tnum,0,1,2\n",
         "\t.equ\t.L__gpr_num_w\\num, \\num\n",
@@ -2141,7 +2141,7 @@ fn gas_macro_repeated_extable_leaves_no_assignment_in_the_stream() {
         "\t.popsection\n",
     );
     let subst = |t: &str| (t == "%w0").then(|| alloc::string::String::from("w2"));
-    let out = gas_text(&alloc::format!("{block}{block}"), 4, &subst)
+    let out = expanded_text(&alloc::format!("{block}{block}"), 4, &subst)
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -2157,45 +2157,49 @@ fn gas_macro_repeated_extable_leaves_no_assignment_in_the_stream() {
 /// the assignment stays for the section parse to define the name: a
 /// header field reads `textsize` and the assignment follows it.
 #[test]
-fn gas_macro_keeps_an_assignment_an_earlier_statement_read() {
+fn asm_macro_keeps_an_assignment_an_earlier_statement_read() {
     let text = concat!(
         "\t.pushsection .pehdr, \"a\"\n",
         "\t.long textsize\n",
         "\t.popsection\n",
         "\t.set textsize, 0x1234\n",
     );
-    let out = gas_text(text, 4, &|_| None).unwrap().unwrap();
+    let out = expanded_text(text, 4, &|_| None).unwrap().unwrap();
     assert!(out.contains(".long textsize"), "{out}");
     assert!(out.contains(".set textsize, 4660"), "{out}");
 }
 
 #[test]
-fn gas_macro_malformed_forms_are_rejected() {
+fn asm_macro_malformed_forms_are_rejected() {
     let none = |_: &str| None;
     // No directives at all: not this pass's business.
-    assert!(gas_text("add x0, x0, x1\n", 4, &none).unwrap().is_none());
+    assert!(
+        expanded_text("add x0, x0, x1\n", 4, &none)
+            .unwrap()
+            .is_none()
+    );
     // `.purgem` of a macro that was never defined.
     assert!(
-        gas_text(".purgem foo\n", 4, &none)
+        expanded_text(".purgem foo\n", 4, &none)
             .unwrap_err()
             .contains("purgem")
     );
     // `.macro` with no closing `.endm`.
     assert!(
-        gas_text(".macro foo\nnop\n", 4, &none)
+        expanded_text(".macro foo\nnop\n", 4, &none)
             .unwrap_err()
             .contains(".endm")
     );
     // A non-constant `.inst` value is rejected, never mis-encoded.
     assert!(
-        gas_text(".inst (0xd5200000 | undefined_sym)\n", 4, &none)
+        expanded_text(".inst (0xd5200000 | undefined_sym)\n", 4, &none)
             .unwrap_err()
             .contains(".inst")
     );
 }
 
 #[test]
-fn gas_macro_spaced_qualifiers_bind_like_gnu_as() {
+fn asm_macro_spaced_qualifiers_bind() {
     // A formal's `=` / `:` separator is its own token, so whitespace may
     // border either. Verified against `as`: `m1 x5` binds
     // `a`, `m2` takes the default x7 and `m2 x9` overrides it.
@@ -2203,7 +2207,7 @@ fn gas_macro_spaced_qualifiers_bind_like_gnu_as() {
     let text = ".macro m1, a : req\nadd x0, x0, \\a\n.endm\n\
                 .macro m2, b = x7\nadd x1, x1, \\b\n.endm\n\
                 m1 x5\nm2\nm2 x9\n";
-    let out = gas_text(text, 4, &none).unwrap().unwrap();
+    let out = expanded_text(text, 4, &none).unwrap().unwrap();
     let body: alloc::vec::Vec<&str> = out
         .lines()
         .map(str::trim)
@@ -2213,7 +2217,7 @@ fn gas_macro_spaced_qualifiers_bind_like_gnu_as() {
     // A default is only bound when the invocation omits the argument, so a
     // spaced default never leaks into a supplied one.
     let text = ".macro m3, p = 64\n.if \\p == 32\nnop\n.else\nret\n.endif\n.endm\nm3\nm3 32\n";
-    let out = gas_text(text, 4, &none).unwrap().unwrap();
+    let out = expanded_text(text, 4, &none).unwrap().unwrap();
     assert!(out.contains("ret") && out.contains("nop"), "{out}");
 }
 
@@ -2223,10 +2227,10 @@ fn gas_macro_spaced_qualifiers_bind_like_gnu_as() {
 /// expansion emits the body, a definition further down the stream does
 /// not count, and a declaration or a dead branch defines nothing.
 #[test]
-fn gas_ifdef_sees_definitions_like_gnu_as() {
+fn asm_ifdef_sees_definitions() {
     let none = |_: &str| None;
     let body = |text: &str| -> alloc::vec::Vec<alloc::string::String> {
-        gas_text(text, 4, &none)
+        expanded_text(text, 4, &none)
             .unwrap()
             .unwrap()
             .lines()
@@ -2267,7 +2271,7 @@ fn gas_ifdef_sees_definitions_like_gnu_as() {
 }
 
 #[test]
-fn altmacro_percent_arguments_evaluate_like_gnu_as() {
+fn altmacro_percent_arguments_evaluate() {
     // Under `.altmacro` a `%`-led argument is evaluated at the invocation
     // and bound as its decimal value, which drives a recursive macro over a
     // register range; assembled with `as`, the body below emits
@@ -2293,7 +2297,7 @@ fn altmacro_percent_arguments_evaluate_like_gnu_as() {
                 .purgem _for__body\n\
                 .endm\n\
                 _for n, 0, 7, add x0, x0, #\\n\n";
-    let out = gas_text(text, 4, &none).unwrap().unwrap();
+    let out = expanded_text(text, 4, &none).unwrap().unwrap();
     let body: alloc::vec::Vec<&str> = out
         .lines()
         .map(str::trim)
@@ -2307,7 +2311,7 @@ fn altmacro_percent_arguments_evaluate_like_gnu_as() {
     );
     // Without `.altmacro` the `%` is not an evaluation marker.
     let text = ".macro m a\n.byte \\a\n.endm\nm %1+2\n";
-    let out = gas_text(text, 4, &none).unwrap().unwrap();
+    let out = expanded_text(text, 4, &none).unwrap().unwrap();
     assert!(out.contains("%1+2"), "{out}");
 }
 
@@ -2317,9 +2321,9 @@ fn altmacro_percent_arguments_evaluate_like_gnu_as() {
 /// symbol; every later use of the name substitutes the register. `$name`
 /// splits at the AT&T immediate sigil, while a `$` inside a name does not.
 #[test]
-fn gas_assignments_bind_constants_and_registers() {
+fn asm_assignments_bind_constants_and_registers() {
     let expand = |text: &str| {
-        gas_text(text, 4, &|_| None)
+        expanded_text(text, 4, &|_| None)
             .unwrap()
             .expect("an assignment triggers the pass")
             .trim()
@@ -2345,14 +2349,14 @@ fn gas_assignments_bind_constants_and_registers() {
     assert_eq!(expand("alias = target\nnop\n"), ".set alias, target\nnop");
     // A comparison is not an assignment, so it triggers nothing.
     assert!(
-        gas_text("cmpl $1, %eax\nsete %al\n", 4, &|_| None)
+        expanded_text("cmpl $1, %eax\nsete %al\n", 4, &|_| None)
             .unwrap()
             .is_none()
     );
 }
 
 fn rept(text: &str) -> Result<alloc::string::String, alloc::string::String> {
-    Ok(gas_text(text, 4, &|_| None)?.expect("`.rept` triggers the pass"))
+    Ok(expanded_text(text, 4, &|_| None)?.expect("`.rept` triggers the pass"))
 }
 
 /// The repeat directive is `.rept` or `.rep`, and `.irpc` iterates the
@@ -2361,7 +2365,7 @@ fn rept(text: &str) -> Result<alloc::string::String, alloc::string::String> {
 /// `.irpc l, 0123 / .byte \l / .endr` deposits `00 01 02 03`; an empty
 /// `.irpc` operand still expands the body once.
 #[test]
-fn rep_and_irpc_match_gnu_as() {
+fn rep_and_irpc_assemble() {
     assert_eq!(
         rept(".rep 3\n.byte 0xaa\n.endr\n")
             .unwrap()
@@ -2394,7 +2398,7 @@ fn rep_and_irpc_match_gnu_as() {
 /// from separating: measured, `m 1 % 2` binds three arguments and
 /// `m %r8 %r9` binds two, while `m sym + 24` stays one.
 #[test]
-fn macro_arguments_split_on_whitespace_like_gnu_as() {
+fn macro_arguments_split_on_whitespace() {
     let show = ".macro SHOW a b c\n.ascii \"[\\a][\\b][\\c]\"\n.endm\n";
     let go = |call: &str| rept(&alloc::format!("{show}{call}\n")).unwrap();
     assert_eq!(go("SHOW %r8 %r9"), ".ascii \"[%r8][%r9][]\"\n");
@@ -2446,7 +2450,7 @@ fn macro_expansion_rescans_substituted_statements() {
 #[test]
 fn rept_expands_repeats_and_rejects_malformed() {
     // No `.rept` and no other macro directive: not this pass's business.
-    assert!(gas_text("nop\nret\n", 4, &|_| None).unwrap().is_none());
+    assert!(expanded_text("nop\nret\n", 4, &|_| None).unwrap().is_none());
     // `.rept 3` repeats the body three times (a replacement's nop
     // padding); `.rept 0` drops it; nested counts multiply.
     let out = rept("swpb w0, w1, [x2]\n.rept 3\nnop\n.endr\n").unwrap();
@@ -2504,7 +2508,7 @@ fn rept_nests_with_macros_and_irp() {
 }
 
 #[test]
-fn type_directive_accepts_the_gas_spellings() {
+fn type_directive_accepts_every_spelling() {
     let ty = |rest: &str| parse_type_directive(rest);
     for rest in [
         "f,STT_FUNC",

@@ -9543,7 +9543,7 @@ fn an_assembly_time_assignment_defines_an_absolute_symbol() {
 /// symbol named by the label suffix, so the byte layout, the label
 /// placement, and the relocation targets must be what that reader expects.
 #[test]
-fn file_scope_export_records_take_the_gas_shape() {
+fn file_scope_export_records_take_the_expected_shape() {
     use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     const SRC: &str = "\
         int plain_sym; \

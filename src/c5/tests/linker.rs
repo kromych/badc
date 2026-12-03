@@ -311,7 +311,7 @@ fn a_statement_that_writes_the_region_base_saves_it() {
 }
 
 #[test]
-fn inline_asm_gas_macro_sysreg_read_encodes_numeric_mrs() {
+fn inline_asm_macro_sysreg_read_encodes_numeric_mrs() {
     // A system-register read through assembler macros: an `.irp`/`.equ`
     // loop builds the `.L__gpr_num_*` register-number table, a local
     // `mrs_s` macro emits the numeric MRS through `.inst`, and `.purgem`
@@ -485,7 +485,7 @@ int lse_fetch(int i, atomic_t *v) {
 }
 
 #[test]
-fn inline_asm_prfm_q_operand_in_gas_block_encodes_memory_form() {
+fn inline_asm_prfm_q_operand_in_macro_block_encodes_memory_form() {
     // A `Q` (`+Q`) operand's `%N` reference is the whole memory reference
     // `[xN]` through its address register. When the block carries a GNU-as
     // directive (`.equ` here, as an `.irp`/`.equ` register-number table
@@ -544,7 +544,7 @@ int main(void) { unsigned int u = 0; return futex_op(1, &u); }
 }
 
 #[test]
-fn inline_asm_ldr_q_operand_in_gas_block_encodes_memory_form() {
+fn inline_asm_ldr_q_operand_in_macro_block_encodes_memory_form() {
     // The arm64 `load_unaligned_zeropad` / `read_word_at_a_time` blocks load a
     // `Q` operand with `ldr %0, %2` and carry the `.irp`/`.equ` register-number
     // table for their `__ex_table` entry, so the macro pass substitutes `%2`
@@ -858,7 +858,7 @@ int main(void){ do_invlpga(0, 0); return 0; }
 }
 
 #[test]
-fn inline_asm_umonitor_and_skinit_encode_as_gnu_as_does() {
+fn inline_asm_umonitor_and_skinit_encode() {
     // `umonitor` (F3 0F AE /6) takes the address in a register of the address
     // size: a 64-bit one as written, a 32-bit one (`%k0`) under 0x67. `skinit`
     // (0F 01 DE) takes its SLB address in an implicit `eax`, which a template
@@ -4350,9 +4350,8 @@ fn assembler_macro_register_arguments_separate_on_whitespace() {
     // A keyword invocation binds two registers, and the body forwards them
     // to a nested macro as positional arguments separated by whitespace.
     // Each `%`-led operand is its own argument (`\a \b` is two), so the
-    // inner body encodes; binding both to one parameter produced
-    // `mov %cr3, %r8 %r9`, which no source spells. Bytes measured with GNU
-    // as 2.46.1.
+    // inner body encodes; binding both to one parameter produced `mov
+    // %cr3, %r8 %r9`, which no source spells.
     use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro switch_scratch scratch_reg:req scratch_reg2:req\n\
                \tmov\t%cr3, \\scratch_reg\n\
@@ -4385,8 +4384,8 @@ fn assembler_macro_register_arguments_separate_on_whitespace() {
 fn assembler_macro_invocation_in_a_substituted_argument_expands() {
     // One quoted argument carries a `;`-separated instruction sequence, and
     // the expansion is re-scanned, so the embedded keyword invocation is
-    // recognized as a macro rather than reaching the encoder as
-    // `annotate type=2`. Bytes measured with GNU as 2.46.1.
+    // recognized as a macro rather than reaching the encoder as `annotate
+    // type=2`.
     use crate::c5::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
     let src = ".macro annotate type\n\
                \t.pushsection .note.ann, \"a\"\n\
@@ -11987,7 +11986,7 @@ int main(void) { int x = 0; return f(&x); }
 }
 
 #[test]
-fn inline_asm_gas_macro_register_number_encodes() {
+fn inline_asm_macro_register_number_encodes() {
     // A GNU as `.macro` invoked with keyword arguments, using `.irp` to scan a
     // register-name list, `.ifc` to match the operand's register, a
     // self-referential `.set` counter, and `.if`/`.error` to reject a
@@ -12989,7 +12988,7 @@ fn text_absolute_field_stays_refused_in_a_position_independent_image() {
 }
 
 #[test]
-fn asm_section_pcrel_extern_with_addend_relocates_like_gas() {
+fn asm_section_pcrel_extern_with_addend_relocates() {
     // A static-call trampoline emits `jmp.d32 func` as section data:
     // `.byte 0xe9; .long func - (. + 4)`, `func` an external symbol. The
     // `.long` is a PC-relative relocation against `func` with the inner `+ 4`
@@ -13043,7 +13042,7 @@ fn asm_section_pcrel_extern_with_addend_relocates_like_gas() {
 }
 
 #[test]
-fn asm_section_pcrel_label_minus_operand_const_relocates_like_gas() {
+fn asm_section_pcrel_label_minus_operand_const_relocates() {
     // The user-pointer bound emits `.long 1b - %c2 - .` as section data: a
     // PC-relative relocation against the template text label `1b`, with the
     // operand constant `%c2` (`sizeof(long)`, 8) folded into the addend.
@@ -16314,7 +16313,7 @@ int main(void) { return 0; }
 }
 
 #[test]
-fn inline_asm_string_directives_follow_gas() {
+fn inline_asm_string_directives_assemble() {
     // `.ascii`/`.asciz`/`.string` take a comma-separated operand list;
     // adjacent literals concatenate as in C; escapes cover the C set
     // plus octal and `\x`. An export record writes its namespace as
@@ -18319,7 +18318,7 @@ fn assembled_mergeable_constants_link_to_aligned_addresses() {
 }
 
 #[test]
-fn aarch64_assembled_shapes_carry_the_mapping_symbols_gnu_as_emits() {
+fn aarch64_assembled_shapes_carry_their_mapping_symbols() {
     // `$x` opens a run of A64 instructions and `$d` a run of data, each
     // reaching the next mapping symbol or the end of its section. Every
     // expectation below was read off `as` (binutils 2.46) for the same
@@ -18504,7 +18503,7 @@ fn aarch64_mapping_symbols_open_on_the_class_not_the_frag() {
 }
 
 #[test]
-fn aarch64_literal_pool_is_per_subsection_like_gnu_as() {
+fn aarch64_literal_pool_is_per_subsection() {
     // An AArch64 literal pool is kept per section and subsection. The
     // pool is flushed at the end of the content of the subsection its loads
     // were assembled in, so a pool of subsection 0 lands before subsection 1
@@ -18583,7 +18582,7 @@ fn aarch64_literal_pool_is_per_subsection_like_gnu_as() {
 }
 
 #[test]
-fn aarch64_code_section_alignment_matches_gnu_as() {
+fn aarch64_code_section_alignment_assembles() {
     // A code section's alignment gap pads with the sub-word remainder as
     // zeros and the rest as whole NOPs, and the location counter comes to
     // the instruction boundary before an instruction
@@ -18806,7 +18805,7 @@ fn aarch64_code_section_alignment_matches_gnu_as() {
 }
 
 #[test]
-fn aarch64_function_body_asm_realigns_after_data_like_gnu_as() {
+fn aarch64_function_body_asm_realigns_after_data() {
     // A function-body `asm` main stream lays its bytes into `.text`, an
     // executable section, so the mapping rule applies there as it does
     // to a pushed section: an instruction after a sub-word data run brings

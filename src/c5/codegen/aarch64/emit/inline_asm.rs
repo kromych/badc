@@ -601,7 +601,7 @@ impl AsmOperands<'_> {
 
     /// The GNU-as macro pass substitutes each operand reference with its
     /// register name -- the register the capture and write-back use.
-    fn gas_subst(&self, tok: &str) -> Option<alloc::string::String> {
+    fn macro_subst(&self, tok: &str) -> Option<alloc::string::String> {
         use super::super::ir::AsmConstraint;
         let body = tok.strip_prefix('%')?;
         let (force, digits) = match body.as_bytes().first()? {
@@ -2494,7 +2494,7 @@ fn lower_inline_asm(
         },
         outs,
     };
-    let gas = crate::c5::asm::expand_asm_gas_macros(&text, 4, &|tok| ops.gas_subst(tok))?;
+    let gas = crate::c5::asm::expand_asm_macros(&text, 4, &|tok| ops.macro_subst(tok))?;
     (out.asm_warnings).extend(
         gas.warnings
             .into_iter()

@@ -11,8 +11,8 @@
 mod align;
 mod directive;
 mod expr;
-mod gas;
 mod layout;
+mod macros;
 mod operand;
 mod section;
 mod sink;
@@ -26,7 +26,7 @@ mod tests;
 pub(crate) use align::*;
 pub(crate) use directive::*;
 pub(crate) use expr::*;
-pub(crate) use gas::*;
+pub(crate) use macros::*;
 
 /// The error a build without the `inline-asm` feature gives an `asm`
 /// statement.

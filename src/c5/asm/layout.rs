@@ -2658,7 +2658,7 @@ pub(crate) fn materialize_asm_sections(
                                             arm.cond
                                         )
                                     })?;
-                                gas_if_relation(&arm.tok, v)?
+                                asm_if_relation(&arm.tok, v)?
                             };
                             if taken {
                                 for (at, code, msg) in &arm.diags {
@@ -2917,7 +2917,7 @@ pub(crate) fn reject_unit_symbol_items(
 pub(crate) fn prepare_file_asm_text(text: &str, comments: AsmComments) -> AsmPrepared {
     let stripped = strip_asm_comments(text, comments);
     let text = stripped.as_deref().unwrap_or(text);
-    let mut prepared = expand_file_asm_gas_macros(text, 4).unwrap_or_else(|| AsmPrepared {
+    let mut prepared = expand_file_asm_macros(text, 4).unwrap_or_else(|| AsmPrepared {
         text: alloc::string::String::from(text),
         origin: AsmOrigin::identity(text.split('\n').count()),
         errors: alloc::vec::Vec::new(),

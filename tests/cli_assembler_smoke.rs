@@ -2045,7 +2045,7 @@ fn section64(bytes: &[u8], want: &str) -> Vec<u8> {
 /// near-branch group, and a form's sole width. Each row is GNU as 2.47's
 /// encoding, as is each mode's below.
 #[test]
-fn an_unsized_memory_operand_takes_the_width_gnu_as_gives_it() {
+fn an_unsized_memory_operand_takes_its_default_width() {
     for (insn, want) in [
         ("add $1, (%rax)", "83 00 01"),
         ("sub $300, (%rax)", "81 28 2c 01 00 00"),
@@ -2613,7 +2613,7 @@ fn a_branch_against_a_section_symbol_takes_pc32() {
 /// the short form, and nothing wider. Each expectation is GNU as 2.46.1's
 /// encoding of the same source.
 #[test]
-fn short_branches_take_the_gnu_as_displacement_range() {
+fn short_branches_take_the_rel8_displacement_range() {
     // Backward: 126 bytes of filler puts the target 128 back from the end
     // of a two-byte branch; 127 puts it 129 back, which needs the long form.
     let t = text_of("relax-b128", "\t.text\nt:\n\t.fill 126,1,0x90\n\tjne t\n");
@@ -2760,7 +2760,7 @@ fn a_template_stream_branch_takes_the_short_form() {
 /// for the same source, which needs the function's base to keep the
 /// 64-byte modulus the padding is measured against.
 #[test]
-fn a_branch_over_alignment_padding_matches_gnu_as() {
+fn a_branch_over_alignment_padding_assembles() {
     let src = "\t.text\n\t.skip 32, 0x90\n\t.globl f\nf:\n\tpush %rbp\n\tmov %rsp, %rbp\n\
                \tmovl $5, %ecx\n\tcall 1f\n\tjmp 5f\n\t.align 64, 0xcc\n\
                \t.skip 32 - (.Lret1 - 1f), 0xcc\n1:\tcall 2f\n.Lret1:\tjmp thunk\n\
@@ -3213,7 +3213,7 @@ fn a_rex_prefix_writes_a_far_branch() {
 /// body -- share the ordering, so each yields GNU as 2.46.1's bytes for the
 /// source below.
 #[test]
-fn legacy_prefixes_take_gnu_as_order_in_every_position() {
+fn legacy_prefixes_keep_one_order_in_every_position() {
     const BODY: &str = "\tlock cmpxchgw %bx, 2(%rax)\n\
                         \tlock cmpxchgw %bx, 2(%eax)\n\
                         \tlock incl %gs:2(%rax)\n\
@@ -3298,7 +3298,7 @@ const A64: &str = "linux-aarch64";
 /// entry rules, then one FDE whose address field is a PC-relative
 /// displacement the link resolves against `.text`.
 #[test]
-fn cfi_directives_build_the_eh_frame_gnu_as_does() {
+fn cfi_directives_build_the_eh_frame() {
     let b = object_for(
         "cfi-eh",
         "\t.text\n\t.globl f\n\t.type f,@function\nf:\n\
@@ -3547,7 +3547,7 @@ const SHAPE_X64: &str = "\t.text\n\t.globl f\n\t.type f, @function\nf:\n\
 /// 2.46 emits exactly the null section, the three defaults, the used
 /// `.rela.text`, and the three table sections for the same source.
 #[test]
-fn a_dot_s_object_carries_the_gnu_as_section_roster() {
+fn a_dot_s_object_carries_the_default_section_roster() {
     for (target, src) in [("linux-aarch64", SHAPE_A64), (X64, SHAPE_X64)] {
         let name = format!("roster-{target}");
         let bytes = object_for(&name, src, target);
@@ -3712,7 +3712,7 @@ fn section_headers64(b: &[u8]) -> Vec<(String, u32, u64, u32, u64)> {
 /// The `.discard.annotate_insn` header carries the `M` flag and the entry
 /// size and `.text.hot` its `o` link.
 #[test]
-fn previous_after_a_push_pop_pair_and_the_section_attributes_match_gas() {
+fn previous_after_a_push_pop_pair_and_the_section_attributes() {
     const PC32: u32 = 2;
     const SHT_PROGBITS: u32 = 1;
     const SHF_ALLOC_EXEC: u64 = 0x2 | 0x4;
@@ -3963,7 +3963,7 @@ fn rel_list(rows: &[(u64, u32, &str, i64)]) -> Vec<(u64, u32, String, i64)> {
 /// `@GOTPCREL` (`[REX_]GOTPCRELX` on a relaxable load or branch), `@GOT`,
 /// `@GOTOFF`, `@TPOFF`, `@GOTTPOFF`, `@TLSGD`, `@TLSLD` and `@DTPOFF`.
 #[test]
-fn x86_64_relocation_operators_take_the_relocations_gas_writes() {
+fn x86_64_relocation_operators_take_their_relocations() {
     let src = "\t.text\n\t.globl f\nf:\n\tcall wf@PLT\n\tjmp wf@PLT\n\tcall loc@PLT\n\
                \tmovq x@GOTPCREL(%rip), %rax\n\tmovl x@GOTPCREL(%rip), %eax\n\
                \tcall *wf@GOTPCREL(%rip)\n\taddq x@GOTPCREL(%rip), %rax\n\
@@ -4012,7 +4012,7 @@ fn x86_64_relocation_operators_take_the_relocations_gas_writes() {
 /// i386's `@PLT`, `@GOT` (`GOT32X` on a relaxable load or branch) and
 /// `@GOTOFF` take GNU as 2.46.1's relocations, the addend in the field.
 #[test]
-fn i386_relocation_operators_take_the_relocations_gas_writes() {
+fn i386_relocation_operators_take_their_relocations() {
     let d = dir("i386-reloc-ops");
     write(
         &d,

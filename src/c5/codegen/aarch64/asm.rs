@@ -3632,7 +3632,7 @@ mod tests {
     }
 
     #[test]
-    fn shift_and_immediate_accept_gas_spellings() {
+    fn shift_and_immediate_accept_the_alternate_spellings() {
         // `#` is optional on a shift amount, and an immediate is a
         // constant expression, not just a literal.
         let insns = parse_template(b"add x0, x0, #0, lsl 12; add x1, x1, #(1 << 16)").unwrap();

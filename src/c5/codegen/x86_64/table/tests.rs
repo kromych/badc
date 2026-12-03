@@ -503,7 +503,7 @@ fn enc_in(mode: Mode, addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]) -> Vec<
 /// outside the signed-byte range has no such form and takes the accumulator
 /// one.
 #[test]
-fn word_accumulator_alu_immediate_matches_gnu_as() {
+fn word_accumulator_alu_immediate_assembles() {
     // Mnemonic, its `83 /n` ModRM byte for `%ax`, and its accumulator opcode.
     let group: &[(&str, u8, u8)] = &[
         ("add", 0xc0, 0x05),
@@ -555,7 +555,7 @@ fn word_accumulator_alu_immediate_matches_gnu_as() {
 }
 
 #[test]
-fn code16_operand_size_prefix_matches_gnu_as() {
+fn code16_operand_size_prefix_assembles() {
     let e = |mnem: &str, w: Option<u8>, ops: &[Opnd]| enc_in(Mode::Bits16, 2, mnem, w, ops);
     // 16-bit is the default operand size; 32-bit takes the 66 prefix.
     assert_eq!(e("mov", None, &[r(3, 2), r(0, 2)]), [0x89, 0xc3]);
@@ -625,7 +625,7 @@ fn code16_operand_size_prefix_matches_gnu_as() {
 /// The stack group's immediate follows the operation width: an operand-width
 /// (`iv`) field for the `68` form, the `66` prefix when the width is not the
 /// mode's stack default, and no 32-bit member in long mode nor a 64-bit one
-/// elsewhere. Bytes measured with GNU as 2.46.1 under each `.code` directive.
+/// elsewhere.
 #[test]
 fn stack_group_immediates_follow_the_operation_width() {
     let i = Opnd::Imm;
@@ -668,7 +668,7 @@ fn stack_group_immediates_follow_the_operation_width() {
 }
 
 #[test]
-fn code16_addressing_matches_gnu_as() {
+fn code16_addressing_assembles() {
     let e = |addr: u8, mnem: &str, ops: &[Opnd]| enc_in(Mode::Bits16, addr, mnem, None, ops);
     // The 16-bit r/m forms: base and index are limited to bx / bp with si / di,
     // and there is no SIB byte.
@@ -723,7 +723,7 @@ fn code16_addressing_matches_gnu_as() {
 }
 
 #[test]
-fn code32_matches_gnu_as() {
+fn code32_assembles() {
     let e = |addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]| {
         enc_in(Mode::Bits32, addr, mnem, w, ops)
     };

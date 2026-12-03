@@ -165,6 +165,19 @@ fn vy(r: Reg) -> super::asm::Concrete {
     }
 }
 
+/// A 64- or 32-bit general register as a SIMD-catalog operand.
+fn vg(r: Reg, w64: bool) -> super::asm::Concrete {
+    use crate::c5::ir::AsmRegSize;
+    super::asm::Concrete::Reg {
+        reg: r.0,
+        size: if w64 {
+            AsmRegSize::Quad
+        } else {
+            AsmRegSize::Long
+        },
+    }
+}
+
 /// A 64-bit general register as a SIMD-catalog operand.
 fn vq(r: Reg) -> super::asm::Concrete {
     super::asm::Concrete::Reg {
@@ -316,27 +329,22 @@ pub(crate) fn emit_fp_mov_rip(
     vex: bool,
 ) -> usize {
     let at = code.len();
-    if vex {
-        let pp = if prefix == 0xF3 { 0b10 } else { 0b11 };
-        emit_vex_0f(code, xmm, Reg(0), Reg(0), pp, false);
+    let m = match (vex, prefix == 0xF3) {
+        (true, true) => SMnem::Vmovss,
+        (true, false) => SMnem::Vmovsd,
+        (false, true) => SMnem::Movss,
+        (false, false) => SMnem::Movsd,
+    };
+    let rip = Mem::Rip.operand();
+    let ops = if store {
+        [rip, vx(xmm)]
     } else {
-        emit_byte(code, prefix);
-        if xmm.high() {
-            emit_byte(code, rex(false, true, false, false));
-        }
-        emit_byte(code, 0x0F);
-    }
-    emit_byte(code, if store { 0x11 } else { 0x10 });
-    emit_byte(code, modrm(0b00, xmm.lo(), 0b101));
-    let field = code.len();
-    emit_i32(code, 0);
+        [vx(xmm), rip]
+    };
+    super::simd::encode_into(code, m, &ops);
+    let field = code.len() - 4;
     code.describe(at, || {
-        let m = match (vex, prefix == 0xF3) {
-            (true, true) => "vmovss",
-            (true, false) => "vmovsd",
-            (false, true) => "movss",
-            (false, false) => "movsd",
-        };
+        let m = m.name();
         if store {
             t::Text::with(
                 &format!("{m} {}, ", t::xmm(xmm.0)),
@@ -365,25 +373,17 @@ pub(crate) fn emit_fp_mov_rip(
 /// displacement's offset.
 pub(crate) fn emit_comis_rip(code: &mut CodeBuf, double: bool, signals: bool, lhs: Reg) -> usize {
     let at = code.len();
-    if double {
-        emit_byte(code, 0x66);
-    }
-    if lhs.high() {
-        emit_byte(code, rex(false, true, false, false));
-    }
-    emit_byte(code, 0x0F);
-    emit_byte(code, if signals { 0x2F } else { 0x2E });
-    emit_byte(code, modrm(0b00, lhs.lo(), 0b101));
-    let field = code.len();
-    emit_i32(code, 0);
+    let m = match (signals, double) {
+        (false, false) => SMnem::Ucomiss,
+        (false, true) => SMnem::Ucomisd,
+        (true, false) => SMnem::Comiss,
+        (true, true) => SMnem::Comisd,
+    };
+    super::simd::encode_into(code, m, &[vx(lhs), Mem::Rip.operand()]);
+    let field = code.len() - 4;
     code.describe(at, || {
-        let m = format!(
-            "{}comis{} ",
-            if signals { "" } else { "u" },
-            if double { "d" } else { "s" }
-        );
         t::Text::with(
-            &m,
+            &format!("{} ", m.name()),
             t::Operand::PcRel {
                 field: (field - at) as u8,
                 width: 4,
@@ -396,17 +396,13 @@ pub(crate) fn emit_comis_rip(code: &mut CodeBuf, double: bool, signals: bool, lh
 
 /// `VANDPD` (`0x54`) or `VXORPD` (`0x57`) `dst, src, [rip + disp32]`:
 /// `VEX.128.66.0F op /r`. Returns the displacement's offset.
-pub(crate) fn emit_vex_pd_logic_rip(code: &mut CodeBuf, opcode: u8, dst: Reg, src: Reg) -> usize {
+pub(crate) fn emit_vex_pd_logic_rip(code: &mut CodeBuf, m: SMnem, dst: Reg, src: Reg) -> usize {
     let at = code.len();
-    emit_vex_0f(code, dst, src, Reg(0), 0b01, false);
-    emit_byte(code, opcode);
-    emit_byte(code, modrm(0b00, dst.lo(), 0b101));
-    let field = code.len();
-    emit_i32(code, 0);
+    super::simd::encode_into(code, m, &[vx(dst), vx(src), Mem::Rip.operand()]);
+    let field = code.len() - 4;
     code.describe(at, || {
-        let m = if opcode == 0x54 { "vandpd " } else { "vxorpd " };
         t::Text::with(
-            &String::from(m),
+            &format!("{} ", m.name()),
             t::Operand::PcRel {
                 field: (field - at) as u8,
                 width: 4,
@@ -1166,31 +1162,26 @@ pub(crate) fn emit_fp_mov_sib(
     vex: bool,
 ) {
     let at = code.len();
-    if vex {
-        let pp = if single { 0b10 } else { 0b11 };
-        if index.high() {
-            emit_byte(code, 0xC4);
-            emit_byte(
-                code,
-                (u8::from(!xmm.high()) << 7) | (u8::from(!base.high()) << 5) | 0b00001,
-            );
-            emit_byte(code, (0xF << 3) | pp);
-        } else {
-            let b = if base.high() { Reg(8) } else { Reg(0) };
-            emit_vex_0f(code, xmm, Reg(0), b, pp, false);
-        }
-    } else {
-        emit_byte(code, if single { 0xF3 } else { 0xF2 });
-        if xmm.high() || index.high() || base.high() {
-            emit_byte(code, rex(false, xmm.high(), index.high(), base.high()));
-        }
-        emit_byte(code, 0x0F);
+    let m = match (vex, single) {
+        (true, true) => SMnem::Vmovss,
+        (true, false) => SMnem::Vmovsd,
+        (false, true) => SMnem::Movss,
+        (false, false) => SMnem::Movsd,
+    };
+    let mem = Mem::Base {
+        base,
+        index: Some((index, scale)),
+        disp,
     }
-    emit_byte(code, if store { 0x11 } else { 0x10 });
-    emit_modrm_sib(code, xmm, (base, index, scale, disp));
+    .operand();
+    let ops = if store {
+        [mem, vx(xmm)]
+    } else {
+        [vx(xmm), mem]
+    };
+    super::simd::encode_into(code, m, &ops);
     code.describe(at, || {
-        let v = if vex { "v" } else { "" };
-        let m = format!("{v}movs{}", if single { "s" } else { "d" });
+        let m = m.name();
         let mem = t::mem(Some(base.0), Some(index.0), scale, disp);
         if store {
             format!("{m} {}, {mem}", t::xmm(xmm.0))
@@ -1198,30 +1189,6 @@ pub(crate) fn emit_fp_mov_sib(
             format!("{m} {mem}, {}", t::xmm(xmm.0))
         }
     });
-}
-
-/// The ModR/M, SIB and displacement bytes of `[base + index * scale + disp]`
-/// with `reg` in ModR/M.reg. `index` is not rsp.
-fn emit_modrm_sib(code: &mut Vec<u8>, reg: Reg, (base, index, scale, disp): (Reg, Reg, u8, i32)) {
-    // mod=00 with an rbp / r13 base names a bare disp32, so that base
-    // takes a zero disp8.
-    let (mod_, disp8) = if disp == 0 && base.lo() != 5 {
-        (0b00, None)
-    } else if let Ok(d) = i8::try_from(disp) {
-        (0b01, Some(d))
-    } else {
-        (0b10, None)
-    };
-    emit_byte(code, modrm(mod_, reg.lo(), 4));
-    emit_byte(
-        code,
-        sib(scale.trailing_zeros() as u8, index.lo(), base.lo()),
-    );
-    match (mod_, disp8) {
-        (0b01, Some(d)) => emit_byte(code, d as u8),
-        (0b10, _) => emit_i32(code, disp),
-        _ => {}
-    }
 }
 
 /// A memory operand.
@@ -1552,24 +1519,6 @@ pub(crate) fn emit_vex_fma_mem(code: &mut CodeBuf, m: SMnem, dst: Reg, a: Reg, m
     });
 }
 
-/// The VEX prefix of a 0F-map instruction: `reg` in ModR/M.reg, `vvvv`
-/// the second source (`Reg(0)` when the form has none), `rm` the r/m
-/// register or memory base, `pp` the implied 66 / F3 / F2 prefix, and
-/// `l256` VEX.L, the 256-bit form.
-pub(crate) fn emit_vex_0f(code: &mut CodeBuf, reg: Reg, vvvv: Reg, rm: Reg, pp: u8, l256: bool) {
-    let r = u8::from(!reg.high());
-    let v = !(((vvvv.high() as u8) << 3) | vvvv.lo()) & 0xF;
-    let l = u8::from(l256) << 2;
-    if rm.high() {
-        emit_byte(code, 0xC4);
-        emit_byte(code, (r << 7) | (1 << 6) | 0b00001);
-        emit_byte(code, (v << 3) | l | pp);
-    } else {
-        emit_byte(code, 0xC5);
-        emit_byte(code, (r << 7) | (v << 3) | l | pp);
-    }
-}
-
 /// `VXORPS xmm, xmm, xmm`: `VEX.128.0F 57 /r`, which zeroes the whole
 /// register, bits 255:128 included, and leaves the upper state clean where
 /// the 256-bit form would put a following legacy-SSE instruction behind a
@@ -1656,7 +1605,7 @@ pub(crate) fn emit_vmovq_xmm_r(code: &mut CodeBuf, xmm: Reg, src: Reg) {
 /// otherwise carry as a dependency.
 pub(crate) fn emit_vzeroupper(code: &mut CodeBuf) {
     let at = code.len();
-    code.extend_from_slice(&[0xC5, 0xF8, 0x77]);
+    super::simd::encode_into(code, SMnem::Vzeroupper, &[]);
     code.upper_dirty = false;
     code.describe(at, || String::from("vzeroupper"));
 }
@@ -1717,15 +1666,13 @@ pub(crate) fn emit_vex_shift(
     count: Reg,
 ) {
     let at = code.len();
-    let r = if dst.high() { 0u8 } else { 1u8 };
-    let b_bit = if src.high() { 0u8 } else { 1u8 };
-    let count_num = ((count.high() as u8) << 3) | count.lo();
-    let vvvv = (!count_num) & 0xF;
-    emit_byte(code, 0xC4);
-    emit_byte(code, (r << 7) | (1 << 6) | (b_bit << 5) | 0b00010);
-    emit_byte(code, ((w64 as u8) << 7) | (vvvv << 3) | pp);
-    emit_byte(code, 0xF7);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
+    let m = match pp {
+        0b01 => SMnem::Shlx,
+        0b11 => SMnem::Shrx,
+        _ => SMnem::Sarx,
+    };
+    let (dq, sq, cq) = (vg(dst, w64), vg(src, w64), vg(count, w64));
+    super::simd::encode_into(code, m, &[dq, sq, cq]);
     code.describe(at, || {
         format!(
             "{}x{} {}, {}, {}",
@@ -1747,14 +1694,7 @@ pub(crate) fn emit_vex_shift(
 /// W0 for the 32-bit form.
 pub(crate) fn emit_rorx(code: &mut CodeBuf, w64: bool, dst: Reg, src: Reg, imm: u8) {
     let at = code.len();
-    let r = if dst.high() { 0u8 } else { 1u8 };
-    let b_bit = if src.high() { 0u8 } else { 1u8 };
-    emit_byte(code, 0xC4);
-    emit_byte(code, (r << 7) | (1 << 6) | (b_bit << 5) | 0b00011);
-    emit_byte(code, ((w64 as u8) << 7) | (0xF << 3) | 0b11);
-    emit_byte(code, 0xF0);
-    emit_byte(code, modrm(0b11, dst.lo(), src.lo()));
-    emit_byte(code, imm);
+    super::simd::encode_into(code, SMnem::Rorx, &[vg(dst, w64), vg(src, w64), vi(imm)]);
     code.describe(at, || {
         format!(
             "rorx{} {}, {}, {}",

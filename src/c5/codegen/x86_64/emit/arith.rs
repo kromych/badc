@@ -1,3 +1,4 @@
+use super::super::simd::SMnem;
 use super::*;
 
 /// The scalar operation of an FP arithmetic [`BinOp`]; `None` for any
@@ -713,12 +714,12 @@ pub(super) fn emit_fp_sign(
         return fail("fp sign: value not fp reg / spill / int reg");
     };
     let sign: u64 = if alloc.is_f32(v) { 1 << 31 } else { 1 << 63 };
-    let (opcode, mask) = if clear {
-        (0x54, (sign << 1).wrapping_sub(1) & !sign)
+    let (op, mask) = if clear {
+        (SMnem::Vandpd, (sign << 1).wrapping_sub(1) & !sign)
     } else {
-        (0x57, sign)
+        (SMnem::Vxorpd, sign)
     };
-    let field = super::encode::emit_vex_pd_logic_rip(code, opcode, dd, dn);
+    let field = super::encode::emit_vex_pd_logic_rip(code, op, dd, dn);
     fp_spill_dst_to_slot(code, dst, dd, frame);
     Ok((field, mask, 16))
 }

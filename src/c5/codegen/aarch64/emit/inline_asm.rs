@@ -190,7 +190,7 @@ fn build_label_branch(
     Ok(match insn.mnemonic.as_str() {
         "b" if insn.operands.len() == 1 => LabelBranch::B,
         "bl" if insn.operands.len() == 1 => LabelBranch::Bl,
-        "ldr" | "ldrsw" if insn.operands.len() == 2 => {
+        "ldr" | "ldrsw" | "prfm" if insn.operands.len() == 2 => {
             let shape = concrete_reg_shape(&insn.operands[0], conv);
             let (word, _) = a64_ldr_literal_word(&insn.mnemonic, &shape).ok_or_else(|| {
                 String::from("aarch64 inline asm: `ldr` literal needs a register destination")
@@ -3287,7 +3287,7 @@ fn encode_a64_sym_insn(
             )))
         }
         // `ldr Rt, sym` / `ldrsw Xt, sym`: a PC-relative literal load.
-        "ldr" | "ldrsw" if insn.operands.len() == 2 => {
+        "ldr" | "ldrsw" | "prfm" if insn.operands.len() == 2 => {
             let rt = concrete_reg_shape(&insn.operands[0], conv);
             let (word, _) = a64_ldr_literal_word(&insn.mnemonic, &rt).ok_or_else(|| {
                 alloc::string::String::from(
@@ -3480,6 +3480,9 @@ fn a64_ldr_literal_word(mnem: &str, rt: &super::asm::AsmOpndA64) -> Option<(u32,
         ("ldr", &O::VReg { num, is_d: false }) => (0x1C00_0000 | num as u32, 4),
         ("ldr", &O::VReg { num, is_d: true }) => (0x5C00_0000 | num as u32, 8),
         ("ldr", &O::QReg(num)) => (0x9C00_0000 | num as u32, 16),
+        // PRFM (literal): the prefetch operation in the Rt field; it reads no
+        // bytes into a register.
+        ("prfm", &O::Imm(op @ 0..=31)) => (0xD800_0000 | op as u32, 0),
         _ => return None,
     })
 }
@@ -3496,6 +3499,7 @@ fn ldst_mnemonic(mnem: &str) -> &'static str {
         "strh" => "strh",
         "ldrsh" => "ldrsh",
         "ldrsw" => "ldrsw",
+        "prfm" => "prfm",
         "str" => "str",
         _ => "ldr",
     }

@@ -2107,6 +2107,28 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                 m @ (AsmOpndA64::Mem { .. }
                 | AsmOpndA64::MemReg { .. }
                 | AsmOpndA64::MemExpr { .. }) => m,
+                // `prfm` also prefetches a PC-relative literal: a label, the
+                // location counter, an offset immediate or a symbol.
+                t @ (AsmOpndA64::Label { .. } | AsmOpndA64::Here(_) | AsmOpndA64::Sym { .. })
+                    if mnem == "prfm" =>
+                {
+                    t
+                }
+                _ if mnem == "prfm" && parse_reg(toks[1].trim()).is_none() => {
+                    let tok = toks[1].trim();
+                    if let Some(off) = tok.strip_prefix('#').and_then(|v| parse_int(v.trim())) {
+                        AsmOpndA64::Here(i32::try_from(off).map_err(|_| {
+                            format!("inline asm: branch offset `{tok}` is out of range")
+                        })?)
+                    } else if let Some(expr) = split_sym_addend(tok) {
+                        AsmOpndA64::Sym {
+                            expr: String::from(expr),
+                            spec: SymSpec::Addr,
+                        }
+                    } else {
+                        return Err(format!("inline asm: bad `{mnem}` target `{tok}`"));
+                    }
+                }
                 _ => return Err(format!("inline asm: `{mnem}` needs a memory operand")),
             };
             insns.push(AsmInsnA64 {

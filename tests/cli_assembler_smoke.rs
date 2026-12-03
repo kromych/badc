@@ -2504,7 +2504,7 @@ fn string_operation_operands_follow_the_segment_and_address_rules() {
 /// An immediate where an AArch64 branch, `adr` or literal load takes its
 /// target is the target's byte offset from the instruction, as `.` plus that
 /// offset; a misaligned or out-of-range one is an error, and `adrp`, whose
-/// operand is a page, takes none.
+/// operand is a page, takes none. `prfm` takes the literal targets too.
 #[test]
 fn a64_immediate_targets_are_offsets_from_the_instruction() {
     let src = concat!(
@@ -2518,6 +2518,10 @@ fn a64_immediate_targets_are_offsets_from_the_instruction() {
         "ldrsw x0, #12\n",
         "ldr q0, #32\n",
         "ldr x0, .+8\n",
+        "prfm pldl1strm, #16\n",
+        "prfm #5, #-4\n",
+        "prfm pldl1keep, 1f\n",
+        "1: nop\n",
     );
     let text = section64(
         &object_for("a64-imm-targets", src, "linux-aarch64"),
@@ -2539,6 +2543,10 @@ fn a64_immediate_targets_are_offsets_from_the_instruction() {
             0x9800_0060,
             0x9C00_0100,
             0x5800_0040,
+            0xD800_0081,
+            0xD8FF_FFE5,
+            0xD800_0020,
+            0xD503_201F,
         ]
     );
     let errors = assembly_errors(

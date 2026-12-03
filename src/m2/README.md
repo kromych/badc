@@ -584,6 +584,42 @@ Composite and user-defined types:
   for `__c5_entry`; `OutputKind::Relocatable` works standalone on all five
   targets.
 
+## Notable Codebases
+
+`badc` (`--features full,modula2`) is exercised against eight public Modula-2
+test suites, example collections, libraries, and compiler codebases.
+
+### Test Suites and Examples
+
+| Codebase | Scope / Mode | Result | Notes |
+|---|---|---:|---|
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `iso/pass` | `-fsyntax-only` (ISO) | 59 / 64 (92.2%) | Remaining 5 use untagged ISO variants without `:`, `gm2`-only `wraptime`, or non-const `RealMath.sqrt` |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `iso/run/pass` | `--jit` (ISO) | 77 / 96 (80 / 96 `--m2-no-checks`) | Remaining 16 require `gm2`-only modules or `SYSTEM.THROW`; 3 uninitialized-subrange tests are trapped by `--m2-checks` and pass with `--m2-no-checks` |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `isolib/run/pass` | `--jit` (ISO) | 25 / 46 (54.3%) | 0 runtime failures on compilable tests; remaining 21 depend on `gm2`-only modules (`DynamicStrings`, `LowReal`, etc.) or `libc.open` |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `pim/pass` | `-fsyntax-only` (PIM) | 398 / 461 (86.3%) | Remaining 63 are mostly `gm2`-only modules (40), underscores in strict PIM mode (11), or `gm2` extensions |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `pim/run/pass` | `--jit` (PIM) | 70 / 124 (56.5%) | Remaining 54 use `gm2`-only modules/imports or underscores in strict PIM mode |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `sets/run/pass` | `--jit` (ISO) | 37 / 38 (97.4%) | Remaining 1 uses `SET OF CARDINAL` (exceeds 65,536-element cap) |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `complex/run/pass` | `--jit` (ISO) | 3 / 6 (50.0%) | Remaining 3 depend on `gm2`-only external modules |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `coro/pim/run/pass` | `--jit` (PIM) | 1 / 2 (50.0%) | Remaining 1 uses `gm2`-specific `SYSTEM.ListenLoop` |
+| [GCC `gm2`](https://github.com/gcc-mirror/gcc/tree/master/gcc/testsuite/gm2) `case/pass` | `-fsyntax-only` (ISO) | 4 / 4 (100.0%) | All pass |
+| [`michelou/m2-examples`](https://github.com/michelou/m2-examples) | `-fsyntax-only` / `--jit` (ISO) | 32 / 67 sema, 21 JIT exit 0 | Other 11 `sema` programs expect interactive stdin or CLI args; remaining failures use third-party ADW modules (`Terminal2`, etc.) or ISO Part 2 generics |
+
+Across all runnable `gm2` suites above (including `isolib`), **213 / 315**
+compile and pass under `--jit` (**216 / 315** with `--m2-no-checks`).
+
+### Real-World Projects and Libraries
+
+| Repository | Dialect | Files | Parse Clean | Full Sema OK | Notes |
+|---|---|---:|---:|---:|---|
+| [`GunterMueller/COCO_R`](https://github.com/GunterMueller/COCO_R) (`Modula-2`) | ISO | 41 | 41 / 41 (100.0%) | 14 | Full 18-file `work_xds` compiler-generator core (~202 KiB, 6,314 LOC) passes `-fsyntax-only` and compiles via `-c -O --verify-ssa` to a native relocatable object |
+| [`umontreal-simul/LatMRG-Modula-2`](https://github.com/umontreal-simul/LatMRG-Modula-2) | ISO | 34 | 34 / 34 (100.0%) | 0 | All conditional `<* IF ... *>` pragmas parse cleanly; full sema requires external project libraries |
+| [`trijezdci/MOCKA`](https://github.com/trijezdci/MOCKA) | ISO | 166 | 166 / 166 (100.0%) | 32 | 100% parse cleanliness across the entire MOCKA compiler codebase |
+| [`GunterMueller/VM2_A_Simple_Machine`](https://github.com/GunterMueller/VM2_A_Simple_Machine) | PIM | 93 | 90 / 93 (96.8%) | 29 | 3 files use non-standard syntax |
+| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (`Lib/src/isodef`) | ISO | 42 | 42 / 42 (100.0%) | 41 / 42 | All 42 ISO/IEC 10514-1 `.def` modules parse cleanly; 41/42 pass full sema |
+| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (`Lib/src/isoimp`) | ISO | 42 | 32 / 42 (76.2%) | 0 | Remaining 10 use XDS-only syntax extensions |
+| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (all `.def`/`.mod`) | ISO | 836 | 447 / 836 (53.5%) | 166 | Repository mixes Oberon-2 `.def`/`.mod` sources into the same tree |
+| [`GunterMueller/Modula-2_Libraries`](https://github.com/GunterMueller/Modula-2_Libraries) | ISO / PIM | 575 | 390 / 575 (67.8% ISO), 345 / 575 (60.0% PIM) | 93 / 121 | Mixed PIM2 `EXPORT` lists, ISO underscores, and legacy Logitech/TopSpeed extensions |
+
 ## Limitations and Unimplemented Features
 
 - **Cooperative `IOTRANSFER` and `LISTEN`**: `IOTRANSFER` performs a cooperative

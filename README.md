@@ -150,6 +150,10 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
+* [Modula-2 frontend](./src/m2/README.md): opt-in ISO/PIM Modula-2 frontend
+  (`--features modula2`), bundled standard library, C interop, and results
+  across notable codebases (GCC `gm2`, `COCO_R`, `MOCKA`, `LatMRG-Modula-2`,
+  `XDS`, `VM2_A_Simple_Machine`, `m2-examples`, and `Modula-2_Libraries`).
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

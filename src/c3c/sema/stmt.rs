@@ -42,6 +42,7 @@ impl Analyzer {
         }
         // Fallback: runtime initializer expression.
         self.cur_locals.clear();
+        self.local_const_vals.clear();
         self.scopes.clear();
         self.scopes.push(BTreeMap::new());
         let checked = self.check_expr(init_expr, Some(gty));
@@ -64,6 +65,7 @@ impl Analyzer {
             .cloned()
             .collect();
         self.cur_locals.clear();
+        self.local_const_vals.clear();
         self.scopes.clear();
         self.unwrapped_opt_locals.clear();
         self.loop_stack.clear();
@@ -757,6 +759,12 @@ impl Analyzer {
 
         let lid = self.alloc_local(vd.name.clone(), ty, false);
         self.bind_local(vd.name.clone(), lid);
+        if vd.is_const
+            && let Some(ref init_e) = vd.init
+            && let Some(cv) = self.eval_const_expr(init_e)
+        {
+            self.local_const_vals.insert(lid, cv);
+        }
         TypedStmt {
             kind: TypedStmtKind::VarInit {
                 local: lid,

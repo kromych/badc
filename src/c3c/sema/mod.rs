@@ -226,16 +226,16 @@ pub(crate) struct Analyzer {
     pub(crate) global_inits: Vec<Option<GlobalInit>>,
     pub(crate) typed_fns: Vec<TypedFn>,
     pub(crate) pending_fn_bodies: Vec<(String, usize, FnId, FnDecl)>,
-    pub(crate) pending_structs: Vec<(String, TypeId, StructDecl)>,
-    pub(crate) pending_interfaces: Vec<(String, TypeId, InterfaceDecl)>,
+    pub(crate) pending_structs: Vec<(String, usize, TypeId, StructDecl)>,
+    pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
-    pub(crate) pending_aliases: Vec<(String, AliasDecl)>,
-    pub(crate) pending_typedefs: Vec<(String, TypeId, TypedefDecl)>,
-    pub(crate) pending_bitstructs: Vec<(String, TypeId, BitstructDecl)>,
+    pub(crate) pending_aliases: Vec<(String, usize, AliasDecl)>,
+    pub(crate) pending_typedefs: Vec<(String, usize, TypeId, TypedefDecl)>,
+    pub(crate) pending_bitstructs: Vec<(String, usize, TypeId, BitstructDecl)>,
     pub(crate) pending_consts: Vec<(String, usize, ConstDecl)>,
     pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
-    pub(crate) pending_enums: Vec<(String, TypeId, EnumDecl)>,
+    pub(crate) pending_enums: Vec<(String, usize, TypeId, EnumDecl)>,
     pub(crate) entry_fn: Option<FnId>,
     pub(crate) entry_kind: EntryKind,
     pub(crate) errors: Vec<C3Error>,
@@ -255,14 +255,16 @@ pub(crate) struct Analyzer {
     pub(crate) cur_fn_ensures: Vec<ContractClause>,
     pub(crate) cur_locals: Vec<LocalInfo>,
     pub(crate) scopes: Vec<BTreeMap<String, ScopeBinding>>,
+    /// Compile-time constant values for function/block-local `const` declarations.
+    pub(crate) local_const_vals: BTreeMap<LocalId, ConstVal>,
     /// Locals of optional type `T?` proven non-fault on the current control-flow path.
     pub(crate) unwrapped_opt_locals: BTreeMap<LocalId, TypeId>,
     pub(crate) loop_stack: Vec<LoopTarget>,
     pub(crate) macro_depth: u32,
     /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth)`.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize)>>,
-    /// Trailing `@body` macro blocks: `(param_names, body_stmts, caller_scope_depth, caller_macro_ret_depth)`.
-    pub(crate) macro_body_frames: Vec<(Vec<String>, Vec<super::ast::Stmt>, usize, usize)>,
+    /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
+    pub(crate) macro_body_frames: Vec<MacroBodyFrame>,
     /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).
     pub(crate) macro_va_frames: Vec<(Vec<super::ast::Expr>, usize)>,
     /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
@@ -353,6 +355,7 @@ impl Analyzer {
             cur_fn_ensures: Vec::new(),
             cur_locals: Vec::new(),
             scopes: Vec::new(),
+            local_const_vals: BTreeMap::new(),
             unwrapped_opt_locals: BTreeMap::new(),
             loop_stack: Vec::new(),
             macro_depth: 0,
@@ -710,8 +713,14 @@ impl Analyzer {
                                     .insert(e.name.clone(), tid);
                             }
                             self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
-                            self.set_enum_backing_layout(mname, tid, e);
-                            self.pending_enums.push((mname.clone(), tid, e.clone()));
+                            if e.backing
+                                .as_ref()
+                                .is_none_or(|t| self.can_resolve_type_silently(t))
+                            {
+                                self.set_enum_backing_layout(mname, tid, e);
+                            }
+                            self.pending_enums
+                                .push((mname.clone(), *unit_idx, tid, e.clone()));
                         }
                     }
                     TopDecl::Macro(mac)
@@ -1182,15 +1191,20 @@ impl Analyzer {
                             s.span,
                         ));
                     }
-                    self.pending_structs.push((String::from(mname), tid, s));
+                    self.pending_structs
+                        .push((String::from(mname), self.cur_unit_idx, tid, s));
                 }
                 TopDecl::Interface(iface) => {
                     let tid = self
                         .types
                         .add_interface_placeholder(format!("{mname}::{}", iface.name));
                     self.insert_mod_type(mname, iface.name.clone(), tid, &iface.attrs, &sec.attrs);
-                    self.pending_interfaces
-                        .push((String::from(mname), tid, iface));
+                    self.pending_interfaces.push((
+                        String::from(mname),
+                        self.cur_unit_idx,
+                        tid,
+                        iface,
+                    ));
                 }
                 TopDecl::Enum(e) => {
                     let vis = visibility_of(&e.attrs, &sec.attrs);
@@ -1220,8 +1234,12 @@ impl Analyzer {
                         variants: Vec::new(),
                     });
                     self.insert_mod_type(mname, e.name.clone(), placeholder, &e.attrs, &sec.attrs);
-                    self.pending_enums
-                        .push((String::from(mname), placeholder, e));
+                    self.pending_enums.push((
+                        String::from(mname),
+                        self.cur_unit_idx,
+                        placeholder,
+                        e,
+                    ));
                 }
                 TopDecl::FaultDef(f) => {
                     let decl_builtin = has_attr(&f.attrs, "builtin");
@@ -1253,7 +1271,8 @@ impl Analyzer {
                 }
                 TopDecl::Alias(al) => {
                     self.record_vis(mname, &al.name, &al.attrs, &sec.attrs);
-                    self.pending_aliases.push((String::from(mname), al));
+                    self.pending_aliases
+                        .push((String::from(mname), self.cur_unit_idx, al));
                 }
                 TopDecl::Typedef(td) => {
                     let placeholder = self.types.add_distinct(
@@ -1268,8 +1287,12 @@ impl Analyzer {
                         &td.attrs,
                         &sec.attrs,
                     );
-                    self.pending_typedefs
-                        .push((String::from(mname), placeholder, td));
+                    self.pending_typedefs.push((
+                        String::from(mname),
+                        self.cur_unit_idx,
+                        placeholder,
+                        td,
+                    ));
                 }
                 TopDecl::Bitstruct(bs) => {
                     let placeholder = self
@@ -1282,8 +1305,12 @@ impl Analyzer {
                         &bs.attrs,
                         &sec.attrs,
                     );
-                    self.pending_bitstructs
-                        .push((String::from(mname), placeholder, bs));
+                    self.pending_bitstructs.push((
+                        String::from(mname),
+                        self.cur_unit_idx,
+                        placeholder,
+                        bs,
+                    ));
                 }
                 TopDecl::Const(c) => {
                     self.record_vis(mname, &c.name, &c.attrs, &sec.attrs);
@@ -1394,11 +1421,19 @@ impl Analyzer {
     }
 
     pub(crate) fn resolve_pending_types_and_consts(&mut self) {
-        // Set enum backing layouts first so enum variant values & `from_ordinal` work in aliases & consts.
+        // Set enum backing layouts first (only when backing type is already resolvable) so enum
+        // variant values & `from_ordinal` work in aliases & consts without premature unknown-type errors.
         let enums = core::mem::take(&mut self.pending_enums);
-        for (mname, tid, edecl) in &enums {
+        for (mname, uidx, tid, edecl) in &enums {
             self.cur_mod = mname.clone();
-            self.set_enum_backing_layout(mname, *tid, edecl);
+            self.cur_unit_idx = *uidx;
+            if edecl
+                .backing
+                .as_ref()
+                .is_none_or(|t| self.can_resolve_type_silently(t))
+            {
+                self.set_enum_backing_layout(mname, *tid, edecl);
+            }
         }
 
         // Install path aliases immediately, then resolve type/cond/const-type aliases and scalar
@@ -1406,7 +1441,7 @@ impl Analyzer {
         // forward-referenced consts) resolve in dependency order.
         let aliases = core::mem::take(&mut self.pending_aliases);
         let mut rem_aliases = Vec::new();
-        for (mname, al) in aliases {
+        for (mname, uidx, al) in aliases {
             if let super::ast::AliasTarget::Path { path, generic_args } = al.target {
                 if has_attr(&al.attrs, "builtin") {
                     let qpath = if path.len() == 1 {
@@ -1428,7 +1463,7 @@ impl Analyzer {
                     .fn_aliases
                     .insert(al.name, (path, generic_args));
             } else {
-                rem_aliases.push((mname, al));
+                rem_aliases.push((mname, uidx, al));
             }
         }
         let mut rem_consts = core::mem::take(&mut self.pending_consts);
@@ -1475,8 +1510,9 @@ impl Analyzer {
             rem_consts = next_consts;
 
             let mut next_aliases = Vec::new();
-            for (mname, al) in rem_aliases {
+            for (mname, uidx, al) in rem_aliases {
                 self.cur_mod = mname.clone();
+                self.cur_unit_idx = uidx;
                 let is_builtin = has_attr(&al.attrs, "builtin");
                 let err_mark = self.errors.len();
                 let resolved = match &al.target {
@@ -1518,12 +1554,12 @@ impl Analyzer {
                 };
                 if self.errors.len() > err_mark {
                     self.errors.truncate(err_mark);
-                    next_aliases.push((mname, al));
+                    next_aliases.push((mname, uidx, al));
                 } else if let Some(tid) = resolved {
                     self.install_type_alias(&mname, al.name, tid, is_builtin);
                     progressed = true;
                 } else {
-                    next_aliases.push((mname, al));
+                    next_aliases.push((mname, uidx, al));
                 }
             }
             rem_aliases = next_aliases;
@@ -1532,8 +1568,9 @@ impl Analyzer {
             }
         }
         // Finalize any remaining aliases (emits normal diagnostics if truly unknown).
-        for (mname, al) in rem_aliases {
+        for (mname, uidx, al) in rem_aliases {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             let is_builtin = has_attr(&al.attrs, "builtin");
             let tid = match al.target {
                 super::ast::AliasTarget::Type(ty_expr) => self.resolve_type(&ty_expr),
@@ -1565,8 +1602,9 @@ impl Analyzer {
 
         // Resolve distinct typedefs before structs & aggregate consts; refresh layouts after structs.
         let typedefs = core::mem::take(&mut self.pending_typedefs);
-        for (mname, tid, td) in typedefs {
+        for (mname, uidx, tid, td) in typedefs {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             let inner = self.resolve_type(&td.target);
             self.types
                 .finish_distinct(tid, inner, td.is_inline, has_attr(&td.attrs, "constinit"));
@@ -1599,21 +1637,24 @@ impl Analyzer {
 
         // Resolve bitstructs before structs so structs containing bitstructs get exact sizes.
         let bitstructs = core::mem::take(&mut self.pending_bitstructs);
-        for (mname, tid, bs) in bitstructs {
+        for (mname, uidx, tid, bs) in bitstructs {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             self.finish_bitstruct_layout(&mname, tid, &bs);
         }
 
         // Re-run enum backing layouts in case an enum's backing type was an alias/typedef just resolved.
-        for (mname, tid, edecl) in &enums {
+        for (mname, uidx, tid, edecl) in &enums {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = *uidx;
             self.set_enum_backing_layout(mname, *tid, edecl);
         }
 
         // Resolve structs/unions.
         let structs = core::mem::take(&mut self.pending_structs);
-        for (mname, tid, sdecl) in structs {
+        for (mname, uidx, tid, sdecl) in structs {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             self.finish_struct_layout(&mname, tid, &sdecl);
         }
         self.types.refresh_distinct_layouts();
@@ -1630,16 +1671,18 @@ impl Analyzer {
         }
 
         // Finish enum variants and associated values now that struct layouts are complete.
-        for (mname, tid, edecl) in enums {
+        for (mname, uidx, tid, edecl) in enums {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             self.finish_enum_layout(&mname, tid, &edecl);
         }
 
         // Resolve interface method signatures, then inherit parent interface methods.
         let ifaces = core::mem::take(&mut self.pending_interfaces);
-        let mut iface_parents: Vec<(String, TypeId, Vec<TypeExpr>)> = Vec::new();
-        for (mname, tid, idecl) in ifaces {
+        let mut iface_parents: Vec<(String, usize, TypeId, Vec<TypeExpr>)> = Vec::new();
+        for (mname, uidx, tid, idecl) in ifaces {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             let mut methods = Vec::new();
             for m in &idecl.methods {
                 let ret = self.resolve_type(&m.ret);
@@ -1676,14 +1719,15 @@ impl Analyzer {
                 },
             );
             if !idecl.parents.is_empty() {
-                iface_parents.push((mname, tid, idecl.parents));
+                iface_parents.push((mname, uidx, tid, idecl.parents));
             }
         }
         // Resolve parent interfaces iteratively (handles multi-level inheritance regardless of order).
         for _ in 0..8 {
             let mut changed = false;
-            for (mname, tid, parents) in &iface_parents {
+            for (mname, uidx, tid, parents) in &iface_parents {
                 self.cur_mod = mname.clone();
+                self.cur_unit_idx = *uidx;
                 let mut parent_methods = Vec::new();
                 for pte in parents {
                     let ptid = self.resolve_type(pte);
@@ -1982,6 +2026,14 @@ impl Analyzer {
     }
 
     pub(crate) fn flatten_ct_top_decls(&mut self, decls: &[TopDecl]) -> Vec<TopDecl> {
+        let mut local_generics: BTreeSet<String> = BTreeSet::new();
+        if self.generic_type_env.is_empty() {
+            for d in decls {
+                if let Some((item_name, _, _)) = generic_item_info(d) {
+                    local_generics.insert(item_name);
+                }
+            }
+        }
         let mut out = Vec::new();
         for d in decls {
             // Defer `@if(...)` evaluation on methods targeting uninstantiated item-level generics
@@ -1989,9 +2041,10 @@ impl Analyzer {
             if self.generic_type_env.is_empty()
                 && generic_item_info(d).is_none()
                 && let Some(base_tname) = method_generic_receiver_name(d)
-                && self
-                    .generic_items
-                    .contains_key(&(self.cur_mod.clone(), base_tname))
+                && (local_generics.contains(&base_tname)
+                    || self
+                        .generic_items
+                        .contains_key(&(self.cur_mod.clone(), base_tname)))
             {
                 continue;
             }
@@ -2683,6 +2736,15 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
     }
 }
 
+pub(crate) struct MacroBodyFrame {
+    pub params: Vec<String>,
+    pub stmts: Vec<super::ast::Stmt>,
+    pub caller_depth: usize,
+    pub caller_ret_depth: usize,
+    pub caller_owner_depth: usize,
+    pub caller_mod: String,
+}
+
 struct BoundGenericArgs {
     types: BTreeMap<String, TypeId>,
     consts: BTreeMap<String, ConstVal>,
@@ -2690,13 +2752,13 @@ struct BoundGenericArgs {
 }
 
 struct PendingQueues {
-    aliases: Vec<(String, AliasDecl)>,
-    typedefs: Vec<(String, TypeId, TypedefDecl)>,
+    aliases: Vec<(String, usize, AliasDecl)>,
+    typedefs: Vec<(String, usize, TypeId, TypedefDecl)>,
     consts: Vec<(String, usize, ConstDecl)>,
-    bitstructs: Vec<(String, TypeId, BitstructDecl)>,
-    enums: Vec<(String, TypeId, EnumDecl)>,
-    structs: Vec<(String, TypeId, StructDecl)>,
-    interfaces: Vec<(String, TypeId, InterfaceDecl)>,
+    bitstructs: Vec<(String, usize, TypeId, BitstructDecl)>,
+    enums: Vec<(String, usize, TypeId, EnumDecl)>,
+    structs: Vec<(String, usize, TypeId, StructDecl)>,
+    interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
 }
 
 fn generic_item_info(decl: &TopDecl) -> Option<(String, Vec<super::ast::GenericParam>, bool)> {

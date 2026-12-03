@@ -884,6 +884,20 @@ impl Analyzer {
             }
         }
 
+        // `Child = inline Parent` implicitly converts to any `inline` typedef ancestor (e.g. `PathPosix -> String`).
+        if self.types.is_inline_distinct_subtype(expr.ty, target_ty) {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
         // `@constinit` typedef accepts constant expressions convertible to its underlying type.
         if self.types.is_constinit_distinct(target_ty) && is_const_typed_expr(&expr) {
             let inner = self.types.unwrap_distinct(target_ty);
@@ -1209,7 +1223,7 @@ impl Analyzer {
     }
 
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
-        if from == to {
+        if from == to || self.types.is_inline_distinct_subtype(from, to) {
             return true;
         }
         // Non-inline `distinct` (`typedef`) types never convert implicitly across boundaries,

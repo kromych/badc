@@ -163,6 +163,11 @@ impl Analyzer {
                 if let Some(cv) = self.generic_const_env.get(name) {
                     return Some(cv.clone());
                 }
+                if let Some((super::ScopeBinding::Local(lid), _)) = self.lookup_scope(name)
+                    && let Some(cv) = self.local_const_vals.get(&lid)
+                {
+                    return Some(cv.clone());
+                }
                 if let Some((_, cv)) = self.lookup_const_in_scope(name) {
                     return Some(cv);
                 }
@@ -694,15 +699,46 @@ impl Analyzer {
     }
 
     pub(crate) fn eval_type_prop_const(&self, tid: TypeId, prop: &str) -> Option<ConstVal> {
+        let unw = self.types.unwrap_distinct(tid);
         match prop {
             "sizeof" | "size" => Some(ConstVal::Uint(u128::from(self.types.size_of(tid)))),
             "alignof" | "alignment" => Some(ConstVal::Uint(u128::from(self.types.align_of(tid)))),
             "typeid" => Some(ConstVal::Typeid(self.types.stable_typeid(tid))),
-            "elements" | "len" => match &self.types.get(tid).kind {
+            "inner" => match &self.types.get(tid).kind {
+                TypeKind::Distinct { inner, .. }
+                | TypeKind::Ptr(inner)
+                | TypeKind::Slice(inner)
+                | TypeKind::Optional(inner)
+                | TypeKind::Array { elem: inner, .. }
+                | TypeKind::Vector { elem: inner, .. } => {
+                    Some(ConstVal::Typeid(self.types.stable_typeid(*inner)))
+                }
+                TypeKind::Enum(e) => Some(ConstVal::Typeid(self.types.stable_typeid(e.backing))),
+                TypeKind::Bitstruct(b) => {
+                    Some(ConstVal::Typeid(self.types.stable_typeid(b.backing)))
+                }
+                _ => None,
+            },
+            "elements" | "len" => match &self.types.get(unw).kind {
                 TypeKind::Enum(e) => Some(ConstVal::Uint(e.variants.len() as u128)),
                 TypeKind::Array { len, .. } | TypeKind::Vector { len, .. } => {
                     Some(ConstVal::Uint(u128::from(*len)))
                 }
+                _ => None,
+            },
+            "values" => match &self.types.get(unw).kind {
+                TypeKind::Enum(e) => Some(ConstVal::List(
+                    e.variants.iter().map(|v| ConstVal::Int(v.value)).collect(),
+                )),
+                _ => None,
+            },
+            "names" => match &self.types.get(unw).kind {
+                TypeKind::Enum(e) => Some(ConstVal::List(
+                    e.variants
+                        .iter()
+                        .map(|v| ConstVal::String(v.name.as_bytes().to_vec()))
+                        .collect(),
+                )),
                 _ => None,
             },
             "inf" => match self.types.get(self.types.underlying_repr(tid)).kind {
@@ -729,13 +765,12 @@ impl Analyzer {
                         | TypeKind::Float { .. }
                         | TypeKind::Bool
                         | TypeKind::Ptr(_)
-                ) || matches!(self.types.get(tid).kind, TypeKind::Enum(_));
+                ) || matches!(self.types.get(unw).kind, TypeKind::Enum(_));
                 Some(ConstVal::Bool(ordered))
             }
             "has_equals" => {
-                let ut = self.types.unwrap_distinct(tid);
                 let eq = matches!(
-                    self.types.get(ut).kind,
+                    self.types.get(unw).kind,
                     TypeKind::Int { .. }
                         | TypeKind::Float { .. }
                         | TypeKind::Bool
@@ -751,10 +786,10 @@ impl Analyzer {
                 );
                 Some(ConstVal::Bool(eq))
             }
-            "min" => self.type_min_val(tid),
-            "max" => self.type_max_val(tid),
+            "min" => self.type_min_val(unw),
+            "max" => self.type_max_val(unw),
             _ => {
-                if let TypeKind::Enum(e) = &self.types.get(tid).kind {
+                if let TypeKind::Enum(e) = &self.types.get(unw).kind {
                     for v in &e.variants {
                         if v.name == prop {
                             return Some(ConstVal::Int(v.value));

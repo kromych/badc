@@ -2168,6 +2168,58 @@ impl Analyzer {
             };
         }
 
+        // Substitute hygienic `#expr` macro parameter when used directly as call callee (`#fn(args)`).
+        if let ExprKind::Ident(ref s) = callee.kind
+            && let Some((subst_callee, caller_depth)) = self
+                .macro_expr_frames
+                .last()
+                .and_then(|frame| frame.get(s))
+                .cloned()
+        {
+            // Evaluate call arguments in the current (macro) scope first, then invoke `#expr`
+            // if it's a method reference `obj.method`, or re-dispatch in caller scope.
+            let top_frame = self.macro_expr_frames.pop().unwrap();
+            let popped: Vec<_> = if self.scopes.len() > caller_depth {
+                self.scopes.split_off(caller_depth)
+            } else {
+                Vec::new()
+            };
+            let res = if let ExprKind::Field { ref base, ref name } = subst_callee.kind {
+                let recv = self.check_expr(base, None);
+                self.scopes.extend(popped);
+                self.macro_expr_frames.push(top_frame);
+                return if self.types.is_optional(recv.ty) {
+                    self.lift_one_opt(recv, span, |this, inner| {
+                        this.check_method_call_on_recv(
+                            inner,
+                            name,
+                            args,
+                            trailing_body,
+                            expected,
+                            span,
+                        )
+                    })
+                } else {
+                    self.check_method_call_on_recv(recv, name, args, trailing_body, expected, span)
+                };
+            } else {
+                // Re-resolve callable in caller scope while keeping args evaluated in macro scope.
+                let checked_callee = self.check_expr(&subst_callee, None);
+                self.scopes.extend(popped);
+                self.macro_expr_frames.push(top_frame);
+                if matches!(
+                    self.types
+                        .get(self.types.unwrap_distinct(checked_callee.ty))
+                        .kind,
+                    TypeKind::FnPtr { .. }
+                ) {
+                    return self.build_indirect_call(checked_callee, args, span);
+                }
+                self.check_call(&subst_callee, args, trailing_body, expected, span)
+            };
+            return res;
+        }
+
         // Builtin `bitcast(expr, TargetType)`, `$reflect(expr)`, `$expand(str)`, and `unreachable()`.
         if let ExprKind::Ident(s) = &callee.kind {
             if s == "$reflect" && args.len() == 1 {
@@ -2305,13 +2357,7 @@ impl Analyzer {
                 .copied()
                 .unwrap_or(self.cur_unit_idx)
         };
-        let switch_mod = self.generic_inst_mods.contains(mmod);
-        let saved_mod = if switch_mod {
-            Some(core::mem::replace(&mut self.cur_mod, String::from(mmod)))
-        } else {
-            None
-        };
-        let res = self.expand_macro_call(
+        self.expand_macro_call(
             (mmod, munit),
             mdecl,
             None,
@@ -2319,11 +2365,7 @@ impl Analyzer {
             trailing_body,
             expected,
             span,
-        );
-        if let Some(prev) = saved_mod {
-            self.cur_mod = prev;
-        }
-        res
+        )
     }
 
     fn try_check_type_qualified_method_call(
@@ -2375,8 +2417,7 @@ impl Analyzer {
                 } else {
                     (None, args)
                 };
-                let saved = core::mem::replace(&mut self.cur_mod, mmod.clone());
-                let res = self.expand_macro_call(
+                return Some(self.expand_macro_call(
                     (&mmod, munit),
                     &mdecl,
                     recv,
@@ -2384,9 +2425,7 @@ impl Analyzer {
                     trailing_body,
                     expected,
                     span,
-                );
-                self.cur_mod = saved;
-                return Some(res);
+                ));
             }
         }
         for &cty in &candidates {
@@ -2440,20 +2479,27 @@ impl Analyzer {
         let rty = recv.ty;
         let deref_ty = self.types.ptr_elem(rty);
 
-        // Search exact type, pointee type, distinct-unwrapped, and inline parents.
+        // Search exact type, pointee type, EVERY step of any `Distinct` typedef chain
+        // (e.g. `PathPosix -> PathCommon -> String -> char[]`), and inline parents.
         let mut candidates = alloc::vec![rty];
         if let Some(dt) = deref_ty {
             candidates.push(dt);
         }
-        let unw = self.types.unwrap_distinct(rty);
-        if unw != rty {
-            candidates.push(unw);
-        }
-        if let Some(dt) = deref_ty {
-            let ud = self.types.unwrap_distinct(dt);
-            if ud != dt {
-                candidates.push(ud);
+        let push_distinct_chain = |mut cur: TypeId, out: &mut Vec<TypeId>| {
+            for _ in 0..16 {
+                if let TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
+                    if !out.contains(&inner) {
+                        out.push(inner);
+                    }
+                    cur = inner;
+                } else {
+                    break;
+                }
             }
+        };
+        push_distinct_chain(rty, &mut candidates);
+        if let Some(dt) = deref_ty {
+            push_distinct_chain(dt, &mut candidates);
         }
         // Append wildcard vector (`T[<*>]`) and wildcard array (`T[*]`) method receiver candidates.
         let base_cands_len = candidates.len();
@@ -2483,9 +2529,7 @@ impl Analyzer {
                 .cloned()
             {
                 self.check_method_visibility(cty, method_name, span);
-                let saved = self.cur_mod.clone();
-                self.cur_mod = mmod.clone();
-                let res = self.expand_macro_call(
+                return self.expand_macro_call(
                     (&mmod, munit),
                     &mdecl,
                     Some(recv),
@@ -2494,8 +2538,6 @@ impl Analyzer {
                     expected,
                     span,
                 );
-                self.cur_mod = saved;
-                return res;
             }
         }
         for &cty in &candidates {
@@ -2535,9 +2577,7 @@ impl Analyzer {
                     .get(&(aty, String::from(method_name)))
                     .cloned()
                 {
-                    let saved = self.cur_mod.clone();
-                    self.cur_mod = mmod.clone();
-                    let res = self.expand_macro_call(
+                    return self.expand_macro_call(
                         (&mmod, munit),
                         &mdecl,
                         Some(sub_recv(recv)),
@@ -2546,8 +2586,6 @@ impl Analyzer {
                         expected,
                         span,
                     );
-                    self.cur_mod = saved;
-                    return res;
                 }
                 if let Some(&fid) = self.methods.get(&(aty, String::from(method_name))) {
                     self.check_method_visibility(aty, method_name, span);
@@ -2627,48 +2665,43 @@ impl Analyzer {
             };
         }
 
-        // Check function pointer field: `obj.cb(args)`
+        // Check function pointer field (including distinct or optional `FnPtr` fields): `obj.cb(args)`
         if let Some((off, fty, _)) = self
             .types
             .lookup_field(deref_ty.unwrap_or(rty), method_name)
-            && let TypeKind::FnPtr { ret, params, .. } = self.types.get(fty).kind.clone()
         {
-            let base_obj = if let Some(dty) = deref_ty {
-                TypedExpr {
-                    kind: TypedExprKind::Deref(Box::new(recv)),
-                    ty: dty,
-                    span,
-                }
-            } else {
-                recv
-            };
-            let fp = TypedExpr {
-                kind: TypedExprKind::Field {
-                    base: Box::new(base_obj),
-                    offset: off,
-                    bitfield: None,
-                },
-                ty: fty,
-                span,
-            };
-            let mut targs = Vec::new();
-            for (i, a) in args.iter().enumerate() {
-                let pt = params.get(i).copied();
-                let ce = self.check_expr(&a.value, pt);
-                targs.push(if let Some(p) = pt {
-                    self.coerce_expr(ce, p)
+            let opt_inner = self.types.unwrap_optional(fty);
+            let fp_kind = self
+                .types
+                .get(self.types.unwrap_distinct(opt_inner))
+                .kind
+                .clone();
+            if matches!(fp_kind, TypeKind::FnPtr { .. }) {
+                let base_obj = if let Some(dty) = deref_ty {
+                    TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(recv)),
+                        ty: dty,
+                        span,
+                    }
                 } else {
-                    ce
-                });
+                    recv
+                };
+                let fp = TypedExpr {
+                    kind: TypedExprKind::Field {
+                        base: Box::new(base_obj),
+                        offset: off,
+                        bitfield: None,
+                    },
+                    ty: fty,
+                    span,
+                };
+                if self.types.is_optional(fty) {
+                    return self.lift_one_opt(fp, span, |this, inner_fp| {
+                        this.build_indirect_call(inner_fp, args, span)
+                    });
+                }
+                return self.build_indirect_call(fp, args, span);
             }
-            return TypedExpr {
-                kind: TypedExprKind::Call {
-                    callee: Callee::Indirect(Box::new(fp)),
-                    args: targs,
-                },
-                ty: ret,
-                span,
-            };
         }
 
         self.err(
@@ -3273,8 +3306,7 @@ impl Analyzer {
     }
 
     fn expand_macro_body_call(&mut self, args: &[CallArg], span: Span) -> TypedExpr {
-        let Some((bparams, bstmts, caller_depth, caller_ret_depth)) = self.macro_body_frames.pop()
-        else {
+        let Some(frame) = self.macro_body_frames.pop() else {
             self.err(span, "`@body` used outside a trailing-body macro");
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -3288,23 +3320,29 @@ impl Analyzer {
             arg_vals.push(self.check_expr(&a.value, None));
         }
 
-        // Switch to caller's lexical scope and macro-return depth so body statements
-        // see caller locals and `return` exits the caller rather than this macro.
-        let popped_scopes: Vec<_> = if self.scopes.len() > caller_depth {
-            self.scopes.split_off(caller_depth)
+        // Switch to caller's lexical scope, macro-return depth, module, and visibility owner stack
+        // so body statements see caller locals, imports, `@private`/`@local` symbols, and `return`.
+        let popped_scopes: Vec<_> = if self.scopes.len() > frame.caller_depth {
+            self.scopes.split_off(frame.caller_depth)
         } else {
             Vec::new()
         };
-        let popped_macro_rets: Vec<_> = if self.macro_ret_stack.len() > caller_ret_depth {
-            self.macro_ret_stack.split_off(caller_ret_depth)
+        let popped_macro_rets: Vec<_> = if self.macro_ret_stack.len() > frame.caller_ret_depth {
+            self.macro_ret_stack.split_off(frame.caller_ret_depth)
         } else {
             Vec::new()
         };
+        let popped_owners: Vec<_> = if self.macro_owner_stack.len() > frame.caller_owner_depth {
+            self.macro_owner_stack.split_off(frame.caller_owner_depth)
+        } else {
+            Vec::new()
+        };
+        let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
         let top_expr_frame = self.macro_expr_frames.pop();
 
         self.scopes.push(BTreeMap::new());
         let mut out_stmts = Vec::new();
-        for (i, bname) in bparams.iter().enumerate() {
+        for (i, bname) in frame.params.iter().enumerate() {
             if bname.is_empty() {
                 continue;
             }
@@ -3324,7 +3362,7 @@ impl Analyzer {
                 span,
             });
         }
-        for s in &bstmts {
+        for s in &frame.stmts {
             out_stmts.push(self.check_stmt(s));
         }
         self.scopes.pop();
@@ -3332,10 +3370,11 @@ impl Analyzer {
         if let Some(ef) = top_expr_frame {
             self.macro_expr_frames.push(ef);
         }
+        self.cur_mod = saved_mod;
+        self.macro_owner_stack.extend(popped_owners);
         self.macro_ret_stack.extend(popped_macro_rets);
         self.scopes.extend(popped_scopes);
-        self.macro_body_frames
-            .push((bparams, bstmts, caller_depth, caller_ret_depth));
+        self.macro_body_frames.push(frame);
 
         TypedExpr {
             kind: TypedExprKind::BlockExpr {
@@ -3369,15 +3408,18 @@ impl Analyzer {
         self.macro_depth += 1;
         let caller_scope_depth = self.scopes.len();
         let caller_macro_ret_depth = self.macro_ret_stack.len();
+        let caller_owner_depth = self.macro_owner_stack.len();
+        let caller_mod = self.cur_mod.clone();
         let saved_ct_vars = self.ct_var_env.clone();
         let saved_ct_types = self.ct_type_env.clone();
         let mut expr_frame: BTreeMap<String, (Expr, usize)> = BTreeMap::new();
         let mut pending_bindings: Vec<(String, TypeId, TypedExpr)> = Vec::new();
+        let mut lifted_opts: Vec<(crate::c3c::hir::LocalId, TypeId, TypedExpr)> = Vec::new();
         let mut new_ct_types: Vec<(String, TypeId)> = Vec::new();
         let mut new_ct_vars: Vec<(String, ConstVal)> = Vec::new();
         let mut arg_i = 0usize;
 
-        // Evaluate all arguments in the CALLER's scope before introducing any macro
+        // Evaluate all arguments in the CALLER's scope & module before introducing any macro
         // parameter bindings, so earlier params never shadow caller variables in later args.
         for (pi, mp) in mdecl.params.iter().enumerate() {
             if mp.kind == MacroParamKind::Expr && !(pi == 0 && receiver.is_some()) {
@@ -3410,30 +3452,51 @@ impl Analyzer {
                 }
                 continue;
             }
+            let resolve_param_ty = |this: &mut Self| {
+                let prev = core::mem::replace(&mut this.cur_mod, String::from(owner.0));
+                let pty = mp.ty.as_ref().map(|t| this.resolve_type(t)).filter(|&t| {
+                    !matches!(
+                        this.types.get(t).kind,
+                        TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
+                    )
+                });
+                this.cur_mod = prev;
+                pty
+            };
             let val_expr = if pi == 0 && receiver.is_some() {
                 receiver.clone().unwrap()
             } else if let Some(a) = args.get(arg_i) {
                 arg_i += 1;
-                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t)).filter(|&t| {
-                    !matches!(
-                        self.types.get(t).kind,
-                        TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
-                    )
-                });
+                let pty = resolve_param_ty(self);
                 let ce = self.check_expr(&a.value, pty);
                 if let Some(pt) = pty {
-                    self.coerce_expr(ce, pt)
+                    if self.types.is_optional(ce.ty) && !self.types.is_optional(pt) {
+                        let opt_ty = ce.ty;
+                        let inner_ty = self.types.unwrap_optional(opt_ty);
+                        let opt_lid = self.alloc_local(String::from("__mac_opt"), opt_ty, false);
+                        lifted_opts.push((opt_lid, opt_ty, ce));
+                        let unwrapped = TypedExpr {
+                            kind: TypedExprKind::OptionalVal(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(opt_lid),
+                                ty: opt_ty,
+                                span,
+                            })),
+                            ty: inner_ty,
+                            span,
+                        };
+                        self.coerce_expr(unwrapped, pt)
+                    } else {
+                        self.coerce_expr(ce, pt)
+                    }
                 } else {
                     ce
                 }
             } else if let Some(ref def) = mp.default {
-                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t)).filter(|&t| {
-                    !matches!(
-                        self.types.get(t).kind,
-                        TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
-                    )
-                });
-                self.check_expr(def, pty)
+                let pty = resolve_param_ty(self);
+                let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+                let de = self.check_expr(def, pty);
+                self.cur_mod = prev;
+                de
             } else {
                 TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -3493,18 +3556,21 @@ impl Analyzer {
             } else {
                 bparams.clone()
             };
-            self.macro_body_frames.push((
-                names,
-                bstmts.clone(),
-                caller_scope_depth,
-                caller_macro_ret_depth,
-            ));
+            self.macro_body_frames.push(super::MacroBodyFrame {
+                params: names,
+                stmts: bstmts.clone(),
+                caller_depth: caller_scope_depth,
+                caller_ret_depth: caller_macro_ret_depth,
+                caller_owner_depth,
+                caller_mod: caller_mod.clone(),
+            });
             true
         } else {
             false
         };
         self.macro_owner_stack
             .push((String::from(owner.0), owner.1));
+        self.cur_mod = String::from(owner.0);
         let ret_ty = mdecl
             .ret
             .as_ref()
@@ -3613,6 +3679,7 @@ impl Analyzer {
                 }
             }
         };
+        self.cur_mod = caller_mod;
         self.macro_owner_stack.pop();
         if pushed_body {
             self.macro_body_frames.pop();
@@ -3625,7 +3692,70 @@ impl Analyzer {
         self.ct_type_env = saved_ct_types;
         self.scopes.pop();
         self.macro_depth -= 1;
-        result
+        if lifted_opts.is_empty() {
+            return result;
+        }
+        let res_opt_ty = self.types.make_optional(result.ty);
+        let out_lid = self.alloc_local(String::from("__mac_opt_res"), res_opt_ty, false);
+        let out_ref = TypedExpr {
+            kind: TypedExprKind::Local(out_lid),
+            ty: res_opt_ty,
+            span,
+        };
+        let ok_rhs = if self.types.is_optional(result.ty) {
+            result
+        } else {
+            TypedExpr {
+                kind: TypedExprKind::OptionalOk(Box::new(result)),
+                ty: res_opt_ty,
+                span,
+            }
+        };
+        let mut body_stmt = TypedStmt {
+            kind: TypedStmtKind::Expr(TypedExpr {
+                kind: TypedExprKind::Assign {
+                    lhs: Box::new(out_ref.clone()),
+                    rhs: Box::new(ok_rhs),
+                },
+                ty: res_opt_ty,
+                span,
+            }),
+            span,
+        };
+        let mut wrap_stmts = alloc::vec![TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: out_lid,
+                init: None,
+                zero_init: true,
+            },
+            span,
+        }];
+        for (opt_lid, opt_ty, opt_expr) in lifted_opts.into_iter().rev() {
+            let br = make_opt_fault_branch(opt_lid, opt_ty, &out_ref, res_opt_ty, body_stmt, span);
+            body_stmt = TypedStmt {
+                kind: TypedStmtKind::Block(alloc::vec![
+                    TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: opt_lid,
+                            init: Some(opt_expr),
+                            zero_init: false,
+                        },
+                        span,
+                    },
+                    br,
+                ]),
+                span,
+            };
+        }
+        wrap_stmts.push(body_stmt);
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: wrap_stmts,
+                value: Some(Box::new(out_ref)),
+            },
+            ty: res_opt_ty,
+            span,
+        }
     }
 
     fn check_field(&mut self, base: &Expr, name: &str, span: Span) -> TypedExpr {
@@ -4317,7 +4447,11 @@ impl Analyzer {
             ty: pty,
             span,
         };
-        let slice_ty = self.types.make_slice(elem);
+        let slice_ty = if self.types.is_slice(oty) {
+            oty
+        } else {
+            self.types.make_slice(elem)
+        };
         let slice_expr = TypedExpr {
             kind: TypedExprKind::SliceMake {
                 ptr: Box::new(new_ptr),

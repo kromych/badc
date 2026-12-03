@@ -600,6 +600,27 @@ impl TypeTable {
         )
     }
 
+    /// True if `from` reaches `to` by following zero or more `inline` distinct typedef links
+    /// (e.g. `PathPosix -> inline PathCommon -> inline String -> inline char[]`).
+    pub fn is_inline_distinct_subtype(&self, mut from: TypeId, to: TypeId) -> bool {
+        for _ in 0..32 {
+            if from == to {
+                return true;
+            }
+            if let TypeKind::Distinct {
+                inner,
+                is_inline: true,
+                ..
+            } = self.get(from).kind
+            {
+                from = inner;
+            } else {
+                break;
+            }
+        }
+        false
+    }
+
     pub fn unwrap_distinct(&self, mut id: TypeId) -> TypeId {
         let mut guard = 0;
         while guard < 32 {

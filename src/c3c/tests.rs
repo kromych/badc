@@ -2735,3 +2735,82 @@ fn canonical_constinit_reflect_expand_opt_methods_and_global_aliases() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_macro_hygiene_chained_typedef_and_local_const_ct() {
+    let src = r#"
+    module helper;
+    macro void @wrap(; @body()) {
+        @body();
+    }
+    macro int @call_expr(#fn, int x) {
+        return #fn(x);
+    }
+    macro int add_one_opt(int x) {
+        return x + 1;
+    }
+    macro int scale_by_ct(int x, int $k) {
+        return x * $k;
+    }
+
+    module app;
+    import helper;
+
+    typedef BaseStr @constinit = inline char[];
+    typedef MidStr @constinit = inline BaseStr;
+    typedef LeafStr @constinit = inline MidStr;
+    typedef Fixed4 = char[4];
+
+    fn usz BaseStr.my_len(self) => self.len;
+
+    alias OpFn = fn int(int);
+    struct Runner { OpFn run; }
+    fn int double_it(int v) => v * 2;
+
+    struct Accum { int v; }
+    fn int Accum.plus(&self, int x) => self.v + x;
+
+    int priv_secret @private = 7;
+
+    excuse BAD;
+    fn int? maybe_int(bool ok, int v) => ok ? v : BAD?;
+
+    fn int main() {
+        // 1. `@body()` executes in caller module & visibility scope (`priv_secret` is @private in `app`)
+        int got = 0;
+        helper::@wrap() {
+            got = priv_secret;
+        };
+        if (got != 7) return 1;
+
+        // 2. Chained `inline` typedef methods (`LeafStr -> MidStr -> BaseStr`) & slice type preservation
+        LeafStr ls = "abcdef";
+        LeafStr sub = ls[1..3];
+        if (sub.my_len() != 3) return 2;
+
+        // 3. `Distinct` array `::len`
+        if (Fixed4::len != 4) return 3;
+
+        // 4. `FnPtr` struct field call (`r.run(9)`)
+        Runner r = { &double_it };
+        if (r.run(9) != 18) return 4;
+
+        // 5. `#expr` macro callee substitution with bound method (`acc.plus`)
+        Accum acc = { 10 };
+        if (helper::@call_expr(acc.plus, 5) != 15) return 5;
+
+        // 6. Optional argument lifting on typed macro parameter
+        int? m_ok = helper::add_one_opt(maybe_int(true, 41));
+        int? m_err = helper::add_one_opt(maybe_int(false, 41));
+        if ((m_ok ?? 0) != 42 || !catch(m_err)) return 6;
+
+        // 7. Local `const` evaluated at compile-time for CT `$k` macro parameter
+        const int FACTOR = 3;
+        if (helper::scale_by_ct(10, FACTOR) != 30) return 7;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

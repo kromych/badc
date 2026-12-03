@@ -42,7 +42,7 @@
 //! only this translation unit can reach. `Inst::ParamRef` is the
 //! parameter's entry value, so that range bounds every read of it.
 
-use alloc::collections::BTreeMap;
+use hashbrown::HashMap;
 use alloc::vec::Vec;
 
 use crate::c5::ir::{
@@ -205,7 +205,7 @@ fn cmp_code(op: BinOp, narrow: bool) -> u32 {
 /// branch fact recorded for one read reach the other.
 struct Numbering {
     canon: Vec<ValueId>,
-    first: BTreeMap<Key, ValueId>,
+    first: HashMap<Key, ValueId>,
 }
 
 impl Numbering {
@@ -227,7 +227,7 @@ impl Numbering {
 fn value_numbers(func: &FunctionSsa) -> Numbering {
     let insts = func.insts.as_slice();
     let mut canon: Vec<ValueId> = (0..insts.len() as ValueId).collect();
-    let mut table: BTreeMap<Key, ValueId> = BTreeMap::new();
+    let mut table: HashMap<Key, ValueId> = HashMap::new();
     for i in 0..insts.len() {
         let c = |v: ValueId| canon.get(v as usize).copied().unwrap_or(v);
         // A 32-bit compare or division is another function of its operands.
@@ -522,7 +522,7 @@ pub(crate) fn extend_range(kind: LoadKind) -> Option<Range> {
 /// dominator-tree walk can drop a subtree's facts on the way back up.
 #[derive(Default)]
 struct Facts {
-    live: BTreeMap<Key, Range>,
+    live: HashMap<Key, Range>,
     undo: Vec<(Key, Option<Range>)>,
     /// Every load key holding a bound, possibly repeated and possibly
     /// stale, so a wipe visits the bounded load facts rather than the map.

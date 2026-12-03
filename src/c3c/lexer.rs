@@ -93,9 +93,8 @@ impl<'a> Lexer<'a> {
                 }
                 continue;
             }
-            // C3 block comments nest.
+            // C3 block comments nest; like canonical `c3c`, EOF ends an open block comment.
             if self.peek() == b'/' && self.peek_at(1) == b'*' {
-                let start = self.pos as u32;
                 self.pos += 2;
                 let mut depth = 1usize;
                 while !self.eof() && depth > 0 {
@@ -108,9 +107,6 @@ impl<'a> Lexer<'a> {
                     } else {
                         self.pos += 1;
                     }
-                }
-                if depth > 0 {
-                    self.err(start, "unterminated block comment");
                 }
                 continue;
             }

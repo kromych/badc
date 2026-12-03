@@ -21,6 +21,8 @@ macro_rules! outln {
 mod ar;
 mod args;
 #[cfg(feature = "c3c")]
+mod c3_project;
+#[cfg(feature = "c3c")]
 mod c3c;
 mod compile;
 mod deps;

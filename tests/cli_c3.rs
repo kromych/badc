@@ -1142,3 +1142,241 @@ fn c3_separate_compile_c_o_shared_globals_and_printfn_precision() {
         "abc|  abc|(null)|A|true"
     );
 }
+
+#[test]
+fn c3_custom_stdlib_dir() {
+    let dir = TempDir::new("badc-cli-c3-stdlib");
+    let std_dir = dir.join("custom_lib").join("std");
+    std::fs::create_dir_all(std_dir.join("core")).unwrap();
+    std::fs::create_dir_all(std_dir.join("io")).unwrap();
+
+    std::fs::write(
+        std_dir.join("core").join("builtin.c3"),
+        r#"
+        module std::core::builtin;
+        const int MAGIC_BIAS @builtin = 10;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        std_dir.join("io").join("io.c3"),
+        r#"
+        module std::io;
+        fn int custom_add(int a, int b) => a + b + MAGIC_BIAS;
+        "#,
+    )
+    .unwrap();
+    // Duplicate .c3i alongside .c3 should be ignored cleanly.
+    std::fs::write(
+        std_dir.join("io").join("io.c3i"),
+        "module std::io;\nfn int custom_add(int a, int b);\n",
+    )
+    .unwrap();
+
+    let app = dir.join("app.c3");
+    std::fs::write(
+        &app,
+        r#"
+        module app;
+        import std::io;
+        fn int main() {
+            return io::custom_add(12, 20);
+        }
+        "#,
+    )
+    .unwrap();
+
+    for stdlib_arg in [std_dir.clone(), dir.join("custom_lib")] {
+        let out = badc()
+            .args(["--jit", "--c3-stdlib"])
+            .arg(&stdlib_arg)
+            .arg(&app)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "--c3-stdlib={} failed:\n{}",
+            stdlib_arg.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn c3_library_c3l_manifest() {
+    let dir = TempDir::new("badc-cli-c3-c3l");
+    let lib_dir = dir.join("calc.c3l");
+    std::fs::create_dir_all(lib_dir.join("inc")).unwrap();
+    std::fs::write(lib_dir.join("inc").join("bias.h"), "#define C_BIAS 7\n").unwrap();
+    std::fs::write(
+        lib_dir.join("helper.c"),
+        r#"
+        #include "bias.h"
+        int c_helper_mul(int x) { return x * 3 + C_BIAS; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("calc.c3"),
+        r#"
+        module calc;
+        extern fn int c_helper_mul(int x);
+        fn int compute(int x) => c_helper_mul(x) + 5;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        lib_dir.join("manifest.json"),
+        r#"
+        {
+            // Canonical C3 .c3l manifest with comments and trailing commas
+            "provides": "calc",
+            "c-sources": [ "helper.c", ],
+            "c-include-dirs": [ "inc", ],
+        }
+        "#,
+    )
+    .unwrap();
+
+    let main_c3 = dir.join("main.c3");
+    std::fs::write(
+        &main_c3,
+        r#"
+        module app;
+        import calc;
+        fn int main() => calc::compute(10); // 10*3 + 7 + 5 = 42
+        "#,
+    )
+    .unwrap();
+    let bin = exe_path(&dir, "c3l_app");
+    let out = badc()
+        .arg(format!("--c3-lib={}", lib_dir.display()))
+        .arg(&main_c3)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "--c3-lib native link failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+}
+
+#[test]
+fn c3_project_json_build_and_targets() {
+    let dir = TempDir::new("badc-cli-c3-project");
+    let proj = dir.join("demo_proj");
+    std::fs::create_dir_all(proj.join("src").join("sub")).unwrap();
+    std::fs::create_dir_all(proj.join("csource").join("inc")).unwrap();
+    std::fs::create_dir_all(proj.join("lib").join("greeter.c3l")).unwrap();
+
+    std::fs::write(
+        proj.join("csource").join("inc").join("cfg.h"),
+        "#define PROJ_K 4\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("csource").join("native.c"),
+        r#"
+        #include "cfg.h"
+        int c_bonus(int x) { return x + PROJ_K; }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("lib").join("greeter.c3l").join("manifest.json"),
+        r#"{ "provides": "greeter", "sources": [ "greeter.c3" ], }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("lib").join("greeter.c3l").join("greeter.c3"),
+        "module greeter;\nfn int base_val() => 20;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("src").join("sub").join("math.c3"),
+        r#"
+        module demo::math;
+        fn int feat_val() @feat(EXTRA_BOOST) => 18;
+        fn int feat_val() @feat(!EXTRA_BOOST) => 1;
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("src").join("main.c3"),
+        r#"
+        module demo;
+        import demo::math, greeter;
+        extern fn int c_bonus(int x);
+        fn int main() {
+            return c_bonus(greeter::base_val() + math::feat_val()); // 20 + 18 + 4 = 42
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("project.json"),
+        r#"
+        {
+            // C3 project.json with relaxed JSON syntax
+            "version": "0.1.0",
+            "sources": [ "src/**" ],
+            "dependency-search-paths": [ "./lib" ],
+            "dependencies": [ "greeter", ],
+            "features": [ "EXTRA_BOOST", ],
+            "targets": {
+                "demo_app": {
+                    "type": "executable",
+                    "c-sources": [ "./csource/*.c" ],
+                    "c-include-dirs": [ "./csource/inc" ],
+                },
+                "demo_lib": {
+                    "type": "static-lib",
+                    "sources-override": [ "src/sub/**" ],
+                },
+            },
+        }
+        "#,
+    )
+    .unwrap();
+
+    // 1. Default executable target (linked with C source + .c3l dep + feature).
+    let bin = exe_path(&dir, "demo_app");
+    let out = badc()
+        .arg("--c3-project")
+        .arg(&proj)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "--c3-project build failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert_eq!(run.status.code(), Some(42));
+
+    // 2. Static library target selected explicitly via --c3-target=demo_lib.
+    let lib_a = dir.join("libdemo.a");
+    let out_lib = badc()
+        .arg(format!(
+            "--c3-project={}",
+            proj.join("project.json").display()
+        ))
+        .arg("--c3-target=demo_lib")
+        .arg("-o")
+        .arg(&lib_a)
+        .output()
+        .unwrap();
+    assert!(
+        out_lib.status.success(),
+        "--c3-project --c3-target=demo_lib failed:\n{}",
+        String::from_utf8_lossy(&out_lib.stderr)
+    );
+    assert!(std::fs::read(&lib_a).unwrap().starts_with(b"!<arch>\n"));
+}

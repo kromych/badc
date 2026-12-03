@@ -11,6 +11,9 @@ use badc::c3c::{
 use badc::{NativeOptions, OnDemandSources, OutputKind, Vm, jit_run_with_sources};
 
 use super::args::Cli;
+use super::c3_project::{
+    C3ManifestBundle, C3TargetType, collect_files_in_dir, load_c3_library, load_c3_project,
+};
 use super::diag::{eprint_diagnostic, rendered};
 use super::inputs::{
     Inputs, LinkInput, StdinSource, native_defined_globals, unreadable_object_reason,
@@ -25,8 +28,8 @@ struct LoadedUnit {
     unit: SourceUnit,
 }
 
-/// Dispatch a CLI invocation containing one or more C3 sources.
-pub(crate) fn run_c3c(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
+/// Dispatch a CLI invocation containing one or more C3 sources or a `--c3-project`.
+pub(crate) fn run_c3c(mut cli: Cli, mut inputs: Inputs, stdin: &StdinSource) {
     let mut c3_sources: Vec<String> = Vec::new();
     let mut remaining_sources: Vec<String> = Vec::new();
     let mut remap: Vec<Option<usize>> = Vec::with_capacity(inputs.sources.len());
@@ -54,27 +57,60 @@ pub(crate) fn run_c3c(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
     }
     inputs.ordered = new_ordered;
 
+    let mut bundle = C3ManifestBundle::default();
+    if let Some(proj) = cli.front.c3_project.clone()
+        && let Err(e) = load_c3_project(
+            &proj,
+            cli.front.c3_target.as_deref(),
+            cli.target,
+            &mut bundle,
+        )
+    {
+        eprint_diagnostic(format!("badc: error: {e}"));
+        std::process::exit(1);
+    }
+    let mut visited_libs = BTreeSet::new();
+    let dep_search: Vec<PathBuf> = bundle.search_dirs.clone();
+    for lib_arg in cli.front.c3_libs.clone() {
+        if let Err(e) = load_c3_library(
+            Path::new(&lib_arg),
+            cli.target,
+            &dep_search,
+            &mut visited_libs,
+            &mut bundle,
+        ) {
+            eprint_diagnostic(format!("badc: error: {e}"));
+            std::process::exit(1);
+        }
+    }
+    apply_manifest_bundle(&mut cli, &mut c3_sources, &mut inputs, &bundle);
+
+    if c3_sources.is_empty() {
+        eprint_diagnostic("badc: error: no C3 source files specified");
+        std::process::exit(1);
+    }
+
     if cli.syntax_only {
-        let _ = compile_c3_sources(cli, &c3_sources, stdin, false);
+        let _ = compile_c3_sources(&cli, &c3_sources, &bundle.search_dirs, stdin, false);
         return;
     }
 
     if matches!(cli.mode, Mode::Jit | Mode::Interp) {
-        run_c3_in_process(cli, &c3_sources, &inputs, stdin);
+        run_c3_in_process(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
     }
 
     if cli.compile_only {
-        compile_c3_objects(cli, &c3_sources, &inputs, stdin);
+        compile_c3_objects(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
         return;
     }
 
     if cli.mode == Mode::BuildArchive {
-        build_c3_archive(cli, &c3_sources, &inputs, stdin);
+        build_c3_archive(&cli, &c3_sources, &bundle.search_dirs, &inputs, stdin);
         return;
     }
 
     if cli.mode == Mode::NativeExecutable || cli.mode == Mode::SharedLibrary {
-        link_c3_image(cli, &c3_sources, inputs, stdin);
+        link_c3_image(&cli, &c3_sources, &bundle.search_dirs, inputs, stdin);
         return;
     }
 
@@ -83,6 +119,66 @@ pub(crate) fn run_c3c(cli: &Cli, mut inputs: Inputs, stdin: &StdinSource) {
         cli.mode.flag_name()
     ));
     std::process::exit(1);
+}
+
+fn apply_manifest_bundle(
+    cli: &mut Cli,
+    c3_sources: &mut Vec<String>,
+    inputs: &mut Inputs,
+    bundle: &C3ManifestBundle,
+) {
+    let mut seen_c3: BTreeSet<String> = c3_sources.iter().cloned().collect();
+    for src in &bundle.c3_sources {
+        if seen_c3.insert(src.clone()) {
+            c3_sources.push(src.clone());
+        }
+    }
+    let mut seen_c: BTreeSet<String> = inputs.sources.iter().cloned().collect();
+    for src in &bundle.c_sources {
+        if seen_c.insert(src.clone()) {
+            let idx = inputs.sources.len();
+            inputs.sources.push(src.clone());
+            inputs.ordered.push(LinkInput::Source(idx));
+        }
+    }
+    for inc in &bundle.c_include_dirs {
+        if !cli.front.include_paths.iter().any(|p| p == inc) {
+            cli.front.include_paths.push(inc.clone());
+        }
+    }
+    for feat in &bundle.features {
+        if !cli.front.defines.iter().any(|(n, _)| n == feat) {
+            cli.front.defines.push((feat.clone(), String::from("1")));
+        }
+    }
+    if !bundle.linked_libraries.is_empty() {
+        for ll in &bundle.linked_libraries {
+            inputs.push_linked_library(ll.clone());
+        }
+        inputs.resolve_libraries(cli);
+    }
+    if !cli.syntax_only && !cli.compile_only && cli.mode == Mode::NativeExecutable {
+        match bundle.target_type {
+            Some(C3TargetType::StaticLib) => {
+                cli.mode = Mode::BuildArchive;
+                if cli.output_path.is_none()
+                    && let Some(name) = &bundle.default_output
+                {
+                    cli.output_path = Some(PathBuf::from(format!("lib{name}.a")));
+                }
+            }
+            Some(C3TargetType::DynamicLib) => {
+                cli.mode = Mode::SharedLibrary;
+                if cli.output_path.is_none()
+                    && let Some(name) = &bundle.default_output
+                {
+                    let ext = cli.target.binary_format().shared_lib_ext();
+                    cli.output_path = Some(PathBuf::from(format!("lib{name}.{ext}")));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn default_module_name(path: &str) -> String {
@@ -157,21 +253,57 @@ fn unit_defined_modules(unit: &SourceUnit) -> Vec<String> {
     mods
 }
 
-fn find_module_file(mod_path: &str, search_dirs: &[PathBuf]) -> Option<PathBuf> {
+fn find_module_files(
+    mod_path: &str,
+    search_dirs: &[PathBuf],
+    stdlib_dir: Option<&Path>,
+    freestanding: bool,
+) -> Vec<PathBuf> {
     let rel: PathBuf = mod_path.split("::").collect();
-    for dir in search_dirs {
-        for ext in ["c3", "c3i"] {
-            let candidate = dir.join(&rel).with_extension(ext);
-            if candidate.is_file() {
-                return Some(candidate);
+    let mut found = BTreeSet::new();
+
+    let mut probe_in = |base: &Path, sub: &Path| {
+        let c3 = base.join(sub).with_extension("c3");
+        let c3i = base.join(sub).with_extension("c3i");
+        if c3.is_file() {
+            found.insert(c3);
+        } else if c3i.is_file() {
+            found.insert(c3i);
+        }
+        let dir = base.join(sub);
+        if dir.is_dir() {
+            for f in collect_files_in_dir(&dir, true, &["c3", "c3i"]) {
+                if !freestanding && is_freestanding_only_stdlib_path(&f) {
+                    continue;
+                }
+                found.insert(f);
             }
         }
-        let mod_file = dir.join(&rel).join("mod.c3");
-        if mod_file.is_file() {
-            return Some(mod_file);
+    };
+
+    for dir in search_dirs {
+        probe_in(dir, &rel);
+    }
+    if let Some(std_dir) = stdlib_dir {
+        if mod_path == "std" {
+            probe_in(std_dir, Path::new(""));
+        } else if let Some(rest) = mod_path.strip_prefix("std::") {
+            let sub: PathBuf = rest.split("::").collect();
+            probe_in(std_dir, &sub);
         }
     }
-    None
+    found.into_iter().collect()
+}
+
+fn is_freestanding_only_stdlib_path(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c.as_os_str().to_str(), Some("_nolibc" | "_compiler_rt")))
+}
+
+fn resolve_stdlib_dir(raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    let sub = p.join("std");
+    if sub.is_dir() { sub } else { p }
 }
 
 fn load_embedded_file(
@@ -192,7 +324,7 @@ fn load_embedded_file(
     std::fs::read(Path::new(rel)).ok()
 }
 
-fn collect_search_dirs(cli: &Cli, sources: &[String]) -> Vec<PathBuf> {
+fn collect_search_dirs(cli: &Cli, sources: &[String], extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = BTreeSet::new();
     for src in sources {
@@ -210,6 +342,11 @@ fn collect_search_dirs(cli: &Cli, sources: &[String]) -> Vec<PathBuf> {
             }
         }
     }
+    for d in extra_dirs {
+        if seen.insert(d.clone()) {
+            dirs.push(d.clone());
+        }
+    }
     for inc in cli
         .front
         .include_paths
@@ -221,12 +358,22 @@ fn collect_search_dirs(cli: &Cli, sources: &[String]) -> Vec<PathBuf> {
             dirs.push(p);
         }
     }
+    if let Some(raw_std) = &cli.front.c3_stdlib {
+        let std_dir = resolve_stdlib_dir(raw_std);
+        if let Some(parent) = std_dir.parent()
+            && !parent.as_os_str().is_empty()
+            && seen.insert(parent.to_path_buf())
+        {
+            dirs.push(parent.to_path_buf());
+        }
+    }
     dirs
 }
 
 fn compile_c3_sources(
     cli: &Cli,
     c3_sources: &[String],
+    extra_search_dirs: &[PathBuf],
     stdin: &StdinSource,
     discovered_external_only: bool,
 ) -> badc::Program {
@@ -246,9 +393,24 @@ fn compile_c3_sources(
         loaded.push(lu);
     }
 
-    // Recursively discover imported `.c3` / `.c3i` files from search dirs.
-    let search_dirs = collect_search_dirs(cli, c3_sources);
+    let stdlib_dir = cli.front.c3_stdlib.as_deref().map(resolve_stdlib_dir);
+    if let Some(ref sd) = stdlib_dir
+        && !sd.is_dir()
+    {
+        eprint_diagnostic(format!(
+            "badc: error: --c3-stdlib directory `{}` does not exist",
+            sd.display()
+        ));
+        std::process::exit(1);
+    }
+    let use_bundled_stdlib = !cli.front.c3_no_stdlib && stdlib_dir.is_none();
+
+    // Recursively discover imported `.c3` / `.c3i` files from search dirs and `--c3-stdlib`.
+    let search_dirs = collect_search_dirs(cli, c3_sources, extra_search_dirs);
     let mut queue: VecDeque<String> = VecDeque::new();
+    if stdlib_dir.is_some() && !cli.front.c3_no_stdlib {
+        queue.push_back(String::from("std::core"));
+    }
     for lu in &loaded {
         for imp in collect_unit_imports(&lu.unit.file) {
             queue.push_back(imp);
@@ -256,29 +418,37 @@ fn compile_c3_sources(
     }
     let mut queued: BTreeSet<String> = queue.iter().cloned().collect();
     while let Some(mod_path) = queue.pop_front() {
-        if defined_mods.contains(&mod_path) {
-            continue;
-        }
-        if let Some(found) = find_module_file(&mod_path, &search_dirs) {
-            let canon = std::fs::canonicalize(&found).unwrap_or_else(|_| found.clone());
-            if !loaded_paths.insert(canon) {
-                continue;
-            }
-            let path_str = found.to_string_lossy().into_owned();
-            let mut lu = load_unit(&path_str, stdin);
-            if discovered_external_only {
-                lu.unit.external_only = true;
-            }
-            for m in unit_defined_modules(&lu.unit) {
-                defined_mods.insert(m);
-            }
-            for imp in collect_unit_imports(&lu.unit.file) {
-                if queued.insert(imp.clone()) {
-                    queue.push_back(imp);
+        let found_files = find_module_files(
+            &mod_path,
+            &search_dirs,
+            stdlib_dir.as_deref(),
+            cli.freestanding,
+        );
+        if !found_files.is_empty() {
+            for found in found_files {
+                let canon = std::fs::canonicalize(&found).unwrap_or_else(|_| found.clone());
+                if !loaded_paths.insert(canon) {
+                    continue;
                 }
+                let path_str = found.to_string_lossy().into_owned();
+                let mut lu = load_unit(&path_str, stdin);
+                if discovered_external_only {
+                    lu.unit.external_only = true;
+                }
+                for m in unit_defined_modules(&lu.unit) {
+                    defined_mods.insert(m);
+                }
+                for imp in collect_unit_imports(&lu.unit.file) {
+                    if queued.insert(imp.clone()) {
+                        queue.push_back(imp);
+                    }
+                }
+                loaded.push(lu);
             }
-            loaded.push(lu);
-        } else if !cli.front.c3_no_stdlib && is_stdlib_module(&mod_path) {
+        } else if use_bundled_stdlib
+            && !defined_mods.contains(&mod_path)
+            && is_stdlib_module(&mod_path)
+        {
             // Bundled stdlib module will be attached automatically by compile_units.
         }
     }
@@ -291,7 +461,7 @@ fn compile_c3_sources(
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
-        .with_stdlib(!cli.front.c3_no_stdlib)
+        .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources);
     for (name, _) in &cli.front.defines {
@@ -344,7 +514,13 @@ fn report_c3_errors(
     }
 }
 
-fn run_c3_in_process(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &StdinSource) -> ! {
+fn run_c3_in_process(
+    cli: &Cli,
+    c3_sources: &[String],
+    extra_search_dirs: &[PathBuf],
+    inputs: &Inputs,
+    stdin: &StdinSource,
+) -> ! {
     if !inputs.sources.is_empty() || !inputs.objects.is_empty() || !inputs.archives.is_empty() {
         eprint_diagnostic(format!(
             "badc: error: {} runs C3 sources directly and does not mix C/object/archive inputs",
@@ -352,7 +528,7 @@ fn run_c3_in_process(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &
         ));
         std::process::exit(1);
     }
-    let program = compile_c3_sources(cli, c3_sources, stdin, false);
+    let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
     let mut prog_args: Vec<String> = vec![c3_sources[0].clone()];
     if inputs.prog_args_start < cli.positional.len() {
         prog_args.extend(cli.positional[inputs.prog_args_start..].iter().cloned());
@@ -437,7 +613,13 @@ fn emit_c3_reloc_bytes(
     }
 }
 
-fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
+fn compile_c3_objects(
+    cli: &Cli,
+    c3_sources: &[String],
+    extra_search_dirs: &[PathBuf],
+    inputs: &Inputs,
+    stdin: &StdinSource,
+) {
     if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
         eprintln!(
             "badc: -c is incompatible with archive inputs / -l flags \
@@ -457,7 +639,7 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
     let extension = if cli.assembly { "s" } else { "o" };
 
     if let Some(out) = cli.output_path.as_deref() {
-        let program = compile_c3_sources(cli, c3_sources, stdin, true);
+        let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, true);
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts);
         eprint!("{dump}");
         if cli.assembly && out == Path::new("-") {
@@ -473,7 +655,13 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
     }
 
     for src in c3_sources {
-        let program = compile_c3_sources(cli, core::slice::from_ref(src), stdin, true);
+        let program = compile_c3_sources(
+            cli,
+            core::slice::from_ref(src),
+            extra_search_dirs,
+            stdin,
+            true,
+        );
         let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts.clone());
         eprint!("{dump}");
         let out = Path::new(src)
@@ -488,7 +676,13 @@ fn compile_c3_objects(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: 
     }
 }
 
-fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &StdinSource) {
+fn build_c3_archive(
+    cli: &Cli,
+    c3_sources: &[String],
+    extra_search_dirs: &[PathBuf],
+    inputs: &Inputs,
+    stdin: &StdinSource,
+) {
     if !inputs.archives.is_empty() || cli.link.lib_names().next().is_some() {
         eprintln!(
             "badc: --ar can't be combined with archive inputs / -l flags \
@@ -502,7 +696,7 @@ fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &S
     };
     let pic_link = !cli.codegen.fno_pic && cli.codegen.code_model != badc::CodeModel::Kernel;
     let opts = c3_reloc_options(cli, pic_link);
-    let program = compile_c3_sources(cli, c3_sources, stdin, false);
+    let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
     let (bytes, dump) = emit_c3_reloc_bytes(cli, program, opts);
     eprint!("{dump}");
     let first = &c3_sources[0];
@@ -555,8 +749,14 @@ fn build_c3_archive(cli: &Cli, c3_sources: &[String], inputs: &Inputs, stdin: &S
     write_output(&out_path, &blob, cli.target, cli.quiet, false);
 }
 
-fn link_c3_image(cli: &Cli, c3_sources: &[String], inputs: Inputs, stdin: &StdinSource) {
-    let program = compile_c3_sources(cli, c3_sources, stdin, false);
+fn link_c3_image(
+    cli: &Cli,
+    c3_sources: &[String],
+    extra_search_dirs: &[PathBuf],
+    inputs: Inputs,
+    stdin: &StdinSource,
+) {
+    let program = compile_c3_sources(cli, c3_sources, extra_search_dirs, stdin, false);
     let placed = cli.mode == Mode::NativeExecutable
         && cli.exec_form().placed()
         && cli.target.binary_format() == badc::BinaryFormat::Elf;

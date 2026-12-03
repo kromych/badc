@@ -746,6 +746,13 @@ Compile knobs:
                            internal. A hidden one stays out of a
                            shared library's exports.
   --c3-no-stdlib           C3 sources: disable bundled C3 stdlib modules.
+  --c3-stdlib=<dir>        C3 sources: load on-disk C3 stdlib directory instead
+                           of the bundled stdlib.
+  --c3-lib=<path>          C3 sources: attach a `.c3l` library directory (with
+                           optional `manifest.json`).
+  --c3-project=<path>      C3 sources: build or run a C3 `project.json`
+                           directory or manifest.
+  --c3-target=<name>       C3 sources: target entry to select in `project.json`.
   --c3-checks              C3 sources: enable runtime bounds and unwrap
                            checks (default).
   --c3-no-checks           C3 sources: disable runtime bounds and unwrap

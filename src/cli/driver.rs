@@ -261,6 +261,11 @@ fn dispatch(cli: Cli) {
         return;
     }
     inputs.resolve_libraries(&cli);
+    #[cfg(feature = "c3c")]
+    if cli.front.c3_project.is_some() {
+        let stdin = StdinSource::default();
+        return super::c3c::run_c3c(cli, inputs, &stdin);
+    }
     inputs.fall_back_to_stdin();
     #[cfg(feature = "c3c")]
     if inputs
@@ -269,7 +274,7 @@ fn dispatch(cli: Cli) {
         .any(|s| cli.front.source_kind(s).is_c3())
     {
         let stdin = StdinSource::default();
-        return super::c3c::run_c3c(&cli, inputs, &stdin);
+        return super::c3c::run_c3c(cli, inputs, &stdin);
     }
     // The VM has no assembler: it walks SSA and never sees an assembled
     // section, so an asm unit would run as an empty program. Refuse it

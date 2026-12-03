@@ -696,6 +696,13 @@ impl Inputs {
         self.target_libc =
             (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
     }
+    /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
+    /// resolved on the next [`Self::resolve_libraries`] pass.
+    #[cfg(feature = "c3c")]
+    pub(crate) fn push_linked_library(&mut self, name: String) {
+        self.named.push(Named::Lib { name, whole: false });
+    }
+
     /// Fall back to stdin when no positional source was given
     /// and stdin isn't a terminal -- the `cat foo.c | badc`
     /// pipeline.

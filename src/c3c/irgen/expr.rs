@@ -918,6 +918,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 elem_size,
                 bound,
             } => self.emit_index_addr(base, index, *elem_size, *bound),
+            TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(v),
+            } => {
+                self.defer_scopes.push(Vec::new());
+                self.emit_stmt_list(stmts);
+                let addr = if self.terminated {
+                    0
+                } else {
+                    self.emit_lvalue_addr(v)
+                };
+                let defers = self.defer_scopes.pop().unwrap_or_default();
+                if !defers.is_empty() && !self.terminated {
+                    self.run_defer_list(&defers, super::stmt::DeferMode::Normal);
+                }
+                addr
+            }
             _ => self.emit_aggregate_to_temp(expr),
         }
     }
@@ -1044,7 +1061,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.m.typed.types.int_info(bf.backing).is_none()
             || total_bytes > 8
             || bf.is_bigendian
-            || bf.bit_lo + bf.bit_width > 64
+            || bf.bit_lo.saturating_add(bf.bit_width) > 64
         {
             return self.emit_wide_bitfield_load(addr, bf, field_ty, total_bytes);
         }
@@ -1143,7 +1160,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if self.m.typed.types.int_info(bf.backing).is_none()
             || total_bytes > 8
             || bf.is_bigendian
-            || bf.bit_lo + bf.bit_width > 64
+            || bf.bit_lo.saturating_add(bf.bit_width) > 64
         {
             self.emit_wide_bitfield_store(addr, bf, val, total_bytes);
             return;
@@ -1284,6 +1301,20 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         ty: TypeId,
         negate: bool,
     ) -> ValueId {
+        self.emit_eq_addrs_rec(a_addr, b_addr, ty, negate, 0)
+    }
+
+    fn emit_eq_addrs_rec(
+        &mut self,
+        a_addr: ValueId,
+        b_addr: ValueId,
+        ty: TypeId,
+        negate: bool,
+        depth: u32,
+    ) -> ValueId {
+        if depth >= 32 {
+            return self.b.imm(i64::from(!negate));
+        }
         let eq = if let Some(&eq_fid) = self.m.typed.eq_overloads.get(&ty) {
             self.emit_eq_overload_call(eq_fid, a_addr, b_addr)
         } else if self
@@ -1304,7 +1335,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let kind = self.m.typed.types.get(ty).kind.clone();
             match kind {
                 TypeKind::Distinct { inner, .. } => {
-                    return self.emit_eq_addrs(a_addr, b_addr, inner, negate);
+                    return self.emit_eq_addrs_rec(a_addr, b_addr, inner, negate, depth + 1);
                 }
                 TypeKind::Float { .. } => {
                     let av = self.emit_load_scalar(a_addr, ty);
@@ -1344,7 +1375,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         } else {
                             self.b.binop_imm(BinOp::Add, b_addr, f.offset as i64)
                         };
-                        let feq = self.emit_eq_addrs(fa, fb, f.ty, false);
+                        let feq = self.emit_eq_addrs_rec(fa, fb, f.ty, false, depth + 1);
                         all_eq = self.b.binop(BinOp::And, all_eq, feq);
                     }
                     all_eq
@@ -1663,6 +1694,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         res_ty: TypeId,
     ) -> ValueId {
         if let Some(fb) = self.m.typed.types.float_bits(op_ty) {
+            if op == BinaryOp::Mod {
+                let is_f32 = fb == 32;
+                let q = self.b.binop(BinOp::Fdiv, lv, rv);
+                let q = if is_f32 { self.b.mark_f32(q) } else { q };
+                let intr = if is_f32 {
+                    Intrinsic::Truncf
+                } else {
+                    Intrinsic::Trunc
+                };
+                let t = self.b.intrinsic(intr as i64, alloc::vec![q]);
+                let t = if is_f32 { self.b.mark_f32(t) } else { t };
+                let prod = self.b.binop(BinOp::Fmul, t, rv);
+                let prod = if is_f32 { self.b.mark_f32(prod) } else { prod };
+                let r = self.b.binop(BinOp::Fsub, lv, prod);
+                return if is_f32 { self.b.mark_f32(r) } else { r };
+            }
             let bop = match op {
                 BinaryOp::Add => BinOp::Fadd,
                 BinaryOp::Sub => BinOp::Fsub,
@@ -2143,7 +2190,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 if self.terminated {
                     return 0;
                 }
-                let (ptys, variadic) = match &self.m.typed.types.get(fptr.ty).kind {
+                let base_ty = self.m.typed.types.unwrap_distinct(fptr.ty);
+                let (ptys, variadic) = match &self.m.typed.types.get(base_ty).kind {
                     TypeKind::FnPtr {
                         params, variadic, ..
                     } => (params.clone(), *variadic),
@@ -3037,8 +3085,13 @@ fn wide_bitfield_segments(bf: BitFieldInfo, total_bytes: usize) -> Vec<WideBitSe
     }
     let lo = bf.bit_lo;
     let width = bf.bit_width.min(64);
-    let hi = lo + width;
+    let Some(hi) = lo.checked_add(width) else {
+        return Vec::new();
+    };
     let start_byte = (lo / 8) as usize;
+    if start_byte >= total_bytes {
+        return Vec::new();
+    }
     let end_byte = ((hi - 1) / 8) as usize;
     let mut segs = Vec::with_capacity(end_byte - start_byte + 1);
     for logical_byte in start_byte..=end_byte {

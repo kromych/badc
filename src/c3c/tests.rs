@@ -3393,3 +3393,214 @@ fn adversarial_audit_critical_fixes() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn adversarial_audit_high_fixes() {
+    // H1: Cycles & recursion depth limits return clean errors (never stack overflow)
+    let deep_parens = format!(
+        "fn int main() {{ return {}1{}; }}",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let deep_blocks = format!(
+        "fn int main() {{ {}return 0;{} }}",
+        "{".repeat(300),
+        "}".repeat(300)
+    );
+    for bad in [
+        deep_parens.as_str(),
+        deep_blocks.as_str(),
+        "typedef A = B; typedef B = A; fn int main() => 0;",
+        "alias foo = bar; alias bar = foo; fn int main() { foo(); return 0; }",
+        r#"const String LOOP = "$expand(LOOP);"; fn int main() { $expand(LOOP); return 0; }"#,
+        "struct Rec <N> { Rec{N + 1}* next; } fn int main() { Rec{0} r; (void)r; return 0; }",
+        // H2: Bitstruct range & alignment validation
+        "bitstruct Bad : uint { int a : 0..40; } fn int main() => 0;",
+        "bitstruct Bad2 : uint { int a : 5..2; } fn int main() => 0;",
+        "struct BadA @align(3) { int x; } fn int main() => 0;",
+        "typedef BadT = int @align(6); fn int main() => 0;",
+        // H5: Float bitwise/shift ops rejected
+        "fn double f(double a, double b) => a & b;",
+        "fn float[<2>] f(float[<2>] a) => a << 1;",
+        // H8: Mismatched array/vector/slice ops rejected
+        "fn bool f(int[2] a, int[3] b) => a == b;",
+        "fn int[<2>] f(int[<2>] a, int[<3>] b) => a + b;",
+        "fn bool f(int[] a, double[] b) => a == b;",
+        // H9: Incompatible slice assignment rejected
+        "struct S { int x; } fn void f(int[] a, S[] b) { a[0..1] = b[0..1]; }",
+        // H12: Post-if optional narrowing invalidated when else reassigns
+        "faultdef E; fn int f(int? x) { if (catch x) { return 1; } else { x = E~; } return x; }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected compile error for: {bad}"
+        );
+    }
+
+    // H17: Non-optional @test returning a large aggregate struct passes in test runner
+    let agg_test_src = r#"
+    module t;
+    struct BigRet { long a, b, c, d; }
+    fn BigRet test_big_ret() @test => { 1, 2, 3, 4 };
+    "#;
+    let prog_test = compile_source_with_options(
+        agg_test_src,
+        &CompileOptions {
+            test_mode: true,
+            ..Default::default()
+        },
+    )
+    .expect("compile @test with large struct return");
+    assert_eq!(crate::Vm::new(prog_test).run().unwrap(), 0);
+
+    let src = r#"
+    module helper;
+    int def_val = 77;
+    fn int with_default(int x = def_val) => x;
+    macro int apply_fn(#fn_expr, int arg) {
+        int local_x = arg + 1;
+        return #fn_expr(local_x);
+    }
+    macro int wrap_ret(#expr) {
+        int r = #expr;
+        return r + 1;
+    }
+
+    module app;
+    import helper;
+    import std::io;
+
+    // M3: Conditional alias with parenthesized condition
+    alias Pick = (1 == 1) ? int : long;
+
+    // H4: Distinct FnPtr
+    typedef UnaryFn = fn int(int);
+    fn int double_it(int x) => x * 2;
+
+    // H7: Aggregate switch with nextcase
+    struct Tag { int a, b; }
+
+    // H13: Const array/vector .len returns element count
+    const int[4] CA = { 10, 20, 30, 40 };
+    const double[<3>] CV = { 1.0, 2.0, 3.0 };
+
+    // H18: Over-aligned distinct typedef
+    typedef Aligned16 = int @align(16);
+
+    // H2: Huge array inside struct does not stall ABI flattening
+    struct HugeBuf { char[100000] data; }
+    fn int touch_huge(HugeBuf* h) => h == null ? 0 : 1;
+
+    int eval_hits = 0;
+    int[4] shared_arr = { 10, 20, 30, 40 };
+    fn int[] get_shared() {
+        eval_hits++;
+        return shared_arr[0..3];
+    }
+    fn int bump_val() {
+        eval_hits++;
+        return 5;
+    }
+    fn int caller_fn(int n) => n * 3;
+    fn int early_ret_via_macro() {
+        int x = helper::wrap_ret({| return 88; 0; |});
+        return x;
+    }
+
+    fn int main(int argc, char** argv) {
+        (void)argc; (void)argv;
+
+        // M3 + H2
+        Pick pv = 7;
+        if (pv != 7 || touch_huge(null) != 0) return 1;
+
+        // H4: Distinct FnPtr direct + optional lifted call
+        UnaryFn cb = (UnaryFn)&double_it;
+        if (cb(21) != 42) return 2;
+        UnaryFn? ocb = cb;
+        if ((ocb(15)!!) != 30) return 3;
+
+        // H5: Scalar and vector float `%`
+        double dm = 5.5 % 2.0;
+        if (dm < 1.49 || dm > 1.51) return 4;
+        float fm = 5.5f % 2.0f;
+        if (fm < 1.49f || fm > 1.51f) return 5;
+        double[<2>] vm = (double[<2>]){ 5.5, 7.25 } % (double[<2>]){ 2.0, 2.5 };
+        if (vm[0] < 1.49 || vm[0] > 1.51 || vm[1] < 2.24 || vm[1] > 2.26) return 6;
+
+        // H7: Aggregate switch `nextcase <expr>`
+        Tag t = { 1, 2 };
+        int sw = 0;
+        switch (t) {
+            case { 1, 2 }:
+                sw += 10;
+                nextcase (Tag){ 3, 4 };
+            case { 3, 4 }:
+                sw += 20;
+            default:
+                sw += 100;
+        }
+        if (sw != 30) return 7;
+
+        // H9: Overlap-safe slice copy (`a[1..3] = a[0..2]`) & widening slice assign
+        int[5] ov = { 1, 2, 3, 4, 5 };
+        ov[1..3] = ov[0..2];
+        if (ov != { 1, 1, 2, 3, 5 }) return 8;
+        long[3] wid;
+        int[3] nar = { -2, 4, 6 };
+        wid[0..2] = nar[0..2];
+        if (wid[0] != -2L || wid[1] != 4L || wid[2] != 6L) return 9;
+
+        // H10: Single evaluation in slice `[^1]`, slice `[1..^1]`, and `{ bump(), 2 }[0..1]`
+        eval_hits = 0;
+        int last_v = get_shared()[^1];
+        if (eval_hits != 1 || last_v != 40) return 10;
+        eval_hits = 0;
+        int[] sub = get_shared()[1..^1];
+        if (eval_hits != 1 || sub.len != 3 || sub[0] != 20) return 11;
+        eval_hits = 0;
+        int[] lit_sl = { bump_val(), 9 }[0..1];
+        if (eval_hits != 1 || lit_sl[0] != 5 || lit_sl[1] != 9) return 12;
+
+        // H11: `int128[<2>]` vector ops (splat, binary, unary, swizzle, swizzle-assign, inc)
+        int128[<2>] v1 = (int128[<2>])(int128)10;
+        int128[<2>] v2 = { (int128)3, (int128)7 };
+        int128[<2>] vsum = v1 + v2;
+        int128[<2>] vsw = vsum.yx;
+        if (vsw[0] != (int128)17 || vsw[1] != (int128)13) return 13;
+        vsw.yx = { (int128)1, (int128)2 };
+        vsw++;
+        if (vsw[0] != (int128)3 || vsw[1] != (int128)2) return 14;
+        int128[<2>] vneg = -vsw;
+        if (vneg[0] != (int128)-3 || vneg[1] != (int128)-2) return 15;
+        bool[<2>] vnot = !((int128[<2>]){ (int128)0, (int128)5 });
+        if (!vnot[0] || vnot[1]) return 16;
+
+        // H13: Const array/vector `.len` is element count
+        $assert CA.len == 4;
+        $assert CV.len == 3;
+
+        // H15: Macro hygiene (`#callee(arg)`, `return` in `#expr`, default arg scope isolation)
+        int def_val = 999;
+        (void)def_val;
+        if (helper::with_default() != 77) return 17;
+        if (helper::apply_fn(caller_fn, 9) != 30) return 18;
+        if (early_ret_via_macro() != 88) return 19;
+
+        // H16: `std::io::printf` with `char*` and `void*`
+        char* cs = "ok";
+        void* vp = (void*)&pv;
+        if (cs == null || vp == null) return 20;
+
+        // H18: Over-aligned distinct typedef size & array stride
+        $assert Aligned16::alignment == 16;
+        $assert Aligned16::size == 16;
+        Aligned16[2] al_arr;
+        if ((sz)&al_arr[1] - (sz)&al_arr[0] != 16) return 21;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

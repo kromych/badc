@@ -19,6 +19,13 @@ const INV_TWO64_BITS: i64 = (1.0_f64 / 18446744073709551616.0_f64).to_bits() as 
 impl<'a, 'b> FuncIrGen<'a, 'b> {
     pub(crate) fn load_i128(&mut self, expr: &TypedExpr) -> (ValueId, ValueId) {
         let addr = self.emit_aggregate_addr(expr);
+        if self.terminated {
+            return (0, 0);
+        }
+        self.load_i128_addr(addr)
+    }
+
+    pub(crate) fn load_i128_addr(&mut self, addr: ValueId) -> (ValueId, ValueId) {
         let lo = self.b.load(addr, LoadKind::I64);
         let hi_addr = self.b.binop_imm(BinOp::Add, addr, 8);
         let hi = self.b.load(hi_addr, LoadKind::I64);
@@ -160,40 +167,42 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         (lo, hi)
     }
 
-    pub(crate) fn emit_i128_unary(&mut self, op: TypedUnaryOp, sub: &TypedExpr, dst: ValueId) {
-        let (lo, hi) = self.load_i128(sub);
+    pub(crate) fn emit_i128_unary_pair(
+        &mut self,
+        op: TypedUnaryOp,
+        lo: ValueId,
+        hi: ValueId,
+    ) -> (ValueId, ValueId) {
         match op {
-            TypedUnaryOp::BitNot => {
-                let nlo = self.b.binop_imm(BinOp::Xor, lo, -1);
-                let nhi = self.b.binop_imm(BinOp::Xor, hi, -1);
-                self.store_i128(dst, nlo, nhi);
-            }
-            TypedUnaryOp::Neg => {
-                let (nlo, nhi) = self.emit_i128_neg_pair(lo, hi);
-                self.store_i128(dst, nlo, nhi);
-            }
-            TypedUnaryOp::LogNot => self.store_i128(dst, lo, hi),
+            TypedUnaryOp::BitNot => (
+                self.b.binop_imm(BinOp::Xor, lo, -1),
+                self.b.binop_imm(BinOp::Xor, hi, -1),
+            ),
+            TypedUnaryOp::Neg => self.emit_i128_neg_pair(lo, hi),
+            TypedUnaryOp::LogNot => (lo, hi),
         }
     }
 
-    pub(crate) fn emit_i128_binop(
+    pub(crate) fn emit_i128_unary(&mut self, op: TypedUnaryOp, sub: &TypedExpr, dst: ValueId) {
+        let (lo, hi) = self.load_i128(sub);
+        if self.terminated {
+            return;
+        }
+        let (rlo, rhi) = self.emit_i128_unary_pair(op, lo, hi);
+        self.store_i128(dst, rlo, rhi);
+    }
+
+    pub(crate) fn emit_i128_binop_pair(
         &mut self,
         op: BinaryOp,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
+        alo: ValueId,
+        ahi: ValueId,
+        blo: ValueId,
+        bhi: ValueId,
         ty: TypeId,
-        dst: ValueId,
-    ) {
-        let (alo, ahi) = self.load_i128(lhs);
-        let (blo, bhi) = if self.m.typed.types.is_int128(rhs.ty) {
-            self.load_i128(rhs)
-        } else {
-            let rv = self.emit_scalar_expr(rhs);
-            let zero = self.b.imm(0);
-            (rv, zero)
-        };
+    ) -> (ValueId, ValueId) {
         let unsigned = self.m.typed.types.int_info(ty).is_some_and(|(_, s)| !s);
-        let (rlo, rhi) = match op {
+        match op {
             BinaryOp::Add => {
                 let lo = self.b.binop(BinOp::Add, alo, blo);
                 let carry = self.b.binop(BinOp::Ult, lo, alo);
@@ -234,7 +243,32 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             BinaryOp::Div => self.emit_i128_divmod(alo, ahi, blo, bhi, unsigned, false),
             BinaryOp::Mod => self.emit_i128_divmod(alo, ahi, blo, bhi, unsigned, true),
             _ => (alo, ahi),
+        }
+    }
+
+    pub(crate) fn emit_i128_binop(
+        &mut self,
+        op: BinaryOp,
+        lhs: &TypedExpr,
+        rhs: &TypedExpr,
+        ty: TypeId,
+        dst: ValueId,
+    ) {
+        let (alo, ahi) = self.load_i128(lhs);
+        if self.terminated {
+            return;
+        }
+        let (blo, bhi) = if self.m.typed.types.is_int128(rhs.ty) {
+            self.load_i128(rhs)
+        } else {
+            let rv = self.emit_scalar_expr(rhs);
+            let zero = self.b.imm(0);
+            (rv, zero)
         };
+        if self.terminated {
+            return;
+        }
+        let (rlo, rhi) = self.emit_i128_binop_pair(op, alo, ahi, blo, bhi, ty);
         self.store_i128(dst, rlo, rhi);
     }
 

@@ -271,12 +271,13 @@ pub(crate) struct Analyzer {
     pub(crate) unwrapped_opt_locals: BTreeMap<LocalId, TypeId>,
     pub(crate) loop_stack: Vec<LoopTarget>,
     pub(crate) macro_depth: u32,
-    /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth, eval_mod)`.
-    pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize, String)>>,
+    pub(crate) generic_depth: u32,
+    /// Hygienic `#expr` macro parameter frames.
+    pub(crate) macro_expr_frames: Vec<BTreeMap<String, MacroExprBinding>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
     pub(crate) macro_body_frames: Vec<MacroBodyFrame>,
-    /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`) with `(args, caller_scope_depth, caller_mod)`.
-    pub(crate) macro_va_frames: Vec<(Vec<super::ast::Expr>, usize, String)>,
+    /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).
+    pub(crate) macro_va_frames: Vec<MacroVaFrame>,
     /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
     pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
     /// Active macro defining `(module_name, unit_idx)` stack for visibility checks inside macros.
@@ -287,6 +288,24 @@ pub(crate) struct Analyzer {
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MacroExprBinding {
+    pub expr: super::ast::Expr,
+    pub caller_scope_depth: usize,
+    pub caller_ret_depth: usize,
+    pub caller_owner_depth: usize,
+    pub eval_mod: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MacroVaFrame {
+    pub args: Vec<super::ast::Expr>,
+    pub caller_scope_depth: usize,
+    pub caller_ret_depth: usize,
+    pub caller_owner_depth: usize,
+    pub caller_mod: String,
 }
 
 #[derive(Debug, Clone)]
@@ -372,6 +391,7 @@ impl Analyzer {
             unwrapped_opt_locals: BTreeMap::new(),
             loop_stack: Vec::new(),
             macro_depth: 0,
+            generic_depth: 0,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
@@ -1675,23 +1695,58 @@ impl Analyzer {
 
         // Resolve distinct typedefs before interfaces & structs; refresh layouts after structs.
         let typedefs = core::mem::take(&mut self.pending_typedefs);
+        let mut resolved_typedefs: Vec<(TypeId, Span, String, bool, bool, Option<u64>)> =
+            Vec::new();
         for (mname, uidx, tid, td) in typedefs {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
             let inner = self.resolve_type(&td.target);
-            let explicit_align = self
-                .eval_attr_int(&td.attrs, "align")
-                .map(|n| n.max(1) as u64);
-            self.types.finish_distinct(
+            let explicit_align = self.eval_align_attr(&td.attrs, td.span);
+            let is_constinit = has_attr(&td.attrs, "constinit");
+            self.types
+                .finish_distinct(tid, inner, td.is_inline, is_constinit, explicit_align);
+            resolved_typedefs.push((
                 tid,
-                inner,
+                td.span,
+                td.name.clone(),
                 td.is_inline,
-                has_attr(&td.attrs, "constinit"),
+                is_constinit,
                 explicit_align,
-            );
+            ));
             if !td.interfaces.is_empty() {
                 self.struct_interfaces
                     .push((mname.clone(), tid, td.interfaces, td.span));
+            }
+        }
+        // Detect and break cyclic `typedef` definitions (`typedef A = B; typedef B = A;`).
+        for (tid, span, name, is_inline, is_constinit, explicit_align) in resolved_typedefs {
+            let mut cur = tid;
+            let mut cyclic = false;
+            for _ in 0..64 {
+                if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
+                    if inner == tid {
+                        cyclic = true;
+                        break;
+                    }
+                    cur = inner;
+                } else {
+                    break;
+                }
+            }
+            if cyclic
+                || matches!(
+                    self.types.get(cur).kind,
+                    super::types::TypeKind::Distinct { .. }
+                )
+            {
+                self.err(span, format!("cyclic typedef `{name}`"));
+                self.types.finish_distinct(
+                    tid,
+                    TypeId::INT,
+                    is_inline,
+                    is_constinit,
+                    explicit_align,
+                );
             }
         }
 
@@ -2493,6 +2548,14 @@ impl Analyzer {
         if let Some(existing) = self.generic_instances.get(&inst_key) {
             return Some(existing.clone());
         }
+        if self.generic_depth >= 32 {
+            self.err(
+                span,
+                format!("generic instantiation depth limit exceeded for `{base_mod}`"),
+            );
+            return None;
+        }
+        self.generic_depth += 1;
         let inst_mod = format!("{base_mod}__{}", bound_first.key_parts.join("_"));
         self.generic_instances.insert(inst_key, inst_mod.clone());
         self.generic_inst_mods.insert(inst_mod.clone());
@@ -2571,6 +2634,7 @@ impl Analyzer {
         self.restore_pending_queues(saved_pending);
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
+        self.generic_depth = self.generic_depth.saturating_sub(1);
         Some(inst_mod)
     }
 
@@ -2593,6 +2657,14 @@ impl Analyzer {
         if let Some(existing) = self.generic_item_instances.get(&inst_key) {
             return Some(existing.clone());
         }
+        if self.generic_depth >= 32 {
+            self.err(
+                span,
+                format!("generic instantiation depth limit exceeded for `{item_name}`"),
+            );
+            return None;
+        }
+        self.generic_depth += 1;
         let inst_mod = format!("{owner_mod}::{item_name}__{}", key_parts.join("_"));
         self.generic_item_instances
             .insert(inst_key, inst_mod.clone());
@@ -2675,6 +2747,7 @@ impl Analyzer {
         self.restore_pending_queues(saved_pending);
         self.cur_mod = saved_mod;
         self.cur_unit_idx = saved_unit;
+        self.generic_depth = self.generic_depth.saturating_sub(1);
         Some(inst_mod)
     }
 
@@ -2682,6 +2755,18 @@ impl Analyzer {
         let a = attrs.iter().find(|a| a.name == name)?;
         let arg = a.args.first()?;
         self.eval_const_int(arg)
+    }
+
+    pub(crate) fn eval_align_attr(&mut self, attrs: &[Attribute], span: Span) -> Option<u64> {
+        let raw = self.eval_attr_int(attrs, "align")?;
+        if raw <= 0 || raw > (1i128 << 29) || !(raw as u64).is_power_of_two() {
+            self.err(
+                span,
+                format!("alignment `{raw}` must be a positive power of two"),
+            );
+            return None;
+        }
+        Some(raw as u64)
     }
 
     pub(crate) fn infer_init_array_len(&mut self, init: &super::ast::Expr) -> u64 {
@@ -2705,21 +2790,21 @@ impl Analyzer {
                     if let Some(i) = self.eval_const_int(idx_e)
                         && i >= 0
                     {
-                        cursor = i as u64;
+                        cursor = u64::try_from(i).unwrap_or(u64::MAX);
                     }
-                    cursor += 1;
+                    cursor = cursor.saturating_add(1);
                 }
                 Some(super::ast::Designator::IndexRange(_, hi_e)) => {
                     if let Some(hi) = self.eval_const_int(hi_e)
                         && hi >= 0
                     {
-                        cursor = (hi as u64) + 1;
+                        cursor = u64::try_from(hi).unwrap_or(u64::MAX).saturating_add(1);
                     } else {
-                        cursor += 1;
+                        cursor = cursor.saturating_add(1);
                     }
                 }
                 _ => {
-                    cursor += 1;
+                    cursor = cursor.saturating_add(1);
                 }
             }
             if cursor > max_len {

@@ -141,6 +141,11 @@ fn void __c3_format_out(String fmt, any[] args) {
                 __c3_libc_printf("%g", (double)(*(float*)arg.ptr));
             } else if (arg.type == bool.typeid) {
                 print(*(bool*)arg.ptr ? "true" : "false");
+            } else if (arg.type == char*.typeid || arg.type == ZString.typeid) {
+                char* cstr = *(char**)arg.ptr;
+                spec[sp++] = 's';
+                spec[sp] = 0;
+                __c3_libc_printf(&spec[0], cstr != null ? cstr : "(null)");
             } else {
                 spec[sp++] = 's';
                 spec[sp] = 0;
@@ -221,7 +226,8 @@ fn void __c3_format_out(String fmt, any[] args) {
         } else if (conv == 'p') {
             spec[sp++] = 'p';
             spec[sp] = 0;
-            __c3_libc_printf(&spec[0], arg.ptr);
+            void* pval = arg.ptr != null ? *(void**)arg.ptr : null;
+            __c3_libc_printf(&spec[0], pval);
         } else {
             for (usz k = start; k < i; k++) putchar((int)fmt.ptr[k]);
         }

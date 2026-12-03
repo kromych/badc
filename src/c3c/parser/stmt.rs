@@ -16,7 +16,7 @@ impl Parser {
     pub(crate) fn parse_block_stmts(&mut self) -> (Vec<Stmt>, Span) {
         let start = self.expect(&TokenKind::LBrace, "`{`");
         let mut stmts = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+        while !self.at_eof() && !self.depth_exceeded && *self.peek_kind() != TokenKind::RBrace {
             let before = self.pos;
             stmts.push(self.parse_stmt());
             if self.pos == before {
@@ -28,6 +28,18 @@ impl Parser {
     }
 
     pub(crate) fn parse_stmt(&mut self) -> Stmt {
+        if !self.enter_depth() {
+            return Stmt {
+                kind: StmtKind::Empty,
+                span: self.peek().span,
+            };
+        }
+        let res = self.parse_stmt_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn parse_stmt_inner(&mut self) -> Stmt {
         while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
             self.bump();
         }

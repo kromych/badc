@@ -17,9 +17,9 @@ impl Analyzer {
                     && idx >= 0
                     && let Some(frame) = self.macro_va_frames.pop()
                 {
-                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
+                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
                     let res = frame
-                        .0
+                        .args
                         .get(idx as usize)
                         .cloned()
                         .map(|arg| self.resolve_type_or_expr_type(&arg))
@@ -242,16 +242,16 @@ impl Analyzer {
                 let n = self
                     .macro_va_frames
                     .last()
-                    .map(|(v, _, _)| v.len() as i128)
+                    .map(|f| f.args.len() as i128)
                     .unwrap_or(0);
                 Some(ConstVal::Int(n))
             }
             ExprKind::CtVaarg(idx_e) => {
                 let idx = self.eval_const_int(idx_e)? as usize;
                 let frame = self.macro_va_frames.pop()?;
-                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
+                let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
                 let res = frame
-                    .0
+                    .args
                     .get(idx)
                     .cloned()
                     .and_then(|arg| self.eval_const_expr(&arg));
@@ -396,32 +396,14 @@ impl Analyzer {
                             .unwrap_or(TypeId::CHAR);
                         let esz = self.types.size_of(elem_ty).max(1) as usize;
                         let total = b.len() / esz;
-                        let lo = match start {
-                            None => 0usize,
-                            Some(se) => {
-                                let v = self.eval_const_int(se)?;
-                                if *start_from_end {
-                                    total.checked_sub(v.max(0) as usize)?
-                                } else {
-                                    v.max(0) as usize
-                                }
-                            }
-                        };
-                        let hi = match end {
-                            None => total,
-                            Some(ee) => {
-                                let v = self.eval_const_int(ee)?;
-                                if *is_len {
-                                    lo.saturating_add(v.max(0) as usize)
-                                } else if *end_from_end {
-                                    total.checked_sub(v.max(0) as usize)?.saturating_add(1)
-                                } else {
-                                    (v.max(0) as usize).saturating_add(1)
-                                }
-                            }
-                        };
-                        let lo = lo.min(total);
-                        let hi = hi.min(total).max(lo);
+                        let (lo, hi) = self.eval_const_slice_bounds(
+                            total,
+                            start.as_deref(),
+                            end.as_deref(),
+                            *is_len,
+                            *start_from_end,
+                            *end_from_end,
+                        )?;
                         let sliced = b[lo * esz..hi * esz].to_vec();
                         if is_str {
                             Some(ConstVal::String(sliced))
@@ -430,33 +412,14 @@ impl Analyzer {
                         }
                     }
                     ConstVal::List(items) => {
-                        let total = items.len();
-                        let lo = match start {
-                            None => 0usize,
-                            Some(se) => {
-                                let v = self.eval_const_int(se)?;
-                                if *start_from_end {
-                                    total.checked_sub(v.max(0) as usize)?
-                                } else {
-                                    v.max(0) as usize
-                                }
-                            }
-                        };
-                        let hi = match end {
-                            None => total,
-                            Some(ee) => {
-                                let v = self.eval_const_int(ee)?;
-                                if *is_len {
-                                    lo.saturating_add(v.max(0) as usize)
-                                } else if *end_from_end {
-                                    total.checked_sub(v.max(0) as usize)?.saturating_add(1)
-                                } else {
-                                    (v.max(0) as usize).saturating_add(1)
-                                }
-                            }
-                        };
-                        let lo = lo.min(total);
-                        let hi = hi.min(total).max(lo);
+                        let (lo, hi) = self.eval_const_slice_bounds(
+                            items.len(),
+                            start.as_deref(),
+                            end.as_deref(),
+                            *is_len,
+                            *start_from_end,
+                            *end_from_end,
+                        )?;
                         Some(ConstVal::List(items[lo..hi].to_vec()))
                     }
                     _ => None,
@@ -467,7 +430,7 @@ impl Analyzer {
                     let n = self
                         .macro_va_frames
                         .last()
-                        .map(|(v, _, _)| v.len() as u128)
+                        .map(|f| f.args.len() as u128)
                         .unwrap_or(0);
                     return Some(ConstVal::Uint(n));
                 }
@@ -478,13 +441,27 @@ impl Analyzer {
                 {
                     return self.eval_reflect_prop(&args[0].value, name);
                 }
-                if let Some(bv) = self.eval_const_expr(base) {
+                if let Some((bty, bv)) = self.eval_const_typed(base) {
                     match bv {
                         ConstVal::Typeid(raw) => {
                             let tid = self.find_type_by_stable_id(raw)?;
                             return self.eval_type_prop_const(tid, name);
                         }
-                        ConstVal::String(b) | ConstVal::Bytes(b) if name == "len" => {
+                        ConstVal::String(b) if name == "len" => {
+                            return Some(ConstVal::Uint(b.len() as u128));
+                        }
+                        ConstVal::Bytes(b) if name == "len" => {
+                            if let Some((_, len)) = self
+                                .types
+                                .array_info(bty)
+                                .or_else(|| self.types.vector_info(bty))
+                            {
+                                return Some(ConstVal::Uint(u128::from(len)));
+                            }
+                            if let Some(elem) = self.types.slice_elem(bty) {
+                                let esz = self.types.size_of(elem).max(1) as usize;
+                                return Some(ConstVal::Uint((b.len() / esz) as u128));
+                            }
                             return Some(ConstVal::Uint(b.len() as u128));
                         }
                         ConstVal::List(v) if name == "len" => {
@@ -575,8 +552,13 @@ impl Analyzer {
         }
         let pushed_va = if mdecl.is_variadic || arg_i < args.len() {
             let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
-            self.macro_va_frames
-                .push((va_exprs, self.scopes.len(), saved_mod.clone()));
+            self.macro_va_frames.push(super::MacroVaFrame {
+                args: va_exprs,
+                caller_scope_depth: self.scopes.len(),
+                caller_ret_depth: self.macro_ret_stack.len(),
+                caller_owner_depth: self.macro_owner_stack.len(),
+                caller_mod: saved_mod.clone(),
+            });
             true
         } else {
             false
@@ -1884,6 +1866,53 @@ impl Analyzer {
         states
     }
 
+    fn eval_const_slice_bounds(
+        &mut self,
+        total: usize,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        is_len: bool,
+        start_from_end: bool,
+        end_from_end: bool,
+    ) -> Option<(usize, usize)> {
+        let lo = match start {
+            None => 0usize,
+            Some(se) => {
+                let v = self.eval_const_int(se)?;
+                if v < 0 {
+                    return None;
+                }
+                let u = usize::try_from(v).ok()?;
+                if start_from_end {
+                    total.checked_sub(u)?
+                } else {
+                    u
+                }
+            }
+        };
+        let hi = match end {
+            None => total,
+            Some(ee) => {
+                let v = self.eval_const_int(ee)?;
+                if v < 0 {
+                    return None;
+                }
+                let u = usize::try_from(v).ok()?;
+                if is_len {
+                    lo.checked_add(u)?
+                } else if end_from_end {
+                    total.checked_sub(u)?.checked_add(1)?
+                } else {
+                    u.checked_add(1)?
+                }
+            }
+        };
+        if lo > total || hi > total || hi < lo {
+            return None;
+        }
+        Some((lo, hi))
+    }
+
     pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<(TypeId, ConstVal)> {
         self.lookup_const_in_scope_with_mod(name).map(|(_, v)| v)
     }
@@ -1892,6 +1921,17 @@ impl Analyzer {
         &self,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
+        self.lookup_const_in_scope_with_mod_rec(name, 0)
+    }
+
+    fn lookup_const_in_scope_with_mod_rec(
+        &self,
+        name: &str,
+        depth: u32,
+    ) -> Option<(String, (TypeId, ConstVal))> {
+        if depth >= 32 {
+            return None;
+        }
         let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
         let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
@@ -1909,7 +1949,8 @@ impl Analyzer {
             {
                 if alias_path.len() == 1 {
                     if alias_path[0] != name
-                        && let Some(res) = self.lookup_const_in_scope_with_mod(&alias_path[0])
+                        && let Some(res) =
+                            self.lookup_const_in_scope_with_mod_rec(&alias_path[0], depth + 1)
                     {
                         return Some(res);
                     }
@@ -2268,8 +2309,13 @@ fn pack_const_bitfield(
     }
     let lo = bf.bit_lo;
     let width = bf.bit_width.min(64);
-    let hi = lo + width;
+    let Some(hi) = lo.checked_add(width) else {
+        return;
+    };
     let start_byte = (lo / 8) as usize;
+    if start_byte >= total_bytes {
+        return;
+    }
     let end_byte = ((hi - 1) / 8) as usize;
     for logical_byte in start_byte..=end_byte {
         if logical_byte >= total_bytes {

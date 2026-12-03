@@ -18,6 +18,18 @@ impl Parser {
     }
 
     fn parse_assign(&mut self) -> Expr {
+        if !self.enter_depth() {
+            return Expr {
+                kind: ExprKind::IntLit(0, crate::c3c::token::IntSuffix::None),
+                span: self.peek().span,
+            };
+        }
+        let res = self.parse_assign_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn parse_assign_inner(&mut self) -> Expr {
         let lhs = self.parse_ternary();
         let op = match self.peek_kind() {
             TokenKind::Eq => Some(AssignOp::Assign),
@@ -343,6 +355,18 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Expr {
+        if !self.enter_depth() {
+            return Expr {
+                kind: ExprKind::IntLit(0, crate::c3c::token::IntSuffix::None),
+                span: self.peek().span,
+            };
+        }
+        let res = self.parse_unary_inner();
+        self.leave_depth();
+        res
+    }
+
+    fn parse_unary_inner(&mut self) -> Expr {
         let start = self.peek().span;
         if self.eat(&TokenKind::Try) {
             let e = self.parse_unary();

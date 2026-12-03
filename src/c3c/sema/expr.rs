@@ -473,9 +473,9 @@ impl Analyzer {
         if inner.ty == to {
             return inner;
         }
-        // Scalar -> SIMD vector broadcast (`(float[<4>])2.0f`)
+        // Scalar -> SIMD vector broadcast (`(float[<4>])2.0f`, `(int128[<2>])(int128)10`)
         if let Some((elem_ty, _)) = self.types.vector_info(to)
-            && !self.types.is_aggregate(inner.ty)
+            && (!self.types.is_aggregate(inner.ty) || self.types.is_int128(inner.ty))
         {
             let s = self.coerce_expr(inner, elem_ty);
             return TypedExpr {
@@ -798,7 +798,7 @@ impl Analyzer {
                 let n = self
                     .macro_va_frames
                     .last()
-                    .map(|(v, _, _)| v.len() as u128)
+                    .map(|f| f.args.len() as u128)
                     .unwrap_or(0);
                 self.check_int_lit(n, IntSuffix::None, expected, span)
             }
@@ -828,17 +828,30 @@ impl Analyzer {
                     };
                 };
                 let idx = idx_i as usize;
-                let res = if let Some(arg) = frame.0.get(idx).cloned() {
-                    let caller_depth = frame.1;
-                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.2.clone());
+                let res = if let Some(arg) = frame.args.get(idx).cloned() {
+                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
                     let top_expr = self.macro_expr_frames.pop();
-                    let popped: Vec<_> = if self.scopes.len() > caller_depth {
-                        self.scopes.split_off(caller_depth)
+                    let popped_scopes: Vec<_> = if self.scopes.len() > frame.caller_scope_depth {
+                        self.scopes.split_off(frame.caller_scope_depth)
                     } else {
                         Vec::new()
                     };
+                    let popped_rets: Vec<_> = if self.macro_ret_stack.len() > frame.caller_ret_depth
+                    {
+                        self.macro_ret_stack.split_off(frame.caller_ret_depth)
+                    } else {
+                        Vec::new()
+                    };
+                    let popped_owners: Vec<_> =
+                        if self.macro_owner_stack.len() > frame.caller_owner_depth {
+                            self.macro_owner_stack.split_off(frame.caller_owner_depth)
+                        } else {
+                            Vec::new()
+                        };
                     let checked = self.check_expr(&arg, expected);
-                    self.scopes.extend(popped);
+                    self.macro_owner_stack.extend(popped_owners);
+                    self.macro_ret_stack.extend(popped_rets);
+                    self.scopes.extend(popped_scopes);
                     if let Some(ef) = top_expr {
                         self.macro_expr_frames.push(ef);
                     }
@@ -847,7 +860,7 @@ impl Analyzer {
                 } else {
                     self.err(
                         span,
-                        format!("$vaarg({idx}) out of bounds (len {})", frame.0.len()),
+                        format!("$vaarg({idx}) out of bounds (len {})", frame.args.len()),
                     );
                     TypedExpr {
                         kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -933,20 +946,33 @@ impl Analyzer {
     }
 
     fn check_ident(&mut self, name: &str, expected: Option<TypeId>, span: Span) -> TypedExpr {
-        if let Some((sub_expr, caller_depth, eval_mod)) = self
+        if let Some(binding) = self
             .macro_expr_frames
             .last()
             .and_then(|frame| frame.get(name))
             .cloned()
         {
             let top_frame = self.macro_expr_frames.pop().unwrap();
-            let saved_mod = core::mem::replace(&mut self.cur_mod, eval_mod);
-            let popped: Vec<_> = if self.scopes.len() > caller_depth {
-                self.scopes.split_off(caller_depth)
+            let saved_mod = core::mem::replace(&mut self.cur_mod, binding.eval_mod);
+            let popped: Vec<_> = if self.scopes.len() > binding.caller_scope_depth {
+                self.scopes.split_off(binding.caller_scope_depth)
             } else {
                 Vec::new()
             };
-            let res = self.check_expr(&sub_expr, expected);
+            let popped_rets: Vec<_> = if self.macro_ret_stack.len() > binding.caller_ret_depth {
+                self.macro_ret_stack.split_off(binding.caller_ret_depth)
+            } else {
+                Vec::new()
+            };
+            let popped_owners: Vec<_> = if self.macro_owner_stack.len() > binding.caller_owner_depth
+            {
+                self.macro_owner_stack.split_off(binding.caller_owner_depth)
+            } else {
+                Vec::new()
+            };
+            let res = self.check_expr(&binding.expr, expected);
+            self.macro_owner_stack.extend(popped_owners);
+            self.macro_ret_stack.extend(popped_rets);
             self.scopes.extend(popped);
             self.cur_mod = saved_mod;
             self.macro_expr_frames.push(top_frame);
@@ -2136,11 +2162,91 @@ impl Analyzer {
             }
             let (elem_ty, len) = match (self.types.vector_info(l.ty), self.types.vector_info(r.ty))
             {
-                (Some((e1, n1)), Some((e2, _))) => (self.common_arith_type(e1, e2), n1),
-                (Some((e, n)), None) | (None, Some((e, n))) => (e, n),
+                (Some((e1, n1)), Some((e2, n2))) => {
+                    if n1 != n2 {
+                        self.err(
+                            span,
+                            format!(
+                                "cannot apply `{op:?}` to vectors of different lengths ({n1} vs {n2})"
+                            ),
+                        );
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                                TypeId::BOOL
+                            } else {
+                                l.ty
+                            },
+                            span,
+                        };
+                    }
+                    (self.common_arith_type(e1, e2), n1)
+                }
+                (Some((e, n)), None) | (None, Some((e, n))) => {
+                    let other_ty = if self.types.is_vector(l.ty) {
+                        r.ty
+                    } else {
+                        l.ty
+                    };
+                    if let Some((_, arr_n)) = self.types.array_info(other_ty) {
+                        if arr_n != n {
+                            self.err(
+                                span,
+                                format!("vector/array length mismatch ({n} vs {arr_n})"),
+                            );
+                            return TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                                ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                                    TypeId::BOOL
+                                } else {
+                                    l.ty
+                                },
+                                span,
+                            };
+                        }
+                    } else if self.types.is_aggregate(other_ty) && !self.types.is_int128(other_ty) {
+                        self.err(
+                            span,
+                            format!(
+                                "cannot apply `{op:?}` to `{}` and `{}`",
+                                self.types.type_name(l.ty),
+                                self.types.type_name(r.ty),
+                            ),
+                        );
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: TypeId::BOOL,
+                            span,
+                        };
+                    }
+                    (e, n)
+                }
                 (None, None) => unreachable!(),
             };
             let vty = self.types.make_vector(elem_ty, len);
+            if self.types.is_float(elem_ty)
+                && matches!(
+                    op,
+                    BinaryOp::BitAnd
+                        | BinaryOp::BitOr
+                        | BinaryOp::BitXor
+                        | BinaryOp::Shl
+                        | BinaryOp::Shr
+                )
+            {
+                self.err(
+                    span,
+                    format!(
+                        "bitwise/shift operator `{op:?}` cannot be applied to floating-point vector `{}`",
+                        self.types.type_name(vty)
+                    ),
+                );
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: vty,
+                    span,
+                };
+            }
             let lv = self.coerce_expr(l, vty);
             let rv = self.coerce_expr(r, vty);
             let res_ty = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
@@ -2238,9 +2344,25 @@ impl Analyzer {
                 && !self.types.is_int128(r.ty)
                 && !self.types.is_vector(r.ty);
             if l_is_agg || r_is_agg {
-                let both_slice = self.types.is_slice(l.ty) && self.types.is_slice(r.ty);
-                let both_arr =
-                    self.types.array_info(l.ty).is_some() && self.types.array_info(r.ty).is_some();
+                let both_slice = if let (Some(le), Some(re)) =
+                    (self.types.slice_elem(l.ty), self.types.slice_elem(r.ty))
+                {
+                    self.types.underlying_repr(le) == self.types.underlying_repr(re)
+                        || le == TypeId::VOID
+                        || re == TypeId::VOID
+                } else {
+                    false
+                };
+                let both_arr = if let (Some((le, ll)), Some((re, rl))) =
+                    (self.types.array_info(l.ty), self.types.array_info(r.ty))
+                {
+                    ll == rl
+                        && (self.types.underlying_repr(le) == self.types.underlying_repr(re)
+                            || self.can_implicitly_convert(re, le)
+                            || self.can_implicitly_convert(le, re))
+                } else {
+                    false
+                };
                 let both_any = (l.ty == TypeId::ANY || self.types.is_interface(l.ty))
                     && (r.ty == TypeId::ANY || self.types.is_interface(r.ty));
                 if !is_eq || !(both_slice || both_arr || both_any) {
@@ -2288,6 +2410,29 @@ impl Analyzer {
         }
 
         let common = self.common_arith_type(l.ty, r.ty);
+        if self.types.is_float(common)
+            && matches!(
+                op,
+                BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            )
+        {
+            self.err(
+                span,
+                format!(
+                    "bitwise/shift operator `{op:?}` cannot be applied to floating-point type `{}`",
+                    self.types.type_name(common)
+                ),
+            );
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Float(0.0)),
+                ty: common,
+                span,
+            };
+        }
         let l = self.coerce_expr(l, common);
         let r = self.coerce_expr(r, common);
         TypedExpr {
@@ -2721,23 +2866,35 @@ impl Analyzer {
 
         // Substitute hygienic `#expr` macro parameter when used directly as call callee (`#fn(args)`).
         if let ExprKind::Ident(ref s) = callee.kind
-            && let Some((subst_callee, caller_depth, eval_mod)) = self
+            && let Some(binding) = self
                 .macro_expr_frames
                 .last()
                 .and_then(|frame| frame.get(s))
                 .cloned()
         {
-            // Evaluate call arguments in the current (macro) scope first, then invoke `#expr`
-            // if it's a method reference `obj.method`, or re-dispatch in caller scope.
             let top_frame = self.macro_expr_frames.pop().unwrap();
-            let saved_mod = core::mem::replace(&mut self.cur_mod, eval_mod);
-            let popped: Vec<_> = if self.scopes.len() > caller_depth {
-                self.scopes.split_off(caller_depth)
+            let saved_mod = core::mem::replace(&mut self.cur_mod, binding.eval_mod);
+            let popped: Vec<_> = if self.scopes.len() > binding.caller_scope_depth {
+                self.scopes.split_off(binding.caller_scope_depth)
             } else {
                 Vec::new()
             };
-            let res = if let ExprKind::Field { ref base, ref name } = subst_callee.kind {
+            let popped_rets: Vec<_> = if self.macro_ret_stack.len() > binding.caller_ret_depth {
+                self.macro_ret_stack.split_off(binding.caller_ret_depth)
+            } else {
+                Vec::new()
+            };
+            let popped_owners: Vec<_> = if self.macro_owner_stack.len() > binding.caller_owner_depth
+            {
+                self.macro_owner_stack.split_off(binding.caller_owner_depth)
+            } else {
+                Vec::new()
+            };
+            let subst_callee = binding.expr;
+            if let ExprKind::Field { ref base, ref name } = subst_callee.kind {
                 let recv = self.check_expr(base, None);
+                self.macro_owner_stack.extend(popped_owners);
+                self.macro_ret_stack.extend(popped_rets);
                 self.scopes.extend(popped);
                 self.cur_mod = saved_mod;
                 self.macro_expr_frames.push(top_frame);
@@ -2755,23 +2912,47 @@ impl Analyzer {
                 } else {
                     self.check_method_call_on_recv(recv, name, args, trailing_body, expected, span)
                 };
+            }
+            // Resolve macro/direct fn/indirect fnptr callee in caller context, then restore
+            // macro context so call arguments evaluate in macro scope.
+            let caller_mac = self.resolve_macro_callee(&subst_callee, span);
+            let caller_fn = if caller_mac.is_none() {
+                self.resolve_fn_callee(&subst_callee, span)
             } else {
-                // Re-resolve callable in caller scope while keeping args evaluated in macro scope.
-                let checked_callee = self.check_expr(&subst_callee, None);
-                self.scopes.extend(popped);
-                self.cur_mod = saved_mod;
-                self.macro_expr_frames.push(top_frame);
-                if matches!(
-                    self.types
-                        .get(self.types.unwrap_distinct(checked_callee.ty))
-                        .kind,
-                    TypeKind::FnPtr { .. }
-                ) {
-                    return self.build_indirect_call(checked_callee, args, span);
-                }
-                self.check_call(&subst_callee, args, trailing_body, expected, span)
+                None
             };
-            return res;
+            let checked_callee = if caller_mac.is_none() && caller_fn.is_none() {
+                Some(self.check_expr(&subst_callee, None))
+            } else {
+                None
+            };
+            self.macro_owner_stack.extend(popped_owners);
+            self.macro_ret_stack.extend(popped_rets);
+            self.scopes.extend(popped);
+            self.cur_mod = saved_mod;
+            self.macro_expr_frames.push(top_frame);
+            if let Some((mmod, mdecl)) = caller_mac {
+                return self.invoke_resolved_macro(
+                    &mmod,
+                    &mdecl,
+                    args,
+                    trailing_body,
+                    expected,
+                    span,
+                );
+            }
+            if let Some(fid) = caller_fn {
+                return self.build_direct_call(fid, None, args, span);
+            }
+            if let Some(cc) = checked_callee
+                && matches!(
+                    self.types.get(self.types.unwrap_distinct(cc.ty)).kind,
+                    TypeKind::FnPtr { .. }
+                )
+            {
+                return self.build_indirect_call(cc, args, span);
+            }
+            return self.check_call(&subst_callee, args, trailing_body, expected, span);
         }
 
         // Builtin `bitcast(expr, TargetType)`, `$reflect(expr)`, `$expand(str)`, and `unreachable()`.
@@ -2785,11 +2966,16 @@ impl Analyzer {
                 };
             }
             if s == "$expand" && args.len() == 1 {
-                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
+                if self.macro_depth >= 32 {
+                    self.err(span, "$expand recursion depth limit exceeded");
+                } else if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
                     && let Ok(src) = core::str::from_utf8(&bytes)
                     && let Ok(parsed) = crate::c3c::parser::parse_expr_snippet(src)
                 {
-                    return self.check_expr(&parsed, expected);
+                    self.macro_depth += 1;
+                    let res = self.check_expr(&parsed, expected);
+                    self.macro_depth -= 1;
+                    return res;
                 }
                 return TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -2883,11 +3069,16 @@ impl Analyzer {
             return self.invoke_resolved_macro(&mmod, &mdecl, args, trailing_body, expected, span);
         }
 
-        // Indirect function-pointer call (including optional `FnPtr?` call lifting)
+        // Indirect function-pointer call (including distinct & optional `FnPtr?` call lifting)
         let cexpr = self.check_expr(callee, None);
         if self.types.is_optional(cexpr.ty)
             && matches!(
-                self.types.get(self.types.unwrap_optional(cexpr.ty)).kind,
+                self.types
+                    .get(
+                        self.types
+                            .unwrap_distinct(self.types.unwrap_optional(cexpr.ty))
+                    )
+                    .kind,
                 TypeKind::FnPtr { .. }
             )
         {
@@ -2895,7 +3086,10 @@ impl Analyzer {
                 this.build_indirect_call(fn_expr, args, span)
             });
         }
-        if matches!(self.types.get(cexpr.ty).kind, TypeKind::FnPtr { .. }) {
+        if matches!(
+            self.types.get(self.types.unwrap_distinct(cexpr.ty)).kind,
+            TypeKind::FnPtr { .. }
+        ) {
             return self.build_indirect_call(cexpr, args, span);
         }
 
@@ -3468,7 +3662,9 @@ impl Analyzer {
                 } else {
                     None
                 };
+                let saved_scopes = core::mem::take(&mut self.scopes);
                 let ce = self.check_expr(def_expr, Some(sig.params[i].ty));
+                self.scopes = saved_scopes;
                 if let Some(pm) = prev_mod {
                     self.cur_mod = pm;
                 }
@@ -4008,7 +4204,7 @@ impl Analyzer {
         let caller_mod = self.cur_mod.clone();
         let saved_ct_vars = self.ct_var_env.clone();
         let saved_ct_types = self.ct_type_env.clone();
-        let mut expr_frame: BTreeMap<String, (Expr, usize, String)> = BTreeMap::new();
+        let mut expr_frame: BTreeMap<String, super::MacroExprBinding> = BTreeMap::new();
         let mut pending_bindings: Vec<(String, TypeId, TypedExpr)> = Vec::new();
         let mut lifted_opts: Vec<(crate::c3c::hir::LocalId, TypeId, TypedExpr)> = Vec::new();
         let mut new_ct_types: Vec<(String, TypeId)> = Vec::new();
@@ -4023,12 +4219,24 @@ impl Analyzer {
                     arg_i += 1;
                     expr_frame.insert(
                         mp.name.clone(),
-                        (a.value.clone(), caller_scope_depth, caller_mod.clone()),
+                        super::MacroExprBinding {
+                            expr: a.value.clone(),
+                            caller_scope_depth,
+                            caller_ret_depth: caller_macro_ret_depth,
+                            caller_owner_depth,
+                            eval_mod: caller_mod.clone(),
+                        },
                     );
                 } else if let Some(ref def) = mp.default {
                     expr_frame.insert(
                         mp.name.clone(),
-                        (def.clone(), caller_scope_depth, String::from(owner.0)),
+                        super::MacroExprBinding {
+                            expr: def.clone(),
+                            caller_scope_depth: 0,
+                            caller_ret_depth: caller_macro_ret_depth,
+                            caller_owner_depth,
+                            eval_mod: String::from(owner.0),
+                        },
                     );
                 }
                 continue;
@@ -4096,7 +4304,9 @@ impl Analyzer {
             } else if let Some(ref def) = mp.default {
                 let pty = resolve_param_ty(self);
                 let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+                let saved_scopes = core::mem::take(&mut self.scopes);
                 let de = self.check_expr(def, pty);
+                self.scopes = saved_scopes;
                 self.cur_mod = prev;
                 de
             } else {
@@ -4147,8 +4357,13 @@ impl Analyzer {
         self.macro_expr_frames.push(expr_frame);
         let pushed_va = if mdecl.is_variadic || arg_i < args.len() {
             let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
-            self.macro_va_frames
-                .push((va_exprs, caller_scope_depth, caller_mod.clone()));
+            self.macro_va_frames.push(super::MacroVaFrame {
+                args: va_exprs,
+                caller_scope_depth,
+                caller_ret_depth: caller_macro_ret_depth,
+                caller_owner_depth,
+                caller_mod: caller_mod.clone(),
+            });
             true
         } else {
             false
@@ -4367,7 +4582,7 @@ impl Analyzer {
             let n = self
                 .macro_va_frames
                 .last()
-                .map(|(v, _, _)| v.len() as u128)
+                .map(|f| f.args.len() as u128)
                 .unwrap_or(0);
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Uint(n)),
@@ -4805,9 +5020,19 @@ impl Analyzer {
 
         if let Some(elem) = self.types.slice_elem(oty) {
             let pty = self.types.make_ptr(elem);
+            let mut setup = Vec::new();
+            let slice_obj = if from_end
+                && !matches!(obj.kind, TypedExprKind::Local(_) | TypedExprKind::Global(_))
+            {
+                let (init_s, tmp_ref) = self.alloc_temp_storage("__idx_sl", oty, obj, false, span);
+                setup.push(init_s);
+                tmp_ref
+            } else {
+                obj
+            };
             let final_idx = if from_end {
                 let len = TypedExpr {
-                    kind: TypedExprKind::SliceLen(Box::new(obj.clone())),
+                    kind: TypedExprKind::SliceLen(Box::new(slice_obj.clone())),
                     ty: TypeId::ISZ,
                     span,
                 };
@@ -4824,12 +5049,12 @@ impl Analyzer {
                 idx
             };
             let ptr = TypedExpr {
-                kind: TypedExprKind::SlicePtr(Box::new(obj)),
+                kind: TypedExprKind::SlicePtr(Box::new(slice_obj)),
                 ty: pty,
                 span,
             };
             let esz = self.types.size_of(elem);
-            return TypedExpr {
+            let indexed = TypedExpr {
                 kind: TypedExprKind::Index {
                     base: Box::new(ptr),
                     index: Box::new(final_idx),
@@ -4838,6 +5063,18 @@ impl Analyzer {
                 },
                 ty: elem,
                 span,
+            };
+            return if setup.is_empty() {
+                indexed
+            } else {
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: setup,
+                        value: Some(Box::new(indexed)),
+                    },
+                    ty: elem,
+                    span,
+                }
             };
         }
         if let Some((elem, len)) = self.types.array_info(oty) {
@@ -4981,16 +5218,41 @@ impl Analyzer {
     ) -> TypedExpr {
         let mut init_setup: Vec<TypedStmt> = Vec::new();
         let obj = if let ExprKind::InitList(ref elems) = base.kind {
-            let elem_ty = expected
-                .and_then(|t| self.types.slice_elem(t))
-                .unwrap_or_else(|| {
-                    elems
+            let (arr_ty, arr_lit) =
+                if let Some(elem_ty) = expected.and_then(|t| self.types.slice_elem(t)) {
+                    let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
+                    let arr_lit = self.check_init_list(elems, arr_ty, base.span);
+                    (arr_ty, arr_lit)
+                } else if elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+                    && !elems.is_empty()
+                {
+                    // Check each element once so side effects in `elems[0]` are never duplicated.
+                    let first = self.check_expr(&elems[0].value, None);
+                    let elem_ty = first.ty;
+                    let mut checked = Vec::with_capacity(elems.len());
+                    checked.push(first);
+                    for el in &elems[1..] {
+                        let e = self.check_expr(&el.value, Some(elem_ty));
+                        checked.push(self.coerce_expr(e, elem_ty));
+                    }
+                    let arr_ty = self.types.make_array(elem_ty, checked.len() as u64);
+                    (
+                        arr_ty,
+                        TypedExpr {
+                            kind: TypedExprKind::ArrayLit(checked),
+                            ty: arr_ty,
+                            span: base.span,
+                        },
+                    )
+                } else {
+                    let elem_ty = elems
                         .first()
                         .map(|e| self.check_expr(&e.value, None).ty)
-                        .unwrap_or(TypeId::INT)
-                });
-            let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
-            let arr_lit = self.check_init_list(elems, arr_ty, base.span);
+                        .unwrap_or(TypeId::INT);
+                    let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
+                    let arr_lit = self.check_init_list(elems, arr_ty, base.span);
+                    (arr_ty, arr_lit)
+                };
             let (init_stmt, tmp_ref) =
                 self.alloc_temp_storage("__slice_tmp_arr", arr_ty, arr_lit, true, base.span);
             init_setup.push(init_stmt);
@@ -5000,16 +5262,25 @@ impl Analyzer {
         };
         let oty = obj.ty;
         let (elem, base_ptr, total_len) = if let Some(elem) = self.types.slice_elem(oty) {
+            let slice_obj =
+                if matches!(obj.kind, TypedExprKind::Local(_) | TypedExprKind::Global(_)) {
+                    obj
+                } else {
+                    let (init_s, tmp_ref) =
+                        self.alloc_temp_storage("__sl_base", oty, obj, false, base.span);
+                    init_setup.push(init_s);
+                    tmp_ref
+                };
             let pty = self.types.make_ptr(elem);
             (
                 elem,
                 TypedExpr {
-                    kind: TypedExprKind::SlicePtr(Box::new(obj.clone())),
+                    kind: TypedExprKind::SlicePtr(Box::new(slice_obj.clone())),
                     ty: pty,
                     span,
                 },
                 TypedExpr {
-                    kind: TypedExprKind::SliceLen(Box::new(obj)),
+                    kind: TypedExprKind::SliceLen(Box::new(slice_obj)),
                     ty: TypeId::USZ,
                     span,
                 },
@@ -5284,7 +5555,7 @@ impl Analyzer {
         let len = self
             .macro_va_frames
             .last()
-            .map(|(v, _, _)| v.len())
+            .map(|f| f.args.len())
             .unwrap_or(0);
         if self.macro_va_frames.is_empty() {
             self.err(span, "$vasplat used outside a variadic macro");
@@ -6000,6 +6271,13 @@ impl Analyzer {
     }
 
     fn resolve_fn_callee(&mut self, callee: &Expr, span: Span) -> Option<FnId> {
+        self.resolve_fn_callee_rec(callee, span, 0)
+    }
+
+    fn resolve_fn_callee_rec(&mut self, callee: &Expr, span: Span, depth: u32) -> Option<FnId> {
+        if depth >= 32 {
+            return None;
+        }
         match &callee.kind {
             ExprKind::Ident(name) => {
                 if self.lookup_scope(name).is_some() {
@@ -6013,7 +6291,7 @@ impl Analyzer {
                         },
                         span,
                     };
-                    if let Some(fid) = self.resolve_fn_callee(&fake, span) {
+                    if let Some(fid) = self.resolve_fn_callee_rec(&fake, span, depth + 1) {
                         return Some(fid);
                     }
                 }
@@ -6084,7 +6362,7 @@ impl Analyzer {
                             },
                             span,
                         };
-                        if let Some(fid) = self.resolve_fn_callee(&fake, span) {
+                        if let Some(fid) = self.resolve_fn_callee_rec(&fake, span, depth + 1) {
                             return Some(fid);
                         }
                     }
@@ -6169,6 +6447,18 @@ impl Analyzer {
         callee: &Expr,
         span: Span,
     ) -> Option<(String, MacroDecl)> {
+        self.resolve_macro_callee_rec(callee, span, 0)
+    }
+
+    fn resolve_macro_callee_rec(
+        &mut self,
+        callee: &Expr,
+        span: Span,
+        depth: u32,
+    ) -> Option<(String, MacroDecl)> {
+        if depth >= 32 {
+            return None;
+        }
         match &callee.kind {
             ExprKind::Ident(name) => {
                 let mut fallback: Option<(String, MacroDecl)> = None;
@@ -6203,7 +6493,7 @@ impl Analyzer {
                         },
                         span,
                     };
-                    if let Some(res) = self.resolve_macro_callee(&fake, span) {
+                    if let Some(res) = self.resolve_macro_callee_rec(&fake, span, depth + 1) {
                         return Some(res);
                     }
                 }
@@ -6307,7 +6597,7 @@ impl Analyzer {
                             },
                             span,
                         };
-                        return self.resolve_macro_callee(&fake, span);
+                        return self.resolve_macro_callee_rec(&fake, span, depth + 1);
                     }
                     return fallback;
                 }
@@ -6322,6 +6612,13 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_fn_in_scope_with_mod(&self, name: &str) -> Option<(String, FnId)> {
+        self.lookup_fn_in_scope_with_mod_rec(name, 0)
+    }
+
+    fn lookup_fn_in_scope_with_mod_rec(&self, name: &str, depth: u32) -> Option<(String, FnId)> {
+        if depth >= 32 {
+            return None;
+        }
         let mut fallback: Option<(String, FnId)> = None;
         let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
@@ -6339,7 +6636,7 @@ impl Analyzer {
             {
                 if alias_path.len() == 1 {
                     if alias_path[0] != name {
-                        return self.lookup_fn_in_scope_with_mod(&alias_path[0]);
+                        return self.lookup_fn_in_scope_with_mod_rec(&alias_path[0], depth + 1);
                     }
                 } else {
                     let p = alias_path[..alias_path.len() - 1].join("::");
@@ -6422,6 +6719,17 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_global_in_scope_with_mod(&self, name: &str) -> Option<(String, GlobalId)> {
+        self.lookup_global_in_scope_with_mod_rec(name, 0)
+    }
+
+    fn lookup_global_in_scope_with_mod_rec(
+        &self,
+        name: &str,
+        depth: u32,
+    ) -> Option<(String, GlobalId)> {
+        if depth >= 32 {
+            return None;
+        }
         let mut fallback: Option<(String, GlobalId)> = None;
         let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
@@ -6439,15 +6747,18 @@ impl Analyzer {
             {
                 if alias_path.len() == 1 {
                     if alias_path[0] != name
-                        && let Some(res) = self.lookup_global_in_scope_with_mod(&alias_path[0])
+                        && let Some(res) =
+                            self.lookup_global_in_scope_with_mod_rec(&alias_path[0], depth + 1)
                     {
                         return Some(res);
                     }
                 } else {
                     let p = alias_path[..alias_path.len() - 1].join("::");
-                    if let Some(res) =
-                        self.lookup_global_qualified_with_mod(&p, alias_path.last().unwrap())
-                    {
+                    if let Some(res) = self.lookup_global_qualified_with_mod_rec(
+                        &p,
+                        alias_path.last().unwrap(),
+                        depth + 1,
+                    ) {
                         return Some(res);
                     }
                 }
@@ -6489,6 +6800,18 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<(String, GlobalId)> {
+        self.lookup_global_qualified_with_mod_rec(prefix, name, 0)
+    }
+
+    fn lookup_global_qualified_with_mod_rec(
+        &self,
+        prefix: &str,
+        name: &str,
+        depth: u32,
+    ) -> Option<(String, GlobalId)> {
+        if depth >= 32 {
+            return None;
+        }
         if let Some(m) = self.modules.get(prefix) {
             if let Some(&gid) = m.globals.get(name) {
                 return Some((String::from(prefix), gid));
@@ -6502,9 +6825,11 @@ impl Analyzer {
                     }
                 } else {
                     let p = alias_path[..alias_path.len() - 1].join("::");
-                    if let Some(res) =
-                        self.lookup_global_qualified_with_mod(&p, alias_path.last().unwrap())
-                    {
+                    if let Some(res) = self.lookup_global_qualified_with_mod_rec(
+                        &p,
+                        alias_path.last().unwrap(),
+                        depth + 1,
+                    ) {
                         return Some(res);
                     }
                 }
@@ -6760,7 +7085,7 @@ impl Analyzer {
         };
         let dst_elem = TypedExpr {
             kind: TypedExprKind::Index {
-                base: Box::new(dst_ptr),
+                base: Box::new(dst_ptr.clone()),
                 index: Box::new(idx_ref.clone()),
                 elem_size: esz,
                 bound: None,
@@ -6769,15 +7094,35 @@ impl Analyzer {
             span,
         };
 
-        let is_src_seq = self.types.is_slice(rv.ty)
-            || self.types.array_info(rv.ty).is_some()
-            || self.types.vector_info(rv.ty).is_some()
-            || self
-                .types
-                .ptr_elem(rv.ty)
-                .is_some_and(|p| self.types.array_info(p).is_some());
+        let src_elem_opt = self
+            .types
+            .slice_elem(rv.ty)
+            .or_else(|| self.types.array_info(rv.ty).map(|(e, _)| e))
+            .or_else(|| self.types.vector_info(rv.ty).map(|(e, _)| e))
+            .or_else(|| {
+                self.types
+                    .ptr_elem(rv.ty)
+                    .and_then(|p| self.types.array_info(p).map(|(e, _)| e))
+            });
 
-        let (loop_limit, rhs_elem) = if is_src_seq {
+        if let Some(src_elem) = src_elem_opt {
+            let same_repr = self.types.underlying_repr(src_elem)
+                == self.types.underlying_repr(elem_ty)
+                && self.types.size_of(src_elem) == esz;
+            if !same_repr && !self.can_implicitly_convert(src_elem, elem_ty) {
+                self.err(
+                    span,
+                    format!(
+                        "cannot assign `{}` to slice `{}`",
+                        self.types.type_name(rv.ty),
+                        self.types.type_name(dst_ty)
+                    ),
+                );
+                return dst;
+            }
+            let src_slice_ty = self.types.make_slice(src_elem);
+            let src_ptr_ty = self.types.make_ptr(src_elem);
+            let src_esz = self.types.size_of(src_elem);
             let src_slice = if self.types.is_slice(rv.ty) {
                 rv
             } else if let Some((_, n)) = self
@@ -6803,7 +7148,7 @@ impl Analyzer {
                                 ty: rv_ty,
                                 span,
                             })),
-                            ty: ptr_ty,
+                            ty: src_ptr_ty,
                             span,
                         }),
                         len: Box::new(TypedExpr {
@@ -6812,13 +7157,13 @@ impl Analyzer {
                             span,
                         }),
                     },
-                    ty: dst_ty,
+                    ty: src_slice_ty,
                     span,
                 }
             } else {
-                self.coerce_expr(rv, dst_ty)
+                self.coerce_expr(rv, src_slice_ty)
             };
-            let src_lid = self.alloc_local(String::from("__sl_src"), dst_ty, false);
+            let src_lid = self.alloc_local(String::from("__sl_src"), src_slice_ty, false);
             stmts.push(TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: src_lid,
@@ -6827,9 +7172,18 @@ impl Analyzer {
                 },
                 span,
             });
+            // Canonical C3 evaluates RHS before LHS slice expression.
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: dst_lid,
+                    init: Some(dst),
+                    zero_init: false,
+                },
+                span,
+            });
             let src_ref = TypedExpr {
                 kind: TypedExprKind::Local(src_lid),
-                ty: dst_ty,
+                ty: src_slice_ty,
                 span,
             };
             let src_len = TypedExpr {
@@ -6854,40 +7208,173 @@ impl Analyzer {
                 ty: TypeId::USZ,
                 span,
             };
-            let src_elem = TypedExpr {
-                kind: TypedExprKind::Index {
-                    base: Box::new(TypedExpr {
-                        kind: TypedExprKind::SlicePtr(Box::new(src_ref)),
-                        ty: ptr_ty,
-                        span,
-                    }),
-                    index: Box::new(idx_ref.clone()),
-                    elem_size: esz,
-                    bound: None,
-                },
-                ty: elem_ty,
-                span,
-            };
-            (limit, src_elem)
-        } else {
-            let fill = self.coerce_expr(rv, elem_ty);
-            let val_lid = self.alloc_local(String::from("__sl_fill"), elem_ty, false);
+            let lim_lid = self.alloc_local(String::from("__sl_n"), TypeId::USZ, false);
             stmts.push(TypedStmt {
                 kind: TypedStmtKind::VarInit {
-                    local: val_lid,
-                    init: Some(fill),
+                    local: lim_lid,
+                    init: Some(limit),
                     zero_init: false,
                 },
                 span,
             });
-            (
-                dst_len,
-                TypedExpr {
-                    kind: TypedExprKind::Local(val_lid),
-                    ty: elem_ty,
+            let lim_ref = TypedExpr {
+                kind: TypedExprKind::Local(lim_lid),
+                ty: TypeId::USZ,
+                span,
+            };
+            if same_repr {
+                // Overlap-safe byte copy (`arr[1..3] = arr[0..2]`): guard `n > 0` before memmove.
+                let byte_len = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Mul,
+                        lhs: Box::new(lim_ref.clone()),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(esz))),
+                            ty: TypeId::USZ,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::USZ,
                     span,
+                };
+                let src_ptr = TypedExpr {
+                    kind: TypedExprKind::SlicePtr(Box::new(src_ref)),
+                    ty: src_ptr_ty,
+                    span,
+                };
+                let mv = TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::Memmove,
+                        args: alloc::vec![
+                            self.coerce_expr(dst_ptr, TypeId::VOID_PTR),
+                            self.coerce_expr(src_ptr, TypeId::VOID_PTR),
+                            byte_len,
+                        ],
+                    },
+                    ty: TypeId::VOID_PTR,
+                    span,
+                };
+                stmts.push(TypedStmt {
+                    kind: TypedStmtKind::If {
+                        label_id: None,
+                        cond: TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Gt,
+                                lhs: Box::new(lim_ref),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                                    ty: TypeId::USZ,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::BOOL,
+                            span,
+                        },
+                        then_br: Box::new(TypedStmt {
+                            kind: TypedStmtKind::Expr(mv),
+                            span,
+                        }),
+                        else_br: None,
+                    },
+                    span,
+                });
+                return TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(dst_ref)),
+                    },
+                    ty: dst_ty,
+                    span,
+                };
+            }
+            let src_elem_expr = TypedExpr {
+                kind: TypedExprKind::Index {
+                    base: Box::new(TypedExpr {
+                        kind: TypedExprKind::SlicePtr(Box::new(src_ref)),
+                        ty: src_ptr_ty,
+                        span,
+                    }),
+                    index: Box::new(idx_ref.clone()),
+                    elem_size: src_esz,
+                    bound: None,
                 },
-            )
+                ty: src_elem,
+                span,
+            };
+            let coerced_elem = self.coerce_expr(src_elem_expr, elem_ty);
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: idx_lid,
+                    init: Some(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                        ty: TypeId::USZ,
+                        span,
+                    }),
+                    zero_init: false,
+                },
+                span,
+            });
+            let loop_lbl = self.alloc_label();
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::Loop {
+                    label_id: loop_lbl,
+                    cond: Some(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Lt,
+                            lhs: Box::new(idx_ref.clone()),
+                            rhs: Box::new(lim_ref),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    }),
+                    step: Some(TypedExpr {
+                        kind: TypedExprKind::IncDec {
+                            target: Box::new(idx_ref),
+                            delta: 1,
+                            is_post: false,
+                        },
+                        ty: TypeId::USZ,
+                        span,
+                    }),
+                    body: Box::new(TypedStmt {
+                        kind: TypedStmtKind::Expr(TypedExpr {
+                            kind: TypedExprKind::Assign {
+                                lhs: Box::new(dst_elem),
+                                rhs: Box::new(coerced_elem),
+                            },
+                            ty: elem_ty,
+                            span,
+                        }),
+                        span,
+                    }),
+                },
+                span,
+            });
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts,
+                    value: Some(Box::new(dst_ref)),
+                },
+                ty: dst_ty,
+                span,
+            };
+        }
+
+        let fill = self.coerce_expr(rv, elem_ty);
+        let val_lid = self.alloc_local(String::from("__sl_fill"), elem_ty, false);
+        stmts.push(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: val_lid,
+                init: Some(fill),
+                zero_init: false,
+            },
+            span,
+        });
+        let loop_limit = dst_len;
+        let rhs_elem = TypedExpr {
+            kind: TypedExprKind::Local(val_lid),
+            ty: elem_ty,
+            span,
         };
 
         stmts.push(TypedStmt {
@@ -6971,7 +7458,8 @@ impl Analyzer {
     }
 
     fn build_indirect_call(&mut self, cexpr: TypedExpr, args: &[CallArg], span: Span) -> TypedExpr {
-        if let TypeKind::FnPtr { ret, params, .. } = self.types.get(cexpr.ty).kind.clone() {
+        let base_ty = self.types.unwrap_distinct(cexpr.ty);
+        if let TypeKind::FnPtr { ret, params, .. } = self.types.get(base_ty).kind.clone() {
             let mut targs = Vec::new();
             for (i, a) in args.iter().enumerate() {
                 let pt = params.get(i).copied();

@@ -58,10 +58,17 @@ pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C
     }
 }
 
+#[cfg(debug_assertions)]
+const MAX_PARSE_DEPTH: u32 = 64;
+#[cfg(not(debug_assertions))]
+const MAX_PARSE_DEPTH: u32 = 256;
+
 pub(crate) struct Parser {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) errors: Vec<C3Error>,
+    pub(crate) depth: u32,
+    pub(crate) depth_exceeded: bool,
 }
 
 impl Parser {
@@ -70,7 +77,25 @@ impl Parser {
             tokens,
             pos: 0,
             errors: Vec::new(),
+            depth: 0,
+            depth_exceeded: false,
         }
+    }
+
+    pub(crate) fn enter_depth(&mut self) -> bool {
+        if self.depth >= MAX_PARSE_DEPTH || self.depth_exceeded {
+            if !self.depth_exceeded {
+                self.depth_exceeded = true;
+                self.err(self.peek().span, "nesting depth limit exceeded");
+            }
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    pub(crate) fn leave_depth(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     pub(crate) fn peek(&self) -> &Token {

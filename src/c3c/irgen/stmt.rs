@@ -200,7 +200,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         if let (Some(disp), Some(slot), Some(sty)) =
                             (t.dispatch_bb, t.scrut_slot, t.scrut_ty)
                         {
-                            if self.m.typed.types.is_slice(sty) {
+                            if self.m.typed.types.is_aggregate(sty) {
                                 let dst = self.b.local_addr(slot);
                                 self.emit_store_expr_to_addr(te, dst, sty);
                                 if self.terminated {

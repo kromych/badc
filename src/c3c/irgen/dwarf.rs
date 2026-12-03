@@ -216,22 +216,35 @@ impl DwarfBuilder {
     }
 
     pub(crate) fn type_tag(&self, types: &TypeTable, tid: TypeId) -> i64 {
+        self.type_tag_rec(types, tid, 0)
+    }
+
+    fn type_tag_rec(&self, types: &TypeTable, tid: TypeId, rec: u32) -> i64 {
+        if rec >= 32 {
+            return (Ty::Char as i64) | VOID_BIT;
+        }
         let base = types.unwrap_distinct(tid);
         if let Some(&sid) = self.type_to_struct_id.get(&base) {
             return STRUCT_BASE + (sid as i64) * STRUCT_STRIDE;
         }
         match &types.get(base).kind {
-            TypeKind::Ptr(inner) => self.ptr_tag(types, *inner, 1),
+            TypeKind::Ptr(inner) => self.ptr_tag_rec(types, *inner, 1, rec + 1),
             TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => {
-                self.type_tag(types, *elem)
+                self.type_tag_rec(types, *elem, rec + 1)
             }
             TypeKind::FnPtr { .. } => ((Ty::Char as i64) | VOID_BIT) + Ty::Ptr as i64,
             _ => scalar_tag_for(types, base),
         }
     }
 
-    fn ptr_tag(&self, types: &TypeTable, mut cur: TypeId, mut depth: i64) -> i64 {
-        loop {
+    fn ptr_tag(&self, types: &TypeTable, cur: TypeId, depth: i64) -> i64 {
+        self.ptr_tag_rec(types, cur, depth, 0)
+    }
+
+    fn ptr_tag_rec(&self, types: &TypeTable, mut cur: TypeId, mut depth: i64, rec: u32) -> i64 {
+        let mut steps = 0u32;
+        while steps < 64 {
+            steps += 1;
             cur = types.unwrap_distinct(cur);
             if let TypeKind::Ptr(next) = types.get(cur).kind {
                 cur = next;
@@ -246,7 +259,7 @@ impl DwarfBuilder {
         } else if let TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } =
             types.get(cur).kind
         {
-            self.type_tag(types, elem)
+            self.type_tag_rec(types, elem, rec + 1)
         } else {
             scalar_tag_for(types, cur)
         };
@@ -260,9 +273,12 @@ impl DwarfBuilder {
     ) -> (i64, i64, i64, Vec<i64>) {
         let mut dims = Vec::new();
         let mut cur = types.unwrap_distinct(tid);
-        while let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
-            types.get(cur).kind
+        let mut steps = 0u32;
+        while steps < 64
+            && let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
+                types.get(cur).kind
         {
+            steps += 1;
             dims.push(len as i64);
             cur = types.unwrap_distinct(elem);
         }

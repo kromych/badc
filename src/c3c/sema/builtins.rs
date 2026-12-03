@@ -1370,9 +1370,16 @@ impl Analyzer {
         let b = self.check_expr(&args[1], None);
         let (elem, alen) = self.types.vector_info(a.ty)?;
         let (_, blen) = self.types.vector_info(b.ty)?;
-        let m = self.eval_const_int(&args[2]).unwrap_or(1).max(1) as u64;
-        let k = self.eval_const_int(&args[3]).unwrap_or(1).max(1) as u64;
-        let n = self.eval_const_int(&args[4]).unwrap_or(1).max(1) as u64;
+        if alen == 0 || blen == 0 {
+            return None;
+        }
+        let m = self.eval_const_int(&args[2]).unwrap_or(1).clamp(1, 1024) as u64;
+        let k = self.eval_const_int(&args[3]).unwrap_or(1).clamp(1, 1024) as u64;
+        let n = self.eval_const_int(&args[4]).unwrap_or(1).clamp(1, 1024) as u64;
+        if m.saturating_mul(n) > 4096 {
+            self.err(span, "matrix_mul output exceeds maximum vector size");
+            return None;
+        }
         let aty = a.ty;
         let bty = b.ty;
         let alid = self.alloc_local(String::from("__mm_a"), aty, false);

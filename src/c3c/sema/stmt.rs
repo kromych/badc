@@ -175,7 +175,6 @@ impl Analyzer {
         let mut out = Vec::new();
         for s in stmts {
             let ts = self.check_stmt(s);
-            self.apply_post_stmt_narrowing(s, &ts);
             out.push(ts);
         }
         // Drop narrowings introduced inside this block, but keep invalidations
@@ -183,31 +182,6 @@ impl Analyzer {
         self.unwrapped_opt_locals
             .retain(|k, _| saved_unwrapped.contains_key(k));
         out
-    }
-
-    fn apply_post_stmt_narrowing(&mut self, ast_stmt: &Stmt, typed_stmt: &TypedStmt) {
-        let StmtKind::If { cond, .. } = &ast_stmt.kind else {
-            return;
-        };
-        let TypedStmtKind::If {
-            label_id,
-            then_br,
-            else_br,
-            ..
-        } = &typed_stmt.kind
-        else {
-            return;
-        };
-        if let Some((lid, inner)) = self.catch_target_opt_local(cond)
-            && self.stmt_always_exits(then_br, *label_id)
-        {
-            self.unwrapped_opt_locals.insert(lid, inner);
-        } else if let Some((lid, inner)) = self.try_target_opt_local(cond)
-            && let Some(eb) = else_br
-            && self.stmt_always_exits(eb, *label_id)
-        {
-            self.unwrapped_opt_locals.insert(lid, inner);
-        }
     }
 
     fn catch_target_opt_local(&self, cond: &IfCond) -> Option<(LocalId, TypeId)> {
@@ -309,11 +283,16 @@ impl Analyzer {
                     && cname == "$expand"
                     && args.len() == 1
                 {
-                    if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
+                    if self.macro_depth >= 32 {
+                        self.err(span, "$expand recursion depth limit exceeded");
+                    } else if let Some(ConstVal::String(bytes)) =
+                        self.eval_const_expr(&args[0].value)
                         && let Ok(src) = core::str::from_utf8(&bytes)
                         && let Ok(parsed) = crate::c3c::parser::parse_stmts_snippet(src)
                     {
+                        self.macro_depth += 1;
                         let checked = self.check_stmt_list(&parsed);
+                        self.macro_depth -= 1;
                         return TypedStmt {
                             kind: TypedStmtKind::Block(checked),
                             span,
@@ -1320,15 +1299,27 @@ impl Analyzer {
         }
         let else_s = else_br.map(|eb| Box::new(self.check_stmt(eb)));
         let after_else = self.unwrapped_opt_locals.clone();
+        let then_exits = self.stmt_always_exits(&then_s, label_id);
+        let else_exits = else_s
+            .as_deref()
+            .is_some_and(|eb| self.stmt_always_exits(eb, label_id));
         let mut merged = before_if;
-        if !self.stmt_always_exits(&then_s, label_id) {
+        if !then_exits {
             merged.retain(|k, _| after_then.contains_key(k));
         }
-        if !else_s
-            .as_deref()
-            .is_some_and(|eb| self.stmt_always_exits(eb, label_id))
-        {
+        if !else_exits {
             merged.retain(|k, _| after_else.contains_key(k));
+        }
+        if let Some((lid, inner)) = catch_narrow
+            && then_exits
+            && (else_s.is_none() || after_else.contains_key(&lid))
+        {
+            merged.insert(lid, inner);
+        } else if let Some((lid, inner)) = try_narrow
+            && else_exits
+            && after_then.contains_key(&lid)
+        {
+            merged.insert(lid, inner);
         }
         self.unwrapped_opt_locals = merged;
         if label_id.is_some() {
@@ -2291,6 +2282,9 @@ fn patch_macro_ret_stmt(
             }
         }
         TypedStmtKind::Defer { body, .. } => patch_macro_ret_stmt(body, lid, new_ty, types),
+        TypedStmtKind::Return(Some(e)) | TypedStmtKind::Assert { cond: e, .. } => {
+            patch_macro_ret_expr(e, lid, new_ty, types);
+        }
         _ => {}
     }
 }
@@ -2302,6 +2296,9 @@ fn patch_macro_ret_expr(
     types: &crate::c3c::types::TypeTable,
 ) {
     match &mut expr.kind {
+        TypedExprKind::Local(l) if *l == lid => {
+            expr.ty = new_ty;
+        }
         TypedExprKind::Assign { lhs, rhs } => {
             if matches!(lhs.kind, TypedExprKind::Local(l) if l == lid) && lhs.ty != new_ty {
                 lhs.ty = new_ty;
@@ -2332,6 +2329,37 @@ fn patch_macro_ret_expr(
             patch_macro_ret_stmts(stmts, lid, new_ty, types);
             if let Some(v) = value {
                 patch_macro_ret_expr(v, lid, new_ty, types);
+            }
+        }
+        TypedExprKind::OptionalFault(sub)
+        | TypedExprKind::OptionalVal(sub)
+        | TypedExprKind::OptionalOk(sub)
+        | TypedExprKind::OptionalErr(sub)
+        | TypedExprKind::Rethrow(sub)
+        | TypedExprKind::ForceUnwrap(sub)
+        | TypedExprKind::Deref(sub)
+        | TypedExprKind::AddrOf(sub)
+        | TypedExprKind::Bitcast(sub)
+        | TypedExprKind::Unary { expr: sub, .. }
+        | TypedExprKind::Cast { expr: sub, .. } => {
+            patch_macro_ret_expr(sub, lid, new_ty, types);
+        }
+        TypedExprKind::Binary { lhs, rhs, .. } | TypedExprKind::OptionalOr { lhs, rhs } => {
+            patch_macro_ret_expr(lhs, lid, new_ty, types);
+            patch_macro_ret_expr(rhs, lid, new_ty, types);
+        }
+        TypedExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            patch_macro_ret_expr(cond, lid, new_ty, types);
+            patch_macro_ret_expr(then_expr, lid, new_ty, types);
+            patch_macro_ret_expr(else_expr, lid, new_ty, types);
+        }
+        TypedExprKind::Call { args, .. } | TypedExprKind::Builtin { args, .. } => {
+            for a in args {
+                patch_macro_ret_expr(a, lid, new_ty, types);
             }
         }
         _ => {}

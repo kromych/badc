@@ -978,6 +978,7 @@ impl Parser {
         } else {
             // Could be `alias Path = cond ? TypeA : TypeB;` or `alias foo = mod::bar{Args};`
             let saved = self.pos;
+            let saved_errs = self.errors.len();
             let (path, _) = self.parse_path();
             let mut generic_args = Vec::new();
             if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
@@ -991,6 +992,7 @@ impl Parser {
             } else {
                 // Rewind and parse conditional type expression `cond ? TypeA : TypeB`.
                 self.pos = saved;
+                self.errors.truncate(saved_errs);
                 let cond = self.parse_log_or();
                 if self.eat(&TokenKind::Question) || self.eat(&TokenKind::CtTernary) {
                     let then_ty = self.parse_type();

@@ -448,9 +448,7 @@ impl Analyzer {
 
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
         let packed = has_attr(&decl.attrs, "packed");
-        let explicit_align = self
-            .eval_attr_int(&decl.attrs, "align")
-            .map(|n| n.max(1) as u64);
+        let explicit_align = self.eval_align_attr(&decl.attrs, decl.span);
         let (fields, size, mut align) =
             self.layout_member_list(&decl.members, decl.is_union, packed);
         if let Some(ea) = explicit_align {
@@ -488,13 +486,13 @@ impl Analyzer {
                     names,
                     is_inline,
                     attrs,
-                    ..
+                    span,
                 } => {
                     let fty = self.resolve_type(ty);
                     let fsz = self.types.size_of(fty);
                     let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = self.eval_attr_int(attrs, "align") {
-                        fal = fal.max(ea.max(1) as u64);
+                    if let Some(ea) = self.eval_align_attr(attrs, *span) {
+                        fal = fal.max(ea);
                     }
                     max_align = max_align.max(fal);
                     for fname in names {
@@ -580,7 +578,7 @@ impl Analyzer {
                     };
                     max_size = max_size.max(base_off + bsz);
                     if let Some(bname) = name {
-                        let bfl = self.resolve_bitstruct_fields(bfields);
+                        let bfl = self.resolve_bitstruct_fields(bfields, bty);
                         let btid = self.types.add_bitstruct(BitstructLayout {
                             name: bname.clone(),
                             backing: bty,
@@ -595,7 +593,7 @@ impl Analyzer {
                             bitfield: None,
                         });
                     } else {
-                        let bfl = self.resolve_bitstruct_fields(bfields);
+                        let bfl = self.resolve_bitstruct_fields(bfields, bty);
                         for (fname, fty, lo, width) in bfl {
                             fields.push(FieldLayout {
                                 name: fname,
@@ -631,7 +629,7 @@ impl Analyzer {
             } else {
                 next_val
             };
-            next_val = val + 1;
+            next_val = val.saturating_add(1);
             variants.push(EnumVariantLayout {
                 name: v.name.clone(),
                 value: val,
@@ -673,7 +671,13 @@ impl Analyzer {
             } else {
                 next_val
             };
-            next_val = val + 1;
+            next_val = match val.checked_add(1) {
+                Some(n) => n,
+                None => {
+                    self.err(v.span, "enum variant value overflows 128-bit integer");
+                    i128::MAX
+                }
+            };
             let assoc_values: Vec<ConstVal> = v
                 .assoc_values
                 .iter()
@@ -713,30 +717,58 @@ impl Analyzer {
     fn resolve_bitstruct_fields(
         &mut self,
         raw: &[crate::c3c::ast::BitstructField],
+        backing: TypeId,
     ) -> Vec<(String, TypeId, u32, u32)> {
+        let backing_bits = self.types.size_of(backing).saturating_mul(8);
         let mut fields = Vec::new();
         let mut next_bit: u32 = 0;
         for f in raw {
             let fty = self.resolve_type(&f.ty);
             let (lo, width) = if let Some(ref lo_expr) = f.bit_lo {
-                let lo = self.eval_const_int(lo_expr).unwrap_or(0) as u32;
-                let hi = f
-                    .bit_hi
-                    .as_ref()
-                    .and_then(|e| self.eval_const_int(e))
-                    .map(|n| n as u32)
-                    .unwrap_or(lo);
-                let w = hi.saturating_sub(lo) + 1;
-                next_bit = (lo + w).max(next_bit);
+                let lo_i = self.eval_const_int(lo_expr).unwrap_or(-1);
+                let hi_i = if let Some(ref hi_expr) = f.bit_hi {
+                    self.eval_const_int(hi_expr).unwrap_or(-1)
+                } else {
+                    lo_i
+                };
+                if lo_i < 0
+                    || hi_i < lo_i
+                    || (hi_i as u128) >= u128::from(backing_bits)
+                    || hi_i > i128::from(u32::MAX)
+                {
+                    self.err(
+                        f.span,
+                        format!(
+                            "bitstruct field `{}` bit range {lo_i}..{hi_i} out of bounds for {backing_bits}-bit backing type",
+                            f.name
+                        ),
+                    );
+                    continue;
+                }
+                let lo = lo_i as u32;
+                let hi = hi_i as u32;
+                let w = hi.saturating_sub(lo).saturating_add(1);
+                next_bit = lo.saturating_add(w).max(next_bit);
                 (lo, w)
             } else {
                 let w = if self.types.underlying_repr(fty) == TypeId::BOOL {
                     1
                 } else {
-                    (self.types.size_of(fty) as u32 * 8).max(1)
+                    (self.types.size_of(fty).min(u64::from(u32::MAX / 8)) as u32 * 8).max(1)
                 };
                 let lo = next_bit;
-                next_bit += w;
+                let end = u64::from(lo).saturating_add(u64::from(w));
+                if end > backing_bits {
+                    self.err(
+                        f.span,
+                        format!(
+                            "bitstruct field `{}` exceeds {backing_bits}-bit backing type",
+                            f.name
+                        ),
+                    );
+                    continue;
+                }
+                next_bit = lo.saturating_add(w);
                 (lo, w)
             };
             fields.push((f.name.clone(), fty, lo, width));
@@ -746,7 +778,7 @@ impl Analyzer {
 
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         let backing = self.resolve_type(&bs.backing);
-        let fields = self.resolve_bitstruct_fields(&bs.fields);
+        let fields = self.resolve_bitstruct_fields(&bs.fields, backing);
         self.types.finish_bitstruct(
             tid,
             BitstructLayout {
@@ -1167,9 +1199,9 @@ impl Analyzer {
             };
         }
 
-        // Scalar -> SIMD vector broadcast (`float[<4>] v = 2.0f;`)
+        // Scalar -> SIMD vector broadcast (`float[<4>] v = 2.0f;`, `int128[<2>] v = (int128)10;`)
         if let Some((elem_ty, _)) = self.types.vector_info(target_ty)
-            && !self.types.is_aggregate(expr.ty)
+            && (!self.types.is_aggregate(expr.ty) || self.types.is_int128(expr.ty))
         {
             let scalar = self.coerce_expr(expr, elem_ty);
             return TypedExpr {
@@ -1417,6 +1449,18 @@ impl Analyzer {
         from: TypeId,
         to: TypeId,
     ) -> Option<(u64, TypeId)> {
+        self.find_inline_struct_offset_rec(from, to, 0)
+    }
+
+    fn find_inline_struct_offset_rec(
+        &self,
+        from: TypeId,
+        to: TypeId,
+        depth: u32,
+    ) -> Option<(u64, TypeId)> {
+        if depth >= 32 {
+            return None;
+        }
         let uf = self.types.unwrap_inline_distinct(from);
         let TypeKind::Struct(ref sl) = self.types.get(uf).kind else {
             return None;
@@ -1428,14 +1472,22 @@ impl Analyzer {
             if f.ty == to || self.types.unwrap_inline_distinct(f.ty) == to {
                 return Some((f.offset, f.ty));
             }
-            if let Some((sub_off, sub_ty)) = self.find_inline_struct_offset(f.ty, to) {
-                return Some((f.offset + sub_off, sub_ty));
+            if let Some((sub_off, sub_ty)) = self.find_inline_struct_offset_rec(f.ty, to, depth + 1)
+            {
+                return Some((f.offset.saturating_add(sub_off), sub_ty));
             }
         }
         None
     }
 
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
+        self.can_implicitly_convert_rec(from, to, 0)
+    }
+
+    fn can_implicitly_convert_rec(&self, from: TypeId, to: TypeId, depth: u32) -> bool {
+        if depth >= 32 {
+            return false;
+        }
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
             return true;
         }
@@ -1479,7 +1531,7 @@ impl Analyzer {
                 let ti = self.types.unwrap_optional(to);
                 return fi != TypeId::VOID
                     && ti != TypeId::VOID
-                    && self.can_implicitly_convert(fi, ti);
+                    && self.can_implicitly_convert_rec(fi, ti, depth + 1);
             }
             return false;
         }
@@ -1503,7 +1555,7 @@ impl Analyzer {
         // Enums / bitstructs only match themselves or their explicit cast target (or bool in conditions),
         // except `constset : inline T` / `enum : inline T` which implicitly converts to its backing type.
         if let TypeKind::Enum(ref el) = self.types.get(uf).kind {
-            if el.is_inline_backing && self.can_implicitly_convert(el.backing, ut) {
+            if el.is_inline_backing && self.can_implicitly_convert_rec(el.backing, ut, depth + 1) {
                 return true;
             }
             return self.types.is_bool(ut);

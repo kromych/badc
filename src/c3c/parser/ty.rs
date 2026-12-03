@@ -64,8 +64,16 @@ impl Parser {
     }
 
     pub(crate) fn parse_type(&mut self) -> TypeExpr {
+        if !self.enter_depth() {
+            return TypeExpr {
+                kind: TypeExprKind::Prim(PrimType::Int),
+                span: self.peek().span,
+            };
+        }
         let base = self.parse_base_type();
-        self.parse_type_suffixes(base)
+        let res = self.parse_type_suffixes(base);
+        self.leave_depth();
+        res
     }
 
     pub(crate) fn parse_base_type(&mut self) -> TypeExpr {

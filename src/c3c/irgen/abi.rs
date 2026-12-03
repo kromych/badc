@@ -57,8 +57,14 @@ pub(crate) fn build_agg_desc(types: &TypeTable, target: Target, ty: TypeId) -> A
     let align = types.align_of(ut).max(1) as u32;
     let member_align = member_align_of(types, ut);
     let mut fields = Vec::new();
-    flatten_type_fields(types, target, ut, 0, true, &mut fields);
-    let homogeneous = homogeneous_aggregate(types, target, ut);
+    if size <= 64 {
+        flatten_type_fields(types, target, ut, 0, true, 0, &mut fields);
+    }
+    let homogeneous = if size <= 64 {
+        homogeneous_aggregate(types, target, ut)
+    } else {
+        None
+    };
     let vector = types.is_vector(ut);
     AggDesc {
         size,
@@ -153,10 +159,20 @@ pub(crate) fn c3_return_abi(types: &TypeTable, target: Target, ty: TypeId) -> C3
 }
 
 fn is_empty_struct(types: &TypeTable, ty: TypeId) -> bool {
+    is_empty_struct_rec(types, ty, 0)
+}
+
+fn is_empty_struct_rec(types: &TypeTable, ty: TypeId, depth: u32) -> bool {
+    if depth >= 32 {
+        return false;
+    }
     let ut = types.underlying_repr(ty);
     match &types.get(ut).kind {
-        TypeKind::Struct(s) => s.fields.iter().all(|f| is_empty_struct(types, f.ty)),
-        TypeKind::Array { elem, len } => *len == 0 || is_empty_struct(types, *elem),
+        TypeKind::Struct(s) => s
+            .fields
+            .iter()
+            .all(|f| is_empty_struct_rec(types, f.ty, depth + 1)),
+        TypeKind::Array { elem, len } => *len == 0 || is_empty_struct_rec(types, *elem, depth + 1),
         _ => false,
     }
 }
@@ -196,14 +212,18 @@ fn flatten_type_fields(
     ty: TypeId,
     base_off: u32,
     checked: bool,
+    depth: u32,
     out: &mut Vec<FlatField>,
 ) {
+    if depth >= 32 || out.len() >= 64 || base_off > 64 {
+        return;
+    }
     let ut = types.underlying_repr(ty);
     let bound = |align: u32| if checked { align } else { 1 };
     match &types.get(ut).kind {
         TypeKind::Vector { elem, len } => {
             let elem = *elem;
-            let len = *len as u32;
+            let len = (*len).min(64) as u32;
             let sz = types.size_of(ut) as u32;
             let ek = scalar_kind_of(types, elem);
             let single_fp_vector = len == 1 && ek.is_fp_scalar();
@@ -220,12 +240,16 @@ fn flatten_type_fields(
             }
             let esz = types.size_of(elem).max(1) as u32;
             for i in 0..len {
+                if out.len() >= 64 {
+                    break;
+                }
                 flatten_type_fields(
                     types,
                     target,
                     elem,
-                    base_off + i * esz,
+                    base_off.saturating_add(i.saturating_mul(esz)),
                     checked && i == 0,
+                    depth + 1,
                     out,
                 );
             }
@@ -234,27 +258,35 @@ fn flatten_type_fields(
             let packed = s.packed;
             let fields: Vec<(u64, TypeId)> = s.fields.iter().map(|f| (f.offset, f.ty)).collect();
             for (foff, fty) in fields {
+                if out.len() >= 64 {
+                    break;
+                }
                 flatten_type_fields(
                     types,
                     target,
                     fty,
-                    base_off + foff as u32,
+                    base_off.saturating_add(foff.min(u64::from(u32::MAX)) as u32),
                     checked && !packed,
+                    depth + 1,
                     out,
                 );
             }
         }
         TypeKind::Array { elem, len } => {
             let elem = *elem;
-            let len = *len as u32;
+            let len = (*len).min(64) as u32;
             let esz = types.size_of(elem) as u32;
             for i in 0..len {
+                if out.len() >= 64 {
+                    break;
+                }
                 flatten_type_fields(
                     types,
                     target,
                     elem,
-                    base_off + i * esz,
+                    base_off.saturating_add(i.saturating_mul(esz)),
                     checked && i == 0,
+                    depth + 1,
                     out,
                 );
             }
@@ -294,11 +326,11 @@ fn flatten_type_fields(
         TypeKind::Optional(inner) => {
             let inner = *inner;
             if inner != TypeId::VOID {
-                flatten_type_fields(types, target, inner, base_off, checked, out);
+                flatten_type_fields(types, target, inner, base_off, checked, depth + 1, out);
             }
             let foff = types.optional_fault_offset(ut) as u32;
             out.push(FlatField {
-                offset: base_off + foff,
+                offset: base_off.saturating_add(foff),
                 size: 8,
                 kind: ScalarKind::Int,
                 align: bound(8),
@@ -327,12 +359,19 @@ fn homogeneous_aggregate(
     if !target.is_aarch64() {
         return None;
     }
-    let (base, count) = homogeneous_elements(types, ty)?;
+    let (base, count) = homogeneous_elements(types, ty, 0)?;
     let (kind, width) = base?;
     HomogeneousAggregate::new(kind, width, count)
 }
 
-fn homogeneous_elements(types: &TypeTable, ty: TypeId) -> Option<(Option<(ScalarKind, u32)>, u32)> {
+fn homogeneous_elements(
+    types: &TypeTable,
+    ty: TypeId,
+    depth: u32,
+) -> Option<(Option<(ScalarKind, u32)>, u32)> {
+    if depth >= 32 {
+        return None;
+    }
     let ut = types.underlying_repr(ty);
     match &types.get(ut).kind {
         TypeKind::Vector { .. } => {
@@ -349,7 +388,7 @@ fn homogeneous_elements(types: &TypeTable, ty: TypeId) -> Option<(Option<(Scalar
             let field_tys: Vec<TypeId> = s.fields.iter().map(|f| f.ty).collect();
             let (mut base, mut count) = (None, 0u32);
             for fty in field_tys {
-                let (kind, n) = homogeneous_elements(types, fty)?;
+                let (kind, n) = homogeneous_elements(types, fty, depth + 1)?;
                 if kind.is_some() && base.is_some() && kind != base {
                     return None;
                 }
@@ -364,7 +403,7 @@ fn homogeneous_elements(types: &TypeTable, ty: TypeId) -> Option<(Option<(Scalar
             (total_size == u64::from(count) * u64::from(width)).then_some((base, count))
         }
         TypeKind::Array { elem, len } => {
-            let (kind, n) = homogeneous_elements(types, *elem)?;
+            let (kind, n) = homogeneous_elements(types, *elem, depth + 1)?;
             let count = n.saturating_mul(u32::try_from(*len).unwrap_or(u32::MAX));
             let width = kind.map_or(0, |(_, w)| w);
             (types.size_of(ut) == u64::from(count) * u64::from(width)).then_some((kind, count))

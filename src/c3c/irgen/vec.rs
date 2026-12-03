@@ -20,8 +20,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let Some((elem_ty, len)) = self.m.typed.types.vector_info(vec_ty) else {
             return;
         };
-        let sv = self.emit_scalar_expr(scalar);
         let esz = self.m.typed.types.size_of(elem_ty) as i64;
+        if self.m.typed.types.is_int128(elem_ty) {
+            let (lo, hi) = self.load_i128(scalar);
+            if self.terminated {
+                return;
+            }
+            for i in 0..len {
+                let ea = if i == 0 {
+                    dst
+                } else {
+                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                };
+                self.store_i128(ea, lo, hi);
+            }
+            return;
+        }
+        let sv = self.emit_scalar_expr(scalar);
+        if self.terminated {
+            return;
+        }
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         for i in 0..len {
             let ea = if i == 0 {
@@ -44,7 +62,30 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return;
         };
         let baddr = self.emit_aggregate_addr(base);
+        if self.terminated {
+            return;
+        }
         let esz = self.m.typed.types.size_of(elem_ty) as i64;
+        if self.m.typed.types.is_int128(elem_ty) {
+            let mut pairs = Vec::with_capacity(lanes.len());
+            for &lane in lanes {
+                let sa = if lane == 0 {
+                    baddr
+                } else {
+                    self.b.binop_imm(BinOp::Add, baddr, i64::from(lane) * esz)
+                };
+                pairs.push(self.load_i128_addr(sa));
+            }
+            for (i, (lo, hi)) in pairs.into_iter().enumerate() {
+                let da = if i == 0 {
+                    dst
+                } else {
+                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                };
+                self.store_i128(da, lo, hi);
+            }
+            return;
+        }
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         // Load all source lanes first so self-aliasing (`v = v.yxzw`) is safe.
         let mut vals = Vec::with_capacity(lanes.len());
@@ -79,7 +120,42 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         };
         // Canonical C3 plain assignment evaluates RHS before LHS base.
         let raddr = self.emit_aggregate_addr(rhs);
+        if self.terminated {
+            return;
+        }
         let esz = self.m.typed.types.size_of(elem_ty) as i64;
+        if self.m.typed.types.is_int128(elem_ty) {
+            let mut pairs = Vec::with_capacity(lanes.len());
+            for i in 0..lanes.len() {
+                let ra = if i == 0 {
+                    raddr
+                } else {
+                    self.b.binop_imm(BinOp::Add, raddr, (i as i64) * esz)
+                };
+                pairs.push(self.load_i128_addr(ra));
+            }
+            let baddr = self.emit_lvalue_addr(base);
+            if self.terminated {
+                return;
+            }
+            for (i, (&lane, (lo, hi))) in lanes.iter().zip(pairs).enumerate() {
+                let ba = if lane == 0 {
+                    baddr
+                } else {
+                    self.b.binop_imm(BinOp::Add, baddr, i64::from(lane) * esz)
+                };
+                self.store_i128(ba, lo, hi);
+                if dst != raddr {
+                    let da = if i == 0 {
+                        dst
+                    } else {
+                        self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                    };
+                    self.store_i128(da, lo, hi);
+                }
+            }
+            return;
+        }
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         let mut vals = Vec::with_capacity(lanes.len());
         for i in 0..lanes.len() {
@@ -91,6 +167,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             vals.push(self.emit_load_scalar(ra, elem_ty));
         }
         let baddr = self.emit_lvalue_addr(base);
+        if self.terminated {
+            return;
+        }
         for (i, (&lane, v)) in lanes.iter().zip(vals).enumerate() {
             let ba = if lane == 0 {
                 baddr
@@ -116,37 +195,99 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         vec_ty: TypeId,
         dst: ValueId,
     ) {
-        let Some((elem_ty, len)) = self.m.typed.types.vector_info(vec_ty) else {
+        let Some((res_elem_ty, len)) = self.m.typed.types.vector_info(vec_ty) else {
             return;
         };
+        let sub_elem_ty = self
+            .m
+            .typed
+            .types
+            .vector_info(sub.ty)
+            .map(|(e, _)| e)
+            .unwrap_or(res_elem_ty);
         let saddr = self.emit_aggregate_addr(sub);
-        let esz = self.m.typed.types.size_of(elem_ty) as i64;
-        let sk = store_kind_for(&self.m.typed.types, elem_ty);
+        if self.terminated {
+            return;
+        }
+        let sub_esz = self.m.typed.types.size_of(sub_elem_ty) as i64;
+        let res_esz = self.m.typed.types.size_of(res_elem_ty) as i64;
+        if self.m.typed.types.is_int128(sub_elem_ty) {
+            if matches!(op, TypedUnaryOp::LogNot) {
+                let mut bools = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let sa = if i == 0 {
+                        saddr
+                    } else {
+                        self.b.binop_imm(BinOp::Add, saddr, (i as i64) * sub_esz)
+                    };
+                    let (lo, hi) = self.load_i128_addr(sa);
+                    let any = self.b.binop(BinOp::Or, lo, hi);
+                    bools.push(self.b.binop_imm(BinOp::Eq, any, 0));
+                }
+                let sk = store_kind_for(&self.m.typed.types, res_elem_ty);
+                for (i, bv) in bools.into_iter().enumerate() {
+                    let da = if i == 0 {
+                        dst
+                    } else {
+                        self.b.binop_imm(BinOp::Add, dst, (i as i64) * res_esz)
+                    };
+                    self.b.store(da, bv, sk);
+                }
+            } else {
+                let mut pairs = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let sa = if i == 0 {
+                        saddr
+                    } else {
+                        self.b.binop_imm(BinOp::Add, saddr, (i as i64) * sub_esz)
+                    };
+                    let (lo, hi) = self.load_i128_addr(sa);
+                    pairs.push(self.emit_i128_unary_pair(op, lo, hi));
+                }
+                for (i, (lo, hi)) in pairs.into_iter().enumerate() {
+                    let da = if i == 0 {
+                        dst
+                    } else {
+                        self.b.binop_imm(BinOp::Add, dst, (i as i64) * res_esz)
+                    };
+                    self.store_i128(da, lo, hi);
+                }
+            }
+            return;
+        }
+        let sk = store_kind_for(&self.m.typed.types, res_elem_ty);
         let mut results = Vec::with_capacity(len as usize);
         for i in 0..len {
             let sa = if i == 0 {
                 saddr
             } else {
-                self.b.binop_imm(BinOp::Add, saddr, (i as i64) * esz)
+                self.b.binop_imm(BinOp::Add, saddr, (i as i64) * sub_esz)
             };
-            let v = self.emit_load_scalar(sa, elem_ty);
+            let v = self.emit_load_scalar(sa, sub_elem_ty);
             let r = match op {
                 TypedUnaryOp::Neg => {
-                    if let Some(fb) = self.m.typed.types.float_bits(elem_ty) {
+                    if let Some(fb) = self.m.typed.types.float_bits(res_elem_ty) {
                         let neg = self.b.fneg(v);
                         if fb == 32 { self.b.mark_f32(neg) } else { neg }
                     } else {
                         let z = self.b.imm(0);
                         let sub_v = self.b.binop(BinOp::Sub, z, v);
-                        self.truncate_to_type(sub_v, elem_ty)
+                        self.truncate_to_type(sub_v, res_elem_ty)
                     }
                 }
                 TypedUnaryOp::BitNot => {
                     let all_ones = self.b.imm(-1);
                     let inv = self.b.binop(BinOp::Xor, v, all_ones);
-                    self.truncate_to_type(inv, elem_ty)
+                    self.truncate_to_type(inv, res_elem_ty)
                 }
-                TypedUnaryOp::LogNot => self.b.binop_imm(BinOp::Eq, v, 0),
+                TypedUnaryOp::LogNot => {
+                    if let Some(fb) = self.m.typed.types.float_bits(sub_elem_ty) {
+                        let z = self.emit_float_imm(0.0, fb);
+                        self.b.binop(BinOp::Feq, v, z)
+                    } else {
+                        self.b.binop_imm(BinOp::Eq, v, 0)
+                    }
+                }
             };
             results.push(r);
         }
@@ -154,7 +295,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let da = if i == 0 {
                 dst
             } else {
-                self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                self.b.binop_imm(BinOp::Add, dst, (i as i64) * res_esz)
             };
             self.b.store(da, r, sk);
         }
@@ -172,8 +313,42 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return;
         };
         let laddr = self.emit_aggregate_addr(lhs);
+        if self.terminated {
+            return;
+        }
         let raddr = self.emit_aggregate_addr(rhs);
+        if self.terminated {
+            return;
+        }
         let esz = self.m.typed.types.size_of(elem_ty) as i64;
+        if self.m.typed.types.is_int128(elem_ty) {
+            let mut pairs = Vec::with_capacity(len as usize);
+            for i in 0..len {
+                let off = (i as i64) * esz;
+                let la = if off == 0 {
+                    laddr
+                } else {
+                    self.b.binop_imm(BinOp::Add, laddr, off)
+                };
+                let ra = if off == 0 {
+                    raddr
+                } else {
+                    self.b.binop_imm(BinOp::Add, raddr, off)
+                };
+                let (alo, ahi) = self.load_i128_addr(la);
+                let (blo, bhi) = self.load_i128_addr(ra);
+                pairs.push(self.emit_i128_binop_pair(op, alo, ahi, blo, bhi, elem_ty));
+            }
+            for (i, (lo, hi)) in pairs.into_iter().enumerate() {
+                let da = if i == 0 {
+                    dst
+                } else {
+                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                };
+                self.store_i128(da, lo, hi);
+            }
+            return;
+        }
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         let mut results = Vec::with_capacity(len as usize);
         for i in 0..len {
@@ -213,7 +388,46 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return;
         };
         let addr = self.emit_lvalue_addr(target);
+        if self.terminated {
+            return;
+        }
         let esz = self.m.typed.types.size_of(elem_ty) as i64;
+        if self.m.typed.types.is_int128(elem_ty) {
+            let dlo = self.b.imm(delta);
+            let dhi = self.b.imm(if delta < 0 { -1 } else { 0 });
+            let mut olds = Vec::with_capacity(len as usize);
+            let mut news = Vec::with_capacity(len as usize);
+            for i in 0..len {
+                let la = if i == 0 {
+                    addr
+                } else {
+                    self.b.binop_imm(BinOp::Add, addr, (i as i64) * esz)
+                };
+                let (olo, ohi) = self.load_i128_addr(la);
+                let (nlo, nhi) =
+                    self.emit_i128_binop_pair(BinaryOp::Add, olo, ohi, dlo, dhi, elem_ty);
+                olds.push((olo, ohi));
+                news.push((nlo, nhi));
+            }
+            for (i, &(nlo, nhi)) in news.iter().enumerate() {
+                let la = if i == 0 {
+                    addr
+                } else {
+                    self.b.binop_imm(BinOp::Add, addr, (i as i64) * esz)
+                };
+                self.store_i128(la, nlo, nhi);
+            }
+            let ret_pairs = if is_post { olds } else { news };
+            for (i, (rlo, rhi)) in ret_pairs.into_iter().enumerate() {
+                let da = if i == 0 {
+                    dst
+                } else {
+                    self.b.binop_imm(BinOp::Add, dst, (i as i64) * esz)
+                };
+                self.store_i128(da, rlo, rhi);
+            }
+            return;
+        }
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         let fbits = self.m.typed.types.float_bits(elem_ty);
         let fdelta = fbits.map(|fb| self.emit_float_imm(delta as f64, fb));

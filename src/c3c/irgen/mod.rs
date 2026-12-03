@@ -1087,6 +1087,11 @@ impl<'a> ModuleIrGen<'a> {
             EntryKind::IntCArgs | EntryKind::VoidCArgs => {
                 let args = alloc::vec![argc_val.unwrap(), argv_val.unwrap()];
                 let r = b.call(user_pc, args, 2, false, FpMask::EMPTY, CallConv::Target);
+                let mut widths = ArgWidths::default();
+                widths.set(0, 4);
+                widths.set(1, 8);
+                b.set_call_arg_widths(r, widths);
+                b.set_call_low_word_args(r, 1);
                 if self.typed.entry_kind == EntryKind::VoidCArgs {
                     b.imm(0)
                 } else {
@@ -1237,6 +1242,30 @@ impl<'a> ModuleIrGen<'a> {
                 } else {
                     Some(b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target))
                 }
+            } else if ret_abi.is_out_ptr() {
+                let sz = self.typed.types.size_of(ret_ty).max(1) as i64;
+                let al = self.typed.types.align_of(ret_ty).max(1) as i64;
+                let rslot = b.alloc_synthetic_struct(sz, al);
+                let raddr = b.local_addr(rslot);
+                let c = b.call(
+                    pc,
+                    alloc::vec![raddr],
+                    1,
+                    false,
+                    FpMask::EMPTY,
+                    CallConv::Target,
+                );
+                b.set_call_out_slot(c, rslot);
+                None
+            } else if let Some(desc) = ret_abi.agg_desc() {
+                let rslot = b.alloc_synthetic_struct(
+                    i64::from(desc.size.max(1)),
+                    i64::from(desc.align.max(1)),
+                );
+                let ridx = b.intern_agg_desc(desc.clone());
+                let c = b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
+                b.set_call_ret_agg(c, ridx, rslot);
+                None
             } else {
                 b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
                 None

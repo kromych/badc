@@ -375,7 +375,8 @@ impl TypeTable {
         }
         let esz = self.size_of(elem);
         let ealign = self.align_of(elem);
-        let size = esz.saturating_mul(len);
+        let stride = align_up(esz, ealign);
+        let size = stride.saturating_mul(len);
         let id = self.push_raw(TypeKind::Array { elem, len }, size, ealign);
         self.array_cache.insert((elem, len), id);
         id
@@ -511,10 +512,10 @@ impl TypeTable {
             for idx in 0..self.entries.len() {
                 match self.entries[idx].kind {
                     TypeKind::Distinct { inner, .. } => {
-                        let sz = self.entries[inner.index()].size;
                         let al = self.entries[idx]
                             .align
                             .max(self.entries[inner.index()].align);
+                        let sz = align_up(self.entries[inner.index()].size, al);
                         if self.entries[idx].size != sz || self.entries[idx].align != al {
                             self.entries[idx].size = sz;
                             self.entries[idx].align = al;
@@ -571,8 +572,8 @@ impl TypeTable {
         is_constinit: bool,
         explicit_align: Option<u64>,
     ) {
-        let size = self.size_of(inner);
         let align = self.align_of(inner).max(explicit_align.unwrap_or(1));
+        let size = align_up(self.size_of(inner), align);
         let name = match &self.entries[id.index()].kind {
             TypeKind::Distinct { name, .. } => name.clone(),
             _ => String::new(),
@@ -593,7 +594,16 @@ impl TypeTable {
     /// Returns `false` for floats (`-0.0 == +0.0`, `NaN != NaN`), slices (value equality),
     /// structs/unions (padding/overloads/float fields), and any type with `@operator(==)`.
     pub fn can_memcmp_eq<F: Fn(TypeId) -> bool>(&self, id: TypeId, has_eq_overload: &F) -> bool {
-        if has_eq_overload(id) {
+        self.can_memcmp_eq_rec(id, has_eq_overload, 0)
+    }
+
+    fn can_memcmp_eq_rec<F: Fn(TypeId) -> bool>(
+        &self,
+        id: TypeId,
+        has_eq_overload: &F,
+        depth: u32,
+    ) -> bool {
+        if depth >= 32 || has_eq_overload(id) {
             return false;
         }
         match &self.entries[id.index()].kind {
@@ -605,8 +615,12 @@ impl TypeTable {
             | TypeKind::Typeid
             | TypeKind::Enum(_)
             | TypeKind::Bitstruct(_) => true,
-            TypeKind::Distinct { inner, .. } => self.can_memcmp_eq(*inner, has_eq_overload),
-            TypeKind::Array { elem, .. } => self.can_memcmp_eq(*elem, has_eq_overload),
+            TypeKind::Distinct { inner, .. } => {
+                self.can_memcmp_eq_rec(*inner, has_eq_overload, depth + 1)
+            }
+            TypeKind::Array { elem, .. } => {
+                self.can_memcmp_eq_rec(*elem, has_eq_overload, depth + 1)
+            }
             _ => false,
         }
     }
@@ -901,6 +915,18 @@ impl TypeTable {
         id: TypeId,
         name: &str,
     ) -> Option<(u64, TypeId, Option<BitFieldInfo>)> {
+        self.lookup_field_rec(id, name, 0)
+    }
+
+    fn lookup_field_rec(
+        &self,
+        id: TypeId,
+        name: &str,
+        depth: u32,
+    ) -> Option<(u64, TypeId, Option<BitFieldInfo>)> {
+        if depth >= 32 {
+            return None;
+        }
         let base = self.unwrap_distinct(id);
         match &self.get(base).kind {
             TypeKind::Struct(s) => {
@@ -911,9 +937,10 @@ impl TypeTable {
                 }
                 for f in &s.fields {
                     if f.is_inline
-                        && let Some((sub_off, fty, bf)) = self.lookup_field(f.ty, name)
+                        && let Some((sub_off, fty, bf)) =
+                            self.lookup_field_rec(f.ty, name, depth + 1)
                     {
-                        return Some((f.offset + sub_off, fty, bf));
+                        return Some((f.offset.saturating_add(sub_off), fty, bf));
                     }
                 }
                 None
@@ -946,6 +973,13 @@ impl TypeTable {
     }
 
     pub fn type_name(&self, id: TypeId) -> String {
+        self.type_name_rec(id, 0)
+    }
+
+    fn type_name_rec(&self, id: TypeId, depth: u32) -> String {
+        if depth >= 32 {
+            return String::from("...");
+        }
         match &self.get(id).kind {
             TypeKind::Void => String::from("void"),
             TypeKind::Bool => String::from("bool"),
@@ -997,26 +1031,39 @@ impl TypeTable {
             TypeKind::Typeid => String::from("typeid"),
             TypeKind::Any => String::from("any"),
             TypeKind::Interface(i) => i.name.clone(),
-            TypeKind::Ptr(e) => format!("{}*", self.type_name(*e)),
-            TypeKind::Array { elem, len } => format!("{}[{len}]", self.type_name(*elem)),
-            TypeKind::Slice(e) => format!("{}[]", self.type_name(*e)),
-            TypeKind::Vector { elem, len: 0 } => format!("{}[<*>]", self.type_name(*elem)),
-            TypeKind::Vector { elem, len } => format!("{}[<{len}>]", self.type_name(*elem)),
+            TypeKind::Ptr(e) => format!("{}*", self.type_name_rec(*e, depth + 1)),
+            TypeKind::Array { elem, len } => {
+                format!("{}[{len}]", self.type_name_rec(*elem, depth + 1))
+            }
+            TypeKind::Slice(e) => format!("{}[]", self.type_name_rec(*e, depth + 1)),
+            TypeKind::Vector { elem, len: 0 } => {
+                format!("{}[<*>]", self.type_name_rec(*elem, depth + 1))
+            }
+            TypeKind::Vector { elem, len } => {
+                format!("{}[<{len}>]", self.type_name_rec(*elem, depth + 1))
+            }
             TypeKind::Struct(s) => s.name.clone(),
             TypeKind::Enum(e) => e.name.clone(),
             TypeKind::Bitstruct(b) => b.name.clone(),
             TypeKind::Distinct { name, .. } => name.clone(),
-            TypeKind::Optional(inner) => format!("{}?", self.type_name(*inner)),
+            TypeKind::Optional(inner) => format!("{}?", self.type_name_rec(*inner, depth + 1)),
             TypeKind::FnPtr {
                 ret,
                 params,
                 variadic,
             } => {
-                let mut ps: Vec<String> = params.iter().map(|&p| self.type_name(p)).collect();
+                let mut ps: Vec<String> = params
+                    .iter()
+                    .map(|&p| self.type_name_rec(p, depth + 1))
+                    .collect();
                 if *variadic {
                     ps.push(String::from("..."));
                 }
-                format!("fn {}({})", self.type_name(*ret), ps.join(", "))
+                format!(
+                    "fn {}({})",
+                    self.type_name_rec(*ret, depth + 1),
+                    ps.join(", ")
+                )
             }
         }
     }
@@ -1024,7 +1071,19 @@ impl TypeTable {
 
 pub fn align_up(v: u64, align: u64) -> u64 {
     let a = align.max(1);
-    (v + a - 1) & !(a - 1)
+    if a.is_power_of_two() {
+        match v.checked_add(a - 1) {
+            Some(x) => x & !(a - 1),
+            None => u64::MAX,
+        }
+    } else {
+        let rem = v % a;
+        if rem == 0 {
+            v
+        } else {
+            v.saturating_add(a - rem)
+        }
+    }
 }
 
 /// Deterministic 64-bit FNV-1a hash guaranteed non-zero, used for ABI-stable

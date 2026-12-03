@@ -804,6 +804,7 @@ export fn probe() i64 = {
     assert_eq!(prog.tls_data.len(), 16, ".tdata (8B) + .tbss (8B) = 16B");
 }
 
+#[cfg(feature = "full")]
 #[test]
 fn linux_elf_objects_emit_only_hare_init_fini_arrays() {
     use crate::{OutputKind, emit_native_with_options};
@@ -948,7 +949,6 @@ export fn f(buf: []int) void = {
 #[test]
 fn executes_aggregate_vaarg_and_verifies_cross_target_descriptors() {
     use crate::c5::op::VaArgDesc;
-    use crate::{OutputKind, emit_native_with_options};
 
     let src = r#"
 type pair_i64 = struct { a: i64, b: i64 };
@@ -1072,20 +1072,24 @@ export fn main() void = { _ = test_main(); };
             }
         }
 
-        let prog = super::lower::lower_unit(&hir, target);
-        for opt in [false, true] {
-            let bytes = emit_native_with_options(
-                &prog,
-                target,
-                NativeOptions {
-                    optimize: opt,
-                    verify_ssa: true,
-                    output_kind: OutputKind::Relocatable,
-                    ..NativeOptions::default()
-                },
-            )
-            .unwrap_or_else(|e| panic!("emit vaarg {target:?} opt={opt}: {e}"));
-            assert!(!bytes.is_empty());
+        #[cfg(feature = "full")]
+        {
+            use crate::{OutputKind, emit_native_with_options};
+            let prog = super::lower::lower_unit(&hir, target);
+            for opt in [false, true] {
+                let bytes = emit_native_with_options(
+                    &prog,
+                    target,
+                    NativeOptions {
+                        optimize: opt,
+                        verify_ssa: true,
+                        output_kind: OutputKind::Relocatable,
+                        ..NativeOptions::default()
+                    },
+                )
+                .unwrap_or_else(|e| panic!("emit vaarg {target:?} opt={opt}: {e}"));
+                assert!(!bytes.is_empty());
+            }
         }
     }
 }
@@ -1093,7 +1097,6 @@ export fn main() void = { _ = test_main(); };
 #[test]
 fn emits_align_1_for_packed_struct_field_accesses() {
     use crate::c5::ir::{Inst, LoadKind, StoreKind};
-    use crate::{OutputKind, emit_native_with_options};
 
     let src = format!(
         "{MINI_RT}\n{}",
@@ -1143,24 +1146,26 @@ export fn main() void = { _ = test_main(); };
     let mut mcpy1_count = 0usize;
     for inst in &f.insts {
         match *inst {
-            Inst::Load { kind, align, .. }
-                if matches!(kind, LoadKind::I64 | LoadKind::U32 | LoadKind::I32) =>
-            {
-                if align == 1 {
-                    saw_load1 = true;
-                }
+            Inst::Load {
+                kind: LoadKind::I64 | LoadKind::U32 | LoadKind::I32,
+                align: 1,
+                ..
+            } => {
+                saw_load1 = true;
             }
-            Inst::Store { kind, align, .. } if matches!(kind, StoreKind::I64 | StoreKind::I32) => {
+            Inst::Store {
+                kind: StoreKind::I64 | StoreKind::I32,
+                align,
+                ..
+            } => {
                 assert_eq!(
                     align, 1,
                     "packed struct scalar store must have align=1 in read_write_packed"
                 );
                 saw_store1 = true;
             }
-            Inst::Mcpy { align, .. } => {
-                if align == 1 {
-                    mcpy1_count += 1;
-                }
+            Inst::Mcpy { align: 1, .. } => {
+                mcpy1_count += 1;
             }
             _ => {}
         }
@@ -1176,20 +1181,24 @@ export fn main() void = { _ = test_main(); };
     run_vm_and_jit(&src, 50);
 
     // 3. Emit verified native objects on x86_64 and aarch64 at -O0 and -O.
-    for target in [Target::LinuxX64, Target::LinuxAarch64] {
-        let p = compile_source(&src, target).expect("compile packed target");
-        for opt in [false, true] {
-            emit_native_with_options(
-                &p,
-                target,
-                NativeOptions {
-                    optimize: opt,
-                    verify_ssa: true,
-                    output_kind: OutputKind::Relocatable,
-                    ..NativeOptions::default()
-                },
-            )
-            .expect("emit packed");
+    #[cfg(feature = "full")]
+    {
+        use crate::{OutputKind, emit_native_with_options};
+        for target in [Target::LinuxX64, Target::LinuxAarch64] {
+            let p = compile_source(&src, target).expect("compile packed target");
+            for opt in [false, true] {
+                emit_native_with_options(
+                    &p,
+                    target,
+                    NativeOptions {
+                        optimize: opt,
+                        verify_ssa: true,
+                        output_kind: OutputKind::Relocatable,
+                        ..NativeOptions::default()
+                    },
+                )
+                .expect("emit packed");
+            }
         }
     }
 }
@@ -1241,6 +1250,7 @@ export fn main() void = {
     );
 }
 
+#[cfg(feature = "full")]
 #[test]
 fn emits_dwarf_debug_sections_with_multi_file_source_locations() {
     use crate::{OutputKind, emit_native_with_options};
@@ -1356,7 +1366,7 @@ fn renders_caret_diagnostics_and_recovers_across_top_level_errors() {
     assert_eq!(rerr.exit_code(), 4);
 }
 
-#[cfg(feature = "std")]
+#[cfg(feature = "full")]
 #[test]
 fn windows_x64_and_aarch64_abi_and_reloc_verification() {
     use crate::{OutputKind, emit_native_reporting};

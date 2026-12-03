@@ -24,7 +24,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
-use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, Terminator, ValueId};
+use crate::c5::ir::{BinOp, FunctionSsa, Inst, LoadKind, ValueId};
 use crate::c5::program::Program;
 use crate::c5::symbol::Linkage;
 use crate::c5::token::Token;
@@ -1116,71 +1116,12 @@ pub(crate) fn fold_template_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) ->
     if nblocks == 0 {
         return false;
     }
-    let mut succs: Vec<Vec<u32>> = vec![Vec::new(); nblocks];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let mut edge = |t: u32| {
-            if (t as usize) < nblocks {
-                succs[b].push(t);
-            }
-        };
-        match &blk.terminator {
-            Terminator::Jmp(t) => edge(*t),
-            Terminator::Bz {
-                target,
-                fall_through,
-                ..
-            }
-            | Terminator::Bnz {
-                target,
-                fall_through,
-                ..
-            } => {
-                edge(*target);
-                edge(*fall_through);
-            }
-            Terminator::JumpTable { table, .. } => {
-                for &t in &func.jump_tables[*table as usize] {
-                    edge(t);
-                }
-            }
-            Terminator::GotoIndirect { .. } => {
-                for &t in &func.computed_goto_targets {
-                    edge(t);
-                }
-            }
-            Terminator::AsmGoto { table } => {
-                for &t in &func.jump_tables[*table as usize] {
-                    edge(t);
-                }
-            }
-            Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => {}
-        }
-    }
-    let mut preds: Vec<Vec<u32>> = vec![Vec::new(); nblocks];
-    for (b, ss) in succs.iter().enumerate() {
-        for &s in ss {
-            preds[s as usize].push(b as u32);
-        }
-    }
     // Reverse post-order from the entry; an unreachable block stays out
     // of the walk and keeps its loads.
-    let mut order: Vec<u32> = Vec::with_capacity(nblocks);
-    let mut seen = vec![false; nblocks];
-    let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
-    seen[0] = true;
-    while let Some(&(b, i)) = stack.last() {
-        if let Some(&s) = succs[b as usize].get(i) {
-            stack.last_mut().expect("nonempty").1 += 1;
-            if !seen[s as usize] {
-                seen[s as usize] = true;
-                stack.push((s, 0));
-            }
-        } else {
-            order.push(b);
-            stack.pop();
-        }
-    }
+    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::new(func);
+    let mut order = graph.postorder();
     order.reverse();
+    let preds = graph.into_preds();
     let ext = extern_imm_data(func);
     let mut in_states: Vec<Option<State>> = vec![None; nblocks];
     let mut exit_states: Vec<Option<State>> = vec![None; nblocks];

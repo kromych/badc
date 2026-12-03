@@ -2039,6 +2039,21 @@ enum Arm {
 /// blocks with no other predecessor, as an inlined aggregate return's
 /// merge reaches the caller's copy.
 fn split_address_phi_loads(func: &mut FunctionSsa) -> bool {
+    // Every plan loads through a phi taking a frame object's address.
+    let object = |v: ValueId| matches!(func.insts.get(v as usize), Some(Inst::LocalAddr(_)));
+    let through_objects = |i: &Inst| match *i {
+        Inst::Load {
+            addr,
+            volatile: false,
+            pc_rel: false,
+            ..
+        } => matches!(func.insts.get(addr as usize),
+            Some(Inst::Phi { incoming, .. }) if incoming.iter().any(|&(_, v)| object(v))),
+        _ => false,
+    };
+    if !func.insts.iter().any(through_objects) {
+        return false;
+    }
     let uses = super::operands::compute_use_counts(func);
     let preds = predecessors(func);
     let quiet = |inst: &Inst| {

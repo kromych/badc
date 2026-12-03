@@ -746,6 +746,48 @@ pub(crate) fn object_segment_bits(ty: i64) -> i64 {
     }
 }
 
+/// What a tag's pointer derivations start from (C17 6.2.5p20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Derivation {
+    /// The struct of this id.
+    Struct(usize),
+    /// The scalar whose band the tag is in: its base tag, `Ty::Char` or
+    /// `Ty::Int` in the band the two share.
+    Scalar(i64),
+}
+
+/// A tag's [`Derivation`] and its pointer depth, ignoring the marker
+/// bits; `None` for a tag in no band, or between two pointer levels of a
+/// struct's band.
+pub(crate) fn derivation_of(ty: i64) -> Option<(Derivation, i64)> {
+    let ptr = Ty::Ptr as i64;
+    let bare = strip_unsigned(ty);
+    if bare < 0 {
+        return None;
+    }
+    if is_struct_ty(bare) {
+        let at = (bare - STRUCT_BASE) % STRUCT_STRIDE;
+        return (at % ptr == 0).then(|| (Derivation::Struct(struct_id_of(bare)), at / ptr));
+    }
+    if bare < FP_BAND_SIZE {
+        let leaf = if bare % ptr == 0 { Ty::Char } else { Ty::Int };
+        return Some((Derivation::Scalar(leaf as i64), bare / ptr));
+    }
+    let bands = [
+        Ty::Float,
+        Ty::Double,
+        Ty::Long,
+        Ty::Short,
+        Ty::LongLong,
+        Ty::Bool,
+    ];
+    let base = bands
+        .into_iter()
+        .map(|t| t as i64)
+        .find(|&b| in_band(bare, b))?;
+    Some((Derivation::Scalar(base), (bare - base) / ptr))
+}
+
 /// Pointer-derivation depth of a tag, across every band.
 pub(crate) fn ptr_depth_of(ty: i64) -> i64 {
     let ty = strip_unsigned(ty);
@@ -1757,6 +1799,33 @@ pub(super) fn load_op_for(ty: i64, target: super::super::Target) -> LoadKind {
 
 #[cfg(test)]
 mod ty_tag {
+    #[test]
+    fn a_tag_derives_from_its_band_or_its_struct() {
+        let int = Ty::Int as i64;
+        assert_eq!(
+            derivation_of(add_ptr_level(add_ptr_level(int))),
+            Some((Derivation::Scalar(int), 2))
+        );
+        let uchar_p = add_ptr_level(Ty::Char as i64 | UNSIGNED_BIT);
+        assert_eq!(
+            derivation_of(uchar_p),
+            Some((Derivation::Scalar(Ty::Char as i64), 1))
+        );
+        let short_p = add_ptr_level(Ty::Short as i64);
+        assert_eq!(
+            derivation_of(short_p),
+            Some((Derivation::Scalar(Ty::Short as i64), 1))
+        );
+        let s3 = struct_ty_for(3);
+        assert_eq!(
+            derivation_of(add_ptr_level(s3)),
+            Some((Derivation::Struct(3), 1))
+        );
+        // Between two pointer levels of a struct's band, and in no band.
+        assert_eq!(derivation_of(s3 + 1), None);
+        assert_eq!(derivation_of(Ty::Bool as i64 + FP_BAND_SIZE), None);
+    }
+
     use super::*;
     // The +2-per-level even-stride pointer encoding -- the shape the
     // AST->SSA walker and DWARF emitter open-coded before they shared

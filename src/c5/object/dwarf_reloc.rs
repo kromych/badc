@@ -6,7 +6,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::program::Program;
-use super::super::token::Ty;
 use super::Build;
 use super::dwarf::{
     LineState, base_key_for_leaf, dwarf_file_numbers, frame_offset, push_file_entry,
@@ -2207,59 +2206,19 @@ impl TypeKey {
 
 /// Split a c5 type tag into its catalog key.
 fn decompose_pointer_chain(type_tag: i64) -> Option<TypeKey> {
-    use crate::c5::compiler::types::{PLAIN_CHAR_BIT, UNSIGNED_BIT, VOID_BIT};
-    const TY_PTR: i64 = Ty::Ptr as i64;
-    const BAND_SIZE: i64 = 100;
-    const STRUCT_BASE: i64 = 1000;
-    const STRUCT_STRIDE: i64 = 1000;
-    let unsigned = (type_tag & UNSIGNED_BIT) != 0;
-    let bare = crate::c5::compiler::types::strip_unsigned(type_tag);
-    if bare < 0 {
-        return None;
-    }
-    if bare >= STRUCT_BASE {
-        let band_off = bare - STRUCT_BASE;
-        let id = (band_off / STRUCT_STRIDE) as usize;
-        let depth_off = band_off % STRUCT_STRIDE;
-        if depth_off % TY_PTR != 0 {
-            return None;
-        }
-        let depth = (depth_off / TY_PTR) as u8;
-        return Some(TypeKey::Aggregate { id, depth });
-    }
-    let (leaf, depth) = if bare < BAND_SIZE {
-        let leaf = if bare % TY_PTR == 0 {
-            Ty::Char as i64
-        } else {
-            Ty::Int as i64
-        };
-        (leaf, (bare / TY_PTR) as u8)
-    } else if (Ty::Float as i64..Ty::Float as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Float as i64, ((bare - Ty::Float as i64) / TY_PTR) as u8)
-    } else if (Ty::Double as i64..Ty::Double as i64 + BAND_SIZE).contains(&bare) {
-        (
-            Ty::Double as i64,
-            ((bare - Ty::Double as i64) / TY_PTR) as u8,
-        )
-    } else if (Ty::Long as i64..Ty::Long as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Long as i64, ((bare - Ty::Long as i64) / TY_PTR) as u8)
-    } else if (Ty::Short as i64..Ty::Short as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Short as i64, ((bare - Ty::Short as i64) / TY_PTR) as u8)
-    } else if (Ty::LongLong as i64..Ty::LongLong as i64 + BAND_SIZE).contains(&bare) {
-        (
-            Ty::LongLong as i64,
-            ((bare - Ty::LongLong as i64) / TY_PTR) as u8,
-        )
-    } else if (Ty::Bool as i64..Ty::Bool as i64 + BAND_SIZE).contains(&bare) {
-        (Ty::Bool as i64, ((bare - Ty::Bool as i64) / TY_PTR) as u8)
-    } else {
-        return None;
+    use crate::c5::compiler::types::{
+        Derivation, PLAIN_CHAR_BIT, UNSIGNED_BIT, VOID_BIT, derivation_of,
+    };
+    let (from, depth) = derivation_of(type_tag)?;
+    let depth = depth as u8;
+    let leaf = match from {
+        Derivation::Struct(id) => return Some(TypeKey::Aggregate { id, depth }),
+        Derivation::Scalar(leaf) => leaf,
     };
     // The signedness, plain-char and void markers ride the leaf so the
     // three character types get distinct DIEs and `void *` stays
     // distinguishable from `unsigned char *`.
-    let leaf = if unsigned { leaf | UNSIGNED_BIT } else { leaf }
-        | (type_tag & (VOID_BIT | PLAIN_CHAR_BIT));
+    let leaf = leaf | (type_tag & (UNSIGNED_BIT | VOID_BIT | PLAIN_CHAR_BIT));
     Some(TypeKey::Scalar { leaf, depth })
 }
 
@@ -2367,6 +2326,7 @@ mod str_pool {
 #[cfg(test)]
 mod address_width {
     use super::*;
+    use crate::c5::token::Ty;
 
     /// The `DW_AT_byte_size` a pointer DIE for `int *` carries, and the one
     /// the `long` base type carries, for an object of `class`.

@@ -131,8 +131,21 @@ pub(crate) fn successors(
     cg_targets: &[BlockId],
     jump_tables: &[Vec<BlockId>],
 ) -> Vec<BlockId> {
+    let mut out = Vec::new();
+    successors_into(term, cg_targets, jump_tables, &mut out);
+    out
+}
+
+/// [`successors`], appended to `out`.
+pub(crate) fn successors_into(
+    term: &Terminator,
+    cg_targets: &[BlockId],
+    jump_tables: &[Vec<BlockId>],
+    out: &mut Vec<BlockId>,
+) {
+    let at = out.len();
     match term {
-        Terminator::Jmp(b) => alloc::vec![*b],
+        Terminator::Jmp(b) => out.push(*b),
         Terminator::Bz {
             target,
             fall_through,
@@ -142,16 +155,15 @@ pub(crate) fn successors(
             target,
             fall_through,
             ..
-        } => alloc::vec![*target, *fall_through],
-        Terminator::GotoIndirect { .. } => cg_targets.to_vec(),
+        } => out.extend_from_slice(&[*target, *fall_through]),
+        Terminator::GotoIndirect { .. } => out.extend_from_slice(cg_targets),
         Terminator::JumpTable { table, .. } | Terminator::AsmGoto { table } => {
             // A short table is searched; a long one would take a search
             // an entry for each of its entries.
             let entries = &jump_tables[*table as usize];
-            let mut out: Vec<BlockId> = Vec::new();
             if entries.len() <= 32 {
                 for &t in entries {
-                    if !out.contains(&t) {
+                    if !out[at..].contains(&t) {
                         out.push(t);
                     }
                 }
@@ -159,9 +171,8 @@ pub(crate) fn successors(
                 let mut seen: hashbrown::HashSet<BlockId> = hashbrown::HashSet::new();
                 out.extend(entries.iter().copied().filter(|&t| seen.insert(t)));
             }
-            out
         }
-        Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Return(_) | Terminator::TailExt(_) | Terminator::Unreachable => {}
     }
 }
 
@@ -255,13 +266,16 @@ std::thread_local! {
 
 impl SuccGraph {
     pub(crate) fn new(func: &FunctionSsa) -> Self {
-        Self::from_edges(func.blocks.iter().map(|block| {
-            successors(
-                &block.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-        }))
+        let n = func.blocks.len();
+        let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
+        let mut targets: Vec<BlockId> = Vec::with_capacity(n * 2);
+        for block in &func.blocks {
+            offsets.push(targets.len() as u32);
+            let (cg, tables) = (&func.computed_goto_targets, &func.jump_tables);
+            successors_into(&block.terminator, cg, tables, &mut targets);
+        }
+        offsets.push(targets.len() as u32);
+        Self::from_lists(offsets, targets)
     }
 
     /// The graph whose node `b` has the `b`-th list's successors; node 0
@@ -270,15 +284,21 @@ impl SuccGraph {
         let n = succs.len();
         let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
         let mut targets: Vec<BlockId> = Vec::with_capacity(n * 2);
-        let mut pred_counts: Vec<u32> = alloc::vec![0; n + 1];
         for list in succs {
             offsets.push(targets.len() as u32);
-            for s in list {
-                targets.push(s);
-                pred_counts[s as usize] += 1;
-            }
+            targets.extend(list);
         }
         offsets.push(targets.len() as u32);
+        Self::from_lists(offsets, targets)
+    }
+
+    /// The graph of the successor lists `targets[offsets[b]..offsets[b + 1]]`.
+    fn from_lists(offsets: Vec<u32>, targets: Vec<BlockId>) -> Self {
+        let n = offsets.len() - 1;
+        let mut pred_counts: Vec<u32> = alloc::vec![0; n + 1];
+        for &s in &targets {
+            pred_counts[s as usize] += 1;
+        }
         // Counting sort of the reversed edge set into CSR form.
         let mut pred_offsets: Vec<u32> = Vec::with_capacity(n + 1);
         let mut acc = 0u32;

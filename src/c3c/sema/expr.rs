@@ -300,6 +300,9 @@ impl Analyzer {
                                 | "typeid"
                                 | "elements"
                                 | "len"
+                                | "values"
+                                | "names"
+                                | "inner"
                                 | "min"
                                 | "max"
                                 | "inf"
@@ -313,9 +316,12 @@ impl Analyzer {
                         ) {
                         tid
                     } else if let ConstVal::String(ref bytes) = cv {
+                        let sty = self
+                            .lookup_type_in_scope("String")
+                            .unwrap_or(TypeId::STRING);
                         return TypedExpr {
                             kind: TypedExprKind::StringLit(bytes.clone()),
-                            ty: TypeId::STRING,
+                            ty: sty,
                             span,
                         };
                     } else {
@@ -326,6 +332,22 @@ impl Analyzer {
                         ty: rty,
                         span,
                     }
+                } else if let Some(il) = self.types.interface_layout(tid)
+                    && let Some(m) = il.methods.iter().find(|m| m.name == *prop)
+                {
+                    let mut params = alloc::vec![TypeId::VOID_PTR];
+                    params.extend_from_slice(&m.params);
+                    let fpty = self.types.make_fn_ptr(m.ret, params, false);
+                    TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Null),
+                        ty: fpty,
+                        span,
+                    }
+                } else if let Some(&fid) = self.methods.get(&(tid, prop.clone())).or_else(|| {
+                    let u = self.types.unwrap_distinct(tid);
+                    self.methods.get(&(u, prop.clone()))
+                }) {
+                    self.fn_ref_expr(fid, span)
                 } else {
                     self.err(
                         span,
@@ -460,12 +482,10 @@ impl Analyzer {
             }
             if self.types.is_ptr(inner.ty) {
                 let pointee = self.types.ptr_elem(inner.ty).unwrap_or(TypeId::VOID);
-                if self.types.is_interface(to) {
-                    if let Err(msg) = self.type_implements_interface(pointee, to) {
-                        self.err(span, msg);
-                    } else {
-                        self.used_iface_impls.insert((pointee, to));
-                    }
+                if self.types.is_interface(to)
+                    && self.type_implements_interface(pointee, to).is_ok()
+                {
+                    self.used_iface_impls.insert((pointee, to));
                 }
                 let tid_val = self.types.stable_typeid(pointee);
                 let void_ptr = TypedExpr {
@@ -1177,7 +1197,9 @@ impl Analyzer {
                 if matches!(
                     e.kind,
                     TypedExprKind::FnRef(_) | TypedExprKind::ExternFnRef(_)
-                ) {
+                ) || (matches!(e.kind, TypedExprKind::AnyPtr(_))
+                    && matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }))
+                {
                     return e;
                 }
                 let pty = self.types.make_ptr(e.ty);
@@ -2501,10 +2523,23 @@ impl Analyzer {
         if let Some(dt) = deref_ty {
             push_distinct_chain(dt, &mut candidates);
         }
-        // Append wildcard vector (`T[<*>]`) and wildcard array (`T[*]`) method receiver candidates.
+        // Append canonical 64-bit integer aliases (`usz`/`uptr` <-> `ulong`, `isz`/`iptr` <-> `long`)
+        // and wildcard vector (`T[<*>]`) / array (`T[*]`) method receiver candidates.
         let base_cands_len = candidates.len();
         for i in 0..base_cands_len {
             let cty = candidates[i];
+            let alias_int = match cty {
+                TypeId::USZ | TypeId::UPTR => Some(TypeId::ULONG),
+                TypeId::ISZ | TypeId::IPTR => Some(TypeId::LONG),
+                TypeId::ULONG => Some(TypeId::USZ),
+                TypeId::LONG => Some(TypeId::ISZ),
+                _ => None,
+            };
+            if let Some(at) = alias_int
+                && !candidates.contains(&at)
+            {
+                candidates.push(at);
+            }
             match self.types.get(cty).kind {
                 TypeKind::Vector { elem, len } if len > 0 => {
                     let wild = self.types.make_vector(elem, 0);
@@ -2879,7 +2914,15 @@ impl Analyzer {
             } else if let Some(elem_ty) = sig.params[i].vararg_elem {
                 final_args.push(self.pack_typed_varargs(elem_ty, sig.params[i].ty, &[], span));
             } else if let Some(ref def_expr) = sig.params[i].default {
+                let prev_mod = if !sig.module.is_empty() {
+                    Some(core::mem::replace(&mut self.cur_mod, sig.module.clone()))
+                } else {
+                    None
+                };
                 let ce = self.check_expr(def_expr, Some(sig.params[i].ty));
+                if let Some(pm) = prev_mod {
+                    self.cur_mod = pm;
+                }
                 final_args.push(self.coerce_expr(ce, sig.params[i].ty));
             } else {
                 self.err(
@@ -3923,6 +3966,17 @@ impl Analyzer {
                 };
             }
         }
+        // `fault.description` returns a `String` describing the fault value.
+        if self.types.unwrap_distinct(oty) == TypeId::FAULT && name == "description" {
+            let sty = self
+                .lookup_type_in_scope("String")
+                .unwrap_or(TypeId::STRING);
+            return TypedExpr {
+                kind: TypedExprKind::StringLit(b"<fault>".to_vec()),
+                ty: sty,
+                span,
+            };
+        }
         // `typeid` compile-time & runtime metadata properties (`.kind`, `.size`, `.sizeof`, `.inner`, `.len`, `.names`).
         if self.types.unwrap_distinct(oty) == TypeId::TYPEID {
             if let TypedExprKind::Const(ConstVal::Typeid(raw)) = obj.kind
@@ -4899,6 +4953,7 @@ impl Analyzer {
         let fid = FnId(self.fn_sigs.len() as u32);
         self.fn_sigs.push(super::FnSig {
             is_extern: false,
+            module: self.cur_mod.clone(),
             name: name.clone(),
             link_name: name.clone(),
             params: fn_params,

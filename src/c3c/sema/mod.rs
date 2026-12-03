@@ -42,6 +42,7 @@ pub struct SourceUnit {
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
     pub is_extern: bool,
+    pub module: String,
     pub name: String,
     pub link_name: String,
     pub params: Vec<FnParamSig>,
@@ -646,15 +647,13 @@ impl Analyzer {
                 push_imp(cand.clone(), false);
             }
         }
-        // 3. Auto-import `std::core` and all `std::core::*` submodules.
+        // 3. Builtin (`@builtin`) prelude has higher priority than auto-imported `std::core::*`.
+        push_imp(String::from("__prelude__"), false);
+        // 4. Auto-import `std::core` and all `std::core::*` submodules.
         for cand in all_mods {
             if cand != mname && (cand == "std::core" || cand.starts_with("std::core::")) {
                 push_imp(cand.clone(), false);
             }
-        }
-        // 4. Builtin prelude fallback.
-        if seen.insert(String::from("__prelude__")) {
-            expanded.push(String::from("__prelude__"));
         }
         if let Some(m) = self.modules.get_mut(mname) {
             m.imports = expanded;
@@ -1405,6 +1404,7 @@ impl Analyzer {
                     self.lookup_type_qualified_with_mod(&p, leaf).is_some()
                 }
             }
+            TypeExprKind::Typeof(_) => false,
             _ => true,
         }
     }
@@ -1567,8 +1567,20 @@ impl Analyzer {
                 break;
             }
         }
-        // Finalize any remaining aliases (emits normal diagnostics if truly unknown).
+        // Partition remaining aliases: defer `$Typeof(...)` aliases until after interfaces finish
+        // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
+        let mut typeof_aliases = Vec::new();
         for (mname, uidx, al) in rem_aliases {
+            if matches!(
+                al.target,
+                super::ast::AliasTarget::Type(super::ast::TypeExpr {
+                    kind: super::ast::TypeExprKind::Typeof(_),
+                    ..
+                })
+            ) {
+                typeof_aliases.push((mname, uidx, al));
+                continue;
+            }
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
             let is_builtin = has_attr(&al.attrs, "builtin");
@@ -1600,7 +1612,7 @@ impl Analyzer {
             self.install_type_alias(&mname, al.name, tid, is_builtin);
         }
 
-        // Resolve distinct typedefs before structs & aggregate consts; refresh layouts after structs.
+        // Resolve distinct typedefs before interfaces & structs; refresh layouts after structs.
         let typedefs = core::mem::take(&mut self.pending_typedefs);
         for (mname, uidx, tid, td) in typedefs {
             self.cur_mod = mname.clone();
@@ -1650,34 +1662,7 @@ impl Analyzer {
             self.set_enum_backing_layout(mname, *tid, edecl);
         }
 
-        // Resolve structs/unions.
-        let structs = core::mem::take(&mut self.pending_structs);
-        for (mname, uidx, tid, sdecl) in structs {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            self.finish_struct_layout(&mname, tid, &sdecl);
-        }
-        self.types.refresh_distinct_layouts();
-
-        // Now resolve deferred aggregate consts (struct/bitstruct/array literals).
-        for (mname, uidx, cty, c) in deferred_consts {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            let ty = cty.unwrap_or(TypeId::INT);
-            let val = self
-                .eval_const_for_type(&c.value, ty)
-                .unwrap_or(ConstVal::Int(0));
-            self.insert_mod_const(&mname, uidx, &c, ty, val);
-        }
-
-        // Finish enum variants and associated values now that struct layouts are complete.
-        for (mname, uidx, tid, edecl) in enums {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            self.finish_enum_layout(&mname, tid, &edecl);
-        }
-
-        // Resolve interface method signatures, then inherit parent interface methods.
+        // Resolve interface method signatures before `$Typeof(Iface.method)` aliases & structs.
         let ifaces = core::mem::take(&mut self.pending_interfaces);
         let mut iface_parents: Vec<(String, usize, TypeId, Vec<TypeExpr>)> = Vec::new();
         for (mname, uidx, tid, idecl) in ifaces {
@@ -1757,6 +1742,44 @@ impl Analyzer {
             if !changed {
                 break;
             }
+        }
+
+        // Now resolve deferred `$Typeof(...)` aliases (e.g. `alias WriteFn = $Typeof(OutStream.write);`).
+        for (mname, uidx, al) in typeof_aliases {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            let is_builtin = has_attr(&al.attrs, "builtin");
+            if let super::ast::AliasTarget::Type(ty_expr) = al.target {
+                let tid = self.resolve_type(&ty_expr);
+                self.install_type_alias(&mname, al.name, tid, is_builtin);
+            }
+        }
+
+        // Resolve structs/unions.
+        let structs = core::mem::take(&mut self.pending_structs);
+        for (mname, uidx, tid, sdecl) in structs {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            self.finish_struct_layout(&mname, tid, &sdecl);
+        }
+        self.types.refresh_distinct_layouts();
+
+        // Now resolve deferred aggregate consts (struct/bitstruct/array literals).
+        for (mname, uidx, cty, c) in deferred_consts {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            let ty = cty.unwrap_or(TypeId::INT);
+            let val = self
+                .eval_const_for_type(&c.value, ty)
+                .unwrap_or(ConstVal::Int(0));
+            self.insert_mod_const(&mname, uidx, &c, ty, val);
+        }
+
+        // Finish enum variants and associated values now that struct layouts are complete.
+        for (mname, uidx, tid, edecl) in enums {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            self.finish_enum_layout(&mname, tid, &edecl);
         }
     }
 
@@ -1946,6 +1969,7 @@ impl Analyzer {
         let fid = FnId(self.fn_sigs.len() as u32);
         let sig = FnSig {
             is_extern: is_extern_effective,
+            module: String::from(mname),
             name: f.name.clone(),
             link_name: link_name.clone(),
             params: params.clone(),

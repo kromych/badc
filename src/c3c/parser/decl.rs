@@ -344,15 +344,18 @@ impl Parser {
                 }
                 continue;
             }
-            if matches!(self.peek_kind(), TokenKind::Ident(s) if s == "self") {
-                let tok = self.bump();
+            if params.is_empty()
+                && matches!(self.peek_kind(), TokenKind::Ident(_))
+                && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
+            {
+                let (name, span) = self.expect_any_ident("receiver parameter name");
                 params.push(Param {
                     ty: None,
-                    name: Some(String::from("self")),
+                    name: Some(name),
                     is_ref: false,
                     is_vararg_typed: false,
                     default: None,
-                    span: tok.span,
+                    span,
                 });
                 if !self.eat(&TokenKind::Comma) {
                     break;

@@ -2814,3 +2814,51 @@ fn canonical_macro_hygiene_chained_typedef_and_local_const_ct() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_named_self_default_arg_scope_iface_typeof_and_int_aliases() {
+    let src = r#"
+    module defs;
+    const int DEFAULT_STEP = 15;
+    interface Writer {
+        fn int write_val(int x);
+    }
+    alias WriteMethodFn = $Typeof(Writer.write_val);
+    struct Boxed (Writer) { int base; }
+    fn int Boxed.write_val(&self, int x) => self.base + x;
+    fn int Boxed.add_step(box_val, int step = DEFAULT_STEP) => box_val.base + step;
+
+    macro uint ulong.mix_bits(self) => (uint)(self ^ 0x55);
+
+    module caller;
+    import defs;
+    excuse FAIL_CODE;
+
+    fn int main() {
+        // 1. Named non-`self` receiver (`box_val`) + callee-module default arg (`DEFAULT_STEP`)
+        Boxed b = { 25 };
+        if (b.add_step() != 40) return 1;
+
+        // 2. `$Typeof(Interface.method)` produces `fn int(void*, int)`
+        if (WriteMethodFn::size != 8) return 2;
+
+        // 3. Explicit `(Interface)&dummy` sentinel cast allowed without implementing interface
+        int dummy = 0;
+        Writer sentinel = (Writer)&dummy;
+        if (sentinel.ptr != (void*)&dummy) return 3;
+
+        // 4. `usz` / `uptr` dispatch to `ulong` methods (`usz.mix_bits()`)
+        usz u = 0x50;
+        if (u.mix_bits() != 0x05) return 4;
+
+        // 5. `fault.description` returns a non-empty String
+        fault f = FAIL_CODE;
+        String desc = f.description;
+        if (desc.len == 0) return 5;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

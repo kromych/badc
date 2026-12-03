@@ -9491,7 +9491,6 @@ fn a_library_function_slot_holds_the_address_code_takes_under_the_vm() {
 
 #[test]
 fn builtin_exp10_and_float_math_builtins_compile_and_fold() {
-    use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
     // `__builtin_exp10{,f,l}` fold in static initializers and lower runtime
     // calls to `pow{,f,l}(10.0, x)`; the single-precision C99 math builtins
     // are visible to `__has_builtin` and compile across every target.
@@ -9521,31 +9520,40 @@ fn builtin_exp10_and_float_math_builtins_compile_and_fold() {
                     }\n";
     assert_eq!(super::run_str(fold_src), 0);
 
-    let runtime_src = "double r_exp10(double x) { return __builtin_exp10(x); }\n\
-                       float r_exp10f(float x) { return __builtin_exp10f(x); }\n\
-                       long double r_exp10l(long double x) { return __builtin_exp10l(x); }\n\
-                       float r_hyp(float x) { return __builtin_coshf(x) + __builtin_sinhf(x) + __builtin_tanhf(x) + __builtin_log2f(x); }\n\
-                       long long r_rnd(float x, float *ip) {\n\
-                           float frac = __builtin_modff(x, ip);\n\
-                           return __builtin_lrintf(frac) + __builtin_llrintf(x) + __builtin_lroundf(x) + __builtin_llroundf(x);\n\
-                       }\n";
-    for target in [
-        Target::MacOSAarch64,
-        Target::LinuxAarch64,
-        Target::LinuxX64,
-        Target::WindowsX64,
-        Target::WindowsAarch64,
-    ] {
-        let opts = CompileOptions::default()
-            .with_no_entry_point(true)
-            .with_optimize(true);
-        let program = Compiler::with_options(runtime_src.into(), target, opts)
-            .compile()
-            .unwrap_or_else(|e| panic!("{target:?} compile: {e}"));
-        let mut native = NativeOptions::new().with_optimize().with_verify_ssa();
-        native.output_kind = OutputKind::Relocatable;
-        let bytes = crate::emit_native_with_options(&program, target, native)
-            .unwrap_or_else(|e| panic!("{target:?} emit: {e}"));
-        assert!(!bytes.is_empty(), "{target:?}");
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-aarch64",
+        feature = "target-x86_64"
+    ))]
+    {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let runtime_src = "double r_exp10(double x) { return __builtin_exp10(x); }\n\
+                           float r_exp10f(float x) { return __builtin_exp10f(x); }\n\
+                           long double r_exp10l(long double x) { return __builtin_exp10l(x); }\n\
+                           float r_hyp(float x) { return __builtin_coshf(x) + __builtin_sinhf(x) + __builtin_tanhf(x) + __builtin_log2f(x); }\n\
+                           long long r_rnd(float x, float *ip) {\n\
+                               float frac = __builtin_modff(x, ip);\n\
+                               return __builtin_lrintf(frac) + __builtin_llrintf(x) + __builtin_lroundf(x) + __builtin_llroundf(x);\n\
+                           }\n";
+        for target in [
+            Target::MacOSAarch64,
+            Target::LinuxAarch64,
+            Target::LinuxX64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true);
+            let program = Compiler::with_options(runtime_src.into(), target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target:?} compile: {e}"));
+            let mut native = NativeOptions::new().with_optimize().with_verify_ssa();
+            native.output_kind = OutputKind::Relocatable;
+            let bytes = crate::emit_native_with_options(&program, target, native)
+                .unwrap_or_else(|e| panic!("{target:?} emit: {e}"));
+            assert!(!bytes.is_empty(), "{target:?}");
+        }
     }
 }

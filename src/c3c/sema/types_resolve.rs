@@ -9,7 +9,7 @@ use super::{Analyzer, has_attr};
 use crate::c3c::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
 };
-use crate::c3c::hir::{C3Builtin, TypedExpr, TypedExprKind};
+use crate::c3c::hir::{C3Builtin, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
 use crate::c3c::span::Span;
 use crate::c3c::types::{
     BitFieldInfo, BitstructLayout, ConstVal, EnumLayout, EnumVariantLayout, FieldLayout,
@@ -178,6 +178,14 @@ impl Analyzer {
             "fault" => TypeId::FAULT,
             "typeid" => TypeId::TYPEID,
             _ => {
+                if let Some(rest) = name.strip_prefix('$')
+                    && let Some(&tid) = self
+                        .ct_type_env
+                        .get(name)
+                        .or_else(|| self.ct_type_env.get(rest))
+                {
+                    return tid;
+                }
                 let path: Vec<String> = name.split("::").map(String::from).collect();
                 self.resolve_named_type(&path, &[], span)
             }
@@ -751,9 +759,15 @@ impl Analyzer {
     }
 
     pub(crate) fn common_arith_type(&self, a: TypeId, b: TypeId) -> TypeId {
+        if a == b {
+            return a;
+        }
         let ua = self.types.underlying_repr(a);
         let ub = self.types.underlying_repr(b);
         if ua == ub {
+            if let Some(common) = self.find_common_inline_distinct(a, b) {
+                return common;
+            }
             return a;
         }
         if self.types.is_float(ua) || self.types.is_float(ub) {
@@ -859,6 +873,19 @@ impl Analyzer {
                 ty: target_ty,
                 span,
             };
+        }
+
+        // `T?` -> `U?` when `T` implicitly converts to `U` (e.g. `ulong?` -> `long?`).
+        if self.types.is_optional(expr.ty) && self.types.is_optional(target_ty) {
+            let from_inner = self.types.unwrap_optional(expr.ty);
+            let to_inner = self.types.unwrap_optional(target_ty);
+            if from_inner != TypeId::VOID
+                && to_inner != TypeId::VOID
+                && self.can_implicitly_convert(from_inner, to_inner)
+            {
+                return self
+                    .lift_one_opt(expr, span, |this, inner| this.coerce_expr(inner, to_inner));
+            }
         }
 
         // Wrap non-optional `T` into `T?`.
@@ -1050,6 +1077,17 @@ impl Analyzer {
             };
         }
 
+        // Fixed array `T[N]` (or vector `T[<N>]`) -> slice `T[]` (canonical C3 `RVASL`).
+        if let Some(slice_elem) = self.types.slice_elem(target_ty)
+            && let Some((arr_elem, len)) = self
+                .types
+                .array_info(expr.ty)
+                .or_else(|| self.types.vector_info(expr.ty))
+            && self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
+        {
+            return self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span);
+        }
+
         // Pointer to fixed array `T[N]*` -> slice `T[]`
         if let Some(slice_elem) = self.types.slice_elem(target_ty)
             && let Some(pe) = self.types.ptr_elem(expr.ty)
@@ -1164,96 +1202,7 @@ impl Analyzer {
             (self.types.ptr_elem(expr.ty), self.types.ptr_elem(target_ty))
             && let Some(off) = self.types.inline_substruct_offset(c_elem, p_elem)
         {
-            let from = expr.ty;
-            if off == 0 {
-                return TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        expr: Box::new(expr),
-                        from,
-                        to: target_ty,
-                    },
-                    ty: target_ty,
-                    span,
-                };
-            }
-            // Preserve `null`: `(Child*)null` must upcast to `(Parent*)null`, not `(Parent*)off`.
-            let ptr_lid = self.alloc_local(String::from("__upcast_ptr"), from, false);
-            let ptr_ref = TypedExpr {
-                kind: TypedExprKind::Local(ptr_lid),
-                ty: from,
-                span,
-            };
-            let is_null = TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op: crate::c3c::ast::BinaryOp::Eq,
-                    lhs: Box::new(ptr_ref.clone()),
-                    rhs: Box::new(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Null),
-                        ty: from,
-                        span,
-                    }),
-                },
-                ty: TypeId::BOOL,
-                span,
-            };
-            let as_bytes = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(ptr_ref),
-                    from,
-                    to: TypeId::CHAR_PTR,
-                },
-                ty: TypeId::CHAR_PTR,
-                span,
-            };
-            let shifted = TypedExpr {
-                kind: TypedExprKind::Cast {
-                    expr: Box::new(TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: crate::c3c::ast::BinaryOp::Add,
-                            lhs: Box::new(as_bytes),
-                            rhs: Box::new(TypedExpr {
-                                kind: TypedExprKind::Const(ConstVal::Int(off as i128)),
-                                ty: TypeId::ISZ,
-                                span,
-                            }),
-                        },
-                        ty: TypeId::CHAR_PTR,
-                        span,
-                    }),
-                    from: TypeId::CHAR_PTR,
-                    to: target_ty,
-                },
-                ty: target_ty,
-                span,
-            };
-            let null_target = TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Null),
-                ty: target_ty,
-                span,
-            };
-            return TypedExpr {
-                kind: TypedExprKind::BlockExpr {
-                    stmts: alloc::vec![crate::c3c::hir::TypedStmt {
-                        kind: crate::c3c::hir::TypedStmtKind::VarInit {
-                            local: ptr_lid,
-                            init: Some(expr),
-                            zero_init: false,
-                        },
-                        span,
-                    }],
-                    value: Some(Box::new(TypedExpr {
-                        kind: TypedExprKind::Ternary {
-                            cond: Box::new(is_null),
-                            then_expr: Box::new(null_target),
-                            else_expr: Box::new(shifted),
-                        },
-                        ty: target_ty,
-                        span,
-                    })),
-                },
-                ty: target_ty,
-                span,
-            };
+            return self.coerce_ptr_inline_upcast(expr, target_ty, off, span);
         }
 
         // Numeric / pointer / bool / inline-distinct conversions.
@@ -1278,6 +1227,161 @@ impl Analyzer {
             ),
         );
         expr
+    }
+
+    fn coerce_seq_to_slice(
+        &mut self,
+        expr: TypedExpr,
+        slice_elem: TypeId,
+        len: u64,
+        target_ty: TypeId,
+        span: Span,
+    ) -> TypedExpr {
+        let src_ty = expr.ty;
+        let ptr_ty = self.types.make_ptr(slice_elem);
+        let tmp_lid = self.alloc_local(String::from("__arr_sl"), src_ty, false);
+        let tmp_ref = TypedExpr {
+            kind: TypedExprKind::Local(tmp_lid),
+            ty: src_ty,
+            span,
+        };
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: tmp_lid,
+                        init: Some(expr),
+                        zero_init: false,
+                    },
+                    span,
+                }],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::SliceMake {
+                        ptr: Box::new(TypedExpr {
+                            kind: TypedExprKind::Cast {
+                                expr: Box::new(TypedExpr {
+                                    kind: TypedExprKind::AddrOf(Box::new(tmp_ref)),
+                                    ty: self.types.make_ptr(src_ty),
+                                    span,
+                                }),
+                                from: self.types.make_ptr(src_ty),
+                                to: ptr_ty,
+                            },
+                            ty: ptr_ty,
+                            span,
+                        }),
+                        len: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
+                            ty: TypeId::USZ,
+                            span,
+                        }),
+                    },
+                    ty: target_ty,
+                    span,
+                })),
+            },
+            ty: target_ty,
+            span,
+        }
+    }
+
+    fn coerce_ptr_inline_upcast(
+        &mut self,
+        expr: TypedExpr,
+        target_ty: TypeId,
+        off: u64,
+        span: Span,
+    ) -> TypedExpr {
+        let from = expr.ty;
+        if off == 0 {
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+        // Preserve `null`: `(Child*)null` must upcast to `(Parent*)null`, not `(Parent*)off`.
+        let ptr_lid = self.alloc_local(String::from("__upcast_ptr"), from, false);
+        let ptr_ref = TypedExpr {
+            kind: TypedExprKind::Local(ptr_lid),
+            ty: from,
+            span,
+        };
+        let is_null = TypedExpr {
+            kind: TypedExprKind::Binary {
+                op: crate::c3c::ast::BinaryOp::Eq,
+                lhs: Box::new(ptr_ref.clone()),
+                rhs: Box::new(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Null),
+                    ty: from,
+                    span,
+                }),
+            },
+            ty: TypeId::BOOL,
+            span,
+        };
+        let as_bytes = TypedExpr {
+            kind: TypedExprKind::Cast {
+                expr: Box::new(ptr_ref),
+                from,
+                to: TypeId::CHAR_PTR,
+            },
+            ty: TypeId::CHAR_PTR,
+            span,
+        };
+        let shifted = TypedExpr {
+            kind: TypedExprKind::Cast {
+                expr: Box::new(TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: crate::c3c::ast::BinaryOp::Add,
+                        lhs: Box::new(as_bytes),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(off as i128)),
+                            ty: TypeId::ISZ,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::CHAR_PTR,
+                    span,
+                }),
+                from: TypeId::CHAR_PTR,
+                to: target_ty,
+            },
+            ty: target_ty,
+            span,
+        };
+        let null_target = TypedExpr {
+            kind: TypedExprKind::Const(ConstVal::Null),
+            ty: target_ty,
+            span,
+        };
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: ptr_lid,
+                        init: Some(expr),
+                        zero_init: false,
+                    },
+                    span,
+                }],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::Ternary {
+                        cond: Box::new(is_null),
+                        then_expr: Box::new(null_target),
+                        else_expr: Box::new(shifted),
+                    },
+                    ty: target_ty,
+                    span,
+                })),
+            },
+            ty: target_ty,
+            span,
+        }
     }
 
     /// Canonical C3 boolean condition conversion (`if`, `while`, `for`, `?:`, `!`, `&&`, `||`).
@@ -1379,9 +1483,27 @@ impl Analyzer {
         {
             return false;
         }
-        // Optional values must be explicitly unwrapped (`!`, `!!`, `??`, `try`).
+        // Optional values must be explicitly unwrapped (`!`, `!!`, `??`, `try`),
+        // except `T?` -> `U?` when `T` implicitly converts to `U`.
         if self.types.is_optional(from) || self.types.is_optional(to) {
+            if self.types.is_optional(from) && self.types.is_optional(to) {
+                let fi = self.types.unwrap_optional(from);
+                let ti = self.types.unwrap_optional(to);
+                return fi != TypeId::VOID
+                    && ti != TypeId::VOID
+                    && self.can_implicitly_convert(fi, ti);
+            }
             return false;
+        }
+        // Fixed array `T[N]` / vector `T[<N>]` -> slice `T[]`.
+        if let Some(se) = self.types.slice_elem(to)
+            && let Some((ae, _)) = self
+                .types
+                .array_info(from)
+                .or_else(|| self.types.vector_info(from))
+            && self.types.underlying_repr(ae) == self.types.underlying_repr(se)
+        {
+            return true;
         }
         // Unwrap only `inline` distinct on the source (`typedef Foo = inline int;` -> `int`).
         // Converting `int -> Foo` still requires an explicit cast (untyped literals use `expected`).
@@ -1478,6 +1600,44 @@ impl Analyzer {
             return true;
         }
         uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
+    }
+
+    /// Find the nearest common `inline` distinct ancestor of `a` and `b` (canonical C3:
+    /// `typedef Foo = inline int; typedef Bar = inline Foo; typedef Baz = inline Foo;`
+    /// -> `(Baz)1 + (Bar)1` has type `Foo`; `(Other2)1 + (Def)1` falls back to `int`).
+    pub(crate) fn find_common_inline_distinct(&self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        let mut chain_a = Vec::new();
+        let mut cur = a;
+        for _ in 0..32 {
+            chain_a.push(cur);
+            if let TypeKind::Distinct {
+                inner,
+                is_inline: true,
+                ..
+            } = self.types.get(cur).kind
+            {
+                cur = inner;
+            } else {
+                break;
+            }
+        }
+        let mut cur_b = b;
+        for _ in 0..32 {
+            if chain_a.contains(&cur_b) {
+                return Some(cur_b);
+            }
+            if let TypeKind::Distinct {
+                inner,
+                is_inline: true,
+                ..
+            } = self.types.get(cur_b).kind
+            {
+                cur_b = inner;
+            } else {
+                break;
+            }
+        }
+        None
     }
 }
 

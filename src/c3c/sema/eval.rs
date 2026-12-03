@@ -372,6 +372,96 @@ impl Analyzer {
                     _ => None,
                 }
             }
+            ExprKind::Slice {
+                base,
+                start,
+                end,
+                is_len,
+                start_from_end,
+                end_from_end,
+            } => {
+                let (base_ty, bv) = self.eval_const_typed(base)?;
+                match bv {
+                    ConstVal::String(b) | ConstVal::Bytes(b) => {
+                        let is_str = matches!(
+                            self.types.get(self.types.unwrap_distinct(base_ty)).kind,
+                            TypeKind::Slice(e) if e == TypeId::CHAR
+                        );
+                        let elem_ty = self
+                            .types
+                            .vector_info(base_ty)
+                            .map(|(e, _)| e)
+                            .or_else(|| self.types.array_info(base_ty).map(|(e, _)| e))
+                            .or_else(|| self.types.slice_elem(base_ty))
+                            .unwrap_or(TypeId::CHAR);
+                        let esz = self.types.size_of(elem_ty).max(1) as usize;
+                        let total = b.len() / esz;
+                        let lo = match start {
+                            None => 0usize,
+                            Some(se) => {
+                                let v = self.eval_const_int(se)?;
+                                if *start_from_end {
+                                    total.checked_sub(v.max(0) as usize)?
+                                } else {
+                                    v.max(0) as usize
+                                }
+                            }
+                        };
+                        let hi = match end {
+                            None => total,
+                            Some(ee) => {
+                                let v = self.eval_const_int(ee)?;
+                                if *is_len {
+                                    lo.saturating_add(v.max(0) as usize)
+                                } else if *end_from_end {
+                                    total.checked_sub(v.max(0) as usize)?.saturating_add(1)
+                                } else {
+                                    (v.max(0) as usize).saturating_add(1)
+                                }
+                            }
+                        };
+                        let lo = lo.min(total);
+                        let hi = hi.min(total).max(lo);
+                        let sliced = b[lo * esz..hi * esz].to_vec();
+                        if is_str {
+                            Some(ConstVal::String(sliced))
+                        } else {
+                            Some(ConstVal::Bytes(sliced))
+                        }
+                    }
+                    ConstVal::List(items) => {
+                        let total = items.len();
+                        let lo = match start {
+                            None => 0usize,
+                            Some(se) => {
+                                let v = self.eval_const_int(se)?;
+                                if *start_from_end {
+                                    total.checked_sub(v.max(0) as usize)?
+                                } else {
+                                    v.max(0) as usize
+                                }
+                            }
+                        };
+                        let hi = match end {
+                            None => total,
+                            Some(ee) => {
+                                let v = self.eval_const_int(ee)?;
+                                if *is_len {
+                                    lo.saturating_add(v.max(0) as usize)
+                                } else if *end_from_end {
+                                    total.checked_sub(v.max(0) as usize)?.saturating_add(1)
+                                } else {
+                                    (v.max(0) as usize).saturating_add(1)
+                                }
+                            }
+                        };
+                        let lo = lo.min(total);
+                        let hi = hi.min(total).max(lo);
+                        Some(ConstVal::List(items[lo..hi].to_vec()))
+                    }
+                    _ => None,
+                }
+            }
             ExprKind::Field { base, name } => {
                 if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
                     let n = self
@@ -1976,20 +2066,31 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
             _ => None,
         };
     }
-    if let (ConstVal::Float(a), ConstVal::Float(b)) = (&lv, &rv) {
-        return Some(match op {
-            BinaryOp::Add => ConstVal::Float(a + b),
-            BinaryOp::Sub => ConstVal::Float(a - b),
-            BinaryOp::Mul => ConstVal::Float(a * b),
-            BinaryOp::Div => ConstVal::Float(a / b),
-            BinaryOp::Eq => ConstVal::Bool(a == b),
-            BinaryOp::Ne => ConstVal::Bool(a != b),
-            BinaryOp::Lt => ConstVal::Bool(a < b),
-            BinaryOp::Le => ConstVal::Bool(a <= b),
-            BinaryOp::Gt => ConstVal::Bool(a > b),
-            BinaryOp::Ge => ConstVal::Bool(a >= b),
-            _ => return None,
-        });
+    if matches!(lv, ConstVal::Float(_)) || matches!(rv, ConstVal::Float(_)) {
+        let to_f64 = |v: &ConstVal| -> Option<f64> {
+            match v {
+                ConstVal::Float(f) => Some(*f),
+                ConstVal::Int(n) => Some(*n as f64),
+                ConstVal::Uint(n) => Some(*n as f64),
+                _ => None,
+            }
+        };
+        if let (Some(a), Some(b)) = (to_f64(&lv), to_f64(&rv)) {
+            return Some(match op {
+                BinaryOp::Add => ConstVal::Float(a + b),
+                BinaryOp::Sub => ConstVal::Float(a - b),
+                BinaryOp::Mul => ConstVal::Float(a * b),
+                BinaryOp::Div => ConstVal::Float(a / b),
+                BinaryOp::Mod => ConstVal::Float(a % b),
+                BinaryOp::Eq => ConstVal::Bool(a == b),
+                BinaryOp::Ne => ConstVal::Bool(a != b),
+                BinaryOp::Lt => ConstVal::Bool(a < b),
+                BinaryOp::Le => ConstVal::Bool(a <= b),
+                BinaryOp::Gt => ConstVal::Bool(a > b),
+                BinaryOp::Ge => ConstVal::Bool(a >= b),
+                _ => return None,
+            });
+        }
     }
     // Preserve unsigned 128-bit arithmetic when either operand is `Uint` and neither is negative.
     let use_unsigned = matches!(lv, ConstVal::Uint(_))

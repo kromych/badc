@@ -711,12 +711,33 @@ impl Analyzer {
                     }
                     Some(crate::c3c::ast::ExprKind::VectorLit(elems)) => elems.len() as u64,
                     Some(crate::c3c::ast::ExprKind::StringLit(b))
-                    | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => b.len() as u64,
+                    | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => {
+                        let esz = self.types.size_of(elem_ty).max(1);
+                        (b.len() as u64) / esz
+                    }
                     _ => {
-                        if is_vec {
-                            1
+                        if let Some(ref init_e) = vd.init {
+                            let peek_ty = self.resolve_type_or_expr_type(init_e);
+                            if let Some((_, n)) = self
+                                .types
+                                .array_info(peek_ty)
+                                .or_else(|| self.types.vector_info(peek_ty))
+                            {
+                                n
+                            } else if let Some(cv) = self.eval_const_expr(init_e) {
+                                match cv {
+                                    ConstVal::Bytes(b) | ConstVal::String(b) => {
+                                        let esz = self.types.size_of(elem_ty).max(1);
+                                        (b.len() as u64) / esz
+                                    }
+                                    ConstVal::List(items) => items.len() as u64,
+                                    _ => u64::from(is_vec),
+                                }
+                            } else {
+                                u64::from(is_vec)
+                            }
                         } else {
-                            0
+                            u64::from(is_vec)
                         }
                     }
                 };

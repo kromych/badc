@@ -187,7 +187,7 @@ impl Analyzer {
                 });
                 let l = self.check_expr(lhs, l_expected);
                 let inner = self.types.unwrap_optional(l.ty);
-                if inner == TypeId::VOID {
+                if inner == TypeId::VOID && matches!(l.kind, TypedExprKind::OptionalErr(_)) {
                     // Always-failing fault expression (`BAD~ ?? 5`, `get_fault()~ ?? 5`): evaluate LHS for side effects, yield RHS.
                     let r = self.check_expr(rhs, expected);
                     let rty = r.ty;
@@ -200,6 +200,17 @@ impl Analyzer {
                             value: Some(Box::new(r)),
                         },
                         ty: rty,
+                        span,
+                    };
+                }
+                if inner == TypeId::VOID {
+                    let r = self.check_expr(rhs, None);
+                    return TypedExpr {
+                        kind: TypedExprKind::OptionalOr {
+                            lhs: Box::new(l),
+                            rhs: Box::new(r),
+                        },
+                        ty: TypeId::VOID,
                         span,
                     };
                 }
@@ -1024,8 +1035,15 @@ impl Analyzer {
                         span,
                     };
                 }
+                if self.types.is_slice(ty) {
+                    return TypedExpr {
+                        kind: TypedExprKind::StringLit(bytes),
+                        ty,
+                        span,
+                    };
+                }
                 return TypedExpr {
-                    kind: TypedExprKind::StringLit(bytes),
+                    kind: TypedExprKind::BytesLit(bytes),
                     ty,
                     span,
                 };
@@ -1987,6 +2005,135 @@ impl Analyzer {
 
         // SIMD vector arithmetic, scalar broadcasts, and comparisons (`T[<N>]`)
         if self.types.is_vector(l.ty) || self.types.is_vector(r.ty) {
+            // Pointer vector +/- int vector (or scalar int) scales by element size.
+            if let Some((le, len)) = self.types.vector_info(l.ty)
+                && let Some(pointee) = self.types.ptr_elem(le)
+                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+            {
+                let esz = self.types.size_of(pointee).max(1) as i128;
+                // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
+                if op == BinaryOp::Sub
+                    && let Some((re, rlen)) = self.types.vector_info(r.ty)
+                    && rlen == len
+                    && self.types.is_ptr(re)
+                {
+                    let (stmts, al, bl) = self.materialize_vec_pair(l, r, span);
+                    let mut lanes = Vec::with_capacity(len as usize);
+                    for i in 0..len {
+                        let ai = self.vec_lane_expr(al, le, len, i, span);
+                        let bi = self.vec_lane_expr(bl, re, len, i, span);
+                        let diff_bytes = TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Sub,
+                                lhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Cast {
+                                        expr: Box::new(ai),
+                                        from: le,
+                                        to: TypeId::ISZ,
+                                    },
+                                    ty: TypeId::ISZ,
+                                    span,
+                                }),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Cast {
+                                        expr: Box::new(bi),
+                                        from: re,
+                                        to: TypeId::ISZ,
+                                    },
+                                    ty: TypeId::ISZ,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::ISZ,
+                            span,
+                        };
+                        lanes.push(if esz > 1 {
+                            TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: BinaryOp::Div,
+                                    lhs: Box::new(diff_bytes),
+                                    rhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Const(ConstVal::Int(esz)),
+                                        ty: TypeId::ISZ,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::ISZ,
+                                span,
+                            }
+                        } else {
+                            diff_bytes
+                        });
+                    }
+                    let out_ty = self.types.make_vector(TypeId::ISZ, len);
+                    return TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts,
+                            value: Some(Box::new(TypedExpr {
+                                kind: TypedExprKind::ArrayLit(lanes),
+                                ty: out_ty,
+                                span,
+                            })),
+                        },
+                        ty: out_ty,
+                        span,
+                    };
+                }
+                // `ptr_vec +/- int_vec` or `ptr_vec +/- int` -> `ptr_vec`.
+                let r_is_int_vec = self
+                    .types
+                    .vector_info(r.ty)
+                    .is_some_and(|(re, rlen)| rlen == len && self.types.is_int(re));
+                if r_is_int_vec || self.types.is_int(r.ty) {
+                    let ivec_ty = self.types.make_vector(TypeId::ISZ, len);
+                    let rv = self.coerce_expr(r, ivec_ty);
+                    let out_ty = l.ty;
+                    let (stmts, al, bl) = self.materialize_vec_pair(l, rv, span);
+                    let mut lanes = Vec::with_capacity(len as usize);
+                    for i in 0..len {
+                        let ai = self.vec_lane_expr(al, le, len, i, span);
+                        let bi = self.vec_lane_expr(bl, TypeId::ISZ, len, i, span);
+                        let scaled = if esz > 1 {
+                            TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: BinaryOp::Mul,
+                                    lhs: Box::new(bi),
+                                    rhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Const(ConstVal::Int(esz)),
+                                        ty: TypeId::ISZ,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::ISZ,
+                                span,
+                            }
+                        } else {
+                            bi
+                        };
+                        lanes.push(TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op,
+                                lhs: Box::new(ai),
+                                rhs: Box::new(scaled),
+                            },
+                            ty: le,
+                            span,
+                        });
+                    }
+                    return TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts,
+                            value: Some(Box::new(TypedExpr {
+                                kind: TypedExprKind::ArrayLit(lanes),
+                                ty: out_ty,
+                                span,
+                            })),
+                        },
+                        ty: out_ty,
+                        span,
+                    };
+                }
+            }
             let (elem_ty, len) = match (self.types.vector_info(l.ty), self.types.vector_info(r.ty))
             {
                 (Some((e1, n1)), Some((e2, _))) => (self.common_arith_type(e1, e2), n1),
@@ -3354,7 +3501,7 @@ impl Analyzer {
         }
     }
 
-    fn lift_one_opt(
+    pub(crate) fn lift_one_opt(
         &mut self,
         opt_expr: TypedExpr,
         span: Span,
@@ -4825,6 +4972,25 @@ impl Analyzer {
                 } else {
                     s
                 }
+            }
+        };
+        // Evaluate non-constant `start` once and before `end` (canonical C3 slice evaluation order).
+        let lo = if matches!(lo.kind, TypedExprKind::Const(_)) {
+            lo
+        } else {
+            let lo_lid = self.alloc_local(String::from("__sl_lo"), TypeId::USZ, false);
+            init_setup.push(TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: lo_lid,
+                    init: Some(lo),
+                    zero_init: false,
+                },
+                span,
+            });
+            TypedExpr {
+                kind: TypedExprKind::Local(lo_lid),
+                ty: TypeId::USZ,
+                span,
             }
         };
         let slice_len = if is_len {

@@ -34,9 +34,17 @@ fn void print(String s) {
     }
 }
 
-fn void printn(String s = "") {
+fn void __c3_printn_str(String s) {
     print(s);
     putchar(10);
+}
+
+macro void printn(x = "") {
+    $if $Typeof(x) == String:
+        __c3_printn_str(x);
+    $else
+        printfn("%s", x);
+    $endif
 }
 
 fn void __c3_format_out(String fmt, any[] args) {
@@ -496,6 +504,9 @@ macro float float[<*>].sum(self) => $$reduce_add(self);
 macro float float[<*>].product(self) => $$reduce_mul(self);
 macro float float[<*>].min(self) => $$reduce_min(self);
 macro float float[<*>].max(self) => $$reduce_max(self);
+macro float float[<*>].dot(float[<*>] a, float[<*>] b) => $$reduce_add(a * b);
+macro float float[<*>].length_sq(self) => $$reduce_add(self * self);
+macro float float[<*>].length(self) => $$sqrt($$reduce_add(self * self));
 macro float[<*>] float[<*>].copysign(float[<*>] mag, float[<*>] sgn) => $$copysign(mag, sgn);
 
 macro bool[<*>] double[<*>].comp_eq(double[<*>] x, double[<*>] y) => $$veccompeq(x, y);
@@ -508,6 +519,9 @@ macro double double[<*>].sum(self) => $$reduce_add(self);
 macro double double[<*>].product(self) => $$reduce_mul(self);
 macro double double[<*>].min(self) => $$reduce_min(self);
 macro double double[<*>].max(self) => $$reduce_max(self);
+macro double double[<*>].dot(double[<*>] a, double[<*>] b) => $$reduce_add(a * b);
+macro double double[<*>].length_sq(self) => $$reduce_add(self * self);
+macro double double[<*>].length(self) => $$sqrt($$reduce_add(self * self));
 macro double[<*>] double[<*>].copysign(double[<*>] mag, double[<*>] sgn) => $$copysign(mag, sgn);
 
 fn long? String.to_long(self) {
@@ -661,8 +675,8 @@ macro ceil(x) => $$ceil(x);
 macro trunc(x) => $$trunc(x);
 macro round(x) => $$round(x);
 macro fma(a, b, c) => $$fma(a, b, c);
-macro copysign(mag, sgn) => $$copysign(mag, ($Typeof(mag))sgn);
-macro select(mask, a, b) => $$select(mask, a, b);
+macro copysign(mag, sgn) => $$copysign(mag, sgn);
+macro select(#mask, a, b) => $$select(#mask, a, b);
 macro int signbit(x) => $$copysign(1.0, (double)x) < 0.0 ? 1 : 0;
 macro bool is_nan(x) => x != x;
 macro bool is_finite(x) => (x - x) == 0;

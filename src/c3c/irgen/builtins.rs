@@ -170,13 +170,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             C3Builtin::AtomicLoad => {
                 let ptr = self.emit_scalar_expr(&args[0]);
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
-                self.b.atomic_load(ptr, width, MemOrder::SeqCst)
+                let bits = self.b.atomic_load(ptr, width, MemOrder::SeqCst);
+                self.bits_to_scalar_if_fp(bits, res_ty)
             }
             C3Builtin::AtomicStore => {
                 let ptr = self.emit_scalar_expr(&args[0]);
                 let val = self.emit_scalar_expr(&args[1]);
+                let val_bits = self.scalar_to_bits_if_fp(val, args[1].ty);
                 let width = self.m.typed.types.size_of(args[1].ty).clamp(1, 8) as u8;
-                self.b.atomic_store(ptr, val, width, MemOrder::SeqCst)
+                self.b.atomic_store(ptr, val_bits, width, MemOrder::SeqCst)
             }
             C3Builtin::AtomicFetchAdd
             | C3Builtin::AtomicFetchSub
@@ -187,6 +189,60 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let ptr = self.emit_scalar_expr(&args[0]);
                 let val = self.emit_scalar_expr(&args[1]);
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
+                if self.m.typed.types.is_float(res_ty) {
+                    if matches!(kind, C3Builtin::AtomicFetchXchg) {
+                        let vb = self.scalar_to_bits_if_fp(val, res_ty);
+                        let old_b =
+                            self.b
+                                .atomic_rmw(AtomicRmwOp::Xchg, ptr, vb, width, MemOrder::SeqCst);
+                        return self.bits_to_scalar_if_fp(old_b, res_ty);
+                    }
+                    let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
+                    let fop = match kind {
+                        C3Builtin::AtomicFetchSub => BinOp::Fsub,
+                        _ => BinOp::Fadd,
+                    };
+                    let ptr_slot = self.b.alloc_synthetic_local();
+                    let val_slot = self.b.alloc_synthetic_local();
+                    let out_slot = self.b.alloc_synthetic_local();
+                    self.b.store_local(ptr_slot, ptr, StoreKind::I64);
+                    let fsk = if is_f32 {
+                        StoreKind::F32
+                    } else {
+                        StoreKind::F64
+                    };
+                    let flk = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
+                    self.b.store_local(val_slot, val, fsk);
+                    let loop_bb = self.b.new_block();
+                    let done_bb = self.b.new_block();
+                    self.b.jmp(loop_bb);
+                    self.b.switch_to(loop_bb);
+                    let p = self.b.load_local(ptr_slot, LoadKind::I64);
+                    let old_bits = self.b.atomic_load(p, width, MemOrder::SeqCst);
+                    let old_fp = self.bits_to_scalar_if_fp(old_bits, res_ty);
+                    let rhs_fp = self.b.load_local(val_slot, flk);
+                    let rhs_fp = if is_f32 {
+                        self.b.mark_f32(rhs_fp)
+                    } else {
+                        rhs_fp
+                    };
+                    let new_fp = self.b.binop(fop, old_fp, rhs_fp);
+                    let new_fp = if is_f32 {
+                        self.b.mark_f32(new_fp)
+                    } else {
+                        new_fp
+                    };
+                    let new_bits = self.scalar_to_bits_if_fp(new_fp, res_ty);
+                    let prev_bits =
+                        self.b
+                            .atomic_cas(p, old_bits, new_bits, width, MemOrder::SeqCst);
+                    self.b.store_local(out_slot, old_bits, StoreKind::I64);
+                    let ok = self.b.binop(BinOp::Eq, prev_bits, old_bits);
+                    self.b.branch_nonzero(ok, done_bb, loop_bb);
+                    self.b.switch_to(done_bb);
+                    let final_bits = self.b.load_local(out_slot, LoadKind::I64);
+                    return self.bits_to_scalar_if_fp(final_bits, res_ty);
+                }
                 let op = match kind {
                     C3Builtin::AtomicFetchAdd => AtomicRmwOp::Add,
                     C3Builtin::AtomicFetchSub => AtomicRmwOp::Sub,
@@ -201,9 +257,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let ptr = self.emit_scalar_expr(&args[0]);
                 let expected = self.emit_scalar_expr(&args[1]);
                 let desired = self.emit_scalar_expr(&args[2]);
+                let exp_bits = self.scalar_to_bits_if_fp(expected, res_ty);
+                let des_bits = self.scalar_to_bits_if_fp(desired, res_ty);
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
-                self.b
-                    .atomic_cas(ptr, expected, desired, width, MemOrder::SeqCst)
+                let prev = self
+                    .b
+                    .atomic_cas(ptr, exp_bits, des_bits, width, MemOrder::SeqCst);
+                self.bits_to_scalar_if_fp(prev, res_ty)
             }
             C3Builtin::AtomicFence => {
                 self.b
@@ -640,6 +700,37 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.load_local(slot, LoadKind::U8)
             }
             _ => unreachable!(),
+        }
+    }
+
+    fn scalar_to_bits_if_fp(&mut self, v: ValueId, ty: TypeId) -> ValueId {
+        if let Some(bits) = self.m.typed.types.float_bits(ty) {
+            let slot = self.b.alloc_synthetic_local();
+            if bits == 32 {
+                self.b.store_local(slot, v, StoreKind::F32);
+                self.b.load_local(slot, LoadKind::U32)
+            } else {
+                self.b.store_local(slot, v, StoreKind::F64);
+                self.b.load_local(slot, LoadKind::I64)
+            }
+        } else {
+            v
+        }
+    }
+
+    fn bits_to_scalar_if_fp(&mut self, bits: ValueId, ty: TypeId) -> ValueId {
+        if let Some(fbits) = self.m.typed.types.float_bits(ty) {
+            let slot = self.b.alloc_synthetic_local();
+            if fbits == 32 {
+                self.b.store_local(slot, bits, StoreKind::I32);
+                let out = self.b.load_local(slot, LoadKind::F32);
+                self.b.mark_f32(out)
+            } else {
+                self.b.store_local(slot, bits, StoreKind::I64);
+                self.b.load_local(slot, LoadKind::F64)
+            }
+        } else {
+            bits
         }
     }
 

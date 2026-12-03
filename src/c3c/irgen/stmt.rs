@@ -719,7 +719,27 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     }
                     (Some((sv, sty, false)), TypedCasePattern::Value(pe)) => {
                         let pv = self.emit_scalar_expr(pe);
-                        if self.m.typed.types.is_float(sty) {
+                        if let Some(&fid) = self.m.typed.eq_overloads.get(&sty) {
+                            let sslot = self.b.alloc_synthetic_local();
+                            let pslot = self.b.alloc_synthetic_local();
+                            let sk = store_kind_for(&self.m.typed.types, sty);
+                            self.b.store_local(sslot, sv, sk);
+                            self.b.store_local(pslot, pv, sk);
+                            let sa = self.b.local_addr(sslot);
+                            let pa = self.b.local_addr(pslot);
+                            self.emit_eq_overload_call(fid, sa, pa)
+                        } else if self.m.typed.types.type_name(sty) == "ZString" {
+                            let bidx = self.m.ensure_named_libc_binding(
+                                "strcmp",
+                                &[TypeId::CHAR_PTR, TypeId::CHAR_PTR],
+                                TypeId::INT,
+                                false,
+                            );
+                            let cmp =
+                                self.b
+                                    .call_ext(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
+                            self.b.binop_imm(BinOp::Eq, cmp, 0)
+                        } else if self.m.typed.types.is_float(sty) {
                             self.b.binop(BinOp::Feq, sv, pv)
                         } else {
                             self.b.binop(BinOp::Eq, sv, pv)

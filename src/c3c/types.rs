@@ -387,7 +387,8 @@ impl TypeTable {
         }
         let esz = self.size_of(elem);
         let size = esz.saturating_mul(len);
-        let align = size.max(1).next_power_of_two().min(16);
+        // Canonical C3 non-@simd vectors use their element ABI alignment.
+        let align = self.align_of(elem).max(1);
         let id = self.push_raw(TypeKind::Vector { elem, len }, size, align);
         self.vec_cache.insert((elem, len), id);
         id
@@ -505,14 +506,59 @@ impl TypeTable {
     }
 
     pub fn refresh_distinct_layouts(&mut self) {
-        for _ in 0..4 {
+        for _ in 0..8 {
+            let mut changed = false;
             for idx in 0..self.entries.len() {
-                if let TypeKind::Distinct { inner, .. } = self.entries[idx].kind {
-                    let sz = self.entries[inner.index()].size;
-                    let al = self.entries[inner.index()].align;
-                    self.entries[idx].size = sz;
-                    self.entries[idx].align = self.entries[idx].align.max(al);
+                match self.entries[idx].kind {
+                    TypeKind::Distinct { inner, .. } => {
+                        let sz = self.entries[inner.index()].size;
+                        let al = self.entries[idx]
+                            .align
+                            .max(self.entries[inner.index()].align);
+                        if self.entries[idx].size != sz || self.entries[idx].align != al {
+                            self.entries[idx].size = sz;
+                            self.entries[idx].align = al;
+                            changed = true;
+                        }
+                    }
+                    TypeKind::Array { elem, len } => {
+                        let esz = self.entries[elem.index()].size;
+                        let eal = self.entries[elem.index()].align.max(1);
+                        let stride = align_up(esz, eal);
+                        let sz = stride.saturating_mul(len);
+                        if self.entries[idx].size != sz || self.entries[idx].align != eal {
+                            self.entries[idx].size = sz;
+                            self.entries[idx].align = eal;
+                            changed = true;
+                        }
+                    }
+                    TypeKind::Vector { elem, len } => {
+                        let esz = self.entries[elem.index()].size;
+                        let eal = self.entries[elem.index()].align.max(1);
+                        let sz = esz.saturating_mul(len);
+                        if self.entries[idx].size != sz || self.entries[idx].align != eal {
+                            self.entries[idx].size = sz;
+                            self.entries[idx].align = eal;
+                            changed = true;
+                        }
+                    }
+                    TypeKind::Optional(inner) if inner != TypeId::VOID => {
+                        let isz = self.entries[inner.index()].size;
+                        let ial = self.entries[inner.index()].align.max(1);
+                        let align = ial.max(8);
+                        let fault_off = align_up(isz, 8);
+                        let sz = align_up(fault_off + 8, align);
+                        if self.entries[idx].size != sz || self.entries[idx].align != align {
+                            self.entries[idx].size = sz;
+                            self.entries[idx].align = align;
+                            changed = true;
+                        }
+                    }
+                    _ => {}
                 }
+            }
+            if !changed {
+                break;
             }
         }
     }

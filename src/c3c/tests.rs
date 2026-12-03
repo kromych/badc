@@ -3120,3 +3120,120 @@ fn canonical_stdlib_prelude_try_and_slice_coercions() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
+    let src = r#"
+    module app;
+    import std::math;
+    import std::atomic;
+
+    faultdef ERR_VOID;
+    typedef MyB = bool;
+    typedef Foo = inline int;
+    typedef Bar = inline Foo;
+    typedef Baz = inline Foo;
+    typedef Mod10 = int;
+    fn bool Mod10.eq(self, Mod10 o) @operator(==) => (int)self % 10 == (int)o % 10;
+
+    bitstruct Bs : uint { uint a : 0..7; uint b : 8..15; }
+    const Bs B1 = { .a = 1 };
+    const Bs B2 = { .a = 1, .b = 2 };
+    const Bs B3 = { .b = 2, .a = 1 };
+    const bool[<2>] B = { true, false };
+    const MyB[<2>] X = (MyB[<2>])B;
+    const MyB[<2>] Y = { (MyB)true, (MyB)false };
+    const ichar[*] RAW = x"ff01";
+    const SOLAR = 4 * math::PI * math::PI;
+
+    int[*] g_inferred = { 10, 20, 30 };
+    int trace_n;
+    int[4] trace;
+    int void_hits;
+
+    fn int rec(int id, int val) {
+        trace[trace_n++] = id;
+        return val;
+    }
+
+    fn void? maybe_fail(bool f) {
+        if (f) return ERR_VOID~;
+        void_hits += 10;
+    }
+    fn void on_err() => void_hits += 100;
+
+    fn void dead_init(bool run) {
+        if (run) {
+            Bs b = { unreachable(), 1 };
+            int[<2>]? v = { unreachable(), 2 };
+            (void)b; (void)v;
+        }
+    }
+
+    fn int main() {
+        // 1. Typedef bool-vector const cast, $Typefrom("$Tt"), inferred const/global arrays, mixed int*float const
+        var $Tt = double;
+        $assert $defined($Typefrom("$Tt"));
+        $assert X[0] && !X[1];
+        $assert ((int[<2>])Y)[0] == -1;
+        if (RAW[0] != -1 || RAW[1] != 1) return 1;
+        if (g_inferred.len != 3 || g_inferred[2] != 30) return 2;
+        if (SOLAR < 39.0 || SOLAR > 40.0) return 3;
+
+        // 2. Scalar const bitstruct comparison
+        if (B1 == B2 || B2 != B3) return 4;
+
+        // 3. Vector ABI alignment, pointer vector arithmetic, swizzle/select, inferred locals
+        int[<9>][2] npot;
+        if ((sz)&npot[1] - (sz)&npot[0] != 9 * 4) return 5;
+        int[4] arr = { 1, 2, 3, 4 };
+        int*[<2>] pv = { &arr[0], &arr[3] };
+        int[<2>] off = { 1, -1 };
+        int*[<2>] pv2 = pv + off;
+        if (pv2[0] != &arr[1] || pv2[1] != &arr[2]) return 6;
+        sz[<2>] diff = pv2 - pv;
+        if (diff != { 1, -1 }) return 7;
+        int[<4>] va = { 1, 2, 3, 4 };
+        if (swizzle(va, 0, 1, 1, 3) != { 1, 2, 2, 4 }) return 8;
+        long[<4>] sel = math::select({ true, false, true, false }, (long[<4>]){ 1, 2, 3, 4 }, (long[<4>]){ 10, 20, 30, 40 });
+        if (sel != { 1, 20, 3, 40 }) return 9;
+        int[<2>] vx = { 4, 7 };
+        int[*] a1 = vx;
+        int[<*>] v1 = a1;
+        if (v1 != { 4, 7 }) return 10;
+
+        // 4. copysign mixed int/float, float atomics, vector .length_sq()
+        float cf = math::copysign(3, -4.0f);
+        if (cf != -3.0f) return 11;
+        float fa = 2.0f;
+        atomic::fetch_add(&fa, 3.0f);
+        if (fa != 5.0f) return 12;
+        double[<3>] dv = { 3.0, 4.0, 0.0 };
+        if (dv.length() != 5.0) return 13;
+
+        // 5. Common inline distinct ancestor, scalar switch @operator(==), slice eval order, void? ?? void
+        $assert $Typeof((Baz)1 + (Bar)1)::typeid == Foo::typeid;
+        int sw_hit = 0;
+        switch ((Mod10)13) {
+            case (Mod10)1: sw_hit = 1;
+            case (Mod10)3: sw_hit = 2;
+            default: sw_hit = 3;
+        }
+        if (sw_hit != 2) return 14;
+        int[6] sa;
+        trace_n = 0;
+        sa[rec(1, 1)..rec(2, 3)] = rec(3, 9);
+        if (trace_n != 3 || trace[0] != 3 || trace[1] != 1 || trace[2] != 2 || sa[2] != 9) return 15;
+        void_hits = 0;
+        maybe_fail(false) ?? on_err();
+        if (void_hits != 10) return 16;
+        maybe_fail(true) ?? on_err();
+        if (void_hits != 110) return 17;
+        dead_init(false);
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

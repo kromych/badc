@@ -8,9 +8,10 @@ use alloc::vec::Vec;
 use crate::c5::codegen::Target;
 
 use super::Analyzer;
-use crate::c3c::ast::{BinaryOp, Expr};
+use crate::c3c::ast::{BinaryOp, Expr, ExprKind};
 use crate::c3c::hir::{C3Builtin, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
 use crate::c3c::span::Span;
+use crate::c3c::token::IntSuffix;
 use crate::c3c::types::{ConstVal, TypeId, fnv1a_64_nonzero};
 
 impl Analyzer {
@@ -173,6 +174,33 @@ impl Analyzer {
     }
 
     pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
+        // Expand variadic macro splats (`$vasplat` / `...$vaarg`) in builtin arguments.
+        let expanded_buf: Vec<Expr>;
+        let args: &[Expr] = if args
+            .iter()
+            .any(|a| matches!(a.kind, ExprKind::CtVasplat(_)))
+        {
+            let mut out = Vec::new();
+            for a in args {
+                if let ExprKind::CtVasplat(ref range) = a.kind {
+                    for idx in self.vasplat_range_indices(range.as_ref(), a.span) {
+                        out.push(Expr {
+                            kind: ExprKind::CtVaarg(Box::new(Expr {
+                                kind: ExprKind::IntLit(idx as u128, IntSuffix::None),
+                                span: a.span,
+                            })),
+                            span: a.span,
+                        });
+                    }
+                } else {
+                    out.push(a.clone());
+                }
+            }
+            expanded_buf = out;
+            &expanded_buf
+        } else {
+            args
+        };
         // 1. Slice constants (`$$AUTHORS`, `$$AUTHOR_EMAILS`, `$$TEST_*`, `$$BENCHMARK_*`)
         if matches!(
             name,
@@ -774,11 +802,13 @@ impl Analyzer {
                 })
             }
             "select" if args.len() == 3 => {
-                let m = self.check_expr(&args[0], None);
                 let a = self.check_expr(&args[1], None);
                 let b = self.check_expr(&args[2], Some(a.ty));
                 let (elem, len) = self.types.vector_info(a.ty)?;
                 let b = self.coerce_expr(b, a.ty);
+                let mask_ty = self.types.make_vector(TypeId::BOOL, len);
+                let m = self.check_expr(&args[0], Some(mask_ty));
+                let m = self.coerce_expr(m, mask_ty);
                 let mty = m.ty;
                 let mlid = self.alloc_local(String::from("__sel_m"), mty, false);
                 let (mut stmts, al, bl) = self.materialize_vec_pair(a, b, span);
@@ -1427,7 +1457,7 @@ impl Analyzer {
         })
     }
 
-    fn materialize_vec_pair(
+    pub(crate) fn materialize_vec_pair(
         &mut self,
         a: TypedExpr,
         b: TypedExpr,
@@ -1462,7 +1492,7 @@ impl Analyzer {
         (stmts, (alid, aty), (blid, bty))
     }
 
-    fn vec_lane_expr(
+    pub(crate) fn vec_lane_expr(
         &mut self,
         (lid, vty): (crate::c3c::hir::LocalId, TypeId),
         elem: TypeId,
@@ -1622,10 +1652,27 @@ impl Analyzer {
                 };
                 (k, TypeId::BOOL)
             }
+            "copysign" => {
+                let t0 = targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE);
+                let t1 = targs.get(1).map(|a| a.ty).unwrap_or(t0);
+                let ty = if self.types.is_vector(t0) {
+                    t0
+                } else if self.types.is_vector(t1) {
+                    t1
+                } else if self.types.is_float(t0) || self.types.is_float(t1) {
+                    self.common_arith_type(t0, t1)
+                } else {
+                    TypeId::DOUBLE
+                };
+                for a in &mut targs {
+                    *a = self.coerce_expr(a.clone(), ty);
+                }
+                (C3Builtin::Copysign, ty)
+            }
             "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint" | "nearbyint"
-            | "fma" | "fmuladd" | "copysign" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos"
-            | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2"
-            | "log10" | "pow" => {
+            | "fma" | "fmuladd" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+            | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10"
+            | "pow" => {
                 let ty = targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE);
                 for a in &mut targs {
                     *a = self.coerce_expr(a.clone(), ty);

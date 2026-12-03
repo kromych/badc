@@ -783,7 +783,7 @@ impl Analyzer {
                     let ty =
                         c.ty.as_ref()
                             .filter(|t| self.can_resolve_type_silently(t))
-                            .map(|t| self.resolve_type(t))
+                            .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
                             .unwrap_or_else(|| self.const_default_type(&val));
                     if has_attr(&c.attrs, "builtin") {
                         self.modules
@@ -1117,6 +1117,55 @@ impl Analyzer {
                 .insert(name.clone(), tid);
         }
         self.record_vis(mname, &name, item_attrs, sec_attrs);
+    }
+
+    fn resolve_const_type(
+        &mut self,
+        ty_ast: &TypeExpr,
+        init_expr: &super::ast::Expr,
+        eval_val: Option<&ConstVal>,
+    ) -> TypeId {
+        match &ty_ast.kind {
+            super::ast::TypeExprKind::InferredArray(elem_te) => {
+                let elem_ty = self.resolve_type(elem_te);
+                let len = self.infer_const_seq_len(init_expr, elem_ty, eval_val);
+                self.types.make_array(elem_ty, len)
+            }
+            super::ast::TypeExprKind::InferredVector(elem_te) => {
+                let elem_ty = self.resolve_type(elem_te);
+                let len = self.infer_const_seq_len(init_expr, elem_ty, eval_val);
+                self.types.make_vector(elem_ty, len.max(1))
+            }
+            _ => self.resolve_type(ty_ast),
+        }
+    }
+
+    fn infer_const_seq_len(
+        &mut self,
+        init_expr: &super::ast::Expr,
+        elem_ty: TypeId,
+        eval_val: Option<&ConstVal>,
+    ) -> u64 {
+        match &init_expr.kind {
+            super::ast::ExprKind::BytesLit(b) | super::ast::ExprKind::StringLit(b) => {
+                let esz = self.types.size_of(elem_ty).max(1);
+                (b.len() as u64) / esz
+            }
+            super::ast::ExprKind::Cast { expr: inner, .. } => {
+                self.infer_const_seq_len(inner, elem_ty, eval_val)
+            }
+            super::ast::ExprKind::InitList(_)
+            | super::ast::ExprKind::TypedInit { .. }
+            | super::ast::ExprKind::VectorLit(_) => self.infer_init_array_len(init_expr),
+            _ => match eval_val {
+                Some(ConstVal::Bytes(b)) | Some(ConstVal::String(b)) => {
+                    let esz = self.types.size_of(elem_ty).max(1);
+                    (b.len() as u64) / esz
+                }
+                Some(ConstVal::List(items)) => items.len() as u64,
+                _ => self.infer_init_array_len(init_expr),
+            },
+        }
     }
 
     fn insert_mod_const(
@@ -1511,7 +1560,7 @@ impl Analyzer {
                 } else if let Some(val) = eval_res {
                     let ty =
                         c.ty.as_ref()
-                            .map(|t| self.resolve_type(t))
+                            .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
                             .unwrap_or_else(|| self.const_default_type(&val));
                     self.insert_mod_const(&mname, uidx, &c, ty, val);
                     progressed = true;
@@ -1651,16 +1700,7 @@ impl Analyzer {
         for (mname, uidx, c) in rem_consts {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
-            let cty = c.ty.as_ref().map(|t| {
-                if let super::ast::TypeExprKind::InferredArray(ref elem_te) = t.kind {
-                    let elem_ty = self.resolve_type(elem_te);
-                    let len = self.infer_init_array_len(&c.value);
-                    self.types.make_array(elem_ty, len)
-                } else {
-                    self.resolve_type(t)
-                }
-            });
-            let is_agg_init = cty.is_some()
+            let is_agg_init = c.ty.is_some()
                 && matches!(
                     c.value.kind,
                     super::ast::ExprKind::InitList(_)
@@ -1668,9 +1708,15 @@ impl Analyzer {
                         | super::ast::ExprKind::VectorLit(_)
                 );
             if !is_agg_init && let Some(val) = self.eval_const_expr(&c.value) {
-                let ty = cty.unwrap_or_else(|| self.const_default_type(&val));
+                let ty =
+                    c.ty.as_ref()
+                        .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
+                        .unwrap_or_else(|| self.const_default_type(&val));
                 self.insert_mod_const(&mname, uidx, &c, ty, val);
             } else {
+                let cty =
+                    c.ty.as_ref()
+                        .map(|t| self.resolve_const_type(t, &c.value, None));
                 deferred_consts.push((mname, uidx, cty, c));
             }
         }
@@ -1796,14 +1842,10 @@ impl Analyzer {
         for (mname, uidx, cty, c) in deferred_consts {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
-            let ty = if let Some(ref ty_ast) = c.ty
-                && let super::ast::TypeExprKind::InferredArray(ref elem_te) = ty_ast.kind
-            {
-                let elem_ty = self.resolve_type(elem_te);
-                let len = self.infer_init_array_len(&c.value);
-                self.types.make_array(elem_ty, len)
+            let ty = if let Some(ref ty_ast) = c.ty {
+                self.resolve_const_type(ty_ast, &c.value, None)
             } else {
-                cty.unwrap_or(TypeId::INT)
+                cty.unwrap_or_else(|| self.resolve_type_or_expr_type(&c.value))
             };
             if let Some(val) = self.eval_const_for_type(&c.value, ty) {
                 self.insert_mod_const(&mname, uidx, &c, ty, val);
@@ -1911,7 +1953,13 @@ impl Analyzer {
                     let ty = gv
                         .ty
                         .as_ref()
-                        .map(|t| self.resolve_type(t))
+                        .map(|t| {
+                            if let Some(ref init_e) = gv.init {
+                                self.resolve_const_type(t, init_e, None)
+                            } else {
+                                self.resolve_type(t)
+                            }
+                        })
                         .unwrap_or(TypeId::INT);
                     let gid = GlobalId(self.globals.len() as u32);
                     let is_exported = has_attr(&gv.attrs, "export");

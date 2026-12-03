@@ -118,9 +118,10 @@ fn binary_operands_fit(op: &str, compound: bool, l: Operand, r: Operand) -> bool
 /// its elements' (6.7.3p8), so one directly pointed to compares without them.
 fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
     use super::types::{
-        VOLATILE_BIT, array_shape, enum_compatible, struct_id_of, unqualified_version_ty,
+        array_shape, enum_compatible, markers_of, struct_id_of, unqualified_version_ty,
+        without_volatile_bit,
     };
-    if enum_compatible(a & !VOLATILE_BIT, b & !VOLATILE_BIT) {
+    if enum_compatible(without_volatile_bit(a), without_volatile_bit(b)) {
         return true;
     }
     let array = |t: i64| {
@@ -132,7 +133,7 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
         return false;
     };
     let depth = struct_ptr_depth(a);
-    if depth != struct_ptr_depth(b) || a ^ strip_unsigned(a) != b ^ strip_unsigned(b) {
+    if depth != struct_ptr_depth(b) || markers_of(a) != markers_of(b) {
         return false;
     }
     let ((ex, dx), (ey, dy)) = (array_shape(structs, x), array_shape(structs, y));
@@ -142,7 +143,7 @@ fn pointees_compatible(structs: &[super::StructDef], a: i64, b: i64) -> bool {
         } else {
             t
         };
-        t & !VOLATILE_BIT
+        without_volatile_bit(t)
     };
     enum_compatible(elem(ex), elem(ey))
         && dx.len() == dy.len()

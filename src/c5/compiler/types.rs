@@ -169,6 +169,32 @@ pub(crate) fn is_volatile_ty(ty: i64) -> bool {
     (ty & VOLATILE_BIT) != 0
 }
 
+/// Whether `ty` carries a volatile marker: [`VOLATILE_BIT`] or a level's.
+pub(crate) fn has_volatile_marker(ty: i64) -> bool {
+    ty & VOLATILE_MASK != 0
+}
+
+/// `ty` without [`VOLATILE_BIT`], its levels' volatile markers kept.
+pub(crate) fn without_volatile_bit(ty: i64) -> i64 {
+    ty & !VOLATILE_BIT
+}
+
+/// `ty` without any volatile marker.
+pub(crate) fn without_volatile(ty: i64) -> i64 {
+    ty & !VOLATILE_MASK
+}
+
+/// The levels of `ty` a `volatile` qualifies, as [`VOL_LVL_MASK`] records
+/// them.
+pub(crate) fn volatile_levels(ty: i64) -> i64 {
+    ty & VOL_LVL_MASK
+}
+
+/// The marker bits of `ty`: those [`strip_unsigned`] drops.
+pub(crate) fn markers_of(ty: i64) -> i64 {
+    ty ^ strip_unsigned(ty)
+}
+
 /// `true` if the object a declaration gives this tag is itself
 /// volatile-qualified (`volatile T x`, `T *volatile p`), as opposed to
 /// one that merely points at volatile data (`volatile T *p`). Governs

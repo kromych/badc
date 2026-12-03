@@ -71,8 +71,8 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::expr::{MAX_MEM_TRANSFER_ALIGN, mem_transfer_fits};
 use super::types::{
-    VOLATILE_MASK, add_ptr_level, is_bool_ty, is_floating_ty, is_pointer_ty, is_struct_value_ty,
-    is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
+    add_ptr_level, has_volatile_marker, is_bool_ty, is_floating_ty, is_pointer_ty,
+    is_struct_value_ty, is_unsigned_ty, narrow_const_int, strip_object_const, unsigned_ty,
 };
 
 /// A counted loop that passed the shape match: `for (init; i < limit;
@@ -554,7 +554,7 @@ impl Compiler {
 
     /// Element width, for the scalar types whose store is a byte move.
     fn transfer_width(&self, ty: i64) -> Option<i64> {
-        if ty & VOLATILE_MASK != 0 || is_struct_value_ty(ty) {
+        if has_volatile_marker(ty) || is_struct_value_ty(ty) {
             return None;
         }
         match self.size_of_type(ty) as i64 {
@@ -570,7 +570,7 @@ impl Compiler {
     /// volatile-qualified at any level.
     fn pointee_align(&self, base: ExprId, elem_ty: i64) -> Option<u32> {
         let ty = expr_ty(self.ast.expr(base))?;
-        if ty & VOLATILE_MASK != 0 {
+        if has_volatile_marker(ty) {
             return None;
         }
         let slot = matches!(self.ast.expr(base),
@@ -690,7 +690,7 @@ impl Compiler {
         dst_object: Option<u32>,
         escaped: &BTreeSet<u32>,
     ) -> bool {
-        if expr_ty(self.ast.expr(e)).is_none_or(|ty| ty & VOLATILE_MASK != 0) {
+        if expr_ty(self.ast.expr(e)).is_none_or(has_volatile_marker) {
             return false;
         }
         match self.ast.expr(e) {
@@ -864,7 +864,7 @@ impl Compiler {
         else {
             return None;
         };
-        if counter_ty & VOLATILE_MASK != 0
+        if has_volatile_marker(counter_ty)
             || is_floating_ty(counter_ty)
             || is_struct_value_ty(counter_ty)
             || is_pointer_ty(counter_ty)

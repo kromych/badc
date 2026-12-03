@@ -64,12 +64,12 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use super::types::{
-    CONST_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty,
-    integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
-    is_void_ty, long_double_ty, narrow_const_int, object_segment_bits, pointee_qual_bits,
-    pointee_ty, remove_ptr_level, segment_of_ty, strip_object_const, struct_id_of,
-    struct_ptr_depth, unqualified_version_ty, unsigned_ty, void_ty,
+    CONST_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty, integer_promote,
+    is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty, is_void_ty, long_double_ty,
+    narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty, remove_ptr_level,
+    segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth, unqualified_version_ty,
+    unsigned_ty, void_ty,
 };
 
 impl Compiler {
@@ -6910,7 +6910,7 @@ impl Compiler {
             return false;
         };
         // The pointer levels' qualifiers, as `generic_type_match` compares them.
-        let quals = |t: i64| (t ^ super::types::strip_unsigned(t)) & !VOLATILE_BIT;
+        let quals = |t: i64| super::types::without_volatile_bit(super::types::markers_of(t));
         if struct_ptr_depth(a) != struct_ptr_depth(b) || quals(a) != quals(b) {
             return false;
         }
@@ -7547,7 +7547,8 @@ impl Compiler {
 /// `T *volatile *` and `T **` select distinct associations; an
 /// enumerated type matches itself and its integer type.
 fn generic_type_match(ctrl: i64, assoc: i64) -> bool {
-    super::types::enum_compatible(ctrl & !VOLATILE_BIT, assoc & !VOLATILE_BIT)
+    use super::types::{enum_compatible, without_volatile_bit};
+    enum_compatible(without_volatile_bit(ctrl), without_volatile_bit(assoc))
 }
 
 /// A binary operator of C99 6.5.5-6.5.14 as the precedence-climbing loop

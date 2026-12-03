@@ -365,7 +365,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Local(_)
             | TypedExprKind::Global(_)
             | TypedExprKind::Deref(_)
-            | TypedExprKind::Field { .. }
+            | TypedExprKind::Field { bitfield: None, .. }
             | TypedExprKind::Index { .. } => self.emit_lvalue_addr(expr),
             _ => self.emit_aggregate_to_temp(expr),
         }
@@ -483,11 +483,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         self.b.binop_imm(BinOp::Add, dst, *off as i64)
                     };
                     if let Some(bfi) = bf {
-                        let v = self.emit_scalar_expr(fexpr);
-                        if self.terminated {
-                            return;
+                        if self.m.typed.types.is_int128(fexpr.ty) {
+                            let vaddr = self.emit_aggregate_addr(fexpr);
+                            if self.terminated {
+                                return;
+                            }
+                            self.emit_i128_bitfield_store(faddr, *bfi, vaddr);
+                        } else {
+                            let v = self.emit_scalar_expr(fexpr);
+                            if self.terminated {
+                                return;
+                            }
+                            self.emit_bitfield_store(faddr, *bfi, v);
                         }
-                        self.emit_bitfield_store(faddr, *bfi, v);
                     } else {
                         self.emit_store_expr_to_addr(fexpr, faddr, fexpr.ty);
                     }
@@ -544,6 +552,28 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let tmp_addr = self.b.local_addr(tmp);
                 self.emit_store_expr_to_addr(rhs, tmp_addr, ty);
                 if self.terminated {
+                    return;
+                }
+                if let TypedExprKind::Field {
+                    base,
+                    offset,
+                    bitfield: Some(bf),
+                } = &lhs.kind
+                    && self.m.typed.types.is_int128(ty)
+                {
+                    let base_addr = self.emit_lvalue_addr(base);
+                    if self.terminated {
+                        return;
+                    }
+                    let faddr = if *offset == 0 {
+                        base_addr
+                    } else {
+                        self.b.binop_imm(BinOp::Add, base_addr, *offset as i64)
+                    };
+                    self.emit_i128_bitfield_store(faddr, *bf, tmp_addr);
+                    if sz > 0 && dst != tmp_addr {
+                        self.b.mcpy(dst, tmp_addr, sz, al);
+                    }
                     return;
                 }
                 let laddr = self.emit_lvalue_addr(lhs);
@@ -749,64 +779,29 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Binary { op, lhs, rhs }
                 if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) =>
             {
-                let la = self.emit_aggregate_addr(lhs);
-                if self.terminated {
-                    return;
-                }
-                let ra = self.emit_aggregate_addr(rhs);
-                if self.terminated {
-                    return;
-                }
-                let bop = match op {
-                    BinaryOp::BitAnd => BinOp::And,
-                    BinaryOp::BitOr => BinOp::Or,
-                    _ => BinOp::Xor,
-                };
-                for i in 0..sz {
-                    let lp = if i == 0 {
-                        la
-                    } else {
-                        self.b.binop_imm(BinOp::Add, la, i)
-                    };
-                    let rp = if i == 0 {
-                        ra
-                    } else {
-                        self.b.binop_imm(BinOp::Add, ra, i)
-                    };
-                    let dp = if i == 0 {
-                        dst
-                    } else {
-                        self.b.binop_imm(BinOp::Add, dst, i)
-                    };
-                    let lb = self.b.load(lp, LoadKind::U8);
-                    let rb = self.b.load(rp, LoadKind::U8);
-                    let v = self.b.binop(bop, lb, rb);
-                    self.b.store(dp, v, StoreKind::I8);
-                }
+                self.emit_agg_bitwise_bin(*op, lhs, rhs, dst, sz);
             }
             TypedExprKind::Unary {
                 op: TypedUnaryOp::BitNot,
                 expr: sub,
             } => {
-                let sa = self.emit_aggregate_addr(sub);
+                self.emit_agg_bitnot(sub, dst, sz);
+            }
+            TypedExprKind::Field {
+                base,
+                offset,
+                bitfield: Some(bf),
+            } if self.m.typed.types.is_int128(ty) => {
+                let base_addr = self.emit_lvalue_addr(base);
                 if self.terminated {
                     return;
                 }
-                for i in 0..sz {
-                    let sp = if i == 0 {
-                        sa
-                    } else {
-                        self.b.binop_imm(BinOp::Add, sa, i)
-                    };
-                    let dp = if i == 0 {
-                        dst
-                    } else {
-                        self.b.binop_imm(BinOp::Add, dst, i)
-                    };
-                    let sb = self.b.load(sp, LoadKind::U8);
-                    let v = self.b.binop_imm(BinOp::Xor, sb, 0xFF);
-                    self.b.store(dp, v, StoreKind::I8);
-                }
+                let faddr = if *offset == 0 {
+                    base_addr
+                } else {
+                    self.b.binop_imm(BinOp::Add, base_addr, *offset as i64)
+                };
+                self.emit_i128_bitfield_load(faddr, *bf, ty, dst);
             }
             TypedExprKind::Local(_)
             | TypedExprKind::Global(_)
@@ -827,6 +822,72 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mzero(dst, sz, al);
                 }
             }
+        }
+    }
+
+    fn emit_agg_bitwise_bin(
+        &mut self,
+        op: BinaryOp,
+        lhs: &TypedExpr,
+        rhs: &TypedExpr,
+        dst: ValueId,
+        sz: i64,
+    ) {
+        let la = self.emit_aggregate_addr(lhs);
+        if self.terminated {
+            return;
+        }
+        let ra = self.emit_aggregate_addr(rhs);
+        if self.terminated {
+            return;
+        }
+        let bop = match op {
+            BinaryOp::BitAnd => BinOp::And,
+            BinaryOp::BitOr => BinOp::Or,
+            _ => BinOp::Xor,
+        };
+        for i in 0..sz {
+            let lp = if i == 0 {
+                la
+            } else {
+                self.b.binop_imm(BinOp::Add, la, i)
+            };
+            let rp = if i == 0 {
+                ra
+            } else {
+                self.b.binop_imm(BinOp::Add, ra, i)
+            };
+            let dp = if i == 0 {
+                dst
+            } else {
+                self.b.binop_imm(BinOp::Add, dst, i)
+            };
+            let lb = self.b.load(lp, LoadKind::U8);
+            let rb = self.b.load(rp, LoadKind::U8);
+            let v = self.b.binop(bop, lb, rb);
+            self.b.store(dp, v, StoreKind::I8);
+        }
+    }
+
+    fn emit_agg_bitnot(&mut self, sub: &TypedExpr, dst: ValueId, sz: i64) {
+        let sa = self.emit_aggregate_addr(sub);
+        if self.terminated {
+            return;
+        }
+        for i in 0..sz {
+            let sp = if i == 0 {
+                sa
+            } else {
+                self.b.binop_imm(BinOp::Add, sa, i)
+            };
+            let dp = if i == 0 {
+                dst
+            } else {
+                self.b.binop_imm(BinOp::Add, dst, i)
+            };
+            let sb = self.b.load(sp, LoadKind::U8);
+            let v = self.b.binop_imm(BinOp::Xor, sb, 0xFF);
+            self.b.store(dp, v, StoreKind::I8);
         }
     }
 
@@ -1134,13 +1195,17 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         field_ty: TypeId,
         total_bytes: usize,
     ) -> ValueId {
-        let segs = wide_bitfield_segments(bf, total_bytes);
+        let is_arr = self.m.typed.types.array_info(bf.backing).is_some();
+        let segs = wide_bitfield_segments(bf, total_bytes, is_arr);
         if segs.is_empty() {
             return self.b.imm(0);
         }
         let width = bf.bit_width.min(64);
         let mut acc: Option<ValueId> = None;
         for seg in segs {
+            if seg.in_val_sh >= 64 {
+                continue;
+            }
             let baddr = if seg.mem_byte == 0 {
                 addr
             } else {
@@ -1185,6 +1250,142 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
+    fn emit_i128_bitfield_load(
+        &mut self,
+        addr: ValueId,
+        bf: BitFieldInfo,
+        field_ty: TypeId,
+        dst: ValueId,
+    ) {
+        let total_bytes = self.m.typed.types.size_of(bf.backing) as usize;
+        let is_arr = self.m.typed.types.array_info(bf.backing).is_some();
+        let segs = wide_bitfield_segments(bf, total_bytes, is_arr);
+        let width = bf.bit_width.min(128);
+        let mut lo = self.b.imm(0);
+        let mut hi = self.b.imm(0);
+        for seg in segs {
+            let baddr = if seg.mem_byte == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, seg.mem_byte as i64)
+            };
+            let bval = self.b.load(baddr, LoadKind::U8);
+            let part = if seg.in_byte_sh == 0 {
+                bval
+            } else {
+                self.b
+                    .binop_imm(BinOp::Shru, bval, i64::from(seg.in_byte_sh))
+            };
+            let part = if seg.seg_w == 8 {
+                part
+            } else {
+                self.b.binop_imm(BinOp::And, part, seg.seg_mask as i64)
+            };
+            if seg.in_val_sh + seg.seg_w <= 64 {
+                let placed = if seg.in_val_sh == 0 {
+                    part
+                } else {
+                    self.b.binop_imm(BinOp::Shl, part, i64::from(seg.in_val_sh))
+                };
+                lo = self.b.binop(BinOp::Or, lo, placed);
+            } else if seg.in_val_sh >= 64 {
+                let hi_sh = seg.in_val_sh - 64;
+                let placed = if hi_sh == 0 {
+                    part
+                } else {
+                    self.b.binop_imm(BinOp::Shl, part, i64::from(hi_sh))
+                };
+                hi = self.b.binop(BinOp::Or, hi, placed);
+            } else {
+                // Segment straddles bit 64.
+                let w_lo = 64 - seg.in_val_sh;
+                let lo_mask = (1u64 << w_lo) - 1;
+                let lo_part = self.b.binop_imm(BinOp::And, part, lo_mask as i64);
+                let lo_placed = self
+                    .b
+                    .binop_imm(BinOp::Shl, lo_part, i64::from(seg.in_val_sh));
+                lo = self.b.binop(BinOp::Or, lo, lo_placed);
+                let hi_part = self.b.binop_imm(BinOp::Shru, part, i64::from(w_lo));
+                hi = self.b.binop(BinOp::Or, hi, hi_part);
+            }
+        }
+        let signed = self
+            .m
+            .typed
+            .types
+            .int_info(field_ty)
+            .is_some_and(|(_, s)| s);
+        if signed && width > 0 && width < 128 {
+            if width < 64 {
+                let sh = (64 - width) as i64;
+                let up = self.b.binop_imm(BinOp::Shl, lo, sh);
+                lo = self.b.binop_imm(BinOp::Shr, up, sh);
+                hi = self.b.binop_imm(BinOp::Shr, lo, 63);
+            } else if width == 64 {
+                hi = self.b.binop_imm(BinOp::Shr, lo, 63);
+            } else {
+                let hi_bits = width - 64;
+                let sh = (64 - hi_bits) as i64;
+                let up = self.b.binop_imm(BinOp::Shl, hi, sh);
+                hi = self.b.binop_imm(BinOp::Shr, up, sh);
+            }
+        }
+        self.store_i128(dst, lo, hi);
+    }
+
+    fn emit_i128_bitfield_store(&mut self, addr: ValueId, bf: BitFieldInfo, val_addr: ValueId) {
+        if bf.bit_width == 0 {
+            return;
+        }
+        let total_bytes = self.m.typed.types.size_of(bf.backing) as usize;
+        let is_arr = self.m.typed.types.array_info(bf.backing).is_some();
+        let (lo, hi) = self.load_i128_addr(val_addr);
+        for seg in wide_bitfield_segments(bf, total_bytes, is_arr) {
+            let baddr = if seg.mem_byte == 0 {
+                addr
+            } else {
+                self.b.binop_imm(BinOp::Add, addr, seg.mem_byte as i64)
+            };
+            let part = if seg.in_val_sh + seg.seg_w <= 64 {
+                let sh = if seg.in_val_sh == 0 {
+                    lo
+                } else {
+                    self.b.binop_imm(BinOp::Shru, lo, i64::from(seg.in_val_sh))
+                };
+                self.b.binop_imm(BinOp::And, sh, seg.seg_mask as i64)
+            } else if seg.in_val_sh >= 64 {
+                let hi_sh = seg.in_val_sh - 64;
+                let sh = if hi_sh == 0 {
+                    hi
+                } else {
+                    self.b.binop_imm(BinOp::Shru, hi, i64::from(hi_sh))
+                };
+                self.b.binop_imm(BinOp::And, sh, seg.seg_mask as i64)
+            } else {
+                let w_lo = 64 - seg.in_val_sh;
+                let lo_bits = self.b.binop_imm(BinOp::Shru, lo, i64::from(seg.in_val_sh));
+                let hi_bits = self.b.binop_imm(BinOp::Shl, hi, i64::from(w_lo));
+                let comb = self.b.binop(BinOp::Or, lo_bits, hi_bits);
+                self.b.binop_imm(BinOp::And, comb, seg.seg_mask as i64)
+            };
+            if seg.seg_w == 8 {
+                self.b.store(baddr, part, StoreKind::I8);
+            } else {
+                let cur = self.b.load(baddr, LoadKind::U8);
+                let clear = (!(seg.seg_mask << seg.in_byte_sh)) & 0xff;
+                let cleared = self.b.binop_imm(BinOp::And, cur, clear as i64);
+                let placed = if seg.in_byte_sh == 0 {
+                    part
+                } else {
+                    self.b
+                        .binop_imm(BinOp::Shl, part, i64::from(seg.in_byte_sh))
+                };
+                let merged = self.b.binop(BinOp::Or, cleared, placed);
+                self.b.store(baddr, merged, StoreKind::I8);
+            }
+        }
+    }
+
     fn emit_bitfield_store(&mut self, addr: ValueId, bf: BitFieldInfo, val: ValueId) {
         if bf.bit_width == 0 {
             return;
@@ -1225,7 +1426,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         val: ValueId,
         total_bytes: usize,
     ) {
-        for seg in wide_bitfield_segments(bf, total_bytes) {
+        let is_arr = self.m.typed.types.array_info(bf.backing).is_some();
+        for seg in wide_bitfield_segments(bf, total_bytes, is_arr) {
+            if seg.in_val_sh >= 64 {
+                continue;
+            }
             let baddr = if seg.mem_byte == 0 {
                 addr
             } else {
@@ -3167,12 +3372,16 @@ struct WideBitSeg {
     seg_mask: u64,
 }
 
-fn wide_bitfield_segments(bf: BitFieldInfo, total_bytes: usize) -> Vec<WideBitSeg> {
+fn wide_bitfield_segments(
+    bf: BitFieldInfo,
+    total_bytes: usize,
+    is_array_backing: bool,
+) -> Vec<WideBitSeg> {
     if total_bytes == 0 || bf.bit_width == 0 {
         return Vec::new();
     }
     let lo = bf.bit_lo;
-    let width = bf.bit_width.min(64);
+    let width = bf.bit_width.min(128);
     let Some(hi) = lo.checked_add(width) else {
         return Vec::new();
     };
@@ -3186,20 +3395,23 @@ fn wide_bitfield_segments(bf: BitFieldInfo, total_bytes: usize) -> Vec<WideBitSe
         if logical_byte >= total_bytes {
             break;
         }
-        let mem_byte = if bf.is_bigendian {
-            total_bytes - 1 - logical_byte
-        } else {
-            logical_byte
-        };
         let byte_lo = (logical_byte as u32) * 8;
         let seg_lo = lo.max(byte_lo);
         let seg_hi = hi.min(byte_lo + 8);
         let seg_w = seg_hi - seg_lo;
+        let bits_done = seg_lo - lo;
+        let (mem_byte, in_val_sh) = if bf.is_bigendian && is_array_backing {
+            (logical_byte, width - bits_done - seg_w)
+        } else if bf.is_bigendian {
+            (total_bytes - 1 - logical_byte, bits_done)
+        } else {
+            (logical_byte, bits_done)
+        };
         segs.push(WideBitSeg {
             mem_byte,
             seg_w,
             in_byte_sh: seg_lo - byte_lo,
-            in_val_sh: seg_lo - lo,
+            in_val_sh,
             seg_mask: (1u64 << seg_w) - 1,
         });
     }

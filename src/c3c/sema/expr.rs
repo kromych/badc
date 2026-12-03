@@ -1575,9 +1575,11 @@ impl Analyzer {
                 }
                 let ty = e.ty;
                 let u = self.types.underlying_repr(ty);
+                let unw = self.types.unwrap_distinct(ty);
+                let is_bs = matches!(self.types.get(unw).kind, TypeKind::Bitstruct(_));
                 let ok_bitnot = self.types.is_int(u)
                     || self.types.is_bool(u)
-                    || matches!(self.types.get(u).kind, TypeKind::Bitstruct(_))
+                    || is_bs
                     || self.types.vector_info(u).is_some_and(|(ve, _)| {
                         let vu = self.types.underlying_repr(ve);
                         self.types.is_int(vu) || self.types.is_bool(vu)
@@ -1587,6 +1589,49 @@ impl Analyzer {
                         span,
                         format!("cannot apply `~` to `{}`", self.types.type_name(ty)),
                     );
+                }
+                // Canonical C3: `~` on a constant or compound-literal bitstruct (`~(Flags){}`, `~FLAGS`)
+                // inverts only the declared bitstruct fields, whereas runtime `~flags` inverts all backing bits.
+                let is_const_bs = is_bs
+                    && (matches!(
+                        e.kind,
+                        TypedExprKind::Const(_) | TypedExprKind::StructLit { .. }
+                    ) || matches!(e.kind, TypedExprKind::Local(lid) if self.local_const_vals.contains_key(&lid))
+                        || matches!(e.kind, TypedExprKind::Global(gid) if self.globals[gid.0 as usize].is_const));
+                if is_const_bs
+                    && let TypeKind::Bitstruct(ref bl) = self.types.get(unw).kind.clone()
+                    && let Some((bits, _)) = self.types.int_info(bl.backing)
+                    && bits <= 64
+                {
+                    let mut mask = 0u64;
+                    for &(_, _, lo, w) in &bl.fields {
+                        if w >= 64 {
+                            mask = u64::MAX;
+                        } else if w > 0 && lo < 64 {
+                            mask |= ((1u64 << w) - 1) << lo;
+                        }
+                    }
+                    let inv = TypedExpr {
+                        kind: TypedExprKind::Unary {
+                            op: TypedUnaryOp::BitNot,
+                            expr: Box::new(e),
+                        },
+                        ty,
+                        span,
+                    };
+                    return TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::BitAnd,
+                            lhs: Box::new(inv),
+                            rhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(mask))),
+                                ty,
+                                span,
+                            }),
+                        },
+                        ty,
+                        span,
+                    };
                 }
                 TypedExpr {
                     kind: TypedExprKind::Unary {

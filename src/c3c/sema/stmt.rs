@@ -786,7 +786,9 @@ impl Analyzer {
         self.bind_local(vd.name.clone(), lid);
         if vd.is_const
             && let Some(ref init_e) = vd.init
-            && let Some(cv) = self.eval_const_expr(init_e)
+            && let Some(cv) = self
+                .eval_const_for_type(init_e, ty)
+                .or_else(|| self.eval_const_expr(init_e))
         {
             self.local_const_vals.insert(lid, cv);
         }

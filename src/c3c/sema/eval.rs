@@ -1941,9 +1941,10 @@ impl Analyzer {
                             let off = o as usize;
                             let cv = self.eval_const_for_type(&elem.value, fty)?;
                             if let Some(bf) = bf_opt {
-                                let raw = const_val_to_u64(&cv)?;
+                                let raw = const_val_to_u128(&cv)?;
                                 let bsz = self.types.size_of(bf.backing) as usize;
-                                pack_const_bitfield(&mut buf, off, bf, bsz, raw);
+                                let is_arr = self.types.array_info(bf.backing).is_some();
+                                pack_const_bitfield(&mut buf, off, bf, bsz, is_arr, raw);
                             } else {
                                 let bytes = self.serialize_const_bytes(&cv, fty)?;
                                 if off < buf.len() {
@@ -1959,9 +1960,10 @@ impl Analyzer {
                     let (off, fty, bf_opt) = (f.offset as usize, f.ty, f.bitfield);
                     let cv = self.eval_const_for_type(&elem.value, fty)?;
                     if let Some(bf) = bf_opt {
-                        let raw = const_val_to_u64(&cv)?;
+                        let raw = const_val_to_u128(&cv)?;
                         let bsz = self.types.size_of(bf.backing) as usize;
-                        pack_const_bitfield(&mut buf, off, bf, bsz, raw);
+                        let is_arr = self.types.array_info(bf.backing).is_some();
+                        pack_const_bitfield(&mut buf, off, bf, bsz, is_arr, raw);
                     } else {
                         let bytes = self.serialize_const_bytes(&cv, fty)?;
                         if off < buf.len() {
@@ -1995,14 +1997,15 @@ impl Analyzer {
                         }
                     };
                     let cv = self.eval_const_for_type(&elem.value, fty)?;
-                    let raw = const_val_to_u64(&cv)?;
+                    let raw = const_val_to_u128(&cv)?;
                     let bf = crate::c3c::types::BitFieldInfo {
                         backing: b.backing,
                         bit_lo: lo,
                         bit_width: width,
                         is_bigendian: b.is_bigendian,
                     };
-                    pack_const_bitfield(&mut buf, 0, bf, bsz, raw);
+                    let is_arr = self.types.array_info(b.backing).is_some();
+                    pack_const_bitfield(&mut buf, 0, bf, bsz, is_arr, raw);
                 }
                 Some(buf)
             }
@@ -2021,9 +2024,10 @@ impl Analyzer {
                             let off = o as usize;
                             let cv = self.eval_const_for_type(&item.value, fty)?;
                             if let Some(bf) = bf_opt {
-                                let raw = const_val_to_u64(&cv)?;
+                                let raw = const_val_to_u128(&cv)?;
                                 let bsz = self.types.size_of(bf.backing) as usize;
-                                pack_const_bitfield(&mut buf, off, bf, bsz, raw);
+                                let is_arr = self.types.array_info(bf.backing).is_some();
+                                pack_const_bitfield(&mut buf, off, bf, bsz, is_arr, raw);
                             } else {
                                 let bytes = self.serialize_const_bytes(&cv, fty)?;
                                 if off < buf.len() {
@@ -2587,11 +2591,11 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
     })
 }
 
-fn const_val_to_u64(cv: &ConstVal) -> Option<u64> {
+fn const_val_to_u128(cv: &ConstVal) -> Option<u128> {
     match cv {
-        ConstVal::Int(n) => Some(*n as u64),
-        ConstVal::Uint(n) => Some(*n as u64),
-        ConstVal::Bool(b) => Some(u64::from(*b)),
+        ConstVal::Int(n) => Some(*n as u128),
+        ConstVal::Uint(n) => Some(*n),
+        ConstVal::Bool(b) => Some(u128::from(*b)),
         _ => None,
     }
 }
@@ -2601,13 +2605,14 @@ fn pack_const_bitfield(
     base_off: usize,
     bf: crate::c3c::types::BitFieldInfo,
     total_bytes: usize,
-    val: u64,
+    is_array_backing: bool,
+    val: u128,
 ) {
     if bf.bit_width == 0 || total_bytes == 0 {
         return;
     }
     let lo = bf.bit_lo;
-    let width = bf.bit_width.min(64);
+    let width = bf.bit_width.min(128);
     let Some(hi) = lo.checked_add(width) else {
         return;
     };
@@ -2620,21 +2625,23 @@ fn pack_const_bitfield(
         if logical_byte >= total_bytes {
             break;
         }
-        let mem_byte = if bf.is_bigendian {
-            total_bytes - 1 - logical_byte
-        } else {
-            logical_byte
-        };
-        let dst = base_off + mem_byte;
-        if dst >= buf.len() {
-            continue;
-        }
         let byte_lo = (logical_byte as u32) * 8;
         let seg_lo = lo.max(byte_lo);
         let seg_hi = hi.min(byte_lo + 8);
         let seg_w = seg_hi - seg_lo;
         let in_byte_sh = seg_lo - byte_lo;
-        let in_val_sh = seg_lo - lo;
+        let bits_done = seg_lo - lo;
+        let (mem_byte, in_val_sh) = if bf.is_bigendian && is_array_backing {
+            (logical_byte, width - bits_done - seg_w)
+        } else if bf.is_bigendian {
+            (total_bytes - 1 - logical_byte, bits_done)
+        } else {
+            (logical_byte, bits_done)
+        };
+        let dst = base_off + mem_byte;
+        if dst >= buf.len() {
+            continue;
+        }
         let seg_mask = ((1u64 << seg_w) - 1) as u8;
         let part = ((val >> in_val_sh) as u8) & seg_mask;
         let clear = !(seg_mask << in_byte_sh);

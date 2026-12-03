@@ -562,9 +562,9 @@ impl Analyzer {
             } => {
                 let mut chosen: Option<&[Stmt]> = None;
                 if let Some(scrut) = expr {
-                    if let Some(sv) = self.eval_const_expr(scrut) {
+                    if let Some((sty, sv)) = self.eval_const_typed(scrut) {
                         for (pats, stmts) in cases {
-                            if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
+                            if pats.iter().any(|p| self.ct_case_matches(p, &sv, Some(sty))) {
                                 chosen = Some(stmts);
                                 break;
                             }

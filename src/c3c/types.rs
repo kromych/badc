@@ -780,6 +780,24 @@ impl TypeTable {
         }
     }
 
+    /// Direct `inline` parent type for `typeid.parent` / subtyping:
+    /// - for a struct with an `inline` field, that field's type;
+    /// - for an `inline` typedef (`typedef T = inline U`), `U`;
+    /// - otherwise `None` (mapped to `void::typeid`).
+    pub fn direct_inline_parent(&self, id: TypeId) -> Option<TypeId> {
+        match &self.get(id).kind {
+            TypeKind::Struct(s) if !s.is_union => {
+                s.fields.iter().find(|f| f.is_inline).map(|f| f.ty)
+            }
+            TypeKind::Distinct {
+                inner,
+                is_inline: true,
+                ..
+            } => Some(*inner),
+            _ => None,
+        }
+    }
+
     /// If `derived` has an `inline` ancestor of type `base`, return its byte offset.
     pub fn inline_substruct_offset(&self, derived: TypeId, base: TypeId) -> Option<u64> {
         let target = self.unwrap_inline_distinct(base);

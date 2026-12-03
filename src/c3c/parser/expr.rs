@@ -687,13 +687,13 @@ impl Parser {
                     }
                     if self.eat(&TokenKind::CtEval) {
                         self.expect(&TokenKind::LParen, "`(`");
-                        let _e = self.parse_expr();
+                        let name_expr = self.parse_expr();
                         let end = self.expect(&TokenKind::RParen, "`)`");
                         let span = expr.span.merge(end);
                         expr = Expr {
-                            kind: ExprKind::Field {
+                            kind: ExprKind::FieldEval {
                                 base: Box::new(expr),
-                                name: String::from("$eval"),
+                                name_expr: Box::new(name_expr),
                             },
                             span,
                         };
@@ -1401,14 +1401,15 @@ impl Parser {
             self.bump();
             if self.eat(&TokenKind::CtEval) {
                 self.expect(&TokenKind::LParen, "`(`");
-                let _e = self.parse_expr();
+                let prop_expr = self.parse_expr();
                 let end = self.expect(&TokenKind::RParen, "`)`");
+                let span = ty.span.merge(end);
                 return Expr {
-                    kind: ExprKind::TypeProp {
+                    kind: ExprKind::TypePropEval {
                         ty,
-                        prop: String::from("$eval"),
+                        prop_expr: Box::new(prop_expr),
                     },
-                    span: end,
+                    span,
                 };
             }
             let (prop, pspan) = if self.eat(&TokenKind::Typeid) {
@@ -1518,7 +1519,7 @@ impl Parser {
             None
         };
         let (params, _) = self.parse_param_list();
-        let _lattrs = self.parse_attributes();
+        let attrs = self.parse_attributes();
         let body = if self.eat(&TokenKind::Implies) {
             FnBody::Expr(self.parse_expr())
         } else {
@@ -1530,6 +1531,7 @@ impl Parser {
             kind: ExprKind::Lambda {
                 ret,
                 params,
+                attrs,
                 body: Box::new(body),
             },
             span: start.merge(end),

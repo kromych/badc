@@ -679,6 +679,10 @@ pub enum ExprKind {
         base: Box<Expr>,
         name: String,
     },
+    FieldEval {
+        base: Box<Expr>,
+        name_expr: Box<Expr>,
+    },
     Index {
         base: Box<Expr>,
         index: Box<Expr>,
@@ -701,12 +705,17 @@ pub enum ExprKind {
     Lambda {
         ret: Option<TypeExpr>,
         params: Vec<Param>,
+        attrs: Vec<Attribute>,
         body: Box<FnBody>,
     },
     Lengthof(Box<Expr>),
     TypeProp {
         ty: TypeExpr,
         prop: String,
+    },
+    TypePropEval {
+        ty: TypeExpr,
+        prop_expr: Box<Expr>,
     },
     BuiltinCall {
         name: String,

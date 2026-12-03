@@ -1267,8 +1267,116 @@ fn int128 __ashrti3(int128 a, uint b) => a >> b;
 fn int128 __ashlti3(int128 a, uint b) => a << b;
 "#;
 
+const STD_CORE_TYPES_SRC: &str = r#"
+module std::core::types;
+
+enum TypeKind : char
+{
+    VOID,
+    BOOL,
+    SIGNED_INT,
+    UNSIGNED_INT,
+    FLOAT,
+    TYPEID,
+    FAULT,
+    ANY,
+    ENUM,
+    CONSTDEF,
+    STRUCT,
+    UNION,
+    BITSTRUCT,
+    FUNC,
+    OPTIONAL,
+    ARRAY,
+    SLICE,
+    VECTOR,
+    TYPEDEF,
+    POINTER,
+    INTERFACE,
+    UNTYPEDLIST,
+}
+
+fn bool TypeKind.is_int(kind) @inline
+{
+    return kind == SIGNED_INT || kind == UNSIGNED_INT;
+}
+
+fn bool typeid.is_subtype_of(self, typeid other)
+{
+    while (self != void)
+    {
+        if (self == other) return true;
+        self = self.parent;
+    }
+    return false;
+}
+
+macro bool is_subtype_of($Type, $OtherType) @const
+{
+    $switch $Type:
+        $case $OtherType: return true;
+        $default: return false;
+    $endswitch
+}
+
+macro bool is_bool($Type) @const => $Type::kind == TypeKind.BOOL;
+macro bool is_int($Type) @const => $Type::kind == TypeKind.SIGNED_INT || $Type::kind == TypeKind.UNSIGNED_INT;
+macro bool is_float($Type) @const => $Type::kind == TypeKind.FLOAT;
+macro bool is_vector($Type) @const => $Type::kind == TypeKind.VECTOR;
+macro bool is_same($TypeA, $TypeB) @const => $TypeA == $TypeB;
+
+macro typeid flat_type($Type) @const
+{
+    $if $Type::kind == TYPEDEF || $Type::kind == CONSTDEF:
+        return flat_type($Type::inner);
+    $else
+        return $Type;
+    $endif
+}
+
+macro TypeKind flat_kind($Type) @const
+{
+    $if $Type::kind == TYPEDEF || $Type::kind == CONSTDEF:
+        return flat_kind($Type::inner);
+    $else
+        return $Type::kind;
+    $endif
+}
+
+macro typeid inner_type($Type) @const
+{
+    $if $Type::kind == TYPEDEF || $Type::kind == CONSTDEF:
+        return inner_type($Type::inner);
+    $else
+        return $Type;
+    $endif
+}
+
+macro TypeKind inner_kind($Type) @const
+{
+    return inner_type($Type).kind;
+}
+
+macro bool is_numerical($Type) @const
+{
+    $switch $Type::kind:
+        $case TYPEDEF:
+        $case CONSTDEF:
+            return is_numerical($Type::inner);
+        $case SIGNED_INT:
+        $case UNSIGNED_INT:
+        $case FLOAT:
+        $case VECTOR:
+            return true;
+        $default:
+            return false;
+    $endswitch
+}
+"#;
+
 const BUNDLED_MODULES: &[(&str, &str)] = &[
     ("std::core::builtin", STD_CORE_BUILTIN_SRC),
+    ("std::core::types", STD_CORE_TYPES_SRC),
     ("std::core::test", STD_CORE_TEST_SRC),
     ("std::core::mem", STD_CORE_MEM_SRC),
     ("std::core::dstring", STD_DSTRING_SRC),
@@ -1471,6 +1579,11 @@ fn collect_expr_embeds(expr: &super::ast::Expr, out: &mut Vec<String>) {
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::Field { base: e, .. }
         | ExprKind::Lengthof(e) => collect_expr_embeds(e, out),
+        ExprKind::FieldEval { base, name_expr } => {
+            collect_expr_embeds(base, out);
+            collect_expr_embeds(name_expr, out);
+        }
+        ExprKind::TypePropEval { prop_expr, .. } => collect_expr_embeds(prop_expr, out),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Assign { lhs, rhs, .. }
         | ExprKind::Elvis { lhs, rhs }
@@ -1555,6 +1668,7 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
     if !provided.contains("std::core::builtin") {
         for core_mod in [
             "std::core::builtin",
+            "std::core::types",
             "std::core::test",
             "std::core::mem",
             "std::core::dstring",

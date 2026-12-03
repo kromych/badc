@@ -126,6 +126,7 @@ pub(crate) struct ModuleIrGen<'a> {
     pub(crate) init_funcs: Vec<InitFunc>,
     pub(crate) iface_head_ptr_slot: Option<i64>,
     pub(crate) iface_tramp_pcs: BTreeMap<FnId, usize>,
+    pub(crate) type_meta_table: Option<(i64, usize, i64)>,
     pub(crate) entry_pc: usize,
     pub(crate) dwarf: dwarf::DwarfBuilder,
     pub(crate) variables: Vec<VariableInfo>,
@@ -172,6 +173,7 @@ impl<'a> ModuleIrGen<'a> {
             init_funcs: Vec::new(),
             iface_head_ptr_slot: None,
             iface_tramp_pcs: BTreeMap::new(),
+            type_meta_table: None,
             entry_pc: 0,
             dwarf,
             variables: Vec::new(),
@@ -263,6 +265,74 @@ impl<'a> ModuleIrGen<'a> {
         });
         self.iface_head_ptr_slot = Some(ptr_slot);
         ptr_slot
+    }
+
+    pub(crate) fn ensure_type_meta_table(&mut self) -> (i64, usize, i64) {
+        if let Some(info) = self.type_meta_table {
+            return info;
+        }
+        let void_tid = self.typed.types.stable_typeid(TypeId::VOID);
+        let count = self.typed.type_meta.len();
+        let mut table_buf = Vec::with_capacity((count + 1) * 64);
+        let mut name_relocs: Vec<(usize, i64)> = Vec::new();
+        for i in 0..count {
+            let entry = self.typed.type_meta[i].clone();
+            let (names_off, names_len) = if entry.names.is_empty() {
+                (0i64, 0u64)
+            } else {
+                let mut str_offs = Vec::with_capacity(entry.names.len());
+                for n in &entry.names {
+                    str_offs.push((self.intern_bytes(n.as_bytes(), true), n.len() as u64));
+                }
+                let mut arr_buf = Vec::with_capacity(str_offs.len() * 16);
+                for &(soff, slen) in &str_offs {
+                    arr_buf.extend_from_slice(&(soff as u64).to_le_bytes());
+                    arr_buf.extend_from_slice(&slen.to_le_bytes());
+                }
+                let arr_off = self.alloc_data(&arr_buf, 8, false);
+                for (j, &(soff, _)) in str_offs.iter().enumerate() {
+                    self.data_relocs.push(DataReloc {
+                        data_offset: (arr_off + (j * 16) as i64) as u64,
+                        target_offset: soff as u64,
+                        target_anchor: soff as u64,
+                        target_sym: None,
+                    });
+                }
+                name_relocs.push((i, arr_off));
+                (arr_off, str_offs.len() as u64)
+            };
+            table_buf.extend_from_slice(&entry.stable_id.to_le_bytes());
+            table_buf.extend_from_slice(&entry.size.to_le_bytes());
+            table_buf.extend_from_slice(&u64::from(entry.kind).to_le_bytes());
+            table_buf.extend_from_slice(&entry.len.to_le_bytes());
+            table_buf.extend_from_slice(&entry.inner_id.to_le_bytes());
+            table_buf.extend_from_slice(&entry.parent_id.to_le_bytes());
+            table_buf.extend_from_slice(&(names_off as u64).to_le_bytes());
+            table_buf.extend_from_slice(&names_len.to_le_bytes());
+        }
+        // Default/fallback record at `table_off + count * 64`.
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&void_tid.to_le_bytes());
+        table_buf.extend_from_slice(&void_tid.to_le_bytes());
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+        table_buf.extend_from_slice(&0u64.to_le_bytes());
+
+        let table_off = self.alloc_data(&table_buf, 8, false);
+        for (idx, arr_off) in name_relocs {
+            self.data_relocs.push(DataReloc {
+                data_offset: (table_off + (idx * 64) as i64 + 48) as u64,
+                target_offset: arr_off as u64,
+                target_anchor: arr_off as u64,
+                target_sym: None,
+            });
+        }
+        let default_off = table_off + (count * 64) as i64;
+        let info = (table_off, count, default_off);
+        self.type_meta_table = Some(info);
+        info
     }
 
     fn layout_globals(&mut self) {

@@ -37,6 +37,17 @@ pub struct IfaceImplEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypeMetaEntry {
+    pub stable_id: u64,
+    pub size: u64,
+    pub kind: u8,
+    pub len: u64,
+    pub inner_id: u64,
+    pub parent_id: u64,
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct TypedProgram {
     pub types: TypeTable,
     pub faults: Vec<FaultInfo>,
@@ -47,6 +58,8 @@ pub struct TypedProgram {
     /// `@operator(==)` overloads keyed by receiver `TypeId` (used for recursive
     /// element-by-element equality on arrays/slices of user types).
     pub eq_overloads: BTreeMap<TypeId, FnId>,
+    /// Runtime `typeid` metadata records for `.size`, `.kind`, `.len`, `.inner`, `.parent`, `.names`.
+    pub type_meta: Vec<TypeMetaEntry>,
     pub entry_fn: Option<FnId>,
     pub entry_kind: EntryKind,
 }
@@ -287,6 +300,12 @@ pub enum C3Builtin {
     FrameAddress,
     GetRoundingMode,
     SetRoundingMode,
+    TypeidSize,
+    TypeidKind,
+    TypeidLen,
+    TypeidInner,
+    TypeidParent,
+    TypeidNames,
 }
 
 #[derive(Debug, Clone)]

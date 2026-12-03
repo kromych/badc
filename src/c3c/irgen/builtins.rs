@@ -283,7 +283,128 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             C3Builtin::FrameAddress => self.b.intrinsic(Intrinsic::FrameAddress as i64, Vec::new()),
             C3Builtin::GetRoundingMode => self.emit_get_rounding_mode(),
             C3Builtin::SetRoundingMode => self.emit_set_rounding_mode(vals[0]),
+            C3Builtin::TypeidSize
+            | C3Builtin::TypeidKind
+            | C3Builtin::TypeidLen
+            | C3Builtin::TypeidInner
+            | C3Builtin::TypeidParent => self.emit_typeid_prop(kind, vals[0]),
+            C3Builtin::TypeidNames => self.b.imm(0),
         }
+    }
+
+    pub(crate) fn emit_typeid_lookup(&mut self, tid_val: ValueId) -> ValueId {
+        let (table_off, count, default_off) = self.m.ensure_type_meta_table();
+        let base = self.b.imm_data(table_off);
+        let end = self.b.imm_data(default_off);
+        if count == 0 {
+            return end;
+        }
+        let ptr_slot = self.b.alloc_synthetic_local();
+        self.b.store_local(ptr_slot, base, StoreKind::I64);
+        let loop_bb = self.b.new_block();
+        let check_bb = self.b.new_block();
+        let step_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.jmp(loop_bb);
+
+        self.b.switch_to(loop_bb);
+        let cur = self.b.load_local(ptr_slot, LoadKind::I64);
+        let at_end = self.b.binop(BinOp::Eq, cur, end);
+        self.b.branch_nonzero(at_end, done_bb, check_bb);
+
+        self.b.switch_to(check_bb);
+        let entry_tid = self.b.load(cur, LoadKind::I64);
+        let matched = self.b.binop(BinOp::Eq, entry_tid, tid_val);
+        self.b.branch_nonzero(matched, done_bb, step_bb);
+
+        self.b.switch_to(step_bb);
+        let next = self.b.binop_imm(BinOp::Add, cur, 64);
+        self.b.store_local(ptr_slot, next, StoreKind::I64);
+        self.b.jmp(loop_bb);
+
+        self.b.switch_to(done_bb);
+        self.b.load_local(ptr_slot, LoadKind::I64)
+    }
+
+    pub(crate) fn emit_typeid_prop(&mut self, kind: C3Builtin, tid_val: ValueId) -> ValueId {
+        let entry = self.emit_typeid_lookup(tid_val);
+        let (off, lk) = match kind {
+            C3Builtin::TypeidSize => (8, LoadKind::I64),
+            C3Builtin::TypeidKind => (16, LoadKind::U8),
+            C3Builtin::TypeidLen => (24, LoadKind::I64),
+            C3Builtin::TypeidInner => (32, LoadKind::I64),
+            C3Builtin::TypeidParent => (40, LoadKind::I64),
+            _ => return self.b.imm(0),
+        };
+        let addr = self.b.binop_imm(BinOp::Add, entry, off);
+        self.b.load(addr, lk)
+    }
+
+    pub(crate) fn emit_typeid_names(&mut self, args: &[TypedExpr], dst: ValueId) {
+        let Some(arg) = args.first() else {
+            let zero = self.b.imm(0);
+            self.b.store(dst, zero, StoreKind::I64);
+            let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
+            self.b.store(dst_len, zero, StoreKind::I64);
+            return;
+        };
+        let tid_val = self.emit_scalar_expr(arg);
+        if self.terminated {
+            return;
+        }
+        let entry = self.emit_typeid_lookup(tid_val);
+        let ptr_addr = self.b.binop_imm(BinOp::Add, entry, 48);
+        let len_addr = self.b.binop_imm(BinOp::Add, entry, 56);
+        let sptr = self.b.load(ptr_addr, LoadKind::I64);
+        let slen = self.b.load(len_addr, LoadKind::I64);
+        self.b.store(dst, sptr, StoreKind::I64);
+        let dst_len = self.b.binop_imm(BinOp::Add, dst, 8);
+        self.b.store(dst_len, slen, StoreKind::I64);
+    }
+
+    pub(crate) fn emit_typeid_is_subtype_of(
+        &mut self,
+        sub_tid: ValueId,
+        target_tid: ValueId,
+    ) -> ValueId {
+        let void_tid = self.m.typed.types.stable_typeid(TypeId::VOID) as i64;
+        let cur_slot = self.b.alloc_synthetic_local();
+        let res_slot = self.b.alloc_synthetic_local();
+        self.b.store_local(cur_slot, sub_tid, StoreKind::I64);
+        let zero = self.b.imm(0);
+        self.b.store_local(res_slot, zero, StoreKind::I64);
+
+        let loop_bb = self.b.new_block();
+        let non_match_bb = self.b.new_block();
+        let step_bb = self.b.new_block();
+        let hit_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.jmp(loop_bb);
+
+        self.b.switch_to(loop_bb);
+        let cur = self.b.load_local(cur_slot, LoadKind::I64);
+        let eq = self.b.binop(BinOp::Eq, cur, target_tid);
+        self.b.branch_nonzero(eq, hit_bb, non_match_bb);
+
+        self.b.switch_to(non_match_bb);
+        let is_zero = self.b.binop_imm(BinOp::Eq, cur, 0);
+        let is_void = self.b.binop_imm(BinOp::Eq, cur, void_tid);
+        let stop = self.b.binop(BinOp::Or, is_zero, is_void);
+        self.b.branch_nonzero(stop, done_bb, step_bb);
+
+        self.b.switch_to(step_bb);
+        let parent = self.emit_typeid_prop(C3Builtin::TypeidParent, cur);
+        let same = self.b.binop(BinOp::Eq, parent, cur);
+        self.b.store_local(cur_slot, parent, StoreKind::I64);
+        self.b.branch_nonzero(same, done_bb, loop_bb);
+
+        self.b.switch_to(hit_bb);
+        let one = self.b.imm(1);
+        self.b.store_local(res_slot, one, StoreKind::I64);
+        self.b.jmp(done_bb);
+
+        self.b.switch_to(done_bb);
+        self.b.load_local(res_slot, LoadKind::I64)
     }
 
     fn emit_abs(&mut self, v: ValueId, res_ty: TypeId) -> ValueId {
@@ -954,7 +1075,13 @@ fn builtin_min_args(kind: C3Builtin) -> usize {
         | C3Builtin::Bswap
         | C3Builtin::Bitreverse
         | C3Builtin::AtomicLoad
-        | C3Builtin::SetRoundingMode => 1,
+        | C3Builtin::SetRoundingMode
+        | C3Builtin::TypeidSize
+        | C3Builtin::TypeidKind
+        | C3Builtin::TypeidLen
+        | C3Builtin::TypeidInner
+        | C3Builtin::TypeidParent
+        | C3Builtin::TypeidNames => 1,
         C3Builtin::Min
         | C3Builtin::Max
         | C3Builtin::Copysign

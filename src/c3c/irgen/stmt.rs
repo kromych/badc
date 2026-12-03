@@ -784,6 +784,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                                 self.b
                                     .call_ext(bidx, alloc::vec![sv, pv], FpMask::EMPTY, false);
                             self.b.binop_imm(BinOp::Eq, cmp, 0)
+                        } else if self.m.typed.types.unwrap_distinct(sty) == TypeId::TYPEID {
+                            self.emit_typeid_is_subtype_of(sv, pv)
                         } else if self.m.typed.types.is_float(sty) {
                             self.b.binop(BinOp::Feq, sv, pv)
                         } else {

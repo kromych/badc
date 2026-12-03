@@ -11,7 +11,7 @@ use super::abi::{C3ReturnAbi, c3_param_agg_desc, c3_passes_by_reference, c3_retu
 use super::stmt::FuncIrGen;
 use super::{load_kind_for, store_kind_for};
 use crate::c3c::ast::BinaryOp;
-use crate::c3c::hir::{Callee, FnId, TypedExpr, TypedExprKind, TypedUnaryOp};
+use crate::c3c::hir::{C3Builtin, Callee, FnId, TypedExpr, TypedExprKind, TypedUnaryOp};
 use crate::c3c::types::{BitFieldInfo, ConstVal, TypeId, TypeKind};
 
 impl<'a, 'b> FuncIrGen<'a, 'b> {
@@ -692,6 +692,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedExprKind::Builtin { kind, args } if self.m.typed.types.is_int128(ty) => {
                 self.emit_i128_builtin(*kind, args, ty, dst);
+            }
+            TypedExprKind::Builtin {
+                kind: C3Builtin::TypeidNames,
+                args,
+            } => {
+                self.emit_typeid_names(args, dst);
             }
             TypedExprKind::Binary { op, lhs, rhs } if self.m.typed.types.is_vector(ty) => {
                 self.emit_vector_binary(*op, lhs, rhs, ty, dst);

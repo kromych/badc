@@ -223,6 +223,10 @@ pub(crate) struct Analyzer {
     pub(crate) method_vis: BTreeMap<(TypeId, String), (String, Visibility, usize)>,
     pub(crate) macro_methods: BTreeMap<(TypeId, String), (String, usize, MacroDecl)>,
     pub(crate) macro_units: BTreeMap<(String, String), usize>,
+    /// Declaration-order method names per receiver `TypeId` (used by `T::methods`).
+    pub(crate) method_order: BTreeMap<TypeId, Vec<String>>,
+    /// `@tag("key", val)` attributes attached to functions and lambdas.
+    pub(crate) fn_tags: BTreeMap<FnId, Vec<Attribute>>,
     pub(crate) operators: BTreeMap<(TypeId, OperatorKind), Vec<FnId>>,
     pub(crate) symmetric_ops: BTreeMap<(TypeId, OperatorKind), Vec<FnId>>,
     pub(crate) globals: Vec<GlobalInfo>,
@@ -368,6 +372,8 @@ impl Analyzer {
             method_vis: BTreeMap::new(),
             macro_methods: BTreeMap::new(),
             macro_units: BTreeMap::new(),
+            method_order: BTreeMap::new(),
+            fn_tags: BTreeMap::new(),
             operators: BTreeMap::new(),
             symmetric_ops: BTreeMap::new(),
             globals: Vec::new(),
@@ -2308,9 +2314,24 @@ impl Analyzer {
             is_finalizer,
         };
         self.fn_sigs.push(sig);
+        let tags: Vec<Attribute> = f
+            .attrs
+            .iter()
+            .filter(|a| a.name == "tag")
+            .cloned()
+            .collect();
+        if !tags.is_empty() {
+            self.fn_tags.insert(fid, tags);
+        }
 
         if let Some(recv) = receiver {
             self.methods.insert((recv, f.name.clone()), fid);
+            if !f.name.starts_with("__macop_") {
+                let order = self.method_order.entry(recv).or_default();
+                if !order.contains(&f.name) {
+                    order.push(f.name.clone());
+                }
+            }
             let vis = visibility_of(&f.attrs, sec_attrs);
             if vis != Visibility::Public {
                 self.method_vis.insert(
@@ -2437,9 +2458,9 @@ impl Analyzer {
                 } => {
                     let mut chosen: Option<&[TopDecl]> = None;
                     if let Some(scrut) = expr {
-                        if let Some(sv) = self.eval_const_expr(scrut) {
+                        if let Some((sty, sv)) = self.eval_const_typed(scrut) {
                             for (pats, body) in cases {
-                                if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
+                                if pats.iter().any(|p| self.ct_case_matches(p, &sv, Some(sty))) {
                                     chosen = Some(body);
                                     break;
                                 }
@@ -2490,9 +2511,9 @@ impl Analyzer {
                 } => {
                     let mut chosen: Option<&[TopDecl]> = None;
                     if let Some(scrut) = expr {
-                        if let Some(sv) = self.eval_const_expr(scrut) {
+                        if let Some((sty, sv)) = self.eval_const_typed(scrut) {
                             for (pats, body) in cases {
-                                if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
+                                if pats.iter().any(|p| self.ct_case_matches(p, &sv, Some(sty))) {
                                     chosen = Some(body);
                                     break;
                                 }
@@ -3031,6 +3052,56 @@ impl Analyzer {
                 }
             }
         }
+        let void_tid = self.types.stable_typeid(TypeId::VOID);
+        let mut type_meta = Vec::new();
+        let mut seen_meta = BTreeSet::new();
+        for tid_raw in 0..self.types.len() {
+            let tid = TypeId(tid_raw as u32);
+            let stable_id = self.types.stable_typeid(tid);
+            if !seen_meta.insert(stable_id) {
+                continue;
+            }
+            let unw = self.types.unwrap_distinct(tid);
+            let len = match &self.types.get(unw).kind {
+                super::types::TypeKind::Enum(e) => e.variants.len() as u64,
+                super::types::TypeKind::Array { len, .. }
+                | super::types::TypeKind::Vector { len, .. } => *len,
+                _ => 0,
+            };
+            let inner_id = match &self.types.get(tid).kind {
+                super::types::TypeKind::Distinct { inner, .. }
+                | super::types::TypeKind::Ptr(inner)
+                | super::types::TypeKind::Slice(inner)
+                | super::types::TypeKind::Optional(inner)
+                | super::types::TypeKind::Array { elem: inner, .. }
+                | super::types::TypeKind::Vector { elem: inner, .. } => {
+                    self.types.stable_typeid(*inner)
+                }
+                super::types::TypeKind::Enum(e) => self.types.stable_typeid(e.backing),
+                super::types::TypeKind::Bitstruct(b) => self.types.stable_typeid(b.backing),
+                _ => void_tid,
+            };
+            let parent_id = self
+                .types
+                .direct_inline_parent(tid)
+                .map(|p| self.types.stable_typeid(p))
+                .unwrap_or(void_tid);
+            let names = match &self.types.get(unw).kind {
+                super::types::TypeKind::Enum(e) => {
+                    e.variants.iter().map(|v| v.name.clone()).collect()
+                }
+                _ => Vec::new(),
+            };
+            type_meta.push(super::hir::TypeMetaEntry {
+                stable_id,
+                size: self.types.size_of(tid),
+                kind: self.canonical_type_kind(tid) as u8,
+                len,
+                inner_id,
+                parent_id,
+                names,
+            });
+        }
         let globals = self
             .globals
             .into_iter()
@@ -3064,6 +3135,7 @@ impl Analyzer {
             fns: self.typed_fns,
             iface_impls,
             eq_overloads,
+            type_meta,
             entry_fn: self.entry_fn,
             entry_kind: self.entry_kind,
         }

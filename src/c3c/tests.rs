@@ -2297,8 +2297,8 @@ fn canonical_core_semantics_bitcast_slice_assign_rethrow_and_props() {
         if (f2 != 1.0f) return 2;
 
         // Type properties: size, alignment, kind, name, is_ordered, has_equals, inf, nan
-        if (int::size != 4 || int::alignment != 4 || int::kind != 2) return 3;
-        if (Color::kind != 8 || Flags::kind != 9) return 4;
+        if (int::size != 4 || int::alignment != 4 || int::kind != SIGNED_INT || (int)int::kind != 2) return 3;
+        if (Color::kind != ENUM || Flags::kind != CONSTDEF || (int)Color::kind != 8 || (int)Flags::kind != 9) return 4;
         if (!int::is_ordered || !int::has_equals || Color::len != 3) return 5;
         if (CONST_GREEN != Color.GREEN || Color::from_ordinal(2) != Color.BLUE) return 6;
 

@@ -1243,9 +1243,8 @@ fn sole_pred(graph: &SuccGraph, b: BlockId) -> Option<BlockId> {
 
 /// Dominator-tree entry / exit stamps per block, `u32::MAX` off the tree:
 /// `a` dominates `b` exactly when `tin[a] <= tin[b] && tout[b] <= tout[a]`.
-fn dom_stamps(func: &FunctionSsa, graph: &SuccGraph) -> (Vec<u32>, Vec<u32>) {
-    let n = func.blocks.len();
-    let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(graph);
+fn dom_stamps(idom: &[BlockId]) -> (Vec<u32>, Vec<u32>) {
+    let n = idom.len();
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n];
     for (b, &d) in idom.iter().enumerate().take(n).skip(1) {
         if d != BlockId::MAX && (d as usize) != b {
@@ -1272,9 +1271,14 @@ fn dom_stamps(func: &FunctionSsa, graph: &SuccGraph) -> (Vec<u32>, Vec<u32>) {
 }
 
 impl Guards {
-    fn new(func: &FunctionSsa, graph: &SuccGraph, numbers: &Numbering, params: &[Range]) -> Self {
+    fn new(
+        func: &FunctionSsa,
+        (graph, idom): (&SuccGraph, &[BlockId]),
+        numbers: &Numbering,
+        params: &[Range],
+    ) -> Self {
         let n = func.blocks.len();
-        let (tin, tout) = dom_stamps(func, graph);
+        let (tin, tout) = dom_stamps(idom);
         let mut on: hashbrown::HashMap<ValueId, Vec<(BlockId, Bound)>> = Default::default();
         for b in 0..n as BlockId {
             let Some(p) = sole_pred(graph, b) else {
@@ -1334,18 +1338,21 @@ impl Ranges {
         params: &[Range],
         assumed: &[Option<LoadKind>],
     ) -> Self {
-        Self::compute_over(func, &SuccGraph::new(func), params, assumed)
+        let graph = SuccGraph::new(func);
+        let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
+        Self::compute_over(func, (&graph, &idom), params, assumed)
     }
 
-    /// [`Self::compute_assuming`] over the function's successor graph.
+    /// [`Self::compute_assuming`] over the function's successor graph and
+    /// dominator tree.
     fn compute_over(
         func: &FunctionSsa,
-        graph: &SuccGraph,
+        cfg: (&SuccGraph, &[BlockId]),
         params: &[Range],
         assumed: &[Option<LoadKind>],
     ) -> Self {
         let numbers = value_numbers(func);
-        let guards = Guards::new(func, graph, &numbers, params);
+        let guards = Guards::new(func, cfg, &numbers, params);
         let def = settle(func, params, &numbers, &guards, assumed);
         Ranges {
             def,
@@ -1955,7 +1962,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     }
     let graph = SuccGraph::new(func);
     let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
-    let ranges = Ranges::compute_over(func, &graph, params, &[]);
+    let ranges = Ranges::compute_over(func, (&graph, &idom), params, &[]);
     let (numbers, def) = (ranges.numbers, ranges.def);
     let canon = numbers.canon.as_slice();
     // Dominator-tree children, so the walk visits each block once with

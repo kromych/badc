@@ -654,7 +654,7 @@ fn val_leaf(
     if *i == start {
         return Err(alloc::format!(
             "expression expected at `{}`",
-            &s[start..s.len().min(start + 12)]
+            excerpt(s, start)
         ));
     }
     let tok = &s[start..*i];
@@ -694,6 +694,14 @@ fn val_leaf(
             .ok_or_else(|| alloc::format!("bad numeric literal `{tok}`"));
     }
     leaf_of(tok)
+}
+
+/// The first 12 characters of `s` from byte `at`: the text an expression
+/// error quotes, cut on a character boundary.
+fn excerpt(s: &str, at: usize) -> &str {
+    let tail = s.get(at..).unwrap_or_default();
+    let end = tail.char_indices().nth(12).map_or(tail.len(), |(i, _)| i);
+    &tail[..end]
 }
 
 /// Parse an assembler character constant `'c'` at `at`, returning its value

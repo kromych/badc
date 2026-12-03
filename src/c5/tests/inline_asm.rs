@@ -432,6 +432,22 @@ fn a_got_operand_is_refused_for_coff() {
     }
 }
 
+/// An expression that stops at a multibyte character is diagnosed with the
+/// text from that character on, cut on a character boundary.
+#[test]
+fn an_expression_error_at_a_multibyte_character_is_diagnosed() {
+    use crate::{Compiler, Target};
+    let src = "__asm__(\".data\\n.quad 1+\u{e9}\u{20ac}\u{20ac}\u{20ac}\u{20ac}\\n\");\n\
+               int main(void) { return 0; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let err = Compiler::with_target(String::from(src), target)
+            .compile()
+            .expect_err("the operand is not an expression");
+        let msg = alloc::format!("{err}");
+        assert!(msg.contains("\u{e9}\u{20ac}"), "{target:?}: {msg}");
+    }
+}
+
 // Emits a native image, so it needs `native-emit`.
 #[cfg(feature = "native-emit")]
 #[test]

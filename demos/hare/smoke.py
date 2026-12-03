@@ -969,7 +969,7 @@ def check_badc_hare_frontend_parity(badc: Path, work: Path) -> None:
             ],
             {}, f"badc --hare build cmd/hare ({arch})",
         )
-        verify_elf64_exec(out_bin, em)
+        check_elf(out_bin, em)
     print("smoke OK [badc --hare build]: cmd/hare (48 modules) built for x86_64 and aarch64")
 
 

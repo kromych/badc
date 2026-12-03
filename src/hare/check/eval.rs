@@ -618,23 +618,8 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
-        let td = self.types.dealias(target);
-        let is_plain_nullable_ptr = matches!(
-            self.types.get(self.types.dealias(value.ty)).kind,
-            TyKind::Pointer {
-                nullable: true,
-                referent,
-            } if !matches!(
-                self.types.get(self.types.dealias(referent)).kind,
-                TyKind::Tagged(_)
-            )
-        );
         match v {
             ConstVal::Tagged { tag, .. } => Ok(ConstVal::Bool(self.const_tag_matches(tag, target))),
-            ConstVal::Null if is_plain_nullable_ptr => Ok(ConstVal::Bool(td == TypeId::NULL)),
-            ConstVal::Addr { .. } if is_plain_nullable_ptr => {
-                Ok(ConstVal::Bool(td != TypeId::NULL))
-            }
             _ => self.err(expr.loc, "cannot evaluate 'is' at compile time"),
         }
     }
@@ -647,16 +632,6 @@ impl Checker {
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
         let td = self.types.dealias(target);
-        let is_plain_nullable_ptr = matches!(
-            self.types.get(self.types.dealias(value.ty)).kind,
-            TyKind::Pointer {
-                nullable: true,
-                referent,
-            } if !matches!(
-                self.types.get(self.types.dealias(referent)).kind,
-                TyKind::Tagged(_)
-            )
-        );
         match v {
             ConstVal::Tagged { tag, val } => {
                 if self.const_tag_matches(tag, target) {
@@ -665,20 +640,6 @@ impl Checker {
                     } else {
                         Ok(*val)
                     }
-                } else {
-                    self.err(expr.loc, "constant type assertion failed")
-                }
-            }
-            ConstVal::Null if is_plain_nullable_ptr => {
-                if td == TypeId::NULL {
-                    Ok(ConstVal::Null)
-                } else {
-                    self.err(expr.loc, "constant type assertion failed")
-                }
-            }
-            ConstVal::Addr { .. } if is_plain_nullable_ptr => {
-                if td != TypeId::NULL {
-                    Ok(v)
                 } else {
                     self.err(expr.loc, "constant type assertion failed")
                 }

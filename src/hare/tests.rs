@@ -1538,6 +1538,10 @@ fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
             "@threadlocal let t: int = 1; const P: *int = &t;",
         ),
         (
+            "ctfe_nullable_is_null",
+            "let x = null: nullable *int is null;",
+        ),
+        (
             "cyclic_ptr_autoderef",
             "type P = *P; fn f(p: P) void = { _ = p.x; };",
         ),

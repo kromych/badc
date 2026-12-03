@@ -67,6 +67,16 @@ pub(crate) fn is_unsigned_ty(ty: i64) -> bool {
     (ty & UNSIGNED_BIT) != 0
 }
 
+/// `ty` tagged unsigned.
+pub(crate) fn unsigned_ty(ty: i64) -> i64 {
+    ty | UNSIGNED_BIT
+}
+
+/// `ty` tagged with the signedness `of` carries.
+pub(crate) fn with_signedness_of(ty: i64, of: i64) -> i64 {
+    ty | (of & UNSIGNED_BIT)
+}
+
 /// High-bit flag marking a character type spelled plain `char`. C99
 /// 6.2.5p15 makes it a type distinct from `signed char` and `unsigned
 /// char` with the representation of one of them, so the tag keeps the

@@ -721,7 +721,7 @@ fn vector_lane_binop(op: BinOp, elem_ty: i64) -> BinOp {
             other => other,
         };
     }
-    if elem_ty & UNSIGNED_BIT != 0 {
+    if is_unsigned_ty(elem_ty) {
         match op {
             B::Div => B::Divu,
             B::Mod => B::Modu,

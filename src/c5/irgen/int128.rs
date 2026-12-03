@@ -113,9 +113,9 @@ impl<'a> Walker<'a> {
     /// to 64 bits, with its sign filling the high half (zero for an
     /// unsigned type or a pointer).
     pub(super) fn int128_widen(&mut self, b: &mut SsaBuilder, v: ValueId, ty: i64) -> Halves {
-        let low_ty = Ty::LongLong as i64 | (ty & UNSIGNED_BIT);
+        let low_ty = with_signedness_of(Ty::LongLong as i64, ty);
         let lo = self.convert_scalar_value(b, v, ty, low_ty);
-        let hi = if (ty & UNSIGNED_BIT) != 0 || is_pointer_ty(ty) {
+        let hi = if is_unsigned_ty(ty) || is_pointer_ty(ty) {
             b.imm(0)
         } else {
             b.binop_imm(BinOp::Shr, lo, 63)
@@ -135,7 +135,7 @@ impl<'a> Walker<'a> {
         if is_bool_scalar(to_ty) {
             return Self::int128_to_bool(b, pair);
         }
-        let low_ty = Ty::LongLong as i64 | UNSIGNED_BIT;
+        let low_ty = unsigned_ty(Ty::LongLong as i64);
         self.convert_scalar_value(b, pair.0, low_ty, to_ty)
     }
 
@@ -953,7 +953,7 @@ impl<'a> Walker<'a> {
         ty: i64,
         op_ty: i64,
     ) -> Result<ValueId, WalkError> {
-        let signed = (ty & UNSIGNED_BIT) == 0;
+        let signed = !is_unsigned_ty(ty);
         self.int128_rmw(b, lhs, crate::c5::irgen::Yields::New, |this, b, a| {
             if !is_floating_scalar(op_ty) {
                 return this.int128_binary_pair(b, op, a, lhs, rhs);

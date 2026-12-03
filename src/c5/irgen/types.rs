@@ -108,7 +108,7 @@ pub(super) fn extend_scalar_call_result(
     // callee from another toolchain may leave garbage above it.
     // Zero-extending as an unsigned char makes a full-width test read
     // 0 or 1.
-    if (ty & UNSIGNED_BIT) != 0 || stripped == Ty::Bool as i64 {
+    if is_unsigned_ty(ty) || stripped == Ty::Bool as i64 {
         let mask: i64 = match rs {
             1 => 0xff,
             2 => 0xffff,
@@ -217,7 +217,7 @@ pub(super) fn const_operand_mask(
         let e = ast.expr(id);
         let ty = expr_ty(e);
         let sz = ty.map_or(8, |t| type_size_bytes(t, target));
-        let signed = ty.is_some_and(|t| t & UNSIGNED_BIT == 0);
+        let signed = ty.is_some_and(|t| !is_unsigned_ty(t));
         let nonneg_lit = matches!(e, Expr::IntLit { val, .. } if *val >= 0);
         (signed && !nonneg_lit, sz)
     };
@@ -278,7 +278,7 @@ pub(super) fn type_size_bytes(ty: i64, target: Target) -> usize {
 /// signedness of `ty` (C99 6.3.1.3). Widths above 4 bytes and
 /// types `type_size_bytes` can't size keep the full 64-bit value.
 pub(super) fn narrow_const_to_ty(v: i64, ty: i64, target: Target) -> i64 {
-    let unsigned = (ty & UNSIGNED_BIT) != 0;
+    let unsigned = is_unsigned_ty(ty);
     match type_size_bytes(ty, target) {
         1 => {
             if unsigned {

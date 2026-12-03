@@ -13,10 +13,10 @@ use super::ast::{
 use super::codegen::ssa::build::SsaBuilder;
 use super::codegen::{ArgPlacement, LongDoubleKind, Target, offset_align, plan_param_regs_aggs};
 use super::compiler::types::{
-    Segment, UNSIGNED_BIT, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
+    Segment, is_atomic_object_ty, is_long_double_scalar, is_pointer_ty, is_struct_ty,
     is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, is_volatile_object_ty,
     is_volatile_ty, load_kind, segment_of_object_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth,
+    struct_ptr_depth, unsigned_ty, with_signedness_of,
 };
 use super::ir::{
     AsmSeg, AtomicRmwOp, BinOp, BlockId, FpCastKind, FunctionSsa, LoadKind, MemOrder, NO_VALUE,

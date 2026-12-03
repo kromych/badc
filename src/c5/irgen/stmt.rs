@@ -893,7 +893,7 @@ impl<'a> Walker<'a> {
             && stripped != Ty::Bool as i64
             && (rs == 1 || rs == 2 || rs == 4)
         {
-            let unsigned = (self.scalar_return_ty & UNSIGNED_BIT) != 0;
+            let unsigned = is_unsigned_ty(self.scalar_return_ty);
             let bits = 64i64 - (rs as i64) * 8;
             let mask: i64 = match rs {
                 1 => 0xff,
@@ -1153,8 +1153,7 @@ impl<'a> Walker<'a> {
         // narrower than `int` promotes to `int`.
         let deflt = default_blk.unwrap_or(after_blk);
         let disc_ty = expr_ty(self.ast.expr(disc)).unwrap_or(Ty::Int as i64);
-        let disc_unsigned =
-            disc_ty & UNSIGNED_BIT != 0 && type_size_bytes(disc_ty, self.target) >= 4;
+        let disc_unsigned = is_unsigned_ty(disc_ty) && type_size_bytes(disc_ty, self.target) >= 4;
         let (ge_op, le_op) = if disc_unsigned {
             (BinOp::Uge, BinOp::Ule)
         } else {

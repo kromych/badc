@@ -92,15 +92,15 @@ impl<'a> Walker<'a> {
         dst_ty: i64,
     ) {
         if is_floating_scalar(src_ty) {
-            let pair = self.fp_to_int128(b, v, (dst_ty & UNSIGNED_BIT) == 0);
+            let pair = self.fp_to_int128(b, v, !is_unsigned_ty(dst_ty));
             self.int128_store(b, dst_addr, pair);
             return;
         }
-        let low_ty = Ty::LongLong as i64 | (src_ty & UNSIGNED_BIT);
+        let low_ty = with_signedness_of(Ty::LongLong as i64, src_ty);
         let low = self.convert_scalar_value(b, v, src_ty, low_ty);
         let store_kind = store_kind_for(low_ty, self.target);
         b.store(dst_addr, low, store_kind);
-        let zero_extend = (src_ty & UNSIGNED_BIT) != 0 || is_pointer_ty(src_ty);
+        let zero_extend = is_unsigned_ty(src_ty) || is_pointer_ty(src_ty);
         let high = if zero_extend {
             b.imm(0)
         } else {

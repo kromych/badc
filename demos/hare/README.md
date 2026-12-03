@@ -52,5 +52,15 @@ into `demos/hare/.cache/` and verifies their SHA-256 digests before extracting.
      standard library's `hare test`, with `HAREC`, `QBE`, `AS`, and `LD` all
      backed by `badc`.
 
+5. **Direct `badc --hare` frontend parity and native execution**:
+   * compiles all 39 `harec` tests and the 48-module `cmd/hare` driver directly
+     with `badc --hare` (bypassing `harec` and QBE) for both `linux-x64` and
+     `linux-aarch64`, linking with `badc --ld`;
+   * executes all 39 `harec` tests natively (including negative `rt::compile`
+     diagnostics) and builds `cmd/hare` in one command via `badc --hare build`.
+
+See [`src/hare/README.md`](../../src/hare/README.md) for full documentation of
+the `badc --hare` frontend and results across notable Hare codebases.
+
 POSIX only: upstream Hare targets POSIX systems (and has no Darwin or Windows
 runtime); the smoke skips cleanly on Windows.

@@ -152,6 +152,11 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
+* [Hare frontend](./src/hare/README.md): Hare 0.26.3 frontend (`badc --hare`),
+  built-in `build`/`run`/`test` multi-module driver, and results across notable
+  codebases (`harec`, `hare` 0.26.3 standard library, `cmd/hare`, `cmd/haredoc`,
+  `hare-json`, `hare-xml`, `hare-compress`, `hare-ev`, `hare-ssh`, `himitsu`,
+  `hare-wayland`, `hautils`, `hare-c`, `bunnix`, and `helios`).
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

@@ -1212,24 +1212,14 @@ impl Analyzer {
             UnaryOp::TempAddrOf => {
                 let e = self.check_expr(sub, None);
                 let ety = e.ty;
-                let lid = self.alloc_local(String::from("__c3_tmp"), ety, false);
                 let pty = self.types.make_ptr(ety);
+                let (init_stmt, storage_ref) =
+                    self.alloc_temp_storage("__c3_tmp", ety, e, false, span);
                 TypedExpr {
                     kind: TypedExprKind::BlockExpr {
-                        stmts: alloc::vec![TypedStmt {
-                            kind: TypedStmtKind::VarInit {
-                                local: lid,
-                                init: Some(e),
-                                zero_init: false,
-                            },
-                            span,
-                        }],
+                        stmts: alloc::vec![init_stmt],
                         value: Some(Box::new(TypedExpr {
-                            kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(lid),
-                                ty: ety,
-                                span,
-                            })),
+                            kind: TypedExprKind::AddrOf(Box::new(storage_ref)),
                             ty: pty,
                             span,
                         })),
@@ -1282,14 +1272,113 @@ impl Analyzer {
                 self.check_unary_typed(UnaryOp::LogNot, e, span)
             }
             UnaryOp::PreInc | UnaryOp::PreDec | UnaryOp::PostInc | UnaryOp::PostDec => {
-                let e = self.check_expr(sub, None);
-                let ty = e.ty;
                 let delta = if matches!(op, UnaryOp::PreInc | UnaryOp::PostInc) {
                     1
                 } else {
                     -1
                 };
                 let is_post = matches!(op, UnaryOp::PostInc | UnaryOp::PostDec);
+                if let ExprKind::Index {
+                    base,
+                    index,
+                    from_end,
+                } = &sub.kind
+                {
+                    let obj = self.check_expr(base, None);
+                    if self.find_operator(obj.ty, OperatorKind::IndexRef).is_none()
+                        && let (Some(get_fid), Some(set_fid)) = (
+                            self.find_operator(obj.ty, OperatorKind::Index),
+                            self.find_operator(obj.ty, OperatorKind::IndexAssign),
+                        )
+                    {
+                        let idx = self.check_expr(index, None);
+                        let (mut setup, obj_once, final_idx) =
+                            self.prepare_operator_index(obj, idx, *from_end, span);
+                        let idx_ty = final_idx.ty;
+                        let idx_lid = self.alloc_local(String::from("__inc_idx"), idx_ty, false);
+                        setup.push(TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: idx_lid,
+                                init: Some(final_idx),
+                                zero_init: false,
+                            },
+                            span,
+                        });
+                        let idx_ref = TypedExpr {
+                            kind: TypedExprKind::Local(idx_lid),
+                            ty: idx_ty,
+                            span,
+                        };
+                        let cur = self.build_operator_call(
+                            get_fid,
+                            obj_once.clone(),
+                            alloc::vec![idx_ref.clone()],
+                            span,
+                        );
+                        let elem_ty = cur.ty;
+                        let old_lid = self.alloc_local(String::from("__inc_old"), elem_ty, false);
+                        setup.push(TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: old_lid,
+                                init: Some(cur),
+                                zero_init: false,
+                            },
+                            span,
+                        });
+                        let old_ref = TypedExpr {
+                            kind: TypedExprKind::Local(old_lid),
+                            ty: elem_ty,
+                            span,
+                        };
+                        let one = TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(1)),
+                            ty: TypeId::INT,
+                            span,
+                        };
+                        let bin_op = if delta > 0 {
+                            BinaryOp::Add
+                        } else {
+                            BinaryOp::Sub
+                        };
+                        let updated = self.check_binary_typed(bin_op, old_ref.clone(), one, span);
+                        let updated = self.coerce_expr(updated, elem_ty);
+                        let new_lid = self.alloc_local(String::from("__inc_new"), elem_ty, false);
+                        setup.push(TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: new_lid,
+                                init: Some(updated),
+                                zero_init: false,
+                            },
+                            span,
+                        });
+                        let new_ref = TypedExpr {
+                            kind: TypedExprKind::Local(new_lid),
+                            ty: elem_ty,
+                            span,
+                        };
+                        let set_call = self.build_operator_call(
+                            set_fid,
+                            obj_once,
+                            alloc::vec![idx_ref, new_ref.clone()],
+                            span,
+                        );
+                        setup.push(TypedStmt {
+                            kind: TypedStmtKind::Expr(set_call),
+                            span,
+                        });
+                        let ret_expr = if is_post { old_ref } else { new_ref };
+                        return TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: setup,
+                                value: Some(Box::new(ret_expr)),
+                            },
+                            ty: elem_ty,
+                            span,
+                        };
+                    }
+                }
+                let e = self.check_expr(sub, None);
+                let ty = e.ty;
                 TypedExpr {
                     kind: TypedExprKind::IncDec {
                         target: Box::new(e),
@@ -1876,31 +1965,38 @@ impl Analyzer {
                         format!("duplicate lane in swizzle assignment `.{name}`"),
                     );
                 }
-                let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
                 let swiz_ty = self.types.make_vector(elem_ty, lanes.len() as u64);
                 let r = self.check_expr(rhs, Some(swiz_ty));
                 let r = self.coerce_expr(r, swiz_ty);
-                let final_rhs = if op == AssignOp::Assign {
-                    r
-                } else {
-                    let bin_op = assign_to_binary_op(op);
-                    let cur = TypedExpr {
-                        kind: TypedExprKind::VectorSwizzle {
-                            base: Box::new(bobj_once.clone()),
-                            lanes: lanes.clone(),
-                        },
-                        ty: swiz_ty,
-                        span,
-                    };
-                    TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: bin_op,
-                            lhs: Box::new(cur),
+                if op == AssignOp::Assign {
+                    return TypedExpr {
+                        kind: TypedExprKind::VectorSwizzleAssign {
+                            base: Box::new(bobj),
+                            lanes,
                             rhs: Box::new(r),
                         },
                         ty: swiz_ty,
                         span,
-                    }
+                    };
+                }
+                let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
+                let bin_op = assign_to_binary_op(op);
+                let cur = TypedExpr {
+                    kind: TypedExprKind::VectorSwizzle {
+                        base: Box::new(bobj_once.clone()),
+                        lanes: lanes.clone(),
+                    },
+                    ty: swiz_ty,
+                    span,
+                };
+                let final_rhs = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: bin_op,
+                        lhs: Box::new(cur),
+                        rhs: Box::new(r),
+                    },
+                    ty: swiz_ty,
+                    span,
                 };
                 let assign = TypedExpr {
                     kind: TypedExprKind::VectorSwizzleAssign {
@@ -1934,35 +2030,68 @@ impl Analyzer {
         } else if let ExprKind::Index {
             base,
             index,
-            from_end: false,
+            from_end,
         } = &lhs.kind
         {
             let obj = self.check_expr(base, None);
             if let Some(ref_fid) = self.find_operator(obj.ty, OperatorKind::IndexRef) {
                 let idx = self.check_expr(index, None);
-                let ptr_call = self.build_operator_call(ref_fid, obj, alloc::vec![idx], span);
+                let (setup, obj_once, final_idx) =
+                    self.prepare_operator_index(obj, idx, *from_end, span);
+                let ptr_call =
+                    self.build_operator_call(ref_fid, obj_once, alloc::vec![final_idx], span);
                 let elem_ty = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
                 let deref_l = TypedExpr {
                     kind: TypedExprKind::Deref(Box::new(ptr_call)),
                     ty: elem_ty,
                     span,
                 };
-                prechecked_lhs = Some(deref_l);
+                prechecked_lhs = Some(if setup.is_empty() {
+                    deref_l
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: setup,
+                            value: Some(Box::new(deref_l)),
+                        },
+                        ty: elem_ty,
+                        span,
+                    }
+                });
             } else if let Some(set_fid) = self.find_operator(obj.ty, OperatorKind::IndexAssign) {
                 let idx = self.check_expr(index, None);
+                let (mut setup, obj_once, final_idx) =
+                    self.prepare_operator_index(obj, idx, *from_end, span);
                 if op == AssignOp::Assign {
                     let val_expected = self.fn_sigs[set_fid.0 as usize].params.get(2).map(|p| p.ty);
                     let val = self.check_expr(rhs, val_expected);
-                    return self.build_operator_call(set_fid, obj, alloc::vec![idx, val], span);
+                    let call = self.build_operator_call(
+                        set_fid,
+                        obj_once,
+                        alloc::vec![final_idx, val],
+                        span,
+                    );
+                    let rty = call.ty;
+                    return if setup.is_empty() {
+                        call
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: setup,
+                                value: Some(Box::new(call)),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    };
                 }
-                if let Some(get_fid) = self.find_operator(obj.ty, OperatorKind::Index) {
-                    let (mut setup, obj_once) = self.stabilize_lvalue(obj, span);
-                    let idx_lid = self.alloc_local(String::from("__op_idx"), idx.ty, false);
-                    let idx_ty = idx.ty;
+                if let Some(get_fid) = self.find_operator(obj_once.ty, OperatorKind::Index) {
+                    let idx_ty = final_idx.ty;
+                    let idx_lid = self.alloc_local(String::from("__op_idx"), idx_ty, false);
                     setup.push(TypedStmt {
                         kind: TypedStmtKind::VarInit {
                             local: idx_lid,
-                            init: Some(idx),
+                            init: Some(final_idx),
                             zero_init: false,
                         },
                         span,
@@ -2001,7 +2130,7 @@ impl Analyzer {
                 }
             } else {
                 let idx = self.check_expr(index, Some(TypeId::ISZ));
-                prechecked_lhs = Some(self.check_index_typed(obj, idx, false, lhs.span));
+                prechecked_lhs = Some(self.check_index_typed(obj, idx, *from_end, lhs.span));
             }
         }
         // Reassigning a flow-unwrapped optional local (`x = ...`) targets the real `T?` slot.
@@ -4230,17 +4359,46 @@ impl Analyzer {
                 span,
             };
         }
-        // User `@operator([])` / `@operator(&[])`
-        if let Some(fid) = self.find_operator(oty, OperatorKind::Index) {
-            return self.build_operator_call(fid, obj, alloc::vec![idx], span);
-        }
+        // User `@operator(&[])` (preferred so `&x[i].f` and `x[i].f = v` get a true lvalue) / `@operator([])`
         if let Some(fid) = self.find_operator(oty, OperatorKind::IndexRef) {
-            let ptr_call = self.build_operator_call(fid, obj, alloc::vec![idx], span);
+            let (setup, obj_once, final_idx) =
+                self.prepare_operator_index(obj, idx, from_end, span);
+            let ptr_call = self.build_operator_call(fid, obj_once, alloc::vec![final_idx], span);
             let elem = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
-            return TypedExpr {
+            let deref = TypedExpr {
                 kind: TypedExprKind::Deref(Box::new(ptr_call)),
                 ty: elem,
                 span,
+            };
+            return if setup.is_empty() {
+                deref
+            } else {
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: setup,
+                        value: Some(Box::new(deref)),
+                    },
+                    ty: elem,
+                    span,
+                }
+            };
+        }
+        if let Some(fid) = self.find_operator(oty, OperatorKind::Index) {
+            let (setup, obj_once, final_idx) =
+                self.prepare_operator_index(obj, idx, from_end, span);
+            let call = self.build_operator_call(fid, obj_once, alloc::vec![final_idx], span);
+            let rty = call.ty;
+            return if setup.is_empty() {
+                call
+            } else {
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: setup,
+                        value: Some(Box::new(call)),
+                    },
+                    ty: rty,
+                    span,
+                }
             };
         }
         // Struct with `.entries` (e.g. `List{T}[i]`)
@@ -4835,31 +4993,21 @@ impl Analyzer {
                 }
             }
             TypeKind::Slice(elem) => {
-                let arr_ty = self.types.make_array(elem, elems.len() as u64);
-                let arr_local = self.alloc_local(String::from("__slice_lit"), arr_ty, false);
+                let len = self.infer_init_elems_len(elems);
+                let arr_ty = self.types.make_array(elem, len);
                 let arr_lit = self.check_init_list(elems, arr_ty, span);
-                let init = TypedStmt {
-                    kind: TypedStmtKind::VarInit {
-                        local: arr_local,
-                        init: Some(arr_lit),
-                        zero_init: true,
-                    },
-                    span,
-                };
+                let (init, arr_ref) =
+                    self.alloc_temp_storage("__slice_lit", arr_ty, arr_lit, true, span);
                 let pty = self.types.make_ptr(elem);
                 let slice_expr = TypedExpr {
                     kind: TypedExprKind::SliceMake {
                         ptr: Box::new(TypedExpr {
-                            kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(arr_local),
-                                ty: arr_ty,
-                                span,
-                            })),
+                            kind: TypedExprKind::AddrOf(Box::new(arr_ref)),
                             ty: pty,
                             span,
                         }),
                         len: Box::new(TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Uint(elems.len() as u128)),
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
                             ty: TypeId::USZ,
                             span,
                         }),
@@ -5901,6 +6049,37 @@ impl Analyzer {
         }
     }
 
+    fn prepare_operator_index(
+        &mut self,
+        obj: TypedExpr,
+        idx: TypedExpr,
+        from_end: bool,
+        span: Span,
+    ) -> (Vec<TypedStmt>, TypedExpr, TypedExpr) {
+        if !from_end {
+            let (setup, obj_once) = self.stabilize_lvalue(obj, span);
+            return (setup, obj_once, idx);
+        }
+        let (setup, obj_once) = self.stabilize_lvalue(obj, span);
+        if let Some(len_fid) = self.find_operator(obj_once.ty, OperatorKind::Len) {
+            let len_call = self.build_operator_call(len_fid, obj_once.clone(), Vec::new(), span);
+            let len_usz = self.coerce_expr(len_call, TypeId::USZ);
+            let idx_usz = self.coerce_expr(idx, TypeId::USZ);
+            let sub = TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op: BinaryOp::Sub,
+                    lhs: Box::new(len_usz),
+                    rhs: Box::new(idx_usz),
+                },
+                ty: TypeId::USZ,
+                span,
+            };
+            (setup, obj_once, sub)
+        } else {
+            (setup, obj_once, idx)
+        }
+    }
+
     fn lower_slice_assign(
         &mut self,
         dst: TypedExpr,
@@ -5915,14 +6094,8 @@ impl Analyzer {
             ty: dst_ty,
             span,
         };
-        let mut stmts = alloc::vec![TypedStmt {
-            kind: TypedStmtKind::VarInit {
-                local: dst_lid,
-                init: Some(dst),
-                zero_init: false,
-            },
-            span,
-        }];
+        // Canonical C3 evaluates the RHS value/slice BEFORE evaluating the LHS slice expression.
+        let mut stmts: Vec<TypedStmt> = Vec::new();
         let rhs_hint = match &rhs.kind {
             ExprKind::InitList(_) | ExprKind::Slice { .. } => Some(dst_ty),
             _ => None,
@@ -6077,6 +6250,15 @@ impl Analyzer {
                 },
             )
         };
+
+        stmts.push(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: dst_lid,
+                init: Some(dst),
+                zero_init: false,
+            },
+            span,
+        });
 
         let lim_lid = self.alloc_local(String::from("__sl_n"), TypeId::USZ, false);
         stmts.push(TypedStmt {

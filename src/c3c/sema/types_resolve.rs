@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Analyzer, attr_int, has_attr};
+use super::{Analyzer, has_attr};
 use crate::c3c::ast::{
     BitstructDecl, EnumDecl, PrimType, StructDecl, StructMember, TypeExpr, TypeExprKind,
 };
@@ -429,7 +429,9 @@ impl Analyzer {
 
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
         let packed = has_attr(&decl.attrs, "packed");
-        let explicit_align = attr_int(&decl.attrs, "align").map(|n| n.max(1) as u64);
+        let explicit_align = self
+            .eval_attr_int(&decl.attrs, "align")
+            .map(|n| n.max(1) as u64);
         let (fields, size, mut align) =
             self.layout_member_list(&decl.members, decl.is_union, packed);
         if let Some(ea) = explicit_align {
@@ -472,7 +474,7 @@ impl Analyzer {
                     let fty = self.resolve_type(ty);
                     let fsz = self.types.size_of(fty);
                     let mut fal = if packed { 1 } else { self.types.align_of(fty) };
-                    if let Some(ea) = attr_int(attrs, "align") {
+                    if let Some(ea) = self.eval_attr_int(attrs, "align") {
                         fal = fal.max(ea.max(1) as u64);
                     }
                     max_align = max_align.max(fal);

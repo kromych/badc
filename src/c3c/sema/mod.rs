@@ -21,7 +21,8 @@ use super::ast::{
 use super::diag::{C3Error, Phase};
 use super::hir::{
     EntryKind, ExternFnInfo, FaultId, FaultInfo, FnId, GlobalId, GlobalInit, IfaceImplEntry,
-    LocalId, LocalInfo, TypedFn, TypedGlobal, TypedProgram,
+    LocalId, LocalInfo, TypedExpr, TypedExprKind, TypedFn, TypedGlobal, TypedProgram, TypedStmt,
+    TypedStmtKind,
 };
 use super::span::Span;
 use super::types::{
@@ -250,6 +251,9 @@ pub(crate) struct Analyzer {
     pub(crate) unit_external_only: Vec<bool>,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
+    /// True while checking a global or static-local initializer (so temporary storage
+    /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
+    pub(crate) in_global_init: bool,
     /// Function-local checking state.
     pub(crate) cur_fn_name: String,
     pub(crate) cur_fn_ret: TypeId,
@@ -351,6 +355,7 @@ impl Analyzer {
             unit_external_only: Vec::new(),
             cur_mod: String::new(),
             cur_unit_idx: 0,
+            in_global_init: false,
             cur_fn_name: String::new(),
             cur_fn_ret: TypeId::VOID,
             cur_fn_ensures: Vec::new(),
@@ -1618,8 +1623,16 @@ impl Analyzer {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
             let inner = self.resolve_type(&td.target);
-            self.types
-                .finish_distinct(tid, inner, td.is_inline, has_attr(&td.attrs, "constinit"));
+            let explicit_align = self
+                .eval_attr_int(&td.attrs, "align")
+                .map(|n| n.max(1) as u64);
+            self.types.finish_distinct(
+                tid,
+                inner,
+                td.is_inline,
+                has_attr(&td.attrs, "constinit"),
+                explicit_align,
+            );
             if !td.interfaces.is_empty() {
                 self.struct_interfaces
                     .push((mname.clone(), tid, td.interfaces, td.span));
@@ -1764,15 +1777,79 @@ impl Analyzer {
         }
         self.types.refresh_distinct_layouts();
 
-        // Now resolve deferred aggregate consts (struct/bitstruct/array literals).
+        // Now resolve deferred aggregate/runtime consts (struct/bitstruct/array literals or address-of).
         for (mname, uidx, cty, c) in deferred_consts {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
-            let ty = cty.unwrap_or(TypeId::INT);
-            let val = self
-                .eval_const_for_type(&c.value, ty)
-                .unwrap_or(ConstVal::Int(0));
-            self.insert_mod_const(&mname, uidx, &c, ty, val);
+            let ty = if let Some(ref ty_ast) = c.ty
+                && let super::ast::TypeExprKind::InferredArray(ref elem_te) = ty_ast.kind
+            {
+                let elem_ty = self.resolve_type(elem_te);
+                let len = self.infer_init_array_len(&c.value);
+                self.types.make_array(elem_ty, len)
+            } else {
+                cty.unwrap_or(TypeId::INT)
+            };
+            if let Some(val) = self.eval_const_for_type(&c.value, ty) {
+                self.insert_mod_const(&mname, uidx, &c, ty, val);
+            } else {
+                // Runtime-initialized `const` (e.g. `const int* P = &g[1];` or struct with vector slices).
+                let gid = GlobalId(self.globals.len() as u32);
+                let link_name = mangle_sym(&mname, &c.name);
+                let is_ext = self.unit_external_only.get(uidx).copied().unwrap_or(false);
+                self.globals.push(GlobalInfo {
+                    id: gid,
+                    name: c.name.clone(),
+                    link_name,
+                    ty,
+                    is_const: true,
+                    is_tlocal: false,
+                    is_extern: is_ext,
+                    is_exported: false,
+                    is_external_linkage: false,
+                });
+                self.global_inits.push(None);
+                let is_local = self
+                    .modules
+                    .get(&mname)
+                    .is_some_and(|m| m.local_vis.contains(&(uidx, c.name.clone())));
+                let is_builtin = has_attr(&c.attrs, "builtin");
+                let m = self
+                    .modules
+                    .entry(mname.clone())
+                    .or_insert_with(ModuleScope::new);
+                if is_local {
+                    m.local_globals.insert((uidx, c.name.clone()), gid);
+                } else {
+                    m.globals.insert(c.name.clone(), gid);
+                }
+                if is_builtin {
+                    self.modules
+                        .entry(String::from("__prelude__"))
+                        .or_insert_with(ModuleScope::new)
+                        .globals
+                        .insert(c.name.clone(), gid);
+                }
+                if !is_ext {
+                    self.pending_globals.push((
+                        mname,
+                        uidx,
+                        gid,
+                        VarDecl {
+                            ty: c.ty,
+                            name: c.name,
+                            init: Some(c.value),
+                            is_const: true,
+                            is_static: false,
+                            is_tlocal: false,
+                            is_extern: false,
+                            no_init: false,
+                            attrs: c.attrs,
+                            span: c.span,
+                        },
+                    ));
+                }
+            }
         }
 
         // Finish enum variants and associated values now that struct layouts are complete.
@@ -2548,6 +2625,116 @@ impl Analyzer {
         Some(inst_mod)
     }
 
+    pub(crate) fn eval_attr_int(&mut self, attrs: &[Attribute], name: &str) -> Option<i128> {
+        let a = attrs.iter().find(|a| a.name == name)?;
+        let arg = a.args.first()?;
+        self.eval_const_int(arg)
+    }
+
+    pub(crate) fn infer_init_array_len(&mut self, init: &super::ast::Expr) -> u64 {
+        match &init.kind {
+            super::ast::ExprKind::InitList(elems) => self.infer_init_elems_len(elems),
+            super::ast::ExprKind::TypedInit { elems, .. } => self.infer_init_elems_len(elems),
+            super::ast::ExprKind::StringLit(bytes) => bytes.len() as u64,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn infer_init_elems_len(&mut self, elems: &[super::ast::InitElem]) -> u64 {
+        let mut cursor = 0u64;
+        let mut max_len = 0u64;
+        for el in elems {
+            match &el.designator {
+                Some(super::ast::Designator::Index(idx_e)) => {
+                    if let Some(i) = self.eval_const_int(idx_e)
+                        && i >= 0
+                    {
+                        cursor = i as u64;
+                    }
+                    cursor += 1;
+                }
+                Some(super::ast::Designator::IndexRange(_, hi_e)) => {
+                    if let Some(hi) = self.eval_const_int(hi_e)
+                        && hi >= 0
+                    {
+                        cursor = (hi as u64) + 1;
+                    } else {
+                        cursor += 1;
+                    }
+                }
+                _ => {
+                    cursor += 1;
+                }
+            }
+            if cursor > max_len {
+                max_len = cursor;
+            }
+        }
+        max_len
+    }
+
+    /// Allocate temporary backing storage for `&&expr` or slice literals: uses a persistent
+    /// writable `.data` global when inside a global/static initializer, or a stack local otherwise.
+    pub(crate) fn alloc_temp_storage(
+        &mut self,
+        prefix: &str,
+        ty: TypeId,
+        init: TypedExpr,
+        zero_init: bool,
+        span: Span,
+    ) -> (TypedStmt, TypedExpr) {
+        if self.in_global_init {
+            let gid = GlobalId(self.globals.len() as u32);
+            let mod_clean = self.cur_mod.replace("::", "_");
+            let link_name = format!("__c3_{prefix}_{mod_clean}_{}", gid.0);
+            self.globals.push(GlobalInfo {
+                id: gid,
+                name: format!("{prefix}_{}", gid.0),
+                link_name,
+                ty,
+                is_const: false,
+                is_tlocal: false,
+                is_extern: false,
+                is_exported: false,
+                is_external_linkage: false,
+            });
+            self.global_inits.push(Some(GlobalInit::Zero));
+            let gref = TypedExpr {
+                kind: TypedExprKind::Global(gid),
+                ty,
+                span,
+            };
+            let assign = TypedStmt {
+                kind: TypedStmtKind::Expr(TypedExpr {
+                    kind: TypedExprKind::Assign {
+                        lhs: Box::new(gref.clone()),
+                        rhs: Box::new(init),
+                    },
+                    ty,
+                    span,
+                }),
+                span,
+            };
+            (assign, gref)
+        } else {
+            let lid = self.alloc_local(String::from(prefix), ty, false);
+            let stmt = TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: lid,
+                    init: Some(init),
+                    zero_init,
+                },
+                span,
+            };
+            let lref = TypedExpr {
+                kind: TypedExprKind::Local(lid),
+                ty,
+                span,
+            };
+            (stmt, lref)
+        }
+    }
+
     fn finish(self) -> TypedProgram {
         let mut iface_impls = Vec::new();
         let mut seen_impls = BTreeSet::new();
@@ -2590,6 +2777,14 @@ impl Analyzer {
                 init,
             })
             .collect();
+        let mut eq_overloads = BTreeMap::new();
+        for (&(recv_ty, op_kind), fids) in &self.operators {
+            if op_kind == OperatorKind::Eq
+                && let Some(&fid) = fids.first()
+            {
+                eq_overloads.insert(recv_ty, fid);
+            }
+        }
         TypedProgram {
             types: self.types,
             faults: self.faults,
@@ -2597,6 +2792,7 @@ impl Analyzer {
             extern_fns: self.extern_fns,
             fns: self.typed_fns,
             iface_impls,
+            eq_overloads,
             entry_fn: self.entry_fn,
             entry_kind: self.entry_kind,
         }

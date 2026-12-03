@@ -528,6 +528,35 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let (alo, ahi) = self.load_i128(lhs);
         let (blo, bhi) = self.load_i128(rhs);
         let unsigned = self.m.typed.types.int_info(lhs.ty).is_some_and(|(_, s)| !s);
+        self.emit_i128_cmp_pairs(op, alo, ahi, blo, bhi, unsigned)
+    }
+
+    pub(crate) fn emit_i128_cmp_addrs(
+        &mut self,
+        op: BinaryOp,
+        a_addr: ValueId,
+        b_addr: ValueId,
+        ty: TypeId,
+    ) -> ValueId {
+        let alo = self.b.load(a_addr, LoadKind::I64);
+        let ahi_a = self.b.binop_imm(BinOp::Add, a_addr, 8);
+        let ahi = self.b.load(ahi_a, LoadKind::I64);
+        let blo = self.b.load(b_addr, LoadKind::I64);
+        let bhi_a = self.b.binop_imm(BinOp::Add, b_addr, 8);
+        let bhi = self.b.load(bhi_a, LoadKind::I64);
+        let unsigned = self.m.typed.types.int_info(ty).is_some_and(|(_, s)| !s);
+        self.emit_i128_cmp_pairs(op, alo, ahi, blo, bhi, unsigned)
+    }
+
+    fn emit_i128_cmp_pairs(
+        &mut self,
+        op: BinaryOp,
+        alo: ValueId,
+        ahi: ValueId,
+        blo: ValueId,
+        bhi: ValueId,
+        unsigned: bool,
+    ) -> ValueId {
         let hi_eq = self.b.binop(BinOp::Eq, ahi, bhi);
         match op {
             BinaryOp::Eq => {
@@ -558,5 +587,35 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             _ => self.b.imm(0),
         }
+    }
+
+    pub(crate) fn emit_i128_inc_dec(
+        &mut self,
+        target: &TypedExpr,
+        delta: i64,
+        is_post: bool,
+        dst: ValueId,
+    ) {
+        let addr = self.emit_lvalue_addr(target);
+        let olo = self.b.load(addr, LoadKind::I64);
+        let hi_addr = self.b.binop_imm(BinOp::Add, addr, 8);
+        let ohi = self.b.load(hi_addr, LoadKind::I64);
+        let (nlo, nhi) = if delta >= 0 {
+            let one = self.b.imm(delta);
+            let s = self.b.binop(BinOp::Add, olo, one);
+            let carry = self.b.binop(BinOp::Ult, s, olo);
+            (s, self.b.binop(BinOp::Add, ohi, carry))
+        } else {
+            let one = self.b.imm(-delta);
+            let borrow = self.b.binop(BinOp::Ult, olo, one);
+            let s = self.b.binop(BinOp::Sub, olo, one);
+            (s, self.b.binop(BinOp::Sub, ohi, borrow))
+        };
+        self.b.store(addr, nlo, StoreKind::I64);
+        self.b.store(hi_addr, nhi, StoreKind::I64);
+        let (rlo, rhi) = if is_post { (olo, ohi) } else { (nlo, nhi) };
+        self.b.store(dst, rlo, StoreKind::I64);
+        let dhi = self.b.binop_imm(BinOp::Add, dst, 8);
+        self.b.store(dhi, rhi, StoreKind::I64);
     }
 }

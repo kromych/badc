@@ -1,6 +1,7 @@
 //! Typed high-level IR (HIR) emitted by semantic analysis and consumed by SSA IRgen.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -43,6 +44,9 @@ pub struct TypedProgram {
     pub extern_fns: Vec<ExternFnInfo>,
     pub fns: Vec<TypedFn>,
     pub iface_impls: Vec<IfaceImplEntry>,
+    /// `@operator(==)` overloads keyed by receiver `TypeId` (used for recursive
+    /// element-by-element equality on arrays/slices of user types).
+    pub eq_overloads: BTreeMap<TypeId, FnId>,
     pub entry_fn: Option<FnId>,
     pub entry_kind: EntryKind,
 }

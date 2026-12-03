@@ -511,7 +511,7 @@ impl TypeTable {
                     let sz = self.entries[inner.index()].size;
                     let al = self.entries[inner.index()].align;
                     self.entries[idx].size = sz;
-                    self.entries[idx].align = al;
+                    self.entries[idx].align = self.entries[idx].align.max(al);
                 }
             }
         }
@@ -523,9 +523,10 @@ impl TypeTable {
         inner: TypeId,
         is_inline: bool,
         is_constinit: bool,
+        explicit_align: Option<u64>,
     ) {
         let size = self.size_of(inner);
-        let align = self.align_of(inner);
+        let align = self.align_of(inner).max(explicit_align.unwrap_or(1));
         let name = match &self.entries[id.index()].kind {
             TypeKind::Distinct { name, .. } => name.clone(),
             _ => String::new(),
@@ -540,6 +541,28 @@ impl TypeTable {
             size,
             align,
         };
+    }
+
+    /// Whether two values of `id` can be compared for `==`/`!=` with raw byte `memcmp`.
+    /// Returns `false` for floats (`-0.0 == +0.0`, `NaN != NaN`), slices (value equality),
+    /// structs/unions (padding/overloads/float fields), and any type with `@operator(==)`.
+    pub fn can_memcmp_eq<F: Fn(TypeId) -> bool>(&self, id: TypeId, has_eq_overload: &F) -> bool {
+        if has_eq_overload(id) {
+            return false;
+        }
+        match &self.entries[id.index()].kind {
+            TypeKind::Bool
+            | TypeKind::Int { .. }
+            | TypeKind::Ptr(_)
+            | TypeKind::FnPtr { .. }
+            | TypeKind::Fault
+            | TypeKind::Typeid
+            | TypeKind::Enum(_)
+            | TypeKind::Bitstruct(_) => true,
+            TypeKind::Distinct { inner, .. } => self.can_memcmp_eq(*inner, has_eq_overload),
+            TypeKind::Array { elem, .. } => self.can_memcmp_eq(*elem, has_eq_overload),
+            _ => false,
+        }
     }
 
     pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {

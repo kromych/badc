@@ -2862,3 +2862,94 @@ fn canonical_named_self_default_arg_scope_iface_typeof_and_int_aliases() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_eval_order_eq_incdec_vec_cast_and_static_temp() {
+    let src = r#"
+    module aligned <ALIGN>;
+    typedef AlignedInt = int @align(ALIGN);
+
+    module app;
+    import aligned;
+
+    struct Item { int v; }
+    fn bool Item.equals(self, Item o) @operator(==) => self.v == o.v;
+
+    struct Box { int[3] a; }
+    fn int Box.get(&self, usz i) @operator([]) => self.a[i];
+    fn void Box.set(&self, usz i, int v) @operator([]=) { self.a[i] = v; }
+    fn usz Box.len(&self) @operator(len) => 3;
+
+    int[<2>][] g_vecs = { { 10, 20 }, { 30, 40 } };
+    int eval_seq = 0;
+    int rhs_seq = 0;
+    int lhs_seq = 0;
+
+    fn int get_lhs() { eval_seq++; lhs_seq = eval_seq; return 0; }
+    fn int get_rhs() { eval_seq++; rhs_seq = eval_seq; return 77; }
+    fn int[2] bump_arr(int[2]* p) { int[2] old = *p; (*p)[0] = 99; return old; }
+
+    fn int main() {
+        // 1. Float & vector inc/dec
+        double d = 1.5;
+        if (d++ != 1.5 || d != 2.5 || --d != 1.5) return 1;
+        int[<3>] v = { 1, 2, 3 };
+        int[<3>] prev = v--;
+        if (prev != { 1, 2, 3 } || v != { 0, 1, 2 }) return 2;
+
+        // 2. Recursive array/slice equality (floats, nested overloaded structs) & LHS-first snapshot
+        double[2] f1 = { -0.0, 2.0 };
+        double[2] f2 = { 0.0, 2.0 };
+        if (!(f1 == f2)) return 3;
+        int[2] arr = { 4, 5 };
+        if (!(arr == bump_arr(&arr)) || arr[0] != 99) return 4;
+        Item[][] s1 = { { { 7 } }, { { 8 }, { 9 } } };
+        Item[][] s2 = { { { 7 } }, { { 8 }, { 9 } } };
+        if (!(s1 == s2)) return 5;
+
+        // 3. 128-bit switch range & float-array switch
+        uint128 big = uint128::max - 5;
+        int sw_ok = 0;
+        switch (big) {
+            case 0..uint128::max / 2: sw_ok = 1;
+            case uint128::max / 2 + 1..uint128::max: sw_ok = 2;
+        }
+        if (sw_ok != 2) return 6;
+        switch (f1) {
+            case { 0.0, 2.0 }: sw_ok = 3;
+            default: sw_ok = 0;
+        }
+        if (sw_ok != 3) return 7;
+
+        // 4. Plain assign RHS-first vs compound assign LHS-first
+        int[2] a2;
+        eval_seq = 0;
+        a2[get_lhs()] = get_rhs();
+        if (rhs_seq != 1 || lhs_seq != 2 || a2[0] != 77) return 8;
+        eval_seq = 0;
+        a2[get_lhs()] += get_rhs();
+        if (lhs_seq != 1 || rhs_seq != 2 || a2[0] != 154) return 9;
+
+        // 5. Slice-to-vector cast & bool-vector-to-int mask cast
+        int[] sl = { -3, 4, 5 };
+        long[<2>] lv = (long[<2>])sl[:2];
+        if (lv != { -3, 4 }) return 10;
+        bool[<2>] bv = { true, false };
+        int[<2>] iv = (int[<2>])bv;
+        if (iv[0] != -1 || iv[1] != 0) return 11;
+
+        // 6. From-end overloaded subscript inc/dec & generic typedef @align
+        Box bx = { { 1, 2, 3 } };
+        int old_b = bx[^1]++;
+        if (old_b != 3 || bx.a[2] != 4) return 12;
+        if (AlignedInt{8}::alignment != 8) return 13;
+
+        // 7. Global vector slice storage persists after __c3_global_init
+        if (g_vecs.len != 2 || g_vecs[0] != { 10, 20 } || g_vecs[1] != { 30, 40 }) return 14;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

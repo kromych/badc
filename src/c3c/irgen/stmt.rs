@@ -642,9 +642,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         cases: &[TypedSwitchCase],
         default_idx: Option<usize>,
     ) {
-        let (scrut_slot, scrut_ty, is_slice_scrut) = if let Some(e) = expr {
-            if self.m.typed.types.is_slice(e.ty) {
-                let slot = self.b.alloc_synthetic_struct(16, 8);
+        let (scrut_slot, scrut_ty, is_agg_scrut) = if let Some(e) = expr {
+            if self.m.typed.types.is_aggregate(e.ty) {
+                let sz = self.m.typed.types.size_of(e.ty).max(1) as i64;
+                let al = self.m.typed.types.align_of(e.ty).max(1) as i64;
+                let slot = self.b.alloc_synthetic_struct(sz, al);
                 let dst = self.b.local_addr(slot);
                 self.emit_store_expr_to_addr(e, dst, e.ty);
                 (Some(slot), Some(e.ty), true)
@@ -666,7 +668,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.switch_to(dispatch_bb);
         self.terminated = false;
 
-        let scrut_val = match (scrut_slot, scrut_ty, is_slice_scrut) {
+        let scrut_val = match (scrut_slot, scrut_ty, is_agg_scrut) {
             (Some(slot), Some(sty), true) => Some((self.b.local_addr(slot), sty, true)),
             (Some(slot), Some(sty), false) => {
                 let lk = super::load_kind_for(&self.m.typed.types, sty);
@@ -694,8 +696,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let matched = match (scrut_val, p) {
                     (Some((saddr, sty, true)), TypedCasePattern::Value(pe)) => {
                         let paddr = self.emit_aggregate_addr(pe);
-                        let elem_ty = self.m.typed.types.slice_elem(sty).unwrap_or(TypeId::CHAR);
-                        self.emit_slice_eq_addrs(saddr, paddr, elem_ty, false)
+                        self.emit_eq_addrs(saddr, paddr, sty, false)
+                    }
+                    (Some((saddr, sty, true)), TypedCasePattern::Range(lo, hi))
+                        if self.m.typed.types.is_int128(sty) =>
+                    {
+                        let lo_addr = self.emit_aggregate_addr(lo);
+                        let hi_addr = self.emit_aggregate_addr(hi);
+                        let ge = self.emit_i128_cmp_addrs(
+                            crate::c3c::ast::BinaryOp::Ge,
+                            saddr,
+                            lo_addr,
+                            sty,
+                        );
+                        let le = self.emit_i128_cmp_addrs(
+                            crate::c3c::ast::BinaryOp::Le,
+                            saddr,
+                            hi_addr,
+                            sty,
+                        );
+                        self.b.binop(BinOp::And, ge, le)
                     }
                     (Some((sv, sty, false)), TypedCasePattern::Value(pe)) => {
                         let pv = self.emit_scalar_expr(pe);

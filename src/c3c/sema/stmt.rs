@@ -45,8 +45,11 @@ impl Analyzer {
         self.local_const_vals.clear();
         self.scopes.clear();
         self.scopes.push(BTreeMap::new());
+        let prev_ginit = self.in_global_init;
+        self.in_global_init = true;
         let checked = self.check_expr(init_expr, Some(gty));
         let coerced = self.coerce_expr(checked, gty);
+        self.in_global_init = prev_ginit;
         self.global_inits[gid.0 as usize] = Some(GlobalInit::RuntimeExpr {
             expr: coerced,
             locals: core::mem::take(&mut self.cur_locals),
@@ -777,6 +780,8 @@ impl Analyzer {
 
     fn check_static_local_var(&mut self, vd: &VarDecl, resolved_ty: Option<TypeId>) -> TypedStmt {
         let span = vd.span;
+        let prev_ginit = self.in_global_init;
+        self.in_global_init = true;
         let (ty, const_init, runtime_init) = match (resolved_ty, &vd.init) {
             (Some(t), Some(init_e)) => {
                 if let Some(cv) = self.eval_const_for_type(init_e, t) {
@@ -820,6 +825,7 @@ impl Analyzer {
                 (TypeId::INT, GlobalInit::Zero, None)
             }
         };
+        self.in_global_init = prev_ginit;
 
         let gid = GlobalId(self.globals.len() as u32);
         let mod_clean = self.cur_mod.replace("::", "_");

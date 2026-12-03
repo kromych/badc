@@ -3942,7 +3942,7 @@ fn inline_caller(
         }
     }
     let mut spliced_optional: Vec<usize> = Vec::new();
-    let mut tape;
+    let mut tape = Rebuild::with_capacity(0);
     // `remap[old_id]` is the new ValueId in the spliced caller. An
     // inlined Call's slot maps to the callee's translated Return value.
     let mut remap: Vec<ValueId> = vec![NO_VALUE; caller.insts.len()];
@@ -3964,261 +3964,267 @@ fn inline_caller(
     let mut spliced_data_refs: Vec<(u32, u32)> = Vec::new();
     let mut spliced_code_refs: Vec<(u32, u32)> = Vec::new();
     let mut spliced_tls_refs: Vec<(u32, u32)> = Vec::new();
-    loop {
-        tape = Rebuild::with_capacity(caller.insts.len());
-        new_block_starts.clear();
-        spliced_data_refs.clear();
-        spliced_code_refs.clear();
-        spliced_tls_refs.clear();
-        spliced_optional.clear();
-        let before = remap.clone();
-        for block in &caller.blocks {
-            new_block_starts.push(tape.next());
-            for old_pc in block.inst_range.start..block.inst_range.end {
-                let src_pos = caller
-                    .inst_src
-                    .get(old_pc as usize)
-                    .copied()
-                    .unwrap_or_default();
-                let inst = &caller.insts[old_pc as usize];
-                let inlined = match inst {
-                    Inst::Call {
-                        target_pc, call, ..
-                    } => {
-                        let CallOperands {
-                            arg_aggs,
-                            args,
-                            ret_slot_local,
-                            ..
-                        } = &**call;
-                        callees
-                            .get(target_pc)
-                            // A call passing fewer arguments than the callee has
-                            // parameters (an argument-count mismatch, e.g. via a
-                            // macro) would leave a callee `ParamRef` with no
-                            // matching argument; inlining it resolves that ref to
-                            // NO_VALUE. Leave such a call un-inlined so the IR
-                            // stays well-formed.
-                            .filter(|c| args.len() >= c.n_params)
-                            // A read of the call's result needs a value to map to.
-                            .filter(|c| !result_read_without_value(&reads, old_pc, c))
-                            // An aggregate-returning callee's result slot
-                            // redirects to the site's return slot; without one
-                            // the redirect has no destination.
-                            .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
-                            .and_then(|c| {
-                                splice_arg_addresses(&caller.insts, args, arg_aggs, c)
-                                    .map(|a| (*c, a, *ret_slot_local, *target_pc))
-                            })
-                    }
-                    _ => None,
-                };
-                // Multi-block callees, and single-block callees whose asm /
-                // own-local accesses need relocation, are handled by
-                // `splice_sites` after this block-walk pass exits via
-                // the early-return below. Skip them on the flat path here and
-                // let the call survive the local walk; the multi-block pass
-                // runs once over the whole function.
-                let inlined =
-                    inlined.filter(|(c, ..)| c.blocks.len() == 1 && !facts[&c.ent_pc].needs_reloc);
-                let inlined = inlined.filter(|_| !over_budget.contains(&old_pc));
-                if let Some((callee, call_args, ret_slot, callee_pc)) = inlined {
-                    if !callee.is_always_inline {
-                        spliced_optional.push(callee_pc);
-                    }
-                    let agg_map: &[u32] = agg_maps
-                        .get(&callee_pc)
-                        .map(|m| m.as_slice())
-                        .unwrap_or(&[]);
-                    any_change = true;
-                    let remapped_args: Vec<ValueId> =
-                        call_args.iter().map(|&a| map_v(a, &remap)).collect();
-                    let callee_block = &callee.blocks[0];
-                    let mut callee_remap: Vec<ValueId> = vec![NO_VALUE; callee.insts.len()];
-                    // The result slot of an aggregate-return callee (the
-                    // slot named by its `Return(LocalAddr(..))`) redirects
-                    // to the caller's return slot `ret_slot`.
-                    let callee_result_slot: Option<i64> = if callee.ret_agg.is_some() {
-                        match callee_block.terminator {
-                            Terminator::Return(Some(rv)) => match callee.insts.get(rv as usize) {
-                                Some(Inst::LocalAddr(s)) => Some(*s),
+    // The call at `pc` the walk splices, with its bound arguments, its
+    // return slot and its callee's entry.
+    let flat_site = |pc: u32| {
+        let Inst::Call {
+            target_pc, call, ..
+        } = &caller.insts[pc as usize]
+        else {
+            return None;
+        };
+        let CallOperands {
+            arg_aggs,
+            args,
+            ret_slot_local,
+            ..
+        } = &**call;
+        callees
+            .get(target_pc)
+            // A call passing fewer arguments than the callee has
+            // parameters (an argument-count mismatch, e.g. via a
+            // macro) would leave a callee `ParamRef` with no
+            // matching argument; inlining it resolves that ref to
+            // NO_VALUE. Leave such a call un-inlined so the IR
+            // stays well-formed.
+            .filter(|c| args.len() >= c.n_params)
+            // A read of the call's result needs a value to map to.
+            .filter(|c| !result_read_without_value(&reads, pc, c))
+            // An aggregate-returning callee's result slot
+            // redirects to the site's return slot; without one
+            // the redirect has no destination.
+            .filter(|c| c.ret_agg.is_none() || *ret_slot_local != 0)
+            // Multi-block callees, and single-block callees whose asm /
+            // own-local accesses need relocation, are spliced by
+            // `splice_sites` once the walk is done; the call survives
+            // the walk.
+            .filter(|c| c.blocks.len() == 1 && !facts[&c.ent_pc].needs_reloc)
+            .filter(|_| !over_budget.contains(&pc))
+            .and_then(|c| {
+                splice_arg_addresses(&caller.insts, args, arg_aggs, c)
+                    .map(|a| (*c, a, *ret_slot_local, *target_pc))
+            })
+    };
+    // Without a site the walk would rebuild the body to change nothing.
+    let flat =
+        (caller.blocks.iter()).any(|b| b.inst_range.clone().any(|pc| flat_site(pc).is_some()));
+    if flat {
+        loop {
+            tape = Rebuild::with_capacity(caller.insts.len());
+            new_block_starts.clear();
+            spliced_data_refs.clear();
+            spliced_code_refs.clear();
+            spliced_tls_refs.clear();
+            spliced_optional.clear();
+            let before = remap.clone();
+            for block in &caller.blocks {
+                new_block_starts.push(tape.next());
+                for old_pc in block.inst_range.start..block.inst_range.end {
+                    let src_pos = caller
+                        .inst_src
+                        .get(old_pc as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    let inst = &caller.insts[old_pc as usize];
+                    if let Some((callee, call_args, ret_slot, callee_pc)) = flat_site(old_pc) {
+                        if !callee.is_always_inline {
+                            spliced_optional.push(callee_pc);
+                        }
+                        let agg_map: &[u32] = agg_maps
+                            .get(&callee_pc)
+                            .map(|m| m.as_slice())
+                            .unwrap_or(&[]);
+                        any_change = true;
+                        let remapped_args: Vec<ValueId> =
+                            call_args.iter().map(|&a| map_v(a, &remap)).collect();
+                        let callee_block = &callee.blocks[0];
+                        let mut callee_remap: Vec<ValueId> = vec![NO_VALUE; callee.insts.len()];
+                        // The result slot of an aggregate-return callee (the
+                        // slot named by its `Return(LocalAddr(..))`) redirects
+                        // to the caller's return slot `ret_slot`.
+                        let callee_result_slot: Option<i64> = if callee.ret_agg.is_some() {
+                            match callee_block.terminator {
+                                Terminator::Return(Some(rv)) => match callee.insts.get(rv as usize)
+                                {
+                                    Some(Inst::LocalAddr(s)) => Some(*s),
+                                    _ => None,
+                                },
                                 _ => None,
-                            },
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                    // A by-address return instead redirects its result slot
-                    // to the hidden out-pointer argument (the caller's own
-                    // object), which makes the body's trailing copy into
-                    // that pointer a self-copy the splice drops.
-                    let out_ptr = out_ptr_return(callee);
-                    // A register-passed struct parameter is read in the
-                    // body through `LocalAddr(slot)`; map each such slot to
-                    // its parameter index so the splice binds it to the
-                    // caller's argument address (`splice_arg_addresses`
-                    // established that the argument is one). A cell needing
-                    // the argument copy instead takes the relocating path,
-                    // which `needs_reloc_splice` routes it to.
-                    debug_assert!(
-                        !needs_param_agg_copy(callee),
-                        "flat splice reached a callee whose parameter cell needs the argument copy"
-                    );
-                    let param_slot_arg: BTreeMap<i64, usize> = callee
-                        .param_aggs
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, a)| a.is_some())
-                        .filter_map(|(i, _)| callee.param_local_slots.get(i).map(|&s| (s, i)))
-                        .filter(|&(s, _)| s != 0)
-                        .collect();
-                    // Parameter cells whose reads resolve to the call-site
-                    // argument rather than being dropped with the rest of
-                    // the cell traffic.
-                    let forwarded = &facts[&callee.ent_pc].forwarded;
-                    let live = &facts[&callee.ent_pc].live;
-                    for ce_pc in callee_block.inst_range.start..callee_block.inst_range.end {
-                        // Superseded arena entry; see the multi-block splice.
-                        if !live[ce_pc as usize] {
-                            callee_remap[ce_pc as usize] = NO_VALUE;
-                            continue;
-                        }
-                        let cinst = &callee.insts[ce_pc as usize];
-                        match cinst {
-                            Inst::LocalAddr(s) => {
-                                if let Some(&i) = param_slot_arg.get(s) {
-                                    callee_remap[ce_pc as usize] =
-                                        remapped_args.get(i).copied().unwrap_or(NO_VALUE);
-                                    continue;
-                                }
-                                if Some(*s) == callee_result_slot {
-                                    // Emit a fresh caller LocalAddr of the
-                                    // return slot; the callee's result
-                                    // writes land where the caller reads
-                                    // the aggregate return.
-                                    callee_remap[ce_pc as usize] =
-                                        tape.add(Inst::LocalAddr(ret_slot), src_pos, false);
-                                    continue;
-                                }
-                                if out_ptr.as_ref().is_some_and(|o| o.slot == *s) {
-                                    callee_remap[ce_pc as usize] =
-                                        remapped_args.first().copied().unwrap_or(NO_VALUE);
-                                    continue;
-                                }
                             }
-                            // The trailing by-address return copy: source and
-                            // destination are now the caller's one object.
-                            Inst::Mcpy { .. }
-                                if out_ptr.as_ref().is_some_and(|o| o.copy == ce_pc) =>
+                        } else {
+                            None
+                        };
+                        // A by-address return instead redirects its result slot
+                        // to the hidden out-pointer argument (the caller's own
+                        // object), which makes the body's trailing copy into
+                        // that pointer a self-copy the splice drops.
+                        let out_ptr = out_ptr_return(callee);
+                        // A register-passed struct parameter is read in the
+                        // body through `LocalAddr(slot)`; map each such slot to
+                        // its parameter index so the splice binds it to the
+                        // caller's argument address (`splice_arg_addresses`
+                        // established that the argument is one). A cell needing
+                        // the argument copy instead takes the relocating path,
+                        // which `needs_reloc_splice` routes it to.
+                        debug_assert!(
+                            !needs_param_agg_copy(callee),
+                            "flat splice reached a callee whose parameter cell needs the argument copy"
+                        );
+                        let param_slot_arg: BTreeMap<i64, usize> = callee
+                            .param_aggs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, a)| a.is_some())
+                            .filter_map(|(i, _)| callee.param_local_slots.get(i).map(|&s| (s, i)))
+                            .filter(|&(s, _)| s != 0)
+                            .collect();
+                        // Parameter cells whose reads resolve to the call-site
+                        // argument rather than being dropped with the rest of
+                        // the cell traffic.
+                        let forwarded = &facts[&callee.ent_pc].forwarded;
+                        let live = &facts[&callee.ent_pc].live;
+                        for ce_pc in callee_block.inst_range.start..callee_block.inst_range.end {
+                            // Superseded arena entry; see the multi-block splice.
+                            if !live[ce_pc as usize] {
+                                callee_remap[ce_pc as usize] = NO_VALUE;
+                                continue;
+                            }
+                            let cinst = &callee.insts[ce_pc as usize];
+                            match cinst {
+                                Inst::LocalAddr(s) => {
+                                    if let Some(&i) = param_slot_arg.get(s) {
+                                        callee_remap[ce_pc as usize] =
+                                            remapped_args.get(i).copied().unwrap_or(NO_VALUE);
+                                        continue;
+                                    }
+                                    if Some(*s) == callee_result_slot {
+                                        // Emit a fresh caller LocalAddr of the
+                                        // return slot; the callee's result
+                                        // writes land where the caller reads
+                                        // the aggregate return.
+                                        callee_remap[ce_pc as usize] =
+                                            tape.add(Inst::LocalAddr(ret_slot), src_pos, false);
+                                        continue;
+                                    }
+                                    if out_ptr.as_ref().is_some_and(|o| o.slot == *s) {
+                                        callee_remap[ce_pc as usize] =
+                                            remapped_args.first().copied().unwrap_or(NO_VALUE);
+                                        continue;
+                                    }
+                                }
+                                // The trailing by-address return copy: source and
+                                // destination are now the caller's one object.
+                                Inst::Mcpy { .. }
+                                    if out_ptr.as_ref().is_some_and(|o| o.copy == ce_pc) =>
+                                {
+                                    callee_remap[ce_pc as usize] = NO_VALUE;
+                                    continue;
+                                }
+                                Inst::ParamRef { idx, kind } => {
+                                    let i = *idx as usize;
+                                    let arg = if i < remapped_args.len() {
+                                        remapped_args[i]
+                                    } else {
+                                        NO_VALUE
+                                    };
+                                    callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
+                                        Ok(read) => tape.add(read, src_pos, false),
+                                        Err(arg) => arg,
+                                    };
+                                    continue;
+                                }
+                                // A forwarded parameter cell: the argument value
+                                // the caller would have placed in its outgoing
+                                // stack slot, taking the read's width conversion.
+                                Inst::LoadLocal {
+                                    disp: 0, off, kind, ..
+                                } if forwarded.contains(off) => {
+                                    let arg = remapped_args
+                                        .get((*off - 2) as usize)
+                                        .copied()
+                                        .unwrap_or(NO_VALUE);
+                                    callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
+                                        Ok(read) => tape.add(read, src_pos, false),
+                                        Err(arg) => arg,
+                                    };
+                                    continue;
+                                }
+                                // Walker-emitted cdecl-cell loads + stores
+                                // and the alloca-init no-op marker carry no
+                                // value into the caller's frame (the candidate
+                                // filter verified loads are dead and stores
+                                // address cells off >= 2); the splice drops
+                                // them entirely.
+                                Inst::LoadLocal { .. }
+                                | Inst::StoreLocal { .. }
+                                | Inst::AllocaInit(_)
+                                | Inst::LifetimeEnd(_) => {
+                                    callee_remap[ce_pc as usize] = NO_VALUE;
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                            if let Some(translated) =
+                                rewrite_callee_inst(cinst, &remapped_args, &callee_remap, agg_map)
                             {
-                                callee_remap[ce_pc as usize] = NO_VALUE;
-                                continue;
+                                let f32 = callee.f32_values.get(ce_pc as usize).copied();
+                                callee_remap[ce_pc as usize] =
+                                    tape.add(translated, src_pos, f32.unwrap_or(false));
                             }
-                            Inst::ParamRef { idx, kind } => {
-                                let i = *idx as usize;
-                                let arg = if i < remapped_args.len() {
-                                    remapped_args[i]
-                                } else {
-                                    NO_VALUE
-                                };
-                                callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
-                                    Ok(read) => tape.add(read, src_pos, false),
-                                    Err(arg) => arg,
-                                };
-                                continue;
+                        }
+                        for &(ce_vid, sym) in &callee.extern_imm_data_refs {
+                            let nv = map_v(ce_vid, &callee_remap);
+                            if nv != NO_VALUE {
+                                spliced_data_refs.push((nv, sym));
                             }
-                            // A forwarded parameter cell: the argument value
-                            // the caller would have placed in its outgoing
-                            // stack slot, taking the read's width conversion.
-                            Inst::LoadLocal {
-                                disp: 0, off, kind, ..
-                            } if forwarded.contains(off) => {
-                                let arg = remapped_args
-                                    .get((*off - 2) as usize)
-                                    .copied()
-                                    .unwrap_or(NO_VALUE);
-                                callee_remap[ce_pc as usize] = match param_read(*kind, arg) {
-                                    Ok(read) => tape.add(read, src_pos, false),
-                                    Err(arg) => arg,
-                                };
-                                continue;
+                        }
+                        for &(ce_vid, sym) in &callee.extern_imm_code_refs {
+                            let nv = map_v(ce_vid, &callee_remap);
+                            if nv != NO_VALUE {
+                                spliced_code_refs.push((nv, sym));
                             }
-                            // Walker-emitted cdecl-cell loads + stores
-                            // and the alloca-init no-op marker carry no
-                            // value into the caller's frame (the candidate
-                            // filter verified loads are dead and stores
-                            // address cells off >= 2); the splice drops
-                            // them entirely.
-                            Inst::LoadLocal { .. }
-                            | Inst::StoreLocal { .. }
-                            | Inst::AllocaInit(_)
-                            | Inst::LifetimeEnd(_) => {
-                                callee_remap[ce_pc as usize] = NO_VALUE;
-                                continue;
+                        }
+                        for &(ce_vid, sym) in &callee.extern_tls_refs {
+                            let nv = map_v(ce_vid, &callee_remap);
+                            if nv != NO_VALUE {
+                                spliced_tls_refs.push((nv, sym));
                             }
-                            _ => {}
                         }
-                        if let Some(translated) =
-                            rewrite_callee_inst(cinst, &remapped_args, &callee_remap, agg_map)
-                        {
-                            let f32 = callee.f32_values.get(ce_pc as usize).copied();
-                            callee_remap[ce_pc as usize] =
-                                tape.add(translated, src_pos, f32.unwrap_or(false));
-                        }
-                    }
-                    for &(ce_vid, sym) in &callee.extern_imm_data_refs {
-                        let nv = map_v(ce_vid, &callee_remap);
-                        if nv != NO_VALUE {
-                            spliced_data_refs.push((nv, sym));
-                        }
-                    }
-                    for &(ce_vid, sym) in &callee.extern_imm_code_refs {
-                        let nv = map_v(ce_vid, &callee_remap);
-                        if nv != NO_VALUE {
-                            spliced_code_refs.push((nv, sym));
-                        }
-                    }
-                    for &(ce_vid, sym) in &callee.extern_tls_refs {
-                        let nv = map_v(ce_vid, &callee_remap);
-                        if nv != NO_VALUE {
-                            spliced_tls_refs.push((nv, sym));
-                        }
-                    }
-                    let Terminator::Return(ret_v) = callee_block.terminator else {
-                        unreachable!("inline candidate guaranteed Return terminator")
-                    };
-                    // An aggregate return delivers its value in the
-                    // caller's return slot (written by the redirected
-                    // result-slot stores), not as the call's ValueId; the
-                    // caller consumes it through its own return-slot copy.
-                    // A scalar return maps the call's ValueId to the
-                    // translated Return value.
-                    remap[old_pc as usize] = if callee_result_slot.is_some() {
-                        NO_VALUE
+                        let Terminator::Return(ret_v) = callee_block.terminator else {
+                            unreachable!("inline candidate guaranteed Return terminator")
+                        };
+                        // An aggregate return delivers its value in the
+                        // caller's return slot (written by the redirected
+                        // result-slot stores), not as the call's ValueId; the
+                        // caller consumes it through its own return-slot copy.
+                        // A scalar return maps the call's ValueId to the
+                        // translated Return value.
+                        remap[old_pc as usize] = if callee_result_slot.is_some() {
+                            NO_VALUE
+                        } else {
+                            map_ret(ret_v, &callee_remap)
+                        };
                     } else {
-                        map_ret(ret_v, &callee_remap)
-                    };
-                } else {
-                    let mut mapped = inst.clone();
-                    remap_inst_operands(&mut mapped, &remap);
-                    remap[old_pc as usize] = tape.keep(caller, old_pc, mapped);
+                        let mut mapped = inst.clone();
+                        remap_inst_operands(&mut mapped, &remap);
+                        remap[old_pc as usize] = tape.keep(caller, old_pc, mapped);
+                    }
                 }
             }
-        }
-        // No candidate matched: `remap` is the identity and the caller
-        // is left unchanged below.
-        if !any_change {
-            break;
-        }
-        // Converged once a full pass leaves `remap` unchanged; the
-        // emission just produced is resolved against a stable map.
-        if remap == before {
-            break;
-        }
-        guard -= 1;
-        if guard == 0 {
-            break;
+            // No candidate matched: `remap` is the identity and the caller
+            // is left unchanged below.
+            if !any_change {
+                break;
+            }
+            // Converged once a full pass leaves `remap` unchanged; the
+            // emission just produced is resolved against a stable map.
+            if remap == before {
+                break;
+            }
+            guard -= 1;
+            if guard == 0 {
+                break;
+            }
         }
     }
 

@@ -62,7 +62,7 @@ OPERAND_FIX = {
 # they are operandless members of the 0F 01 group, like the SVM ones beside
 # them, and so is `wrpkru`, whose read form `rdpkru` the database carries.
 # The database gives `rsm` to 16- and 32-bit mode only; the SDM lists it valid
-# in 64-bit mode, where GNU as and LLVM encode it.
+# in 64-bit mode.
 EXTRA = (
     ('encls', '0F 01 CF'),
     ('enclu', '0F 01 D7'),
@@ -71,8 +71,7 @@ EXTRA = (
     ('rsm', '0F AA'),
 )
 # Rows of 16- and 32-bit mode absent from the database: `aad` / `aam` without
-# an operand take base 10, and `salc` is the undocumented D6, as GNU as and
-# LLVM encode them.
+# an operand take base 10, and `salc` is the undocumented D6.
 EXTRA_LEGACY = (
     ('aad', 'D5 0A'),
     ('aam', 'D4 0A'),

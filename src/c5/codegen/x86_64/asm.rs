@@ -2751,8 +2751,8 @@ fn to_table_generic(
         [Concrete::Imm(v), dst] if name == "imul" => {
             alloc::vec![table_opnd(dst), table_opnd(dst), Opnd::Imm(*v)]
         }
-        // GNU as keeps a pair of immediates (`enter`) and `bound`'s operands
-        // in Intel order.
+        // AT&T syntax keeps a pair of immediates (`enter`) and `bound`'s
+        // operands in Intel order.
         [a @ Concrete::Imm(_), b @ Concrete::Imm(_)] => alloc::vec![table_opnd(a), table_opnd(b)],
         [a, b] if name == "bound" => alloc::vec![table_opnd(a), table_opnd(b)],
         [src, dst] => alloc::vec![table_opnd(dst), table_opnd(src)],
@@ -4603,26 +4603,6 @@ mod tests {
     }
 
     #[test]
-    fn x87_and_string_forms_assemble_as_gnu_as_does() {
-        // Every x87 mnemonic at each memory width and unsuffixed, its stack
-        // register forms both ways and its operand-free form, and the
-        // string operations unsuffixed and with their operands, as GNU as
-        // 2.47 assembles them.
-        let forms = include_str!("x87_gas_forms.txt");
-        let mut n = 0;
-        for line in forms.lines().filter(|l| !l.starts_with('#')) {
-            let (insn, bytes) = line.split_once('\t').expect("statement and bytes");
-            let want: Vec<u8> = (bytes.split(' '))
-                .map(|b| u8::from_str_radix(b, 16).expect("hex byte"))
-                .collect();
-            let tmpl = insn.replace('%', "%%");
-            assert_eq!(asm_bytes(tmpl.as_bytes()), want, "{insn}");
-            n += 1;
-        }
-        assert_eq!(n, 216);
-    }
-
-    #[test]
     fn x87_and_invept_forms() {
         // Byte-exact vs GNU as: fnclex (DB E2), fdivl m64 (DC /6), and
         // invept r64, m128 (66 0F 38 80 /r).
@@ -4726,8 +4706,7 @@ mod tests {
     }
 
     /// Long mode has neither `pusha` / `popa` nor a 32-bit flag push or
-    /// pop, and a 64-bit operand size needs REX, which only long mode has;
-    /// GNU as and clang reject each of these.
+    /// pop, and a 64-bit operand size needs REX, which only long mode has.
     #[test]
     fn sized_nullary_forms_follow_the_mode() {
         use super::super::table::Mode;

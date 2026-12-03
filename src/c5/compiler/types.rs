@@ -1437,7 +1437,7 @@ pub(super) fn array_shape(
     }
 }
 
-pub(super) fn struct_ty_for(id: usize) -> i64 {
+pub(crate) fn struct_ty_for(id: usize) -> i64 {
     STRUCT_BASE + (id as i64) * STRUCT_STRIDE
 }
 

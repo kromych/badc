@@ -494,10 +494,11 @@ mod tests {
         let e = data_object_extent(&sym).expect("sized");
         assert_eq!((e.copy, e.extent), (12, 12));
 
-        // A symbol with no storage is not an object.
+        // A symbol with no storage is not an object, a struct value's type
+        // giving the size no fallback.
         sym.data_byte_size = 0;
         sym.reserved_data_bytes = 0;
-        sym.type_ = crate::c5::token::Ty::Int as i64 + 1000;
+        sym.type_ = crate::c5::compiler::types::struct_ty_for(0);
         assert!(data_object_extent(&sym).is_none());
     }
 

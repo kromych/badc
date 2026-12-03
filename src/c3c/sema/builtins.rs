@@ -1529,11 +1529,58 @@ impl Analyzer {
     fn check_standard_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
         let mut targs: Vec<TypedExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
 
-        // Lift scalar math / bitwise / saturating / funnel-shift builtins across SIMD vectors!
-        if let Some((elem, len)) = targs.first().and_then(|a| self.types.vector_info(a.ty))
+        // Enforce required minimum arity before lowering so IRgen never indexes OOB.
+        let min_arity: Option<usize> = match name {
+            "trap" | "unreachable" | "breakpoint" => Some(0),
+            "abs" | "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint"
+            | "nearbyint" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh"
+            | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10" | "clz" | "ctz"
+            | "popcount" | "bswap" | "bitreverse" | "atomic_load" => Some(1),
+            "min"
+            | "max"
+            | "sat_add"
+            | "sat_sub"
+            | "sat_mul"
+            | "sat_shl"
+            | "copysign"
+            | "mod"
+            | "pow"
+            | "atomic_store"
+            | "atomic_fetch_add"
+            | "atomic_fetch_sub"
+            | "atomic_fetch_and"
+            | "atomic_fetch_or"
+            | "atomic_fetch_xor"
+            | "atomic_fetch_exchange" => Some(2),
+            "memcpy" | "memcpy_inline" | "memset" | "memset_inline" | "memmove" | "fshl"
+            | "fshr" | "overflow_add" | "overflow_sub" | "overflow_mul" | "fma" | "fmuladd"
+            | "compare_exchange" => Some(3),
+            _ => None,
+        };
+        if let Some(need) = min_arity
+            && targs.len() < need
+        {
+            self.err(
+                span,
+                format!(
+                    "builtin `$${name}` requires at least {need} argument(s), got {}",
+                    targs.len()
+                ),
+            );
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
+
+        // Lift scalar math / bitwise / saturating / funnel-shift builtins across SIMD vectors
+        // whenever ANY argument is a vector (e.g. `$$copysign(1.0, vec_f64)`).
+        if let Some((vty, elem, len)) = targs
+            .iter()
+            .find_map(|a| self.types.vector_info(a.ty).map(|(e, l)| (a.ty, e, l)))
             && let Some(kind) = elementwise_builtin_kind(name)
         {
-            let vty = targs[0].ty;
             let mut stmts = Vec::with_capacity(targs.len());
             let mut arg_locals = Vec::with_capacity(targs.len());
             for (ai, ta) in targs.into_iter().enumerate() {

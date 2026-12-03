@@ -2800,6 +2800,23 @@ impl Analyzer {
             if s == "bitcast" && args.len() == 2 && self.lookup_scope(s).is_none() {
                 let target_ty = self.resolve_type_or_expr_type(&args[1].value);
                 let src = self.check_expr(&args[0].value, None);
+                let src_sz = self.types.size_of(src.ty);
+                let dst_sz = self.types.size_of(target_ty);
+                if src_sz != dst_sz {
+                    self.err(
+                        span,
+                        format!(
+                            "bitcast requires equal sizes (`{}` is {src_sz} bytes, `{}` is {dst_sz} bytes)",
+                            self.types.type_name(src.ty),
+                            self.types.type_name(target_ty),
+                        ),
+                    );
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: target_ty,
+                        span,
+                    };
+                }
                 return TypedExpr {
                     kind: TypedExprKind::Bitcast(Box::new(src)),
                     ty: target_ty,
@@ -4503,8 +4520,106 @@ impl Analyzer {
                 let mut params = alloc::vec![TypeId::VOID_PTR];
                 params.extend_from_slice(&m.params);
                 let fpty = self.types.make_fn_ptr(m.ret, params, false);
+                let obj_lid = self.alloc_local(String::from("__iface_m"), oty, false);
+                let tid_lid = self.alloc_local(String::from("__iface_tid"), TypeId::TYPEID, false);
+                let tid_ref = TypedExpr {
+                    kind: TypedExprKind::Local(tid_lid),
+                    ty: TypeId::TYPEID,
+                    span,
+                };
+                let mut expr = TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Null),
+                    ty: fpty,
+                    span,
+                };
+                let mut seen_tids = alloc::collections::BTreeSet::new();
+                let all_type_count = self.types.len();
+                for tid_raw in 0..all_type_count {
+                    let cty = TypeId(tid_raw as u32);
+                    if !matches!(
+                        self.types.get(cty).kind,
+                        TypeKind::Struct(_)
+                            | TypeKind::Distinct { .. }
+                            | TypeKind::Enum(_)
+                            | TypeKind::Bitstruct(_)
+                    ) {
+                        continue;
+                    }
+                    if self.type_implements_interface(cty, oty).is_ok()
+                        && let Some((fid, _)) = self.find_method_for_type(cty, name)
+                        && !self.fn_sigs[fid.0 as usize].is_extern
+                    {
+                        let tid_val = self.types.stable_typeid(cty);
+                        if seen_tids.insert(tid_val) {
+                            let fn_val = TypedExpr {
+                                kind: TypedExprKind::Cast {
+                                    expr: Box::new(TypedExpr {
+                                        kind: TypedExprKind::FnRef(fid),
+                                        ty: fpty,
+                                        span,
+                                    }),
+                                    from: fpty,
+                                    to: fpty,
+                                },
+                                ty: fpty,
+                                span,
+                            };
+                            expr = TypedExpr {
+                                kind: TypedExprKind::Ternary {
+                                    cond: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Binary {
+                                            op: BinaryOp::Eq,
+                                            lhs: Box::new(tid_ref.clone()),
+                                            rhs: Box::new(TypedExpr {
+                                                kind: TypedExprKind::Const(ConstVal::Typeid(
+                                                    tid_val,
+                                                )),
+                                                ty: TypeId::TYPEID,
+                                                span,
+                                            }),
+                                        },
+                                        ty: TypeId::BOOL,
+                                        span,
+                                    }),
+                                    then_expr: Box::new(fn_val),
+                                    else_expr: Box::new(expr),
+                                },
+                                ty: fpty,
+                                span,
+                            };
+                        }
+                    }
+                }
                 return TypedExpr {
-                    kind: TypedExprKind::AnyPtr(Box::new(obj)),
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![
+                            TypedStmt {
+                                kind: TypedStmtKind::VarInit {
+                                    local: obj_lid,
+                                    init: Some(obj),
+                                    zero_init: false,
+                                },
+                                span,
+                            },
+                            TypedStmt {
+                                kind: TypedStmtKind::VarInit {
+                                    local: tid_lid,
+                                    init: Some(TypedExpr {
+                                        kind: TypedExprKind::AnyTypeid(Box::new(TypedExpr {
+                                            kind: TypedExprKind::Local(obj_lid),
+                                            ty: oty,
+                                            span,
+                                        })),
+                                        ty: TypeId::TYPEID,
+                                        span,
+                                    }),
+                                    zero_init: false,
+                                },
+                                span,
+                            },
+                        ],
+                        value: Some(Box::new(expr)),
+                    },
                     ty: fpty,
                     span,
                 };
@@ -4876,20 +4991,10 @@ impl Analyzer {
                 });
             let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
             let arr_lit = self.check_init_list(elems, arr_ty, base.span);
-            let lid = self.alloc_local(String::from("__slice_tmp_arr"), arr_ty, false);
-            init_setup.push(TypedStmt {
-                kind: TypedStmtKind::VarInit {
-                    local: lid,
-                    init: Some(arr_lit),
-                    zero_init: true,
-                },
-                span: base.span,
-            });
-            TypedExpr {
-                kind: TypedExprKind::Local(lid),
-                ty: arr_ty,
-                span: base.span,
-            }
+            let (init_stmt, tmp_ref) =
+                self.alloc_temp_storage("__slice_tmp_arr", arr_ty, arr_lit, true, base.span);
+            init_setup.push(init_stmt);
+            tmp_ref
         } else {
             self.check_expr(base, None)
         };
@@ -5442,28 +5547,48 @@ impl Analyzer {
                             Some(Designator::IndexRange(lo_e, hi_e)) => {
                                 if let (Some(lo), Some(hi)) =
                                     (self.eval_const_int(lo_e), self.eval_const_int(hi_e))
-                                    && lo >= 0
-                                    && hi >= lo
                                 {
-                                    let last = (hi as u64).min(len.saturating_sub(1));
-                                    for i in (lo as u64)..=last {
-                                        let ce = self.check_expr(&el.value, Some(elem));
-                                        fields.push((i * esz, None, self.coerce_expr(ce, elem)));
+                                    if lo < 0 || hi < lo || len == 0 || (hi as u64) >= len {
+                                        self.err(
+                                            el.span,
+                                            format!(
+                                                "array designator range `{lo}..{hi}` out of bounds for length {len}"
+                                            ),
+                                        );
+                                    } else {
+                                        let lo_u = lo as u64;
+                                        let hi_u = hi as u64;
+                                        for i in lo_u..=hi_u {
+                                            let ce = self.check_expr(&el.value, Some(elem));
+                                            if let Some(off) = i.checked_mul(esz) {
+                                                fields.push((
+                                                    off,
+                                                    None,
+                                                    self.coerce_expr(ce, elem),
+                                                ));
+                                            }
+                                        }
+                                        idx = hi_u.saturating_add(1);
                                     }
-                                    idx = last + 1;
                                 }
                             }
                             Some(Designator::Index(ie)) => {
-                                if let Some(i) = self.eval_const_int(ie)
-                                    && i >= 0
-                                {
-                                    let ce = self.check_expr(&el.value, Some(elem));
-                                    fields.push((
-                                        (i as u64) * esz,
-                                        None,
-                                        self.coerce_expr(ce, elem),
-                                    ));
-                                    idx = (i as u64) + 1;
+                                if let Some(i) = self.eval_const_int(ie) {
+                                    if i < 0 || (i as u64) >= len {
+                                        self.err(
+                                            el.span,
+                                            format!(
+                                                "array designator index `{i}` out of bounds for length {len}"
+                                            ),
+                                        );
+                                    } else {
+                                        let iu = i as u64;
+                                        let ce = self.check_expr(&el.value, Some(elem));
+                                        if let Some(off) = iu.checked_mul(esz) {
+                                            fields.push((off, None, self.coerce_expr(ce, elem)));
+                                        }
+                                        idx = iu.saturating_add(1);
+                                    }
                                 }
                             }
                             Some(des) => {

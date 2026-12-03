@@ -175,9 +175,9 @@ impl<'a> Lexer<'a> {
         {
             return Some(self.lex_hex_bytes());
         }
-        if self.src[self.pos..].starts_with("b64\"")
-            || self.src[self.pos..].starts_with("b64'")
-            || self.src[self.pos..].starts_with("b64`")
+        if self.bytes[self.pos..].starts_with(b"b64\"")
+            || self.bytes[self.pos..].starts_with(b"b64'")
+            || self.bytes[self.pos..].starts_with(b"b64`")
         {
             return Some(self.lex_b64_bytes());
         }
@@ -767,6 +767,10 @@ impl<'a> Lexer<'a> {
             b'<' => TokenKind::Lt,
             b'>' => TokenKind::Gt,
             other => {
+                // Skip remaining UTF-8 continuation bytes so `self.pos` always stays on a char boundary.
+                while self.pos < self.bytes.len() && (self.bytes[self.pos] & 0xC0) == 0x80 {
+                    self.pos += 1;
+                }
                 self.err(start, format!("unexpected character `{}`", other as char));
                 return None;
             }

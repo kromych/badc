@@ -82,6 +82,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedExprKind::Deref(ptr) => {
                 let p = self.emit_scalar_expr(ptr);
+                if self.terminated {
+                    return 0;
+                }
                 self.emit_load_scalar(p, ty)
             }
             TypedExprKind::AddrOf(sub) => self.emit_lvalue_addr(sub),
@@ -91,6 +94,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 bitfield,
             } => {
                 let base_addr = self.emit_lvalue_addr(base);
+                if self.terminated {
+                    return 0;
+                }
                 let addr = if *offset == 0 {
                     base_addr
                 } else {
@@ -109,23 +115,38 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 bound,
             } => {
                 let addr = self.emit_index_addr(base, index, *elem_size, *bound);
+                if self.terminated {
+                    return 0;
+                }
                 self.emit_load_scalar(addr, ty)
             }
             TypedExprKind::SlicePtr(s) => {
                 let addr = self.emit_aggregate_addr(s);
+                if self.terminated {
+                    return 0;
+                }
                 self.b.load(addr, LoadKind::I64)
             }
             TypedExprKind::SliceLen(s) => {
                 let addr = self.emit_aggregate_addr(s);
+                if self.terminated {
+                    return 0;
+                }
                 let len_addr = self.b.binop_imm(BinOp::Add, addr, 8);
                 self.b.load(len_addr, LoadKind::I64)
             }
             TypedExprKind::AnyPtr(a) => {
                 let addr = self.emit_aggregate_addr(a);
+                if self.terminated {
+                    return 0;
+                }
                 self.b.load(addr, LoadKind::I64)
             }
             TypedExprKind::AnyTypeid(a) => {
                 let addr = self.emit_aggregate_addr(a);
+                if self.terminated {
+                    return 0;
+                }
                 let tid_addr = self.b.binop_imm(BinOp::Add, addr, 8);
                 self.b.load(tid_addr, LoadKind::I64)
             }
@@ -214,16 +235,25 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             ),
             TypedExprKind::OptionalOk(inner) => {
                 let _ = self.emit_scalar_expr(inner);
+                if self.terminated {
+                    return 0;
+                }
                 self.b.imm(0)
             }
             TypedExprKind::OptionalErr(ferr) => self.emit_scalar_expr(ferr),
             TypedExprKind::OptionalVal(opt) => {
                 let addr = self.emit_aggregate_addr(opt);
+                if self.terminated {
+                    return 0;
+                }
                 self.emit_load_scalar(addr, ty)
             }
             TypedExprKind::OptionalFault(opt) => {
                 if self.m.typed.types.is_aggregate(opt.ty) {
                     let addr = self.emit_aggregate_addr(opt);
+                    if self.terminated {
+                        return 0;
+                    }
                     let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
                     let faddr = self.b.binop_imm(BinOp::Add, addr, foff);
                     self.b.load(faddr, LoadKind::I64)
@@ -250,18 +280,24 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 } else if let Some(v) = value {
                     self.emit_scalar_expr(v)
                 } else {
-                    self.b.imm(0)
+                    self.emit_zero_scalar(ty)
                 };
                 let defers = self.defer_scopes.pop().unwrap_or_default();
                 if !defers.is_empty() && !self.terminated {
                     if ty == TypeId::VOID {
                         self.run_defer_list(&defers, super::stmt::DeferMode::Normal);
+                        if self.terminated {
+                            return 0;
+                        }
                         self.b.imm(0)
                     } else {
                         let rslot = self.b.alloc_synthetic_local();
                         let sk = store_kind_for(&self.m.typed.types, ty);
                         self.b.store_local(rslot, res, sk);
                         self.run_defer_list(&defers, super::stmt::DeferMode::Normal);
+                        if self.terminated {
+                            return 0;
+                        }
                         let lk = load_kind_for(&self.m.typed.types, ty);
                         let loaded = self.b.load_local(rslot, lk);
                         if self.m.typed.types.float_bits(ty) == Some(32) {
@@ -304,7 +340,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
                 self.emit_load_scalar(dst, ty)
             }
-            _ => self.b.imm(0),
+            _ => self.emit_zero_scalar(ty),
         }
     }
 
@@ -548,6 +584,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedExprKind::Rethrow(opt) => {
                 let oaddr = self.emit_aggregate_addr(opt);
+                if self.terminated {
+                    return;
+                }
                 let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
                 let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
                 let fv = self.b.load(faddr, LoadKind::I64);
@@ -563,6 +602,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedExprKind::ForceUnwrap(opt) => {
                 let oaddr = self.emit_aggregate_addr(opt);
+                if self.terminated {
+                    return;
+                }
                 let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
                 let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
                 let fv = self.b.load(faddr, LoadKind::I64);
@@ -577,6 +619,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             TypedExprKind::OptionalOr { lhs, rhs } => {
                 let oaddr = self.emit_aggregate_addr(lhs);
+                if self.terminated {
+                    return;
+                }
                 let foff = self.m.typed.types.optional_fault_offset(lhs.ty) as i64;
                 let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
                 let fv = self.b.load(faddr, LoadKind::I64);
@@ -641,48 +686,27 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 to,
             } if self.m.typed.types.is_aggregate(*from) && self.m.typed.types.is_aggregate(*to) => {
                 let src = self.emit_aggregate_addr(sub);
-                let copy_sz = sz.min(self.m.typed.types.size_of(*from) as i64);
+                if self.terminated {
+                    return;
+                }
+                let src_sz = self.m.typed.types.size_of(*from) as i64;
+                let copy_sz = sz.min(src_sz);
+                if copy_sz < sz && sz > 0 {
+                    self.b.mzero(dst, sz, al);
+                }
                 if copy_sz > 0 {
                     self.b.mcpy(dst, src, copy_sz, al);
                 }
             }
             TypedExprKind::Bitcast(sub) => {
-                if self.m.typed.types.is_aggregate(sub.ty) {
-                    let src = self.emit_aggregate_addr(sub);
-                    let copy_sz = sz.min(self.m.typed.types.size_of(sub.ty) as i64);
-                    if copy_sz > 0 {
-                        self.b.mcpy(dst, src, copy_sz, al);
-                    }
-                } else {
-                    let v = self.emit_scalar_expr(sub);
-                    let sk = store_kind_for(&self.m.typed.types, sub.ty);
-                    self.b.store(dst, v, sk);
-                }
+                self.emit_bitcast_agg(sub, dst, sz, al);
             }
             TypedExprKind::Ternary {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                let c = self.emit_scalar_expr(cond);
-                let tbb = self.b.new_block();
-                let ebb = self.b.new_block();
-                let mbb = self.b.new_block();
-                self.b.branch_nonzero(c, tbb, ebb);
-                self.b.switch_to(tbb);
-                self.terminated = false;
-                self.emit_store_expr_to_addr(then_expr, dst, ty);
-                if !self.terminated {
-                    self.b.jmp(mbb);
-                }
-                self.b.switch_to(ebb);
-                self.terminated = false;
-                self.emit_store_expr_to_addr(else_expr, dst, ty);
-                if !self.terminated {
-                    self.b.jmp(mbb);
-                }
-                self.b.switch_to(mbb);
-                self.terminated = false;
+                self.emit_ternary_agg(cond, then_expr, else_expr, dst, ty);
             }
             TypedExprKind::BlockExpr { stmts, value } => {
                 self.defer_scopes.push(Vec::new());
@@ -708,7 +732,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 if matches!(op, BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor) =>
             {
                 let la = self.emit_aggregate_addr(lhs);
+                if self.terminated {
+                    return;
+                }
                 let ra = self.emit_aggregate_addr(rhs);
+                if self.terminated {
+                    return;
+                }
                 let bop = match op {
                     BinaryOp::BitAnd => BinOp::And,
                     BinaryOp::BitOr => BinOp::Or,
@@ -741,6 +771,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 expr: sub,
             } => {
                 let sa = self.emit_aggregate_addr(sub);
+                if self.terminated {
+                    return;
+                }
                 for i in 0..sz {
                     let sp = if i == 0 {
                         sa
@@ -764,6 +797,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             | TypedExprKind::Field { .. }
             | TypedExprKind::Index { .. } => {
                 let src = self.emit_lvalue_addr(expr);
+                if self.terminated {
+                    return;
+                }
                 if sz > 0 {
                     self.b.mcpy(dst, src, sz, al);
                 }
@@ -773,6 +809,86 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mzero(dst, sz, al);
                 }
             }
+        }
+    }
+
+    fn emit_bitcast_agg(&mut self, sub: &TypedExpr, dst: ValueId, sz: i64, al: u32) {
+        if self.m.typed.types.is_aggregate(sub.ty) {
+            let src = self.emit_aggregate_addr(sub);
+            if self.terminated {
+                return;
+            }
+            let copy_sz = sz.min(self.m.typed.types.size_of(sub.ty) as i64);
+            if copy_sz < sz && sz > 0 {
+                self.b.mzero(dst, sz, al);
+            }
+            if copy_sz > 0 {
+                self.b.mcpy(dst, src, copy_sz, al);
+            }
+        } else {
+            let v = self.emit_scalar_expr(sub);
+            if self.terminated {
+                return;
+            }
+            let src_sz = self.m.typed.types.size_of(sub.ty) as i64;
+            if src_sz == sz {
+                let sk = store_kind_for(&self.m.typed.types, sub.ty);
+                self.b.store(dst, v, sk);
+            } else {
+                let tmp = self.b.alloc_synthetic_local();
+                let z = self.b.imm(0);
+                self.b.store_local(tmp, z, StoreKind::I64);
+                let sk = store_kind_for(&self.m.typed.types, sub.ty);
+                self.b.store_local(tmp, v, sk);
+                let taddr = self.b.local_addr(tmp);
+                if sz > 0 {
+                    self.b.mzero(dst, sz, al);
+                    let copy_sz = sz.min(src_sz).min(8);
+                    if copy_sz > 0 {
+                        self.b.mcpy(dst, taddr, copy_sz, 1);
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_ternary_agg(
+        &mut self,
+        cond: &TypedExpr,
+        then_expr: &TypedExpr,
+        else_expr: &TypedExpr,
+        dst: ValueId,
+        ty: TypeId,
+    ) {
+        let c = self.emit_scalar_expr(cond);
+        if self.terminated {
+            return;
+        }
+        let tbb = self.b.new_block();
+        let ebb = self.b.new_block();
+        let mbb = self.b.new_block();
+        self.b.branch_nonzero(c, tbb, ebb);
+        self.b.switch_to(tbb);
+        self.terminated = false;
+        self.emit_store_expr_to_addr(then_expr, dst, ty);
+        let then_term = self.terminated;
+        if !then_term {
+            self.b.jmp(mbb);
+        }
+        self.b.switch_to(ebb);
+        self.terminated = false;
+        self.emit_store_expr_to_addr(else_expr, dst, ty);
+        let else_term = self.terminated;
+        if !else_term {
+            self.b.jmp(mbb);
+        }
+        if then_term && else_term {
+            self.b.switch_to(mbb);
+            self.b.unreachable();
+            self.terminated = true;
+        } else {
+            self.b.switch_to(mbb);
+            self.terminated = false;
         }
     }
 
@@ -787,6 +903,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Deref(ptr) => self.emit_scalar_expr(ptr),
             TypedExprKind::Field { base, offset, .. } => {
                 let ba = self.emit_lvalue_addr(base);
+                if self.terminated {
+                    return 0;
+                }
                 if *offset == 0 {
                     ba
                 } else {
@@ -833,7 +952,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         } else {
             self.emit_scalar_expr(base)
         };
+        if self.terminated {
+            return 0;
+        }
         let idx = self.emit_scalar_expr(index);
+        if self.terminated {
+            return 0;
+        }
         if self.m.runtime_checks
             && let Some(limit) = bound
         {
@@ -856,6 +981,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_load_scalar(&mut self, addr: ValueId, ty: TypeId) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
         let lk = load_kind_for(&self.m.typed.types, ty);
         let v = self.b.load(addr, lk);
         if self.m.typed.types.float_bits(ty) == Some(32) {
@@ -1079,6 +1207,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 
     fn emit_unary(&mut self, op: TypedUnaryOp, sub: &TypedExpr, ty: TypeId) -> ValueId {
         let v = self.emit_scalar_expr(sub);
+        if self.terminated {
+            return 0;
+        }
         match op {
             TypedUnaryOp::Neg => {
                 if let Some(fb) = self.m.typed.types.float_bits(ty) {
@@ -1125,12 +1256,24 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let lslot = self.b.alloc_synthetic_struct(lsz, lal);
                 let a_addr = self.b.local_addr(lslot);
                 self.emit_store_expr_to_addr(lhs, a_addr, lhs.ty);
+                if self.terminated {
+                    return 0;
+                }
                 let b_addr = self.emit_aggregate_addr(rhs);
+                if self.terminated {
+                    return 0;
+                }
                 return self.emit_eq_addrs(a_addr, b_addr, lhs.ty, op == BinaryOp::Ne);
             }
         }
         let lv = self.emit_scalar_expr(lhs);
+        if self.terminated {
+            return 0;
+        }
         let rv = self.emit_scalar_expr(rhs);
+        if self.terminated {
+            return 0;
+        }
         self.emit_scalar_binop_vals(op, lv, rv, lhs.ty, res_ty)
     }
 
@@ -1633,6 +1776,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_short_circuit(&mut self, is_and: bool, lhs: &TypedExpr, rhs: &TypedExpr) -> ValueId {
         let slot = self.b.alloc_synthetic_local();
         let lv = self.emit_scalar_expr(lhs);
+        if self.terminated {
+            return 0;
+        }
         let rhs_bb = self.b.new_block();
         let short_bb = self.b.new_block();
         let merge_bb = self.b.new_block();
@@ -1648,9 +1794,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.switch_to(rhs_bb);
         self.terminated = false;
         let rv = self.emit_scalar_expr(rhs);
-        let rb = self.b.binop_imm(BinOp::Ne, rv, 0);
-        self.b.store_local(slot, rb, StoreKind::I8);
-        self.b.jmp(merge_bb);
+        if !self.terminated {
+            let rb = self.b.binop_imm(BinOp::Ne, rv, 0);
+            self.b.store_local(slot, rb, StoreKind::I8);
+            self.b.jmp(merge_bb);
+        }
         self.b.switch_to(merge_bb);
         self.terminated = false;
         self.b.load_local(slot, LoadKind::U8)
@@ -1665,17 +1813,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 || self.m.typed.types.is_interface(uf_raw))
         {
             let addr = self.emit_aggregate_addr(sub);
+            if self.terminated {
+                return 0;
+            }
             return self.b.load(addr, LoadKind::I64);
         }
         if self.m.typed.types.is_bool(ut_raw) {
             if self.m.typed.types.is_slice(uf_raw) {
                 let addr = self.emit_aggregate_addr(sub);
+                if self.terminated {
+                    return 0;
+                }
                 let len_addr = self.b.binop_imm(BinOp::Add, addr, 8);
                 let len = self.b.load(len_addr, LoadKind::I64);
                 return self.b.binop_imm(BinOp::Ne, len, 0);
             }
             if uf_raw == TypeId::ANY || self.m.typed.types.is_interface(uf_raw) {
                 let addr = self.emit_aggregate_addr(sub);
+                if self.terminated {
+                    return 0;
+                }
                 let ptr = self.b.load(addr, LoadKind::I64);
                 return self.b.binop_imm(BinOp::Ne, ptr, 0);
             }
@@ -1685,6 +1842,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 return self.emit_cast_from_i128_to_fp(sub, from, to);
             }
             let addr = self.emit_aggregate_addr(sub);
+            if self.terminated {
+                return 0;
+            }
             let lo = self.b.load(addr, LoadKind::I64);
             if self
                 .m
@@ -1700,6 +1860,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return self.truncate_to_type(lo, to);
         }
         let v = self.emit_scalar_expr(sub);
+        if self.terminated {
+            return 0;
+        }
         self.emit_scalar_cast_val(v, from, to)
     }
 
@@ -1756,12 +1919,32 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_bitcast_scalar(&mut self, sub: &TypedExpr, to: TypeId) -> ValueId {
+        let dst_sz = self.m.typed.types.size_of(to) as i64;
+        let src_sz = self.m.typed.types.size_of(sub.ty) as i64;
         if self.m.typed.types.is_aggregate(sub.ty) {
             let src = self.emit_aggregate_addr(sub);
-            return self.emit_load_scalar(src, to);
+            if self.terminated {
+                return 0;
+            }
+            if src_sz >= dst_sz {
+                return self.emit_load_scalar(src, to);
+            }
+            let slot = self.b.alloc_synthetic_local();
+            let z = self.b.imm(0);
+            self.b.store_local(slot, z, StoreKind::I64);
+            let addr = self.b.local_addr(slot);
+            if src_sz > 0 {
+                self.b.mcpy(addr, src, src_sz.min(8), 1);
+            }
+            return self.emit_load_scalar(addr, to);
         }
         let v = self.emit_scalar_expr(sub);
+        if self.terminated {
+            return 0;
+        }
         let slot = self.b.alloc_synthetic_local();
+        let z = self.b.imm(0);
+        self.b.store_local(slot, z, StoreKind::I64);
         let sk = store_kind_for(&self.m.typed.types, sub.ty);
         self.b.store_local(slot, v, sk);
         let addr = self.b.local_addr(slot);
@@ -1798,6 +1981,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         } = &target.kind
         {
             let base_addr = self.emit_lvalue_addr(base);
+            if self.terminated {
+                return 0;
+            }
             let addr = if *offset == 0 {
                 base_addr
             } else {
@@ -1840,6 +2026,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return if is_post { old } else { new };
         }
         let addr = self.emit_lvalue_addr(target);
+        if self.terminated {
+            return 0;
+        }
         let old = self.emit_load_scalar(addr, ty);
         let new = if let Some(fb) = fbits {
             let fd = self.emit_float_imm(delta as f64, fb);
@@ -1864,6 +2053,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let sk = store_kind_for(&self.m.typed.types, ty);
         let lk = load_kind_for(&self.m.typed.types, ty);
         let c = self.emit_scalar_expr(cond);
+        if self.terminated {
+            return 0;
+        }
         let tbb = self.b.new_block();
         let ebb = self.b.new_block();
         let mbb = self.b.new_block();
@@ -1871,16 +2063,24 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.switch_to(tbb);
         self.terminated = false;
         let tv = self.emit_scalar_expr(then_expr);
-        if !self.terminated {
+        let then_term = self.terminated;
+        if !then_term {
             self.b.store_local(slot, tv, sk);
             self.b.jmp(mbb);
         }
         self.b.switch_to(ebb);
         self.terminated = false;
         let ev = self.emit_scalar_expr(else_expr);
-        if !self.terminated {
+        let else_term = self.terminated;
+        if !else_term {
             self.b.store_local(slot, ev, sk);
             self.b.jmp(mbb);
+        }
+        if then_term && else_term {
+            self.b.switch_to(mbb);
+            self.b.unreachable();
+            self.terminated = true;
+            return 0;
         }
         self.b.switch_to(mbb);
         self.terminated = false;
@@ -1940,6 +2140,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             Callee::Indirect(fptr) => {
                 let target = self.emit_scalar_expr(fptr);
+                if self.terminated {
+                    return 0;
+                }
                 let (ptys, variadic) = match &self.m.typed.types.get(fptr.ty).kind {
                     TypeKind::FnPtr {
                         params, variadic, ..
@@ -1988,6 +2191,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let expected_ty = param_tys.get(i).copied().unwrap_or(a.ty);
             if self.m.typed.types.is_aggregate(expected_ty) {
                 let mut addr = self.emit_aggregate_addr(a);
+                if self.terminated {
+                    return 0;
+                }
                 widths.set(arg_pos, 8);
                 if c3_passes_by_reference(
                     &self.m.typed.types,
@@ -2020,6 +2226,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 call_args.push(addr);
             } else {
                 let mut sv = self.emit_scalar_expr(a);
+                if self.terminated {
+                    return 0;
+                }
                 if is_vararg && self.m.typed.types.float_bits(a.ty) == Some(32) {
                     sv = self.b.fp_widen_to_f64(sv);
                     fp_mask.set(arg_pos);
@@ -2121,6 +2330,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         out_dst: Option<ValueId>,
     ) -> ValueId {
         let recv_addr = self.emit_aggregate_addr(receiver);
+        if self.terminated {
+            return 0;
+        }
         let self_ptr = self.b.load(recv_addr, LoadKind::I64);
         let tid_addr = self.b.binop_imm(BinOp::Add, recv_addr, 8);
         let tid = self.b.load(tid_addr, LoadKind::I64);
@@ -2138,9 +2350,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let slot = self.b.alloc_synthetic_struct(sz, al);
                 let dst = self.b.local_addr(slot);
                 self.emit_store_expr_to_addr(a, dst, a.ty);
+                if self.terminated {
+                    return 0;
+                }
                 arg_slots.push((slot, a.ty, true));
             } else {
                 let v = self.emit_scalar_expr(a);
+                if self.terminated {
+                    return 0;
+                }
                 let slot = self.b.alloc_synthetic_local();
                 let sk = store_kind_for(&self.m.typed.types, a.ty);
                 self.b.store_local(slot, v, sk);
@@ -2521,6 +2739,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_rethrow_scalar(&mut self, opt: &TypedExpr, inner_ty: TypeId) -> ValueId {
         if self.m.typed.types.is_aggregate(opt.ty) {
             let oaddr = self.emit_aggregate_addr(opt);
+            if self.terminated {
+                return 0;
+            }
             let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
             let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
             let fv = self.b.load(faddr, LoadKind::I64);
@@ -2539,6 +2760,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
         } else {
             let fv = self.emit_scalar_expr(opt);
+            if self.terminated {
+                return 0;
+            }
             let err_bb = self.b.new_block();
             let ok_bb = self.b.new_block();
             self.b.branch_nonzero(fv, err_bb, ok_bb);
@@ -2554,11 +2778,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_force_unwrap_scalar(&mut self, opt: &TypedExpr, inner_ty: TypeId) -> ValueId {
         let (fv, val_addr) = if self.m.typed.types.is_aggregate(opt.ty) {
             let oaddr = self.emit_aggregate_addr(opt);
+            if self.terminated {
+                return 0;
+            }
             let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
             let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
             (self.b.load(faddr, LoadKind::I64), Some(oaddr))
         } else {
-            (self.emit_scalar_expr(opt), None)
+            let fv = self.emit_scalar_expr(opt);
+            if self.terminated {
+                return 0;
+            }
+            (fv, None)
         };
         let err_bb = self.b.new_block();
         let ok_bb = self.b.new_block();
@@ -2583,6 +2814,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         inner_ty: TypeId,
     ) -> ValueId {
         let oaddr = self.emit_aggregate_addr(lhs);
+        if self.terminated {
+            return 0;
+        }
         let foff = self.m.typed.types.optional_fault_offset(lhs.ty) as i64;
         let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
         let fv = self.b.load(faddr, LoadKind::I64);
@@ -2636,6 +2870,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let inner_ty = self.f.locals[local.0 as usize].ty;
         let slot = self.local_slots[local.0 as usize];
         let oaddr = self.emit_aggregate_addr(opt);
+        if self.terminated {
+            return 0;
+        }
         let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
         let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
         let fv = self.b.load(faddr, LoadKind::I64);
@@ -2666,11 +2903,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     ) -> ValueId {
         let fv = if self.m.typed.types.is_aggregate(opt.ty) {
             let oaddr = self.emit_aggregate_addr(opt);
+            if self.terminated {
+                return 0;
+            }
             let foff = self.m.typed.types.optional_fault_offset(opt.ty) as i64;
             let faddr = self.b.binop_imm(BinOp::Add, oaddr, foff);
             self.b.load(faddr, LoadKind::I64)
         } else {
-            self.emit_scalar_expr(opt)
+            let v = self.emit_scalar_expr(opt);
+            if self.terminated {
+                return 0;
+            }
+            v
         };
         if let Some(lid) = local {
             let slot = self.local_slots[lid.0 as usize];
@@ -2687,6 +2931,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         res_ty: TypeId,
     ) -> ValueId {
         let val = self.emit_scalar_expr(ev);
+        if self.terminated {
+            return 0;
+        }
         let variants = match &self.m.typed.types.get(enum_ty).kind {
             TypeKind::Enum(e) => e.variants.clone(),
             _ => return self.emit_zero_scalar(res_ty),
@@ -2712,7 +2959,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
         self.b.jmp(done_bb);
         self.b.switch_to(done_bb);
-        self.b.load_local(slot, lk)
+        let res = self.b.load_local(slot, lk);
+        if self.m.typed.types.float_bits(res_ty) == Some(32) {
+            self.b.mark_f32(res)
+        } else {
+            res
+        }
     }
 
     fn emit_enum_assoc_agg(
@@ -2724,6 +2976,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         dst: ValueId,
     ) {
         let val = self.emit_scalar_expr(ev);
+        if self.terminated {
+            return;
+        }
         let variants = match &self.m.typed.types.get(enum_ty).kind {
             TypeKind::Enum(e) => e.variants.clone(),
             _ => return,

@@ -1278,49 +1278,7 @@ impl Analyzer {
                     span: expr.span,
                 }
             }
-            IfCond::TryBind { ty, name, expr } => {
-                // Split `if (try v = lhs && rhs)` so `v` is bound in `rhs` as well as the `then` branch.
-                let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
-                    op: BinaryOp::LogAnd,
-                    ref lhs,
-                    ref rhs,
-                } = expr.kind
-                {
-                    (lhs.as_ref(), Some(rhs.as_ref()))
-                } else {
-                    (expr, None)
-                };
-                let oe = self.check_expr(bind_expr, None);
-                let inner_ty = ty
-                    .as_ref()
-                    .map(|t| self.resolve_type(t))
-                    .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
-                let lid = self.alloc_local(name.clone(), inner_ty, false);
-                self.bind_local(name.clone(), lid);
-                let try_e = TypedExpr {
-                    kind: TypedExprKind::TryBind {
-                        local: lid,
-                        expr: Box::new(oe),
-                    },
-                    ty: TypeId::BOOL,
-                    span: bind_expr.span,
-                };
-                if let Some(rhs_e) = tail_cond {
-                    let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
-                    let rc = self.coerce_to_bool(rc);
-                    TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: BinaryOp::LogAnd,
-                            lhs: Box::new(try_e),
-                            rhs: Box::new(rc),
-                        },
-                        ty: TypeId::BOOL,
-                        span: expr.span,
-                    }
-                } else {
-                    try_e
-                }
-            }
+            IfCond::TryBind { ty, name, expr } => self.check_try_bind_cond(ty.as_ref(), name, expr),
             IfCond::CatchBind { name, expr } => {
                 let oe = self.check_expr(expr, None);
                 let lid = name.as_ref().map(|n| {
@@ -1387,6 +1345,90 @@ impl Analyzer {
         }
     }
 
+    fn check_try_bind_cond(
+        &mut self,
+        ty: Option<&crate::c3c::ast::TypeExpr>,
+        name: &str,
+        expr: &crate::c3c::ast::Expr,
+    ) -> TypedExpr {
+        // Split `if/while (try v = lhs && rhs)` so `v` is bound in `rhs` as well as the body.
+        let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
+            op: BinaryOp::LogAnd,
+            ref lhs,
+            ref rhs,
+        } = expr.kind
+        {
+            (lhs.as_ref(), Some(rhs.as_ref()))
+        } else {
+            (expr, None)
+        };
+        let explicit_inner = ty.map(|t| self.resolve_type(t));
+        let expected_opt = explicit_inner.map(|t| self.types.make_optional(t));
+        let mut oe = self.check_expr(bind_expr, expected_opt);
+        let inner_ty = if !self.types.is_optional(oe.ty) {
+            self.err(
+                bind_expr.span,
+                format!(
+                    "`try` requires an optional expression, got `{}`",
+                    self.types.type_name(oe.ty)
+                ),
+            );
+            let fallback = explicit_inner.unwrap_or(oe.ty);
+            let lid = self.alloc_local(String::from(name), fallback, false);
+            self.bind_local(String::from(name), lid);
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Bool(false)),
+                ty: TypeId::BOOL,
+                span: expr.span,
+            };
+        } else {
+            let src_inner = self.types.unwrap_optional(oe.ty);
+            if src_inner == TypeId::VOID {
+                self.err(bind_expr.span, "cannot bind a value from `void?` optional");
+                let fallback = explicit_inner.unwrap_or(TypeId::INT);
+                let lid = self.alloc_local(String::from(name), fallback, false);
+                self.bind_local(String::from(name), lid);
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Bool(false)),
+                    ty: TypeId::BOOL,
+                    span: expr.span,
+                };
+            }
+            if let Some(want_inner) = explicit_inner {
+                let want_opt = self.types.make_optional(want_inner);
+                oe = self.coerce_expr(oe, want_opt);
+                want_inner
+            } else {
+                src_inner
+            }
+        };
+        let lid = self.alloc_local(String::from(name), inner_ty, false);
+        self.bind_local(String::from(name), lid);
+        let try_e = TypedExpr {
+            kind: TypedExprKind::TryBind {
+                local: lid,
+                expr: Box::new(oe),
+            },
+            ty: TypeId::BOOL,
+            span: bind_expr.span,
+        };
+        if let Some(rhs_e) = tail_cond {
+            let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
+            let rc = self.coerce_to_bool(rc);
+            TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op: BinaryOp::LogAnd,
+                    lhs: Box::new(try_e),
+                    rhs: Box::new(rc),
+                },
+                ty: TypeId::BOOL,
+                span: expr.span,
+            }
+        } else {
+            try_e
+        }
+    }
+
     fn check_while_stmt(
         &mut self,
         label: Option<String>,
@@ -1443,48 +1485,7 @@ impl Analyzer {
                     span: expr.span,
                 }
             }
-            IfCond::TryBind { ty, name, expr } => {
-                let (bind_expr, tail_cond) = if let crate::c3c::ast::ExprKind::Binary {
-                    op: BinaryOp::LogAnd,
-                    ref lhs,
-                    ref rhs,
-                } = expr.kind
-                {
-                    (lhs.as_ref(), Some(rhs.as_ref()))
-                } else {
-                    (expr, None)
-                };
-                let oe = self.check_expr(bind_expr, None);
-                let inner_ty = ty
-                    .as_ref()
-                    .map(|t| self.resolve_type(t))
-                    .unwrap_or_else(|| self.types.unwrap_optional(oe.ty));
-                let var = self.alloc_local(name.clone(), inner_ty, false);
-                self.bind_local(name.clone(), var);
-                let try_e = TypedExpr {
-                    kind: TypedExprKind::TryBind {
-                        local: var,
-                        expr: Box::new(oe),
-                    },
-                    ty: TypeId::BOOL,
-                    span: bind_expr.span,
-                };
-                if let Some(rhs_e) = tail_cond {
-                    let rc = self.check_expr(rhs_e, Some(TypeId::BOOL));
-                    let rc = self.coerce_to_bool(rc);
-                    TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: BinaryOp::LogAnd,
-                            lhs: Box::new(try_e),
-                            rhs: Box::new(rc),
-                        },
-                        ty: TypeId::BOOL,
-                        span: expr.span,
-                    }
-                } else {
-                    try_e
-                }
-            }
+            IfCond::TryBind { ty, name, expr } => self.check_try_bind_cond(ty.as_ref(), name, expr),
             IfCond::CatchBind { name, expr } => {
                 let oe = self.check_expr(expr, None);
                 let var = name.as_ref().map(|n| {

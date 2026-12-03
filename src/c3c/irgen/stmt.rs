@@ -203,8 +203,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             if self.m.typed.types.is_slice(sty) {
                                 let dst = self.b.local_addr(slot);
                                 self.emit_store_expr_to_addr(te, dst, sty);
+                                if self.terminated {
+                                    return;
+                                }
                             } else {
                                 let v = self.emit_scalar_expr(te);
+                                if self.terminated {
+                                    return;
+                                }
                                 let sk = store_kind_for(&self.m.typed.types, sty);
                                 self.b.store_local(slot, v, sk);
                             }
@@ -241,6 +247,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedStmtKind::Assert { cond, msg } => {
                 if self.m.runtime_checks {
                     let c = self.emit_scalar_expr(cond);
+                    if self.terminated {
+                        return;
+                    }
                     let ok_bb = self.b.new_block();
                     let fail_bb = self.b.new_block();
                     self.b.branch_nonzero(c, ok_bb, fail_bb);
@@ -275,6 +284,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     let clean = c.trim_start_matches(['=', '+', '&']);
                     let constraint = parse_c3_asm_constraint(clean, is_aarch64);
                     let addr = self.emit_lvalue_addr(e);
+                    if self.terminated {
+                        return;
+                    }
                     let width = self.m.typed.types.size_of(e.ty).clamp(1, 8) as u8;
                     operands.push(AsmOperand {
                         constraint,
@@ -297,6 +309,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     } else {
                         self.emit_scalar_expr(e)
                     };
+                    if self.terminated {
+                        return;
+                    }
                     let width = self.m.typed.types.size_of(e.ty).clamp(1, 8) as u8;
                     operands.push(AsmOperand {
                         constraint,
@@ -371,6 +386,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
                 self.run_defers_down_to(0, DeferMode::ReturnOk);
             }
+            if self.terminated {
+                return;
+            }
             if let Some(ro_slot) = self.ret_out_slot {
                 let out_ptr = self.b.load_local(ro_slot, LoadKind::I64);
                 if sz > 0 {
@@ -400,6 +418,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         } else {
             self.run_defers_down_to(0, DeferMode::ReturnOk);
         }
+        if self.terminated {
+            return;
+        }
         let lk = super::load_kind_for(&self.m.typed.types, self.ret_ty);
         let rv = self.b.load_local(rslot, lk);
         let rv = if self.m.typed.types.float_bits(self.ret_ty) == Some(32) {
@@ -415,6 +436,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let fslot = self.b.alloc_synthetic_local();
         self.b.store_local(fslot, fault_val, StoreKind::I64);
         self.run_defers_down_to(0, DeferMode::ReturnErr);
+        if self.terminated {
+            return;
+        }
         let fv = self.b.load_local(fslot, LoadKind::I64);
         if !matches!(self.ret_abi, C3ReturnAbi::Scalar) {
             let sz = self.m.typed.types.size_of(self.ret_ty) as i64;
@@ -652,6 +676,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 (Some(slot), Some(e.ty), true)
             } else {
                 let sv = self.emit_scalar_expr(e);
+                if self.terminated {
+                    return;
+                }
                 let slot = self.b.alloc_synthetic_local();
                 let sk = store_kind_for(&self.m.typed.types, e.ty);
                 self.b.store_local(slot, sv, sk);
@@ -693,9 +720,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 continue;
             }
             for p in &c.patterns {
+                if self.terminated {
+                    break;
+                }
                 let matched = match (scrut_val, p) {
                     (Some((saddr, sty, true)), TypedCasePattern::Value(pe)) => {
                         let paddr = self.emit_aggregate_addr(pe);
+                        if self.terminated {
+                            break;
+                        }
                         self.emit_eq_addrs(saddr, paddr, sty, false)
                     }
                     (Some((saddr, sty, true)), TypedCasePattern::Range(lo, hi))
@@ -703,6 +736,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     {
                         let lo_addr = self.emit_aggregate_addr(lo);
                         let hi_addr = self.emit_aggregate_addr(hi);
+                        if self.terminated {
+                            break;
+                        }
                         let ge = self.emit_i128_cmp_addrs(
                             crate::c3c::ast::BinaryOp::Ge,
                             saddr,
@@ -719,6 +755,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     }
                     (Some((sv, sty, false)), TypedCasePattern::Value(pe)) => {
                         let pv = self.emit_scalar_expr(pe);
+                        if self.terminated {
+                            break;
+                        }
                         if let Some(&fid) = self.m.typed.eq_overloads.get(&sty) {
                             let sslot = self.b.alloc_synthetic_local();
                             let pslot = self.b.alloc_synthetic_local();
@@ -748,12 +787,16 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     (Some((sv, sty, false)), TypedCasePattern::Range(lo, hi)) => {
                         let lv = self.emit_scalar_expr(lo);
                         let hv = self.emit_scalar_expr(hi);
-                        let (ge_op, le_op) =
-                            if self.m.typed.types.int_info(sty).is_some_and(|(_, s)| !s) {
-                                (BinOp::Uge, BinOp::Ule)
-                            } else {
-                                (BinOp::Ge, BinOp::Le)
-                            };
+                        if self.terminated {
+                            break;
+                        }
+                        let (ge_op, le_op) = if self.m.typed.types.is_float(sty) {
+                            (BinOp::Fge, BinOp::Fle)
+                        } else if self.m.typed.types.int_info(sty).is_some_and(|(_, s)| !s) {
+                            (BinOp::Uge, BinOp::Ule)
+                        } else {
+                            (BinOp::Ge, BinOp::Le)
+                        };
                         let g = self.b.binop(ge_op, sv, lv);
                         let l = self.b.binop(le_op, sv, hv);
                         self.b.binop(BinOp::And, g, l)
@@ -762,6 +805,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     (None, TypedCasePattern::Range(lo, _)) => self.emit_scalar_expr(lo),
                     _ => self.b.imm(0),
                 };
+                if self.terminated {
+                    break;
+                }
                 let next_check = self.b.new_block();
                 self.b.branch_nonzero(matched, case_bbs[ci], next_check);
                 self.b.switch_to(next_check);

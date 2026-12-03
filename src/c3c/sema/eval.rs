@@ -1048,7 +1048,8 @@ impl Analyzer {
                     || self.lookup_fault_in_scope(n).is_some();
             }
         }
-        // Speculative semantic check with full state rollback.
+        // Speculative semantic check with full state rollback so `$defined(...)`
+        // cannot poison generic caches, method/operator tables, globals, or CT bindings.
         let err_mark = self.errors.len();
         let loc_mark = self.cur_locals.len();
         let scopes_saved = self.scopes.clone();
@@ -1056,11 +1057,28 @@ impl Analyzer {
         let unwrap_saved = self.unwrapped_opt_locals.clone();
         let glob_mark = self.globals.len();
         let ginit_mark = self.global_inits.len();
+        let pglob_mark = self.pending_globals.len();
         let pbody_mark = self.pending_fn_bodies.len();
         let tfn_mark = self.typed_fns.len();
         let fsig_mark = self.fn_sigs.len();
+        let ext_mark = self.extern_fns.len();
+        let fault_mark = self.faults.len();
+        let sif_mark = self.struct_interfaces.len();
         let next_lbl = self.next_label_id;
         let next_lam = self.next_lambda_id;
+        let modules_saved = self.modules.clone();
+        let gen_inst_saved = self.generic_instances.clone();
+        let gen_mods_saved = self.generic_inst_mods.clone();
+        let gen_item_saved = self.generic_item_instances.clone();
+        let gen_orig_saved = self.generic_inst_origin.clone();
+        let methods_saved = self.methods.clone();
+        let mvis_saved = self.method_vis.clone();
+        let mac_methods_saved = self.macro_methods.clone();
+        let ops_saved = self.operators.clone();
+        let sym_ops_saved = self.symmetric_ops.clone();
+        let used_ifaces_saved = self.used_iface_impls.clone();
+        let ct_var_saved = self.ct_var_env.clone();
+        let ct_type_saved = self.ct_type_env.clone();
 
         if self.scopes.is_empty() {
             self.scopes.push(alloc::collections::BTreeMap::new());
@@ -1075,11 +1093,28 @@ impl Analyzer {
         self.unwrapped_opt_locals = unwrap_saved;
         self.globals.truncate(glob_mark);
         self.global_inits.truncate(ginit_mark);
+        self.pending_globals.truncate(pglob_mark);
         self.pending_fn_bodies.truncate(pbody_mark);
         self.typed_fns.truncate(tfn_mark);
         self.fn_sigs.truncate(fsig_mark);
+        self.extern_fns.truncate(ext_mark);
+        self.faults.truncate(fault_mark);
+        self.struct_interfaces.truncate(sif_mark);
         self.next_label_id = next_lbl;
         self.next_lambda_id = next_lam;
+        self.modules = modules_saved;
+        self.generic_instances = gen_inst_saved;
+        self.generic_inst_mods = gen_mods_saved;
+        self.generic_item_instances = gen_item_saved;
+        self.generic_inst_origin = gen_orig_saved;
+        self.methods = methods_saved;
+        self.method_vis = mvis_saved;
+        self.macro_methods = mac_methods_saved;
+        self.operators = ops_saved;
+        self.symmetric_ops = sym_ops_saved;
+        self.used_iface_impls = used_ifaces_saved;
+        self.ct_var_env = ct_var_saved;
+        self.ct_type_env = ct_type_saved;
         ok
     }
 
@@ -1515,32 +1550,35 @@ impl Analyzer {
         match &expr.kind {
             ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
                 if let TypeKind::Slice(elem_ty) = self.types.get(ut).kind {
-                    let len = self.infer_init_elems_len(elems) as usize;
+                    let len_u64 = self.infer_init_elems_len(elems);
+                    if len_u64 > 65_536 {
+                        return None;
+                    }
+                    let len = len_u64 as usize;
                     let mut items = alloc::vec![ConstVal::Int(0); len];
                     let mut cursor = 0usize;
                     for el in elems {
                         match &el.designator {
                             Some(crate::c3c::ast::Designator::Index(ie)) => {
                                 let i = self.eval_const_int(ie)?;
-                                if i < 0 {
+                                if i < 0 || (i as u128) >= len as u128 {
                                     return None;
                                 }
                                 cursor = i as usize;
                                 let cv = self.eval_const_for_type(&el.value, elem_ty)?;
-                                if cursor < items.len() {
-                                    items[cursor] = cv;
-                                }
+                                items[cursor] = cv;
                                 cursor += 1;
                             }
                             Some(crate::c3c::ast::Designator::IndexRange(lo_e, hi_e)) => {
-                                let lo = self.eval_const_int(lo_e)? as usize;
-                                let hi = self.eval_const_int(hi_e)? as usize;
+                                let lo_i = self.eval_const_int(lo_e)?;
+                                let hi_i = self.eval_const_int(hi_e)?;
+                                if lo_i < 0 || hi_i < lo_i || (hi_i as u128) >= len as u128 {
+                                    return None;
+                                }
+                                let lo = lo_i as usize;
+                                let hi = hi_i as usize;
                                 let cv = self.eval_const_for_type(&el.value, elem_ty)?;
-                                for slot in items
-                                    .iter_mut()
-                                    .take(hi.min(len.saturating_sub(1)) + 1)
-                                    .skip(lo)
-                                {
+                                for slot in &mut items[lo..=hi] {
                                     *slot = cv.clone();
                                 }
                                 cursor = hi + 1;
@@ -1548,9 +1586,10 @@ impl Analyzer {
                             Some(_) => return None,
                             None => {
                                 let cv = self.eval_const_for_type(&el.value, elem_ty)?;
-                                if cursor < items.len() {
-                                    items[cursor] = cv;
+                                if cursor >= items.len() {
+                                    return None;
                                 }
+                                items[cursor] = cv;
                                 cursor += 1;
                             }
                         }
@@ -1595,7 +1634,11 @@ impl Analyzer {
         elems: &[crate::c3c::ast::InitElem],
         ty: TypeId,
     ) -> Option<Vec<u8>> {
-        let sz = self.types.size_of(ty) as usize;
+        let sz_u64 = self.types.size_of(ty);
+        if sz_u64 > 16 * 1024 * 1024 {
+            return None;
+        }
+        let sz = sz_u64 as usize;
         let mut buf = alloc::vec![0u8; sz];
         match self.types.get(ty).kind.clone() {
             TypeKind::Struct(s) => {
@@ -1713,30 +1756,38 @@ impl Analyzer {
                     if let Some(crate::c3c::ast::Designator::IndexRange(lo_e, hi_e)) =
                         &item.designator
                     {
-                        let lo = self.eval_const_int(lo_e)? as usize;
-                        let hi = self.eval_const_int(hi_e)? as usize;
+                        let lo_i = self.eval_const_int(lo_e)?;
+                        let hi_i = self.eval_const_int(hi_e)?;
+                        if lo_i < 0 || hi_i < lo_i || (hi_i as u128) >= u128::from(len) {
+                            return None;
+                        }
+                        let lo = lo_i as usize;
+                        let hi = hi_i as usize;
                         let cv = self.eval_const_for_type(&item.value, ety)?;
                         let bytes = self.serialize_const_bytes(&cv, ety)?;
-                        let last = hi.min((len as usize).saturating_sub(1));
-                        for i in lo..=last {
-                            let off = i * esz;
+                        for i in lo..=hi {
+                            let off = i.checked_mul(esz)?;
                             if off < buf.len() {
                                 let end = (off + bytes.len()).min(buf.len());
                                 buf[off..end].copy_from_slice(&bytes[..end - off]);
                             }
                         }
-                        idx = last + 1;
+                        idx = hi.saturating_add(1);
                         continue;
                     }
                     if let Some(crate::c3c::ast::Designator::Index(ie)) = &item.designator {
-                        idx = self.eval_const_int(ie)? as usize;
+                        let i = self.eval_const_int(ie)?;
+                        if i < 0 || (i as u128) >= u128::from(len) {
+                            return None;
+                        }
+                        idx = i as usize;
                     }
-                    if idx >= len as usize {
-                        break;
+                    if (idx as u64) >= len {
+                        return None;
                     }
                     let cv = self.eval_const_for_type(&item.value, ety)?;
                     let bytes = self.serialize_const_bytes(&cv, ety)?;
-                    let off = idx * esz;
+                    let off = idx.checked_mul(esz)?;
                     if off < buf.len() {
                         let end = (off + bytes.len()).min(buf.len());
                         buf[off..end].copy_from_slice(&bytes[..end - off]);
@@ -1786,11 +1837,16 @@ impl Analyzer {
                     Designator::Index(ie) => {
                         if let Some(idx) = self.eval_const_int(ie)
                             && idx >= 0
-                            && let TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } =
+                            && let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
                                 self.types.get(cur_ty).kind
+                            && (idx as u64) < len
                         {
                             let esz = self.types.size_of(elem);
-                            next_states.push((cur_off + (idx as u64) * esz, elem, None));
+                            if let Some(byte_off) = (idx as u64).checked_mul(esz)
+                                && let Some(next_off) = cur_off.checked_add(byte_off)
+                            {
+                                next_states.push((next_off, elem, None));
+                            }
                         }
                     }
                     Designator::IndexRange(lo_e, hi_e) => {
@@ -1800,11 +1856,17 @@ impl Analyzer {
                             && hi >= lo
                             && let TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } =
                                 self.types.get(cur_ty).kind
+                            && len > 0
+                            && (lo as u64) < len
                         {
                             let esz = self.types.size_of(elem);
-                            let last = (hi as u64).min(len.saturating_sub(1));
+                            let last = (hi as u64).min(len - 1);
                             for i in (lo as u64)..=last {
-                                next_states.push((cur_off + i * esz, elem, None));
+                                if let Some(byte_off) = i.checked_mul(esz)
+                                    && let Some(next_off) = cur_off.checked_add(byte_off)
+                                {
+                                    next_states.push((next_off, elem, None));
+                                }
                                 if next_states.len() >= 4096 {
                                     break;
                                 }

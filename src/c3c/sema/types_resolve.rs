@@ -1239,22 +1239,10 @@ impl Analyzer {
     ) -> TypedExpr {
         let src_ty = expr.ty;
         let ptr_ty = self.types.make_ptr(slice_elem);
-        let tmp_lid = self.alloc_local(String::from("__arr_sl"), src_ty, false);
-        let tmp_ref = TypedExpr {
-            kind: TypedExprKind::Local(tmp_lid),
-            ty: src_ty,
-            span,
-        };
+        let (init_stmt, tmp_ref) = self.alloc_temp_storage("__arr_sl", src_ty, expr, false, span);
         TypedExpr {
             kind: TypedExprKind::BlockExpr {
-                stmts: alloc::vec![TypedStmt {
-                    kind: TypedStmtKind::VarInit {
-                        local: tmp_lid,
-                        init: Some(expr),
-                        zero_init: false,
-                    },
-                    span,
-                }],
+                stmts: alloc::vec![init_stmt],
                 value: Some(Box::new(TypedExpr {
                     kind: TypedExprKind::SliceMake {
                         ptr: Box::new(TypedExpr {

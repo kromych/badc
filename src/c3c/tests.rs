@@ -3237,3 +3237,159 @@ fn canonical_atomics_copysign_vec_abi_inferred_consts_and_switch_eq() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn adversarial_audit_critical_fixes() {
+    // C2: UTF-8 non-ASCII byte lexing returns clean error without panicking
+    assert!(lex("fn int main() { return \u{00e9}; }").is_err());
+    assert!(lex("b64\u{00e9}").is_err());
+
+    // C4: Missing builtin args rejected cleanly (no index panic)
+    for bad in [
+        "fn void f() { $$memcpy(); }",
+        "fn void f() { $$abs(); }",
+        "fn void f() { $$min(1); }",
+        "fn void f() { $$overflow_add(1, 2); }",
+        "fn void f() { $$atomic_cas(null, 1); }",
+        // C7: Out-of-bounds init-list designators rejected cleanly
+        "fn void f() { int[2] a = { [100] = 1 }; }",
+        "fn void f() { int[2] a = { [-1] = 1 }; }",
+        "fn void f() { int[2] a = { [0..10] = 1 }; }",
+        "const int[2] BAD_A = { [100] = 1 };",
+        // C9: Bitcast mismatched size rejected cleanly
+        "fn long f(int x) => bitcast(x, long);",
+        // C10: `if (try ...)` requires optional non-void expression
+        "fn void f() { if (try int v = 42) {} }",
+        "fn void? vf() {} fn void f() { if (try int v = vf()) {} }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module app;
+    import std::collections::list;
+
+    faultdef E_FAIL;
+
+    interface Greeter {
+        fn int greet();
+        fn int bonus() @optional;
+    }
+    struct Plain (Greeter) { int n; }
+    fn int Plain.greet(&self) @dynamic => self.n;
+    struct Fancy (Greeter) { int n; }
+    fn int Fancy.greet(&self) @dynamic => self.n;
+    fn int Fancy.bonus(&self) @dynamic => self.n * 10;
+
+    enum Scale : int (float factor) {
+        HALF = { 0.5f },
+        DOUBLE = { 2.0f },
+    }
+
+    int[] g_slice_lit = { 11, 22, 33 }[0..1];
+    int[] g_from_arr = (int[3]){ 7, 8, 9 };
+
+    fn int? maybe_neg(bool fail) {
+        if (fail) return E_FAIL~;
+        return -5;
+    }
+
+    fn int diverging_paths(int mode) {
+        int[2] a = { 1, 2 };
+        if (mode == 1) {
+            bool b = (mode > 0) && {| return 11; false; |};
+            return b ? 0 : 1;
+        }
+        if (mode == 2) {
+            int x = a[{| return 22; 0; |}];
+            return x;
+        }
+        if (mode == 3) {
+            int y = (mode == 3) ? {| return 33; 0; |} : {| return 34; 0; |};
+            return y;
+        }
+        if (mode == 4) {
+            int z = maybe_neg(true) ?? {| return 44; 0; |};
+            return z;
+        }
+        if (mode == 5) {
+            defer return 55;
+            return 99;
+        }
+        if (mode == 6) {
+            int w = $$abs({| return 66; 0; |});
+            return w;
+        }
+        return 0;
+    }
+
+    fn int main() {
+        // C1: `$defined(List{int})` does not poison subsequent `List{int}` instantiation
+        $assert $defined(List{int});
+        List{int} list;
+        defer list.free();
+        list.push(42);
+        if (list.len() != 1 || list[0] != 42) return 1;
+
+        // C3: Diverging sub-expressions & defer-return never panic SSA builder
+        if (diverging_paths(1) != 11) return 2;
+        if (diverging_paths(2) != 22) return 3;
+        if (diverging_paths(3) != 33) return 4;
+        if (diverging_paths(4) != 44) return 5;
+        if (diverging_paths(5) != 55) return 6;
+        if (diverging_paths(6) != 66) return 21;
+
+        // C5: Signed 64-bit `(-1) * long::min` overflow & sat mul without SIGFPE/wrap
+        long ov_out = 0;
+        if (!$$overflow_mul(-1L, long::min, &ov_out)) return 7;
+        if (ov_out != long::min) return 8;
+        if ($$sat_mul(-1L, long::min) != long::max) return 9;
+
+        // H3: Unsigned <64-bit saturating arithmetic uses unsigned comparisons
+        if ($$sat_mul(0xFFFF_FFFFu, 0xFFFF_FFFFu) != 0xFFFF_FFFFu) return 10;
+        if ($$sat_add(0xFFFF_FFFFu, 1u) != 0xFFFF_FFFFu) return 11;
+        if ($$sat_sub(5u, 10u) != 0u) return 12;
+
+        // C6: Global slice coercions/sub-slices use static storage and persist into main
+        if (g_slice_lit.len != 2 || g_slice_lit[0] != 11 || g_slice_lit[1] != 22) return 13;
+        if (g_from_arr.len != 3 || g_from_arr[2] != 9) return 14;
+
+        // C8: `iface.opt_method` resolves to null / valid fn ptr dynamically
+        Plain pl = { 3 };
+        Fancy fn_obj = { 4 };
+        Greeter gp = &pl;
+        Greeter gf = &fn_obj;
+        if (gp.bonus != null) return 15;
+        if (gf.bonus == null) return 16;
+
+        // C10: `if (try long v = maybe_neg(false))` sign-extends int -> long
+        long widened = 0;
+        if (try long v = maybe_neg(false)) {
+            widened = v;
+        }
+        if (widened != -5L) return 17;
+
+        // H14: `$$copysign(scalar, vector)` lifts elementwise when arg 1 is a vector
+        double[<2>] cs = $$copysign(1.0, (double[<2>]){ -2.0, 3.0 });
+        if (cs[0] != -1.0 || cs[1] != 1.0) return 18;
+
+        // H6: Float switch ranges and float32 enum associated values
+        double fv = 1.5;
+        int hit = 0;
+        switch (fv) {
+            case 1.0..2.0: hit = 1;
+            default: hit = 2;
+        }
+        if (hit != 1) return 19;
+        Scale sc = Scale.DOUBLE;
+        if (sc.factor != 2.0f) return 20;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

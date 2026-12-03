@@ -646,7 +646,11 @@ impl<'a> ModuleIrGen<'a> {
         b.set_name(name.clone());
         let _alloca = b.alloca_init(0);
 
+        let mut global_init_terminated = false;
         for (gid, gty, expr, locals) in &runtime_inits {
+            if global_init_terminated {
+                break;
+            }
             let mut local_slots = Vec::with_capacity(locals.len());
             for loc in locals {
                 let slot = if self.typed.types.is_aggregate(loc.ty) {
@@ -694,10 +698,13 @@ impl<'a> ModuleIrGen<'a> {
                 fg.b.imm_data(off)
             };
             fg.emit_store_expr_to_addr(expr, dst, *gty);
+            global_init_terminated = fg.terminated;
             b = fg.b;
         }
 
-        b.return_none();
+        if !global_init_terminated {
+            b.return_none();
+        }
         b.place_region_members();
         let mut func = b.finish();
         func.end_pc = ent_pc + 1;

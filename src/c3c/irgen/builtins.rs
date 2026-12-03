@@ -18,6 +18,21 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         args: &[TypedExpr],
         res_ty: TypeId,
     ) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
+        let min_args = builtin_min_args(kind);
+        if args.len() < min_args {
+            return self.emit_zero_scalar(res_ty);
+        }
+        let mut vals = Vec::with_capacity(min_args);
+        for a in &args[..min_args] {
+            let v = self.emit_scalar_expr(a);
+            if self.terminated {
+                return 0;
+            }
+            vals.push(v);
+        }
         match kind {
             C3Builtin::Trap => {
                 self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
@@ -26,9 +41,6 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 0
             }
             C3Builtin::Memcpy | C3Builtin::Memmove => {
-                let dst = self.emit_scalar_expr(&args[0]);
-                let src = self.emit_scalar_expr(&args[1]);
-                let len = self.emit_scalar_expr(&args[2]);
                 let cname = if kind == C3Builtin::Memcpy {
                     "memcpy"
                 } else {
@@ -40,28 +52,33 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     TypeId::VOID_PTR,
                     false,
                 );
-                self.b
-                    .call_ext(bidx, alloc::vec![dst, src, len], FpMask::EMPTY, false)
+                self.b.call_ext(
+                    bidx,
+                    alloc::vec![vals[0], vals[1], vals[2]],
+                    FpMask::EMPTY,
+                    false,
+                )
             }
             C3Builtin::Memset => {
-                let dst = self.emit_scalar_expr(&args[0]);
-                let val = self.emit_scalar_expr(&args[1]);
-                let len = self.emit_scalar_expr(&args[2]);
                 let bidx = self.m.ensure_named_libc_binding(
                     "memset",
                     &[TypeId::VOID_PTR, TypeId::INT, TypeId::USZ],
                     TypeId::VOID_PTR,
                     false,
                 );
-                self.b
-                    .call_ext(bidx, alloc::vec![dst, val, len], FpMask::EMPTY, false)
+                self.b.call_ext(
+                    bidx,
+                    alloc::vec![vals[0], vals[1], vals[2]],
+                    FpMask::EMPTY,
+                    false,
+                )
             }
-            C3Builtin::Abs => self.emit_abs(&args[0], res_ty),
+            C3Builtin::Abs => self.emit_abs(vals[0], res_ty),
             C3Builtin::Min | C3Builtin::Max => {
-                self.emit_minmax(kind == C3Builtin::Min, &args[0], &args[1], res_ty)
+                self.emit_minmax(kind == C3Builtin::Min, vals[0], vals[1], res_ty)
             }
             C3Builtin::Sqrt | C3Builtin::Floor | C3Builtin::Ceil | C3Builtin::Trunc => {
-                let v = self.emit_scalar_expr(&args[0]);
+                let v = vals[0];
                 let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
                 let intr = match (kind, is_f32) {
                     (C3Builtin::Sqrt, false) => Intrinsic::Sqrt,
@@ -77,38 +94,35 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let r = self.b.intrinsic(intr as i64, alloc::vec![v]);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
-            C3Builtin::Round => self.emit_fp_unary_libm("round", "roundf", &args[0], res_ty),
+            C3Builtin::Round => self.emit_fp_unary_libm("round", "roundf", vals[0], res_ty),
             C3Builtin::Roundeven | C3Builtin::Rint => {
-                self.emit_fp_unary_libm("rint", "rintf", &args[0], res_ty)
+                self.emit_fp_unary_libm("rint", "rintf", vals[0], res_ty)
             }
-            C3Builtin::Sin => self.emit_fp_unary_libm("sin", "sinf", &args[0], res_ty),
-            C3Builtin::Cos => self.emit_fp_unary_libm("cos", "cosf", &args[0], res_ty),
-            C3Builtin::Tan => self.emit_fp_unary_libm("tan", "tanf", &args[0], res_ty),
-            C3Builtin::Asin => self.emit_fp_unary_libm("asin", "asinf", &args[0], res_ty),
-            C3Builtin::Acos => self.emit_fp_unary_libm("acos", "acosf", &args[0], res_ty),
-            C3Builtin::Atan => self.emit_fp_unary_libm("atan", "atanf", &args[0], res_ty),
-            C3Builtin::Sinh => self.emit_fp_unary_libm("sinh", "sinhf", &args[0], res_ty),
-            C3Builtin::Cosh => self.emit_fp_unary_libm("cosh", "coshf", &args[0], res_ty),
-            C3Builtin::Tanh => self.emit_fp_unary_libm("tanh", "tanhf", &args[0], res_ty),
-            C3Builtin::Exp => self.emit_fp_unary_libm("exp", "expf", &args[0], res_ty),
-            C3Builtin::Exp2 => self.emit_fp_unary_libm("exp2", "exp2f", &args[0], res_ty),
-            C3Builtin::Exp10 => self.emit_exp10(&args[0], res_ty),
-            C3Builtin::Log => self.emit_fp_unary_libm("log", "logf", &args[0], res_ty),
-            C3Builtin::Log2 => self.emit_fp_unary_libm("log2", "log2f", &args[0], res_ty),
-            C3Builtin::Log10 => self.emit_fp_unary_libm("log10", "log10f", &args[0], res_ty),
-            C3Builtin::Copysign => self.emit_copysign(&args[0], &args[1], res_ty),
-            C3Builtin::Mod => self.emit_fp_binary_libm("fmod", "fmodf", &args[0], &args[1], res_ty),
-            C3Builtin::Pow => self.emit_fp_binary_libm("pow", "powf", &args[0], &args[1], res_ty),
+            C3Builtin::Sin => self.emit_fp_unary_libm("sin", "sinf", vals[0], res_ty),
+            C3Builtin::Cos => self.emit_fp_unary_libm("cos", "cosf", vals[0], res_ty),
+            C3Builtin::Tan => self.emit_fp_unary_libm("tan", "tanf", vals[0], res_ty),
+            C3Builtin::Asin => self.emit_fp_unary_libm("asin", "asinf", vals[0], res_ty),
+            C3Builtin::Acos => self.emit_fp_unary_libm("acos", "acosf", vals[0], res_ty),
+            C3Builtin::Atan => self.emit_fp_unary_libm("atan", "atanf", vals[0], res_ty),
+            C3Builtin::Sinh => self.emit_fp_unary_libm("sinh", "sinhf", vals[0], res_ty),
+            C3Builtin::Cosh => self.emit_fp_unary_libm("cosh", "coshf", vals[0], res_ty),
+            C3Builtin::Tanh => self.emit_fp_unary_libm("tanh", "tanhf", vals[0], res_ty),
+            C3Builtin::Exp => self.emit_fp_unary_libm("exp", "expf", vals[0], res_ty),
+            C3Builtin::Exp2 => self.emit_fp_unary_libm("exp2", "exp2f", vals[0], res_ty),
+            C3Builtin::Exp10 => self.emit_exp10(vals[0], res_ty),
+            C3Builtin::Log => self.emit_fp_unary_libm("log", "logf", vals[0], res_ty),
+            C3Builtin::Log2 => self.emit_fp_unary_libm("log2", "log2f", vals[0], res_ty),
+            C3Builtin::Log10 => self.emit_fp_unary_libm("log10", "log10f", vals[0], res_ty),
+            C3Builtin::Copysign => self.emit_copysign(vals[0], vals[1], res_ty),
+            C3Builtin::Mod => self.emit_fp_binary_libm("fmod", "fmodf", vals[0], vals[1], res_ty),
+            C3Builtin::Pow => self.emit_fp_binary_libm("pow", "powf", vals[0], vals[1], res_ty),
             C3Builtin::Fma => {
-                let x = self.emit_scalar_expr(&args[0]);
-                let y = self.emit_scalar_expr(&args[1]);
-                let z = self.emit_scalar_expr(&args[2]);
                 let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
-                let r = self.b.fma(x, y, z, is_f32, false);
+                let r = self.b.fma(vals[0], vals[1], vals[2], is_f32, false);
                 if is_f32 { self.b.mark_f32(r) } else { r }
             }
             C3Builtin::Clz | C3Builtin::Ctz | C3Builtin::Popcount => {
-                let v = self.emit_scalar_expr(&args[0]);
+                let v = vals[0];
                 let raw_bytes = self.m.typed.types.size_of(args[0].ty);
                 let width = raw_bytes.clamp(4, 8) as u8;
                 let op = match kind {
@@ -149,36 +163,35 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             C3Builtin::Bswap => {
-                let v = self.emit_scalar_expr(&args[0]);
                 let width = self.m.typed.types.size_of(res_ty).clamp(2, 8) as u8;
-                self.b.bswap(v, width)
+                self.b.bswap(vals[0], width)
             }
-            C3Builtin::Bitreverse => self.emit_bitreverse(&args[0], res_ty),
-            C3Builtin::Fshl | C3Builtin::Fshr => self.emit_funnel_shift(
-                kind == C3Builtin::Fshl,
-                &args[0],
-                &args[1],
-                &args[2],
-                res_ty,
-            ),
+            C3Builtin::Bitreverse => self.emit_bitreverse(vals[0], res_ty),
+            C3Builtin::Fshl | C3Builtin::Fshr => {
+                self.emit_funnel_shift(kind == C3Builtin::Fshl, vals[0], vals[1], vals[2], res_ty)
+            }
             C3Builtin::SatAdd | C3Builtin::SatSub | C3Builtin::SatMul | C3Builtin::SatShl => {
-                self.emit_sat_arith(kind, &args[0], &args[1], res_ty)
+                self.emit_sat_arith(kind, vals[0], vals[1], res_ty)
             }
             C3Builtin::OverflowAdd | C3Builtin::OverflowSub | C3Builtin::OverflowMul => {
-                self.emit_overflow_arith(kind, &args[0], &args[1], &args[2])
+                let elem_ty = self
+                    .m
+                    .typed
+                    .types
+                    .ptr_elem(args[2].ty)
+                    .unwrap_or(args[0].ty);
+                self.emit_overflow_arith(kind, vals[0], vals[1], vals[2], elem_ty)
             }
             C3Builtin::AtomicLoad => {
-                let ptr = self.emit_scalar_expr(&args[0]);
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
-                let bits = self.b.atomic_load(ptr, width, MemOrder::SeqCst);
+                let bits = self.b.atomic_load(vals[0], width, MemOrder::SeqCst);
                 self.bits_to_scalar_if_fp(bits, res_ty)
             }
             C3Builtin::AtomicStore => {
-                let ptr = self.emit_scalar_expr(&args[0]);
-                let val = self.emit_scalar_expr(&args[1]);
-                let val_bits = self.scalar_to_bits_if_fp(val, args[1].ty);
+                let val_bits = self.scalar_to_bits_if_fp(vals[1], args[1].ty);
                 let width = self.m.typed.types.size_of(args[1].ty).clamp(1, 8) as u8;
-                self.b.atomic_store(ptr, val_bits, width, MemOrder::SeqCst)
+                self.b
+                    .atomic_store(vals[0], val_bits, width, MemOrder::SeqCst)
             }
             C3Builtin::AtomicFetchAdd
             | C3Builtin::AtomicFetchSub
@@ -186,8 +199,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             | C3Builtin::AtomicFetchOr
             | C3Builtin::AtomicFetchXor
             | C3Builtin::AtomicFetchXchg => {
-                let ptr = self.emit_scalar_expr(&args[0]);
-                let val = self.emit_scalar_expr(&args[1]);
+                let ptr = vals[0];
+                let val = vals[1];
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
                 if self.m.typed.types.is_float(res_ty) {
                     if matches!(kind, C3Builtin::AtomicFetchXchg) {
@@ -254,15 +267,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.atomic_rmw(op, ptr, val, width, MemOrder::SeqCst)
             }
             C3Builtin::AtomicCas => {
-                let ptr = self.emit_scalar_expr(&args[0]);
-                let expected = self.emit_scalar_expr(&args[1]);
-                let desired = self.emit_scalar_expr(&args[2]);
-                let exp_bits = self.scalar_to_bits_if_fp(expected, res_ty);
-                let des_bits = self.scalar_to_bits_if_fp(desired, res_ty);
+                let exp_bits = self.scalar_to_bits_if_fp(vals[1], res_ty);
+                let des_bits = self.scalar_to_bits_if_fp(vals[2], res_ty);
                 let width = self.m.typed.types.size_of(res_ty).clamp(1, 8) as u8;
                 let prev = self
                     .b
-                    .atomic_cas(ptr, exp_bits, des_bits, width, MemOrder::SeqCst);
+                    .atomic_cas(vals[0], exp_bits, des_bits, width, MemOrder::SeqCst);
                 self.bits_to_scalar_if_fp(prev, res_ty)
             }
             C3Builtin::AtomicFence => {
@@ -278,20 +288,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
             }
             C3Builtin::SetRoundingMode => {
-                let m = self.emit_scalar_expr(&args[0]);
                 let bidx = self.m.ensure_named_libc_binding(
                     "fesetround",
                     &[TypeId::INT],
                     TypeId::INT,
                     false,
                 );
-                self.b.call_ext(bidx, alloc::vec![m], FpMask::EMPTY, false)
+                self.b
+                    .call_ext(bidx, alloc::vec![vals[0]], FpMask::EMPTY, false)
             }
         }
     }
 
-    fn emit_abs(&mut self, arg: &TypedExpr, res_ty: TypeId) -> ValueId {
-        let v = self.emit_scalar_expr(arg);
+    fn emit_abs(&mut self, v: ValueId, res_ty: TypeId) -> ValueId {
         if let Some(fb) = self.m.typed.types.float_bits(res_ty) {
             let intr = if fb == 32 {
                 Intrinsic::Fabsf
@@ -308,15 +317,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
-    fn emit_minmax(
-        &mut self,
-        is_min: bool,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
-        res_ty: TypeId,
-    ) -> ValueId {
-        let a = self.emit_scalar_expr(lhs);
-        let b = self.emit_scalar_expr(rhs);
+    fn emit_minmax(&mut self, is_min: bool, a: ValueId, b: ValueId, res_ty: TypeId) -> ValueId {
         let cmp_op = if self.m.typed.types.is_float(res_ty) {
             if is_min { BinOp::Flt } else { BinOp::Fgt }
         } else if self.m.typed.types.int_info(res_ty).is_some_and(|(_, s)| !s) {
@@ -357,10 +358,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         &mut self,
         f64_name: &str,
         f32_name: &str,
-        arg: &TypedExpr,
+        v: ValueId,
         res_ty: TypeId,
     ) -> ValueId {
-        let v = self.emit_scalar_expr(arg);
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
         let cname = if is_f32 { f32_name } else { f64_name };
         let bidx = self
@@ -376,12 +376,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         &mut self,
         f64_name: &str,
         f32_name: &str,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
+        a: ValueId,
+        b: ValueId,
         res_ty: TypeId,
     ) -> ValueId {
-        let a = self.emit_scalar_expr(lhs);
-        let b = self.emit_scalar_expr(rhs);
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
         let cname = if is_f32 { f32_name } else { f64_name };
         let bidx = self
@@ -394,8 +392,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
-    fn emit_exp10(&mut self, arg: &TypedExpr, res_ty: TypeId) -> ValueId {
-        let x = self.emit_scalar_expr(arg);
+    fn emit_exp10(&mut self, x: ValueId, res_ty: TypeId) -> ValueId {
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
         let ten = if is_f32 {
             self.b.imm_f32(10.0f32.to_bits())
@@ -414,8 +411,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         if is_f32 { self.b.mark_f32(r) } else { r }
     }
 
-    fn emit_bitreverse(&mut self, arg: &TypedExpr, res_ty: TypeId) -> ValueId {
-        let v = self.emit_scalar_expr(arg);
+    fn emit_bitreverse(&mut self, v: ValueId, res_ty: TypeId) -> ValueId {
         let bits = (self.m.typed.types.size_of(res_ty) * 8) as i64;
         let res_slot = self.b.alloc_synthetic_local();
         let cur_slot = self.b.alloc_synthetic_local();
@@ -453,15 +449,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_funnel_shift(
         &mut self,
         is_left: bool,
-        hi_e: &TypedExpr,
-        lo_e: &TypedExpr,
-        sh_e: &TypedExpr,
+        a_raw: ValueId,
+        b_raw: ValueId,
+        sh_raw: ValueId,
         res_ty: TypeId,
     ) -> ValueId {
         let bits = (self.m.typed.types.size_of(res_ty).clamp(1, 8) * 8) as i64;
-        let a_raw = self.emit_scalar_expr(hi_e);
-        let b_raw = self.emit_scalar_expr(lo_e);
-        let sh_raw = self.emit_scalar_expr(sh_e);
         let mask_v = if bits == 64 {
             -1i64
         } else {
@@ -514,18 +507,37 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_sat_arith(
         &mut self,
         kind: C3Builtin,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
+        a: ValueId,
+        b: ValueId,
         res_ty: TypeId,
     ) -> ValueId {
         let (bits, signed) = self.m.typed.types.int_info(res_ty).unwrap_or((32, true));
-        let a = self.emit_scalar_expr(lhs);
-        let b = self.emit_scalar_expr(rhs);
         let (min_val, max_val) = int_min_max(bits, signed);
         let min_v = self.b.imm(min_val);
         let max_v = self.b.imm(max_val);
 
         if bits < 64 && kind != C3Builtin::SatShl {
+            if !signed {
+                let out = match kind {
+                    C3Builtin::SatSub => {
+                        let under = self.b.binop(BinOp::Ult, a, b);
+                        let diff = self.b.binop(BinOp::Sub, a, b);
+                        self.emit_select_val(under, min_v, diff, TypeId::ULONG)
+                    }
+                    C3Builtin::SatAdd => {
+                        let wide = self.b.binop(BinOp::Add, a, b);
+                        let ovf = self.b.binop(BinOp::Ugt, wide, max_v);
+                        self.emit_select_val(ovf, max_v, wide, TypeId::ULONG)
+                    }
+                    C3Builtin::SatMul => {
+                        let wide = self.b.binop(BinOp::Mul, a, b);
+                        let ovf = self.b.binop(BinOp::Ugt, wide, max_v);
+                        self.emit_select_val(ovf, max_v, wide, TypeId::ULONG)
+                    }
+                    _ => unreachable!(),
+                };
+                return self.truncate_to_type(out, res_ty);
+            }
             let wide = match kind {
                 C3Builtin::SatAdd => self.b.binop(BinOp::Add, a, b),
                 C3Builtin::SatSub => self.b.binop(BinOp::Sub, a, b),
@@ -614,6 +626,20 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.jmp(m_bb);
 
                 self.b.switch_to(nz_bb);
+                if signed {
+                    // Guard `i64::MIN / -1` (SIGFPE on x86_64, silent wrap on AArch64):
+                    // `(-1) * i64::MIN` overflows signed 64-bit to `i64::MAX`.
+                    let a_neg1 = self.b.binop_imm(BinOp::Eq, a, -1);
+                    let b_min = self.b.binop(BinOp::Eq, b, min_v);
+                    let is_min_neg1 = self.b.binop(BinOp::And, a_neg1, b_min);
+                    let min_bb = self.b.new_block();
+                    let div_bb = self.b.new_block();
+                    self.b.branch_nonzero(is_min_neg1, min_bb, div_bb);
+                    self.b.switch_to(min_bb);
+                    self.b.store_local(slot, max_v, sk);
+                    self.b.jmp(m_bb);
+                    self.b.switch_to(div_bb);
+                }
                 let q = if signed {
                     self.b.binop(BinOp::Div, prod, a)
                 } else {
@@ -641,15 +667,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_overflow_arith(
         &mut self,
         kind: C3Builtin,
-        lhs: &TypedExpr,
-        rhs: &TypedExpr,
-        out_ptr: &TypedExpr,
+        a: ValueId,
+        b: ValueId,
+        dst: ValueId,
+        elem_ty: TypeId,
     ) -> ValueId {
-        let elem_ty = self.m.typed.types.ptr_elem(out_ptr.ty).unwrap_or(lhs.ty);
         let (bits, signed) = self.m.typed.types.int_info(elem_ty).unwrap_or((32, true));
-        let a = self.emit_scalar_expr(lhs);
-        let b = self.emit_scalar_expr(rhs);
-        let dst = self.emit_scalar_expr(out_ptr);
         let raw = match kind {
             C3Builtin::OverflowAdd => self.b.binop(BinOp::Add, a, b),
             C3Builtin::OverflowSub => self.b.binop(BinOp::Sub, a, b),
@@ -688,6 +711,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.store_local(slot, zero, StoreKind::I8);
                 self.b.jmp(m_bb);
                 self.b.switch_to(nz_bb);
+                if signed {
+                    // Guard `i64::MIN / -1` (SIGFPE on x86_64, silent wrap on AArch64):
+                    // `(-1) * i64::MIN` overflows signed 64-bit -> return `true` (1).
+                    let a_neg1 = self.b.binop_imm(BinOp::Eq, a, -1);
+                    let min_i64 = self.b.imm(i64::MIN);
+                    let b_min = self.b.binop(BinOp::Eq, b, min_i64);
+                    let is_min_neg1 = self.b.binop(BinOp::And, a_neg1, b_min);
+                    let min_bb = self.b.new_block();
+                    let div_bb = self.b.new_block();
+                    self.b.branch_nonzero(is_min_neg1, min_bb, div_bb);
+                    self.b.switch_to(min_bb);
+                    let one = self.b.imm(1);
+                    self.b.store_local(slot, one, StoreKind::I8);
+                    self.b.jmp(m_bb);
+                    self.b.switch_to(div_bb);
+                }
                 let q = if signed {
                     self.b.binop(BinOp::Div, wrapped, a)
                 } else {
@@ -734,10 +773,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         }
     }
 
-    fn emit_copysign(&mut self, mag_e: &TypedExpr, sign_e: &TypedExpr, res_ty: TypeId) -> ValueId {
+    fn emit_copysign(&mut self, xv: ValueId, yv: ValueId, res_ty: TypeId) -> ValueId {
         let is_f32 = self.m.typed.types.float_bits(res_ty) == Some(32);
-        let xv = self.emit_scalar_expr(mag_e);
-        let yv = self.emit_scalar_expr(sign_e);
         let s1 = self.b.alloc_synthetic_local();
         let s2 = self.b.alloc_synthetic_local();
         if is_f32 {
@@ -762,6 +799,71 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.b.store_local(s1, comb, StoreKind::I64);
             self.b.load_local(s1, LoadKind::F64)
         }
+    }
+}
+
+fn builtin_min_args(kind: C3Builtin) -> usize {
+    match kind {
+        C3Builtin::Trap
+        | C3Builtin::AtomicFence
+        | C3Builtin::FrameAddress
+        | C3Builtin::GetRoundingMode => 0,
+        C3Builtin::Abs
+        | C3Builtin::Sqrt
+        | C3Builtin::Floor
+        | C3Builtin::Ceil
+        | C3Builtin::Trunc
+        | C3Builtin::Round
+        | C3Builtin::Roundeven
+        | C3Builtin::Rint
+        | C3Builtin::Sin
+        | C3Builtin::Cos
+        | C3Builtin::Tan
+        | C3Builtin::Asin
+        | C3Builtin::Acos
+        | C3Builtin::Atan
+        | C3Builtin::Sinh
+        | C3Builtin::Cosh
+        | C3Builtin::Tanh
+        | C3Builtin::Exp
+        | C3Builtin::Exp2
+        | C3Builtin::Exp10
+        | C3Builtin::Log
+        | C3Builtin::Log2
+        | C3Builtin::Log10
+        | C3Builtin::Clz
+        | C3Builtin::Ctz
+        | C3Builtin::Popcount
+        | C3Builtin::Bswap
+        | C3Builtin::Bitreverse
+        | C3Builtin::AtomicLoad
+        | C3Builtin::SetRoundingMode => 1,
+        C3Builtin::Min
+        | C3Builtin::Max
+        | C3Builtin::Copysign
+        | C3Builtin::Mod
+        | C3Builtin::Pow
+        | C3Builtin::SatAdd
+        | C3Builtin::SatSub
+        | C3Builtin::SatMul
+        | C3Builtin::SatShl
+        | C3Builtin::AtomicStore
+        | C3Builtin::AtomicFetchAdd
+        | C3Builtin::AtomicFetchSub
+        | C3Builtin::AtomicFetchAnd
+        | C3Builtin::AtomicFetchOr
+        | C3Builtin::AtomicFetchXor
+        | C3Builtin::AtomicFetchXchg => 2,
+        C3Builtin::Memcpy
+        | C3Builtin::Memmove
+        | C3Builtin::Memset
+        | C3Builtin::Fma
+        | C3Builtin::Fshl
+        | C3Builtin::Fshr
+        | C3Builtin::OverflowAdd
+        | C3Builtin::OverflowSub
+        | C3Builtin::OverflowMul
+        | C3Builtin::AtomicCas => 3,
     }
 }
 

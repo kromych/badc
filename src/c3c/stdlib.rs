@@ -273,6 +273,16 @@ extern fn void* __c3_bi_malloc(usz size) @cname("malloc");
 extern fn void* __c3_bi_calloc(usz n, usz size) @cname("calloc");
 extern fn void __c3_bi_free(void* p) @cname("free");
 extern fn double __c3_bi_strtod(char* s, char** end) @cname("strtod");
+extern fn int __c3_bi_strcmp(char* a, char* b) @cname("strcmp");
+
+typedef ZString @constinit = inline char*;
+fn bool ZString.eq(self, ZString other) @operator(==) {
+    char* a = (char*)self;
+    char* b = (char*)other;
+    if (a == b) return true;
+    if (a == null || b == null) return false;
+    return __c3_bi_strcmp(a, b) == 0;
+}
 
 macro fault @catch(#expr) @builtin {
     if (catch f = #expr) return f;

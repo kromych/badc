@@ -424,13 +424,23 @@ impl Analyzer {
                     span,
                 })
             }
-            "wasm_memory_size" | "wasm_memory_grow" => {
+            "wasm_memory_size" => {
                 for a in args {
                     let _ = self.check_expr(a, None);
                 }
                 Some(TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Uint(0)),
                     ty: TypeId::USZ,
+                    span,
+                })
+            }
+            "wasm_memory_grow" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(-1)),
+                    ty: TypeId::ISZ,
                     span,
                 })
             }

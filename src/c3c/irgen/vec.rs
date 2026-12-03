@@ -330,6 +330,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         let sk = store_kind_for(&self.m.typed.types, elem_ty);
         let fbits = self.m.typed.types.float_bits(elem_ty);
         let fdelta = fbits.map(|fb| self.emit_float_imm(delta as f64, fb));
+        let int_step = if let Some(pointee) = self.m.typed.types.ptr_elem(elem_ty) {
+            delta * (self.m.typed.types.size_of(pointee).max(1) as i64)
+        } else {
+            delta
+        };
         let mut olds = Vec::with_capacity(len as usize);
         let mut news = Vec::with_capacity(len as usize);
         for i in 0..len {
@@ -343,7 +348,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     s
                 }
             } else {
-                let s = self.b.binop_imm(BinOp::Add, old, delta);
+                let s = self.b.binop_imm(BinOp::Add, old, int_step);
                 self.truncate_to_type(s, elem_ty)
             };
             olds.push(old);

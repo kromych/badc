@@ -647,6 +647,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::Unary { op, expr: sub } if self.m.typed.types.is_int128(ty) => {
                 self.emit_i128_unary(*op, sub, dst);
             }
+            TypedExprKind::Builtin { kind, args } if self.m.typed.types.is_int128(ty) => {
+                self.emit_i128_builtin(*kind, args, ty, dst);
+            }
             TypedExprKind::Binary { op, lhs, rhs } if self.m.typed.types.is_vector(ty) => {
                 self.emit_vector_binary(*op, lhs, rhs, ty, dst);
             }
@@ -1318,7 +1321,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return self.b.imm(i64::from(!negate));
         }
         let eq = if let Some(&eq_fid) = self.m.typed.eq_overloads.get(&ty) {
-            self.emit_eq_overload_call(eq_fid, a_addr, b_addr)
+            self.emit_eq_overload_call(eq_fid, a_addr, b_addr, ty)
         } else if self
             .m
             .typed
@@ -1488,6 +1491,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         eq_fid: FnId,
         a_addr: ValueId,
         b_addr: ValueId,
+        elem_ty: TypeId,
     ) -> ValueId {
         let pc = self.m.fn_ent_pcs[&eq_fid];
         let ptys: Vec<TypeId> = self
@@ -1537,7 +1541,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     arg_aggs[i] = Some(d_idx);
                 }
                 call_args.push(arg_addr);
-            } else if self.m.typed.types.is_ptr(pty) {
+            } else if self.m.typed.types.ptr_elem(pty) == Some(elem_ty)
+                || (self.m.typed.types.is_ptr(pty) && !self.m.typed.types.is_ptr(elem_ty))
+            {
                 widths.set(i, 8);
                 call_args.push(addr);
             } else {
@@ -1811,6 +1817,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             BinaryOp::Add
                 | BinaryOp::Sub
                 | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Mod
                 | BinaryOp::Shl
                 | BinaryOp::BitAnd
                 | BinaryOp::BitOr
@@ -1892,6 +1900,23 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
                 let ptr = self.b.load(addr, LoadKind::I64);
                 return self.b.binop_imm(BinOp::Ne, ptr, 0);
+            }
+            if self.m.typed.types.is_aggregate(uf_raw) {
+                let addr = self.emit_aggregate_addr(sub);
+                if self.terminated {
+                    return 0;
+                }
+                let sz = self.m.typed.types.size_of(uf_raw) as i64;
+                if sz == 0 {
+                    return self.b.imm(0);
+                }
+                let mut acc = self.b.load(addr, LoadKind::U8);
+                for off in 1..sz {
+                    let p = self.b.binop_imm(BinOp::Add, addr, off);
+                    let b = self.b.load(p, LoadKind::U8);
+                    acc = self.b.binop(BinOp::Or, acc, b);
+                }
+                return self.b.binop_imm(BinOp::Ne, acc, 0);
             }
         }
         if self.m.typed.types.is_int128(from) {

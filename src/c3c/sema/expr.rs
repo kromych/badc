@@ -196,6 +196,16 @@ impl Analyzer {
                     }
                 });
                 let l = self.check_expr(lhs, l_expected);
+                if !self.types.is_optional(l.ty) {
+                    self.err(
+                        span,
+                        format!(
+                            "`??` requires an optional left-hand side, got `{}`",
+                            self.types.type_name(l.ty)
+                        ),
+                    );
+                    return l;
+                }
                 let inner = self.types.unwrap_optional(l.ty);
                 if inner == TypeId::VOID && matches!(l.kind, TypedExprKind::OptionalErr(_)) {
                     // Always-failing fault expression (`BAD~ ?? 5`, `get_fault()~ ?? 5`): evaluate LHS for side effects, yield RHS.
@@ -1612,6 +1622,20 @@ impl Analyzer {
                     return op_call;
                 }
                 let ty = e.ty;
+                let u = self.types.underlying_repr(ty);
+                let ok_bitnot = self.types.is_int(u)
+                    || self.types.is_bool(u)
+                    || matches!(self.types.get(u).kind, TypeKind::Bitstruct(_))
+                    || self.types.vector_info(u).is_some_and(|(ve, _)| {
+                        let vu = self.types.underlying_repr(ve);
+                        self.types.is_int(vu) || self.types.is_bool(vu)
+                    });
+                if !ok_bitnot {
+                    self.err(
+                        span,
+                        format!("cannot apply `~` to `{}`", self.types.type_name(ty)),
+                    );
+                }
                 TypedExpr {
                     kind: TypedExprKind::Unary {
                         op: TypedUnaryOp::BitNot,
@@ -1767,7 +1791,10 @@ impl Analyzer {
                         .operators
                         .contains_key(&(l_unwrapped, OperatorKind::Eq)))
         });
-        let r_expected = if has_custom_op && !matches!(rhs.kind, ExprKind::InitList(_)) {
+        let rhs_infer_from_l = matches!(rhs.kind, ExprKind::InitList(_))
+            || (matches!(rhs.kind, ExprKind::StringLit(_))
+                && (self.types.is_ptr(l_unwrapped) || self.types.is_slice(l_unwrapped)));
+        let r_expected = if has_custom_op && !rhs_infer_from_l {
             None
         } else {
             Some(l_unwrapped)
@@ -5427,6 +5454,19 @@ impl Analyzer {
             };
         }
 
+        if self.in_defined_probe {
+            if let Some((fid, _)) = self.find_method_for_type(oty, name) {
+                return self.fn_ref_expr(fid, span);
+            }
+            if self.has_macro_method_for_type(oty, name) {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: TypeId::INT,
+                    span,
+                };
+            }
+        }
+
         self.err(
             span,
             format!("no field `{name}` on `{}`", self.types.type_name(oty)),
@@ -8415,12 +8455,52 @@ impl Analyzer {
                 }
             });
         }
+        if !self.is_addrable_lvalue(&e) {
+            self.err(span, "cannot take address of non-lvalue expression");
+        }
         let pty = self.types.make_ptr(e.ty);
         TypedExpr {
             kind: TypedExprKind::AddrOf(Box::new(e)),
             ty: pty,
             span,
         }
+    }
+
+    fn is_addrable_lvalue(&self, e: &TypedExpr) -> bool {
+        match &e.kind {
+            TypedExprKind::Local(_)
+            | TypedExprKind::Global(_)
+            | TypedExprKind::Deref(_)
+            | TypedExprKind::Index { .. }
+            | TypedExprKind::StructLit { .. }
+            | TypedExprKind::ArrayLit(_) => true,
+            TypedExprKind::Field { base, .. } | TypedExprKind::OptionalVal(base) => {
+                self.is_addrable_lvalue(base)
+            }
+            TypedExprKind::BlockExpr { value: Some(v), .. } => self.is_addrable_lvalue(v),
+            _ => false,
+        }
+    }
+
+    fn has_macro_method_for_type(&mut self, oty: TypeId, name: &str) -> bool {
+        let mut cands = alloc::vec![oty];
+        let u = self.types.unwrap_distinct(oty);
+        if u != oty {
+            cands.push(u);
+        }
+        if let Some((ve, _)) = self.types.vector_info(u) {
+            cands.push(self.types.make_vector(ve, 0));
+        }
+        for (_, anc) in self.types.inline_ancestors(oty) {
+            cands.push(anc);
+            let ua = self.types.unwrap_distinct(anc);
+            if ua != anc {
+                cands.push(ua);
+            }
+        }
+        cands
+            .into_iter()
+            .any(|t| self.macro_methods.contains_key(&(t, String::from(name))))
     }
 
     fn unwrap_inline_for_operator(

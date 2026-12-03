@@ -259,6 +259,8 @@ pub(crate) struct Analyzer {
     /// True while checking a global or static-local initializer (so temporary storage
     /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
     pub(crate) in_global_init: bool,
+    /// True while speculatively checking `$defined(...)` (allows method-name probes like `x.popcount`).
+    pub(crate) in_defined_probe: bool,
     /// Function-local checking state.
     pub(crate) cur_fn_name: String,
     pub(crate) cur_fn_ret: TypeId,
@@ -394,6 +396,7 @@ impl Analyzer {
             cur_unit_idx: 0,
             macro_call_site: None,
             in_global_init: false,
+            in_defined_probe: false,
             cur_fn_name: String::new(),
             cur_fn_ret: TypeId::VOID,
             cur_fn_ensures: Vec::new(),
@@ -2023,6 +2026,7 @@ impl Analyzer {
                                 (String::from(mname), vis, self.cur_unit_idx),
                             );
                         }
+                        self.try_register_macro_operator_fn(mname, &m, &sec.attrs);
                         self.macro_methods.insert(
                             (rtid, m.name.clone()),
                             (String::from(mname), self.cur_unit_idx, m),
@@ -2107,6 +2111,86 @@ impl Analyzer {
                 _ => {}
             }
         }
+    }
+
+    fn try_register_macro_operator_fn(
+        &mut self,
+        mname: &str,
+        m: &MacroDecl,
+        sec_attrs: &[Attribute],
+    ) {
+        let Some(ref recv_ty) = m.receiver_type else {
+            return;
+        };
+        let has_op_attr = m
+            .attrs
+            .iter()
+            .any(|a| matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r"));
+        if !has_op_attr || m.body_param.is_some() || m.is_variadic {
+            return;
+        }
+        let mut fn_params = Vec::with_capacity(m.params.len());
+        for (pi, mp) in m.params.iter().enumerate() {
+            if !matches!(
+                mp.kind,
+                super::ast::MacroParamKind::Normal | super::ast::MacroParamKind::Ref
+            ) || mp.is_vararg_typed
+            {
+                return;
+            }
+            let is_ref = matches!(mp.kind, super::ast::MacroParamKind::Ref);
+            let pty = if let Some(ref t) = mp.ty {
+                Some(t.clone())
+            } else if pi == 0 && mp.name == "self" {
+                None
+            } else {
+                // Untyped non-self param cannot be lowered to a monomorphic fn without knowing its type.
+                return;
+            };
+            fn_params.push(super::ast::Param {
+                ty: pty,
+                name: Some(mp.name.clone()),
+                is_ref,
+                is_vararg_typed: false,
+                default: mp.default.clone(),
+                span: mp.span,
+            });
+        }
+        let ret = if let Some(ref rt) = m.ret {
+            rt.clone()
+        } else {
+            let is_eq = m.attrs.iter().any(|a| {
+                matches!(a.name.as_str(), "operator" | "operator_s" | "operator_r")
+                    && a.args.first().is_some_and(|e| {
+                        matches!(
+                            &e.kind,
+                            super::ast::ExprKind::StringLit(b) if b == b"==" || b == b"!="
+                        )
+                    })
+            });
+            if is_eq {
+                TypeExpr {
+                    kind: super::ast::TypeExprKind::Prim(super::ast::PrimType::Bool),
+                    span: m.span,
+                }
+            } else {
+                return;
+            }
+        };
+        let synth = FnDecl {
+            name: format!("__macop_{}", m.name),
+            receiver_type: Some(recv_ty.clone()),
+            generic_params: Vec::new(),
+            ret,
+            params: fn_params,
+            is_variadic: false,
+            is_extern: false,
+            attrs: m.attrs.clone(),
+            contracts: Vec::new(),
+            body: Some(m.body.clone()),
+            span: m.span,
+        };
+        self.register_fn_sig(mname, synth, sec_attrs);
     }
 
     fn register_fn_sig(&mut self, mname: &str, f: FnDecl, sec_attrs: &[Attribute]) {

@@ -772,7 +772,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                             self.b.store_local(pslot, pv, sk);
                             let sa = self.b.local_addr(sslot);
                             let pa = self.b.local_addr(pslot);
-                            self.emit_eq_overload_call(fid, sa, pa)
+                            self.emit_eq_overload_call(fid, sa, pa, sty)
                         } else if self.m.typed.types.type_name(sty) == "ZString" {
                             let bidx = self.m.ensure_named_libc_binding(
                                 "strcmp",

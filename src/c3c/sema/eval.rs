@@ -1068,7 +1068,10 @@ impl Analyzer {
         if self.scopes.is_empty() {
             self.scopes.push(alloc::collections::BTreeMap::new());
         }
+        let prev_defined = self.in_defined_probe;
+        self.in_defined_probe = true;
         let _ = self.check_expr(expr, None);
+        self.in_defined_probe = prev_defined;
         let ok = self.errors.len() == err_mark;
 
         self.errors.truncate(err_mark);

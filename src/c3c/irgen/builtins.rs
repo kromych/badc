@@ -281,22 +281,8 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.imm(0)
             }
             C3Builtin::FrameAddress => self.b.intrinsic(Intrinsic::FrameAddress as i64, Vec::new()),
-            C3Builtin::GetRoundingMode => {
-                let bidx = self
-                    .m
-                    .ensure_named_libc_binding("fegetround", &[], TypeId::INT, false);
-                self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false)
-            }
-            C3Builtin::SetRoundingMode => {
-                let bidx = self.m.ensure_named_libc_binding(
-                    "fesetround",
-                    &[TypeId::INT],
-                    TypeId::INT,
-                    false,
-                );
-                self.b
-                    .call_ext(bidx, alloc::vec![vals[0]], FpMask::EMPTY, false)
-            }
+            C3Builtin::GetRoundingMode => self.emit_get_rounding_mode(),
+            C3Builtin::SetRoundingMode => self.emit_set_rounding_mode(vals[0]),
         }
     }
 
@@ -798,6 +784,137 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let comb = self.b.binop(BinOp::Or, mag, sign);
             self.b.store_local(s1, comb, StoreKind::I64);
             self.b.load_local(s1, LoadKind::F64)
+        }
+    }
+
+    fn target_fe_rounding_consts(&self) -> (i64, i64, i64, i64) {
+        use crate::c5::Target;
+        // (FE_TOWARDZERO, FE_TONEAREST, FE_UPWARD, FE_DOWNWARD)
+        match self.m.target {
+            Target::MacOSAarch64 | Target::LinuxAarch64 => {
+                (0x00c0_0000, 0x0000_0000, 0x0040_0000, 0x0080_0000)
+            }
+            Target::WindowsX64 => (0x0300, 0x0000, 0x0200, 0x0100),
+            _ => (0x0c00, 0x0000, 0x0800, 0x0400),
+        }
+    }
+
+    fn emit_get_rounding_mode(&mut self) -> ValueId {
+        let bidx = self
+            .m
+            .ensure_named_libc_binding("fegetround", &[], TypeId::INT, false);
+        let raw = self.b.call_ext(bidx, Vec::new(), FpMask::EMPTY, false);
+        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let mut res = self.b.imm(-1);
+        for (fe_code, c3_code) in [(fe_down, 3i64), (fe_up, 2), (fe_near, 1), (fe_zero, 0)] {
+            let eq = self.b.binop_imm(BinOp::Eq, raw, fe_code);
+            let cv = self.b.imm(c3_code);
+            res = self.emit_select_val(eq, cv, res, TypeId::INT);
+        }
+        res
+    }
+
+    fn emit_set_rounding_mode(&mut self, mode: ValueId) -> ValueId {
+        let (fe_zero, fe_near, fe_up, fe_down) = self.target_fe_rounding_consts();
+        let mut fe = self.b.imm(fe_near);
+        for (c3_code, fe_code) in [(0i64, fe_zero), (1, fe_near), (2, fe_up), (3, fe_down)] {
+            let eq = self.b.binop_imm(BinOp::Eq, mode, c3_code);
+            let fv = self.b.imm(fe_code);
+            fe = self.emit_select_val(eq, fv, fe, TypeId::INT);
+        }
+        let bidx =
+            self.m
+                .ensure_named_libc_binding("fesetround", &[TypeId::INT], TypeId::INT, false);
+        self.b.call_ext(bidx, alloc::vec![fe], FpMask::EMPTY, false)
+    }
+
+    pub(crate) fn emit_i128_builtin(
+        &mut self,
+        kind: C3Builtin,
+        args: &[TypedExpr],
+        res_ty: TypeId,
+        dst: ValueId,
+    ) {
+        if self.terminated || args.is_empty() {
+            return;
+        }
+        let a_addr = self.emit_aggregate_addr(&args[0]);
+        if self.terminated {
+            return;
+        }
+        let (lo, hi) = self.load_i128_addr(a_addr);
+        let zero = self.b.imm(0);
+        match kind {
+            C3Builtin::Clz => {
+                let hi_nz = self.b.binop_imm(BinOp::Ne, hi, 0);
+                let hi_clz = self.b.bit_count(BitCountOp::Clz, hi, 8);
+                let lo_clz = self.b.bit_count(BitCountOp::Clz, lo, 8);
+                let lo_plus = self.b.binop_imm(BinOp::Add, lo_clz, 64);
+                let cnt = self.emit_select_val(hi_nz, hi_clz, lo_plus, TypeId::ULONG);
+                self.store_i128(dst, cnt, zero);
+            }
+            C3Builtin::Ctz => {
+                let lo_nz = self.b.binop_imm(BinOp::Ne, lo, 0);
+                let lo_ctz = self.b.bit_count(BitCountOp::Ctz, lo, 8);
+                let hi_ctz = self.b.bit_count(BitCountOp::Ctz, hi, 8);
+                let hi_plus = self.b.binop_imm(BinOp::Add, hi_ctz, 64);
+                let cnt = self.emit_select_val(lo_nz, lo_ctz, hi_plus, TypeId::ULONG);
+                self.store_i128(dst, cnt, zero);
+            }
+            C3Builtin::Popcount => {
+                let lo_p = self.b.bit_count(BitCountOp::Popcount, lo, 8);
+                let hi_p = self.b.bit_count(BitCountOp::Popcount, hi, 8);
+                let cnt = self.b.binop(BinOp::Add, lo_p, hi_p);
+                self.store_i128(dst, cnt, zero);
+            }
+            C3Builtin::Bswap => {
+                let new_lo = self.b.bswap(hi, 8);
+                let new_hi = self.b.bswap(lo, 8);
+                self.store_i128(dst, new_lo, new_hi);
+            }
+            C3Builtin::Bitreverse => {
+                let new_lo = self.emit_bitreverse(hi, TypeId::ULONG);
+                let new_hi = self.emit_bitreverse(lo, TypeId::ULONG);
+                self.store_i128(dst, new_lo, new_hi);
+            }
+            C3Builtin::Abs => {
+                let signed = self.m.typed.types.int_info(res_ty).is_some_and(|(_, s)| s);
+                if signed {
+                    let is_neg = self.b.binop(BinOp::Lt, hi, zero);
+                    let (nlo, nhi) = self.emit_i128_binop_pair(
+                        crate::c3c::ast::BinaryOp::Sub,
+                        zero,
+                        zero,
+                        lo,
+                        hi,
+                        res_ty,
+                    );
+                    let rlo = self.emit_select_val(is_neg, nlo, lo, TypeId::ULONG);
+                    let rhi = self.emit_select_val(is_neg, nhi, hi, TypeId::ULONG);
+                    self.store_i128(dst, rlo, rhi);
+                } else {
+                    self.store_i128(dst, lo, hi);
+                }
+            }
+            C3Builtin::Min | C3Builtin::Max if args.len() >= 2 => {
+                let b_addr = self.emit_aggregate_addr(&args[1]);
+                if self.terminated {
+                    return;
+                }
+                let cmp_op = if kind == C3Builtin::Min {
+                    crate::c3c::ast::BinaryOp::Lt
+                } else {
+                    crate::c3c::ast::BinaryOp::Gt
+                };
+                let (blo, bhi) = self.load_i128_addr(b_addr);
+                let take_a = self.emit_i128_cmp_addrs(cmp_op, a_addr, b_addr, res_ty);
+                let rlo = self.emit_select_val(take_a, lo, blo, TypeId::ULONG);
+                let rhi = self.emit_select_val(take_a, hi, bhi, TypeId::ULONG);
+                self.store_i128(dst, rlo, rhi);
+            }
+            _ => {
+                self.store_i128(dst, zero, zero);
+            }
         }
     }
 }

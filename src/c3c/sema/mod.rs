@@ -177,11 +177,12 @@ pub(crate) struct GenericItemTemplate {
     pub methods: Vec<(usize, TopDecl)>,
 }
 
-/// Compile-time configuration for semantic analysis (`$feature` flags and `$embed` payloads).
+/// Compile-time configuration for semantic analysis (`$feature` flags, `$embed` payloads, and line maps).
 #[derive(Debug, Clone, Default)]
 pub struct SemaConfig {
     pub features: BTreeSet<String>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
+    pub unit_line_maps: Vec<super::span::LineMap>,
 }
 
 /// Analyze one or more parsed C3 source units into a typed HIR program.
@@ -248,9 +249,13 @@ pub(crate) struct Analyzer {
     pub(crate) generic_const_env: BTreeMap<String, ConstVal>,
     /// Current module and source unit being analyzed.
     pub(crate) unit_files: Vec<String>,
+    pub(crate) unit_line_maps: Vec<super::span::LineMap>,
     pub(crate) unit_external_only: Vec<bool>,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
+    /// Outermost macro call-site `(span, caller_module, caller_unit_idx)` so `$$LINE`/`$$FILE`/`$$MODULE`
+    /// expand to the caller's location even through nested macro calls.
+    pub(crate) macro_call_site: Option<(Span, String, usize)>,
     /// True while checking a global or static-local initializer (so temporary storage
     /// for `&&expr` and slice literals lives in static `.data` instead of a stack frame).
     pub(crate) in_global_init: bool,
@@ -352,9 +357,11 @@ impl Analyzer {
             generic_type_env: BTreeMap::new(),
             generic_const_env: BTreeMap::new(),
             unit_files: Vec::new(),
+            unit_line_maps: cfg.unit_line_maps.clone(),
             unit_external_only: Vec::new(),
             cur_mod: String::new(),
             cur_unit_idx: 0,
+            macro_call_site: None,
             in_global_init: false,
             cur_fn_name: String::new(),
             cur_fn_ret: TypeId::VOID,
@@ -1644,7 +1651,15 @@ impl Analyzer {
         for (mname, uidx, c) in rem_consts {
             self.cur_mod = mname.clone();
             self.cur_unit_idx = uidx;
-            let cty = c.ty.as_ref().map(|t| self.resolve_type(t));
+            let cty = c.ty.as_ref().map(|t| {
+                if let super::ast::TypeExprKind::InferredArray(ref elem_te) = t.kind {
+                    let elem_ty = self.resolve_type(elem_te);
+                    let len = self.infer_init_array_len(&c.value);
+                    self.types.make_array(elem_ty, len)
+                } else {
+                    self.resolve_type(t)
+                }
+            });
             let is_agg_init = cty.is_some()
                 && matches!(
                     c.value.kind,
@@ -2191,10 +2206,7 @@ impl Analyzer {
                     if let Some(scrut) = expr {
                         if let Some(sv) = self.eval_const_expr(scrut) {
                             for (pats, body) in cases {
-                                if pats.iter().any(|p| {
-                                    self.eval_const_expr(p)
-                                        .is_some_and(|pv| const_val_eq(&pv, &sv))
-                                }) {
+                                if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
                                     chosen = Some(body);
                                     break;
                                 }
@@ -2202,9 +2214,7 @@ impl Analyzer {
                         }
                     } else {
                         for (pats, body) in cases {
-                            if pats.iter().any(|p| {
-                                self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v))
-                            }) {
+                            if pats.iter().any(|p| self.ct_case_is_truthy(p)) {
                                 chosen = Some(body);
                                 break;
                             }
@@ -2249,10 +2259,7 @@ impl Analyzer {
                     if let Some(scrut) = expr {
                         if let Some(sv) = self.eval_const_expr(scrut) {
                             for (pats, body) in cases {
-                                if pats.iter().any(|p| {
-                                    self.eval_const_expr(p)
-                                        .is_some_and(|pv| const_val_eq(&pv, &sv))
-                                }) {
+                                if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
                                     chosen = Some(body);
                                     break;
                                 }
@@ -2260,9 +2267,7 @@ impl Analyzer {
                         }
                     } else {
                         for (pats, body) in cases {
-                            if pats.iter().any(|p| {
-                                self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v))
-                            }) {
+                            if pats.iter().any(|p| self.ct_case_is_truthy(p)) {
                                 chosen = Some(body);
                                 break;
                             }
@@ -2635,7 +2640,10 @@ impl Analyzer {
         match &init.kind {
             super::ast::ExprKind::InitList(elems) => self.infer_init_elems_len(elems),
             super::ast::ExprKind::TypedInit { elems, .. } => self.infer_init_elems_len(elems),
-            super::ast::ExprKind::StringLit(bytes) => bytes.len() as u64,
+            super::ast::ExprKind::StringLit(bytes) | super::ast::ExprKind::BytesLit(bytes) => {
+                bytes.len() as u64
+            }
+            super::ast::ExprKind::Cast { expr, .. } => self.infer_init_array_len(expr),
             _ => 0,
         }
     }

@@ -59,16 +59,40 @@ impl Analyzer {
             "LLVM_VERSION" => return Some(ConstVal::Int(19)),
             "LANGUAGE_DEV_VERSION" => return Some(ConstVal::Int(8)),
             "JMP_BUF_SIZE" => return Some(ConstVal::Int(64)),
-            "LINE" => return Some(ConstVal::Int(i128::from(span.start.max(1)))),
+            "LINE" => {
+                let (sp, uidx) = self
+                    .macro_call_site
+                    .as_ref()
+                    .map(|(s, _, u)| (*s, *u))
+                    .unwrap_or((span, self.cur_unit_idx));
+                let line = self
+                    .unit_line_maps
+                    .get(uidx)
+                    .map(|m| m.line_col(sp.start).line)
+                    .unwrap_or_else(|| sp.start.max(1));
+                return Some(ConstVal::Int(i128::from(line)));
+            }
             "FILE" => {
+                let uidx = self
+                    .macro_call_site
+                    .as_ref()
+                    .map(|(_, _, u)| *u)
+                    .unwrap_or(self.cur_unit_idx);
                 let f = self
                     .unit_files
-                    .get(self.cur_unit_idx)
+                    .get(uidx)
                     .cloned()
                     .unwrap_or_else(|| String::from("<input>"));
                 return Some(ConstVal::String(f.into_bytes()));
             }
-            "MODULE" => return Some(ConstVal::String(self.cur_mod.as_bytes().to_vec())),
+            "MODULE" => {
+                let m = self
+                    .macro_call_site
+                    .as_ref()
+                    .map(|(_, m, _)| m.as_str())
+                    .unwrap_or(self.cur_mod.as_str());
+                return Some(ConstVal::String(m.as_bytes().to_vec()));
+            }
             "FUNC" => return Some(ConstVal::String(self.cur_fn_name.as_bytes().to_vec())),
             "TIME" => return Some(ConstVal::String(b"00:00:00".to_vec())),
             "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),

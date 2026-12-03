@@ -1046,16 +1046,35 @@ impl Parser {
                 let mut exprs = Vec::new();
                 while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                     if self.looks_like_typed_var_bind() {
-                        let _ty = self.parse_type();
+                        let ty = self.parse_type();
                         let (vname, vsp) = self.expect_any_ident("variable name");
-                        if self.eat(&TokenKind::Eq) {
-                            exprs.push(self.parse_expr());
+                        let init = if self.eat(&TokenKind::Eq) {
+                            Some(self.parse_expr())
                         } else {
-                            exprs.push(Expr {
-                                kind: ExprKind::Ident(vname),
-                                span: vsp,
-                            });
-                        }
+                            None
+                        };
+                        let end_sp = init.as_ref().map(|e| e.span).unwrap_or(vsp);
+                        let vd_span = ty.span.merge(end_sp);
+                        exprs.push(Expr {
+                            kind: ExprKind::StmtExpr(alloc::vec![crate::c3c::ast::Stmt {
+                                kind: crate::c3c::ast::StmtKind::VarDecl(
+                                    crate::c3c::ast::VarDecl {
+                                        ty: Some(ty),
+                                        name: vname,
+                                        init,
+                                        is_const: false,
+                                        is_static: false,
+                                        is_tlocal: false,
+                                        is_extern: false,
+                                        no_init: false,
+                                        attrs: Vec::new(),
+                                        span: vd_span,
+                                    }
+                                ),
+                                span: vd_span,
+                            }]),
+                            span: vd_span,
+                        });
                     } else {
                         exprs.push(self.parse_expr());
                     }

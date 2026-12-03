@@ -564,10 +564,7 @@ impl Analyzer {
                 if let Some(scrut) = expr {
                     if let Some(sv) = self.eval_const_expr(scrut) {
                         for (pats, stmts) in cases {
-                            if pats.iter().any(|p| {
-                                self.eval_const_expr(p)
-                                    .is_some_and(|pv| super::const_val_eq(&pv, &sv))
-                            }) {
+                            if pats.iter().any(|p| self.ct_case_matches(p, &sv)) {
                                 chosen = Some(stmts);
                                 break;
                             }
@@ -575,10 +572,7 @@ impl Analyzer {
                     }
                 } else {
                     for (pats, stmts) in cases {
-                        if pats
-                            .iter()
-                            .any(|p| self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v)))
-                        {
+                        if pats.iter().any(|p| self.ct_case_is_truthy(p)) {
                             chosen = Some(stmts);
                             break;
                         }

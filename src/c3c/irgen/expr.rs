@@ -350,6 +350,17 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.store(laddr, len, StoreKind::I64);
             }
             TypedExprKind::Const(ConstVal::Bytes(bytes)) | TypedExprKind::BytesLit(bytes) => {
+                if let Some(elem_ty) = self.m.typed.types.slice_elem(ty) {
+                    let esz = self.m.typed.types.size_of(elem_ty).max(1) as usize;
+                    let elem_al = self.m.typed.types.align_of(elem_ty).max(1) as usize;
+                    let off = self.m.alloc_data(bytes, elem_al, true);
+                    let ptr = self.b.imm_data(off);
+                    let len = self.b.imm((bytes.len() / esz) as i64);
+                    self.b.store(dst, ptr, StoreKind::I64);
+                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                    self.b.store(laddr, len, StoreKind::I64);
+                    return;
+                }
                 let off = self.m.intern_bytes(bytes, false);
                 let src = self.b.imm_data(off);
                 let copy_len = (bytes.len() as i64).min(sz);

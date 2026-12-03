@@ -353,6 +353,7 @@ fn Type List.pop(&self) {
     return self.entries[self.size];
 }
 
+fn Type* List.get_ref(&self, usz idx) @operator(&[]) => &self.entries[idx];
 fn Type List.get(&self, usz idx) @operator([]) => self.entries[idx];
 fn void List.set(&self, usz idx, Type elem) @operator([]=) { self.entries[idx] = elem; }
 fn usz List.len(&self) @operator(len) => self.size;

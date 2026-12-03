@@ -178,8 +178,31 @@ impl Analyzer {
                 }
             }
             ExprKind::OptionalOr { lhs, rhs } => {
-                let l = self.check_expr(lhs, None);
+                let l_expected = expected.map(|t| {
+                    if self.types.is_optional(t) {
+                        t
+                    } else {
+                        self.types.make_optional(t)
+                    }
+                });
+                let l = self.check_expr(lhs, l_expected);
                 let inner = self.types.unwrap_optional(l.ty);
+                if inner == TypeId::VOID {
+                    // Always-failing fault expression (`BAD~ ?? 5`, `get_fault()~ ?? 5`): evaluate LHS for side effects, yield RHS.
+                    let r = self.check_expr(rhs, expected);
+                    let rty = r.ty;
+                    return TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: alloc::vec![TypedStmt {
+                                kind: TypedStmtKind::Expr(l),
+                                span,
+                            }],
+                            value: Some(Box::new(r)),
+                        },
+                        ty: rty,
+                        span,
+                    };
+                }
                 let r = self.check_expr(rhs, Some(inner));
                 let r = self.coerce_expr(r, inner);
                 TypedExpr {
@@ -242,7 +265,14 @@ impl Analyzer {
                 }
             }
             ExprKind::Cast { ty, expr: sub } => {
-                let to = self.resolve_type(ty);
+                let to = if let crate::c3c::ast::TypeExprKind::InferredArray(ref elem_te) = ty.kind
+                {
+                    let elem_ty = self.resolve_type(elem_te);
+                    let len = self.infer_init_array_len(sub);
+                    self.types.make_array(elem_ty, len)
+                } else {
+                    self.resolve_type(ty)
+                };
                 let inner = self.check_expr(sub, Some(to));
                 self.lower_explicit_cast(inner, to, span)
             }
@@ -540,15 +570,51 @@ impl Analyzer {
                 span,
             };
         }
-        // `(char*)string_lit` -> CStringLit
-        if self.types.is_ptr(to)
-            && let TypedExprKind::StringLit(bytes) = inner.kind
+        // `(char*)string_lit` -> CStringLit; `(char[N])string_lit` -> zero-padded BytesLit.
+        if let TypedExprKind::StringLit(ref bytes) = inner.kind {
+            if self.types.is_ptr(to) {
+                return TypedExpr {
+                    kind: TypedExprKind::CStringLit(bytes.clone()),
+                    ty: to,
+                    span,
+                };
+            }
+            if let Some((arr_elem, arr_len)) = self.types.array_info(to)
+                && self
+                    .types
+                    .int_info(arr_elem)
+                    .is_some_and(|(bits, _)| bits == 8)
+                && (bytes.len() as u64) <= arr_len
+            {
+                let mut padded = bytes.clone();
+                padded.resize(arr_len as usize, 0);
+                return TypedExpr {
+                    kind: TypedExprKind::BytesLit(padded),
+                    ty: to,
+                    span,
+                };
+            }
+        }
+        // Reject invalid slice -> scalar int/float casts (`(int)"12"`).
+        if self.types.is_slice(inner.ty)
+            && to != TypeId::VOID
+            && !self.types.is_bool(to)
+            && !self.types.is_ptr(to)
+            && !self.types.is_slice(to)
+            && self.types.array_info(to).is_none()
+            && !self.types.is_vector(to)
+            && !self.types.is_interface(to)
+            && to != TypeId::ANY
         {
-            return TypedExpr {
-                kind: TypedExprKind::CStringLit(bytes),
-                ty: to,
+            self.err(
                 span,
-            };
+                format!(
+                    "cannot cast `{}` to `{}`",
+                    self.types.type_name(inner.ty),
+                    self.types.type_name(to)
+                ),
+            );
+            return inner;
         }
         // Reject invalid scalar -> aggregate casts cleanly instead of hitting IRgen recursion.
         if self.types.is_aggregate(to)
@@ -947,11 +1013,39 @@ impl Analyzer {
         if let Some((owner, (ty, cv))) = self.lookup_const_in_scope_with_mod(name) {
             self.check_visibility(&owner, name, span);
             if let ConstVal::String(bytes) = cv {
+                if self.types.is_ptr(ty) {
+                    return TypedExpr {
+                        kind: TypedExprKind::CStringLit(bytes),
+                        ty,
+                        span,
+                    };
+                }
                 return TypedExpr {
                     kind: TypedExprKind::StringLit(bytes),
                     ty,
                     span,
                 };
+            }
+            if let ConstVal::List(ref items) = cv
+                && let Some(elem_ty) = self.types.slice_elem(ty)
+            {
+                let mut packed = Vec::new();
+                let mut ok = true;
+                for item in items {
+                    if let Some(b) = self.serialize_const_bytes(item, elem_ty) {
+                        packed.extend_from_slice(&b);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Bytes(packed)),
+                        ty,
+                        span,
+                    };
+                }
             }
             return TypedExpr {
                 kind: TypedExprKind::Const(cv),
@@ -1378,6 +1472,104 @@ impl Analyzer {
                     }
                 }
                 let e = self.check_expr(sub, None);
+                if let TypedExprKind::VectorSwizzle {
+                    ref base,
+                    ref lanes,
+                } = e.kind
+                {
+                    if !self.is_mutable_lvalue(base) {
+                        self.err(span, "cannot increment/decrement non-lvalue vector swizzle");
+                    }
+                    let swiz_ty = e.ty;
+                    let elem_ty = self
+                        .types
+                        .vector_info(swiz_ty)
+                        .map(|(et, _)| et)
+                        .unwrap_or(TypeId::INT);
+                    let (mut setup, base_once) = self.stabilize_lvalue((**base).clone(), span);
+                    let cur = TypedExpr {
+                        kind: TypedExprKind::VectorSwizzle {
+                            base: Box::new(base_once.clone()),
+                            lanes: lanes.clone(),
+                        },
+                        ty: swiz_ty,
+                        span,
+                    };
+                    let old_lid = self.alloc_local(String::from("__sw_old"), swiz_ty, false);
+                    setup.push(TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: old_lid,
+                            init: Some(cur),
+                            zero_init: false,
+                        },
+                        span,
+                    });
+                    let old_ref = TypedExpr {
+                        kind: TypedExprKind::Local(old_lid),
+                        ty: swiz_ty,
+                        span,
+                    };
+                    let step_scalar = TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(1)),
+                        ty: TypeId::INT,
+                        span,
+                    };
+                    let step_coerced = self.coerce_expr(step_scalar, elem_ty);
+                    let step_vec = TypedExpr {
+                        kind: TypedExprKind::VectorSplat(Box::new(step_coerced)),
+                        ty: swiz_ty,
+                        span,
+                    };
+                    let bin_op = if delta > 0 {
+                        BinaryOp::Add
+                    } else {
+                        BinaryOp::Sub
+                    };
+                    let updated = TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: bin_op,
+                            lhs: Box::new(old_ref.clone()),
+                            rhs: Box::new(step_vec),
+                        },
+                        ty: swiz_ty,
+                        span,
+                    };
+                    let new_lid = self.alloc_local(String::from("__sw_new"), swiz_ty, false);
+                    setup.push(TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: new_lid,
+                            init: Some(updated),
+                            zero_init: false,
+                        },
+                        span,
+                    });
+                    let new_ref = TypedExpr {
+                        kind: TypedExprKind::Local(new_lid),
+                        ty: swiz_ty,
+                        span,
+                    };
+                    let write_back = TypedExpr {
+                        kind: TypedExprKind::VectorSwizzleAssign {
+                            base: Box::new(base_once),
+                            lanes: lanes.clone(),
+                            rhs: Box::new(new_ref.clone()),
+                        },
+                        ty: swiz_ty,
+                        span,
+                    };
+                    setup.push(TypedStmt {
+                        kind: TypedStmtKind::Expr(write_back),
+                        span,
+                    });
+                    return TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: setup,
+                            value: Some(Box::new(if is_post { old_ref } else { new_ref })),
+                        },
+                        ty: swiz_ty,
+                        span,
+                    };
+                }
                 let ty = e.ty;
                 TypedExpr {
                     kind: TypedExprKind::IncDec {
@@ -1425,6 +1617,31 @@ impl Analyzer {
                 }
             }
             UnaryOp::LogNot => {
+                if let Some((elem_ty, len)) = self.types.vector_info(e.ty) {
+                    let bvec_ty = self.types.make_vector(TypeId::BOOL, len);
+                    let as_bvec = if self.types.is_bool(self.types.underlying_repr(elem_ty)) {
+                        e
+                    } else {
+                        let from = e.ty;
+                        TypedExpr {
+                            kind: TypedExprKind::Cast {
+                                expr: Box::new(e),
+                                from,
+                                to: bvec_ty,
+                            },
+                            ty: bvec_ty,
+                            span,
+                        }
+                    };
+                    return TypedExpr {
+                        kind: TypedExprKind::Unary {
+                            op: TypedUnaryOp::LogNot,
+                            expr: Box::new(as_bvec),
+                        },
+                        ty: bvec_ty,
+                        span,
+                    };
+                }
                 let e = self.coerce_to_bool(e);
                 TypedExpr {
                     kind: TypedExprKind::Unary {
@@ -1963,6 +2180,12 @@ impl Analyzer {
                     self.err(
                         span,
                         format!("duplicate lane in swizzle assignment `.{name}`"),
+                    );
+                }
+                if !self.is_mutable_lvalue(&bobj) {
+                    self.err(
+                        span,
+                        "cannot assign to non-lvalue or constant vector swizzle",
                     );
                 }
                 let swiz_ty = self.types.make_vector(elem_ty, lanes.len() as u64);
@@ -3577,6 +3800,10 @@ impl Analyzer {
                 span,
             };
         }
+        let saved_call_site = self.macro_call_site.clone();
+        if self.macro_call_site.is_none() {
+            self.macro_call_site = Some((span, self.cur_mod.clone(), self.cur_unit_idx));
+        }
         self.macro_depth += 1;
         let caller_scope_depth = self.scopes.len();
         let caller_macro_ret_depth = self.macro_ret_stack.len();
@@ -3864,6 +4091,7 @@ impl Analyzer {
         self.ct_type_env = saved_ct_types;
         self.scopes.pop();
         self.macro_depth -= 1;
+        self.macro_call_site = saved_call_site;
         if lifted_opts.is_empty() {
             return result;
         }
@@ -4785,7 +5013,29 @@ impl Analyzer {
         out
     }
 
+    fn is_mutable_lvalue(&self, e: &TypedExpr) -> bool {
+        match &e.kind {
+            TypedExprKind::Local(lid) => !self.local_const_vals.contains_key(lid),
+            TypedExprKind::Global(gid) => {
+                !self.globals.get(gid.0 as usize).is_some_and(|g| g.is_const)
+            }
+            TypedExprKind::Deref(_) | TypedExprKind::Index { .. } => true,
+            TypedExprKind::Field { base, .. } => self.is_mutable_lvalue(base),
+            TypedExprKind::BlockExpr { value: Some(v), .. } => self.is_mutable_lvalue(v),
+            _ => false,
+        }
+    }
+
     fn check_init_list(&mut self, elems: &[InitElem], target_ty: TypeId, span: Span) -> TypedExpr {
+        if self.types.is_optional(target_ty) {
+            let inner_ty = self.types.unwrap_optional(target_ty);
+            let inner_val = self.check_init_list(elems, inner_ty, span);
+            return TypedExpr {
+                kind: TypedExprKind::OptionalOk(Box::new(inner_val)),
+                ty: target_ty,
+                span,
+            };
+        }
         let expanded = self.expand_vasplat_init_elems(elems);
         let elems = expanded.as_slice();
         let base = self.types.unwrap_distinct(target_ty);

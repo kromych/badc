@@ -2953,3 +2953,98 @@ fn canonical_eval_order_eq_incdec_vec_cast_and_static_temp() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_defined_typefrom_ct_vectors_ranges_and_conversions() {
+    let src = r#"
+    module helper;
+    macro int caller_line() => $$LINE;
+    macro int nested_line() => caller_line();
+    macro String caller_mod() => $$MODULE;
+
+    module app;
+    import helper;
+    import std::collections::list;
+
+    faultdef BAD_E;
+    struct Pt { int x, y; }
+    struct Wrap { inline Pt p; int z; }
+    typedef MyInt = int;
+
+    const Wrap CW = { { 11, 22 }, 33 };
+    const Pt CP = CW;
+    const bool[<2>] CB = { true, false };
+    const uint[<2>] CU = (uint[<2>])CB;
+    const int[<2>] CI = (int[<2>])CB;
+    const int[] SPARSE = { [2] = 7 };
+    const ichar[*] SB = x"ff01";
+
+    macro int classify_range($x) {
+        $switch $x:
+            $case (MyInt)1..(MyInt)5: return 1;
+            $case (MyInt)6..(MyInt)10: return 2;
+            $default: return 3;
+        $endswitch
+    }
+
+    fn Pt? make_pt(bool fail) {
+        if (fail) return BAD_E~;
+        return { 3, 4 };
+    }
+
+    fn int main() {
+        // 1. Speculative `$defined` on var decls, casts, swizzles, and `$Typefrom`
+        if ($defined(int bad = 12.0)) return 1;
+        if (!$defined(int ok = 12)) return 2;
+        if (!$defined(char[3] s = "hi")) return 3;
+        if ($defined((int)"12")) return 4;
+        if (!$defined($Typefrom("Pt")) || $defined($Typefrom("NoSuchType"))) return 5;
+        int[<3>] v;
+        if (!$defined(v.xy = { 1, 2 }) || !$defined(v.xy++)) return 6;
+        v.xy++;
+        if (v != { 1, 1, 0 }) return 7;
+
+        // 2. Typed const vector/byte casts & indexing + sparse `$foreach`
+        $assert CU[0] == uint::max && CU[1] == 0;
+        $assert CI[0] == -1 && CI[1] == 0;
+        $assert SB[0] == -1 && SB[^1] == 1;
+        $assert CP.x == 11 && CP.y == 22;
+        int[3] got;
+        $foreach $i, $val : SPARSE:
+            got[$i] = $val;
+        $endforeach
+        if (got != { 0, 0, 7 }) return 8;
+
+        // 3. `$switch` inclusive range patterns with typedef casts
+        if (classify_range((MyInt)3) != 1 || classify_range((MyInt)9) != 2 || classify_range((MyInt)12) != 3) return 9;
+
+        // 4. `$$LINE` / `$$MODULE` expand to outermost macro caller
+        if (helper::caller_line() != helper::nested_line()) return 10;
+        if (helper::caller_line() != $$LINE) return 11;
+        if (helper::caller_mod() != "app") return 12;
+
+        // 5. Optional `{ ... }` init list, `BAD~ ?? val`, vector `!v`, `T[<N>]` <-> `T[N]`, `List.@operator(&[])`
+        Pt? p_opt = make_pt(false);
+        Pt p = p_opt!!;
+        if (p.x != 3 || p.y != 4) return 13;
+        int fallback = BAD_E~ ?? 42;
+        if (fallback != 42) return 14;
+        int[<2>] iv = { 5, 0 };
+        bool[<2>] bv = !iv;
+        if (bv[0] || !bv[1]) return 15;
+        int[2] arr_from_vec = iv;
+        int[<2>] vec_from_arr = arr_from_vec;
+        if (vec_from_arr != { 5, 0 }) return 16;
+        List{Pt} lst;
+        defer lst.free();
+        lst.push({ 8, 9 });
+        int* px = &lst[0].x;
+        *px = 55;
+        if (lst[0].x != 55) return 17;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

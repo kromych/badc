@@ -1226,9 +1226,11 @@ impl Parser {
                 loop {
                     let e1 = self.parse_expr();
                     if self.eat(&TokenKind::DotDot) {
-                        let _e2 = self.parse_expr();
+                        let e2 = self.parse_expr();
+                        pats.push(crate::c3c::ast::CasePattern::Range(e1, e2));
+                    } else {
+                        pats.push(crate::c3c::ast::CasePattern::Single(e1));
                     }
-                    pats.push(e1);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }

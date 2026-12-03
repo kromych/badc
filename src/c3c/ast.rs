@@ -62,7 +62,7 @@ pub enum TopDecl {
     CtIf(CtIfTop),
     CtSwitch {
         expr: Option<Expr>,
-        cases: Vec<(Vec<Expr>, Vec<TopDecl>)>,
+        cases: Vec<(Vec<CasePattern>, Vec<TopDecl>)>,
         default: Vec<TopDecl>,
         span: Span,
     },
@@ -458,7 +458,7 @@ pub enum StmtKind {
     },
     CtSwitch {
         expr: Option<Expr>,
-        cases: Vec<(Vec<Expr>, Vec<Stmt>)>,
+        cases: Vec<(Vec<CasePattern>, Vec<Stmt>)>,
         default: Vec<Stmt>,
     },
     CtAssert {

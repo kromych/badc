@@ -155,6 +155,7 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
     let sema_cfg = SemaConfig {
         features: opts.features.clone(),
         embedded_files: opts.embedded_files.clone(),
+        unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
     };
     let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
     Ok(lower_to_program(

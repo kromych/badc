@@ -104,14 +104,25 @@ impl Analyzer {
                 TypeId::INT
             }
             TypeExprKind::CtTypefrom(e) => {
-                if let Some(ConstVal::Typeid(raw_id)) = self.eval_const_expr(e) {
-                    if let Some(tid) = self.find_type_by_stable_id(raw_id) {
-                        return tid;
+                match self.eval_const_expr(e) {
+                    Some(ConstVal::Typeid(raw_id)) => {
+                        if let Some(tid) = self.find_type_by_stable_id(raw_id) {
+                            return tid;
+                        }
+                        self.err(te.span, "$typefrom: unknown typeid");
+                        return TypeId::INT;
                     }
-                    self.err(te.span, "$typefrom: unknown typeid");
-                    return TypeId::INT;
+                    Some(ConstVal::String(bytes)) => {
+                        if let Ok(name) = core::str::from_utf8(&bytes) {
+                            return self.resolve_type_by_name(name.trim(), te.span);
+                        }
+                    }
+                    _ => {}
                 }
-                self.err(te.span, "$typefrom requires a compile-time typeid");
+                self.err(
+                    te.span,
+                    "$typefrom requires a compile-time typeid or type name",
+                );
                 TypeId::INT
             }
             TypeExprKind::Named { path, generic_args } => {
@@ -868,22 +879,107 @@ impl Analyzer {
             };
         }
 
-        // String literal -> ZString / char* / void* or `typedef String = inline char[]`.
-        if let TypedExprKind::StringLit(ref bytes) = expr.kind {
-            if self.types.is_ptr(target_ty) {
+        // String/bytes literal -> ZString / char* / void*, `typedef String = inline char[]`, or `char[N]` / `ichar[N]`.
+        if let TypedExprKind::StringLit(ref bytes) | TypedExprKind::BytesLit(ref bytes) = expr.kind
+        {
+            if matches!(expr.kind, TypedExprKind::StringLit(_)) && self.types.is_ptr(target_ty) {
                 return TypedExpr {
                     kind: TypedExprKind::CStringLit(bytes.clone()),
                     ty: target_ty,
                     span,
                 };
             }
-            if self.types.unwrap_distinct(target_ty) == TypeId::STRING {
+            if matches!(expr.kind, TypedExprKind::StringLit(_))
+                && self.types.unwrap_distinct(target_ty) == TypeId::STRING
+            {
                 return TypedExpr {
                     kind: TypedExprKind::StringLit(bytes.clone()),
                     ty: target_ty,
                     span,
                 };
             }
+            if let Some((arr_elem, arr_len)) = self.types.array_info(target_ty)
+                && self
+                    .types
+                    .int_info(arr_elem)
+                    .is_some_and(|(bits, _)| bits == 8)
+                && (bytes.len() as u64) <= arr_len
+            {
+                let mut padded = bytes.clone();
+                padded.resize(arr_len as usize, 0);
+                return TypedExpr {
+                    kind: TypedExprKind::BytesLit(padded),
+                    ty: target_ty,
+                    span,
+                };
+            }
+        }
+
+        // Struct with `inline` member implicitly converts to the inline member's type (recursively).
+        if let Some((off, _)) = self.find_inline_struct_offset(expr.ty, target_ty) {
+            return TypedExpr {
+                kind: TypedExprKind::Field {
+                    base: Box::new(expr),
+                    offset: off,
+                    bitfield: None,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+
+        // Vector <-> fixed-size Array of identical length & element representation, or `bool[<N>]` -> `Int[<N>]`.
+        if let (Some((fe, fl)), Some((te, tl))) = (
+            self.types.vector_info(expr.ty),
+            self.types.array_info(target_ty),
+        ) && fl == tl
+            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+        if let (Some((fe, fl)), Some((te, tl))) = (
+            self.types.array_info(expr.ty),
+            self.types.vector_info(target_ty),
+        ) && fl == tl
+            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
+        }
+        if let (Some((fe, fl)), Some((te, tl))) = (
+            self.types.vector_info(expr.ty),
+            self.types.vector_info(target_ty),
+        ) && fl == tl
+            && self.types.is_bool(self.types.underlying_repr(fe))
+            && self.types.is_int(self.types.underlying_repr(te))
+        {
+            let from = expr.ty;
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: target_ty,
+                },
+                ty: target_ty,
+                span,
+            };
         }
 
         // `Child = inline Parent` implicitly converts to any `inline` typedef ancestor (e.g. `PathPosix -> String`).
@@ -1224,8 +1320,56 @@ impl Analyzer {
         self.coerce_expr(expr, TypeId::BOOL)
     }
 
+    pub(crate) fn find_inline_struct_offset(
+        &self,
+        from: TypeId,
+        to: TypeId,
+    ) -> Option<(u64, TypeId)> {
+        let uf = self.types.unwrap_inline_distinct(from);
+        let TypeKind::Struct(ref sl) = self.types.get(uf).kind else {
+            return None;
+        };
+        for f in &sl.fields {
+            if !f.is_inline {
+                continue;
+            }
+            if f.ty == to || self.types.unwrap_inline_distinct(f.ty) == to {
+                return Some((f.offset, f.ty));
+            }
+            if let Some((sub_off, sub_ty)) = self.find_inline_struct_offset(f.ty, to) {
+                return Some((f.offset + sub_off, sub_ty));
+            }
+        }
+        None
+    }
+
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
         if from == to || self.types.is_inline_distinct_subtype(from, to) {
+            return true;
+        }
+        if self.find_inline_struct_offset(from, to).is_some() {
+            return true;
+        }
+        if let (Some((fe, fl)), Some((te, tl))) =
+            (self.types.vector_info(from), self.types.array_info(to))
+            && fl == tl
+            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+        {
+            return true;
+        }
+        if let (Some((fe, fl)), Some((te, tl))) =
+            (self.types.array_info(from), self.types.vector_info(to))
+            && fl == tl
+            && self.types.underlying_repr(fe) == self.types.underlying_repr(te)
+        {
+            return true;
+        }
+        if let (Some((fe, fl)), Some((te, tl))) =
+            (self.types.vector_info(from), self.types.vector_info(to))
+            && fl == tl
+            && self.types.is_bool(self.types.underlying_repr(fe))
+            && self.types.is_int(self.types.underlying_repr(te))
+        {
             return true;
         }
         // Non-inline `distinct` (`typedef`) types never convert implicitly across boundaries,

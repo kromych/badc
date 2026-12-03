@@ -2156,6 +2156,39 @@ fn legacy_forms_and_enter_follow_the_mode() {
     );
 }
 
+/// The far-pointer loads take their width from the register, as GNU as
+/// encodes them, and `lds` / `les` exist only outside long mode. A `66`
+/// the 32-bit member under the same opcode goes without is the 16-bit
+/// member's operand size, so 16-bit mode drops it (`crc32w`, `lgs`).
+#[test]
+fn far_pointer_loads_follow_the_mode() {
+    for (mode, insn, want) in [
+        (".code64", "lss (%eax), %eax", "67 0f b2 00"),
+        (".code64", "lfs 8(%rax,%rbx,4), %rcx", "48 0f b4 4c 98 08"),
+        (".code64", "lgs (%eax), %ax", "67 66 0f b5 00"),
+        (".code32", "lgsl (%ebx), %ecx", "0f b5 0b"),
+        (".code32", "lds (%eax), %eax", "c5 00"),
+        (".code32", "les (%eax), %ax", "66 c4 00"),
+        (".code16", "lss (%eax), %eax", "67 66 0f b2 00"),
+        (".code16", "lgs (%eax), %ax", "67 0f b5 00"),
+        (".code16", "lds (%bx), %si", "c5 37"),
+        (".code16", "crc32w %ax, %ecx", "f2 0f 38 f1 c8"),
+        (".code32", "crc32w %ax, %ecx", "66 f2 0f 38 f1 c8"),
+    ] {
+        let hex: Vec<String> = text_of("far-loads", &format!("{mode}\n{insn}\n.code64\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{mode} {insn}");
+    }
+    let errors = assembly_errors("linux-x64", "far.s", ".code64\nlds (%eax), %eax\n", &[]);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("has no encoding in 64-bit mode"),
+        "{errors:?}"
+    );
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

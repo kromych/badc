@@ -166,10 +166,14 @@ pub(crate) enum Mnem {
     Jz,
     Lahf,
     Lar,
+    Lds,
     Lea,
     Leave,
+    Les,
     Lfence,
+    Lfs,
     Lgdt,
+    Lgs,
     Lidt,
     Lldt,
     Lmsw,
@@ -177,6 +181,7 @@ pub(crate) enum Mnem {
     Loope,
     Loopne,
     Lsl,
+    Lss,
     Ltr,
     Lzcnt,
     Mcommit,
@@ -636,11 +641,21 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Lahf, mnemonic: "lahf", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0x9F], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false },  // lahf ah
     Form { mnem: Lar, mnemonic: "lar", ops: &[Reg(W::Wd), Rm(W::Wd)], pp: &[0x66], map: Map::Op0F, opcode: &[0x02], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lar r16 r16/m16
     Form { mnem: Lar, mnemonic: "lar", ops: &[Reg(W::L), Reg(W::L)], pp: &[], map: Map::Op0F, opcode: &[0x02], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lar r32 r32/m16
+    Form { mnem: Lds, mnemonic: "lds", ops: &[Reg(W::Wd), MemAny], pp: &[0x66], map: Map::Legacy, opcode: &[0xC5], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: true },  // lds r16 m16_16
+    Form { mnem: Lds, mnemonic: "lds", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Legacy, opcode: &[0xC5], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: true },  // lds r32 m16_32
     Form { mnem: Lea, mnemonic: "lea", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Legacy, opcode: &[0x8D], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lea r32 mem
     Form { mnem: Lea, mnemonic: "lea", ops: &[Reg(W::Q), MemAny], pp: &[], map: Map::Legacy, opcode: &[0x8D], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lea r64 mem
     Form { mnem: Leave, mnemonic: "leave", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xC9], plus_r: false, rexw: Default64, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false },  // leave
+    Form { mnem: Les, mnemonic: "les", ops: &[Reg(W::Wd), MemAny], pp: &[0x66], map: Map::Legacy, opcode: &[0xC4], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: true },  // les r16 m16_16
+    Form { mnem: Les, mnemonic: "les", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Legacy, opcode: &[0xC4], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: true },  // les r32 m16_32
     Form { mnem: Lfence, mnemonic: "lfence", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0xAE, 0xE8], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false },  // lfence
+    Form { mnem: Lfs, mnemonic: "lfs", ops: &[Reg(W::Wd), MemAny], pp: &[0x66], map: Map::Op0F, opcode: &[0xB4], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lfs r16 m16_16
+    Form { mnem: Lfs, mnemonic: "lfs", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB4], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lfs r32 m16_32
+    Form { mnem: Lfs, mnemonic: "lfs", ops: &[Reg(W::Q), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB4], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lfs r64 m16_64
     Form { mnem: Lgdt, mnemonic: "lgdt", ops: &[MemAny], pp: &[], map: Map::Op0F, opcode: &[0x01], plus_r: false, rexw: W0, reg: Ext(2), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false },  // lgdt mem
+    Form { mnem: Lgs, mnemonic: "lgs", ops: &[Reg(W::Wd), MemAny], pp: &[0x66], map: Map::Op0F, opcode: &[0xB5], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lgs r16 m16_16
+    Form { mnem: Lgs, mnemonic: "lgs", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB5], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lgs r32 m16_32
+    Form { mnem: Lgs, mnemonic: "lgs", ops: &[Reg(W::Q), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB5], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lgs r64 m16_64
     Form { mnem: Lidt, mnemonic: "lidt", ops: &[MemAny], pp: &[], map: Map::Op0F, opcode: &[0x01], plus_r: false, rexw: W0, reg: Ext(3), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false },  // lidt mem
     Form { mnem: Lldt, mnemonic: "lldt", ops: &[Rm(W::Wd)], pp: &[], map: Map::Op0F, opcode: &[0x00], plus_r: false, rexw: W0, reg: Ext(2), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false },  // lldt r16/m16
     Form { mnem: Lmsw, mnemonic: "lmsw", ops: &[Rm(W::Wd)], pp: &[], map: Map::Op0F, opcode: &[0x01], plus_r: false, rexw: W0, reg: Ext(6), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false },  // lmsw r16/m16
@@ -650,6 +665,9 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Lsl, mnemonic: "lsl", ops: &[Reg(W::Wd), Rm(W::Wd)], pp: &[0x66], map: Map::Op0F, opcode: &[0x03], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lsl r16 r16/m16
     Form { mnem: Lsl, mnemonic: "lsl", ops: &[Reg(W::L), Reg(W::L)], pp: &[], map: Map::Op0F, opcode: &[0x03], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lsl r32 r32/m16
     Form { mnem: Lsl, mnemonic: "lsl", ops: &[Reg(W::Q), Reg(W::L)], pp: &[], map: Map::Op0F, opcode: &[0x03], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lsl r64 r32/m16
+    Form { mnem: Lss, mnemonic: "lss", ops: &[Reg(W::Wd), MemAny], pp: &[0x66], map: Map::Op0F, opcode: &[0xB2], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lss r16 m16_16
+    Form { mnem: Lss, mnemonic: "lss", ops: &[Reg(W::L), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB2], plus_r: false, rexw: W0, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lss r32 m16_32
+    Form { mnem: Lss, mnemonic: "lss", ops: &[Reg(W::Q), MemAny], pp: &[], map: Map::Op0F, opcode: &[0xB2], plus_r: false, rexw: W1, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lss r64 m16_64
     Form { mnem: Ltr, mnemonic: "ltr", ops: &[Rm(W::Wd)], pp: &[], map: Map::Op0F, opcode: &[0x00], plus_r: false, rexw: W0, reg: Ext(3), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false },  // ltr r16/m16
     Form { mnem: Lzcnt, mnemonic: "lzcnt", ops: &[Reg(W::V), Rm(W::V)], pp: &[0xF3], map: Map::Op0F, opcode: &[0xBD], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false },  // lzcnt rv rv/mv
     Form { mnem: Mcommit, mnemonic: "mcommit", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x01, 0xFA], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false },  // mcommit

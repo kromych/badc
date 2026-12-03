@@ -353,11 +353,29 @@ fn eff_w(w: W, rexw: RexW, mode: Mode) -> W {
     }
 }
 
-/// A leading `66` on a legacy-map form is the operand-size prefix selecting
-/// the 16-bit member, not a mandatory prefix: the mode decides whether it is
-/// emitted. Mandatory `66` only occurs on the escape maps.
-fn legacy66(f: &Form) -> bool {
-    f.map == Map::Legacy && f.pp.first() == Some(&0x66)
+/// The catalog's and the supplement's forms of `mnem`.
+fn forms_of(mnem: Mnem) -> impl Iterator<Item = &'static Form> {
+    let forms = super::isa_x86_table::FORMS;
+    let start = forms.partition_point(|f| f.mnem < mnem);
+    let generated = forms[start..].iter().take_while(move |f| f.mnem == mnem);
+    generated.chain(FORMS_SUPPLEMENT.iter().filter(move |f| f.mnem == mnem))
+}
+
+/// Whether `f`'s leading `66` is the operand size of a 16-bit member rather
+/// than a mandatory prefix: always in the one-byte map, and in an escape map
+/// when a member under the same opcode and other prefixes goes without it
+/// (`lss r16` / `lss r32`, `66 0F B2` / `0F B2`), unlike the `66` every
+/// `invpcid` member carries.
+fn opsize66(f: &Form) -> bool {
+    f.pp.first() == Some(&0x66)
+        && (f.map == Map::Legacy
+            || forms_of(f.mnem).any(|g| {
+                g.pp == &f.pp[1..]
+                    && g.map == f.map
+                    && g.opcode == f.opcode
+                    && g.plus_r == f.plus_r
+                    && g.reg == f.reg
+            }))
 }
 
 /// Whether the operand-size prefix selects the form's operand width even
@@ -416,7 +434,7 @@ fn uniform_width(f: &Form) -> Option<u8> {
 /// operand-size prefix, not a mandatory one, so it is left out of the
 /// identity: it is what distinguishes the members being compared.
 fn same_opcode(a: &Form, b: &Form) -> bool {
-    let mandatory = |f: &Form| if legacy66(f) { &f.pp[1..] } else { f.pp };
+    let mandatory = |f: &Form| if opsize66(f) { &f.pp[1..] } else { f.pp };
     a.map == b.map
         && a.opcode == b.opcode
         && a.plus_r == b.plus_r
@@ -440,13 +458,7 @@ fn width_class_spelled_out(f: &Form) -> bool {
     let Some(w @ (2 | 4)) = uniform_width(f) else {
         return false;
     };
-    let forms = super::isa_x86_table::FORMS;
-    let start = forms.partition_point(|g| g.mnem < f.mnem);
-    let group = forms[start..]
-        .iter()
-        .take_while(|g| g.mnem == f.mnem)
-        .chain(FORMS_SUPPLEMENT.iter().filter(|g| g.mnem == f.mnem))
-        .filter(|g| same_opcode(f, g));
+    let group = forms_of(f.mnem).filter(|g| same_opcode(f, g));
     let mut widths = 0u32;
     let mut marked = false;
     for g in group {
@@ -894,12 +906,11 @@ pub(crate) fn encode_in(
     }
     let (best, matched) = encode_best(mnem, width_override, ops, mode, addr);
     let name = mnem.name();
-    let forms = super::isa_x86_table::FORMS.iter().chain(FORMS_SUPPLEMENT);
     match best {
         Some((b, _)) => Ok(b.as_slice().to_vec()),
-        None if mode == Mode::Bits64 && forms.filter(|f| f.mnem == mnem).all(|f| f.legacy) => Err(
-            format!("inline asm: `{name}` has no encoding in 64-bit mode"),
-        ),
+        None if mode == Mode::Bits64 && forms_of(mnem).all(|f| f.legacy) => Err(format!(
+            "inline asm: `{name}` has no encoding in 64-bit mode"
+        )),
         None if matched => Err(format!(
             "inline asm: `{name}` operand form not encodable ({})",
             describe_operands(ops)
@@ -971,13 +982,9 @@ fn encode_best(
     mode: Mode,
     addr: u8,
 ) -> (Option<(InsnBuf, u8)>, bool) {
-    let forms = super::isa_x86_table::FORMS;
-    let start = forms.partition_point(|f| f.mnem < mnem);
     let mut best: Option<(InsnBuf, u8)> = None;
     let mut matched = false;
-    let generated = forms[start..].iter().take_while(|f| f.mnem == mnem);
-    let supplemental = FORMS_SUPPLEMENT.iter().filter(|f| f.mnem == mnem);
-    for f in generated.chain(supplemental) {
+    for f in forms_of(mnem) {
         if f.legacy && mode == Mode::Bits64 {
             continue;
         }
@@ -1630,7 +1637,7 @@ fn encode_form(
     // the catalog spells the same opcode at another width; a legacy-map form
     // carrying `66` in `pp` is the 16-bit member of such a class, so the
     // prefix comes from this rule instead of from `pp`.
-    let pp66 = legacy66(f);
+    let pp66 = opsize66(f);
     let has_v = f.ops.iter().any(|&p| {
         matches!(
             mode_pat(p, f, opw, mode),

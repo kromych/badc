@@ -27,7 +27,11 @@ import argparse, json, re, sys
 CATS = ('GP', 'GP GP_EXT', 'GP GP_IN_OUT', 'VIRTUALIZATION')
 # Rows excluded by hand: mnemonic -> reason. Everything else in CATS that the
 # form model can express is cataloged.
-DENY = {}
+DENY = {
+    'ljmp': 'the indirect far branch takes its width from the suffix, which its '
+            'width-free operand cannot carry; the bespoke far-branch encoder places it',
+    'lcall': 'as ljmp',
+}
 # Database spelling fixes: (mnemonic, prefix+opcode byte string) -> GNU-as
 # mnemonic. The database folds jrcxz (E3 in 64-bit mode) under `jecxz` (the
 # real jecxz, 67 E3, is excluded with the other address-size-prefixed rows)
@@ -206,8 +210,9 @@ def op_pattern(raw):
         sz = {'rel8': 1, 'rel16': 2, 'rel32': 4}.get(raw)
         return (f'Rel({sz})', 'imm') if sz else (None, None)
     # A 16-byte descriptor or compare-exchange operand: its width selects no
-    # prefix and no suffix names it.
-    if raw in ('mem', 'm128'):
+    # prefix and no suffix names it. Nor does a far pointer's, which the
+    # register it loads beside it sizes.
+    if raw in ('mem', 'm128', 'm16_16', 'm16_32', 'm16_64'):
         return 'MemAny', 'rm'
     # reg / mem / reg-or-mem width classes
     def cls(s):

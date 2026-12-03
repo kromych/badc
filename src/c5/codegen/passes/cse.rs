@@ -390,7 +390,11 @@ fn dom_stamps(children: &[Vec<BlockId>]) -> (Vec<u32>, Vec<u32>) {
 
 /// Natural-loop nesting depth per block: a back edge's head dominates
 /// its tail, and its body reaches the tail without passing the head.
-fn loop_depth(preds: &[Vec<BlockId>], tin: &[u32], tout: &[u32]) -> Vec<u32> {
+fn loop_depth(
+    preds: &crate::c5::codegen::ssa::mem2reg::Preds,
+    tin: &[u32],
+    tout: &[u32],
+) -> Vec<u32> {
     let nb = preds.len();
     let mut depth = alloc::vec![0u32; nb];
     let mut stamp = alloc::vec![u32::MAX; nb];
@@ -439,7 +443,7 @@ struct Cost {
 
 /// The analyses the gate reads, plus the scratch its region walk reuses.
 struct Gate<'a> {
-    preds: &'a [Vec<BlockId>],
+    preds: &'a crate::c5::codegen::ssa::mem2reg::Preds,
     p: &'a Pressure,
     depth: &'a [u32],
     caps: BankCapacity,
@@ -747,7 +751,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     }
     let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::new(func);
     let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); nb];
     for (b, &id) in idom.iter().enumerate().skip(1) {
         if id != NO_BLOCK {

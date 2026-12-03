@@ -69,7 +69,7 @@ use super::super::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId,
 };
 use super::alias::{Access, Alias, Effect};
-use super::mem2reg::{SuccGraph, dominators, dominators_of};
+use super::mem2reg::{Preds, SuccGraph, dominators, dominators_of};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
 use super::{FixedRegs, Target};
@@ -536,7 +536,7 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     if loops.is_empty() {
@@ -732,7 +732,7 @@ fn loop_nests(
 /// then stays in the loop's region and not the rest of the function.
 fn blocks_between(
     succ: &super::mem2reg::SuccGraph,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     dest: BlockId,
     header: BlockId,
 ) -> Vec<BlockId> {
@@ -865,7 +865,7 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     if loops.is_empty() {
@@ -1234,7 +1234,7 @@ fn losing_loads(
 fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     natural_loops(func, &idom, &preds, &rpo)
 }

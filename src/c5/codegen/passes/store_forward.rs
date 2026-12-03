@@ -68,7 +68,7 @@
 
 use super::value_range;
 use crate::c5::codegen::ssa::alias::{Access, Alias, Term};
-use crate::c5::codegen::ssa::mem2reg::address_free_slots;
+use crate::c5::codegen::ssa::mem2reg::{Preds, address_free_slots};
 use crate::c5::ir::CallOperands;
 use crate::c5::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, IndexExt, Inst, LoadKind, NO_VALUE, StoreKind, ValueId,
@@ -146,7 +146,7 @@ const MAX_FORWARD_DISTANCE: u32 = 16;
 /// block's count, whatever lies between the two in the instruction arena
 /// (a spliced body is appended to it). Returns a closure over a position
 /// per instruction so each query is O(1).
-fn emitted_span(func: &FunctionSsa, preds: &[Vec<BlockId>]) -> impl Fn(u32, usize) -> u32 + use<> {
+fn emitted_span(func: &FunctionSsa, preds: &Preds) -> impl Fn(u32, usize) -> u32 + use<> {
     let mut used = alloc::vec![false; func.insts.len()];
     let mut mark = |v: ValueId| {
         if let Some(u) = used.get_mut(v as usize) {
@@ -162,7 +162,7 @@ fn emitted_span(func: &FunctionSsa, preds: &[Vec<BlockId>]) -> impl Fn(u32, usiz
     let mut at: Vec<u32> = alloc::vec![0; func.insts.len()];
     let mut ends: Vec<u32> = Vec::with_capacity(func.blocks.len());
     for (b, block) in func.blocks.iter().enumerate() {
-        let mut n = match preds.get(b).map(Vec::as_slice) {
+        let mut n = match preds.get(b) {
             Some(&[p]) if (p as usize) < b => ends[p as usize],
             _ => 0,
         };
@@ -566,10 +566,10 @@ std::thread_local! {
 struct Heirs(Vec<u32>);
 
 impl Heirs {
-    fn new(preds: &[Vec<BlockId>]) -> Self {
+    fn new(preds: &Preds) -> Self {
         let mut left = alloc::vec![0u32; preds.len()];
         for (b, p) in preds.iter().enumerate() {
-            if let [p] = p.as_slice()
+            if let [p] = p
                 && *p as usize != b
             {
                 left[*p as usize] += 1;
@@ -581,13 +581,8 @@ impl Heirs {
     /// What block `b` starts with: its one predecessor's exit state, taken
     /// by the last block to start from it and copied by the others, so a
     /// line of blocks hands one state along.
-    fn start<T: Clone + Default>(
-        &mut self,
-        exits: &mut [Option<T>],
-        preds: &[Vec<BlockId>],
-        b: usize,
-    ) -> T {
-        let [p] = preds[b].as_slice() else {
+    fn start<T: Clone + Default>(&mut self, exits: &mut [Option<T>], preds: &Preds, b: usize) -> T {
+        let [p] = &preds[b] else {
             return T::default();
         };
         let p = *p as usize;

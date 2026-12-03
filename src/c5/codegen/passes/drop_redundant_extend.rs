@@ -1229,7 +1229,7 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let loops = natural_loops(func, &idom, &graph.pred_lists(), &rpo_numbers(func));
+    let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
     let high = compute_high_observed(func);
     let ranges = super::value_range::Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();

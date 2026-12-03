@@ -13,7 +13,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::constfold_branch::edge_truth;
-use crate::c5::codegen::ssa::mem2reg::predecessors;
+use crate::c5::codegen::ssa::mem2reg::{Preds, predecessors};
 use crate::c5::codegen::ssa::reg_alloc::{VecWidth, produces_fp_result, wide_values};
 use crate::c5::codegen::ssa::tape;
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
@@ -35,7 +35,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// go together or not at all, so the ones that stay still lead it. A phi
 /// stays when [`reads_alike`] fails and when its predecessor branches on
 /// the value: `constfold_branch` decides a test of the phi from that edge.
-fn forward_phis(func: &mut FunctionSsa, preds: &[Vec<BlockId>]) -> bool {
+fn forward_phis(func: &mut FunctionSsa, preds: &Preds) -> bool {
     let mut to: Vec<(ValueId, ValueId)> = Vec::new();
     let mut wide: Option<Vec<VecWidth>> = None;
     for (b, block) in func.blocks.iter().enumerate().skip(1) {
@@ -118,7 +118,7 @@ pub(crate) fn reads_alike(
 
 /// Merge every block into the predecessor that only jumps to it, when no
 /// other edge enters it.
-fn merge(func: &mut FunctionSsa, preds: &[Vec<BlockId>]) -> bool {
+fn merge(func: &mut FunctionSsa, preds: &Preds) -> bool {
     let n = func.blocks.len();
     let mut pinned = vec![false; n];
     pinned[0] = true;

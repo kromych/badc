@@ -32,7 +32,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::super::ssa::mem2reg::{
-    DomOrder, SuccGraph, dominators_of, postorder, predecessors, successors,
+    DomOrder, Preds, SuccGraph, dominators_of, postorder, predecessors, successors,
 };
 use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 
@@ -65,7 +65,7 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     let loops = if is_irreducible(func, &idom, &rpo) {
         Vec::new()
     } else {
-        natural_loops(func, &idom, &graph.pred_lists(), &rpo)
+        natural_loops(func, &idom, &graph.preds(), &rpo)
     };
     let forest = LoopForest::build(func.blocks.len(), &loops);
     let order = layout_order(func, &loops, &forest);
@@ -367,7 +367,7 @@ impl NaturalLoop {
 pub(crate) fn natural_loops(
     func: &FunctionSsa,
     idom: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     rpo: &[usize],
 ) -> Vec<NaturalLoop> {
     // Back-edge sources grouped by header, so one header's bodies merge
@@ -416,7 +416,7 @@ pub(crate) fn natural_loops(
 fn collect_loop_body(
     header: BlockId,
     back_src: BlockId,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     seen: &mut [u64],
     body: &mut Vec<BlockId>,
 ) {
@@ -458,7 +458,7 @@ pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
     if is_irreducible(func, &idom, &rpo) {
         return cycle_depths(func, &rpo);
     }
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     for l in natural_loops(func, &idom, &preds, &rpo) {
         for &b in &l.body {
             depth[b as usize] = depth[b as usize].saturating_add(1);
@@ -1033,7 +1033,7 @@ mod tests {
         let rpo = rpo_numbers(func);
         let graph = SuccGraph::new(func);
         let idom = dominators_of(&graph);
-        let preds = graph.pred_lists();
+        let preds = graph.preds();
         let loops = natural_loops(func, &idom, &preds, &rpo);
         let mut worst = 0;
         for l in &loops {

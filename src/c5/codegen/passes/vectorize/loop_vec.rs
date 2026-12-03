@@ -10,7 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::super::ssa::alias::{Alias, SweepRel};
-use super::super::super::ssa::mem2reg::{DomOrder, SuccGraph, dominators, dominators_of};
+use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators, dominators_of};
 use super::super::layout::{natural_loops, rpo_numbers};
 use super::super::narrow::is_cmp32;
 use super::Options;
@@ -299,7 +299,7 @@ fn planned_loops(
     let mut out = Vec::new();
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let dom = DomOrder::build(&idom);
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
@@ -397,7 +397,7 @@ fn analyze_loop_shape(
     func: &FunctionSsa,
     header: BlockId,
     body: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     idom: &[BlockId],
     dom: &DomOrder,
     holder: &[BlockId],
@@ -457,7 +457,7 @@ fn analyze_loop_shape(
         if cur == 0 || body_blocks.contains(&cur) || body_blocks.len() >= MAX_BODY_BLOCKS {
             return None;
         }
-        if preds[cur as usize].as_slice() != [prev] {
+        if preds[cur as usize] != [prev] {
             return None;
         }
         body_blocks.push(cur);

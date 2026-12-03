@@ -178,8 +178,43 @@ pub(crate) fn successors_into(
 
 /// Predecessor block ids for every block, indexed by `BlockId`.
 /// Built by inverting each block's terminator successors.
-pub(crate) fn predecessors(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    SuccGraph::new(func).pred_lists()
+pub(crate) fn predecessors(func: &FunctionSsa) -> Preds {
+    SuccGraph::new(func).into_preds()
+}
+
+/// Each block's predecessors, read as one slice per block: ascending, with
+/// an edge's repeats. Indexed by `BlockId`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Preds {
+    offsets: Vec<u32>,
+    preds: Vec<BlockId>,
+}
+
+impl Preds {
+    pub(crate) fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    pub(crate) fn get(&self, b: usize) -> Option<&[BlockId]> {
+        (b < self.len()).then(|| &self[b])
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &[BlockId]> + '_ {
+        (self.offsets.windows(2)).map(|w| &self.preds[w[0] as usize..w[1] as usize])
+    }
+
+    /// The lists as vectors of their own, for a caller that edits them.
+    pub(crate) fn to_lists(&self) -> Vec<Vec<BlockId>> {
+        self.iter().map(<[BlockId]>::to_vec).collect()
+    }
+}
+
+impl core::ops::Index<usize> for Preds {
+    type Output = [BlockId];
+
+    fn index(&self, b: usize) -> &[BlockId] {
+        &self.preds[self.offsets[b] as usize..self.offsets[b + 1] as usize]
+    }
 }
 
 /// The predecessors past which a merge's incoming lists are indexed.
@@ -322,12 +357,20 @@ impl SuccGraph {
         &self.targets[self.offsets[b as usize] as usize..self.offsets[b as usize + 1] as usize]
     }
 
-    /// Each node's predecessors as a list of its own, in ascending order
-    /// with an edge's repeats, as [`predecessors`] gives them.
-    pub(crate) fn pred_lists(&self) -> Vec<Vec<BlockId>> {
-        (self.pred_offsets.windows(2))
-            .map(|w| self.preds[w[0] as usize..w[1] as usize].to_vec())
-            .collect()
+    /// The graph's predecessors, as [`predecessors`] gives them.
+    pub(crate) fn preds(&self) -> Preds {
+        Preds {
+            offsets: self.pred_offsets.clone(),
+            preds: self.preds.clone(),
+        }
+    }
+
+    /// [`Self::preds`], taking the graph's own arrays.
+    pub(crate) fn into_preds(self) -> Preds {
+        Preds {
+            offsets: self.pred_offsets,
+            preds: self.preds,
+        }
     }
 
     pub(crate) fn preds_of(&self, b: BlockId) -> &[u32] {
@@ -5149,7 +5192,7 @@ mod tests {
         ];
         let f = func_with(Vec::new(), blocks);
         let graph = SuccGraph::new(&f);
-        assert_eq!(graph.pred_lists()[1], alloc::vec![0, 2, 2, 3]);
+        assert_eq!(graph.preds()[1], alloc::vec![0, 2, 2, 3]);
     }
 
     /// Loop-head dom-tree children where the body has multiple

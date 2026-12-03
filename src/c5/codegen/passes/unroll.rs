@@ -71,7 +71,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{self, SuccGraph, dominators_of};
+use super::super::ssa::mem2reg::{self, Preds, SuccGraph, dominators_of};
 use super::super::ssa::reg_alloc::produces_fp_result;
 use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
@@ -323,7 +323,7 @@ fn find_partial_unrollable(
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     for l in &loops {
@@ -618,7 +618,7 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let plan = loops.iter().find_map(|l| {
@@ -696,12 +696,7 @@ struct Counter {
 }
 
 impl Counter {
-    fn of(
-        func: &FunctionSsa,
-        h: BlockId,
-        body: &[BlockId],
-        preds: &[Vec<BlockId>],
-    ) -> Option<Counter> {
+    fn of(func: &FunctionSsa, h: BlockId, body: &[BlockId], preds: &Preds) -> Option<Counter> {
         // Entry block 0 has the function's implicit entry edge; a loop
         // block there has an extra predecessor the phi gate cannot see.
         // A label's address names one block; the expansion replaces it.
@@ -790,7 +785,7 @@ fn try_shape(
     func: &FunctionSsa,
     header: BlockId,
     body: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
 ) -> Option<LoopShape> {
     let h = header;
     if body.len() < 2 || body.len() > MAX_LOOP_BLOCKS {
@@ -1106,7 +1101,7 @@ struct Expansion {
     region_of: Vec<u32>,
     n_region: usize,
     /// Predecessors of the function the plan was built against.
-    preds: Vec<Vec<BlockId>>,
+    preds: Preds,
     /// Exit edges reaching each block the loop is the only way into.
     sources: Vec<Sources>,
     /// Per such block, the loop values a read past the loop needs
@@ -1120,7 +1115,7 @@ struct Expansion {
 impl Expansion {
     /// `None` when a value the loop defines is read where the rebuild
     /// cannot reach or in a register file it cannot name.
-    fn build(func: &FunctionSsa, shape: LoopShape, preds: &[Vec<BlockId>]) -> Option<Expansion> {
+    fn build(func: &FunctionSsa, shape: LoopShape, preds: &Preds) -> Option<Expansion> {
         let h = shape.header;
         let n_blocks = func.blocks.len();
         let stride = 1 + shape.chain.len();
@@ -1287,9 +1282,9 @@ impl Expansion {
             n_region,
             // Read only by the rebuild, which a single-exit shape skips.
             preds: if multi_exit {
-                preds.to_vec()
+                preds.clone()
             } else {
-                Vec::new()
+                Preds::default()
             },
             sources,
             need,

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use super::prune_unreachable;
 use crate::c5::codegen::Target;
-use crate::c5::codegen::ssa::mem2reg::predecessors;
+use crate::c5::codegen::ssa::mem2reg::{Preds, predecessors};
 use crate::c5::codegen::ssa::tape::{self, At, Insertion};
 use crate::c5::ir::{
     BinOp, BlockId, FunctionSsa, Inst, LoadKind, NO_VALUE, Terminator, ValueId, is_comparison_op,
@@ -64,7 +64,7 @@ fn live_values(func: &FunctionSsa, uses: &[u32], b: BlockId) -> Vec<ValueId> {
 /// work may run unconditionally.
 fn arm_join(
     func: &FunctionSsa,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     uses: &[u32],
     head: BlockId,
     b: BlockId,
@@ -134,7 +134,7 @@ fn only_preds(preds: &[BlockId], a: BlockId, b: BlockId) -> bool {
 fn qualify(
     func: &FunctionSsa,
     target: Target,
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     uses: &[u32],
     converted: &[bool],
     head: BlockId,

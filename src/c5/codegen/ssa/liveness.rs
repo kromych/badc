@@ -112,7 +112,7 @@ pub(crate) fn uses_of(
 /// Per block, whether a value defined in `def` with `uses` ([`uses_of`]) is
 /// live into it.
 pub(crate) fn value_live_in(
-    preds: &[Vec<BlockId>],
+    preds: &crate::c5::codegen::ssa::mem2reg::Preds,
     def: BlockId,
     uses: &[(BlockId, u32)],
 ) -> Vec<bool> {

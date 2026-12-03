@@ -72,7 +72,7 @@ fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
     }
     let mut block_of = block_index(func);
     let mut readers = repair::Readers::of_function(func);
-    let mut preds = predecessors(func);
+    let mut preds = predecessors(func).to_lists();
     let mut succs = successor_lists(&preds);
     let mut reach = Reach::new(func, &succs);
     let mut changed = false;

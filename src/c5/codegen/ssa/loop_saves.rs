@@ -36,7 +36,7 @@ use super::liveness::{BlockLiveness, Liveness};
 use crate::c5::codegen::passes::layout::{
     LoopForest, NaturalLoop, is_irreducible, natural_loops, rpo_numbers,
 };
-use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators_of, successors};
+use crate::c5::codegen::ssa::mem2reg::{Preds, SuccGraph, dominators_of, successors};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 const NO_REGION: u32 = u32::MAX;
@@ -321,7 +321,7 @@ fn regions<'a>(
     let rpo = rpo_numbers(func);
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
-    let preds = graph.pred_lists();
+    let preds = graph.preds();
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let succs: Vec<Vec<BlockId>> = (func.blocks.iter())
         .map(|b| {
@@ -446,11 +446,7 @@ fn regions<'a>(
 
 /// The loops whose saves have a place: one predecessor outside, a reload
 /// on every exit, and a preheader no exit loads at the end of.
-fn loop_shapes(
-    loops: &[NaturalLoop],
-    preds: &[Vec<BlockId>],
-    succs: &[Vec<BlockId>],
-) -> Vec<Shape> {
+fn loop_shapes(loops: &[NaturalLoop], preds: &Preds, succs: &[Vec<BlockId>]) -> Vec<Shape> {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();
     let mut shapes: Vec<Shape> = Vec::new();
     for (natural, l) in loops.iter().enumerate() {
@@ -593,12 +589,12 @@ fn preorder(n: usize, roots: &[usize], kids: &[Vec<usize>]) -> (Vec<usize>, Vec<
 fn arm_heads(
     func: &FunctionSsa,
     order: &[BlockId],
-    preds: &[Vec<BlockId>],
+    preds: &Preds,
     succs: &[Vec<BlockId>],
 ) -> Vec<BlockId> {
     let mut out = Vec::new();
     for &h in order.iter().filter(|&&h| h != 0) {
-        let mut from = preds[h as usize].clone();
+        let mut from = preds[h as usize].to_vec();
         from.sort_unstable();
         from.dedup();
         let [p] = from[..] else {
@@ -650,7 +646,7 @@ std::thread_local! {
 fn arm_exits(
     out: &mut Regions<'_>,
     func: &FunctionSsa,
-    (preds, succs): (&[Vec<BlockId>], &[Vec<BlockId>]),
+    (preds, succs): (&Preds, &[Vec<BlockId>]),
     (loops, shapes): (&[NaturalLoop], &[Shape]),
 ) {
     let headers: BTreeSet<BlockId> = loops.iter().map(|l| l.header).collect();

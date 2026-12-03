@@ -889,7 +889,7 @@ fn promote_pieces_once(func: &mut FunctionSsa) -> bool {
     }
 
     let mut acc: BTreeMap<i64, PieceAcc> = BTreeMap::new();
-    for (block, bp) in func.blocks.iter().zip(&preds) {
+    for (block, bp) in func.blocks.iter().zip(preds.iter()) {
         let mut pieces = meet(bp, &exit);
         scan_block(func, &ctx, &escaped, block, &mut pieces, Some(&mut acc));
     }

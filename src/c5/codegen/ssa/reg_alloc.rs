@@ -5013,21 +5013,14 @@ pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32], weights: &[u64]) 
 /// that reaches no exit is not halved, nor one in the loop of a dominator
 /// that leaves it: the loop's iterations take that arm.
 pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
-    use super::mem2reg::{dominators, post_dominators, successors};
+    use super::mem2reg::{SuccGraph, dominators_of, post_dominators_of};
     use crate::c5::ir::BlockId;
-    let leaves_loop: Vec<bool> = (func.blocks.iter().enumerate())
-        .map(|(b, block)| {
-            successors(
-                &block.terminator,
-                &func.computed_goto_targets,
-                &func.jump_tables,
-            )
-            .iter()
-            .any(|&s| depths[s as usize] < depths[b])
-        })
+    let graph = SuccGraph::new(func);
+    let leaves_loop: Vec<bool> = (0..func.blocks.len())
+        .map(|b| (graph.of(b as BlockId).iter()).any(|&s| depths[s as usize] < depths[b]))
         .collect();
-    let idom = dominators(func);
-    let ipdom = post_dominators(func);
+    let idom = dominators_of(&graph);
+    let ipdom = post_dominators_of(&graph);
     let n = func.blocks.len();
     // The post-dominator forest by DFS intervals: `a` post-dominates `b`
     // when it is a proper ancestor of `b`, or when `b`'s root reaches no

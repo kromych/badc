@@ -308,6 +308,7 @@ impl SuccGraph {
 
     /// The graph whose node `b` has the `b`-th list's successors; node 0
     /// is the entry.
+    #[cfg(test)]
     pub(crate) fn from_edges(succs: impl ExactSizeIterator<Item = Vec<BlockId>>) -> Self {
         let n = succs.len();
         let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
@@ -536,28 +537,38 @@ pub(crate) fn dominators(func: &FunctionSsa) -> Vec<BlockId> {
     dominators_of(&SuccGraph::new(func))
 }
 
-/// [`post_dominators`]' entry for a block post-dominated by the exit alone.
+/// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.
 pub(crate) const EXIT: BlockId = BlockId::MAX - 1;
 
-/// Immediate post-dominator of every block: the dominators of the
-/// reversed graph rooted at an exit every returning block reaches.
+/// [`post_dominators_of`] `func`'s successor graph.
+#[cfg(test)]
+pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
+    post_dominators_of(&SuccGraph::new(func))
+}
+
+/// Immediate post-dominator of every block of `graph`: the dominators of
+/// the reversed graph rooted at an exit every returning block reaches.
 /// [`EXIT`] for a block post-dominated by that exit alone, [`NO_BLOCK`]
 /// for one that reaches no exit.
-pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    let n = func.blocks.len();
-    let graph = SuccGraph::new(func);
-    // Node 0 is the exit; block `b` is node `b + 1`.
-    let mut rev: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); n + 1];
-    for b in 0..n {
-        let succ = graph.of(b as BlockId);
-        if succ.is_empty() {
-            rev[0].push(b as BlockId + 1);
-        }
-        for &s in succ {
-            rev[s as usize + 1].push(b as BlockId + 1);
-        }
+pub(crate) fn post_dominators_of(graph: &SuccGraph) -> Vec<BlockId> {
+    let n = graph.offsets.len() - 1;
+    // The reversed graph: node 0 is the exit, whose successors are the
+    // blocks with none; block `b` is node `b + 1`, whose successors are
+    // its predecessors.
+    let mut offsets: Vec<u32> = Vec::with_capacity(n + 2);
+    let mut targets: Vec<BlockId> = Vec::with_capacity(graph.preds.len() + n);
+    offsets.push(0);
+    targets.extend(
+        (0..n as BlockId)
+            .filter(|&b| graph.of(b).is_empty())
+            .map(|b| b + 1),
+    );
+    for s in 0..n as BlockId {
+        offsets.push(targets.len() as u32);
+        targets.extend(graph.preds_of(s).iter().map(|&p| p + 1));
     }
-    let ipdom = dominators_of(&SuccGraph::from_edges(rev.into_iter()));
+    offsets.push(targets.len() as u32);
+    let ipdom = dominators_of(&SuccGraph::from_lists(offsets, targets));
     (1..=n)
         .map(|v| match ipdom[v] {
             NO_BLOCK => NO_BLOCK,

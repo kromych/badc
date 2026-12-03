@@ -3193,17 +3193,7 @@ fn upper_clears(
                 || (func.blocks[b].inst_range.clone()).any(|i| phi(i) && wide(i))
         })
         .collect();
-    let mut preds = alloc::vec![Vec::new(); n];
-    for (b, blk) in func.blocks.iter().enumerate() {
-        let succs = super::ssa::mem2reg::successors(
-            &blk.terminator,
-            &func.computed_goto_targets,
-            &func.jump_tables,
-        );
-        for s in succs {
-            preds[s as usize].push(b);
-        }
-    }
+    let preds = super::ssa::mem2reg::predecessors(func);
     // Dirty on exit: the block runs a 256-bit instruction, or it was entered
     // dirty and does not clear. Each round only adds dirty edges.
     let (mut clear, mut dirty_out) = (alloc::vec![false; n], alloc::vec![false; n]);
@@ -3211,7 +3201,7 @@ fn upper_clears(
     loop {
         let mut changed = false;
         for b in 0..n {
-            let dirty_in = preds[b].iter().any(|&p| dirty_out[p]);
+            let dirty_in = preds[b].iter().any(|&p| dirty_out[p as usize]);
             entered_dirty[b] = dirty_in;
             let c = dirty_in && !wide_in[b];
             let out = runs_wide[b] || (dirty_in && !c);

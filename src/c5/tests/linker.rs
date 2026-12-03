@@ -19053,6 +19053,34 @@ fn aarch64_compiled_objects_mark_their_code_and_data() {
     }
 }
 
+/// An executable link that names no entry starts at `_start`, so
+/// `--gc-sections` keeps it as a root with what it reaches: of three
+/// functions in sections of their own, only the one nothing calls goes.
+#[test]
+fn gc_sections_keeps_the_default_entry_and_what_it_reaches() {
+    use crate::c5::Target;
+    use crate::c5::linker::lds::parse_linker_script;
+    use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
+    let src = "__attribute__((section(\".text.helper\"))) int helper(void) { return 7; }\n\
+               __attribute__((section(\".text.dead\"))) int dead(void) { return 9; }\n\
+               __attribute__((section(\".text.start\"))) void _start(void) { helper(); }\n";
+    let script = parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text .text.*) } }")
+        .expect("parses");
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let objs =
+            alloc::vec![parse_lds_object("a.o", reloc_tu(src, target, false)).expect("parses")];
+        let opts = LdsOptions {
+            gc_sections: true,
+            ..Default::default()
+        };
+        let res = link_with_script(&script, objs, &opts).expect("links");
+        let syms = elf_symbols(&res.image);
+        let has = |name: &str| syms.iter().any(|s| s.0 == name);
+        assert!(has("_start") && has("helper"), "{target:?}: {syms:?}");
+        assert!(!has("dead"), "{target:?}: {syms:?}");
+    }
+}
+
 /// A recoverable link diagnostic that `-Werror=<sel>` raises: the
 /// linker places the image and then fails on the raised level.
 #[test]

@@ -359,7 +359,8 @@ impl<'a> LdsLinker<'a> {
                 }
             }
         }
-        // Named roots: the entry point, `-u`, and every symbol the
+        // Named roots: the entry point -- `_start` for an executable that
+        // names none, as `e_entry` takes it --, `-u`, and every symbol the
         // dynamic table exports.
         let mut roots: Vec<String> = self.opts.undefined.clone();
         if let Some(e) = self
@@ -367,6 +368,7 @@ impl<'a> LdsLinker<'a> {
             .entry_override
             .clone()
             .or_else(|| self.script.entry().map(String::from))
+            .or_else(|| (!self.opts.shared).then(|| String::from("_start")))
         {
             roots.push(e);
         }

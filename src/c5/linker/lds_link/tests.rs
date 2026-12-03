@@ -7944,6 +7944,60 @@ fn an_i386_pies_pc_relative_field_naming_an_undefined_weak_name_takes_a_relocati
     }
 }
 
+/// `--gc-sections` roots `_start` on an executable link that names no entry
+/// with `-e` or `ENTRY`, and still collects what nothing reaches.
+#[test]
+fn gc_sections_roots_the_default_entry() {
+    let entry_code = [0xe8, 0, 0, 0, 0, 0xc3]; // call helper; ret
+    // Symtab: null(0), sections(1..=3), _start(4), helper(5), dead(6).
+    let raw = TestObj::new()
+        .sec(
+            ".text.start",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &entry_code,
+        )
+        .sec(
+            ".text.helper",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &[0xc3],
+        )
+        .sec(
+            ".text.dead",
+            SHT_PROGBITS,
+            SHF_ALLOC | SHF_EXECINSTR,
+            16,
+            &[0xc3],
+        )
+        .sym(
+            "_start",
+            STB_GLOBAL,
+            STT_FUNC,
+            0,
+            0,
+            entry_code.len() as u64,
+        )
+        .sym("helper", STB_GLOBAL, STT_FUNC, 1, 0, 1)
+        .sym("dead", STB_GLOBAL, STT_FUNC, 2, 0, 1)
+        .reloc(0, 1, 5, rt::R_X86_64_PLT32, -4)
+        .build(EM_X86_64);
+    let script = parse_linker_script("SECTIONS { . = 0x400000; .text : { *(.text .text.*) } }")
+        .expect("parses");
+    let opts = LdsOptions {
+        gc_sections: true,
+        ..LdsOptions::default()
+    };
+    let obj = parse_lds_object("u.o", raw).expect("parses");
+    let res = link_with_script(&script, alloc::vec![obj], &opts).expect("links");
+    let syms = image_symbols(&res.image);
+    assert!(syms.iter().any(|s| s.0 == "_start"));
+    assert!(syms.iter().any(|s| s.0 == "helper"));
+    assert!(!syms.iter().any(|s| s.0 == "dead"));
+}
+
 /// The NUL-terminated string at `off` of a string table, empty past it.
 fn strz(tab: &[u8], off: usize) -> String {
     let Some(rest) = tab.get(off..) else {

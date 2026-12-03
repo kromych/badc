@@ -1232,6 +1232,7 @@ fn x86_preferences(
     func: &FunctionSsa,
     liveness: &super::liveness::Liveness,
     node_of: &[ValueId],
+    depth: &[u32],
     hints: &mut [Option<u8>],
 ) -> (Vec<Vec<ValueId>>, Vec<u64>, Vec<u64>) {
     let n = func.insts.len();
@@ -1312,7 +1313,6 @@ fn x86_preferences(
         }
     }
     let writes = |inst: &Inst| x86_implicit_writes(inst) != 0;
-    let depth = crate::c5::codegen::passes::layout::loop_depths(func);
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     let mut in_loop: Vec<u64> = vec![0; n];
     for (site, live) in liveness.values_live_after(func, &writes) {
@@ -1688,9 +1688,9 @@ fn x86_scratch_borrowed_in_loops(
     alloc: &Allocation,
     sites: &ScratchSites,
     broad: bool,
+    depth: &[u32],
 ) -> Vec<ValueId> {
     let tls = tls_addr_is_call(target, func);
-    let depth = crate::c5::codegen::passes::layout::loop_depths(func);
     let block_of = crate::c5::codegen::passes::constfold_branch::block_index(func);
     let spilled = |v: ValueId| matches!(alloc.places.get(v as usize), Some(Place::Spill(_)));
     let mut sites_in: Vec<(ValueId, u16)> = Vec::new();
@@ -2186,6 +2186,7 @@ std::thread_local! {
 fn scratch_rounds(
     func: &FunctionSsa,
     target: Target,
+    depths: &[u32],
     keeping: impl Fn(&[bool]) -> Allocation,
 ) -> Allocation {
     let mut pair_off: Vec<bool> = Vec::new();
@@ -2203,7 +2204,7 @@ fn scratch_rounds(
         let broad = round > PRECISE_SCRATCH_ROUNDS;
         let mut starved = x86_scratch_starved(func, target, &alloc, sites, broad);
         starved.extend(x86_scratch_borrowed_in_loops(
-            func, target, &alloc, sites, broad,
+            func, target, &alloc, sites, broad, depths,
         ));
         pair_off.resize(func.insts.len(), false);
         let mut fresh = false;
@@ -2273,9 +2274,10 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     // operand live and weighs on no spill decision.
     let mut use_counts = compute_use_counts(func);
     drop_unread_incomes(func, &mut use_counts);
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     // Unread, an argument its call sets is unemitted, and the liveness
     // reading only emitted values keeps it out of the coloring.
-    let call_set = call_set_arguments(func, target, &use_counts);
+    let call_set = call_set_arguments(func, target, &use_counts, &depths);
     let stack_load = stack_arg_loads(func, target, &use_counts);
     // Read off its literal by every reader, a floating constant is unemitted.
     let fp_literals = if target.is_x86_64() {
@@ -2283,7 +2285,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     } else {
         alloc::collections::BTreeSet::new()
     };
-    let select_set = select_set_arms(func, target, &use_counts);
+    let select_set = select_set_arms(func, target, &use_counts, &depths);
     for &v in (call_set.keys().chain(stack_load.keys()))
         .chain(&fp_literals)
         .chain(&select_set)
@@ -2473,7 +2475,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         .map(|v| classes.find(v))
         .collect();
     let (mut apart, avoid, loop_avoid) = if target.is_x86_64() {
-        x86_preferences(func, &liveness, &node_of, &mut hints)
+        x86_preferences(func, &liveness, &node_of, &depths, &mut hints)
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
@@ -2550,10 +2552,10 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     }
     // Every cost the coloring weighs is in these units: an instruction's
     // executions and its size.
-    let freqs = cost_weights(func);
+    let freqs = cost_weights(func, &depths);
     let save_costs = call_save_costs(func, &crossings, &node_of, &freqs);
     let spill_weights = use_weights(func, &node_of, &liveness, &freqs);
-    let level_weights = level_use_weights(func, &node_of, &liveness, &freqs);
+    let level_weights = level_use_weights(func, &node_of, &liveness, &freqs, &depths);
     let defs = def_weights(func, &node_of, &use_counts, &freqs);
     for (root, c) in node_cons.iter_mut().enumerate() {
         if let Some(c) = c {
@@ -3450,7 +3452,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         }
     };
     let rounds = core::cell::Cell::new(0usize);
-    let alloc = scratch_rounds(func, target, |off: &[bool]| {
+    let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
         rounds.set(rounds.get() + 1);
         keeping(off)
     });
@@ -4958,8 +4960,13 @@ const LOOP_DEPTH_CAP: u32 = 6;
 /// Shared by the spill-cost ordering and the split's traffic metric so
 /// both rank blocks the same way.
 pub(crate) fn block_weights(func: &FunctionSsa) -> Vec<u64> {
+    block_weights_at(func, &crate::c5::codegen::passes::layout::loop_depths(func))
+}
+
+/// [`block_weights`] over the blocks' loop depths.
+fn block_weights_at(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
     let cold = crate::c5::codegen::passes::layout::cold_blocks(func);
-    crate::c5::codegen::passes::layout::loop_depths(func)
+    depths
         .iter()
         .zip(cold)
         .map(|(&d, cold)| {
@@ -4978,8 +4985,8 @@ const STATIC_COST: u64 = FREQ_ONE / 4;
 
 /// Per block, what an instruction placed there costs: its frequency and
 /// its size ([`STATIC_COST`]).
-pub(crate) fn cost_weights(func: &FunctionSsa) -> Vec<u64> {
-    block_frequencies(func)
+pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
+    block_frequencies(func, depths)
         .into_iter()
         .map(|f| f + STATIC_COST)
         .collect()
@@ -4992,11 +4999,10 @@ pub(crate) fn cost_weights(func: &FunctionSsa) -> Vec<u64> {
 /// arm of a branch runs on part of the paths through the branch. A block
 /// that reaches no exit is not halved, nor one in the loop of a dominator
 /// that leaves it: the loop's iterations take that arm.
-pub(crate) fn block_frequencies(func: &FunctionSsa) -> Vec<u64> {
+pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
     use super::mem2reg::{dominators, post_dominators, successors};
     use crate::c5::ir::BlockId;
-    let weights = block_weights(func);
-    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    let weights = block_weights_at(func, depths);
     let leaves_loop: Vec<bool> = (func.blocks.iter().enumerate())
         .map(|(b, block)| {
             successors(
@@ -5095,7 +5101,8 @@ fn compute_spill_weights(
     node_of: &[ValueId],
     liveness: &super::liveness::Liveness,
 ) -> Vec<u64> {
-    use_weights(func, node_of, liveness, &cost_weights(func))
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    use_weights(func, node_of, liveness, &cost_weights(func, &depths))
 }
 
 /// What spilling each interference node costs its uses, by the per-block
@@ -5142,9 +5149,9 @@ fn level_use_weights(
     node_of: &[ValueId],
     liveness: &super::liveness::Liveness,
     block_weight: &[u64],
+    depths: &[u32],
 ) -> Vec<u64> {
     let n = func.insts.len();
-    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
     let mut depth_of = vec![u32::MAX; n];
     for (b, block) in func.blocks.iter().enumerate() {
         for v in block.inst_range.clone() {
@@ -5961,6 +5968,7 @@ fn call_set_arguments(
     func: &FunctionSsa,
     target: Target,
     use_counts: &[u32],
+    depths: &[u32],
 ) -> alloc::collections::BTreeMap<ValueId, ArgSet> {
     use crate::c5::codegen::ArgPlacement;
     // Another unit's object or function may be reached through its GOT
@@ -6024,10 +6032,7 @@ fn call_set_arguments(
             }
         }
     }
-    let mut depths = None;
-    let mut as_often = |v: ValueId, reader: usize| {
-        let depths =
-            depths.get_or_insert_with(|| crate::c5::codegen::passes::layout::loop_depths(func));
+    let as_often = |v: ValueId, reader: usize| {
         let def = func
             .blocks
             .iter()
@@ -6058,6 +6063,7 @@ fn select_set_arms(
     func: &FunctionSsa,
     target: Target,
     use_counts: &[u32],
+    depths: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
     let mut readers: alloc::collections::BTreeMap<ValueId, (u32, usize)> =
         alloc::collections::BTreeMap::new();
@@ -6083,10 +6089,7 @@ fn select_set_arms(
             }
         }
     }
-    let mut depths = None;
-    let mut as_often = |v: ValueId, reader: usize| {
-        let depths =
-            depths.get_or_insert_with(|| crate::c5::codegen::passes::layout::loop_depths(func));
+    let as_often = |v: ValueId, reader: usize| {
         let def = (func.blocks.iter()).position(|blk| blk.inst_range.contains(&v));
         def.is_some_and(|d| depths[reader] <= depths[d])
     };
@@ -9002,7 +9005,7 @@ int main(void) { return 0; }
         for path in ["tests/fixtures/c/c4.c", "tests/fixtures/c/quicksort.c"] {
             for f in lift(path) {
                 assert_eq!(
-                    block_frequencies(&f),
+                    block_frequencies(&f, &crate::c5::codegen::passes::layout::loop_depths(&f)),
                     frequencies_by_walking(&f),
                     "{path}: {}",
                     f.name

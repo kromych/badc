@@ -5787,7 +5787,10 @@ mod tests {
         assert_eq!(post_dominators(&f), [3, 3, 3, EXIT, NO_BLOCK]);
         let one = super::super::reg_alloc::FREQ_ONE;
         assert_eq!(
-            super::super::reg_alloc::block_frequencies(&f)[..4],
+            super::super::reg_alloc::block_frequencies(
+                &f,
+                &crate::c5::codegen::passes::layout::loop_depths(&f)
+            )[..4],
             [one, one / 2, one / 2, one]
         );
     }
@@ -5816,7 +5819,10 @@ mod tests {
                 empty_block(Terminator::Return(None)),
             ],
         );
-        let freqs = super::super::reg_alloc::block_frequencies(&f);
+        let freqs = super::super::reg_alloc::block_frequencies(
+            &f,
+            &crate::c5::codegen::passes::layout::loop_depths(&f),
+        );
         let one = super::super::reg_alloc::FREQ_ONE;
         assert!(freqs[1] > one, "{freqs:?}");
         assert_eq!(freqs[2], freqs[1], "{freqs:?}");

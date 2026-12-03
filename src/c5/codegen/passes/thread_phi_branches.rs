@@ -66,6 +66,10 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
 /// [`run_one`] with the phis its repairs place held in `pending`, past the
 /// tape's end, so no rethread renumbers the values.
 fn thread_all(func: &mut FunctionSsa, pending: &mut repair::Pending) -> bool {
+    // Without a branch to decide nothing moves, and no site appears.
+    if !(0..func.blocks.len() as BlockId).any(|b| branch_test(func, pending, b).is_some()) {
+        return false;
+    }
     let mut block_of = block_index(func);
     let mut readers = repair::Readers::of_function(func);
     let mut preds = predecessors(func);
@@ -420,26 +424,15 @@ fn site_of(
     preds: &[Vec<BlockId>],
     b: BlockId,
 ) -> Option<Site> {
-    let (cond, zero, nonzero) = match func.blocks[b as usize].terminator {
-        Terminator::Bz {
-            cond,
-            target,
-            fall_through,
-        } => (cond, target, fall_through),
-        Terminator::Bnz {
-            cond,
-            target,
-            fall_through,
-        } => (cond, fall_through, target),
-        _ => return None,
-    };
-    if zero == nonzero {
-        return None;
-    }
-    let (phi, negate, head) = match phi_condition(func, cond) {
+    let Branch {
+        cond,
+        zero,
+        nonzero,
+        tested,
+    } = branch_test(func, pending, b)?;
+    let (phi, negate, head) = match tested {
         Some((phi, negate)) => (Some(phi), negate, *block_of.get(phi as usize)?),
-        None if takes_constant(func, pending, b, None) => (None, false, b),
-        None => return None,
+        None => (None, false, b),
     };
     if head == BlockId::MAX {
         return None;
@@ -469,6 +462,43 @@ fn site_of(
         negate,
         zero,
         nonzero,
+    })
+}
+
+/// A two-way branch a site may decide.
+struct Branch {
+    cond: ValueId,
+    zero: BlockId,
+    nonzero: BlockId,
+    /// The phi the condition tests, and whether through a zero test; none
+    /// when one of the block's phis takes a constant.
+    tested: Option<(ValueId, bool)>,
+}
+
+/// The two-way branch ending `b` a site may decide.
+fn branch_test(func: &FunctionSsa, pending: &repair::Pending, b: BlockId) -> Option<Branch> {
+    let (cond, zero, nonzero) = match func.blocks[b as usize].terminator {
+        Terminator::Bz {
+            cond,
+            target,
+            fall_through,
+        } => (cond, target, fall_through),
+        Terminator::Bnz {
+            cond,
+            target,
+            fall_through,
+        } => (cond, fall_through, target),
+        _ => return None,
+    };
+    if zero == nonzero {
+        return None;
+    }
+    let tested = phi_condition(func, cond);
+    (tested.is_some() || takes_constant(func, pending, b, None)).then_some(Branch {
+        cond,
+        zero,
+        nonzero,
+        tested,
     })
 }
 

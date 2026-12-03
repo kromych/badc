@@ -87,12 +87,14 @@ LEGACY_DENY = {'pusha', 'popa', 'pushad', 'popad', 'pushfd', 'popfd'}
 
 ACCESS = re.compile(r'^[a-zA-Z]:')
 # Rows whose operand size is 64-bit by opcode in long mode, so REX.W is not
-# part of the encoding: the stack / near-branch group, and the register
-# forms the database spells with `r64` operands and no `REX.W`.
+# part of the encoding: the stack / near-branch group, whose operand size
+# outside long mode is the mode's own.
 DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'retf', 'enter',
-             'pushf', 'popf', 'pushfq', 'popfq', 'int3',
-             'invept', 'invpcid', 'invvpid', 'rdpid', 'senduipi', 'urdmsr',
-             'uwrmsr', 'vmread', 'vmwrite'}
+             'pushf', 'popf', 'pushfq', 'popfq', 'int3'}
+# Rows whose register is 64-bit in long mode and 32-bit outside it whatever
+# the operand-size attribute (SDM), so neither REX.W nor `66` selects it.
+MODE_WIDTH = {'invept', 'invpcid', 'invvpid', 'rdpid', 'senduipi', 'urdmsr',
+              'uwrmsr', 'vmread', 'vmwrite'}
 
 
 def parse_opnd(tok):
@@ -309,6 +311,7 @@ def build_form(mnem, sig_operands, enc):
     regq = any(p in ('Reg(W::Q)', 'Rm(W::Q)', 'Fixed(0, W::Q)') for p in pats)
     rexw = ('W1' if enc['rexw']
             else 'Default64' if mnem in DEFAULT64
+            else 'ModeWidth' if mnem in MODE_WIDTH
             else 'ByWidth' if regq or any('W::V' in p or 'W::Y' in p for p in pats)
             else 'W0')
     # An explicit `66` and the `v` width group cannot coexist: the encoder

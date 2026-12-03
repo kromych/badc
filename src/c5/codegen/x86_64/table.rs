@@ -137,6 +137,9 @@ pub(crate) enum RexW {
     /// 64-bit is the default operand size in long mode; never set REX.W
     /// (push/pop/call/jmp/leave/ret group).
     Default64,
+    /// The register is 64-bit in long mode and 32-bit outside it whatever the
+    /// operand-size attribute; neither REX.W nor `66` (`vmread`, `invpcid`).
+    ModeWidth,
 }
 
 /// Source of the `ModRM.reg` field.
@@ -289,6 +292,9 @@ pub(crate) fn unsized_memory_width(name: &str, mode: Mode) -> Option<u8> {
     if memory_forms(name).any(|f| f.rexw == RexW::Default64) {
         return Some(mode.stack_opsize());
     }
+    if memory_forms(name).any(|f| f.rexw == RexW::ModeWidth) {
+        return Some(mode_width(mode));
+    }
     if mask.is_power_of_two() {
         return Some(mask);
     }
@@ -346,11 +352,16 @@ fn imm_field_bytes(c: ImmC, opw: u8) -> Option<u8> {
 /// promoted 64-bit operand size; in every other mode the group follows the
 /// mode default, which is the `v` class.
 fn eff_w(w: W, rexw: RexW, mode: Mode) -> W {
-    if mode != Mode::Bits64 && rexw == RexW::Default64 && w == W::Q {
-        W::V
-    } else {
-        w
+    match rexw {
+        RexW::Default64 if mode != Mode::Bits64 && w == W::Q => W::V,
+        RexW::ModeWidth if mode != Mode::Bits64 && w == W::Q => W::L,
+        _ => w,
     }
+}
+
+/// The operand width of a [`RexW::ModeWidth`] form in `mode`.
+fn mode_width(mode: Mode) -> u8 {
+    if mode == Mode::Bits64 { 8 } else { 4 }
 }
 
 /// The catalog's and the supplement's forms of `mnem`.
@@ -381,19 +392,22 @@ fn opsize66(f: &Form) -> bool {
 /// Whether the operand-size prefix selects the form's operand width even
 /// though no slot carries the `v` class. The catalog pins a width the
 /// architecture leaves to that class in three places: an extending move's
-/// destination (`movzx r32, r/m16`), a fixed accumulator wider than a byte
+/// destination (`movzx r32, r/m16`; under a mandatory `F2` / `F3`, as for
+/// `crc32 r32, r/m8`, REX.W alone selects it), a fixed accumulator wider than a byte
 /// (`in eax, dx`), and a register-in-opcode group whose members differ only
 /// by operand size (`B8+rd mov`, whose immediate width follows it, so the
 /// catalog splits the group into `iw` / `id` / `iq` members). All three
 /// name the operation width.
 fn pinned_width(f: &Form) -> bool {
-    let slot = |p: Option<&OpPat>| match p {
-        Some(&(OpPat::Reg(w) | OpPat::Rm(w) | OpPat::Mem(w))) => wbytes(w, 0),
-        _ => None,
+    // A `y` destination (`movsx ry, r/m16`) is at least 32 bits.
+    let dst = match f.ops.first() {
+        Some(&OpPat::Reg(W::Y)) => Some(4),
+        p => slot_width(p),
     };
     let extends = matches!(f.reg, RegField::FromOp(0))
         && f.rm == 1
-        && matches!((slot(f.ops.first()), slot(f.ops.get(1))), (Some(a), Some(b)) if a > b);
+        && matches!((dst, slot_width(f.ops.get(1))), (Some(a), Some(b)) if a > b)
+        && !f.pp.iter().any(|&p| matches!(p, 0xF2 | 0xF3));
     extends
         || f.ops
             .iter()
@@ -402,6 +416,34 @@ fn pinned_width(f: &Form) -> bool {
             && f.ops
                 .iter()
                 .any(|p| matches!(p, OpPat::Reg(W::Wd | W::L | W::Q))))
+}
+
+/// The width a register / memory slot binds, or `None` for another slot or
+/// a width the operand size leaves open.
+fn slot_width(p: Option<&OpPat>) -> Option<u8> {
+    match p {
+        Some(&(OpPat::Reg(w) | OpPat::Rm(w) | OpPat::Mem(w))) => wbytes(w, 0),
+        _ => None,
+    }
+}
+
+/// Whether the operand size selects the width of `f`'s r/m source alone: a
+/// member under the same opcode with the same destination reads a 16-bit
+/// r/m and carries the `66` (`crc32 r32, r/m16` beside `r32, r/m32`).
+fn source_sized(f: &Form) -> bool {
+    let (Some(dst), Some(4)) = (
+        slot_width(f.ops.first()),
+        slot_width(f.ops.get(f.rm as usize)),
+    ) else {
+        return false;
+    };
+    f.rm != 0
+        && forms_of(f.mnem).any(|g| {
+            same_opcode(f, g)
+                && opsize66(g)
+                && slot_width(g.ops.first()) == Some(dst)
+                && slot_width(g.ops.get(g.rm as usize)) == Some(2)
+        })
 }
 
 /// The single width every sized register/memory slot of a form binds, or
@@ -1645,10 +1687,10 @@ fn encode_form(
         )
     });
     let fopw = if pp66 { 2 } else { opw };
-    let dflt = if f.rexw == RexW::Default64 {
-        mode.stack_opsize()
-    } else {
-        mode.opsize()
+    let dflt = match f.rexw {
+        RexW::Default64 => mode.stack_opsize(),
+        RexW::ModeWidth => mode_width(mode),
+        _ => mode.opsize(),
     };
     // The stack / near-branch group encodes 16- and 64-bit operands in long
     // mode and 16- and 32-bit ones elsewhere.
@@ -1672,6 +1714,7 @@ fn encode_form(
         || pp66
         || desc_table
         || pinned_width(f)
+        || source_sized(f)
         || (opw_known && (f.ops.is_empty() || f.rexw == RexW::Default64))
         || (selects && width_class_spelled_out(f));
     if sized && selects {
@@ -1700,7 +1743,7 @@ fn encode_form(
 
     // REX computation.
     let w = match f.rexw {
-        RexW::W0 | RexW::Default64 => false,
+        RexW::W0 | RexW::Default64 | RexW::ModeWidth => false,
         RexW::W1 => !self_xchg,
         RexW::ByWidth => opw == 8,
     };

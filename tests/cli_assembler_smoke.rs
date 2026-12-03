@@ -2189,6 +2189,37 @@ fn far_pointer_loads_follow_the_mode() {
     );
 }
 
+/// The operand-size prefix outside long mode, as GNU as and clang encode
+/// it: the register of `vmread` and its group is 32-bit whatever the mode's
+/// operand size, `crc32`'s operand size selects its source alone, and an
+/// extending move's destination is operand-sized, a `y` one included.
+#[test]
+fn operand_size_prefix_follows_what_it_selects() {
+    for (mode, insn, want) in [
+        (".code16", "vmread %eax, %ecx", "0f 78 c1"),
+        (".code16", "vmwrite %eax, %ecx", "0f 79 c8"),
+        (".code16", "rdpid %eax", "f3 0f c7 f8"),
+        (".code16", "invept (%eax), %eax", "67 66 0f 38 80 00"),
+        (".code16", "invpcid (%eax), %eax", "67 66 0f 38 82 00"),
+        (".code32", "invpcid (%eax), %eax", "66 0f 38 82 00"),
+        (".code64", "vmread %rax, %rcx", "0f 78 c1"),
+        (".code16", "crc32l %eax, %ecx", "66 f2 0f 38 f1 c8"),
+        (".code16", "crc32b %al, %ecx", "f2 0f 38 f0 c8"),
+        (".code16", "crc32w %ax, %ecx", "f2 0f 38 f1 c8"),
+        (".code32", "crc32b %al, %ecx", "f2 0f 38 f0 c8"),
+        (".code16", "movswl (%eax), %ecx", "67 66 0f bf 08"),
+        (".code16", "movzwl %ax, %ecx", "66 0f b7 c8"),
+        (".code16", "movzbl %al, %ecx", "66 0f b6 c8"),
+        (".code32", "movswl %ax, %ecx", "0f bf c8"),
+    ] {
+        let hex: Vec<String> = text_of("opsize", &format!("{mode}\n{insn}\n.code64\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{mode} {insn}");
+    }
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

@@ -1353,7 +1353,7 @@ impl Ranges {
     ) -> Self {
         let numbers = value_numbers(func);
         let guards = Guards::new(func, cfg, &numbers, params);
-        let def = settle(func, params, &numbers, &guards, assumed);
+        let def = settle(func, cfg.0, params, &numbers, &guards, assumed);
         Ranges {
             def,
             numbers,
@@ -1501,6 +1501,7 @@ pub(crate) fn counts_over_nonzero(func: &FunctionSsa) -> Vec<bool> {
 /// blocks it dominates, and re-executing the definition leaves them.
 fn settle(
     func: &FunctionSsa,
+    graph: &SuccGraph,
     params: &[Range],
     numbers: &Numbering,
     guards: &Guards,
@@ -1509,7 +1510,7 @@ fn settle(
     use alloc::collections::BinaryHeap;
     use core::cmp::Reverse;
     let n = func.insts.len();
-    let order = visit_order(func);
+    let order = visit_order(func, graph);
     let mut pos = alloc::vec![0u32; n];
     for (i, &v) in order.iter().enumerate() {
         pos[v as usize] = i as u32;
@@ -1744,9 +1745,9 @@ fn assumed_imm(inst: &Inst) -> Range {
 }
 
 /// Every value once: reachable blocks in reverse postorder, then the rest.
-fn visit_order(func: &FunctionSsa) -> Vec<ValueId> {
+fn visit_order(func: &FunctionSsa, graph: &SuccGraph) -> Vec<ValueId> {
     let n = func.insts.len();
-    let mut blocks = crate::c5::codegen::ssa::mem2reg::postorder(func);
+    let mut blocks = graph.postorder();
     blocks.reverse();
     let mut reached = alloc::vec![false; func.blocks.len()];
     for &b in &blocks {

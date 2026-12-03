@@ -1738,6 +1738,8 @@ struct CalleeFacts {
     /// Values the splice reproduces ([`live_inst_mask`]); the rest are
     /// superseded arena entries no emit issues.
     live: Vec<bool>,
+    /// [`emitted_inst_count`] of the body.
+    emitted: usize,
 }
 
 /// Facts keyed by callee entry pc.
@@ -1866,6 +1868,7 @@ fn callee_facts(callee: &FunctionSsa) -> CalleeFacts {
         frame_cost,
         lasting_cost,
         needs_reloc,
+        emitted: emitted_over(callee, &live),
         live,
     }
 }
@@ -2012,8 +2015,12 @@ fn live_inst_mask(func: &FunctionSsa) -> Vec<bool> {
 /// plus one control transfer per block. The arena holds no branches, so
 /// counting values alone under-measures a branchy body by its blocks.
 fn emitted_inst_count(func: &FunctionSsa) -> usize {
-    live_inst_mask(func)
-        .iter()
+    emitted_over(func, &live_inst_mask(func))
+}
+
+/// [`emitted_inst_count`] over `func`'s [`live_inst_mask`].
+fn emitted_over(func: &FunctionSsa, live: &[bool]) -> usize {
+    live.iter()
         .enumerate()
         .filter(|&(i, &live)| live && !func.insts[i].is_lifetime_marker())
         .count()
@@ -3858,21 +3865,24 @@ fn needs_reloc_splice(c: &FunctionSsa, used: &[bool]) -> bool {
 /// `callees`. Modifies `caller` in place. Reports whether any site was
 /// spliced: a body the same size as the call it replaces leaves the
 /// instruction count alone, so the count does not answer it.
+/// Whether a call in a block of `caller` names one of `callees`.
+fn calls_a_candidate(caller: &FunctionSsa, callees: &CandidateSet<'_, '_>) -> bool {
+    caller.blocks.iter().any(|b| {
+        (b.inst_range.start..b.inst_range.end).any(|pc| {
+            matches!(&caller.insts[pc as usize],
+                Inst::Call { target_pc, .. } if callees.get(target_pc).is_some())
+        })
+    })
+}
+
 fn inline_caller(
     caller: &mut FunctionSsa,
     callees: &CandidateSet<'_, '_>,
     facts: &FactsMap,
     placement: &mut SlotPlacement<'_>,
 ) -> bool {
-    // No live call names a candidate, so neither splice path can fire.
-    // Both walks below rebuild the whole body before reaching that
-    // conclusion; the scan reaches it in one pass over the tape.
-    if !caller.blocks.iter().any(|b| {
-        (b.inst_range.start..b.inst_range.end).any(|pc| {
-            matches!(&caller.insts[pc as usize],
-                Inst::Call { target_pc, .. } if callees.get(target_pc).is_some())
-        })
-    }) {
+    // Without a call naming a candidate neither splice path can fire.
+    if !calls_a_candidate(caller, callees) {
         return false;
     }
     let reads = operand_read_mask(caller);
@@ -3930,7 +3940,7 @@ fn inline_caller(
                     && !facts[target_pc].needs_reloc
                     && !over_budget.contains(&pc)
                 {
-                    let size = emitted_inst_count(c);
+                    let size = facts[target_pc].emitted;
                     match room.checked_sub(size) {
                         Some(left) => *room = left,
                         None => {
@@ -4391,7 +4401,7 @@ fn splice_multi_block(
                     if !c.is_always_inline
                         && let Some(room) = placement.room.as_mut()
                     {
-                        match room.checked_sub(emitted_inst_count(c)) {
+                        match room.checked_sub(f.emitted) {
                             Some(left) => *room = left,
                             None => continue,
                         }
@@ -4695,7 +4705,8 @@ pub(crate) fn run(
                 // so the caller's own entry is excluded from its view.
                 let local = pools[usize::from(only_marked) | (usize::from(only_frame_free) << 1)]
                     .view(caller.ent_pc, caller.section.clone());
-                if local.is_empty() {
+                // The room below measures the whole caller.
+                if local.is_empty() || !calls_a_candidate(caller, &local) {
                     continue;
                 }
                 // A caller with phis can inline single-block callees. The

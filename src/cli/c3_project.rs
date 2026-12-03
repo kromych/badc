@@ -523,9 +523,108 @@ fn merge_string_list(
     }
 }
 
-fn push_unique_str(dst: &mut Vec<String>, seen: &mut BTreeSet<String>, item: String) {
-    if seen.insert(item.clone()) {
-        dst.push(item);
+fn extend_unique_strings(dst: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    let mut seen: BTreeSet<String> = dst.iter().cloned().collect();
+    for item in items {
+        if seen.insert(item.clone()) {
+            dst.push(item);
+        }
+    }
+}
+
+fn read_json_object(path: &Path, label: &str) -> Result<BTreeMap<String, JsonVal>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    match parse_relaxed_json(&text)
+        .map_err(|e| format!("invalid {label} `{}`: {e}", path.display()))?
+    {
+        JsonVal::Object(map) => Ok(map),
+        _ => Err(format!(
+            "{label} `{}` root must be a JSON object",
+            path.display()
+        )),
+    }
+}
+
+#[derive(Default)]
+struct ManifestLists {
+    sources: Vec<String>,
+    has_explicit_sources: bool,
+    c_sources: Vec<String>,
+    c_include_dirs: Vec<String>,
+    features: Vec<String>,
+    dep_paths: Vec<String>,
+    deps: Vec<String>,
+    linked_libs: Vec<String>,
+}
+
+impl ManifestLists {
+    fn merge_from(&mut self, obj: &BTreeMap<String, JsonVal>, include_project_keys: bool) {
+        if merge_string_list(&mut self.sources, obj, "sources", "sources-override") {
+            self.has_explicit_sources = true;
+        }
+        merge_string_list(&mut self.c_sources, obj, "c-sources", "c-sources-override");
+        merge_string_list(
+            &mut self.c_include_dirs,
+            obj,
+            "c-include-dirs",
+            "c-include-dirs-override",
+        );
+        merge_string_list(
+            &mut self.linked_libs,
+            obj,
+            "linked-libraries",
+            "linked-libraries-override",
+        );
+        merge_string_list(&mut self.deps, obj, "dependencies", "dependencies-override");
+        if include_project_keys {
+            merge_string_list(&mut self.features, obj, "features", "features-override");
+            merge_string_list(
+                &mut self.dep_paths,
+                obj,
+                "dependency-search-paths",
+                "dependency-search-paths-override",
+            );
+        }
+    }
+
+    fn apply_to_bundle(
+        &mut self,
+        base_dir: &Path,
+        fallback_collect_all: bool,
+        bundle: &mut C3ManifestBundle,
+    ) -> Result<(), String> {
+        let c3_files =
+            if fallback_collect_all && !self.has_explicit_sources && self.sources.is_empty() {
+                collect_files_in_dir(base_dir, true, &["c3", "c3i"])
+            } else {
+                expand_source_entries(base_dir, &self.sources, &["c3", "c3i"])?
+            };
+        extend_unique_strings(
+            &mut bundle.c3_sources,
+            c3_files
+                .into_iter()
+                .map(|f| f.to_string_lossy().into_owned()),
+        );
+        let c_files = expand_source_entries(base_dir, &self.c_sources, &["c"])?;
+        extend_unique_strings(
+            &mut bundle.c_sources,
+            c_files
+                .into_iter()
+                .map(|f| f.to_string_lossy().into_owned()),
+        );
+        extend_unique_strings(
+            &mut bundle.c_include_dirs,
+            core::mem::take(&mut self.c_include_dirs)
+                .into_iter()
+                .map(|inc| base_dir.join(inc).to_string_lossy().into_owned()),
+        );
+        extend_unique_strings(&mut bundle.features, core::mem::take(&mut self.features));
+        extend_unique_strings(
+            &mut bundle.linked_libraries,
+            core::mem::take(&mut self.linked_libs),
+        );
+        Ok(())
     }
 }
 
@@ -577,117 +676,28 @@ pub(crate) fn load_c3_library(
     bundle.search_dirs.push(lib_path.to_path_buf());
 
     let manifest_path = lib_path.join("manifest.json");
-    let mut source_globs: Vec<String> = Vec::new();
-    let mut has_explicit_sources = false;
-    let mut c_source_globs: Vec<String> = Vec::new();
-    let mut c_inc_dirs: Vec<String> = Vec::new();
-    let mut linked_libs: Vec<String> = Vec::new();
-    let mut deps: Vec<String> = Vec::new();
+    let mut lists = ManifestLists::default();
 
     if manifest_path.is_file() {
-        let text = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("cannot read `{}`: {e}", manifest_path.display()))?;
-        let val = parse_relaxed_json(&text)
-            .map_err(|e| format!("invalid manifest `{}`: {e}", manifest_path.display()))?;
-        let Some(root) = val.as_obj() else {
-            return Err(format!(
-                "manifest `{}` root must be a JSON object",
-                manifest_path.display()
-            ));
-        };
-        if merge_string_list(&mut source_globs, root, "sources", "sources-override") {
-            has_explicit_sources = true;
-        }
-        merge_string_list(&mut c_source_globs, root, "c-sources", "c-sources-override");
-        merge_string_list(
-            &mut c_inc_dirs,
-            root,
-            "c-include-dirs",
-            "c-include-dirs-override",
-        );
-        merge_string_list(
-            &mut linked_libs,
-            root,
-            "linked-libraries",
-            "linked-libraries-override",
-        );
-        merge_string_list(&mut deps, root, "dependencies", "dependencies-override");
-
+        let root = read_json_object(&manifest_path, "manifest")?;
+        lists.merge_from(&root, false);
         if let Some(targets) = root.get("targets").and_then(JsonVal::as_obj) {
             for key in target_manifest_keys(target) {
                 if let Some(t_obj) = targets.get(*key).and_then(JsonVal::as_obj) {
-                    if merge_string_list(&mut source_globs, t_obj, "sources", "sources-override") {
-                        has_explicit_sources = true;
-                    }
-                    merge_string_list(
-                        &mut c_source_globs,
-                        t_obj,
-                        "c-sources",
-                        "c-sources-override",
-                    );
-                    merge_string_list(
-                        &mut c_inc_dirs,
-                        t_obj,
-                        "c-include-dirs",
-                        "c-include-dirs-override",
-                    );
-                    merge_string_list(
-                        &mut linked_libs,
-                        t_obj,
-                        "linked-libraries",
-                        "linked-libraries-override",
-                    );
-                    merge_string_list(&mut deps, t_obj, "dependencies", "dependencies-override");
+                    lists.merge_from(t_obj, false);
                     break;
                 }
             }
         }
     }
 
-    let c3_files = if !has_explicit_sources && source_globs.is_empty() {
-        collect_files_in_dir(lib_path, true, &["c3", "c3i"])
-    } else {
-        expand_source_entries(lib_path, &source_globs, &["c3", "c3i"])?
-    };
-    let mut seen_c3: BTreeSet<String> = bundle.c3_sources.iter().cloned().collect();
-    for f in c3_files {
-        push_unique_str(
-            &mut bundle.c3_sources,
-            &mut seen_c3,
-            f.to_string_lossy().into_owned(),
-        );
-    }
-
-    let c_files = expand_source_entries(lib_path, &c_source_globs, &["c"])?;
-    let mut seen_c: BTreeSet<String> = bundle.c_sources.iter().cloned().collect();
-    for f in c_files {
-        push_unique_str(
-            &mut bundle.c_sources,
-            &mut seen_c,
-            f.to_string_lossy().into_owned(),
-        );
-    }
-
-    let mut seen_inc: BTreeSet<String> = bundle.c_include_dirs.iter().cloned().collect();
-    for inc in c_inc_dirs {
-        let p = lib_path.join(inc);
-        push_unique_str(
-            &mut bundle.c_include_dirs,
-            &mut seen_inc,
-            p.to_string_lossy().into_owned(),
-        );
-    }
-
-    let mut seen_ll: BTreeSet<String> = bundle.linked_libraries.iter().cloned().collect();
-    for ll in linked_libs {
-        push_unique_str(&mut bundle.linked_libraries, &mut seen_ll, ll);
-    }
+    lists.apply_to_bundle(lib_path, true, bundle)?;
 
     let mut sub_search = dep_search_paths.to_vec();
     if let Some(parent) = lib_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         sub_search.push(parent.to_path_buf());
     }
-    for dep in deps {
+    for dep in lists.deps {
         let Some(dep_dir) = find_dependency_dir(&dep, &sub_search)? else {
             return Err(format!(
                 "C3 library `{}` requires dependency `{dep}`, not found on search path",
@@ -718,51 +728,9 @@ pub(crate) fn load_c3_project(
             .unwrap_or_else(|| PathBuf::from("."));
         (dir, raw)
     };
-    let text = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("cannot read `{}`: {e}", manifest_path.display()))?;
-    let val = parse_relaxed_json(&text).map_err(|e| {
-        format!(
-            "invalid project manifest `{}`: {e}",
-            manifest_path.display()
-        )
-    })?;
-    let Some(root) = val.as_obj() else {
-        return Err(format!(
-            "project manifest `{}` root must be a JSON object",
-            manifest_path.display()
-        ));
-    };
-
-    let mut source_globs = Vec::new();
-    let mut c_source_globs = Vec::new();
-    let mut c_inc_dirs = Vec::new();
-    let mut features = Vec::new();
-    let mut dep_paths = Vec::new();
-    let mut deps = Vec::new();
-    let mut linked_libs = Vec::new();
-
-    merge_string_list(&mut source_globs, root, "sources", "sources-override");
-    merge_string_list(&mut c_source_globs, root, "c-sources", "c-sources-override");
-    merge_string_list(
-        &mut c_inc_dirs,
-        root,
-        "c-include-dirs",
-        "c-include-dirs-override",
-    );
-    merge_string_list(&mut features, root, "features", "features-override");
-    merge_string_list(
-        &mut dep_paths,
-        root,
-        "dependency-search-paths",
-        "dependency-search-paths-override",
-    );
-    merge_string_list(&mut deps, root, "dependencies", "dependencies-override");
-    merge_string_list(
-        &mut linked_libs,
-        root,
-        "linked-libraries",
-        "linked-libraries-override",
-    );
+    let root = read_json_object(&manifest_path, "project manifest")?;
+    let mut lists = ManifestLists::default();
+    lists.merge_from(&root, true);
 
     let root_output = root
         .get("output")
@@ -806,87 +774,25 @@ pub(crate) fn load_c3_project(
                 .and_then(JsonVal::as_str)
                 .map(str::to_string)
                 .or_else(|| Some(t_name.clone()));
-            merge_string_list(&mut source_globs, t_obj, "sources", "sources-override");
-            merge_string_list(
-                &mut c_source_globs,
-                t_obj,
-                "c-sources",
-                "c-sources-override",
-            );
-            merge_string_list(
-                &mut c_inc_dirs,
-                t_obj,
-                "c-include-dirs",
-                "c-include-dirs-override",
-            );
-            merge_string_list(&mut features, t_obj, "features", "features-override");
-            merge_string_list(
-                &mut dep_paths,
-                t_obj,
-                "dependency-search-paths",
-                "dependency-search-paths-override",
-            );
-            merge_string_list(&mut deps, t_obj, "dependencies", "dependencies-override");
-            merge_string_list(
-                &mut linked_libs,
-                t_obj,
-                "linked-libraries",
-                "linked-libraries-override",
-            );
+            lists.merge_from(t_obj, true);
         }
     }
 
     bundle.default_output = target_output_name.or(root_output);
     bundle.search_dirs.push(project_dir.clone());
+    lists.apply_to_bundle(&project_dir, false, bundle)?;
 
-    let c3_files = expand_source_entries(&project_dir, &source_globs, &["c3", "c3i"])?;
-    let mut seen_c3: BTreeSet<String> = bundle.c3_sources.iter().cloned().collect();
-    for f in c3_files {
-        push_unique_str(
-            &mut bundle.c3_sources,
-            &mut seen_c3,
-            f.to_string_lossy().into_owned(),
-        );
-    }
-
-    let c_files = expand_source_entries(&project_dir, &c_source_globs, &["c"])?;
-    let mut seen_c: BTreeSet<String> = bundle.c_sources.iter().cloned().collect();
-    for f in c_files {
-        push_unique_str(
-            &mut bundle.c_sources,
-            &mut seen_c,
-            f.to_string_lossy().into_owned(),
-        );
-    }
-
-    let mut seen_inc: BTreeSet<String> = bundle.c_include_dirs.iter().cloned().collect();
-    for inc in c_inc_dirs {
-        let p = project_dir.join(inc);
-        push_unique_str(
-            &mut bundle.c_include_dirs,
-            &mut seen_inc,
-            p.to_string_lossy().into_owned(),
-        );
-    }
-
-    let mut seen_feat: BTreeSet<String> = bundle.features.iter().cloned().collect();
-    for feat in features {
-        push_unique_str(&mut bundle.features, &mut seen_feat, feat);
-    }
-
-    let mut seen_ll: BTreeSet<String> = bundle.linked_libraries.iter().cloned().collect();
-    for ll in linked_libs {
-        push_unique_str(&mut bundle.linked_libraries, &mut seen_ll, ll);
-    }
-
-    let mut resolved_dep_paths: Vec<PathBuf> =
-        dep_paths.iter().map(|p| project_dir.join(p)).collect();
+    let mut resolved_dep_paths: Vec<PathBuf> = lists
+        .dep_paths
+        .iter()
+        .map(|p| project_dir.join(p))
+        .collect();
     if resolved_dep_paths.is_empty() {
         resolved_dep_paths.push(project_dir.join("lib"));
     }
 
     let mut visited_libs = BTreeSet::new();
-    for dep in deps {
+    for dep in lists.deps {
         let Some(dep_dir) = find_dependency_dir(&dep, &resolved_dep_paths)? else {
             return Err(format!(
                 "project `{}` dependency `{dep}` not found in {:?}",

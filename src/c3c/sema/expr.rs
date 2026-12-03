@@ -829,34 +829,13 @@ impl Analyzer {
                 };
                 let idx = idx_i as usize;
                 let res = if let Some(arg) = frame.args.get(idx).cloned() {
-                    let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
-                    let top_expr = self.macro_expr_frames.pop();
-                    let popped_scopes: Vec<_> = if self.scopes.len() > frame.caller_scope_depth {
-                        self.scopes.split_off(frame.caller_scope_depth)
-                    } else {
-                        Vec::new()
-                    };
-                    let popped_rets: Vec<_> = if self.macro_ret_stack.len() > frame.caller_ret_depth
-                    {
-                        self.macro_ret_stack.split_off(frame.caller_ret_depth)
-                    } else {
-                        Vec::new()
-                    };
-                    let popped_owners: Vec<_> =
-                        if self.macro_owner_stack.len() > frame.caller_owner_depth {
-                            self.macro_owner_stack.split_off(frame.caller_owner_depth)
-                        } else {
-                            Vec::new()
-                        };
-                    let checked = self.check_expr(&arg, expected);
-                    self.macro_owner_stack.extend(popped_owners);
-                    self.macro_ret_stack.extend(popped_rets);
-                    self.scopes.extend(popped_scopes);
-                    if let Some(ef) = top_expr {
-                        self.macro_expr_frames.push(ef);
-                    }
-                    self.cur_mod = saved_mod;
-                    checked
+                    self.with_caller_context(
+                        frame.caller_mod.clone(),
+                        frame.caller_scope_depth,
+                        frame.caller_ret_depth,
+                        frame.caller_owner_depth,
+                        |this| this.check_expr(&arg, expected),
+                    )
                 } else {
                     self.err(
                         span,
@@ -945,6 +924,42 @@ impl Analyzer {
         }
     }
 
+    fn with_caller_context<R>(
+        &mut self,
+        eval_mod: String,
+        scope_depth: usize,
+        ret_depth: usize,
+        owner_depth: usize,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let top_expr = self.macro_expr_frames.pop();
+        let saved_mod = core::mem::replace(&mut self.cur_mod, eval_mod);
+        let popped_scopes = if self.scopes.len() > scope_depth {
+            self.scopes.split_off(scope_depth)
+        } else {
+            Vec::new()
+        };
+        let popped_rets = if self.macro_ret_stack.len() > ret_depth {
+            self.macro_ret_stack.split_off(ret_depth)
+        } else {
+            Vec::new()
+        };
+        let popped_owners = if self.macro_owner_stack.len() > owner_depth {
+            self.macro_owner_stack.split_off(owner_depth)
+        } else {
+            Vec::new()
+        };
+        let res = f(self);
+        self.macro_owner_stack.extend(popped_owners);
+        self.macro_ret_stack.extend(popped_rets);
+        self.scopes.extend(popped_scopes);
+        self.cur_mod = saved_mod;
+        if let Some(ef) = top_expr {
+            self.macro_expr_frames.push(ef);
+        }
+        res
+    }
+
     fn check_ident(&mut self, name: &str, expected: Option<TypeId>, span: Span) -> TypedExpr {
         if let Some(binding) = self
             .macro_expr_frames
@@ -952,31 +967,13 @@ impl Analyzer {
             .and_then(|frame| frame.get(name))
             .cloned()
         {
-            let top_frame = self.macro_expr_frames.pop().unwrap();
-            let saved_mod = core::mem::replace(&mut self.cur_mod, binding.eval_mod);
-            let popped: Vec<_> = if self.scopes.len() > binding.caller_scope_depth {
-                self.scopes.split_off(binding.caller_scope_depth)
-            } else {
-                Vec::new()
-            };
-            let popped_rets: Vec<_> = if self.macro_ret_stack.len() > binding.caller_ret_depth {
-                self.macro_ret_stack.split_off(binding.caller_ret_depth)
-            } else {
-                Vec::new()
-            };
-            let popped_owners: Vec<_> = if self.macro_owner_stack.len() > binding.caller_owner_depth
-            {
-                self.macro_owner_stack.split_off(binding.caller_owner_depth)
-            } else {
-                Vec::new()
-            };
-            let res = self.check_expr(&binding.expr, expected);
-            self.macro_owner_stack.extend(popped_owners);
-            self.macro_ret_stack.extend(popped_rets);
-            self.scopes.extend(popped);
-            self.cur_mod = saved_mod;
-            self.macro_expr_frames.push(top_frame);
-            return res;
+            return self.with_caller_context(
+                binding.eval_mod,
+                binding.caller_scope_depth,
+                binding.caller_ret_depth,
+                binding.caller_owner_depth,
+                |this| this.check_expr(&binding.expr, expected),
+            );
         }
         if name.starts_with('$')
             && let Some(cv) = self.ct_var_env.get(name).cloned()
@@ -2014,6 +2011,246 @@ impl Analyzer {
         }
     }
 
+    fn check_vector_binary(
+        &mut self,
+        op: BinaryOp,
+        l: TypedExpr,
+        r: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        // Pointer vector +/- int vector (or scalar int) scales by element size.
+        if let Some((le, len)) = self.types.vector_info(l.ty)
+            && let Some(pointee) = self.types.ptr_elem(le)
+            && matches!(op, BinaryOp::Add | BinaryOp::Sub)
+        {
+            let esz = self.types.size_of(pointee).max(1) as i128;
+            // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
+            if op == BinaryOp::Sub
+                && let Some((re, rlen)) = self.types.vector_info(r.ty)
+                && rlen == len
+                && self.types.is_ptr(re)
+            {
+                let (stmts, al, bl) = self.materialize_vec_pair(l, r, span);
+                let mut lanes = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let ai = self.vec_lane_expr(al, le, len, i, span);
+                    let bi = self.vec_lane_expr(bl, re, len, i, span);
+                    let diff_bytes = TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Sub,
+                            lhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::Cast {
+                                    expr: Box::new(ai),
+                                    from: le,
+                                    to: TypeId::ISZ,
+                                },
+                                ty: TypeId::ISZ,
+                                span,
+                            }),
+                            rhs: Box::new(TypedExpr {
+                                kind: TypedExprKind::Cast {
+                                    expr: Box::new(bi),
+                                    from: re,
+                                    to: TypeId::ISZ,
+                                },
+                                ty: TypeId::ISZ,
+                                span,
+                            }),
+                        },
+                        ty: TypeId::ISZ,
+                        span,
+                    };
+                    lanes.push(if esz > 1 {
+                        TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Div,
+                                lhs: Box::new(diff_bytes),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Const(ConstVal::Int(esz)),
+                                    ty: TypeId::ISZ,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::ISZ,
+                            span,
+                        }
+                    } else {
+                        diff_bytes
+                    });
+                }
+                let out_ty = self.types.make_vector(TypeId::ISZ, len);
+                return TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                };
+            }
+            // `ptr_vec +/- int_vec` or `ptr_vec +/- int` -> `ptr_vec`.
+            let r_is_int_vec = self
+                .types
+                .vector_info(r.ty)
+                .is_some_and(|(re, rlen)| rlen == len && self.types.is_int(re));
+            if r_is_int_vec || self.types.is_int(r.ty) {
+                let ivec_ty = self.types.make_vector(TypeId::ISZ, len);
+                let rv = self.coerce_expr(r, ivec_ty);
+                let out_ty = l.ty;
+                let (stmts, al, bl) = self.materialize_vec_pair(l, rv, span);
+                let mut lanes = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let ai = self.vec_lane_expr(al, le, len, i, span);
+                    let bi = self.vec_lane_expr(bl, TypeId::ISZ, len, i, span);
+                    let scaled = if esz > 1 {
+                        TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Mul,
+                                lhs: Box::new(bi),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Const(ConstVal::Int(esz)),
+                                    ty: TypeId::ISZ,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::ISZ,
+                            span,
+                        }
+                    } else {
+                        bi
+                    };
+                    lanes.push(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op,
+                            lhs: Box::new(ai),
+                            rhs: Box::new(scaled),
+                        },
+                        ty: le,
+                        span,
+                    });
+                }
+                return TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                };
+            }
+        }
+        let (elem_ty, len) = match (self.types.vector_info(l.ty), self.types.vector_info(r.ty)) {
+            (Some((e1, n1)), Some((e2, n2))) => {
+                if n1 != n2 {
+                    self.err(
+                        span,
+                        format!(
+                            "cannot apply `{op:?}` to vectors of different lengths ({n1} vs {n2})"
+                        ),
+                    );
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                            TypeId::BOOL
+                        } else {
+                            l.ty
+                        },
+                        span,
+                    };
+                }
+                (self.common_arith_type(e1, e2), n1)
+            }
+            (Some((e, n)), None) | (None, Some((e, n))) => {
+                let other_ty = if self.types.is_vector(l.ty) {
+                    r.ty
+                } else {
+                    l.ty
+                };
+                if let Some((_, arr_n)) = self.types.array_info(other_ty) {
+                    if arr_n != n {
+                        self.err(
+                            span,
+                            format!("vector/array length mismatch ({n} vs {arr_n})"),
+                        );
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                                TypeId::BOOL
+                            } else {
+                                l.ty
+                            },
+                            span,
+                        };
+                    }
+                } else if self.types.is_aggregate(other_ty) && !self.types.is_int128(other_ty) {
+                    self.err(
+                        span,
+                        format!(
+                            "cannot apply `{op:?}` to `{}` and `{}`",
+                            self.types.type_name(l.ty),
+                            self.types.type_name(r.ty),
+                        ),
+                    );
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                }
+                (e, n)
+            }
+            (None, None) => unreachable!(),
+        };
+        let vty = self.types.make_vector(elem_ty, len);
+        if self.types.is_float(elem_ty)
+            && matches!(
+                op,
+                BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+            )
+        {
+            self.err(
+                span,
+                format!(
+                    "bitwise/shift operator `{op:?}` cannot be applied to floating-point vector `{}`",
+                    self.types.type_name(vty)
+                ),
+            );
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: vty,
+                span,
+            };
+        }
+        let lv = self.coerce_expr(l, vty);
+        let rv = self.coerce_expr(r, vty);
+        let res_ty = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            TypeId::BOOL
+        } else {
+            vty
+        };
+        TypedExpr {
+            kind: TypedExprKind::Binary {
+                op,
+                lhs: Box::new(lv),
+                rhs: Box::new(rv),
+            },
+            ty: res_ty,
+            span,
+        }
+    }
+
     fn check_binary_typed(
         &mut self,
         op: BinaryOp,
@@ -2031,238 +2268,7 @@ impl Analyzer {
 
         // SIMD vector arithmetic, scalar broadcasts, and comparisons (`T[<N>]`)
         if self.types.is_vector(l.ty) || self.types.is_vector(r.ty) {
-            // Pointer vector +/- int vector (or scalar int) scales by element size.
-            if let Some((le, len)) = self.types.vector_info(l.ty)
-                && let Some(pointee) = self.types.ptr_elem(le)
-                && matches!(op, BinaryOp::Add | BinaryOp::Sub)
-            {
-                let esz = self.types.size_of(pointee).max(1) as i128;
-                // `ptr_vec - ptr_vec` -> `isz[<N>]` element difference.
-                if op == BinaryOp::Sub
-                    && let Some((re, rlen)) = self.types.vector_info(r.ty)
-                    && rlen == len
-                    && self.types.is_ptr(re)
-                {
-                    let (stmts, al, bl) = self.materialize_vec_pair(l, r, span);
-                    let mut lanes = Vec::with_capacity(len as usize);
-                    for i in 0..len {
-                        let ai = self.vec_lane_expr(al, le, len, i, span);
-                        let bi = self.vec_lane_expr(bl, re, len, i, span);
-                        let diff_bytes = TypedExpr {
-                            kind: TypedExprKind::Binary {
-                                op: BinaryOp::Sub,
-                                lhs: Box::new(TypedExpr {
-                                    kind: TypedExprKind::Cast {
-                                        expr: Box::new(ai),
-                                        from: le,
-                                        to: TypeId::ISZ,
-                                    },
-                                    ty: TypeId::ISZ,
-                                    span,
-                                }),
-                                rhs: Box::new(TypedExpr {
-                                    kind: TypedExprKind::Cast {
-                                        expr: Box::new(bi),
-                                        from: re,
-                                        to: TypeId::ISZ,
-                                    },
-                                    ty: TypeId::ISZ,
-                                    span,
-                                }),
-                            },
-                            ty: TypeId::ISZ,
-                            span,
-                        };
-                        lanes.push(if esz > 1 {
-                            TypedExpr {
-                                kind: TypedExprKind::Binary {
-                                    op: BinaryOp::Div,
-                                    lhs: Box::new(diff_bytes),
-                                    rhs: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Const(ConstVal::Int(esz)),
-                                        ty: TypeId::ISZ,
-                                        span,
-                                    }),
-                                },
-                                ty: TypeId::ISZ,
-                                span,
-                            }
-                        } else {
-                            diff_bytes
-                        });
-                    }
-                    let out_ty = self.types.make_vector(TypeId::ISZ, len);
-                    return TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts,
-                            value: Some(Box::new(TypedExpr {
-                                kind: TypedExprKind::ArrayLit(lanes),
-                                ty: out_ty,
-                                span,
-                            })),
-                        },
-                        ty: out_ty,
-                        span,
-                    };
-                }
-                // `ptr_vec +/- int_vec` or `ptr_vec +/- int` -> `ptr_vec`.
-                let r_is_int_vec = self
-                    .types
-                    .vector_info(r.ty)
-                    .is_some_and(|(re, rlen)| rlen == len && self.types.is_int(re));
-                if r_is_int_vec || self.types.is_int(r.ty) {
-                    let ivec_ty = self.types.make_vector(TypeId::ISZ, len);
-                    let rv = self.coerce_expr(r, ivec_ty);
-                    let out_ty = l.ty;
-                    let (stmts, al, bl) = self.materialize_vec_pair(l, rv, span);
-                    let mut lanes = Vec::with_capacity(len as usize);
-                    for i in 0..len {
-                        let ai = self.vec_lane_expr(al, le, len, i, span);
-                        let bi = self.vec_lane_expr(bl, TypeId::ISZ, len, i, span);
-                        let scaled = if esz > 1 {
-                            TypedExpr {
-                                kind: TypedExprKind::Binary {
-                                    op: BinaryOp::Mul,
-                                    lhs: Box::new(bi),
-                                    rhs: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Const(ConstVal::Int(esz)),
-                                        ty: TypeId::ISZ,
-                                        span,
-                                    }),
-                                },
-                                ty: TypeId::ISZ,
-                                span,
-                            }
-                        } else {
-                            bi
-                        };
-                        lanes.push(TypedExpr {
-                            kind: TypedExprKind::Binary {
-                                op,
-                                lhs: Box::new(ai),
-                                rhs: Box::new(scaled),
-                            },
-                            ty: le,
-                            span,
-                        });
-                    }
-                    return TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts,
-                            value: Some(Box::new(TypedExpr {
-                                kind: TypedExprKind::ArrayLit(lanes),
-                                ty: out_ty,
-                                span,
-                            })),
-                        },
-                        ty: out_ty,
-                        span,
-                    };
-                }
-            }
-            let (elem_ty, len) = match (self.types.vector_info(l.ty), self.types.vector_info(r.ty))
-            {
-                (Some((e1, n1)), Some((e2, n2))) => {
-                    if n1 != n2 {
-                        self.err(
-                            span,
-                            format!(
-                                "cannot apply `{op:?}` to vectors of different lengths ({n1} vs {n2})"
-                            ),
-                        );
-                        return TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-                                TypeId::BOOL
-                            } else {
-                                l.ty
-                            },
-                            span,
-                        };
-                    }
-                    (self.common_arith_type(e1, e2), n1)
-                }
-                (Some((e, n)), None) | (None, Some((e, n))) => {
-                    let other_ty = if self.types.is_vector(l.ty) {
-                        r.ty
-                    } else {
-                        l.ty
-                    };
-                    if let Some((_, arr_n)) = self.types.array_info(other_ty) {
-                        if arr_n != n {
-                            self.err(
-                                span,
-                                format!("vector/array length mismatch ({n} vs {arr_n})"),
-                            );
-                            return TypedExpr {
-                                kind: TypedExprKind::Const(ConstVal::Int(0)),
-                                ty: if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-                                    TypeId::BOOL
-                                } else {
-                                    l.ty
-                                },
-                                span,
-                            };
-                        }
-                    } else if self.types.is_aggregate(other_ty) && !self.types.is_int128(other_ty) {
-                        self.err(
-                            span,
-                            format!(
-                                "cannot apply `{op:?}` to `{}` and `{}`",
-                                self.types.type_name(l.ty),
-                                self.types.type_name(r.ty),
-                            ),
-                        );
-                        return TypedExpr {
-                            kind: TypedExprKind::Const(ConstVal::Int(0)),
-                            ty: TypeId::BOOL,
-                            span,
-                        };
-                    }
-                    (e, n)
-                }
-                (None, None) => unreachable!(),
-            };
-            let vty = self.types.make_vector(elem_ty, len);
-            if self.types.is_float(elem_ty)
-                && matches!(
-                    op,
-                    BinaryOp::BitAnd
-                        | BinaryOp::BitOr
-                        | BinaryOp::BitXor
-                        | BinaryOp::Shl
-                        | BinaryOp::Shr
-                )
-            {
-                self.err(
-                    span,
-                    format!(
-                        "bitwise/shift operator `{op:?}` cannot be applied to floating-point vector `{}`",
-                        self.types.type_name(vty)
-                    ),
-                );
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Int(0)),
-                    ty: vty,
-                    span,
-                };
-            }
-            let lv = self.coerce_expr(l, vty);
-            let rv = self.coerce_expr(r, vty);
-            let res_ty = if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-                TypeId::BOOL
-            } else {
-                vty
-            };
-            return TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: Box::new(lv),
-                    rhs: Box::new(rv),
-                },
-                ty: res_ty,
-                span,
-            };
+            return self.check_vector_binary(op, l, r, span);
         }
 
         // Pointer arithmetic: `ptr + int` / `ptr - int` / `ptr - ptr`
@@ -2872,32 +2878,15 @@ impl Analyzer {
                 .and_then(|frame| frame.get(s))
                 .cloned()
         {
-            let top_frame = self.macro_expr_frames.pop().unwrap();
-            let saved_mod = core::mem::replace(&mut self.cur_mod, binding.eval_mod);
-            let popped: Vec<_> = if self.scopes.len() > binding.caller_scope_depth {
-                self.scopes.split_off(binding.caller_scope_depth)
-            } else {
-                Vec::new()
-            };
-            let popped_rets: Vec<_> = if self.macro_ret_stack.len() > binding.caller_ret_depth {
-                self.macro_ret_stack.split_off(binding.caller_ret_depth)
-            } else {
-                Vec::new()
-            };
-            let popped_owners: Vec<_> = if self.macro_owner_stack.len() > binding.caller_owner_depth
-            {
-                self.macro_owner_stack.split_off(binding.caller_owner_depth)
-            } else {
-                Vec::new()
-            };
             let subst_callee = binding.expr;
             if let ExprKind::Field { ref base, ref name } = subst_callee.kind {
-                let recv = self.check_expr(base, None);
-                self.macro_owner_stack.extend(popped_owners);
-                self.macro_ret_stack.extend(popped_rets);
-                self.scopes.extend(popped);
-                self.cur_mod = saved_mod;
-                self.macro_expr_frames.push(top_frame);
+                let recv = self.with_caller_context(
+                    binding.eval_mod,
+                    binding.caller_scope_depth,
+                    binding.caller_ret_depth,
+                    binding.caller_owner_depth,
+                    |this| this.check_expr(base, None),
+                );
                 return if self.types.is_optional(recv.ty) {
                     self.lift_one_opt(recv, span, |this, inner| {
                         this.check_method_call_on_recv(
@@ -2915,22 +2904,26 @@ impl Analyzer {
             }
             // Resolve macro/direct fn/indirect fnptr callee in caller context, then restore
             // macro context so call arguments evaluate in macro scope.
-            let caller_mac = self.resolve_macro_callee(&subst_callee, span);
-            let caller_fn = if caller_mac.is_none() {
-                self.resolve_fn_callee(&subst_callee, span)
-            } else {
-                None
-            };
-            let checked_callee = if caller_mac.is_none() && caller_fn.is_none() {
-                Some(self.check_expr(&subst_callee, None))
-            } else {
-                None
-            };
-            self.macro_owner_stack.extend(popped_owners);
-            self.macro_ret_stack.extend(popped_rets);
-            self.scopes.extend(popped);
-            self.cur_mod = saved_mod;
-            self.macro_expr_frames.push(top_frame);
+            let (caller_mac, caller_fn, checked_callee) = self.with_caller_context(
+                binding.eval_mod,
+                binding.caller_scope_depth,
+                binding.caller_ret_depth,
+                binding.caller_owner_depth,
+                |this| {
+                    let caller_mac = this.resolve_macro_callee(&subst_callee, span);
+                    let caller_fn = if caller_mac.is_none() {
+                        this.resolve_fn_callee(&subst_callee, span)
+                    } else {
+                        None
+                    };
+                    let checked_callee = if caller_mac.is_none() && caller_fn.is_none() {
+                        Some(this.check_expr(&subst_callee, None))
+                    } else {
+                        None
+                    };
+                    (caller_mac, caller_fn, checked_callee)
+                },
+            );
             if let Some((mmod, mdecl)) = caller_mac {
                 return self.invoke_resolved_macro(
                     &mmod,
@@ -4110,58 +4103,41 @@ impl Analyzer {
 
         // Switch to caller's lexical scope, macro-return depth, module, and visibility owner stack
         // so body statements see caller locals, imports, `@private`/`@local` symbols, and `return`.
-        let popped_scopes: Vec<_> = if self.scopes.len() > frame.caller_depth {
-            self.scopes.split_off(frame.caller_depth)
-        } else {
-            Vec::new()
-        };
-        let popped_macro_rets: Vec<_> = if self.macro_ret_stack.len() > frame.caller_ret_depth {
-            self.macro_ret_stack.split_off(frame.caller_ret_depth)
-        } else {
-            Vec::new()
-        };
-        let popped_owners: Vec<_> = if self.macro_owner_stack.len() > frame.caller_owner_depth {
-            self.macro_owner_stack.split_off(frame.caller_owner_depth)
-        } else {
-            Vec::new()
-        };
-        let saved_mod = core::mem::replace(&mut self.cur_mod, frame.caller_mod.clone());
-        let top_expr_frame = self.macro_expr_frames.pop();
-
-        self.scopes.push(BTreeMap::new());
-        let mut out_stmts = Vec::new();
-        for (i, bname) in frame.params.iter().enumerate() {
-            if bname.is_empty() {
-                continue;
-            }
-            let aval = arg_vals.get(i).cloned().unwrap_or(TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(0)),
-                ty: TypeId::INT,
-                span,
-            });
-            let lid = self.alloc_local(bname.clone(), aval.ty, false);
-            self.bind_local(bname.clone(), lid);
-            out_stmts.push(TypedStmt {
-                kind: TypedStmtKind::VarInit {
-                    local: lid,
-                    init: Some(aval),
-                    zero_init: false,
-                },
-                span,
-            });
-        }
-        for s in &frame.stmts {
-            out_stmts.push(self.check_stmt(s));
-        }
-        self.scopes.pop();
-
-        if let Some(ef) = top_expr_frame {
-            self.macro_expr_frames.push(ef);
-        }
-        self.cur_mod = saved_mod;
-        self.macro_owner_stack.extend(popped_owners);
-        self.macro_ret_stack.extend(popped_macro_rets);
-        self.scopes.extend(popped_scopes);
+        let out_stmts = self.with_caller_context(
+            frame.caller_mod.clone(),
+            frame.caller_depth,
+            frame.caller_ret_depth,
+            frame.caller_owner_depth,
+            |this| {
+                this.scopes.push(BTreeMap::new());
+                let mut out_stmts = Vec::new();
+                for (i, bname) in frame.params.iter().enumerate() {
+                    if bname.is_empty() {
+                        continue;
+                    }
+                    let aval = arg_vals.get(i).cloned().unwrap_or(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: TypeId::INT,
+                        span,
+                    });
+                    let lid = this.alloc_local(bname.clone(), aval.ty, false);
+                    this.bind_local(bname.clone(), lid);
+                    out_stmts.push(TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: lid,
+                            init: Some(aval),
+                            zero_init: false,
+                        },
+                        span,
+                    });
+                }
+                for s in &frame.stmts {
+                    out_stmts.push(this.check_stmt(s));
+                }
+                this.scopes.pop();
+                out_stmts
+            },
+        );
         self.macro_body_frames.push(frame);
 
         TypedExpr {
@@ -7302,62 +7278,15 @@ impl Analyzer {
                 span,
             };
             let coerced_elem = self.coerce_expr(src_elem_expr, elem_ty);
-            stmts.push(TypedStmt {
-                kind: TypedStmtKind::VarInit {
-                    local: idx_lid,
-                    init: Some(TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Uint(0)),
-                        ty: TypeId::USZ,
-                        span,
-                    }),
-                    zero_init: false,
-                },
+            return self.finish_slice_assign_loop(
+                stmts,
+                dst_ref,
+                idx_lid,
+                lim_ref,
+                dst_elem,
+                coerced_elem,
                 span,
-            });
-            let loop_lbl = self.alloc_label();
-            stmts.push(TypedStmt {
-                kind: TypedStmtKind::Loop {
-                    label_id: loop_lbl,
-                    cond: Some(TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op: BinaryOp::Lt,
-                            lhs: Box::new(idx_ref.clone()),
-                            rhs: Box::new(lim_ref),
-                        },
-                        ty: TypeId::BOOL,
-                        span,
-                    }),
-                    step: Some(TypedExpr {
-                        kind: TypedExprKind::IncDec {
-                            target: Box::new(idx_ref),
-                            delta: 1,
-                            is_post: false,
-                        },
-                        ty: TypeId::USZ,
-                        span,
-                    }),
-                    body: Box::new(TypedStmt {
-                        kind: TypedStmtKind::Expr(TypedExpr {
-                            kind: TypedExprKind::Assign {
-                                lhs: Box::new(dst_elem),
-                                rhs: Box::new(coerced_elem),
-                            },
-                            ty: elem_ty,
-                            span,
-                        }),
-                        span,
-                    }),
-                },
-                span,
-            });
-            return TypedExpr {
-                kind: TypedExprKind::BlockExpr {
-                    stmts,
-                    value: Some(Box::new(dst_ref)),
-                },
-                ty: dst_ty,
-                span,
-            };
+            );
         }
 
         let fill = self.coerce_expr(rv, elem_ty);
@@ -7370,7 +7299,6 @@ impl Analyzer {
             },
             span,
         });
-        let loop_limit = dst_len;
         let rhs_elem = TypedExpr {
             kind: TypedExprKind::Local(val_lid),
             ty: elem_ty,
@@ -7390,11 +7318,37 @@ impl Analyzer {
         stmts.push(TypedStmt {
             kind: TypedStmtKind::VarInit {
                 local: lim_lid,
-                init: Some(loop_limit),
+                init: Some(dst_len),
                 zero_init: false,
             },
             span,
         });
+        let lim_ref = TypedExpr {
+            kind: TypedExprKind::Local(lim_lid),
+            ty: TypeId::USZ,
+            span,
+        };
+        self.finish_slice_assign_loop(stmts, dst_ref, idx_lid, lim_ref, dst_elem, rhs_elem, span)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_slice_assign_loop(
+        &mut self,
+        mut stmts: Vec<TypedStmt>,
+        dst_ref: TypedExpr,
+        idx_lid: crate::c3c::hir::LocalId,
+        lim_ref: TypedExpr,
+        dst_elem: TypedExpr,
+        rhs_elem: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        let dst_ty = dst_ref.ty;
+        let elem_ty = dst_elem.ty;
+        let idx_ref = TypedExpr {
+            kind: TypedExprKind::Local(idx_lid),
+            ty: TypeId::USZ,
+            span,
+        };
         stmts.push(TypedStmt {
             kind: TypedStmtKind::VarInit {
                 local: idx_lid,
@@ -7415,11 +7369,7 @@ impl Analyzer {
                     kind: TypedExprKind::Binary {
                         op: BinaryOp::Lt,
                         lhs: Box::new(idx_ref.clone()),
-                        rhs: Box::new(TypedExpr {
-                            kind: TypedExprKind::Local(lim_lid),
-                            ty: TypeId::USZ,
-                            span,
-                        }),
+                        rhs: Box::new(lim_ref),
                     },
                     ty: TypeId::BOOL,
                     span,

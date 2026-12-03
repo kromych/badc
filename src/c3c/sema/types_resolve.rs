@@ -227,6 +227,31 @@ impl Analyzer {
                 self.check_visibility(&owner, name, span);
                 return tid;
             }
+            // Sibling item-level generic inside an item-level generic instantiation
+            // (e.g. `NonNull` referenced inside `Nullable.to_nonnull` sharing `<Type>`).
+            if generic_args.is_empty()
+                && let Some((owner_mod, _)) = self.generic_inst_origin.get(&self.cur_mod).cloned()
+                && self
+                    .generic_items
+                    .contains_key(&(owner_mod.clone(), name.clone()))
+            {
+                let mut inferred = self.generic_type_env.clone();
+                if let Some(m) = self.modules.get(&self.cur_mod) {
+                    for (k, &v) in &m.types {
+                        inferred.entry(k.clone()).or_insert(v);
+                    }
+                }
+                if let Some(inst) =
+                    self.instantiate_generic_item_with_types(&owner_mod, name, &inferred, span)
+                    && let Some(tid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.types.get(name))
+                        .copied()
+                {
+                    return tid;
+                }
+            }
         } else {
             let mod_prefix = path[..path.len() - 1].join("::");
             let tname = path.last().unwrap();
@@ -873,6 +898,17 @@ impl Analyzer {
         );
     }
 
+    /// Canonical C3 arithmetic promotion (`cast_numeric_arithmetic_promotion`):
+    /// plain sub-32-bit integers (`char`, `ichar`, `short`, `ushort`) promote to `int`,
+    /// and `float16`/`bfloat` promote to `float`. Distinct/enum types stay distinct.
+    pub(crate) fn promote_arith_type(&self, ty: TypeId) -> TypeId {
+        match self.types.get(ty).kind {
+            TypeKind::Int { bits, .. } if bits < 32 => TypeId::INT,
+            TypeKind::Float { bits: 16, .. } => TypeId::FLOAT,
+            _ => ty,
+        }
+    }
+
     pub(crate) fn common_arith_type(&self, a: TypeId, b: TypeId) -> TypeId {
         if a == b {
             return a;
@@ -908,6 +944,9 @@ impl Analyzer {
         }
         if let (Some((ba, sa)), Some((bb, sb))) = (self.types.int_info(ua), self.types.int_info(ub))
         {
+            if ba < 32 && bb < 32 {
+                return TypeId::INT;
+            }
             let bits = ba.max(bb).max(32);
             let signed = if ba == bb {
                 sa && sb
@@ -935,7 +974,8 @@ impl Analyzer {
         }
         let span = expr.span;
 
-        // Diverging expressions (`BAD~!`, `unreachable()`, `$$trap()`, macro rethrow) coerce to any target type.
+        // Diverging expressions (`BAD~!`, `unreachable()`, `$$trap()`, `@noreturn` calls, macro rethrow)
+        // coerce to any target type.
         let is_diverging = expr.ty == TypeId::VOID
             && match &expr.kind {
                 TypedExprKind::Rethrow(_)
@@ -943,6 +983,14 @@ impl Analyzer {
                     kind: C3Builtin::Trap,
                     ..
                 } => true,
+                TypedExprKind::Call {
+                    callee:
+                        crate::c3c::hir::Callee::Direct(fn_id) | crate::c3c::hir::Callee::Extern(fn_id),
+                    ..
+                } => self
+                    .fn_sigs
+                    .get(fn_id.0 as usize)
+                    .is_some_and(|s| s.is_noreturn),
                 TypedExprKind::BlockExpr { stmts, value: None } => {
                     stmts.iter().any(|s| self.stmt_always_exits(s, None))
                 }

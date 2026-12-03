@@ -143,7 +143,22 @@ impl Analyzer {
                 let c = self.coerce_to_bool(c);
                 let t = self.check_expr(then_expr, expected);
                 let e = self.check_expr(else_expr, expected.or(Some(t.ty)));
-                let res_ty = expected.unwrap_or_else(|| self.common_arith_type(t.ty, e.ty));
+                let res_ty = expected.unwrap_or_else(|| {
+                    if self.types.is_optional(t.ty) || self.types.is_optional(e.ty) {
+                        let ti = self.types.unwrap_optional(t.ty);
+                        let ei = self.types.unwrap_optional(e.ty);
+                        let inner = if ti == TypeId::VOID {
+                            ei
+                        } else if ei == TypeId::VOID {
+                            ti
+                        } else {
+                            self.common_arith_type(ti, ei)
+                        };
+                        self.types.make_optional(inner)
+                    } else {
+                        self.common_arith_type(t.ty, e.ty)
+                    }
+                });
                 let t = self.coerce_expr(t, res_ty);
                 let e = self.coerce_expr(e, res_ty);
                 TypedExpr {
@@ -1079,6 +1094,7 @@ impl Analyzer {
             .macro_expr_frames
             .last()
             .and_then(|frame| frame.get(name))
+            .and_then(|o| o.as_ref())
             .cloned()
         {
             return self.with_caller_context(
@@ -1625,7 +1641,8 @@ impl Analyzer {
                 if let Some(op_call) = self.try_unary_operator(OperatorKind::Neg, e.clone(), span) {
                     return op_call;
                 }
-                let ty = e.ty;
+                let ty = self.promote_arith_type(e.ty);
+                let e = self.coerce_expr(e, ty);
                 TypedExpr {
                     kind: TypedExprKind::Unary {
                         op: TypedUnaryOp::Neg,
@@ -1701,12 +1718,14 @@ impl Analyzer {
                         span,
                     };
                 }
+                let res_ty = self.promote_arith_type(ty);
+                let e = self.coerce_expr(e, res_ty);
                 TypedExpr {
                     kind: TypedExprKind::Unary {
                         op: TypedUnaryOp::BitNot,
                         expr: Box::new(e),
                     },
-                    ty,
+                    ty: res_ty,
                     span,
                 }
             }
@@ -1937,21 +1956,30 @@ impl Analyzer {
             None
         };
         let has_custom_op = custom_op_rhs_ty.is_some();
-        let rhs_infer_from_l = matches!(rhs.kind, ExprKind::InitList(_))
-            || (matches!(rhs.kind, ExprKind::StringLit(_))
-                && (self.types.is_ptr(l_unwrapped) || self.types.is_slice(l_unwrapped)));
+        let rhs_eff = self.resolve_macro_expr_kind(rhs);
+        let rhs_is_enum_ident = matches!(rhs_eff.kind, ExprKind::Ident(_))
+            && matches!(
+                self.types.get(self.types.unwrap_distinct(l_unwrapped)).kind,
+                TypeKind::Enum(_)
+            );
+        let rhs_infer_from_l = matches!(rhs_eff.kind, ExprKind::InitList(_))
+            || rhs_is_enum_ident
+            || (matches!(rhs_eff.kind, ExprKind::StringLit(_) | ExprKind::BytesLit(_))
+                && (self.types.is_ptr(l_unwrapped)
+                    || self.types.is_slice(l_unwrapped)
+                    || self.types.array_info(l_unwrapped).is_some()));
         let r_expected = if let Some(op_pty) = custom_op_rhs_ty {
-            if matches!(rhs.kind, ExprKind::InitList(_)) {
+            if matches!(rhs_eff.kind, ExprKind::InitList(_)) {
                 op_pty.or(enum_hint).or(Some(l_unwrapped))
             } else if rhs_infer_from_l {
                 enum_hint.or(Some(l_unwrapped))
             } else {
                 None
             }
-        } else if has_custom_op && !rhs_infer_from_l {
-            None
-        } else {
+        } else if !has_custom_op && rhs_infer_from_l {
             enum_hint.or(Some(l_unwrapped))
+        } else {
+            enum_hint
         };
         let r = self.check_expr(rhs, r_expected);
         if !self.types.is_optional(l.ty)
@@ -1961,6 +1989,22 @@ impl Analyzer {
             return mac_res;
         }
         self.check_binary_typed(op, l, r, span)
+    }
+
+    fn resolve_macro_expr_kind<'a>(&'a self, mut expr: &'a Expr) -> &'a Expr {
+        let mut frame_idx = self.macro_expr_frames.len();
+        while frame_idx > 0 {
+            let ExprKind::Ident(name) = &expr.kind else {
+                break;
+            };
+            if let Some(Some(binding)) = self.macro_expr_frames[frame_idx - 1].get(name.as_str()) {
+                expr = &binding.expr;
+                frame_idx -= 1;
+            } else {
+                break;
+            }
+        }
+        expr
     }
 
     fn try_binary_macro_operator(
@@ -1976,9 +2020,10 @@ impl Analyzer {
         let try_list = |this: &mut Self,
                         recv_ty: TypeId,
                         arg_ty: TypeId,
+                        kind: OperatorKind,
                         sym: bool|
          -> Option<(String, usize, MacroDecl)> {
-            let entries = this.macro_operators.get(&(recv_ty, ok, sym))?.clone();
+            let entries = this.macro_operators.get(&(recv_ty, kind, sym))?.clone();
             for (mmod, munit, mdecl) in entries {
                 let Some(p1) = mdecl.params.get(1) else {
                     continue;
@@ -1993,59 +2038,60 @@ impl Analyzer {
             }
             None
         };
-        if let Some((mmod, munit, mdecl)) =
-            try_list(self, lty, rty, false).or_else(|| try_list(self, lty, rty, true))
+        let lookup_pair = |this: &mut Self, kind: OperatorKind| {
+            if let Some(hit) = try_list(this, lty, rty, kind, false)
+                .or_else(|| try_list(this, lty, rty, kind, true))
+            {
+                return Some((hit, false));
+            }
+            if let Some(hit) = try_list(this, rty, lty, kind, true) {
+                return Some((hit, true));
+            }
+            None
+        };
+        let (found, invert) = if let Some(hit) = lookup_pair(self, ok) {
+            (hit, false)
+        } else if ok == OperatorKind::Ne
+            && let Some(hit) = lookup_pair(self, OperatorKind::Eq)
         {
-            let args = alloc::vec![
-                CallArg {
-                    name: None,
-                    is_splat: false,
-                    value: lhs_ast.clone(),
-                    span: lhs_ast.span,
+            (hit, true)
+        } else {
+            return None;
+        };
+        let ((mmod, munit, mdecl), swapped) = found;
+        let (first_ast, second_ast) = if swapped {
+            (rhs_ast, lhs_ast)
+        } else {
+            (lhs_ast, rhs_ast)
+        };
+        let args = alloc::vec![
+            CallArg {
+                name: None,
+                is_splat: false,
+                value: first_ast.clone(),
+                span: first_ast.span,
+            },
+            CallArg {
+                name: None,
+                is_splat: false,
+                value: second_ast.clone(),
+                span: second_ast.span,
+            },
+        ];
+        let res = self.expand_macro_call((&mmod, munit), &mdecl, None, &args, None, None, span);
+        if invert {
+            let b = self.coerce_to_bool(res);
+            Some(TypedExpr {
+                kind: TypedExprKind::Unary {
+                    op: TypedUnaryOp::LogNot,
+                    expr: Box::new(b),
                 },
-                CallArg {
-                    name: None,
-                    is_splat: false,
-                    value: rhs_ast.clone(),
-                    span: rhs_ast.span,
-                },
-            ];
-            return Some(self.expand_macro_call(
-                (&mmod, munit),
-                &mdecl,
-                None,
-                &args,
-                None,
-                None,
+                ty: TypeId::BOOL,
                 span,
-            ));
+            })
+        } else {
+            Some(res)
         }
-        if let Some((mmod, munit, mdecl)) = try_list(self, rty, lty, true) {
-            let args = alloc::vec![
-                CallArg {
-                    name: None,
-                    is_splat: false,
-                    value: rhs_ast.clone(),
-                    span: rhs_ast.span,
-                },
-                CallArg {
-                    name: None,
-                    is_splat: false,
-                    value: lhs_ast.clone(),
-                    span: lhs_ast.span,
-                },
-            ];
-            return Some(self.expand_macro_call(
-                (&mmod, munit),
-                &mdecl,
-                None,
-                &args,
-                None,
-                None,
-                span,
-            ));
-        }
-        None
     }
 
     fn lift_logical_opt(
@@ -2697,7 +2743,7 @@ impl Analyzer {
             let lhs_bits = lbits.max(32);
             return self.wrap_scalar_shift_safety(op, l, r, res_ty, res_ty, lhs_bits, span);
         }
-        let common = self.common_arith_type(l.ty, r.ty);
+        let common = self.promote_arith_type(self.common_arith_type(l.ty, r.ty));
         if self.types.is_float(common)
             && matches!(
                 op,
@@ -3046,11 +3092,35 @@ impl Analyzer {
             };
         }
 
+        // Compile-time `$var = ...` or `$arr[$i] = ...` assignment inside macro / `$foreach` body.
+        let is_ct_lhs = match &lhs.kind {
+            ExprKind::Ident(n) => n.starts_with('$') && self.ct_var_env.contains_key(n),
+            ExprKind::Index { base, .. } => {
+                matches!(&base.kind, ExprKind::Ident(n) if n.starts_with('$') && self.ct_var_env.contains_key(n))
+            }
+            _ => false,
+        };
+        if is_ct_lhs {
+            self.exec_ct_step(&Expr {
+                kind: ExprKind::Assign {
+                    op,
+                    lhs: Box::new(lhs.clone()),
+                    rhs: Box::new(rhs.clone()),
+                },
+                span,
+            });
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::VOID,
+                span,
+            };
+        }
+
         // Single-pass LHS evaluation: check `Field` / `Index` once, handling swizzles and
         // `@operator([]=)` / `@operator(&[])` before falling through with the already-checked LHS.
         let mut prechecked_lhs: Option<TypedExpr> = None;
         if let ExprKind::Field { base, name } = &lhs.kind {
-            let raw_base = self.check_expr(base, None);
+            let raw_base = self.check_lvalue_expr(base);
             let mut bobj = raw_base.clone();
             if let Some(elem) = self.types.ptr_elem(bobj.ty) {
                 bobj = TypedExpr {
@@ -3442,6 +3512,7 @@ impl Analyzer {
                 .macro_expr_frames
                 .last()
                 .and_then(|frame| frame.get(s))
+                .and_then(|o| o.as_ref())
                 .cloned()
         {
             let subst_callee = binding.expr;
@@ -5362,7 +5433,8 @@ impl Analyzer {
                     .macro_expr_frames
                     .iter()
                     .rev()
-                    .any(|f| f.contains_key(name))
+                    .find_map(|f| f.get(name))
+                    .is_some_and(|o| o.is_some())
                 || self.lookup_fn_in_scope(name).is_some();
             if !defined {
                 return Vec::new();
@@ -5564,7 +5636,7 @@ impl Analyzer {
         caller_scope_depth: usize,
         caller_macro_ret_depth: usize,
         caller_owner_depth: usize,
-        expr_frame: &mut BTreeMap<String, super::MacroExprBinding>,
+        expr_frame: &mut BTreeMap<String, Option<super::MacroExprBinding>>,
         new_ct_types: &mut Vec<(String, TypeId)>,
         new_ct_vars: &mut Vec<(String, TypeId, ConstVal)>,
         pending_locals: &mut Vec<(String, crate::c3c::hir::LocalId)>,
@@ -5575,13 +5647,13 @@ impl Analyzer {
             MacroParamKind::Expr => {
                 expr_frame.insert(
                     mp.name.clone(),
-                    super::MacroExprBinding {
+                    Some(super::MacroExprBinding {
                         expr: arg.value.clone(),
                         caller_scope_depth,
                         caller_ret_depth: caller_macro_ret_depth,
                         caller_owner_depth,
                         eval_mod: String::from(caller_mod),
-                    },
+                    }),
                 );
             }
             MacroParamKind::CtType => {
@@ -5781,6 +5853,87 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn bind_macro_receiver(
+        &mut self,
+        owner_mod: &str,
+        mp0: &crate::c3c::ast::MacroParam,
+        mut recv: TypedExpr,
+        new_ct_vars: &mut Vec<(String, TypeId, ConstVal)>,
+        arg_steps: &mut Vec<MacroArgStep>,
+        pending_locals: &mut Vec<(String, crate::c3c::hir::LocalId)>,
+        span: Span,
+    ) {
+        if mp0.kind == MacroParamKind::CtValue {
+            let cv = match &recv.kind {
+                TypedExprKind::Const(c) => Some(c.clone()),
+                TypedExprKind::StringLit(b) => Some(ConstVal::String(b.clone())),
+                TypedExprKind::BytesLit(b) => Some(ConstVal::Bytes(b.clone())),
+                _ => None,
+            };
+            if let Some(c) = cv {
+                let pt = self
+                    .resolve_macro_param_ty(owner_mod, mp0)
+                    .unwrap_or(recv.ty);
+                new_ct_vars.push((mp0.name.clone(), pt, c));
+                return;
+            }
+        }
+        let mp0_ty = if mp0.kind == MacroParamKind::Normal {
+            self.resolve_macro_param_ty(owner_mod, mp0)
+        } else {
+            None
+        };
+        let mp0_wants_ptr = mp0.kind == MacroParamKind::Ref
+            || mp0_ty.is_some_and(|t| matches!(self.types.get(t).kind, TypeKind::Ptr(_)));
+        if let Some(pt) = mp0_ty
+            && !mp0_wants_ptr
+            && pt != recv.ty
+            && self.can_implicitly_convert(recv.ty, pt)
+        {
+            recv = self.coerce_expr(recv, pt);
+        }
+        let recv_was_ptr = matches!(self.types.get(recv.ty).kind, TypeKind::Ptr(_));
+        let vty = if mp0_wants_ptr && !recv_was_ptr {
+            self.types.make_ptr(recv.ty)
+        } else {
+            recv.ty
+        };
+        let bind_val = if mp0_wants_ptr && !recv_was_ptr {
+            TypedExpr {
+                kind: TypedExprKind::AddrOf(Box::new(recv)),
+                ty: vty,
+                span,
+            }
+        } else {
+            recv
+        };
+        let (vty, bind_val) = if let Some(pt) = mp0_ty
+            && mp0_wants_ptr
+            && pt != vty
+            && self.can_implicitly_convert(vty, pt)
+        {
+            (pt, self.coerce_expr(bind_val, pt))
+        } else {
+            (vty, bind_val)
+        };
+        let lid = self.alloc_local(mp0.name.clone(), vty, false);
+        arg_steps.push(MacroArgStep::Stmt(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: lid,
+                init: Some(bind_val),
+                zero_init: false,
+            },
+            span,
+        }));
+        if mp0.kind == MacroParamKind::Ref && recv_was_ptr && self.safe_mode_panic_enabled() {
+            arg_steps.push(MacroArgStep::Stmt(
+                self.build_ref_param_null_check(lid, vty, &mp0.name, true, true, span),
+            ));
+        }
+        pending_locals.push((mp0.name.clone(), lid));
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn expand_macro_call(
         &mut self,
         owner: (&str, usize),
@@ -5813,7 +5966,7 @@ impl Analyzer {
         let saved_ct_vars = self.ct_var_env.clone();
         let saved_ct_var_tys = self.ct_var_types.clone();
         let saved_ct_types = self.ct_type_env.clone();
-        let mut expr_frame: BTreeMap<String, super::MacroExprBinding> = BTreeMap::new();
+        let mut expr_frame: BTreeMap<String, Option<super::MacroExprBinding>> = BTreeMap::new();
         let mut pending_locals: Vec<(String, crate::c3c::hir::LocalId)> = Vec::new();
         let mut arg_steps: Vec<MacroArgStep> = Vec::new();
         let mut new_ct_types: Vec<(String, TypeId)> = Vec::new();
@@ -5823,46 +5976,18 @@ impl Analyzer {
         let mut bound = alloc::vec![false; mdecl.params.len()];
         let mut pos_pi = 0usize;
 
-        if let Some(mut recv) = receiver
+        if let Some(recv) = receiver
             && let Some(mp0) = mdecl.params.first()
         {
-            if mp0.kind == MacroParamKind::Normal
-                && let Some(mp0_ty) = self.resolve_macro_param_ty(owner.0, mp0)
-                && mp0_ty != recv.ty
-                && self.can_implicitly_convert(recv.ty, mp0_ty)
-            {
-                recv = self.coerce_expr(recv, mp0_ty);
-            }
-            let recv_was_ptr = matches!(self.types.get(recv.ty).kind, TypeKind::Ptr(_));
-            let vty = if mp0.kind == MacroParamKind::Ref && !recv_was_ptr {
-                self.types.make_ptr(recv.ty)
-            } else {
-                recv.ty
-            };
-            let bind_val = if mp0.kind == MacroParamKind::Ref && !recv_was_ptr {
-                TypedExpr {
-                    kind: TypedExprKind::AddrOf(Box::new(recv)),
-                    ty: vty,
-                    span,
-                }
-            } else {
-                recv
-            };
-            let lid = self.alloc_local(mp0.name.clone(), vty, false);
-            arg_steps.push(MacroArgStep::Stmt(TypedStmt {
-                kind: TypedStmtKind::VarInit {
-                    local: lid,
-                    init: Some(bind_val),
-                    zero_init: false,
-                },
+            self.bind_macro_receiver(
+                owner.0,
+                mp0,
+                recv,
+                &mut new_ct_vars,
+                &mut arg_steps,
+                &mut pending_locals,
                 span,
-            }));
-            if mp0.kind == MacroParamKind::Ref && recv_was_ptr && self.safe_mode_panic_enabled() {
-                arg_steps.push(MacroArgStep::Stmt(
-                    self.build_ref_param_null_check(lid, vty, &mp0.name, true, true, span),
-                ));
-            }
-            pending_locals.push((mp0.name.clone(), lid));
+            );
             bound[0] = true;
             pos_pi = 1;
         }
@@ -5944,12 +6069,34 @@ impl Analyzer {
                     p.name == *aname || p.name.strip_prefix(['#', '$', '&']) == Some(aname.as_str())
                 }) {
                     if a.is_splat {
-                        let expanded = self.expand_macro_splat_arg(a, &mut arg_steps);
-                        if let Some(first) = expanded.first() {
+                        // Named splat forwarding (`fill_with: ...fill_with`, `#init: ...#init`):
+                        // forward the value as-is when defined, or leave unbound when omitted.
+                        let is_defined = if let ExprKind::Ident(ref name) = a.value.kind {
+                            self.lookup_scope(name).is_some()
+                                || self.lookup_global_in_scope(name).is_some()
+                                || self.lookup_const_in_scope(name).is_some()
+                                || self.ct_var_env.contains_key(name)
+                                || self
+                                    .macro_expr_frames
+                                    .iter()
+                                    .rev()
+                                    .find_map(|f| f.get(name))
+                                    .is_some_and(|o| o.is_some())
+                                || self.lookup_fn_in_scope(name).is_some()
+                        } else {
+                            true
+                        };
+                        if is_defined {
+                            let fwd = CallArg {
+                                name: None,
+                                value: a.value.clone(),
+                                is_splat: false,
+                                span: a.span,
+                            };
                             self.bind_macro_single_arg(
                                 owner.0,
                                 mp,
-                                first,
+                                &fwd,
                                 &caller_mod,
                                 caller_scope_depth,
                                 caller_macro_ret_depth,
@@ -5959,7 +6106,7 @@ impl Analyzer {
                                 &mut new_ct_vars,
                                 &mut pending_locals,
                                 &mut arg_steps,
-                                first.span,
+                                a.span,
                             );
                             bound[pi] = true;
                         }
@@ -6053,14 +6200,16 @@ impl Analyzer {
                     if let Some(ref def) = mp.default {
                         expr_frame.insert(
                             mp.name.clone(),
-                            super::MacroExprBinding {
+                            Some(super::MacroExprBinding {
                                 expr: def.clone(),
                                 caller_scope_depth: 0,
                                 caller_ret_depth: caller_macro_ret_depth,
                                 caller_owner_depth,
                                 eval_mod: String::from(owner.0),
-                            },
+                            }),
                         );
+                    } else {
+                        expr_frame.insert(mp.name.clone(), None);
                     }
                 }
                 MacroParamKind::CtType => {}
@@ -6567,7 +6716,7 @@ impl Analyzer {
             if name == "len" {
                 return TypedExpr {
                     kind: TypedExprKind::SliceLen(Box::new(obj)),
-                    ty: TypeId::USZ,
+                    ty: TypeId::ISZ,
                     span,
                 };
             }
@@ -6581,12 +6730,15 @@ impl Analyzer {
             }
         }
         // Array / Vector `.len`
-        if let Some((_, len)) = self.types.array_info(oty)
+        if let Some((_, len)) = self
+            .types
+            .array_info(oty)
+            .or_else(|| self.types.vector_info(oty))
             && name == "len"
         {
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
-                ty: TypeId::USZ,
+                kind: TypedExprKind::Const(ConstVal::Int(i128::from(len))),
+                ty: TypeId::ISZ,
                 span,
             };
         }
@@ -7193,11 +7345,30 @@ impl Analyzer {
                 }
             };
         }
-        // User `@operator(&[])` (preferred so `&x[i].f` and `x[i].f = v` get a true lvalue) / `@operator([])`
+        // User `@operator([])` (preferred for rvalues, e.g. `HashMap.get` -> `Value?`)
+        // with fallback to `@operator(&[])` when only ref indexing exists.
         // Checked before `ptr_elem` so distinct pointer typedefs (e.g. `DString`) use their overloaded
         // operators, while raw pointers (`T*`) always perform pointer indexing rather than dereferencing
         // into `T`'s subscript operator (e.g. `List{List{int}}.entries[i]`).
         if !matches!(self.types.get(oty).kind, TypeKind::Ptr(_)) {
+            if let Some(fid) = self.find_operator(oty, OperatorKind::Index) {
+                let (setup, obj_once, final_idx) =
+                    self.prepare_operator_index(obj, idx, from_end, span);
+                let call = self.build_operator_call(fid, obj_once, alloc::vec![final_idx], span);
+                let rty = call.ty;
+                return if setup.is_empty() {
+                    call
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: setup,
+                            value: Some(Box::new(call)),
+                        },
+                        ty: rty,
+                        span,
+                    }
+                };
+            }
             if let Some(fid) = self.find_operator(oty, OperatorKind::IndexRef) {
                 let (setup, obj_once, final_idx) =
                     self.prepare_operator_index(obj, idx, from_end, span);
@@ -7229,24 +7400,6 @@ impl Analyzer {
                             value: Some(Box::new(deref)),
                         },
                         ty: dty,
-                        span,
-                    }
-                };
-            }
-            if let Some(fid) = self.find_operator(oty, OperatorKind::Index) {
-                let (setup, obj_once, final_idx) =
-                    self.prepare_operator_index(obj, idx, from_end, span);
-                let call = self.build_operator_call(fid, obj_once, alloc::vec![final_idx], span);
-                let rty = call.ty;
-                return if setup.is_empty() {
-                    call
-                } else {
-                    TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts: setup,
-                            value: Some(Box::new(call)),
-                        },
-                        ty: rty,
                         span,
                     }
                 };
@@ -9109,8 +9262,8 @@ impl Analyzer {
                 .or_else(|| self.types.vector_info(anc_ty))
             {
                 return Some(TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
-                    ty: TypeId::USZ,
+                    kind: TypedExprKind::Const(ConstVal::Int(i128::from(len))),
+                    ty: TypeId::ISZ,
                     span,
                 });
             }
@@ -9126,7 +9279,7 @@ impl Analyzer {
             if self.types.is_slice(anc_ty) {
                 return Some(TypedExpr {
                     kind: TypedExprKind::SliceLen(Box::new(field)),
-                    ty: TypeId::USZ,
+                    ty: TypeId::ISZ,
                     span,
                 });
             }
@@ -9142,7 +9295,7 @@ impl Analyzer {
         if self.types.is_slice(e.ty) {
             return TypedExpr {
                 kind: TypedExprKind::SliceLen(Box::new(e)),
-                ty: TypeId::USZ,
+                ty: TypeId::ISZ,
                 span,
             };
         }
@@ -9152,8 +9305,8 @@ impl Analyzer {
             .or_else(|| self.types.vector_info(e.ty))
         {
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(u128::from(len))),
-                ty: TypeId::USZ,
+                kind: TypedExprKind::Const(ConstVal::Int(i128::from(len))),
+                ty: TypeId::ISZ,
                 span,
             };
         }
@@ -11222,6 +11375,20 @@ impl Analyzer {
                     ty: pty,
                     span,
                 };
+            } else if let Some(base_ty) = self.types.ptr_elem(bp.ty) {
+                let deref = TypedExpr {
+                    kind: TypedExprKind::Deref(Box::new(bp)),
+                    ty: base_ty,
+                    span,
+                };
+                let fld = self.check_field_typed(deref, name, span);
+                self.in_addr_of_deref = prev_aod;
+                let pty = self.types.make_ptr(fld.ty);
+                return TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(fld)),
+                    ty: pty,
+                    span,
+                };
             }
             self.in_addr_of_deref = prev_aod;
         }
@@ -11786,6 +11953,73 @@ impl Analyzer {
         })
     }
 
+    /// Evaluate an expression in lvalue/addressable position, preferring `@operator(&[])`
+    /// over `@operator([])` for nested container indexing (e.g. `t["a"]["b"] = "ab"`).
+    fn check_lvalue_expr(&mut self, expr: &Expr) -> TypedExpr {
+        let span = expr.span;
+        match &expr.kind {
+            ExprKind::Index {
+                base,
+                index,
+                from_end,
+            } => {
+                let obj = self.check_lvalue_expr(base);
+                let inner_ty = self.types.unwrap_optional(obj.ty);
+                if !matches!(self.types.get(inner_ty).kind, TypeKind::Ptr(_))
+                    && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
+                {
+                    let idx = self.check_expr(index, None);
+                    if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
+                        let (t_obj, ref_fid) = self
+                            .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
+                            .unwrap();
+                        let (setup, obj_once, final_idx) =
+                            self.prepare_operator_index(t_obj, idx, *from_end, span);
+                        let ptr_call = self.build_operator_call(
+                            ref_fid,
+                            obj_once,
+                            alloc::vec![final_idx],
+                            span,
+                        );
+                        let deref_l = if self.types.is_optional(ptr_call.ty) {
+                            self.lift_one_opt(ptr_call, span, |this, inner_ptr| {
+                                let elem_ty =
+                                    this.types.ptr_elem(inner_ptr.ty).unwrap_or(TypeId::INT);
+                                TypedExpr {
+                                    kind: TypedExprKind::Deref(Box::new(inner_ptr)),
+                                    ty: elem_ty,
+                                    span,
+                                }
+                            })
+                        } else {
+                            let elem_ty = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
+                            TypedExpr {
+                                kind: TypedExprKind::Deref(Box::new(ptr_call)),
+                                ty: elem_ty,
+                                span,
+                            }
+                        };
+                        let dty = deref_l.ty;
+                        return if setup.is_empty() {
+                            deref_l
+                        } else {
+                            TypedExpr {
+                                kind: TypedExprKind::BlockExpr {
+                                    stmts: setup,
+                                    value: Some(Box::new(deref_l)),
+                                },
+                                ty: dty,
+                                span,
+                            }
+                        };
+                    }
+                }
+                self.check_expr(expr, None)
+            }
+            _ => self.check_expr(expr, None),
+        }
+    }
+
     #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     fn check_index_assign_target(
         &mut self,
@@ -11797,7 +12031,7 @@ impl Analyzer {
         lhs_span: Span,
         span: Span,
     ) -> Result<TypedExpr, TypedExpr> {
-        let obj = self.check_expr(base, None);
+        let obj = self.check_lvalue_expr(base);
         let inner_ty = self.types.unwrap_optional(obj.ty);
         if !matches!(self.types.get(inner_ty).kind, TypeKind::Ptr(_))
             && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)

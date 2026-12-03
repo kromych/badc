@@ -361,6 +361,16 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
 
     pub(crate) fn emit_return(&mut self, opt_e: Option<&TypedExpr>) {
         if self.ret_ty == TypeId::VOID {
+            if let Some(e) = opt_e {
+                if self.m.typed.types.is_aggregate(e.ty) {
+                    let _ = self.emit_aggregate_to_temp(e);
+                } else {
+                    let _ = self.emit_scalar_expr(e);
+                }
+                if self.terminated {
+                    return;
+                }
+            }
             self.run_defers_down_to(0, DeferMode::ReturnOk);
             if !self.terminated {
                 self.b.return_none();

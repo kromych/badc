@@ -1200,11 +1200,12 @@ fn section1_correctness_static_locals_block_defer_lhs_string_nextcase_unary_init
             // 6. nextcase constant & dynamic expression
             if (state_machine(1) != 22) return 19;
 
-            // 7. Unary ~ and - truncation on narrow integer types
+            // 7. Unary ~ and - promotion/narrowing on narrow integer types (canonical C3)
             char zc = 0;
             char not_zc = ~zc;
-            if ((~zc) >> 4 != 15) return 20;
+            if ((~zc) >> 4 != -1) return 20;
             if (not_zc != 255) return 21;
+            if ((not_zc >> 4) != 15) return 23;
             uint u1 = 1;
             if ((ulong)(-u1) != 0xffffffffUL) return 22;
 

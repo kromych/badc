@@ -502,8 +502,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.switch_to(step_bb);
         let parent = self.emit_typeid_prop(C3Builtin::TypeidParent, cur);
         let same = self.b.binop(BinOp::Eq, parent, cur);
+        let p_zero = self.b.binop_imm(BinOp::Eq, parent, 0);
+        let p_void = self.b.binop_imm(BinOp::Eq, parent, void_tid);
+        let p_end = self.b.binop(BinOp::Or, p_zero, p_void);
+        let stop_step = self.b.binop(BinOp::Or, same, p_end);
         self.b.store_local(cur_slot, parent, StoreKind::I64);
-        self.b.branch_nonzero(same, done_bb, loop_bb);
+        self.b.branch_nonzero(stop_step, done_bb, loop_bb);
 
         self.b.switch_to(hit_bb);
         let one = self.b.imm(1);

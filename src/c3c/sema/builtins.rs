@@ -604,20 +604,6 @@ impl Analyzer {
             {
                 Some(self.lower_atomic_cas_loop_builtin(name, args, span))
             }
-            "pow_int" if args.len() >= 2 => {
-                let base = self.check_expr(&args[0], None);
-                let exp = self.check_expr(&args[1], Some(TypeId::INT));
-                let rty = base.ty;
-                let exp_f = self.coerce_expr(exp, rty);
-                Some(TypedExpr {
-                    kind: TypedExprKind::Builtin {
-                        kind: C3Builtin::Pow,
-                        args: alloc::vec![base, exp_f],
-                    },
-                    ty: rty,
-                    span,
-                })
-            }
             _ => None,
         }
     }
@@ -1885,7 +1871,7 @@ impl Analyzer {
             "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint" | "nearbyint"
             | "fma" | "fmuladd" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
             | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2" | "log10"
-            | "pow" => {
+            | "pow" | "pow_int" => {
                 let ty = targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE);
                 for a in &mut targs {
                     *a = self.coerce_expr(a.clone(), ty);
@@ -2136,7 +2122,7 @@ fn elementwise_builtin_kind(name: &str) -> Option<C3Builtin> {
         "log" => C3Builtin::Log,
         "log2" => C3Builtin::Log2,
         "log10" => C3Builtin::Log10,
-        "pow" => C3Builtin::Pow,
+        "pow" | "pow_int" => C3Builtin::Pow,
         "clz" => C3Builtin::Clz,
         "ctz" => C3Builtin::Ctz,
         "popcount" => C3Builtin::Popcount,

@@ -328,7 +328,7 @@ pub(crate) struct Analyzer {
     pub(crate) generic_limit_exceeded: bool,
     pub(crate) generic_infer_mod: Option<String>,
     /// Hygienic `#expr` macro parameter frames.
-    pub(crate) macro_expr_frames: Vec<BTreeMap<String, MacroExprBinding>>,
+    pub(crate) macro_expr_frames: Vec<BTreeMap<String, Option<MacroExprBinding>>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
     pub(crate) macro_body_frames: Vec<MacroBodyFrame>,
     /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).

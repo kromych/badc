@@ -343,11 +343,19 @@ impl Analyzer {
                 ignore_break_label != Some(*lbl)
             }
             TypedStmtKind::Expr(e) => match &e.kind {
+                TypedExprKind::Builtin {
+                    kind: crate::c3c::hir::C3Builtin::Trap,
+                    ..
+                }
+                | TypedExprKind::Rethrow(_) => true,
                 TypedExprKind::Call {
                     callee:
                         crate::c3c::hir::Callee::Direct(fid) | crate::c3c::hir::Callee::Extern(fid),
                     ..
                 } => self.fn_sigs[fid.0 as usize].is_noreturn,
+                TypedExprKind::BlockExpr { stmts, .. } => stmts
+                    .iter()
+                    .any(|s| self.stmt_always_exits(s, ignore_break_label)),
                 _ => false,
             },
             TypedStmtKind::Block(stmts) => stmts
@@ -615,7 +623,7 @@ impl Analyzer {
                     }
                 }
                 let mut out = Vec::new();
-                for _ in 0..4096 {
+                for _ in 0..65536 {
                     if let Some(c) = cond {
                         let ok = self
                             .eval_const_expr(c)
@@ -845,11 +853,15 @@ impl Analyzer {
                     }
                     if ok && (items.len() as u64) <= arr_len {
                         let u = self.types.underlying_repr(elem_ty);
-                        let zero = match self.types.get(u).kind {
-                            TypeKind::Bool => ConstVal::Bool(false),
-                            TypeKind::Float { .. } => ConstVal::Float(0.0),
-                            TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
-                            _ => ConstVal::Int(0),
+                        let zero = if self.types.is_slice(u) {
+                            ConstVal::String(Vec::new())
+                        } else {
+                            match self.types.get(u).kind {
+                                TypeKind::Bool => ConstVal::Bool(false),
+                                TypeKind::Float { .. } => ConstVal::Float(0.0),
+                                TypeKind::Int { signed: false, .. } => ConstVal::Uint(0),
+                                _ => ConstVal::Int(0),
+                            }
                         };
                         items.resize(arr_len as usize, zero);
                         self.ct_var_env
@@ -1180,7 +1192,8 @@ impl Analyzer {
                             rty = self.types.make_optional(inner);
                         } else if let Some(prev) = cur_result
                             && !self.types.is_optional(prev)
-                            && matches!(checked.kind, TypedExprKind::OptionalErr(_))
+                            && (matches!(checked.kind, TypedExprKind::OptionalErr(_))
+                                || self.types.is_optional(checked.ty))
                         {
                             rty = self.types.make_optional(prev);
                         }
@@ -1732,7 +1745,13 @@ impl Analyzer {
         span: Span,
     ) -> TypedStmt {
         self.scopes.push(BTreeMap::new());
-        let init_s = init.map(|s| self.check_stmt(s));
+        let init_s = init.map(|s| match &s.kind {
+            StmtKind::Block(stmts) => TypedStmt {
+                kind: TypedStmtKind::Block(self.check_stmt_list(stmts)),
+                span: s.span,
+            },
+            _ => self.check_stmt(s),
+        });
         let cond_e = cond.map(|c| {
             // `for (init; T name = expr; step)` binds `name` in the loop's scope (visible in body & step).
             if let crate::c3c::ast::ExprKind::StmtExpr(ref stmts) = c.kind

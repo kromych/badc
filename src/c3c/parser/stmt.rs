@@ -395,16 +395,27 @@ impl Parser {
         self.expect(&TokenKind::LParen, "`(`");
         let init = if self.eat(&TokenKind::Semi) {
             None
-        } else if self.looks_like_var_decl() {
-            Some(Box::new(self.parse_local_var_stmt(self.peek().span)))
         } else {
             let mut init_stmts = Vec::new();
             let istart = self.peek().span;
             loop {
-                if self.looks_like_var_decl() {
+                if *self.peek_kind() == TokenKind::Var || self.looks_like_var_decl() {
                     let vstart = self.peek().span;
-                    let ty = self.parse_type();
-                    let (name, _) = self.expect_any_ident("variable name");
+                    let ty = if self.eat(&TokenKind::Var) {
+                        None
+                    } else {
+                        Some(self.parse_type())
+                    };
+                    let is_ct = matches!(
+                        self.peek_kind(),
+                        TokenKind::CtIdent(_)
+                            | TokenKind::CtConstIdent(_)
+                            | TokenKind::CtTypeIdent(_)
+                    );
+                    let (raw, _) = self.expect_any_ident("variable name");
+                    let name = if is_ct { format!("${raw}") } else { raw };
+                    let attrs = self.parse_attributes();
+                    let no_init = attrs.iter().any(|a| a.name == "noinit");
                     let init_e = if self.eat(&TokenKind::Eq) {
                         Some(self.parse_expr())
                     } else {
@@ -413,14 +424,14 @@ impl Parser {
                     let vend = self.prev_span();
                     init_stmts.push(Stmt {
                         kind: StmtKind::VarDecl(VarDecl {
-                            ty: Some(ty),
+                            ty,
                             name,
                             is_static: false,
                             is_tlocal: false,
                             is_extern: false,
                             is_const: false,
-                            no_init: false,
-                            attrs: Vec::new(),
+                            no_init,
+                            attrs,
                             init: init_e,
                             span: vstart.merge(vend),
                         }),
@@ -1193,16 +1204,27 @@ impl Parser {
         let has_paren = self.eat(&TokenKind::LParen);
         let init = if self.eat(&TokenKind::Semi) {
             None
-        } else if self.looks_like_var_decl() {
-            Some(Box::new(self.parse_local_var_stmt(self.peek().span)))
         } else {
             let mut init_stmts = Vec::new();
             let istart = self.peek().span;
             loop {
-                if self.looks_like_var_decl() {
+                if *self.peek_kind() == TokenKind::Var || self.looks_like_var_decl() {
                     let vstart = self.peek().span;
-                    let ty = self.parse_type();
-                    let (name, _) = self.expect_any_ident("variable name");
+                    let ty = if self.eat(&TokenKind::Var) {
+                        None
+                    } else {
+                        Some(self.parse_type())
+                    };
+                    let is_ct = matches!(
+                        self.peek_kind(),
+                        TokenKind::CtIdent(_)
+                            | TokenKind::CtConstIdent(_)
+                            | TokenKind::CtTypeIdent(_)
+                    );
+                    let (raw, _) = self.expect_any_ident("variable name");
+                    let name = if is_ct { format!("${raw}") } else { raw };
+                    let attrs = self.parse_attributes();
+                    let no_init = attrs.iter().any(|a| a.name == "noinit");
                     let init_e = if self.eat(&TokenKind::Eq) {
                         Some(self.parse_expr())
                     } else {
@@ -1211,14 +1233,14 @@ impl Parser {
                     let vend = self.prev_span();
                     init_stmts.push(Stmt {
                         kind: StmtKind::VarDecl(VarDecl {
-                            ty: Some(ty),
+                            ty,
                             name,
                             is_static: false,
                             is_tlocal: false,
                             is_extern: false,
                             is_const: false,
-                            no_init: false,
-                            attrs: Vec::new(),
+                            no_init,
+                            attrs,
                             init: init_e,
                             span: vstart.merge(vend),
                         }),

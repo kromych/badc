@@ -1380,3 +1380,159 @@ fn c3_project_json_build_and_targets() {
     );
     assert!(std::fs::read(&lib_a).unwrap().starts_with(b"!<arch>\n"));
 }
+
+#[test]
+fn c3_adversarial_cli_json_paths_symlinks_and_printf() {
+    let dir = TempDir::new("badc-cli-c3-audit-6c");
+
+    // 1. M1: Unterminated `/*` block comment in project.json must fail cleanly.
+    let bad_comment = dir.join("bad_comment.json");
+    std::fs::write(&bad_comment, r#"{ /* unterminated"#).unwrap();
+    let out = badc()
+        .arg("--c3-project")
+        .arg(&bad_comment)
+        .arg("-fsyntax-only")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "unterminated block comment in project.json should fail"
+    );
+
+    // 2. H19: Dependency traversal (`../evil`) and escaping source glob (`../..`) must fail.
+    let bad_dep = dir.join("bad_dep");
+    std::fs::create_dir_all(bad_dep.join("src")).unwrap();
+    std::fs::write(bad_dep.join("src").join("main.c3"), "fn int main() => 0;").unwrap();
+    std::fs::write(
+        bad_dep.join("project.json"),
+        r#"{ "sources": ["src/**"], "dependencies": ["../evil"] }"#,
+    )
+    .unwrap();
+    let out = badc()
+        .arg("--c3-project")
+        .arg(&bad_dep)
+        .arg("-fsyntax-only")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "dependency path traversal must be rejected"
+    );
+
+    let bad_src = dir.join("bad_src");
+    std::fs::create_dir_all(&bad_src).unwrap();
+    std::fs::write(
+        bad_src.join("project.json"),
+        r#"{ "sources": ["../../escape.c3"] }"#,
+    )
+    .unwrap();
+    let out = badc()
+        .arg("--c3-project")
+        .arg(&bad_src)
+        .arg("-fsyntax-only")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "source glob escaping project root must be rejected"
+    );
+
+    // 3. H19: `$embed("../secret.txt")` escaping source root must fail.
+    std::fs::write(dir.join("secret.txt"), "TOPSECRET").unwrap();
+    let emb_sub = dir.join("emb_sub");
+    std::fs::create_dir_all(&emb_sub).unwrap();
+    let bad_emb = emb_sub.join("bad_emb.c3");
+    std::fs::write(
+        &bad_emb,
+        r#"fn int main() { char[9] s = $embed("../secret.txt"); return (int)s[0]; }"#,
+    )
+    .unwrap();
+    let out = badc().arg("-fsyntax-only").arg(&bad_emb).output().unwrap();
+    assert!(
+        !out.status.success(),
+        "$embed escaping source/search root must be rejected"
+    );
+
+    // 4. H1-symlink + M1 (unpaired surrogate + UTF-8 escape) + M2.1 (bare `project.json` in CWD)
+    //    + M2.2 (`sources-override: []`) + M2.6 (`output` vs target `name` & executable output).
+    let proj = dir.join("cwd_proj");
+    std::fs::create_dir_all(proj.join("src")).unwrap();
+    std::fs::create_dir_all(proj.join("lib").join("empty_lib.c3l")).unwrap();
+    // Unused file inside empty_lib.c3l has a deliberate syntax error; `sources-override: []`
+    // MUST skip loading it instead of falling back to directory discovery!
+    std::fs::write(
+        proj.join("lib").join("empty_lib.c3l").join("broken.c3"),
+        "this is invalid c3 syntax @@@@",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("lib").join("empty_lib.c3l").join("manifest.json"),
+        r#"{ "provides": "empty_lib", "sources-override": [] }"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        let _ = std::os::unix::fs::symlink(proj.join("src"), proj.join("src").join("loop_link"));
+    }
+    std::fs::write(
+        proj.join("src").join("main.c3"),
+        r#"
+        module app;
+        import std::io;
+        fn int main() {
+            char* cstr = "hello";
+            void* p = null;
+            io::printfn("%s|%p", cstr, p);
+            return 0;
+        }
+        "#,
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("project.json"),
+        "{\n  \"note\": \"\\uD800\\u0041 \\\u{00e9}\",\n  \"output\": \"ignored_root_out\",\n  \"sources\": [ \"src/**\" ],\n  \"dependencies\": [ \"empty_lib\" ],\n  \"targets\": {\n    \"app_bin\": { \"type\": \"executable\", \"name\": \"my_exe\" },\n    \"lib_tgt\": { \"type\": \"static-lib\", \"name\": \"my_lib\" }\n  }\n}\n",
+    )
+    .unwrap();
+
+    // Bare `project.json` in CWD without `-o` -> creates `my_exe` (or `my_exe.exe` on Windows).
+    let out_exe = badc()
+        .current_dir(&proj)
+        .args(["--c3-project", "project.json"])
+        .output()
+        .unwrap();
+    assert!(
+        out_exe.status.success(),
+        "bare project.json in CWD failed:\n{}",
+        String::from_utf8_lossy(&out_exe.stderr)
+    );
+    let built_exe = exe_path(&proj, "my_exe");
+    assert!(
+        built_exe.is_file(),
+        "expected executable at {:?}",
+        built_exe
+    );
+    let run = Command::new(&built_exe).output().unwrap();
+    assert_eq!(run.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    // H16: `%s` prints `hello` (not raw pointer bytes) and `%p` prints null pointer (not &p).
+    assert!(
+        stdout.starts_with("hello|") && (stdout.contains("0x0") || stdout.contains("(nil)")),
+        "unexpected printfn %s|%p output: {stdout:?}"
+    );
+
+    // M2.6: Static library target creates `libmy_lib.a`, NOT `libignored_root_out.a`.
+    let out_lib = badc()
+        .current_dir(&proj)
+        .args(["--c3-project", "project.json", "--c3-target=lib_tgt"])
+        .output()
+        .unwrap();
+    assert!(
+        out_lib.status.success(),
+        "static-lib target failed:\n{}",
+        String::from_utf8_lossy(&out_lib.stderr)
+    );
+    assert!(
+        proj.join("libmy_lib.a").is_file(),
+        "expected libmy_lib.a (target name, not root output)"
+    );
+}

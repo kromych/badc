@@ -13,6 +13,7 @@ use badc::{NativeOptions, OnDemandSources, OutputKind, Vm, jit_run_with_sources}
 use super::args::Cli;
 use super::c3_project::{
     C3ManifestBundle, C3TargetType, collect_files_in_dir, load_c3_library, load_c3_project,
+    path_stays_within_root,
 };
 use super::diag::{eprint_diagnostic, rendered};
 use super::inputs::{
@@ -151,14 +152,20 @@ fn apply_manifest_bundle(
             cli.front.defines.push((feat.clone(), String::from("1")));
         }
     }
-    if !bundle.linked_libraries.is_empty() {
-        for ll in &bundle.linked_libraries {
-            inputs.push_linked_library(ll.clone());
-        }
-        inputs.resolve_libraries(cli);
-    }
     if !cli.syntax_only && !cli.compile_only && cli.mode == Mode::NativeExecutable {
         match bundle.target_type {
+            Some(C3TargetType::Executable) => {
+                if cli.output_path.is_none()
+                    && let Some(name) = &bundle.default_output
+                {
+                    let exe_name = if cli.target.is_windows() && !name.ends_with(".exe") {
+                        format!("{name}.exe")
+                    } else {
+                        name.clone()
+                    };
+                    cli.output_path = Some(PathBuf::from(exe_name));
+                }
+            }
             Some(C3TargetType::StaticLib) => {
                 cli.mode = Mode::BuildArchive;
                 if cli.output_path.is_none()
@@ -178,6 +185,12 @@ fn apply_manifest_bundle(
             }
             _ => {}
         }
+    }
+    if !bundle.linked_libraries.is_empty() {
+        for ll in &bundle.linked_libraries {
+            inputs.push_linked_library(ll.clone());
+        }
+        inputs.resolve_libraries(cli);
     }
 }
 
@@ -260,15 +273,18 @@ fn find_module_files(
     freestanding: bool,
 ) -> Vec<PathBuf> {
     let rel: PathBuf = mod_path.split("::").collect();
-    let mut found = BTreeSet::new();
+    let mut found_c3 = BTreeSet::new();
+    let mut found_c3i = BTreeSet::new();
+    let mut direct_c3_hit = false;
 
     let mut probe_in = |base: &Path, sub: &Path| {
         let c3 = base.join(sub).with_extension("c3");
         let c3i = base.join(sub).with_extension("c3i");
         if c3.is_file() {
-            found.insert(c3);
+            direct_c3_hit = true;
+            found_c3.insert(c3);
         } else if c3i.is_file() {
-            found.insert(c3i);
+            found_c3i.insert(c3i);
         }
         let dir = base.join(sub);
         if dir.is_dir() {
@@ -276,7 +292,14 @@ fn find_module_files(
                 if !freestanding && is_freestanding_only_stdlib_path(&f) {
                     continue;
                 }
-                found.insert(f);
+                if f.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("c3i"))
+                {
+                    found_c3i.insert(f);
+                } else {
+                    found_c3.insert(f);
+                }
             }
         }
     };
@@ -292,7 +315,15 @@ fn find_module_files(
             probe_in(std_dir, &sub);
         }
     }
-    found.into_iter().collect()
+    if direct_c3_hit {
+        found_c3i.retain(|p| {
+            let stem = p.file_stem();
+            !found_c3.iter().any(|c| c.file_stem() == stem)
+        });
+    }
+    let mut out: Vec<PathBuf> = found_c3.into_iter().collect();
+    out.extend(found_c3i);
+    out
 }
 
 fn is_freestanding_only_stdlib_path(path: &Path) -> bool {
@@ -300,10 +331,14 @@ fn is_freestanding_only_stdlib_path(path: &Path) -> bool {
         .any(|c| matches!(c.as_os_str().to_str(), Some("_nolibc" | "_compiler_rt")))
 }
 
-fn resolve_stdlib_dir(raw: &str) -> PathBuf {
+fn resolve_stdlib_dir(raw: &str) -> (PathBuf, bool) {
     let p = PathBuf::from(raw);
     let sub = p.join("std");
-    if sub.is_dir() { sub } else { p }
+    if sub.is_dir() {
+        (sub, true)
+    } else {
+        (p, false)
+    }
 }
 
 fn load_embedded_file(
@@ -312,16 +347,19 @@ fn load_embedded_file(
     search_dirs: &[PathBuf],
 ) -> Option<Vec<u8>> {
     if let Some(dir) = base_dir
-        && let Ok(bytes) = std::fs::read(dir.join(rel))
+        && let Ok(safe) = path_stays_within_root(dir, rel)
+        && let Ok(bytes) = std::fs::read(safe)
     {
         return Some(bytes);
     }
     for dir in search_dirs {
-        if let Ok(bytes) = std::fs::read(dir.join(rel)) {
+        if let Ok(safe) = path_stays_within_root(dir, rel)
+            && let Ok(bytes) = std::fs::read(safe)
+        {
             return Some(bytes);
         }
     }
-    std::fs::read(Path::new(rel)).ok()
+    None
 }
 
 fn collect_search_dirs(cli: &Cli, sources: &[String], extra_dirs: &[PathBuf]) -> Vec<PathBuf> {
@@ -359,8 +397,9 @@ fn collect_search_dirs(cli: &Cli, sources: &[String], extra_dirs: &[PathBuf]) ->
         }
     }
     if let Some(raw_std) = &cli.front.c3_stdlib {
-        let std_dir = resolve_stdlib_dir(raw_std);
-        if let Some(parent) = std_dir.parent()
+        let (std_dir, descended) = resolve_stdlib_dir(raw_std);
+        if descended
+            && let Some(parent) = std_dir.parent()
             && !parent.as_os_str().is_empty()
             && seen.insert(parent.to_path_buf())
         {
@@ -393,7 +432,11 @@ fn compile_c3_sources(
         loaded.push(lu);
     }
 
-    let stdlib_dir = cli.front.c3_stdlib.as_deref().map(resolve_stdlib_dir);
+    let stdlib_dir = cli
+        .front
+        .c3_stdlib
+        .as_deref()
+        .map(|s| resolve_stdlib_dir(s).0);
     if let Some(ref sd) = stdlib_dir
         && !sd.is_dir()
     {
@@ -418,6 +461,9 @@ fn compile_c3_sources(
     }
     let mut queued: BTreeSet<String> = queue.iter().cloned().collect();
     while let Some(mod_path) = queue.pop_front() {
+        if defined_mods.contains(&mod_path) {
+            continue;
+        }
         let found_files = find_module_files(
             &mod_path,
             &search_dirs,
@@ -470,7 +516,11 @@ fn compile_c3_sources(
         }
     }
     for lu in &loaded {
-        let base_dir = Path::new(&lu.path).parent().map(Path::to_path_buf);
+        let base_dir = Path::new(&lu.path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| (lu.path != "-").then(|| PathBuf::from(".")));
         for ep in collect_unit_embeds(&lu.unit.file) {
             if opts.embedded_files.contains_key(&ep) {
                 continue;

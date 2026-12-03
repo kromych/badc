@@ -1,11 +1,12 @@
 //! Loader for canonical C3 `project.json` manifests and `.c3l` library bundles.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use badc::Target;
 
 const MAX_JSON_DEPTH: usize = 64;
+const MAX_DIR_DEPTH: usize = 64;
 
 #[derive(Debug, Clone)]
 enum JsonVal {
@@ -49,6 +50,7 @@ impl JsonVal {
 }
 
 struct JsonParser<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
@@ -56,12 +58,13 @@ struct JsonParser<'a> {
 impl<'a> JsonParser<'a> {
     fn new(src: &'a str) -> Self {
         Self {
+            src,
             bytes: src.as_bytes(),
             pos: 0,
         }
     }
 
-    fn skip_ws_and_comments(&mut self) {
+    fn skip_ws_and_comments(&mut self) -> Result<(), String> {
         loop {
             while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
                 self.pos += 1;
@@ -80,30 +83,38 @@ impl<'a> JsonParser<'a> {
                 && self.bytes[self.pos] == b'/'
                 && self.bytes[self.pos + 1] == b'*'
             {
+                let start = self.pos;
                 self.pos += 2;
+                let mut closed = false;
                 while self.pos + 1 < self.bytes.len() {
                     if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
                         self.pos += 2;
+                        closed = true;
                         break;
                     }
                     self.pos += 1;
                 }
+                if !closed {
+                    return Err(format!(
+                        "unterminated block comment in JSON at offset {start}"
+                    ));
+                }
                 continue;
             }
-            break;
+            return Ok(());
         }
     }
 
-    fn peek(&mut self) -> Option<u8> {
-        self.skip_ws_and_comments();
-        self.bytes.get(self.pos).copied()
+    fn peek(&mut self) -> Result<Option<u8>, String> {
+        self.skip_ws_and_comments()?;
+        Ok(self.bytes.get(self.pos).copied())
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<JsonVal, String> {
         if depth > MAX_JSON_DEPTH {
             return Err(String::from("JSON nesting depth exceeds limit"));
         }
-        let Some(b) = self.peek() else {
+        let Some(b) = self.peek()? else {
             return Err(String::from("unexpected end of JSON input"));
         };
         match b {
@@ -185,24 +196,25 @@ impl<'a> JsonParser<'a> {
             }
             if b == b'\\' {
                 self.pos += 1;
-                let Some(&esc) = self.bytes.get(self.pos) else {
+                let Some(esc) = self.src[self.pos..].chars().next() else {
                     return Err(String::from("unterminated escape in JSON string"));
                 };
-                self.pos += 1;
+                self.pos += esc.len_utf8();
                 match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000C}'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    'u' => {
                         let hi = self.parse_hex4()?;
                         if (0xD800..=0xDBFF).contains(&hi)
                             && self.bytes[self.pos..].starts_with(b"\\u")
                         {
+                            let saved = self.pos;
                             self.pos += 2;
                             let lo = self.parse_hex4()?;
                             if (0xDC00..=0xDFFF).contains(&lo) {
@@ -213,18 +225,20 @@ impl<'a> JsonParser<'a> {
                                     continue;
                                 }
                             }
+                            // Unpaired high surrogate: rewind so the second `\uXXXX` is parsed normally.
+                            self.pos = saved;
                         }
                         if let Some(ch) = char::from_u32(hi as u32) {
                             out.push(ch);
+                        } else {
+                            out.push('\u{FFFD}');
                         }
                     }
-                    other => out.push(other as char),
+                    other => out.push(other),
                 }
                 continue;
             }
-            let rest = core::str::from_utf8(&self.bytes[self.pos..])
-                .map_err(|_| String::from("invalid UTF-8 in JSON string"))?;
-            let ch = rest.chars().next().unwrap();
+            let ch = self.src[self.pos..].chars().next().unwrap();
             out.push(ch);
             self.pos += ch.len_utf8();
         }
@@ -235,7 +249,7 @@ impl<'a> JsonParser<'a> {
         self.pos += 1; // '['
         let mut items = Vec::new();
         loop {
-            match self.peek() {
+            match self.peek()? {
                 Some(b']') => {
                     self.pos += 1;
                     return Ok(JsonVal::Array(items));
@@ -244,7 +258,7 @@ impl<'a> JsonParser<'a> {
                 _ => {}
             }
             items.push(self.parse_value(depth)?);
-            match self.peek() {
+            match self.peek()? {
                 Some(b',') => self.pos += 1,
                 Some(b']') => {
                     self.pos += 1;
@@ -259,7 +273,7 @@ impl<'a> JsonParser<'a> {
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         loop {
-            match self.peek() {
+            match self.peek()? {
                 Some(b'}') => {
                     self.pos += 1;
                     return Ok(JsonVal::Object(map));
@@ -268,13 +282,13 @@ impl<'a> JsonParser<'a> {
                 _ => {}
             }
             let key = self.parse_string()?;
-            if self.peek() != Some(b':') {
+            if self.peek()? != Some(b':') {
                 return Err(format!("expected `:` after key `{key}`"));
             }
             self.pos += 1;
             let val = self.parse_value(depth)?;
             map.insert(key, val);
-            match self.peek() {
+            match self.peek()? {
                 Some(b',') => self.pos += 1,
                 Some(b'}') => {
                     self.pos += 1;
@@ -289,7 +303,7 @@ impl<'a> JsonParser<'a> {
 fn parse_relaxed_json(src: &str) -> Result<JsonVal, String> {
     let mut p = JsonParser::new(src);
     let val = p.parse_value(0)?;
-    if p.peek().is_some() {
+    if p.peek()?.is_some() {
         return Err(format!("trailing content in JSON at offset {}", p.pos));
     }
     Ok(val)
@@ -337,15 +351,30 @@ fn ext_matches(path: &Path, exts: &[&str]) -> bool {
 }
 
 /// Collect files with matching extensions inside `dir`, optionally recursively,
-/// skipping hidden entries and `__MACOSX`, and dropping `foo.c3i` whenever a
-/// sibling `foo.c3` is present in the same directory.
+/// skipping hidden entries, `__MACOSX`, and cyclic symlinked directories, and
+/// dropping `foo.c3i` whenever a sibling `foo.c3` is present in the same directory.
 pub(crate) fn collect_files_in_dir(dir: &Path, recursive: bool, exts: &[&str]) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
-    collect_files_rec(dir, recursive, exts, &mut found);
+    let mut visited_dirs = BTreeSet::new();
+    collect_files_rec(dir, recursive, exts, 0, &mut visited_dirs, &mut found);
     dedup_c3i_against_c3(found)
 }
 
-fn collect_files_rec(dir: &Path, recursive: bool, exts: &[&str], out: &mut BTreeSet<PathBuf>) {
+fn collect_files_rec(
+    dir: &Path,
+    recursive: bool,
+    exts: &[&str],
+    depth: usize,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+    out: &mut BTreeSet<PathBuf>,
+) {
+    if depth >= MAX_DIR_DEPTH {
+        return;
+    }
+    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    if !visited_dirs.insert(canon) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -360,7 +389,7 @@ fn collect_files_rec(dir: &Path, recursive: bool, exts: &[&str], out: &mut BTree
         }
         if path.is_dir() {
             if recursive {
-                collect_files_rec(&path, true, exts, out);
+                collect_files_rec(&path, true, exts, depth + 1, visited_dirs, out);
             }
         } else if path.is_file() && ext_matches(&path, exts) {
             out.insert(path);
@@ -390,34 +419,91 @@ fn dedup_c3i_against_c3(paths: BTreeSet<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn expand_source_entries(base_dir: &Path, entries: &[String], exts: &[&str]) -> Vec<PathBuf> {
+pub(crate) fn path_stays_within_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return Err(format!("path `{rel}` must be relative to project root"));
+    }
+    let mut depth: i32 = 0;
+    for comp in rel_path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(format!("path `{rel}` escapes project root"));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("path `{rel}` must be relative to project root"));
+            }
+        }
+    }
+    let candidate = root.join(rel_path);
+    if let (Ok(canon_root), Ok(canon_cand)) = (
+        std::fs::canonicalize(root),
+        std::fs::canonicalize(&candidate),
+    ) && !canon_cand.starts_with(&canon_root)
+    {
+        return Err(format!("path `{rel}` resolves outside project root"));
+    }
+    Ok(candidate)
+}
+
+fn expand_source_entries(
+    base_dir: &Path,
+    entries: &[String],
+    exts: &[&str],
+) -> Result<Vec<PathBuf>, String> {
     let mut collected = BTreeSet::new();
+    let mut visited_dirs = BTreeSet::new();
     for raw in entries {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             continue;
         }
         if let Some(prefix) = trimmed.strip_suffix("/**") {
-            let dir = base_dir.join(prefix);
-            collect_files_rec(&dir, true, exts, &mut collected);
+            let dir = if prefix.is_empty() {
+                base_dir.to_path_buf()
+            } else {
+                path_stays_within_root(base_dir, prefix)?
+            };
+            collect_files_rec(&dir, true, exts, 0, &mut visited_dirs, &mut collected);
         } else if let Some(prefix) = trimmed.strip_suffix("/*") {
-            let dir = base_dir.join(prefix);
-            collect_files_rec(&dir, false, exts, &mut collected);
+            let dir = if prefix.is_empty() {
+                base_dir.to_path_buf()
+            } else {
+                path_stays_within_root(base_dir, prefix)?
+            };
+            collect_files_rec(&dir, false, exts, 0, &mut visited_dirs, &mut collected);
         } else if let Some((dir_part, glob_part)) = trimmed.rsplit_once("/*.") {
             let recursive = dir_part.ends_with("/**");
-            let dir = base_dir.join(dir_part.strip_suffix("/**").unwrap_or(dir_part));
+            let clean_dir = dir_part.strip_suffix("/**").unwrap_or(dir_part);
+            let dir = if clean_dir.is_empty() {
+                base_dir.to_path_buf()
+            } else {
+                path_stays_within_root(base_dir, clean_dir)?
+            };
             let wanted = [glob_part];
-            collect_files_rec(&dir, recursive, &wanted, &mut collected);
+            collect_files_rec(
+                &dir,
+                recursive,
+                &wanted,
+                0,
+                &mut visited_dirs,
+                &mut collected,
+            );
         } else {
-            let path = base_dir.join(trimmed);
+            let path = path_stays_within_root(base_dir, trimmed)?;
             if path.is_dir() {
-                collect_files_rec(&path, true, exts, &mut collected);
+                collect_files_rec(&path, true, exts, 0, &mut visited_dirs, &mut collected);
             } else if path.is_file() && ext_matches(&path, exts) {
                 collected.insert(path);
             }
         }
     }
-    dedup_c3i_against_c3(collected)
+    Ok(dedup_c3i_against_c3(collected))
 }
 
 fn merge_string_list(
@@ -425,11 +511,15 @@ fn merge_string_list(
     obj: &BTreeMap<String, JsonVal>,
     key: &str,
     override_key: &str,
-) {
+) -> bool {
     if let Some(v) = obj.get(override_key).and_then(JsonVal::as_string_list) {
         *dst = v;
+        true
     } else if let Some(v) = obj.get(key).and_then(JsonVal::as_string_list) {
         dst.extend(v);
+        true
+    } else {
+        false
     }
 }
 
@@ -439,18 +529,31 @@ fn push_unique_str(dst: &mut Vec<String>, seen: &mut BTreeSet<String>, item: Str
     }
 }
 
-fn find_dependency_dir(dep: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
+fn is_valid_dep_name(dep: &str) -> bool {
+    if dep.is_empty() || dep.contains('/') || dep.contains('\\') {
+        return false;
+    }
+    let mut comps = Path::new(dep).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
+fn find_dependency_dir(dep: &str, search_paths: &[PathBuf]) -> Result<Option<PathBuf>, String> {
+    if !is_valid_dep_name(dep) {
+        return Err(format!(
+            "invalid C3 dependency name `{dep}` (must be a plain library name)"
+        ));
+    }
     for dir in search_paths {
         let with_ext = dir.join(format!("{dep}.c3l"));
         if with_ext.is_dir() {
-            return Some(with_ext);
+            return Ok(Some(with_ext));
         }
         let bare = dir.join(dep);
         if bare.is_dir() {
-            return Some(bare);
+            return Ok(Some(bare));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Load a `.c3l` library directory (with optional `manifest.json`) into `bundle`.
@@ -475,6 +578,7 @@ pub(crate) fn load_c3_library(
 
     let manifest_path = lib_path.join("manifest.json");
     let mut source_globs: Vec<String> = Vec::new();
+    let mut has_explicit_sources = false;
     let mut c_source_globs: Vec<String> = Vec::new();
     let mut c_inc_dirs: Vec<String> = Vec::new();
     let mut linked_libs: Vec<String> = Vec::new();
@@ -491,7 +595,9 @@ pub(crate) fn load_c3_library(
                 manifest_path.display()
             ));
         };
-        merge_string_list(&mut source_globs, root, "sources", "sources-override");
+        if merge_string_list(&mut source_globs, root, "sources", "sources-override") {
+            has_explicit_sources = true;
+        }
         merge_string_list(&mut c_source_globs, root, "c-sources", "c-sources-override");
         merge_string_list(
             &mut c_inc_dirs,
@@ -510,7 +616,9 @@ pub(crate) fn load_c3_library(
         if let Some(targets) = root.get("targets").and_then(JsonVal::as_obj) {
             for key in target_manifest_keys(target) {
                 if let Some(t_obj) = targets.get(*key).and_then(JsonVal::as_obj) {
-                    merge_string_list(&mut source_globs, t_obj, "sources", "sources-override");
+                    if merge_string_list(&mut source_globs, t_obj, "sources", "sources-override") {
+                        has_explicit_sources = true;
+                    }
                     merge_string_list(
                         &mut c_source_globs,
                         t_obj,
@@ -536,10 +644,10 @@ pub(crate) fn load_c3_library(
         }
     }
 
-    let c3_files = if source_globs.is_empty() {
+    let c3_files = if !has_explicit_sources && source_globs.is_empty() {
         collect_files_in_dir(lib_path, true, &["c3", "c3i"])
     } else {
-        expand_source_entries(lib_path, &source_globs, &["c3", "c3i"])
+        expand_source_entries(lib_path, &source_globs, &["c3", "c3i"])?
     };
     let mut seen_c3: BTreeSet<String> = bundle.c3_sources.iter().cloned().collect();
     for f in c3_files {
@@ -550,7 +658,7 @@ pub(crate) fn load_c3_library(
         );
     }
 
-    let c_files = expand_source_entries(lib_path, &c_source_globs, &["c"]);
+    let c_files = expand_source_entries(lib_path, &c_source_globs, &["c"])?;
     let mut seen_c: BTreeSet<String> = bundle.c_sources.iter().cloned().collect();
     for f in c_files {
         push_unique_str(
@@ -576,11 +684,11 @@ pub(crate) fn load_c3_library(
     }
 
     let mut sub_search = dep_search_paths.to_vec();
-    if let Some(parent) = lib_path.parent() {
+    if let Some(parent) = lib_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         sub_search.push(parent.to_path_buf());
     }
     for dep in deps {
-        let Some(dep_dir) = find_dependency_dir(&dep, &sub_search) else {
+        let Some(dep_dir) = find_dependency_dir(&dep, &sub_search)? else {
             return Err(format!(
                 "C3 library `{}` requires dependency `{dep}`, not found on search path",
                 lib_path.display()
@@ -605,6 +713,7 @@ pub(crate) fn load_c3_project(
     } else {
         let dir = raw
             .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
         (dir, raw)
@@ -655,10 +764,11 @@ pub(crate) fn load_c3_project(
         "linked-libraries-override",
     );
 
-    let mut output_name = root
+    let root_output = root
         .get("output")
         .and_then(JsonVal::as_str)
         .map(str::to_string);
+    let mut target_output_name: Option<String> = None;
 
     if let Some(targets) = root.get("targets").and_then(JsonVal::as_obj) {
         let picked: Option<(&String, &BTreeMap<String, JsonVal>)> =
@@ -691,13 +801,11 @@ pub(crate) fn load_c3_project(
                 Some("source-lib") => Some(C3TargetType::SourceLib),
                 _ => None,
             };
-            if output_name.is_none() {
-                output_name = t_obj
-                    .get("name")
-                    .and_then(JsonVal::as_str)
-                    .map(str::to_string)
-                    .or_else(|| Some(t_name.clone()));
-            }
+            target_output_name = t_obj
+                .get("name")
+                .and_then(JsonVal::as_str)
+                .map(str::to_string)
+                .or_else(|| Some(t_name.clone()));
             merge_string_list(&mut source_globs, t_obj, "sources", "sources-override");
             merge_string_list(
                 &mut c_source_globs,
@@ -728,10 +836,10 @@ pub(crate) fn load_c3_project(
         }
     }
 
-    bundle.default_output = output_name;
+    bundle.default_output = target_output_name.or(root_output);
     bundle.search_dirs.push(project_dir.clone());
 
-    let c3_files = expand_source_entries(&project_dir, &source_globs, &["c3", "c3i"]);
+    let c3_files = expand_source_entries(&project_dir, &source_globs, &["c3", "c3i"])?;
     let mut seen_c3: BTreeSet<String> = bundle.c3_sources.iter().cloned().collect();
     for f in c3_files {
         push_unique_str(
@@ -741,7 +849,7 @@ pub(crate) fn load_c3_project(
         );
     }
 
-    let c_files = expand_source_entries(&project_dir, &c_source_globs, &["c"]);
+    let c_files = expand_source_entries(&project_dir, &c_source_globs, &["c"])?;
     let mut seen_c: BTreeSet<String> = bundle.c_sources.iter().cloned().collect();
     for f in c_files {
         push_unique_str(
@@ -779,7 +887,7 @@ pub(crate) fn load_c3_project(
 
     let mut visited_libs = BTreeSet::new();
     for dep in deps {
-        let Some(dep_dir) = find_dependency_dir(&dep, &resolved_dep_paths) else {
+        let Some(dep_dir) = find_dependency_dir(&dep, &resolved_dep_paths)? else {
             return Err(format!(
                 "project `{}` dependency `{dep}` not found in {:?}",
                 manifest_path.display(),

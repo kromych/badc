@@ -984,19 +984,105 @@ impl Analyzer {
         generic_args: &[GenericArg],
         span: Span,
     ) -> TypedExpr {
+        if segments.len() == 1 && !generic_args.is_empty() {
+            let name = &segments[0];
+            if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(name)
+                && let Some(inst) =
+                    self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+            {
+                if let Some(fid) = self
+                    .modules
+                    .get(&inst)
+                    .and_then(|m| m.fns.get(&item_name))
+                    .copied()
+                {
+                    return self.fn_ref_expr(fid, span);
+                }
+                if let Some(tid) = self
+                    .modules
+                    .get(&inst)
+                    .and_then(|m| m.types.get(&item_name))
+                    .copied()
+                {
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
+                        ty: TypeId::TYPEID,
+                        span,
+                    };
+                }
+            }
+        }
         if segments.len() >= 2 {
             let prefix = segments[..segments.len() - 1].join("::");
             let leaf = segments.last().unwrap();
-            if !generic_args.is_empty()
-                && let Some(tmpl_mod) = self.find_generic_template(&prefix)
-                && let Some(inst) = self.instantiate_generic_module(&tmpl_mod, generic_args, span)
-                && let Some(fid) = self
-                    .modules
-                    .get(&inst)
-                    .and_then(|m| m.fns.get(leaf))
-                    .copied()
-            {
-                return self.fn_ref_expr(fid, span);
+            if !generic_args.is_empty() {
+                if let Some((owner_mod, item_name)) =
+                    self.find_generic_item_qualified(&prefix, leaf)
+                    && let Some(inst) =
+                        self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+                {
+                    if let Some(fid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.fns.get(&item_name))
+                        .copied()
+                    {
+                        return self.fn_ref_expr(fid, span);
+                    }
+                    if let Some(tid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.types.get(&item_name))
+                        .copied()
+                    {
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Typeid(
+                                self.types.stable_typeid(tid),
+                            )),
+                            ty: TypeId::TYPEID,
+                            span,
+                        };
+                    }
+                }
+                if let Some(tmpl_mod) = self.find_generic_template(&prefix)
+                    && let Some(inst) =
+                        self.instantiate_generic_module(&tmpl_mod, generic_args, span)
+                {
+                    if let Some(fid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.fns.get(leaf))
+                        .copied()
+                    {
+                        return self.fn_ref_expr(fid, span);
+                    }
+                    if let Some((_, (ty, cv))) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.consts.get(leaf))
+                        .map(|v| (inst.clone(), v.clone()))
+                    {
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(cv),
+                            ty,
+                            span,
+                        };
+                    }
+                    if let Some(tid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.types.get(leaf))
+                        .copied()
+                    {
+                        return TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Typeid(
+                                self.types.stable_typeid(tid),
+                            )),
+                            ty: TypeId::TYPEID,
+                            span,
+                        };
+                    }
+                }
             }
             if let Some((owner, fid)) = self.lookup_fn_qualified_with_mod(&prefix, leaf) {
                 self.check_visibility(&owner, leaf, span);
@@ -1023,6 +1109,13 @@ impl Analyzer {
                 return TypedExpr {
                     kind: TypedExprKind::Const(ConstVal::Fault(fid.0)),
                     ty: TypeId::FAULT,
+                    span,
+                };
+            }
+            if let Some((_, tid)) = self.lookup_type_qualified_with_mod(&prefix, leaf) {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
+                    ty: TypeId::TYPEID,
                     span,
                 };
             }
@@ -2070,7 +2163,7 @@ impl Analyzer {
             if s == "unreachable"
                 && args.is_empty()
                 && self.lookup_scope(s).is_none()
-                && self.resolve_macro_callee(callee).is_none()
+                && self.resolve_macro_callee(callee, span).is_none()
                 && self.resolve_fn_callee(callee, span).is_none()
             {
                 return TypedExpr {
@@ -2089,15 +2182,21 @@ impl Analyzer {
             return self.check_method_call(base, name, args, trailing_body, expected, span);
         }
 
-        // Macro call (unqualified or qualified)
-        if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee) {
+        // Macro call (unqualified, qualified, or generic)
+        if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, span) {
             self.check_visibility(&mmod, &mdecl.name, span);
             let munit = self
                 .macro_units
                 .get(&(mmod.clone(), mdecl.name.clone()))
                 .copied()
                 .unwrap_or(self.cur_unit_idx);
-            return self.expand_macro_call(
+            let switch_mod = self.generic_inst_mods.contains(&mmod);
+            let saved_mod = if switch_mod {
+                Some(core::mem::replace(&mut self.cur_mod, mmod.clone()))
+            } else {
+                None
+            };
+            let res = self.expand_macro_call(
                 (&mmod, munit),
                 &mdecl,
                 None,
@@ -2106,6 +2205,10 @@ impl Analyzer {
                 expected,
                 span,
             );
+            if let Some(prev) = saved_mod {
+                self.cur_mod = prev;
+            }
+            return res;
         }
 
         // Direct or qualified function call
@@ -2146,7 +2249,6 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        let method_name = method_name.strip_prefix('@').unwrap_or(method_name);
         let recv = self.check_expr(base, None);
         let rty = recv.ty;
         let deref_ty = self.types.ptr_elem(rty);
@@ -4698,6 +4800,18 @@ impl Analyzer {
                 if self.lookup_scope(name).is_some() {
                     return None;
                 }
+                if let Some((alias_path, alias_gargs)) = self.lookup_fn_alias_in_scope(name) {
+                    let fake = Expr {
+                        kind: ExprKind::Path {
+                            segments: alias_path,
+                            generic_args: alias_gargs,
+                        },
+                        span,
+                    };
+                    if let Some(fid) = self.resolve_fn_callee(&fake, span) {
+                        return Some(fid);
+                    }
+                }
                 let (owner, fid) = self.lookup_fn_in_scope_with_mod(name)?;
                 self.check_visibility(&owner, name, span);
                 Some(fid)
@@ -4706,19 +4820,68 @@ impl Analyzer {
                 segments,
                 generic_args,
             } => {
-                if segments.len() >= 2 {
-                    let prefix = segments[..segments.len() - 1].join("::");
-                    let leaf = segments.last().unwrap();
-                    if !generic_args.is_empty()
-                        && let Some(tmpl) = self.find_generic_template(&prefix)
-                        && let Some(inst) =
-                            self.instantiate_generic_module(&tmpl, generic_args, span)
+                if segments.len() == 1 && !generic_args.is_empty() {
+                    let name = &segments[0];
+                    if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(name)
+                        && let Some(inst) = self.instantiate_generic_item(
+                            &owner_mod,
+                            &item_name,
+                            generic_args,
+                            span,
+                        )
                     {
                         return self
                             .modules
                             .get(&inst)
-                            .and_then(|m| m.fns.get(leaf))
+                            .and_then(|m| m.fns.get(&item_name))
                             .copied();
+                    }
+                    return None;
+                }
+                if segments.len() >= 2 {
+                    let prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if !generic_args.is_empty() {
+                        if let Some((owner_mod, item_name)) =
+                            self.find_generic_item_qualified(&prefix, leaf)
+                            && let Some(inst) = self.instantiate_generic_item(
+                                &owner_mod,
+                                &item_name,
+                                generic_args,
+                                span,
+                            )
+                            && let Some(fid) = self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.fns.get(&item_name))
+                                .copied()
+                        {
+                            return Some(fid);
+                        }
+                        if let Some(tmpl) = self.find_generic_template(&prefix)
+                            && let Some(inst) =
+                                self.instantiate_generic_module(&tmpl, generic_args, span)
+                        {
+                            return self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.fns.get(leaf))
+                                .copied();
+                        }
+                    }
+                    if let Some((alias_path, alias_gargs)) =
+                        self.lookup_fn_alias_qualified(&prefix, leaf)
+                    {
+                        let fake = Expr {
+                            kind: ExprKind::Path {
+                                segments: alias_path,
+                                generic_args: alias_gargs,
+                            },
+                            span,
+                        };
+                        if let Some(fid) = self.resolve_fn_callee(&fake, span) {
+                            return Some(fid);
+                        }
                     }
                     let (owner, fid) = self.lookup_fn_qualified_with_mod(&prefix, leaf)?;
                     self.check_visibility(&owner, leaf, span);
@@ -4731,36 +4894,133 @@ impl Analyzer {
         }
     }
 
-    fn resolve_macro_callee(&self, callee: &Expr) -> Option<(String, MacroDecl)> {
+    fn lookup_fn_alias_in_scope(&self, name: &str) -> Option<(Vec<String>, Vec<GenericArg>)> {
+        let m = self.modules.get(&self.cur_mod)?;
+        if let Some(a) = m.fn_aliases.get(name) {
+            return Some(a.clone());
+        }
+        for imp in &m.imports {
+            if let Some(a) = self.modules.get(imp).and_then(|im| im.fn_aliases.get(name)) {
+                return Some(a.clone());
+            }
+        }
+        None
+    }
+
+    fn lookup_fn_alias_qualified(
+        &self,
+        prefix: &str,
+        name: &str,
+    ) -> Option<(Vec<String>, Vec<GenericArg>)> {
+        if let Some(a) = self
+            .modules
+            .get(prefix)
+            .and_then(|m| m.fn_aliases.get(name))
+        {
+            return Some(a.clone());
+        }
+        let suffix = format!("::{prefix}");
+        for (mname, m) in &self.modules {
+            if mname.ends_with(&suffix)
+                && let Some(a) = m.fn_aliases.get(name)
+            {
+                return Some(a.clone());
+            }
+        }
+        None
+    }
+
+    fn resolve_macro_callee(&mut self, callee: &Expr, span: Span) -> Option<(String, MacroDecl)> {
         match &callee.kind {
             ExprKind::Ident(name) => {
-                let clean = name.strip_prefix('@').unwrap_or(name);
                 if let Some(m) = self.modules.get(&self.cur_mod) {
-                    if let Some(mac) = m.macros.get(clean) {
+                    if let Some(mac) = m.macros.get(name) {
                         return Some((self.cur_mod.clone(), mac.clone()));
                     }
                     for imp in &m.imports {
-                        if let Some(mac) = self.modules.get(imp).and_then(|im| im.macros.get(clean))
+                        if let Some(mac) = self.modules.get(imp).and_then(|im| im.macros.get(name))
                         {
                             return Some((imp.clone(), mac.clone()));
                         }
                     }
                 }
+                if let Some((alias_path, alias_gargs)) = self.lookup_fn_alias_in_scope(name) {
+                    let fake = Expr {
+                        kind: ExprKind::Path {
+                            segments: alias_path,
+                            generic_args: alias_gargs,
+                        },
+                        span,
+                    };
+                    return self.resolve_macro_callee(&fake, span);
+                }
                 None
             }
-            ExprKind::Path { segments, .. } if segments.len() >= 2 => {
-                let prefix = segments[..segments.len() - 1].join("::");
-                let leaf = segments.last().unwrap();
-                let clean = leaf.strip_prefix('@').unwrap_or(leaf);
-                if let Some(mac) = self.modules.get(&prefix).and_then(|m| m.macros.get(clean)) {
-                    return Some((prefix, mac.clone()));
-                }
-                let suffix = format!("::{prefix}");
-                for (mname, m) in &self.modules {
-                    if mname.ends_with(&suffix)
-                        && let Some(mac) = m.macros.get(clean)
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => {
+                if segments.len() == 1 && !generic_args.is_empty() {
+                    let name = &segments[0];
+                    if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(name)
+                        && let Some(inst) = self.instantiate_generic_item(
+                            &owner_mod,
+                            &item_name,
+                            generic_args,
+                            span,
+                        )
+                        && let Some(mac) = self
+                            .modules
+                            .get(&inst)
+                            .and_then(|m| m.macros.get(&item_name))
+                            .cloned()
                     {
-                        return Some((mname.clone(), mac.clone()));
+                        return Some((inst, mac));
+                    }
+                    return None;
+                }
+                if segments.len() >= 2 {
+                    let prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if !generic_args.is_empty() {
+                        if let Some((owner_mod, item_name)) =
+                            self.find_generic_item_qualified(&prefix, leaf)
+                            && let Some(inst) = self.instantiate_generic_item(
+                                &owner_mod,
+                                &item_name,
+                                generic_args,
+                                span,
+                            )
+                            && let Some(mac) = self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.macros.get(&item_name))
+                                .cloned()
+                        {
+                            return Some((inst, mac));
+                        }
+                        if let Some(tmpl) = self.find_generic_template(&prefix)
+                            && let Some(inst) =
+                                self.instantiate_generic_module(&tmpl, generic_args, span)
+                            && let Some(mac) = self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.macros.get(leaf))
+                                .cloned()
+                        {
+                            return Some((inst, mac));
+                        }
+                    }
+                    if let Some(mac) = self.modules.get(&prefix).and_then(|m| m.macros.get(leaf)) {
+                        return Some((prefix, mac.clone()));
+                    }
+                    let suffix = format!("::{prefix}");
+                    for (mname, m) in &self.modules {
+                        if mname.ends_with(&suffix)
+                            && let Some(mac) = m.macros.get(leaf)
+                        {
+                            return Some((mname.clone(), mac.clone()));
+                        }
                     }
                 }
                 None
@@ -4778,7 +5038,9 @@ impl Analyzer {
             if let Some(&fid) = m.fns.get(name) {
                 return Some((self.cur_mod.clone(), fid));
             }
-            if let Some(alias_path) = m.fn_aliases.get(name) {
+            if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
+                && alias_gargs.is_empty()
+            {
                 if alias_path.len() == 1 {
                     return self.lookup_fn_in_scope_with_mod(&alias_path[0]);
                 }

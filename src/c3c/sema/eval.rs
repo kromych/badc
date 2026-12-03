@@ -12,6 +12,78 @@ impl Analyzer {
     pub(crate) fn resolve_type_or_expr_type(&mut self, expr: &Expr) -> TypeId {
         match &expr.kind {
             ExprKind::TypeProp { ty, prop } if prop == "typeid" => self.resolve_type(ty),
+            ExprKind::Ident(name) => {
+                if let Some(&tid) = self
+                    .ct_type_env
+                    .get(name)
+                    .or_else(|| self.generic_type_env.get(name))
+                {
+                    return tid;
+                }
+                if let Some(tid) = self.lookup_type_in_scope(name) {
+                    return tid;
+                }
+                self.check_expr(expr, None).ty
+            }
+            ExprKind::Path {
+                segments,
+                generic_args,
+            } => {
+                if segments.len() == 1 && !generic_args.is_empty() {
+                    if let Some((owner_mod, item_name)) =
+                        self.find_generic_item_in_scope(&segments[0])
+                        && let Some(inst) = self.instantiate_generic_item(
+                            &owner_mod,
+                            &item_name,
+                            generic_args,
+                            expr.span,
+                        )
+                        && let Some(tid) = self
+                            .modules
+                            .get(&inst)
+                            .and_then(|m| m.types.get(&item_name))
+                            .copied()
+                    {
+                        return tid;
+                    }
+                } else if segments.len() >= 2 {
+                    let prefix = segments[..segments.len() - 1].join("::");
+                    let leaf = segments.last().unwrap();
+                    if !generic_args.is_empty() {
+                        if let Some((owner_mod, item_name)) =
+                            self.find_generic_item_qualified(&prefix, leaf)
+                            && let Some(inst) = self.instantiate_generic_item(
+                                &owner_mod,
+                                &item_name,
+                                generic_args,
+                                expr.span,
+                            )
+                            && let Some(tid) = self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.types.get(&item_name))
+                                .copied()
+                        {
+                            return tid;
+                        }
+                        if let Some(tmpl) = self.find_generic_template(&prefix)
+                            && let Some(inst) =
+                                self.instantiate_generic_module(&tmpl, generic_args, expr.span)
+                            && let Some(tid) = self
+                                .modules
+                                .get(&inst)
+                                .and_then(|m| m.types.get(leaf))
+                                .copied()
+                        {
+                            return tid;
+                        }
+                    }
+                    if let Some((_, tid)) = self.lookup_type_qualified_with_mod(&prefix, leaf) {
+                        return tid;
+                    }
+                }
+                self.check_expr(expr, None).ty
+            }
             _ => self.check_expr(expr, None).ty,
         }
     }

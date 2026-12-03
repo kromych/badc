@@ -1306,6 +1306,21 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn emit_cast(&mut self, sub: &TypedExpr, from: TypeId, to: TypeId) -> ValueId {
+        let uf_raw = self.m.typed.types.underlying_repr(from);
+        let ut_raw = self.m.typed.types.underlying_repr(to);
+        if self.m.typed.types.is_bool(ut_raw) {
+            if self.m.typed.types.is_slice(uf_raw) {
+                let addr = self.emit_aggregate_addr(sub);
+                let len_addr = self.b.binop_imm(BinOp::Add, addr, 8);
+                let len = self.b.load(len_addr, LoadKind::I64);
+                return self.b.binop_imm(BinOp::Ne, len, 0);
+            }
+            if uf_raw == TypeId::ANY || self.m.typed.types.is_interface(uf_raw) {
+                let addr = self.emit_aggregate_addr(sub);
+                let ptr = self.b.load(addr, LoadKind::I64);
+                return self.b.binop_imm(BinOp::Ne, ptr, 0);
+            }
+        }
         if self.m.typed.types.is_int128(from) {
             if self.m.typed.types.is_float(to) {
                 return self.emit_cast_from_i128_to_fp(sub, from, to);

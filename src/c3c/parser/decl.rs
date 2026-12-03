@@ -405,11 +405,13 @@ impl Parser {
         let (receiver_type, name) = if self.looks_like_method_receiver() {
             let recv = self.parse_type();
             self.expect(&TokenKind::Dot, "`.`");
+            let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
             let (n, _) = self.expect_any_ident("macro name");
-            (Some(recv), n)
+            (Some(recv), if is_at { format!("@{n}") } else { n })
         } else {
+            let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
             let (n, _) = self.expect_any_ident("macro name");
-            (None, n)
+            (None, if is_at { format!("@{n}") } else { n })
         };
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()

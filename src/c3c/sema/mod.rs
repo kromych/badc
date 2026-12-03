@@ -123,7 +123,7 @@ pub(crate) struct ModuleScope {
     pub globals: BTreeMap<String, GlobalId>,
     pub fns: BTreeMap<String, FnId>,
     pub macros: BTreeMap<String, MacroDecl>,
-    pub fn_aliases: BTreeMap<String, Vec<String>>,
+    pub fn_aliases: BTreeMap<String, (Vec<String>, Vec<super::ast::GenericArg>)>,
     pub item_vis: BTreeMap<String, (Visibility, usize)>,
 }
 
@@ -145,7 +145,17 @@ impl ModuleScope {
 
 #[derive(Debug, Clone)]
 pub(crate) struct GenericModuleTemplate {
-    pub section: ModuleSection,
+    pub sections: Vec<(usize, ModuleSection)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GenericItemTemplate {
+    pub unit_idx: usize,
+    pub generic_params: Vec<super::ast::GenericParam>,
+    pub imports: Vec<super::ast::ImportDecl>,
+    pub sec_attrs: Vec<Attribute>,
+    pub decl: TopDecl,
+    pub methods: Vec<(usize, TopDecl)>,
 }
 
 /// Compile-time configuration for semantic analysis (`$feature` flags and `$embed` payloads).
@@ -181,6 +191,10 @@ pub(crate) struct Analyzer {
     pub(crate) generic_templates: BTreeMap<String, GenericModuleTemplate>,
     pub(crate) generic_instances: BTreeMap<String, String>,
     pub(crate) generic_inst_mods: BTreeSet<String>,
+    pub(crate) generic_items: BTreeMap<(String, String), GenericItemTemplate>,
+    pub(crate) generic_item_instances: BTreeMap<String, String>,
+    pub(crate) builtin_generic_items: BTreeMap<String, String>,
+    pub(crate) generic_inst_origin: BTreeMap<String, (String, usize)>,
     pub(crate) faults: Vec<FaultInfo>,
     pub(crate) fn_sigs: Vec<FnSig>,
     pub(crate) extern_fns: Vec<ExternFnInfo>,
@@ -199,7 +213,7 @@ pub(crate) struct Analyzer {
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_aliases: Vec<(String, AliasDecl)>,
-    pub(crate) pending_typedefs: Vec<(String, TypedefDecl)>,
+    pub(crate) pending_typedefs: Vec<(String, TypeId, TypedefDecl)>,
     pub(crate) pending_bitstructs: Vec<(String, TypeId, BitstructDecl)>,
     pub(crate) pending_consts: Vec<(String, ConstDecl)>,
     pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
@@ -276,6 +290,10 @@ impl Analyzer {
             generic_templates: BTreeMap::new(),
             generic_instances: BTreeMap::new(),
             generic_inst_mods: BTreeSet::new(),
+            generic_items: BTreeMap::new(),
+            generic_item_instances: BTreeMap::new(),
+            builtin_generic_items: BTreeMap::new(),
+            generic_inst_origin: BTreeMap::new(),
             faults: Vec::new(),
             fn_sigs: Vec::new(),
             extern_fns: Vec::new(),
@@ -411,16 +429,26 @@ impl Analyzer {
         self.errors.push(e);
     }
 
+    fn effective_vis_origin<'a>(&'a self, mod_name: &'a str, unit: usize) -> (&'a str, usize) {
+        if let Some((orig_mod, orig_unit)) = self.generic_inst_origin.get(mod_name) {
+            (orig_mod.as_str(), *orig_unit)
+        } else {
+            (mod_name, unit)
+        }
+    }
+
     pub(crate) fn check_method_visibility(&mut self, recv: TypeId, name: &str, span: Span) {
         let vis_info = self.method_vis.get(&(recv, String::from(name))).cloned();
-        let Some((target_mod, vis, def_unit)) = vis_info else {
+        let Some((raw_target_mod, vis, raw_def_unit)) = vis_info else {
             return;
         };
-        let (eff_mod, eff_unit) = self
+        let (target_mod, def_unit) = self.effective_vis_origin(&raw_target_mod, raw_def_unit);
+        let (raw_eff_mod, raw_eff_unit) = self
             .macro_owner_stack
             .last()
             .map(|(m, u)| (m.as_str(), *u))
             .unwrap_or((self.cur_mod.as_str(), self.cur_unit_idx));
+        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
         match vis {
             Visibility::Public => {}
             Visibility::Private => {
@@ -455,32 +483,46 @@ impl Analyzer {
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         for (unit_idx, unit) in units.iter().enumerate() {
             for sec in &unit.file.sections {
-                if !self.attrs_enabled(&sec.attrs) {
-                    continue;
-                }
                 let mname = if sec.name.is_empty() {
                     unit.default_module.clone()
                 } else {
                     sec.name.join("::")
                 };
                 if !sec.generic_params.is_empty() {
-                    self.generic_templates.insert(
-                        mname,
-                        GenericModuleTemplate {
-                            section: sec.clone(),
-                        },
-                    );
+                    // Check @feat immediately; defer @if until generic params are bound.
+                    let feat_ok = sec.attrs.iter().all(|a| {
+                        a.name != "feat"
+                            || a.args.is_empty()
+                            || a.args.iter().any(|arg| self.eval_feature_expr(arg))
+                    });
+                    if !feat_ok {
+                        continue;
+                    }
+                    self.generic_templates
+                        .entry(mname)
+                        .or_insert_with(|| GenericModuleTemplate {
+                            sections: Vec::new(),
+                        })
+                        .sections
+                        .push((unit_idx, sec.clone()));
                 } else {
+                    if !self.attrs_enabled(&sec.attrs) {
+                        continue;
+                    }
                     concrete_sections.push((unit_idx, mname, sec.clone()));
                 }
             }
         }
 
-        // Pass 2: register imports, types (placeholders), faults, macros.
+        // Pass 2: register imports, types (placeholders), faults, macros, and item-level generic templates.
         for (unit_idx, mname, sec) in &concrete_sections {
             self.cur_unit_idx = *unit_idx;
             self.register_section_pass1(mname, sec);
         }
+
+        // Attach non-generic method declarations targeting item-level generic types (`Atomic.load`, etc.)
+        // BEFORE Pass 3 so generic instantiations triggered during layout already have all methods.
+        self.attach_generic_item_methods(&concrete_sections);
 
         // Pass 3: resolve aliases, typedefs, enums, bitstructs, struct layouts, interfaces, consts.
         self.resolve_pending_types_and_consts();
@@ -538,18 +580,20 @@ impl Analyzer {
             .get(target_mod)
             .and_then(|m| m.item_vis.get(name))
             .copied();
-        let Some((vis, def_unit)) = vis_info else {
+        let Some((vis, raw_def_unit)) = vis_info else {
             return;
         };
-        let (eff_mod, eff_unit) = self
+        let (eff_target_mod, def_unit) = self.effective_vis_origin(target_mod, raw_def_unit);
+        let (raw_eff_mod, raw_eff_unit) = self
             .macro_owner_stack
             .last()
             .map(|(m, u)| (m.as_str(), *u))
             .unwrap_or((self.cur_mod.as_str(), self.cur_unit_idx));
+        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
         match vis {
             Visibility::Public => {}
             Visibility::Private => {
-                if target_mod != eff_mod {
+                if eff_target_mod != eff_mod {
                     self.err(
                         span,
                         format!("symbol `{name}` in module `{target_mod}` is @private"),
@@ -557,7 +601,7 @@ impl Analyzer {
                 }
             }
             Visibility::Local => {
-                if target_mod != eff_mod || def_unit != eff_unit {
+                if eff_target_mod != eff_mod || def_unit != eff_unit {
                     self.err(
                         span,
                         format!("symbol `{name}` in module `{target_mod}` is @local"),
@@ -695,6 +739,24 @@ impl Analyzer {
         }
         let decls = self.flatten_ct_top_decls(&sec.decls);
         for decl in decls {
+            if let Some((item_name, gparams, is_builtin)) = generic_item_info(&decl) {
+                if is_builtin {
+                    self.builtin_generic_items
+                        .insert(item_name.clone(), String::from(mname));
+                }
+                self.generic_items.insert(
+                    (String::from(mname), item_name),
+                    GenericItemTemplate {
+                        unit_idx: self.cur_unit_idx,
+                        generic_params: gparams,
+                        imports: sec.imports.clone(),
+                        sec_attrs: sec.attrs.clone(),
+                        decl,
+                        methods: Vec::new(),
+                    },
+                );
+                continue;
+            }
             match decl {
                 TopDecl::Struct(s) => {
                     let packed = has_attr(&s.attrs, "packed");
@@ -804,8 +866,26 @@ impl Analyzer {
                     self.pending_aliases.push((String::from(mname), al));
                 }
                 TopDecl::Typedef(td) => {
+                    let placeholder = self.types.add_distinct(
+                        format!("{mname}::{}", td.name),
+                        TypeId::VOID,
+                        td.is_inline,
+                    );
+                    self.modules
+                        .get_mut(mname)
+                        .unwrap()
+                        .types
+                        .insert(td.name.clone(), placeholder);
+                    if has_attr(&td.attrs, "builtin") {
+                        self.modules
+                            .get_mut("__prelude__")
+                            .unwrap()
+                            .types
+                            .insert(td.name.clone(), placeholder);
+                    }
                     self.record_vis(mname, &td.name, &td.attrs, &sec.attrs);
-                    self.pending_typedefs.push((String::from(mname), td));
+                    self.pending_typedefs
+                        .push((String::from(mname), placeholder, td));
                 }
                 TopDecl::Bitstruct(bs) => {
                     let placeholder = self
@@ -906,19 +986,19 @@ impl Analyzer {
                         .types
                         .insert(al.name, tid);
                 }
-                super::ast::AliasTarget::Path { path, .. } => {
+                super::ast::AliasTarget::Path { path, generic_args } => {
                     if is_builtin {
                         self.modules
                             .get_mut("__prelude__")
                             .unwrap()
                             .fn_aliases
-                            .insert(al.name.clone(), path.clone());
+                            .insert(al.name.clone(), (path.clone(), generic_args.clone()));
                     }
                     self.modules
                         .get_mut(&mname)
                         .unwrap()
                         .fn_aliases
-                        .insert(al.name, path);
+                        .insert(al.name, (path, generic_args));
                 }
                 super::ast::AliasTarget::CondType {
                     cond,
@@ -953,29 +1033,14 @@ impl Analyzer {
         // Resolve distinct typedefs before consts & structs so `const typeid T = MyType.typeid`
         // and `struct S { MyType x; }` resolve cleanly; layouts refresh after structs finish.
         let typedefs = core::mem::take(&mut self.pending_typedefs);
-        for (mname, td) in typedefs {
+        for (mname, tid, td) in typedefs {
             self.cur_mod = mname.clone();
-            let is_builtin = has_attr(&td.attrs, "builtin");
             let inner = self.resolve_type(&td.target);
-            let tid = self
-                .types
-                .add_distinct(format!("{mname}::{}", td.name), inner, td.is_inline);
+            self.types.finish_distinct(tid, inner, td.is_inline);
             if !td.interfaces.is_empty() {
                 self.struct_interfaces
                     .push((mname.clone(), tid, td.interfaces, td.span));
             }
-            if is_builtin {
-                self.modules
-                    .get_mut("__prelude__")
-                    .unwrap()
-                    .types
-                    .insert(td.name.clone(), tid);
-            }
-            self.modules
-                .get_mut(&mname)
-                .unwrap()
-                .types
-                .insert(td.name, tid);
         }
 
         // Resolve scalar consts first (may be used in array lengths, bitstruct ranges & enum values).
@@ -1139,6 +1204,16 @@ impl Analyzer {
         self.cur_mod = String::from(mname);
         let decls = self.flatten_ct_top_decls(&sec.decls);
         for decl in decls {
+            if generic_item_info(&decl).is_some() {
+                continue;
+            }
+            if let Some(base_tname) = method_generic_receiver_name(&decl)
+                && self
+                    .generic_items
+                    .contains_key(&(String::from(mname), base_tname))
+            {
+                continue;
+            }
             match decl {
                 TopDecl::Typedef(_) | TopDecl::Bitstruct(_) | TopDecl::Interface(_) => {}
                 TopDecl::Macro(m) => {
@@ -1455,36 +1530,53 @@ impl Analyzer {
         out
     }
 
-    /// Instantiate a generic module template `base_mod{args}` on demand.
-    pub(crate) fn instantiate_generic_module(
+    fn attach_generic_item_methods(
         &mut self,
-        base_mod: &str,
+        concrete_sections: &[(usize, String, ModuleSection)],
+    ) {
+        for (unit_idx, mname, sec) in concrete_sections {
+            self.cur_unit_idx = *unit_idx;
+            self.cur_mod = mname.clone();
+            let decls = self.flatten_ct_top_decls(&sec.decls);
+            for decl in decls {
+                if generic_item_info(&decl).is_some() {
+                    continue;
+                }
+                if let Some(base_tname) = method_generic_receiver_name(&decl)
+                    && let Some(tmpl) = self.generic_items.get_mut(&(mname.clone(), base_tname))
+                {
+                    tmpl.methods.push((*unit_idx, decl));
+                }
+            }
+        }
+    }
+
+    fn bind_generic_args(
+        &mut self,
+        label: &str,
+        gparams: &[super::ast::GenericParam],
         args: &[super::ast::GenericArg],
         span: Span,
-    ) -> Option<String> {
-        let tmpl = self.generic_templates.get(base_mod)?.clone();
-        if args.len() != tmpl.section.generic_params.len() {
+    ) -> Option<BoundGenericArgs> {
+        if args.len() != gparams.len() {
             self.err(
                 span,
                 format!(
-                    "generic module `{base_mod}` expects {} argument(s), got {}",
-                    tmpl.section.generic_params.len(),
+                    "generic `{label}` expects {} argument(s), got {}",
+                    gparams.len(),
                     args.len()
                 ),
             );
             return None;
         }
-        let mut key_parts = Vec::new();
+        let mut key_parts = Vec::with_capacity(args.len());
         let mut new_type_env = BTreeMap::new();
         let mut new_const_env = BTreeMap::new();
-        for (gp, arg) in tmpl.section.generic_params.iter().zip(args.iter()) {
+        for (gp, arg) in gparams.iter().zip(args.iter()) {
             if gp.is_type {
                 let tid = match arg {
                     super::ast::GenericArg::Type(te) => self.resolve_type(te),
-                    super::ast::GenericArg::Expr(_) => {
-                        self.err(span, format!("expected type argument for `{}`", gp.name));
-                        TypeId::INT
-                    }
+                    super::ast::GenericArg::Expr(e) => self.resolve_type_or_expr_type(e),
                 };
                 key_parts.push(format!("T{:016x}", self.types.stable_typeid(tid)));
                 new_type_env.insert(gp.name.clone(), tid);
@@ -1493,54 +1585,273 @@ impl Analyzer {
                     super::ast::GenericArg::Expr(e) => {
                         self.eval_const_expr(e).unwrap_or(ConstVal::Int(0))
                     }
-                    super::ast::GenericArg::Type(_) => {
-                        self.err(
-                            span,
-                            format!("expected constant argument for `{}`", gp.name),
-                        );
-                        ConstVal::Int(0)
+                    super::ast::GenericArg::Type(te) => {
+                        if let super::ast::TypeExprKind::Named { path, .. } = &te.kind {
+                            let fake = if path.len() == 1 {
+                                super::ast::Expr {
+                                    kind: super::ast::ExprKind::Ident(path[0].clone()),
+                                    span: te.span,
+                                }
+                            } else {
+                                super::ast::Expr {
+                                    kind: super::ast::ExprKind::Path {
+                                        segments: path.clone(),
+                                        generic_args: Vec::new(),
+                                    },
+                                    span: te.span,
+                                }
+                            };
+                            self.eval_const_expr(&fake).unwrap_or(ConstVal::Int(0))
+                        } else {
+                            self.err(
+                                span,
+                                format!("expected constant argument for `{}`", gp.name),
+                            );
+                            ConstVal::Int(0)
+                        }
                     }
                 };
                 key_parts.push(format!("C{val:?}"));
                 new_const_env.insert(gp.name.clone(), val);
             }
         }
-        let inst_key = format!("{base_mod}<{}>", key_parts.join(","));
+        Some(BoundGenericArgs {
+            types: new_type_env,
+            consts: new_const_env,
+            key_parts,
+        })
+    }
+
+    fn save_pending_queues(&mut self) -> PendingQueues {
+        PendingQueues {
+            aliases: core::mem::take(&mut self.pending_aliases),
+            typedefs: core::mem::take(&mut self.pending_typedefs),
+            consts: core::mem::take(&mut self.pending_consts),
+            bitstructs: core::mem::take(&mut self.pending_bitstructs),
+            enums: core::mem::take(&mut self.pending_enums),
+            structs: core::mem::take(&mut self.pending_structs),
+            interfaces: core::mem::take(&mut self.pending_interfaces),
+        }
+    }
+
+    fn restore_pending_queues(&mut self, saved: PendingQueues) {
+        self.pending_aliases = saved.aliases;
+        self.pending_typedefs = saved.typedefs;
+        self.pending_consts = saved.consts;
+        self.pending_bitstructs = saved.bitstructs;
+        self.pending_enums = saved.enums;
+        self.pending_structs = saved.structs;
+        self.pending_interfaces = saved.interfaces;
+    }
+
+    /// Instantiate a generic module template `base_mod{args}` on demand.
+    pub(crate) fn instantiate_generic_module(
+        &mut self,
+        base_mod: &str,
+        args: &[super::ast::GenericArg],
+        span: Span,
+    ) -> Option<String> {
+        let tmpl = self.generic_templates.get(base_mod)?.clone();
+        let matching: Vec<(usize, ModuleSection)> = tmpl
+            .sections
+            .into_iter()
+            .filter(|(_, s)| s.generic_params.len() == args.len())
+            .collect();
+        if matching.is_empty() {
+            let expected = self
+                .generic_templates
+                .get(base_mod)
+                .and_then(|t| t.sections.first())
+                .map(|(_, s)| s.generic_params.len())
+                .unwrap_or(0);
+            self.err(
+                span,
+                format!(
+                    "generic module `{base_mod}` expects {expected} argument(s), got {}",
+                    args.len()
+                ),
+            );
+            return None;
+        }
+        let bound_first =
+            self.bind_generic_args(base_mod, &matching[0].1.generic_params, args, span)?;
+        let inst_key = format!("{base_mod}<{}>", bound_first.key_parts.join(","));
         if let Some(existing) = self.generic_instances.get(&inst_key) {
             return Some(existing.clone());
         }
-        let inst_mod = format!("{base_mod}__{}", key_parts.join("_"));
+        let inst_mod = format!("{base_mod}__{}", bound_first.key_parts.join("_"));
         self.generic_instances.insert(inst_key, inst_mod.clone());
         self.generic_inst_mods.insert(inst_mod.clone());
+        self.generic_inst_origin
+            .insert(inst_mod.clone(), (String::from(base_mod), matching[0].0));
 
         let saved_mod = self.cur_mod.clone();
+        let saved_unit = self.cur_unit_idx;
+        let saved_pending = self.save_pending_queues();
+        let saved_tenv = self.generic_type_env.clone();
+        let saved_cenv = self.generic_const_env.clone();
+
+        // Bind each section's own parameter names (they match in arity; may differ in spelling).
+        let mut bound_sections = Vec::new();
+        for (uidx, sec) in matching {
+            if let Some(bound) = self.bind_generic_args(base_mod, &sec.generic_params, args, span) {
+                bound_sections.push((uidx, sec, bound.types, bound.consts));
+            }
+        }
         let inst_scope = self
             .modules
             .entry(inst_mod.clone())
             .or_insert_with(ModuleScope::new);
+        let base_s = String::from(base_mod);
+        if !inst_scope.imports.contains(&base_s) {
+            inst_scope.imports.push(base_s);
+        }
+        if let Some((_, _, first_t, first_c)) = bound_sections.first() {
+            for (name, &tid) in first_t {
+                inst_scope.types.insert(name.clone(), tid);
+            }
+            for (name, val) in first_c {
+                let cty = self.const_default_type(val);
+                self.modules
+                    .get_mut(&inst_mod)
+                    .unwrap()
+                    .consts
+                    .insert(name.clone(), (cty, val.clone()));
+            }
+        }
+
+        let mut enabled_sections = Vec::new();
+        for (uidx, sec, tenv, cenv) in bound_sections {
+            self.cur_unit_idx = uidx;
+            self.cur_mod = inst_mod.clone();
+            self.generic_type_env = tenv;
+            self.generic_const_env = cenv;
+            if !self.attrs_enabled(&sec.attrs) {
+                continue;
+            }
+            self.register_section_pass1(&inst_mod, &sec);
+            enabled_sections.push((
+                uidx,
+                sec,
+                self.generic_type_env.clone(),
+                self.generic_const_env.clone(),
+            ));
+        }
+        if let Some((_, _, tenv, cenv)) = enabled_sections.first() {
+            self.generic_type_env = tenv.clone();
+            self.generic_const_env = cenv.clone();
+        }
+        self.resolve_pending_types_and_consts();
+        for (uidx, sec, tenv, cenv) in enabled_sections {
+            self.cur_unit_idx = uidx;
+            self.generic_type_env = tenv;
+            self.generic_const_env = cenv;
+            self.register_section_pass2(&inst_mod, &sec);
+        }
+
+        self.generic_type_env = saved_tenv;
+        self.generic_const_env = saved_cenv;
+        self.restore_pending_queues(saved_pending);
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
+        Some(inst_mod)
+    }
+
+    /// Instantiate an item-level generic declaration (`struct Foo <T>`, `typedef Foo <T>`,
+    /// `alias Foo <T>`, `fn ... foo(...) <T>`, `macro ... <T>`) and its attached methods.
+    pub(crate) fn instantiate_generic_item(
+        &mut self,
+        owner_mod: &str,
+        item_name: &str,
+        args: &[super::ast::GenericArg],
+        span: Span,
+    ) -> Option<String> {
+        let tmpl = self
+            .generic_items
+            .get(&(String::from(owner_mod), String::from(item_name)))?
+            .clone();
+        let bound = self.bind_generic_args(item_name, &tmpl.generic_params, args, span)?;
+        let (new_type_env, new_const_env, key_parts) = (bound.types, bound.consts, bound.key_parts);
+        let inst_key = format!("{owner_mod}::{item_name}<{}>", key_parts.join(","));
+        if let Some(existing) = self.generic_item_instances.get(&inst_key) {
+            return Some(existing.clone());
+        }
+        let inst_mod = format!("{owner_mod}::{item_name}__{}", key_parts.join("_"));
+        self.generic_item_instances
+            .insert(inst_key, inst_mod.clone());
+        self.generic_inst_mods.insert(inst_mod.clone());
+        self.generic_inst_origin
+            .insert(inst_mod.clone(), (String::from(owner_mod), tmpl.unit_idx));
+
+        let saved_mod = self.cur_mod.clone();
+        let saved_unit = self.cur_unit_idx;
+        let saved_pending = self.save_pending_queues();
+        let saved_tenv = core::mem::replace(&mut self.generic_type_env, new_type_env.clone());
+        let saved_cenv = core::mem::replace(&mut self.generic_const_env, new_const_env.clone());
+
+        // Inherit sibling items and imports from the owning module.
+        let owner_imports = self
+            .modules
+            .get(owner_mod)
+            .map(|m| m.imports.clone())
+            .unwrap_or_default();
+        let inst_scope = self
+            .modules
+            .entry(inst_mod.clone())
+            .or_insert_with(ModuleScope::new);
+        let owner_s = String::from(owner_mod);
+        if !inst_scope.imports.contains(&owner_s) {
+            inst_scope.imports.push(owner_s);
+        }
+        for imp in owner_imports {
+            if !inst_scope.imports.contains(&imp) {
+                inst_scope.imports.push(imp);
+            }
+        }
         for (name, &tid) in &new_type_env {
             inst_scope.types.insert(name.clone(), tid);
         }
         for (name, val) in &new_const_env {
-            let cty = match val {
-                ConstVal::Bool(_) => TypeId::BOOL,
-                ConstVal::Float(_) => TypeId::DOUBLE,
-                ConstVal::Uint(_) => TypeId::USZ,
-                ConstVal::String(_) => TypeId::STRING,
-                _ => TypeId::INT,
-            };
-            inst_scope.consts.insert(name.clone(), (cty, val.clone()));
+            let cty = self.const_default_type(val);
+            self.modules
+                .get_mut(&inst_mod)
+                .unwrap()
+                .consts
+                .insert(name.clone(), (cty, val.clone()));
         }
-        let saved_tenv = core::mem::replace(&mut self.generic_type_env, new_type_env);
-        let saved_cenv = core::mem::replace(&mut self.generic_const_env, new_const_env);
 
-        self.register_section_pass1(&inst_mod, &tmpl.section);
+        let stripped_decl = strip_decl_generic_params(tmpl.decl);
+        let synth_sec = ModuleSection {
+            name: Vec::new(),
+            generic_params: Vec::new(),
+            attrs: tmpl.sec_attrs,
+            imports: tmpl.imports,
+            decls: alloc::vec![stripped_decl],
+            span,
+        };
+        self.cur_unit_idx = tmpl.unit_idx;
+        self.register_section_pass1(&inst_mod, &synth_sec);
         self.resolve_pending_types_and_consts();
-        self.register_section_pass2(&inst_mod, &tmpl.section);
+        self.register_section_pass2(&inst_mod, &synth_sec);
+
+        for (m_uidx, m_decl) in tmpl.methods {
+            let method_sec = ModuleSection {
+                name: Vec::new(),
+                generic_params: Vec::new(),
+                attrs: Vec::new(),
+                imports: Vec::new(),
+                decls: alloc::vec![m_decl],
+                span,
+            };
+            self.cur_unit_idx = m_uidx;
+            self.register_section_pass2(&inst_mod, &method_sec);
+        }
 
         self.generic_type_env = saved_tenv;
         self.generic_const_env = saved_cenv;
+        self.restore_pending_queues(saved_pending);
         self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
         Some(inst_mod)
     }
 
@@ -1744,5 +2055,101 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::String(s) | ConstVal::Bytes(s) => !s.is_empty(),
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
+    }
+}
+
+struct BoundGenericArgs {
+    types: BTreeMap<String, TypeId>,
+    consts: BTreeMap<String, ConstVal>,
+    key_parts: Vec<String>,
+}
+
+struct PendingQueues {
+    aliases: Vec<(String, AliasDecl)>,
+    typedefs: Vec<(String, TypeId, TypedefDecl)>,
+    consts: Vec<(String, ConstDecl)>,
+    bitstructs: Vec<(String, TypeId, BitstructDecl)>,
+    enums: Vec<(String, TypeId, EnumDecl)>,
+    structs: Vec<(String, TypeId, StructDecl)>,
+    interfaces: Vec<(String, TypeId, InterfaceDecl)>,
+}
+
+fn generic_item_info(decl: &TopDecl) -> Option<(String, Vec<super::ast::GenericParam>, bool)> {
+    match decl {
+        TopDecl::Struct(s) if !s.generic_params.is_empty() => Some((
+            s.name.clone(),
+            s.generic_params.clone(),
+            has_attr(&s.attrs, "builtin"),
+        )),
+        TopDecl::Typedef(t) if !t.generic_params.is_empty() => Some((
+            t.name.clone(),
+            t.generic_params.clone(),
+            has_attr(&t.attrs, "builtin"),
+        )),
+        TopDecl::Alias(a) if !a.generic_params.is_empty() => Some((
+            a.name.clone(),
+            a.generic_params.clone(),
+            has_attr(&a.attrs, "builtin"),
+        )),
+        TopDecl::Interface(i) if !i.generic_params.is_empty() => Some((
+            i.name.clone(),
+            i.generic_params.clone(),
+            has_attr(&i.attrs, "builtin"),
+        )),
+        TopDecl::Fn(f) if f.receiver_type.is_none() && !f.generic_params.is_empty() => Some((
+            f.name.clone(),
+            f.generic_params.clone(),
+            has_attr(&f.attrs, "builtin"),
+        )),
+        TopDecl::Macro(m) if m.receiver_type.is_none() && !m.generic_params.is_empty() => Some((
+            m.name.clone(),
+            m.generic_params.clone(),
+            has_attr(&m.attrs, "builtin"),
+        )),
+        _ => None,
+    }
+}
+
+fn method_generic_receiver_name(decl: &TopDecl) -> Option<String> {
+    let recv = match decl {
+        TopDecl::Fn(f) => f.receiver_type.as_ref()?,
+        TopDecl::Macro(m) => m.receiver_type.as_ref()?,
+        _ => return None,
+    };
+    if let super::ast::TypeExprKind::Named { path, generic_args } = &recv.kind
+        && generic_args.is_empty()
+    {
+        return path.last().cloned();
+    }
+    None
+}
+
+fn strip_decl_generic_params(decl: TopDecl) -> TopDecl {
+    match decl {
+        TopDecl::Struct(mut s) => {
+            s.generic_params.clear();
+            TopDecl::Struct(s)
+        }
+        TopDecl::Typedef(mut t) => {
+            t.generic_params.clear();
+            TopDecl::Typedef(t)
+        }
+        TopDecl::Alias(mut a) => {
+            a.generic_params.clear();
+            TopDecl::Alias(a)
+        }
+        TopDecl::Interface(mut i) => {
+            i.generic_params.clear();
+            TopDecl::Interface(i)
+        }
+        TopDecl::Fn(mut f) => {
+            f.generic_params.clear();
+            TopDecl::Fn(f)
+        }
+        TopDecl::Macro(mut m) => {
+            m.generic_params.clear();
+            TopDecl::Macro(m)
+        }
+        other => other,
     }
 }

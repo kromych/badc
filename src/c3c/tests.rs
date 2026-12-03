@@ -2370,3 +2370,97 @@ fn canonical_core_semantics_bitcast_slice_assign_rethrow_and_props() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+fn item_level_generics_multi_section_and_generic_aliases() {
+    let src = r#"
+    module boxmod <Type>;
+    struct Box { Type val; }
+    fn Type Box.get(&self) => self.val;
+
+    module boxmod <Type>;
+    fn Type Box.get_plus(&self, Type delta) => self.val + delta;
+
+    module boxmod <Type> @if(Type::size == 4);
+    fn Type Box.only_32bit(&self) => self.val * 3;
+
+    module items;
+    struct Pair <First, Second> {
+        First first;
+        Second second;
+    }
+    fn First Pair.sum_as_a(&self) => self.first + (First)self.second;
+    macro Second Pair.second_plus(&self, Second d) => self.second + d;
+
+    struct Wrap <Elem, SCALE> {
+        Elem v;
+    }
+    fn Elem Wrap.scaled(&self) => self.v * (Elem)SCALE;
+
+    typedef DoubleWrap <Elem> = inline Wrap{Elem, 2};
+    alias TripleWrap <Elem> = Wrap{Elem, 3};
+
+    fn Elem add_const(Elem x) <Elem, K> => x + (Elem)K;
+    macro Elem @mul_const(Elem x) <Elem, K> => x * (Elem)K;
+
+    // `@foo` macro must NOT shadow non-@ `fn foo` of the same stem!
+    fn int bump(int x) => x + 1;
+    macro int @bump(int x) => bump(x) + 10;
+
+    // Forward-referenced distinct typedef (`DString` -> `DStringOpaque*`)
+    typedef OpaqueHandle = OpaqueBody*;
+    typedef OpaqueBody = void;
+
+    module main;
+    import boxmod, items;
+
+    alias add_ten = items::add_const{int, 10};
+
+    interface Pingable { fn int ping(); }
+    struct Pinger (Pingable) { int id; }
+    fn int Pinger.ping(&self) => self.id;
+
+    fn int main() {
+        // Multi-section generic module + @if conditional section
+        Box{int} b = { 5 };
+        if (b.get() != 5 || b.get_plus(2) != 7 || b.only_32bit() != 15) return 1;
+
+        // Item-level generic struct + fn method + macro method
+        Pair{int, long} p = { 10, 20 };
+        if (p.sum_as_a() != 30 || p.second_plus(5) != 25) return 2;
+
+        // Generic typedef (`inline`) and generic alias
+        DoubleWrap{int} dw = { 7 };
+        TripleWrap{int} tw = { 7 };
+        if (dw.scaled() != 14 || tw.scaled() != 21) return 3;
+
+        // Generic free fn, generic macro, and concrete generic fn alias
+        if (items::add_const{int, 4}(6) != 10) return 4;
+        if (add_ten(32) != 42) return 5;
+        if (items::@mul_const{int, 6}(7) != 42) return 6;
+
+        // `@bump` calling `bump` without infinite macro recursion
+        if (items::@bump(5) != 16 || items::bump(5) != 6) return 7;
+
+        // Forward-referenced opaque distinct typedef
+        OpaqueHandle h = (OpaqueHandle)null;
+        if ((void*)h != null) return 8;
+
+        // Slice / Any / Interface implicit bool truthiness
+        String empty_s = "";
+        String nonempty_s = "ok";
+        if (empty_s || !nonempty_s) return 9;
+        any a_null = null;
+        int v = 1;
+        any a_ok = &v;
+        if (a_null || !a_ok) return 10;
+        Pingable p_null = null;
+        Pinger pg = { 9 };
+        Pingable p_ok = &pg;
+        if (p_null || !p_ok || p_ok.ping() != 9) return 11;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

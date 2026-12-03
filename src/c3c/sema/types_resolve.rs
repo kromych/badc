@@ -209,16 +209,30 @@ impl Analyzer {
         } else {
             let mod_prefix = path[..path.len() - 1].join("::");
             let tname = path.last().unwrap();
-            if !generic_args.is_empty()
-                && let Some(tmpl_mod) = self.find_generic_template(&mod_prefix)
-                && let Some(inst) = self.instantiate_generic_module(&tmpl_mod, generic_args, span)
-                && let Some(tid) = self
-                    .modules
-                    .get(&inst)
-                    .and_then(|m| m.types.get(tname))
-                    .copied()
-            {
-                return tid;
+            if !generic_args.is_empty() {
+                if let Some((owner_mod, item_name)) =
+                    self.find_generic_item_qualified(&mod_prefix, tname)
+                    && let Some(inst) =
+                        self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+                    && let Some(tid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.types.get(&item_name))
+                        .copied()
+                {
+                    return tid;
+                }
+                if let Some(tmpl_mod) = self.find_generic_template(&mod_prefix)
+                    && let Some(inst) =
+                        self.instantiate_generic_module(&tmpl_mod, generic_args, span)
+                    && let Some(tid) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.types.get(tname))
+                        .copied()
+                {
+                    return tid;
+                }
             }
             if let Some((owner, tid)) = self.lookup_type_qualified_with_mod(&mod_prefix, tname) {
                 self.check_visibility(&owner, tname, span);
@@ -229,12 +243,67 @@ impl Analyzer {
         TypeId::INT
     }
 
+    pub(crate) fn find_generic_item_in_scope(&self, item_name: &str) -> Option<(String, String)> {
+        if self
+            .generic_items
+            .contains_key(&(self.cur_mod.clone(), String::from(item_name)))
+        {
+            return Some((self.cur_mod.clone(), String::from(item_name)));
+        }
+        if let Some(m) = self.modules.get(&self.cur_mod) {
+            for imp in &m.imports {
+                if self
+                    .generic_items
+                    .contains_key(&(imp.clone(), String::from(item_name)))
+                {
+                    return Some((imp.clone(), String::from(item_name)));
+                }
+            }
+        }
+        if let Some(owner) = self.builtin_generic_items.get(item_name) {
+            return Some((owner.clone(), String::from(item_name)));
+        }
+        None
+    }
+
+    pub(crate) fn find_generic_item_qualified(
+        &self,
+        prefix: &str,
+        item_name: &str,
+    ) -> Option<(String, String)> {
+        if self
+            .generic_items
+            .contains_key(&(String::from(prefix), String::from(item_name)))
+        {
+            return Some((String::from(prefix), String::from(item_name)));
+        }
+        let suffix = format!("::{prefix}");
+        for (mname, iname) in self.generic_items.keys() {
+            if iname == item_name && mname.ends_with(&suffix) {
+                return Some((mname.clone(), iname.clone()));
+            }
+        }
+        None
+    }
+
     fn resolve_generic_type(
         &mut self,
         tname: &str,
         generic_args: &[crate::c3c::ast::GenericArg],
         span: Span,
     ) -> Option<TypeId> {
+        // First check item-level generic declarations (`struct Atomic <Type>`, `typedef PriorityQueue <Type>`).
+        if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(tname)
+            && let Some(inst) =
+                self.instantiate_generic_item(&owner_mod, &item_name, generic_args, span)
+            && let Some(tid) = self
+                .modules
+                .get(&inst)
+                .and_then(|m| m.types.get(&item_name))
+                .copied()
+        {
+            return Some(tid);
+        }
         let imports = self
             .modules
             .get(&self.cur_mod)
@@ -248,12 +317,16 @@ impl Analyzer {
                     .iter()
                     .any(|imp| mname.as_str() == imp || mname.ends_with(&format!("::{imp}")))
                     || *mname == &self.cur_mod)
-                    && tmpl.section.decls.iter().any(|d| match d {
-                        crate::c3c::ast::TopDecl::Struct(s) => s.name == tname,
-                        crate::c3c::ast::TopDecl::Alias(a) => a.name == tname,
-                        crate::c3c::ast::TopDecl::Typedef(t) => t.name == tname,
-                        crate::c3c::ast::TopDecl::Enum(e) => e.name == tname,
-                        _ => false,
+                    && tmpl.sections.iter().any(|(_, sec)| {
+                        sec.generic_params.len() == generic_args.len()
+                            && sec.decls.iter().any(|d| match d {
+                                crate::c3c::ast::TopDecl::Struct(s) => s.name == tname,
+                                crate::c3c::ast::TopDecl::Alias(a) => a.name == tname,
+                                crate::c3c::ast::TopDecl::Typedef(t) => t.name == tname,
+                                crate::c3c::ast::TopDecl::Enum(e) => e.name == tname,
+                                crate::c3c::ast::TopDecl::Interface(i) => i.name == tname,
+                                _ => false,
+                            })
                     })
             })
             .map(|(k, _)| k.clone())
@@ -1103,6 +1176,11 @@ impl Analyzer {
             return false;
         }
         if self.types.is_ptr(uf) && self.types.is_bool(ut) {
+            return true;
+        }
+        if (self.types.is_slice(uf) || uf == TypeId::ANY || self.types.is_interface(uf))
+            && self.types.is_bool(ut)
+        {
             return true;
         }
         if let TypeKind::FnPtr {

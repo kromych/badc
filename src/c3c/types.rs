@@ -503,14 +503,34 @@ impl TypeTable {
     }
 
     pub fn refresh_distinct_layouts(&mut self) {
-        for idx in 0..self.entries.len() {
-            if let TypeKind::Distinct { inner, .. } = self.entries[idx].kind {
-                let sz = self.entries[inner.index()].size;
-                let al = self.entries[inner.index()].align;
-                self.entries[idx].size = sz;
-                self.entries[idx].align = al;
+        for _ in 0..4 {
+            for idx in 0..self.entries.len() {
+                if let TypeKind::Distinct { inner, .. } = self.entries[idx].kind {
+                    let sz = self.entries[inner.index()].size;
+                    let al = self.entries[inner.index()].align;
+                    self.entries[idx].size = sz;
+                    self.entries[idx].align = al;
+                }
             }
         }
+    }
+
+    pub fn finish_distinct(&mut self, id: TypeId, inner: TypeId, is_inline: bool) {
+        let size = self.size_of(inner);
+        let align = self.align_of(inner);
+        let name = match &self.entries[id.index()].kind {
+            TypeKind::Distinct { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        self.entries[id.index()] = TypeEntry {
+            kind: TypeKind::Distinct {
+                name,
+                inner,
+                is_inline,
+            },
+            size,
+            align,
+        };
     }
 
     pub fn add_interface_placeholder(&mut self, name: String) -> TypeId {

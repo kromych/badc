@@ -2613,3 +2613,49 @@ fn canonical_double_dollar_builtins_constants_and_ct_macros() {
         assert_eq!(opt, 42);
     }
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
+    let src = r#"
+    module pkg::gated @if(cfg::DISABLED);
+    fn int platform_val() => 999;
+
+    module pkg::gated @if(cfg::ENABLED);
+    fn int platform_val() => 40;
+
+    module cfg;
+    const bool ENABLED = FLAG_A || FLAG_B;
+    const bool FLAG_A = false;
+    const bool FLAG_B = true;
+    const bool DISABLED = !ENABLED;
+
+    module pkg::sub::leaf;
+    fn int from_leaf() => 15;
+    fn int secret_leaf() @private => 5;
+
+    module pkg;
+    alias ChosenInt = cfg::ENABLED ? int : long;
+    fn int from_parent() => 10;
+
+    module vecops;
+    macro int int[<*>].sum_elems(self) {
+        return $$reduce_add(self);
+    }
+
+    module app;
+    import pkg;
+    import pkg::sub::leaf @public;
+    import vecops;
+
+    fn int main() {
+        // Recursive import (`pkg` brings in `pkg::sub::leaf` and `pkg::gated`),
+        // `@public` import exposes `secret_leaf`, `@if` selects ENABLED section,
+        // conditional alias picks `int` (size 4) using forward-referenced `cfg::ENABLED`.
+        if (ChosenInt::size != 4) return 1;
+        int[<*>] v = { 5, 10, 15 };
+        return from_parent() + from_leaf() + secret_leaf() + platform_val() + v.sum_elems();
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

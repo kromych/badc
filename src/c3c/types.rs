@@ -890,6 +890,7 @@ impl TypeTable {
             TypeKind::Ptr(e) => format!("{}*", self.type_name(*e)),
             TypeKind::Array { elem, len } => format!("{}[{len}]", self.type_name(*elem)),
             TypeKind::Slice(e) => format!("{}[]", self.type_name(*e)),
+            TypeKind::Vector { elem, len: 0 } => format!("{}[<*>]", self.type_name(*elem)),
             TypeKind::Vector { elem, len } => format!("{}[<{len}>]", self.type_name(*elem)),
             TypeKind::Struct(s) => s.name.clone(),
             TypeKind::Enum(e) => e.name.clone(),

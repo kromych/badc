@@ -646,9 +646,12 @@ impl Analyzer {
                 span: vd.span,
             };
         }
-        // Handle inferred-size array `int[*] a = { 1, 2, 3 };`
+        // Handle inferred-size array `int[*] a = { 1, 2, 3 };` and vector `int[<*>] v = { 1, 2 };`
         let resolved_ty = if let Some(ref te) = vd.ty {
-            if let TypeExprKind::InferredArray(ref elem_te) = te.kind {
+            if let TypeExprKind::InferredArray(ref elem_te)
+            | TypeExprKind::InferredVector(ref elem_te) = te.kind
+            {
+                let is_vec = matches!(te.kind, TypeExprKind::InferredVector(_));
                 let elem_ty = self.resolve_type(elem_te);
                 let len = match vd.init.as_ref().map(|e| &e.kind) {
                     Some(crate::c3c::ast::ExprKind::InitList(elems)) => {
@@ -663,11 +666,22 @@ impl Analyzer {
                         }
                         count
                     }
+                    Some(crate::c3c::ast::ExprKind::VectorLit(elems)) => elems.len() as u64,
                     Some(crate::c3c::ast::ExprKind::StringLit(b))
                     | Some(crate::c3c::ast::ExprKind::BytesLit(b)) => b.len() as u64,
-                    _ => 0,
+                    _ => {
+                        if is_vec {
+                            1
+                        } else {
+                            0
+                        }
+                    }
                 };
-                Some(self.types.make_array(elem_ty, len))
+                if is_vec {
+                    Some(self.types.make_vector(elem_ty, len.max(1)))
+                } else {
+                    Some(self.types.make_array(elem_ty, len))
+                }
             } else {
                 Some(self.resolve_type(te))
             }

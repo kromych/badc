@@ -75,7 +75,7 @@ impl Analyzer {
             }
             TypeExprKind::InferredVector(inner) => {
                 let e = self.resolve_type(inner);
-                self.types.make_vector(e, 1)
+                self.types.make_vector(e, 0)
             }
             TypeExprKind::Optional(inner) => {
                 let e = self.resolve_type(inner);
@@ -355,20 +355,33 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_type_in_scope_with_mod(&self, name: &str) -> Option<(String, TypeId)> {
+        let mut fallback: Option<(String, TypeId)> = None;
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(&tid) = m.types.get(name) {
-                return Some((self.cur_mod.clone(), tid));
+                if self.is_item_accessible(&self.cur_mod, name) {
+                    return Some((self.cur_mod.clone(), tid));
+                }
+                fallback = Some((self.cur_mod.clone(), tid));
             }
             for imp in &m.imports {
                 if let Some(&tid) = self.modules.get(imp).and_then(|im| im.types.get(name)) {
-                    return Some((imp.clone(), tid));
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), tid));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), tid));
+                    }
                 }
             }
         }
-        self.modules
+        if let Some(&tid) = self
+            .modules
             .get("__prelude__")
             .and_then(|p| p.types.get(name))
-            .map(|&tid| (String::from("__prelude__"), tid))
+        {
+            return Some((String::from("__prelude__"), tid));
+        }
+        fallback
     }
 
     pub(crate) fn lookup_type_qualified_with_mod(
@@ -380,14 +393,34 @@ impl Analyzer {
             return Some((String::from(mod_prefix), tid));
         }
         let suffix = format!("::{mod_prefix}");
+        let mut fallback: Option<(String, TypeId)> = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(&tid) = self.modules.get(imp).and_then(|m| m.types.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), tid));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), tid));
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&tid) = m.types.get(name)
             {
-                return Some((mname.clone(), tid));
+                if self.is_item_accessible(mname, name) {
+                    return Some((mname.clone(), tid));
+                }
+                if fallback.is_none() {
+                    fallback = Some((mname.clone(), tid));
+                }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn finish_struct_layout(&mut self, mname: &str, tid: TypeId, decl: &StructDecl) {
@@ -1198,6 +1231,13 @@ impl Analyzer {
                 return r1 == r2 && p1 == p2 && v1 == v2;
             }
             return ut == TypeId::VOID_PTR || self.types.is_bool(ut);
+        }
+        if let (TypeKind::Vector { elem: e1, len: l1 }, TypeKind::Vector { elem: e2, len: 0 }) =
+            (&self.types.get(uf).kind, &self.types.get(ut).kind)
+            && *l1 > 0
+            && e1 == e2
+        {
+            return true;
         }
         uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
     }

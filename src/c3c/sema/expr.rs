@@ -2268,6 +2268,26 @@ impl Analyzer {
                 candidates.push(ud);
             }
         }
+        // Append wildcard vector (`T[<*>]`) and wildcard array (`T[*]`) method receiver candidates.
+        let base_cands_len = candidates.len();
+        for i in 0..base_cands_len {
+            let cty = candidates[i];
+            match self.types.get(cty).kind {
+                TypeKind::Vector { elem, len } if len > 0 => {
+                    let wild = self.types.make_vector(elem, 0);
+                    if !candidates.contains(&wild) {
+                        candidates.push(wild);
+                    }
+                }
+                TypeKind::Array { elem, len } if len > 0 => {
+                    let wild = self.types.make_array(elem, 0);
+                    if !candidates.contains(&wild) {
+                        candidates.push(wild);
+                    }
+                }
+                _ => {}
+            }
+        }
         // Check macro methods first
         for &cty in &candidates {
             if let Some((mmod, munit, mdecl)) = self
@@ -3201,7 +3221,12 @@ impl Analyzer {
                 receiver.clone().unwrap()
             } else if let Some(a) = args.get(arg_i) {
                 arg_i += 1;
-                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t));
+                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t)).filter(|&t| {
+                    !matches!(
+                        self.types.get(t).kind,
+                        TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
+                    )
+                });
                 let ce = self.check_expr(&a.value, pty);
                 if let Some(pt) = pty {
                     self.coerce_expr(ce, pt)
@@ -3209,7 +3234,12 @@ impl Analyzer {
                     ce
                 }
             } else if let Some(ref def) = mp.default {
-                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t));
+                let pty = mp.ty.as_ref().map(|t| self.resolve_type(t)).filter(|&t| {
+                    !matches!(
+                        self.types.get(t).kind,
+                        TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
+                    )
+                });
                 self.check_expr(def, pty)
             } else {
                 TypedExpr {
@@ -3286,6 +3316,12 @@ impl Analyzer {
             .ret
             .as_ref()
             .map(|t| self.resolve_type(t))
+            .filter(|&t| {
+                !matches!(
+                    self.types.get(t).kind,
+                    TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
+                )
+            })
             .or(expected);
         let result = match &mdecl.body {
             FnBody::Expr(e) => {
@@ -4774,15 +4810,24 @@ impl Analyzer {
 
     fn lookup_fn_alias_in_scope(&self, name: &str) -> Option<(Vec<String>, Vec<GenericArg>)> {
         let m = self.modules.get(&self.cur_mod)?;
+        let mut fallback: Option<(Vec<String>, Vec<GenericArg>)> = None;
         if let Some(a) = m.fn_aliases.get(name) {
-            return Some(a.clone());
+            if self.is_item_accessible(&self.cur_mod, name) {
+                return Some(a.clone());
+            }
+            fallback = Some(a.clone());
         }
         for imp in &m.imports {
             if let Some(a) = self.modules.get(imp).and_then(|im| im.fn_aliases.get(name)) {
-                return Some(a.clone());
+                if self.is_item_accessible(imp, name) {
+                    return Some(a.clone());
+                }
+                if fallback.is_none() {
+                    fallback = Some(a.clone());
+                }
             }
         }
-        None
+        fallback
     }
 
     fn lookup_fn_alias_qualified(
@@ -4798,14 +4843,34 @@ impl Analyzer {
             return Some(a.clone());
         }
         let suffix = format!("::{prefix}");
+        let mut fallback: Option<(Vec<String>, Vec<GenericArg>)> = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(a) = self.modules.get(imp).and_then(|m| m.fn_aliases.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some(a.clone());
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(a.clone());
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(a) = m.fn_aliases.get(name)
             {
-                return Some(a.clone());
+                if self.is_item_accessible(mname, name) {
+                    return Some(a.clone());
+                }
+                if fallback.is_none() {
+                    fallback = Some(a.clone());
+                }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn resolve_macro_callee(
@@ -4815,14 +4880,23 @@ impl Analyzer {
     ) -> Option<(String, MacroDecl)> {
         match &callee.kind {
             ExprKind::Ident(name) => {
+                let mut fallback: Option<(String, MacroDecl)> = None;
                 if let Some(m) = self.modules.get(&self.cur_mod) {
                     if let Some(mac) = m.macros.get(name) {
-                        return Some((self.cur_mod.clone(), mac.clone()));
+                        if self.is_item_accessible(&self.cur_mod, name) {
+                            return Some((self.cur_mod.clone(), mac.clone()));
+                        }
+                        fallback = Some((self.cur_mod.clone(), mac.clone()));
                     }
                     for imp in &m.imports {
                         if let Some(mac) = self.modules.get(imp).and_then(|im| im.macros.get(name))
                         {
-                            return Some((imp.clone(), mac.clone()));
+                            if self.is_item_accessible(imp, name) {
+                                return Some((imp.clone(), mac.clone()));
+                            }
+                            if fallback.is_none() {
+                                fallback = Some((imp.clone(), mac.clone()));
+                            }
                         }
                     }
                 }
@@ -4834,9 +4908,11 @@ impl Analyzer {
                         },
                         span,
                     };
-                    return self.resolve_macro_callee(&fake, span);
+                    if let Some(res) = self.resolve_macro_callee(&fake, span) {
+                        return Some(res);
+                    }
                 }
-                None
+                fallback
             }
             ExprKind::Path {
                 segments,
@@ -4897,13 +4973,48 @@ impl Analyzer {
                         return Some((prefix, mac.clone()));
                     }
                     let suffix = format!("::{prefix}");
+                    let mut fallback: Option<(String, MacroDecl)> = None;
+                    if let Some(cur) = self.modules.get(&self.cur_mod) {
+                        for imp in &cur.imports {
+                            if imp.ends_with(&suffix)
+                                && let Some(mac) =
+                                    self.modules.get(imp).and_then(|m| m.macros.get(leaf))
+                            {
+                                if self.is_item_accessible(imp, leaf) {
+                                    return Some((imp.clone(), mac.clone()));
+                                }
+                                if fallback.is_none() {
+                                    fallback = Some((imp.clone(), mac.clone()));
+                                }
+                            }
+                        }
+                    }
                     for (mname, m) in &self.modules {
                         if mname.ends_with(&suffix)
                             && let Some(mac) = m.macros.get(leaf)
                         {
-                            return Some((mname.clone(), mac.clone()));
+                            if self.is_item_accessible(mname, leaf) {
+                                return Some((mname.clone(), mac.clone()));
+                            }
+                            if fallback.is_none() {
+                                fallback = Some((mname.clone(), mac.clone()));
+                            }
                         }
                     }
+                    if fallback.is_none()
+                        && let Some((alias_path, alias_gargs)) =
+                            self.lookup_fn_alias_qualified(&prefix, leaf)
+                    {
+                        let fake = Expr {
+                            kind: ExprKind::Path {
+                                segments: alias_path,
+                                generic_args: alias_gargs,
+                            },
+                            span,
+                        };
+                        return self.resolve_macro_callee(&fake, span);
+                    }
+                    return fallback;
                 }
                 None
             }
@@ -4916,26 +5027,56 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_fn_in_scope_with_mod(&self, name: &str) -> Option<(String, FnId)> {
+        let mut fallback: Option<(String, FnId)> = None;
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(&fid) = m.fns.get(name) {
-                return Some((self.cur_mod.clone(), fid));
+                if self.is_item_accessible(&self.cur_mod, name) {
+                    return Some((self.cur_mod.clone(), fid));
+                }
+                fallback = Some((self.cur_mod.clone(), fid));
             }
             if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
                 && alias_gargs.is_empty()
             {
                 if alias_path.len() == 1 {
-                    return self.lookup_fn_in_scope_with_mod(&alias_path[0]);
+                    if alias_path[0] != name {
+                        return self.lookup_fn_in_scope_with_mod(&alias_path[0]);
+                    }
+                } else {
+                    let p = alias_path[..alias_path.len() - 1].join("::");
+                    return self.lookup_fn_qualified_with_mod(&p, alias_path.last().unwrap());
                 }
-                let p = alias_path[..alias_path.len() - 1].join("::");
-                return self.lookup_fn_qualified_with_mod(&p, alias_path.last().unwrap());
             }
             for imp in &m.imports {
-                if let Some(&fid) = self.modules.get(imp).and_then(|im| im.fns.get(name)) {
-                    return Some((imp.clone(), fid));
+                if let Some(im) = self.modules.get(imp) {
+                    if let Some(&fid) = im.fns.get(name) {
+                        if self.is_item_accessible(imp, name) {
+                            return Some((imp.clone(), fid));
+                        }
+                        if fallback.is_none() {
+                            fallback = Some((imp.clone(), fid));
+                        }
+                    } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
+                        && alias_gargs.is_empty()
+                        && self.is_item_accessible(imp, name)
+                    {
+                        if alias_path.len() == 1 {
+                            if let Some(&fid) = im.fns.get(&alias_path[0]) {
+                                return Some((imp.clone(), fid));
+                            }
+                        } else {
+                            let p = alias_path[..alias_path.len() - 1].join("::");
+                            if let Some(res) =
+                                self.lookup_fn_qualified_with_mod(&p, alias_path.last().unwrap())
+                            {
+                                return Some(res);
+                            }
+                        }
+                    }
                 }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn lookup_fn_qualified_with_mod(
@@ -4947,14 +5088,34 @@ impl Analyzer {
             return Some((String::from(prefix), fid));
         }
         let suffix = format!("::{prefix}");
+        let mut fallback: Option<(String, FnId)> = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(&fid) = self.modules.get(imp).and_then(|m| m.fns.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), fid));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), fid));
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&fid) = m.fns.get(name)
             {
-                return Some((mname.clone(), fid));
+                if self.is_item_accessible(mname, name) {
+                    return Some((mname.clone(), fid));
+                }
+                if fallback.is_none() {
+                    fallback = Some((mname.clone(), fid));
+                }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn lookup_global_in_scope(&self, name: &str) -> Option<GlobalId> {
@@ -4962,17 +5123,26 @@ impl Analyzer {
     }
 
     pub(crate) fn lookup_global_in_scope_with_mod(&self, name: &str) -> Option<(String, GlobalId)> {
+        let mut fallback: Option<(String, GlobalId)> = None;
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(&gid) = m.globals.get(name) {
-                return Some((self.cur_mod.clone(), gid));
+                if self.is_item_accessible(&self.cur_mod, name) {
+                    return Some((self.cur_mod.clone(), gid));
+                }
+                fallback = Some((self.cur_mod.clone(), gid));
             }
             for imp in &m.imports {
                 if let Some(&gid) = self.modules.get(imp).and_then(|im| im.globals.get(name)) {
-                    return Some((imp.clone(), gid));
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), gid));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), gid));
+                    }
                 }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn lookup_global_qualified_with_mod(
@@ -4984,14 +5154,34 @@ impl Analyzer {
             return Some((String::from(prefix), gid));
         }
         let suffix = format!("::{prefix}");
+        let mut fallback: Option<(String, GlobalId)> = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(&gid) = self.modules.get(imp).and_then(|m| m.globals.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), gid));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), gid));
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&gid) = m.globals.get(name)
             {
-                return Some((mname.clone(), gid));
+                if self.is_item_accessible(mname, name) {
+                    return Some((mname.clone(), gid));
+                }
+                if fallback.is_none() {
+                    fallback = Some((mname.clone(), gid));
+                }
             }
         }
-        None
+        fallback
     }
 
     fn check_rethrow_expr(&mut self, sub: &Expr, span: Span) -> TypedExpr {

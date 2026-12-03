@@ -117,7 +117,9 @@ pub(crate) enum OperatorKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ModuleScope {
+    pub raw_imports: Vec<(String, bool, bool)>,
     pub imports: Vec<String>,
+    pub public_imports: Vec<String>,
     pub types: BTreeMap<String, TypeId>,
     pub consts: BTreeMap<String, (TypeId, ConstVal)>,
     pub faults: BTreeMap<String, FaultId>,
@@ -131,7 +133,9 @@ pub(crate) struct ModuleScope {
 impl ModuleScope {
     fn new() -> Self {
         Self {
+            raw_imports: Vec::new(),
             imports: Vec::new(),
+            public_imports: Vec::new(),
             types: BTreeMap::new(),
             consts: BTreeMap::new(),
             faults: BTreeMap::new(),
@@ -378,7 +382,6 @@ impl Analyzer {
                 self.features.insert(String::from("DARWIN"));
                 self.features.insert(String::from("MACOS"));
                 self.features.insert(String::from("POSIX"));
-                self.features.insert(String::from("BSD"));
             }
             crate::BinaryFormat::Elf => {
                 self.features.insert(String::from("LINUX"));
@@ -442,6 +445,47 @@ impl Analyzer {
         }
     }
 
+    fn is_private_allowed(&self, raw_eff_mod: &str, eff_mod: &str, eff_target_mod: &str) -> bool {
+        if eff_target_mod == eff_mod {
+            return true;
+        }
+        if let Some(m) = self.modules.get(eff_mod)
+            && m.public_imports.iter().any(|p| p == eff_target_mod)
+        {
+            return true;
+        }
+        if raw_eff_mod != eff_mod
+            && let Some(m) = self.modules.get(raw_eff_mod)
+            && m.public_imports.iter().any(|p| p == eff_target_mod)
+        {
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn is_item_accessible(&self, target_mod: &str, name: &str) -> bool {
+        let vis_info = self
+            .modules
+            .get(target_mod)
+            .and_then(|m| m.item_vis.get(name))
+            .copied();
+        let Some((vis, raw_def_unit)) = vis_info else {
+            return true;
+        };
+        let (eff_target_mod, def_unit) = self.effective_vis_origin(target_mod, raw_def_unit);
+        let (raw_eff_mod, raw_eff_unit) = self
+            .macro_owner_stack
+            .last()
+            .map(|(m, u)| (m.as_str(), *u))
+            .unwrap_or((self.cur_mod.as_str(), self.cur_unit_idx));
+        let (eff_mod, eff_unit) = self.effective_vis_origin(raw_eff_mod, raw_eff_unit);
+        match vis {
+            Visibility::Public => true,
+            Visibility::Private => self.is_private_allowed(raw_eff_mod, eff_mod, eff_target_mod),
+            Visibility::Local => eff_target_mod == eff_mod && def_unit == eff_unit,
+        }
+    }
+
     pub(crate) fn check_method_visibility(&mut self, recv: TypeId, name: &str, span: Span) {
         let vis_info = self.method_vis.get(&(recv, String::from(name))).cloned();
         let Some((raw_target_mod, vis, raw_def_unit)) = vis_info else {
@@ -457,7 +501,7 @@ impl Analyzer {
         match vis {
             Visibility::Public => {}
             Visibility::Private => {
-                if target_mod != eff_mod {
+                if !self.is_private_allowed(raw_eff_mod, eff_mod, target_mod) {
                     self.err(
                         span,
                         format!("method `{name}` in module `{target_mod}` is @private"),
@@ -481,11 +525,240 @@ impl Analyzer {
         id
     }
 
+    fn feat_attrs_enabled(&self, attrs: &[Attribute]) -> bool {
+        attrs.iter().all(|a| {
+            a.name != "feat"
+                || a.args.is_empty()
+                || a.args.iter().any(|arg| self.eval_feature_expr(arg))
+        })
+    }
+
+    fn record_raw_imports(&mut self, mname: &str, imports: &[super::ast::ImportDecl]) {
+        let scope = self
+            .modules
+            .entry(String::from(mname))
+            .or_insert_with(ModuleScope::new);
+        for imp in imports {
+            let entry = (imp.path.join("::"), imp.is_public, imp.is_recursive);
+            if !scope.raw_imports.contains(&entry) {
+                scope.raw_imports.push(entry);
+            }
+        }
+    }
+
+    fn all_known_module_names(&self) -> Vec<String> {
+        let mut set: BTreeSet<String> = BTreeSet::new();
+        for k in self.modules.keys() {
+            if k != "__prelude__" && !self.generic_inst_mods.contains(k) {
+                set.insert(k.clone());
+            }
+        }
+        for k in self.generic_templates.keys() {
+            set.insert(k.clone());
+        }
+        set.into_iter().collect()
+    }
+
+    fn expand_imports_for_module_with(&mut self, mname: &str, all_mods: &[String]) {
+        if mname == "__prelude__" {
+            return;
+        }
+        let Some(m) = self.modules.get(mname) else {
+            return;
+        };
+        let raw_imports = m.raw_imports.clone();
+        let existing_imports = m.imports.clone();
+        let existing_pub = m.public_imports.clone();
+        let origin_mod = self
+            .generic_inst_origin
+            .get(mname)
+            .map(|(o, _)| o.clone())
+            .unwrap_or_else(|| String::from(mname));
+
+        let mut expanded = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut pub_imps = Vec::new();
+        let mut pub_seen: BTreeSet<String> = BTreeSet::new();
+        // Preserve any explicit non-prelude base/owner imports already seeded on generic insts.
+        for p in existing_pub {
+            if pub_seen.insert(p.clone()) {
+                pub_imps.push(p);
+            }
+        }
+        for p in existing_imports {
+            if p != "__prelude__" && p != mname && seen.insert(p.clone()) {
+                expanded.push(p);
+            }
+        }
+        let mut push_imp = |p: String, is_pub: bool| {
+            if p != mname && seen.insert(p.clone()) {
+                expanded.push(p.clone());
+            }
+            if is_pub && pub_seen.insert(p.clone()) {
+                pub_imps.push(p);
+            }
+        };
+        // 1. Explicit imports (recursive by default unless @norecurse).
+        for (imp_path, is_public, is_recursive) in &raw_imports {
+            push_imp(imp_path.clone(), *is_public);
+            if *is_recursive {
+                for cand in all_mods {
+                    if module_inclusion_match(imp_path, cand) {
+                        push_imp(cand.clone(), *is_public);
+                    }
+                }
+            }
+        }
+        // 2. Module inclusion: parent <-> child submodules share public declarations automatically.
+        for cand in all_mods {
+            if cand != mname && module_inclusion_match(&origin_mod, cand) {
+                push_imp(cand.clone(), false);
+            }
+        }
+        // 3. Auto-import `std::core` and all `std::core::*` submodules.
+        for cand in all_mods {
+            if cand != mname && (cand == "std::core" || cand.starts_with("std::core::")) {
+                push_imp(cand.clone(), false);
+            }
+        }
+        // 4. Builtin prelude fallback.
+        if seen.insert(String::from("__prelude__")) {
+            expanded.push(String::from("__prelude__"));
+        }
+        if let Some(m) = self.modules.get_mut(mname) {
+            m.imports = expanded;
+            m.public_imports = pub_imps;
+        }
+    }
+
+    pub(crate) fn expand_module_imports(&mut self) {
+        let all_mods = self.all_known_module_names();
+        let mod_names: Vec<String> = self.modules.keys().cloned().collect();
+        for mname in mod_names {
+            self.expand_imports_for_module_with(&mname, &all_mods);
+        }
+    }
+
+    pub(crate) fn expand_imports_for_module(&mut self, mname: &str) {
+        let all_mods = self.all_known_module_names();
+        self.expand_imports_for_module_with(mname, &all_mods);
+    }
+
+    fn bootstrap_enums_and_consts(&mut self, sections: &[(usize, String, ModuleSection)]) {
+        // Seed unconditional enums (with variant ordinals) and macros so `env::OS_TYPE`,
+        // `env::WIN32`, `env::POSIX`, etc. evaluate before `@if(...)` / `$if` filtering.
+        let mut raw_consts: Vec<(usize, String, ConstDecl)> = Vec::new();
+        for (unit_idx, mname, sec) in sections {
+            self.cur_unit_idx = *unit_idx;
+            self.cur_mod = mname.clone();
+            for decl in &sec.decls {
+                match decl {
+                    TopDecl::Enum(e)
+                        if !has_attr(&e.attrs, "if") && self.feat_attrs_enabled(&e.attrs) =>
+                    {
+                        let already = self
+                            .modules
+                            .get(mname)
+                            .is_some_and(|m| m.types.contains_key(&e.name));
+                        if !already {
+                            let tid = self.types.add_enum(super::types::EnumLayout {
+                                name: format!("{mname}::{}", e.name),
+                                backing: TypeId::INT,
+                                is_constset: e.is_constset,
+                                is_inline_backing: e.is_inline_backing,
+                                assoc_fields: Vec::new(),
+                                variants: Vec::new(),
+                            });
+                            self.modules
+                                .get_mut(mname)
+                                .unwrap()
+                                .types
+                                .insert(e.name.clone(), tid);
+                            if has_attr(&e.attrs, "builtin") {
+                                self.modules
+                                    .get_mut("__prelude__")
+                                    .unwrap()
+                                    .types
+                                    .insert(e.name.clone(), tid);
+                            }
+                            self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
+                            self.set_enum_backing_layout(mname, tid, e);
+                            self.pending_enums.push((mname.clone(), tid, e.clone()));
+                        }
+                    }
+                    TopDecl::Macro(mac)
+                        if mac.receiver_type.is_none()
+                            && mac.generic_params.is_empty()
+                            && !has_attr(&mac.attrs, "if")
+                            && self.feat_attrs_enabled(&mac.attrs) =>
+                    {
+                        self.modules
+                            .get_mut(mname)
+                            .unwrap()
+                            .macros
+                            .entry(mac.name.clone())
+                            .or_insert_with(|| mac.clone());
+                    }
+                    TopDecl::Const(c)
+                        if !has_attr(&c.attrs, "if") && self.feat_attrs_enabled(&c.attrs) =>
+                    {
+                        raw_consts.push((*unit_idx, mname.clone(), c.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Fixpoint evaluation of scalar constants (handles forward refs like NATIVE_STACKTRACE).
+        let mut remaining = raw_consts;
+        for _ in 0..8 {
+            let mut next = Vec::new();
+            let mut progressed = false;
+            for (unit_idx, mname, c) in remaining {
+                self.cur_unit_idx = unit_idx;
+                self.cur_mod = mname.clone();
+                let err_mark = self.errors.len();
+                let eval_res = self.eval_const_expr(&c.value);
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    next.push((unit_idx, mname, c));
+                    continue;
+                }
+                if let Some(val) = eval_res {
+                    let ty =
+                        c.ty.as_ref()
+                            .filter(|t| self.can_resolve_type_silently(t))
+                            .map(|t| self.resolve_type(t))
+                            .unwrap_or_else(|| self.const_default_type(&val));
+                    if has_attr(&c.attrs, "builtin") {
+                        self.modules
+                            .get_mut("__prelude__")
+                            .unwrap()
+                            .consts
+                            .insert(c.name.clone(), (ty, val.clone()));
+                    }
+                    self.modules
+                        .get_mut(&mname)
+                        .unwrap()
+                        .consts
+                        .insert(c.name.clone(), (ty, val));
+                    progressed = true;
+                } else {
+                    next.push((unit_idx, mname, c));
+                }
+            }
+            remaining = next;
+            if !progressed || remaining.is_empty() {
+                break;
+            }
+        }
+    }
+
     fn run(&mut self, units: &[SourceUnit]) {
         self.unit_files = units.iter().map(|u| u.file_name.clone()).collect();
         self.unit_external_only = units.iter().map(|u| u.external_only).collect();
-        // Pass 1: collect non-generic sections & generic module templates.
+        // Pass 1: collect generic templates & partition concrete sections into unconditional vs @if-gated.
         let mut concrete_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
+        let mut cond_sections: Vec<(usize, String, ModuleSection)> = Vec::new();
         for (unit_idx, unit) in units.iter().enumerate() {
             for sec in &unit.file.sections {
                 let mname = if sec.name.is_empty() {
@@ -493,16 +766,10 @@ impl Analyzer {
                 } else {
                     sec.name.join("::")
                 };
+                if !self.feat_attrs_enabled(&sec.attrs) {
+                    continue;
+                }
                 if !sec.generic_params.is_empty() {
-                    // Check @feat immediately; defer @if until generic params are bound.
-                    let feat_ok = sec.attrs.iter().all(|a| {
-                        a.name != "feat"
-                            || a.args.is_empty()
-                            || a.args.iter().any(|arg| self.eval_feature_expr(arg))
-                    });
-                    if !feat_ok {
-                        continue;
-                    }
                     self.generic_templates
                         .entry(mname)
                         .or_insert_with(|| GenericModuleTemplate {
@@ -510,20 +777,48 @@ impl Analyzer {
                         })
                         .sections
                         .push((unit_idx, sec.clone()));
+                } else if has_attr(&sec.attrs, "if") {
+                    cond_sections.push((unit_idx, mname, sec.clone()));
                 } else {
-                    if !self.attrs_enabled(&sec.attrs) {
-                        continue;
-                    }
                     concrete_sections.push((unit_idx, mname, sec.clone()));
                 }
             }
         }
+
+        // Pre-seed unconditional modules, expand recursive/std::core imports, and bootstrap
+        // unconditional enums & scalar consts (`std::core::env::*`) BEFORE evaluating `@if` / `$if`.
+        for (_, mname, sec) in &concrete_sections {
+            self.record_raw_imports(mname, &sec.imports);
+        }
+        self.expand_module_imports();
+        self.bootstrap_enums_and_consts(&concrete_sections);
+
+        // Evaluate `@if(...)` on conditional sections (with recursive + `std::core` imports active).
+        let all_mods_snap = self.all_known_module_names();
+        for (unit_idx, mname, sec) in cond_sections {
+            self.cur_unit_idx = unit_idx;
+            let existed = self.modules.contains_key(&mname);
+            let saved_scope = self.modules.get(&mname).cloned();
+            self.record_raw_imports(&mname, &sec.imports);
+            self.expand_imports_for_module_with(&mname, &all_mods_snap);
+            self.cur_mod = mname.clone();
+            let enabled = self.attrs_enabled(&sec.attrs);
+            if enabled {
+                concrete_sections.push((unit_idx, mname, sec));
+            } else if let Some(prev) = saved_scope {
+                self.modules.insert(mname, prev);
+            } else if !existed {
+                self.modules.remove(&mname);
+            }
+        }
+        self.expand_module_imports();
 
         // Pass 2: register imports, types (placeholders), faults, macros, and item-level generic templates.
         for (unit_idx, mname, sec) in &concrete_sections {
             self.cur_unit_idx = *unit_idx;
             self.register_section_pass1(mname, sec);
         }
+        self.expand_module_imports();
 
         // Attach non-generic method declarations targeting item-level generic types (`Atomic.load`, etc.)
         // BEFORE Pass 3 so generic instantiations triggered during layout already have all methods.
@@ -598,7 +893,7 @@ impl Analyzer {
         match vis {
             Visibility::Public => {}
             Visibility::Private => {
-                if eff_target_mod != eff_mod {
+                if !self.is_private_allowed(raw_eff_mod, eff_mod, eff_target_mod) {
                     self.err(
                         span,
                         format!("symbol `{name}` in module `{target_mod}` is @private"),
@@ -728,6 +1023,7 @@ impl Analyzer {
 
     pub(crate) fn register_section_pass1(&mut self, mname: &str, sec: &ModuleSection) {
         self.cur_mod = String::from(mname);
+        self.record_raw_imports(mname, &sec.imports);
         let scope = self
             .modules
             .entry(String::from(mname))
@@ -814,6 +1110,14 @@ impl Analyzer {
                         .push((String::from(mname), tid, iface));
                 }
                 TopDecl::Enum(e) => {
+                    if self
+                        .modules
+                        .get(mname)
+                        .and_then(|m| m.types.get(&e.name))
+                        .is_some()
+                    {
+                        continue;
+                    }
                     let placeholder = self.types.add_enum(super::types::EnumLayout {
                         name: format!("{mname}::{}", e.name),
                         backing: TypeId::INT,
@@ -969,42 +1273,187 @@ impl Analyzer {
         }
     }
 
-    pub(crate) fn resolve_pending_types_and_consts(&mut self) {
-        // Resolve aliases first (may alias primitive or named types).
-        let aliases = core::mem::take(&mut self.pending_aliases);
-        for (mname, al) in aliases {
-            self.cur_mod = mname.clone();
-            let is_builtin = has_attr(&al.attrs, "builtin");
-            match al.target {
-                super::ast::AliasTarget::Type(ty_expr) => {
-                    let tid = self.resolve_type(&ty_expr);
-                    if is_builtin {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(al.name.clone(), tid);
-                    }
-                    self.modules
-                        .get_mut(&mname)
-                        .unwrap()
-                        .types
-                        .insert(al.name, tid);
+    fn can_resolve_type_silently(&self, te: &TypeExpr) -> bool {
+        use super::ast::TypeExprKind;
+        match &te.kind {
+            TypeExprKind::Prim(_) => true,
+            TypeExprKind::Ptr(i)
+            | TypeExprKind::Slice(i)
+            | TypeExprKind::Array(i, _)
+            | TypeExprKind::InferredArray(i)
+            | TypeExprKind::Vector(i, _)
+            | TypeExprKind::InferredVector(i)
+            | TypeExprKind::Optional(i) => self.can_resolve_type_silently(i),
+            TypeExprKind::FnPtr { ret, params, .. } => {
+                self.can_resolve_type_silently(ret)
+                    && params.iter().all(|p| self.can_resolve_type_silently(p))
+            }
+            TypeExprKind::Named { path, generic_args } => {
+                if !generic_args.is_empty() {
+                    return true;
                 }
-                super::ast::AliasTarget::Path { path, generic_args } => {
-                    if is_builtin {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .fn_aliases
-                            .insert(al.name.clone(), (path.clone(), generic_args.clone()));
-                    }
+                if path.len() == 1 {
+                    let n = &path[0];
+                    self.ct_type_env.contains_key(n)
+                        || self.generic_type_env.contains_key(n)
+                        || self.lookup_type_in_scope(n).is_some()
+                } else {
+                    let p = path[..path.len() - 1].join("::");
+                    let leaf = path.last().unwrap();
+                    self.lookup_type_qualified_with_mod(&p, leaf).is_some()
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn install_type_alias(&mut self, mname: &str, name: String, tid: TypeId, is_builtin: bool) {
+        if is_builtin {
+            self.modules
+                .get_mut("__prelude__")
+                .unwrap()
+                .types
+                .insert(name.clone(), tid);
+        }
+        self.modules.get_mut(mname).unwrap().types.insert(name, tid);
+    }
+
+    pub(crate) fn resolve_pending_types_and_consts(&mut self) {
+        // Set enum backing layouts first so enum variant values & `from_ordinal` work in aliases & consts.
+        let enums = core::mem::take(&mut self.pending_enums);
+        for (mname, tid, edecl) in &enums {
+            self.cur_mod = mname.clone();
+            self.set_enum_backing_layout(mname, *tid, edecl);
+        }
+
+        // Install path aliases immediately, then resolve type/cond/const-type aliases and scalar
+        // consts together in a fixpoint loop so mutual dependencies (`env::WIN32`, `CLong -> Time_t`,
+        // forward-referenced consts) resolve in dependency order.
+        let aliases = core::mem::take(&mut self.pending_aliases);
+        let mut rem_aliases = Vec::new();
+        for (mname, al) in aliases {
+            if let super::ast::AliasTarget::Path { path, generic_args } = al.target {
+                if has_attr(&al.attrs, "builtin") {
                     self.modules
-                        .get_mut(&mname)
+                        .get_mut("__prelude__")
                         .unwrap()
                         .fn_aliases
-                        .insert(al.name, (path, generic_args));
+                        .insert(al.name.clone(), (path.clone(), generic_args.clone()));
                 }
+                self.modules
+                    .get_mut(&mname)
+                    .unwrap()
+                    .fn_aliases
+                    .insert(al.name, (path, generic_args));
+            } else {
+                rem_aliases.push((mname, al));
+            }
+        }
+        let mut rem_consts = core::mem::take(&mut self.pending_consts);
+        for _ in 0..10 {
+            let mut progressed = false;
+            let mut next_consts = Vec::new();
+            for (mname, c) in rem_consts {
+                self.cur_mod = mname.clone();
+                let ty_ready =
+                    c.ty.as_ref()
+                        .is_none_or(|t| self.can_resolve_type_silently(t));
+                let err_mark = self.errors.len();
+                let eval_res = if ty_ready {
+                    self.eval_const_expr(&c.value)
+                } else {
+                    None
+                };
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    next_consts.push((mname, c));
+                } else if let Some(val) = eval_res {
+                    let ty =
+                        c.ty.as_ref()
+                            .map(|t| self.resolve_type(t))
+                            .unwrap_or_else(|| self.const_default_type(&val));
+                    if has_attr(&c.attrs, "builtin") {
+                        self.modules
+                            .get_mut("__prelude__")
+                            .unwrap()
+                            .consts
+                            .insert(c.name.clone(), (ty, val.clone()));
+                    }
+                    self.modules
+                        .get_mut(&mname)
+                        .unwrap()
+                        .consts
+                        .insert(c.name, (ty, val));
+                    progressed = true;
+                } else {
+                    next_consts.push((mname, c));
+                }
+            }
+            rem_consts = next_consts;
+
+            let mut next_aliases = Vec::new();
+            for (mname, al) in rem_aliases {
+                self.cur_mod = mname.clone();
+                let is_builtin = has_attr(&al.attrs, "builtin");
+                let err_mark = self.errors.len();
+                let resolved = match &al.target {
+                    super::ast::AliasTarget::Type(ty_expr) => {
+                        if self.can_resolve_type_silently(ty_expr) {
+                            Some(self.resolve_type(ty_expr))
+                        } else {
+                            None
+                        }
+                    }
+                    super::ast::AliasTarget::CondType {
+                        cond,
+                        then_ty,
+                        else_ty,
+                    } => {
+                        if let Some(cv) = self.eval_const_expr(cond) {
+                            let chosen = if const_is_truthy(&cv) {
+                                then_ty
+                            } else {
+                                else_ty
+                            };
+                            if self.can_resolve_type_silently(chosen) {
+                                Some(self.resolve_type(chosen))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    super::ast::AliasTarget::ConstType(expr) => {
+                        if let Some(ConstVal::Typeid(raw)) = self.eval_const_expr(expr) {
+                            self.find_type_by_stable_id(raw)
+                        } else {
+                            None
+                        }
+                    }
+                    super::ast::AliasTarget::Path { .. } => None,
+                };
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    next_aliases.push((mname, al));
+                } else if let Some(tid) = resolved {
+                    self.install_type_alias(&mname, al.name, tid, is_builtin);
+                    progressed = true;
+                } else {
+                    next_aliases.push((mname, al));
+                }
+            }
+            rem_aliases = next_aliases;
+            if !progressed || (rem_aliases.is_empty() && rem_consts.is_empty()) {
+                break;
+            }
+        }
+        // Finalize any remaining aliases (emits normal diagnostics if truly unknown).
+        for (mname, al) in rem_aliases {
+            self.cur_mod = mname.clone();
+            let is_builtin = has_attr(&al.attrs, "builtin");
+            let tid = match al.target {
+                super::ast::AliasTarget::Type(ty_expr) => self.resolve_type(&ty_expr),
                 super::ast::AliasTarget::CondType {
                     cond,
                     then_ty,
@@ -1018,45 +1467,20 @@ impl Analyzer {
                     } else {
                         &else_ty
                     };
-                    let tid = self.resolve_type(chosen);
-                    if is_builtin {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(al.name.clone(), tid);
-                    }
-                    self.modules
-                        .get_mut(&mname)
-                        .unwrap()
-                        .types
-                        .insert(al.name, tid);
+                    self.resolve_type(chosen)
                 }
-                super::ast::AliasTarget::ConstType(expr) => {
-                    let tid = match self.eval_const_expr(&expr) {
-                        Some(ConstVal::Typeid(raw)) => {
-                            self.find_type_by_stable_id(raw).unwrap_or(TypeId::INT)
-                        }
-                        _ => TypeId::INT,
-                    };
-                    if is_builtin {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(al.name.clone(), tid);
+                super::ast::AliasTarget::ConstType(expr) => match self.eval_const_expr(&expr) {
+                    Some(ConstVal::Typeid(raw)) => {
+                        self.find_type_by_stable_id(raw).unwrap_or(TypeId::INT)
                     }
-                    self.modules
-                        .get_mut(&mname)
-                        .unwrap()
-                        .types
-                        .insert(al.name, tid);
-                }
-            }
+                    _ => TypeId::INT,
+                },
+                super::ast::AliasTarget::Path { .. } => continue,
+            };
+            self.install_type_alias(&mname, al.name, tid, is_builtin);
         }
 
-        // Resolve distinct typedefs before consts & structs so `const typeid T = MyType.typeid`
-        // and `struct S { MyType x; }` resolve cleanly; layouts refresh after structs finish.
+        // Resolve distinct typedefs before structs & aggregate consts; refresh layouts after structs.
         let typedefs = core::mem::take(&mut self.pending_typedefs);
         for (mname, tid, td) in typedefs {
             self.cur_mod = mname.clone();
@@ -1068,11 +1492,9 @@ impl Analyzer {
             }
         }
 
-        // Resolve scalar consts first (may be used in array lengths, bitstruct ranges & enum values).
-        // Defer typed aggregate consts (struct/bitstruct/array init lists) until layouts finish.
-        let consts = core::mem::take(&mut self.pending_consts);
+        // Final scalar const pass (now that all aliases & typedefs exist); defer aggregate consts.
         let mut deferred_consts = Vec::new();
-        for (mname, c) in consts {
+        for (mname, c) in rem_consts {
             self.cur_mod = mname.clone();
             let cty = c.ty.as_ref().map(|t| self.resolve_type(t));
             if let Some(val) = self.eval_const_expr(&c.value) {
@@ -1101,9 +1523,7 @@ impl Analyzer {
             self.finish_bitstruct_layout(&mname, tid, &bs);
         }
 
-        // Set enum backing sizes first so structs with enum fields get exact layout,
-        // then resolve structs, then evaluate enum associated values (which may be structs).
-        let enums = core::mem::take(&mut self.pending_enums);
+        // Re-run enum backing layouts in case an enum's backing type was an alias/typedef just resolved.
         for (mname, tid, edecl) in &enums {
             self.cur_mod = mname.clone();
             self.set_enum_backing_layout(mname, *tid, edecl);
@@ -1751,6 +2171,8 @@ impl Analyzer {
             self.cur_mod = inst_mod.clone();
             self.generic_type_env = tenv;
             self.generic_const_env = cenv;
+            self.record_raw_imports(&inst_mod, &sec.imports);
+            self.expand_imports_for_module(&inst_mod);
             if !self.attrs_enabled(&sec.attrs) {
                 continue;
             }
@@ -1762,6 +2184,7 @@ impl Analyzer {
                 self.generic_const_env.clone(),
             ));
         }
+        self.expand_imports_for_module(&inst_mod);
         if let Some((_, _, tenv, cenv)) = enabled_sections.first() {
             self.generic_type_env = tenv.clone();
             self.generic_const_env = cenv.clone();
@@ -1815,10 +2238,10 @@ impl Analyzer {
         let saved_cenv = core::mem::replace(&mut self.generic_const_env, new_const_env.clone());
 
         // Inherit sibling items and imports from the owning module.
-        let owner_imports = self
+        let (owner_imports, owner_pub_imports) = self
             .modules
             .get(owner_mod)
-            .map(|m| m.imports.clone())
+            .map(|m| (m.imports.clone(), m.public_imports.clone()))
             .unwrap_or_default();
         let inst_scope = self
             .modules
@@ -1831,6 +2254,11 @@ impl Analyzer {
         for imp in owner_imports {
             if !inst_scope.imports.contains(&imp) {
                 inst_scope.imports.push(imp);
+            }
+        }
+        for pimp in owner_pub_imports {
+            if !inst_scope.public_imports.contains(&pimp) {
+                inst_scope.public_imports.push(pimp);
             }
         }
         for (name, &tid) in &new_type_env {
@@ -1856,6 +2284,7 @@ impl Analyzer {
         };
         self.cur_unit_idx = tmpl.unit_idx;
         self.register_section_pass1(&inst_mod, &synth_sec);
+        self.expand_imports_for_module(&inst_mod);
         self.resolve_pending_types_and_consts();
         self.register_section_pass2(&inst_mod, &synth_sec);
 
@@ -2060,6 +2489,14 @@ pub(crate) fn mangle_method(module: &str, recv: &str, name: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
     format!("__c3_{cm}_{cr}_{name}")
+}
+
+pub(crate) fn module_inclusion_match(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (long, short) = if a.len() > b.len() { (a, b) } else { (b, a) };
+    long.starts_with(short) && long.as_bytes()[short.len()..].starts_with(b"::")
 }
 
 pub(crate) fn const_val_eq(a: &ConstVal, b: &ConstVal) -> bool {

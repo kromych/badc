@@ -1211,17 +1211,26 @@ impl Analyzer {
         &self,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
+        let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
         if let Some(m) = self.modules.get(&self.cur_mod) {
             if let Some(v) = m.consts.get(name) {
-                return Some((self.cur_mod.clone(), v.clone()));
+                if self.is_item_accessible(&self.cur_mod, name) {
+                    return Some((self.cur_mod.clone(), v.clone()));
+                }
+                fallback = Some((self.cur_mod.clone(), v.clone()));
             }
             for imp in &m.imports {
                 if let Some(v) = self.modules.get(imp).and_then(|im| im.consts.get(name)) {
-                    return Some((imp.clone(), v.clone()));
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), v.clone()));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), v.clone()));
+                    }
                 }
             }
         }
-        None
+        fallback
     }
 
     pub(crate) fn lookup_const_qualified(
@@ -1242,28 +1251,57 @@ impl Analyzer {
             return Some((String::from(prefix), v.clone()));
         }
         let suffix = format!("::{prefix}");
+        let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(v) = self.modules.get(imp).and_then(|m| m.consts.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some((imp.clone(), v.clone()));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((imp.clone(), v.clone()));
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(v) = m.consts.get(name)
             {
-                return Some((mname.clone(), v.clone()));
-            }
-        }
-        None
-    }
-
-    pub(crate) fn lookup_fault_in_scope(&self, name: &str) -> Option<crate::c3c::hir::FaultId> {
-        if let Some(m) = self.modules.get(&self.cur_mod) {
-            if let Some(&f) = m.faults.get(name) {
-                return Some(f);
-            }
-            for imp in &m.imports {
-                if let Some(&f) = self.modules.get(imp).and_then(|im| im.faults.get(name)) {
-                    return Some(f);
+                if self.is_item_accessible(mname, name) {
+                    return Some((mname.clone(), v.clone()));
+                }
+                if fallback.is_none() {
+                    fallback = Some((mname.clone(), v.clone()));
                 }
             }
         }
-        None
+        fallback
+    }
+
+    pub(crate) fn lookup_fault_in_scope(&self, name: &str) -> Option<crate::c3c::hir::FaultId> {
+        let mut fallback = None;
+        if let Some(m) = self.modules.get(&self.cur_mod) {
+            if let Some(&f) = m.faults.get(name) {
+                if self.is_item_accessible(&self.cur_mod, name) {
+                    return Some(f);
+                }
+                fallback = Some(f);
+            }
+            for imp in &m.imports {
+                if let Some(&f) = self.modules.get(imp).and_then(|im| im.faults.get(name)) {
+                    if self.is_item_accessible(imp, name) {
+                        return Some(f);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(f);
+                    }
+                }
+            }
+        }
+        fallback
     }
 
     pub(crate) fn lookup_fault_qualified(
@@ -1275,14 +1313,34 @@ impl Analyzer {
             return Some(f);
         }
         let suffix = format!("::{prefix}");
+        let mut fallback = None;
+        if let Some(cur) = self.modules.get(&self.cur_mod) {
+            for imp in &cur.imports {
+                if imp.ends_with(&suffix)
+                    && let Some(&f) = self.modules.get(imp).and_then(|m| m.faults.get(name))
+                {
+                    if self.is_item_accessible(imp, name) {
+                        return Some(f);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(f);
+                    }
+                }
+            }
+        }
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&f) = m.faults.get(name)
             {
-                return Some(f);
+                if self.is_item_accessible(mname, name) {
+                    return Some(f);
+                }
+                if fallback.is_none() {
+                    fallback = Some(f);
+                }
             }
         }
-        None
+        fallback
     }
 }
 

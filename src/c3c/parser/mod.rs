@@ -426,7 +426,7 @@ impl Parser {
         let mut pending = Vec::new();
         loop {
             let (mut path, mut span) = self.parse_path();
-            let mut is_recursive = false;
+            let mut is_recursive = true;
             if self.eat(&TokenKind::Scope) {
                 if self.eat(&TokenKind::Star) {
                     is_recursive = true;
@@ -438,6 +438,9 @@ impl Parser {
             }
             let item_attrs = self.parse_attributes();
             let item_public = item_attrs.iter().any(|a| a.name == "public");
+            if item_attrs.iter().any(|a| a.name == "norecurse") {
+                is_recursive = false;
+            }
             pending.push((path, is_recursive, item_public, span));
             if !self.eat(&TokenKind::Comma) {
                 break;
@@ -445,12 +448,13 @@ impl Parser {
         }
         let attrs = self.parse_attributes();
         let trailing_public = attrs.iter().any(|a| a.name == "public");
+        let trailing_norecurse = attrs.iter().any(|a| a.name == "norecurse");
         self.expect(&TokenKind::Semi, "`;`");
         for (path, is_recursive, item_public, span) in pending {
             out.push(ImportDecl {
                 path,
                 is_public: item_public || trailing_public,
-                is_recursive,
+                is_recursive: is_recursive && !trailing_norecurse,
                 span,
             });
         }

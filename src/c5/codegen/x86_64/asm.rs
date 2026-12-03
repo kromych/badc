@@ -2656,6 +2656,8 @@ pub(crate) fn table_name(mnemonic: Mnemonic) -> Option<&'static str> {
         M::Monitor => "monitor",
         M::Mwait => "mwait",
         M::Hlt => "hlt",
+        M::Pause => "pause",
+        M::Int => "int",
         _ => return None,
     })
 }
@@ -2679,6 +2681,10 @@ pub(crate) fn to_table(
     if let M::Table(name) = mnemonic {
         return to_table_generic(name, suffix, ops);
     }
+    // GNU as and clang encode `int $3` as the one-byte breakpoint `int3`.
+    if let (M::Int, [Concrete::Imm(3)]) = (mnemonic, ops) {
+        return Some(("int3", None, Vec::new()));
+    }
     let name = table_name(mnemonic)?;
     if ops
         .iter()
@@ -2701,14 +2707,15 @@ pub(crate) fn to_table(
         | M::Rdpmc
         | M::Monitor
         | M::Mwait
-        | M::Hlt => Vec::new(),
+        | M::Hlt
+        | M::Pause => Vec::new(),
         // An operand selects the multi-byte NOP, 0F 1F /0.
         M::Nop => match ops {
             [] => Vec::new(),
             [rm] => alloc::vec![cvt(rm)],
             _ => return None,
         },
-        M::Bswap | M::Inc | M::Dec => match ops {
+        M::Bswap | M::Inc | M::Dec | M::Int => match ops {
             [rm] => alloc::vec![cvt(rm)],
             _ => return None,
         },
@@ -3049,10 +3056,6 @@ fn encode_bespoke(
         Mnemonic::RawBytes => Err(String::from(
             "inline asm: raw bytes not routed through encode",
         )),
-        Mnemonic::Pause => {
-            code.extend_from_slice(&[0xF3, 0x90]);
-            Ok(())
-        }
         Mnemonic::Prefix(b) => {
             // The instruction it applies to is the next entry, so the prefix
             // byte precedes any operand-size prefix that instruction emits.
@@ -3291,16 +3294,6 @@ fn encode_bespoke(
                     code.push(0xCA);
                     code.extend_from_slice(&(v as u16).to_le_bytes());
                 }
-            }
-            Ok(())
-        }
-        Mnemonic::Int => {
-            // `int $imm`: int3 (imm 3) is the one-byte 0xCC breakpoint;
-            // any other vector is 0xCD ib.
-            match ops.first() {
-                Some(Concrete::Imm(3)) => code.push(0xCC),
-                Some(Concrete::Imm(n)) => code.extend_from_slice(&[0xCD, *n as u8]),
-                _ => return Err(String::from("inline asm: `int` needs an immediate vector")),
             }
             Ok(())
         }
@@ -6456,6 +6449,10 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"ldmxcsr (%rax)"), [0x0F, 0xAE, 0x10]);
         assert_eq!(asm_bytes(b"ldmxcsr (%r13)"), [0x41, 0x0F, 0xAE, 0x55, 0x00]);
         assert_eq!(asm_bytes(b"stmxcsr (%rax)"), [0x0F, 0xAE, 0x18]);
+        assert_eq!(asm_bytes(b"pause"), [0xF3, 0x90]);
+        // `int $3` is the one-byte breakpoint, as GNU as and clang encode it.
+        assert_eq!(asm_bytes(b"int $3"), [0xCC]);
+        assert_eq!(asm_bytes(b"int $0x80"), [0xCD, 0x80]);
         assert_eq!(
             asm_bytes(b"stmxcsr 128(%rdx)"),
             [0x0F, 0xAE, 0x9A, 0x80, 0x00, 0x00, 0x00]

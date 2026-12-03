@@ -133,8 +133,10 @@ mod std_host {
     use std::io::{Read, Write as IoWrite};
 
     /// Default [`Host`] impl, available when the `std` feature is on
-    /// (the default). File IO and env access go through `std::fs` /
-    /// `std::env`; stdio goes through `std::io::{stdin, stdout, stderr}`.
+    /// (the default). File IO goes through `std::fs` and stdio through
+    /// `std::io::{stdin, stdout, stderr}`. The guest reads the process
+    /// environment and writes its own overlay of it, so a guest run never
+    /// changes the environment of the process that hosts it.
     pub struct StdHost {
         fd_table: HashMap<i64, File>,
         next_fd: i64,
@@ -145,6 +147,8 @@ mod std_host {
         libraries: HashMap<i64, u32>,
         /// The failure of a call refused here, for the next `dlerror`.
         loader_error: Option<String>,
+        /// The variables the guest set, over the process environment.
+        env: HashMap<String, String>,
     }
 
     impl Default for StdHost {
@@ -157,6 +161,7 @@ mod std_host {
                 started: std::time::Instant::now(),
                 libraries: HashMap::new(),
                 loader_error: None,
+                env: HashMap::new(),
             }
         }
     }
@@ -334,16 +339,12 @@ mod std_host {
         }
 
         fn getenv(&mut self, name: &str) -> Option<String> {
-            std::env::var(name).ok()
+            (self.env.get(name).cloned()).or_else(|| std::env::var(name).ok())
         }
 
         fn setenv(&mut self, name: &str, value: &str, overwrite: Overwrite) {
-            if overwrite == Overwrite::Force || std::env::var(name).is_err() {
-                // SAFETY: env mutation is process-global; tests must
-                // serialize via a Mutex on the variable name. The
-                // 2024 edition flags this as unsafe to surface that
-                // exposure.
-                unsafe { std::env::set_var(name, value) };
+            if overwrite == Overwrite::Force || self.getenv(name).is_none() {
+                self.env.insert(String::from(name), String::from(value));
             }
         }
 
@@ -550,3 +551,28 @@ mod std_host {
 
 #[cfg(feature = "std")]
 pub use std_host::StdHost;
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::{Host, Overwrite, StdHost};
+
+    /// A guest's `setenv` writes its host's overlay: its own `getenv` sees
+    /// the value, the process environment and another host do not, and a
+    /// set that does not overwrite keeps what the process holds.
+    #[test]
+    fn setenv_writes_the_hosts_overlay_not_the_process() {
+        let name = "BADC_STDHOST_OVERLAY_PROBE";
+        let mut a = StdHost::default();
+        a.setenv(name, "1", Overwrite::Skip);
+        assert_eq!(a.getenv(name).as_deref(), Some("1"));
+        a.setenv(name, "2", Overwrite::Skip);
+        assert_eq!(a.getenv(name).as_deref(), Some("1"));
+        a.setenv(name, "3", Overwrite::Force);
+        assert_eq!(a.getenv(name).as_deref(), Some("3"));
+        assert!(std::env::var(name).is_err());
+        assert_eq!(StdHost::default().getenv(name), None);
+        let path = std::env::var("PATH").ok();
+        a.setenv("PATH", "/nowhere", Overwrite::Skip);
+        assert_eq!(a.getenv("PATH"), path);
+    }
+}

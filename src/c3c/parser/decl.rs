@@ -17,14 +17,17 @@ use crate::c3c::token::TokenKind;
 impl Parser {
     pub(crate) fn parse_top_decl(&mut self) -> Option<TopDecl> {
         let mut contracts = Vec::new();
+        let mut ref_params = Vec::new();
         while let TokenKind::DocComment(body) = self.peek_kind().clone() {
             let sp = self.bump().span;
-            self.parse_doc_contracts(&body, sp, &mut contracts);
+            self.parse_doc_contracts(&body, sp, &mut contracts, &mut ref_params);
         }
         match self.peek_kind() {
-            TokenKind::Extern => self.parse_extern_decl(contracts),
-            TokenKind::Fn => Some(TopDecl::Fn(self.parse_fn_decl(false, contracts))),
-            TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl())),
+            TokenKind::Extern => self.parse_extern_decl(contracts, ref_params),
+            TokenKind::Fn => Some(TopDecl::Fn(
+                self.parse_fn_decl(false, contracts, ref_params),
+            )),
+            TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl(ref_params))),
             TokenKind::Struct => Some(TopDecl::Struct(self.parse_struct_decl(false))),
             TokenKind::Union => Some(TopDecl::Struct(self.parse_struct_decl(true))),
             TokenKind::Enum => Some(TopDecl::Enum(self.parse_enum_decl(false))),
@@ -88,9 +91,34 @@ impl Parser {
         }
     }
 
-    fn parse_doc_contracts(&mut self, body: &str, span: Span, out: &mut Vec<ContractClause>) {
+    fn parse_doc_contracts(
+        &mut self,
+        body: &str,
+        span: Span,
+        out: &mut Vec<ContractClause>,
+        ref_params: &mut Vec<String>,
+    ) {
         for raw_line in body.lines() {
             let line = raw_line.trim().trim_start_matches('*').trim();
+            if let Some(p_rest) = line.strip_prefix("@param") {
+                let p_rest = p_rest.trim();
+                if let Some(after_lb) = p_rest.strip_prefix('[')
+                    && let Some(rb) = after_lb.find(']')
+                {
+                    let mode = after_lb[..rb].trim();
+                    if mode.starts_with('&') {
+                        let tail = after_lb[rb + 1..].trim();
+                        if let Some(pname) = tail
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .next()
+                            && !pname.is_empty()
+                        {
+                            ref_params.push(String::from(pname));
+                        }
+                    }
+                }
+                continue;
+            }
             let (is_ensure, rest) = if let Some(r) = line.strip_prefix("@require") {
                 (false, r.trim())
             } else if let Some(r) = line.strip_prefix("@ensure") {
@@ -134,9 +162,22 @@ impl Parser {
             }
             if sub.errors.is_empty() && sub.at_eof() && !exprs.is_empty() {
                 for cond in exprs {
+                    let s0 = (cond.span.start as usize).min(cond_src.len());
+                    let s1 = (cond.span.end as usize).min(cond_src.len());
+                    let raw_piece = if s0 < s1 {
+                        cond_src[s0..s1].trim()
+                    } else {
+                        cond_raw.trim()
+                    };
+                    let cond_text = if is_ensure {
+                        raw_piece.replace("__c3_ret_val", "return")
+                    } else {
+                        String::from(raw_piece)
+                    };
                     out.push(ContractClause {
                         is_ensure,
                         cond,
+                        cond_text,
                         msg: msg.clone(),
                         span,
                     });
@@ -147,10 +188,14 @@ impl Parser {
         }
     }
 
-    fn parse_extern_decl(&mut self, contracts: Vec<ContractClause>) -> Option<TopDecl> {
+    fn parse_extern_decl(
+        &mut self,
+        contracts: Vec<ContractClause>,
+        ref_params: Vec<String>,
+    ) -> Option<TopDecl> {
         self.bump(); // `extern`
         if *self.peek_kind() == TokenKind::Fn {
-            Some(TopDecl::Fn(self.parse_fn_decl(true, contracts)))
+            Some(TopDecl::Fn(self.parse_fn_decl(true, contracts, ref_params)))
         } else {
             Some(TopDecl::GlobalVar(self.parse_global_var_decl(true)))
         }
@@ -160,6 +205,7 @@ impl Parser {
         &mut self,
         is_extern: bool,
         contracts: Vec<ContractClause>,
+        ref_params: Vec<String>,
     ) -> FnDecl {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
@@ -205,6 +251,7 @@ impl Parser {
             is_variadic,
             attrs,
             contracts,
+            ref_params,
             body,
             span: start.merge(end),
         }
@@ -409,7 +456,7 @@ impl Parser {
         (params, is_variadic)
     }
 
-    fn parse_macro_decl(&mut self) -> MacroDecl {
+    fn parse_macro_decl(&mut self, ref_params: Vec<String>) -> MacroDecl {
         let start = self.expect(&TokenKind::Macro, "`macro`");
         // Optional return type: `macro int foo(...)` vs `macro foo(...)` vs `macro @foo(...)`
         let ret = if !self.is_macro_name_next()
@@ -565,6 +612,7 @@ impl Parser {
             is_variadic,
             body_param,
             attrs,
+            ref_params,
             body,
             span: start.merge(end),
         }
@@ -1100,14 +1148,15 @@ impl Parser {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
                 let before = self.pos;
                 let mut contracts = Vec::new();
+                let mut ref_params = Vec::new();
                 while let TokenKind::DocComment(body) = self.peek_kind().clone() {
                     let sp = self.bump().span;
-                    self.parse_doc_contracts(&body, sp, &mut contracts);
+                    self.parse_doc_contracts(&body, sp, &mut contracts, &mut ref_params);
                 }
                 if *self.peek_kind() == TokenKind::RBrace {
                     break;
                 }
-                methods.push(self.parse_fn_decl(false, contracts));
+                methods.push(self.parse_fn_decl(false, contracts, ref_params));
                 if self.pos == before {
                     self.bump();
                 }
@@ -1242,22 +1291,28 @@ impl Parser {
         self.eat(&TokenKind::Colon);
         let mut cases = Vec::new();
         let mut default = Vec::new();
+        let mut fallthrough_to_default: Vec<Vec<crate::c3c::ast::CasePattern>> = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
             if self.eat(&TokenKind::CtCase) {
                 let mut pats = Vec::new();
                 loop {
-                    let e1 = self.parse_expr();
-                    if self.eat(&TokenKind::DotDot) {
-                        let e2 = self.parse_expr();
-                        pats.push(crate::c3c::ast::CasePattern::Range(e1, e2));
-                    } else {
-                        pats.push(crate::c3c::ast::CasePattern::Single(e1));
+                    loop {
+                        let e1 = self.parse_expr();
+                        if self.eat(&TokenKind::DotDot) {
+                            let e2 = self.parse_expr();
+                            pats.push(crate::c3c::ast::CasePattern::Range(e1, e2));
+                        } else {
+                            pats.push(crate::c3c::ast::CasePattern::Single(e1));
+                        }
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
                     }
-                    if !self.eat(&TokenKind::Comma) {
+                    self.eat(&TokenKind::Colon);
+                    if !self.eat(&TokenKind::CtCase) {
                         break;
                     }
                 }
-                self.eat(&TokenKind::Colon);
                 let mut decls = Vec::new();
                 while !self.at_eof()
                     && !matches!(
@@ -1272,9 +1327,14 @@ impl Parser {
                         self.bump();
                     }
                 }
-                cases.push((pats, decls));
+                if decls.is_empty() && *self.peek_kind() == TokenKind::CtDefault {
+                    fallthrough_to_default.push(pats);
+                } else {
+                    cases.push((pats, decls));
+                }
             } else if self.eat(&TokenKind::CtDefault) {
                 self.eat(&TokenKind::Colon);
+                let mut def_decls = Vec::new();
                 while !self.at_eof()
                     && !matches!(
                         self.peek_kind(),
@@ -1283,11 +1343,15 @@ impl Parser {
                 {
                     let before = self.pos;
                     if let Some(d) = self.parse_top_decl() {
-                        default.push(d);
+                        def_decls.push(d);
                     } else if self.pos == before {
                         self.bump();
                     }
                 }
+                for fpats in fallthrough_to_default.drain(..) {
+                    cases.push((fpats, def_decls.clone()));
+                }
+                default.extend(def_decls);
             } else {
                 self.bump();
             }

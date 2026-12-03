@@ -1374,6 +1374,32 @@ impl<'a> ModuleIrGen<'a> {
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         let _alloca = b.alloca_init(0);
 
+        // If `std::core::runtime::test_context` is linked, point it to a zeroed `TestContext`
+        // so `std::core::test` macros (`test::eq`, `test::@check`, `test::@setup`, etc.) work.
+        if let Some(tc_g) = self
+            .typed
+            .globals
+            .iter()
+            .find(|g| g.link_name == "std__core__runtime__test_context")
+            && let Some(tc_ptr_off) = self
+                .global_offsets
+                .get(tc_g.id.0 as usize)
+                .copied()
+                .flatten()
+        {
+            let ctx_ty = self
+                .typed
+                .types
+                .ptr_elem(tc_g.ty)
+                .unwrap_or(TypeId::VOID_PTR);
+            let ctx_sz = self.typed.types.size_of(ctx_ty).max(256) as usize;
+            let ctx_al = self.typed.types.align_of(ctx_ty).max(8) as usize;
+            let ctx_off = self.alloc_data(&alloc::vec![0u8; ctx_sz], ctx_al, false);
+            let ctx_addr = b.imm_data(ctx_off);
+            let tc_global_addr = b.imm_data(tc_ptr_off);
+            b.store(tc_global_addr, ctx_addr, StoreKind::I64);
+        }
+
         // Run every `@test` function (`@init` / `@finalizer` / global inits run via `Program::init_funcs`).
         let passed_slot = b.alloc_synthetic_local();
         let failed_slot = b.alloc_synthetic_local();

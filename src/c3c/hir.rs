@@ -403,6 +403,7 @@ pub enum TypedExprKind {
         method_hash: u64,
         targets: Vec<(u64, FnId, u64)>,
         is_optional: bool,
+        on_miss: Option<Box<TypedStmt>>,
     },
     StructLit {
         fields: Vec<(u64, Option<BitFieldInfo>, TypedExpr)>,

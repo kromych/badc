@@ -331,6 +331,11 @@ fn is_freestanding_only_stdlib_path(path: &Path) -> bool {
         .any(|c| matches!(c.as_os_str().to_str(), Some("_nolibc" | "_compiler_rt")))
 }
 
+fn is_nolibc_stdlib_path(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c.as_os_str().to_str(), Some("_nolibc")))
+}
+
 /// Fast scan of `module <path>` declarations in a `.c3`/`.c3i` file so stdlib
 /// module discovery resolves multi-file modules, renamed directories (`threads/`
 /// -> `std::thread`), and non-`std::` root modules (`libc`, `libc::os`).
@@ -420,7 +425,7 @@ fn scan_file_module_headers(src: &str) -> Vec<String> {
 fn build_stdlib_index(std_dir: &Path, freestanding: bool) -> BTreeMap<String, Vec<PathBuf>> {
     let mut index: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for f in collect_files_in_dir(std_dir, true, &["c3", "c3i"]) {
-        if !freestanding && is_freestanding_only_stdlib_path(&f) {
+        if !freestanding && is_nolibc_stdlib_path(&f) {
             continue;
         }
         let Ok(src) = std::fs::read_to_string(&f) else {
@@ -648,12 +653,14 @@ fn compile_c3_sources(
         .iter()
         .map(|l| (l.path.clone(), l.map.clone()))
         .collect();
+    let debug_texts: Vec<String> = loaded.iter().map(|l| l.source.clone()).collect();
     let mut opts = CompileOptions::default()
         .with_target(cli.target)
         .with_runtime_checks(!cli.front.c3_no_checks)
         .with_stdlib(use_bundled_stdlib)
         .with_test_mode(cli.front.c3_test)
-        .with_debug_sources(debug_sources);
+        .with_debug_sources(debug_sources)
+        .with_debug_texts(debug_texts);
     for (name, _) in &cli.front.defines {
         if !cli.front.undefines.iter().any(|u| u == name) {
             opts = opts.with_feature(name.clone());

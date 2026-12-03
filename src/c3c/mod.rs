@@ -45,6 +45,7 @@ pub struct CompileOptions {
     pub test_mode: bool,
     pub default_module: String,
     pub debug_sources: Vec<(String, LineMap)>,
+    pub debug_texts: Vec<String>,
     pub features: BTreeSet<String>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
 }
@@ -58,6 +59,7 @@ impl Default for CompileOptions {
             test_mode: false,
             default_module: String::from("main"),
             debug_sources: Vec::new(),
+            debug_texts: Vec::new(),
             features: BTreeSet::new(),
             embedded_files: BTreeMap::new(),
         }
@@ -95,6 +97,11 @@ impl CompileOptions {
         self
     }
 
+    pub fn with_debug_texts(mut self, texts: Vec<String>) -> Self {
+        self.debug_texts = texts;
+        self
+    }
+
     pub fn with_feature(mut self, name: impl Into<String>) -> Self {
         self.features.insert(name.into());
         self
@@ -127,6 +134,9 @@ pub fn compile_source_with_options(
     if effective.debug_sources.is_empty() {
         effective.debug_sources = alloc::vec![(String::from("<c3>"), LineMap::new(source))];
     }
+    if effective.debug_texts.is_empty() {
+        effective.debug_texts = alloc::vec![String::from(source)];
+    }
     compile_units(&[unit], &effective)
 }
 
@@ -134,6 +144,7 @@ pub fn compile_source_with_options(
 pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Program, Vec<C3Error>> {
     let mut all_units = Vec::with_capacity(units.len());
     let mut debug_sources = Vec::new();
+    let mut unit_sources = Vec::new();
     if opts.include_stdlib {
         let std_units = resolve_stdlib_units(units);
         for su in &std_units {
@@ -141,6 +152,7 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
                 alloc::format!("<stdlib:{}>", su.default_module),
                 LineMap::new(""),
             ));
+            unit_sources.push(String::new());
         }
         all_units.extend(std_units);
     }
@@ -151,6 +163,7 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         } else {
             debug_sources.push((alloc::format!("{}.c3", u.default_module), LineMap::new("")));
         }
+        unit_sources.push(opts.debug_texts.get(i).cloned().unwrap_or_default());
     }
     all_units.extend_from_slice(units);
     let mut features = opts.features.clone();
@@ -161,6 +174,8 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         features,
         embedded_files: opts.embedded_files.clone(),
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
+        unit_sources,
+        runtime_checks: opts.runtime_checks,
     };
     let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
     Ok(lower_to_program(

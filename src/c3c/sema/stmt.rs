@@ -134,6 +134,23 @@ impl Analyzer {
 
         let mut body = Vec::new();
         if decl.body.is_some() {
+            if self.safe_mode_panic_enabled() {
+                for (i, p) in sig.params.iter().enumerate() {
+                    let is_ref_syntax = decl.params.get(i).is_some_and(|ap| ap.is_ref);
+                    let is_ref_doc = p.name.as_ref().is_some_and(|n| decl.ref_params.contains(n));
+                    if (is_ref_syntax || is_ref_doc) && self.types.is_ptr(p.ty) {
+                        let pname = p.name.as_deref().unwrap_or("self");
+                        body.push(self.build_ref_param_null_check(
+                            param_ids[i],
+                            p.ty,
+                            pname,
+                            false,
+                            false,
+                            decl.span,
+                        ));
+                    }
+                }
+            }
             for c in decl.contracts.iter().filter(|c| !c.is_ensure) {
                 body.push(self.check_contract_assert(c));
             }
@@ -542,24 +559,8 @@ impl Analyzer {
                     span,
                 }
             }
-            StmtKind::Assert { cond, msg } => {
-                let ce = self.check_expr(cond, Some(TypeId::BOOL));
-                let ce = self.coerce_to_bool(ce);
-                let text = msg
-                    .as_ref()
-                    .and_then(|e| self.eval_const_expr(e))
-                    .and_then(|cv| match cv {
-                        ConstVal::String(b) => String::from_utf8(b).ok(),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| String::from("assertion failed"));
-                TypedStmt {
-                    kind: TypedStmtKind::Assert {
-                        cond: ce,
-                        msg: text,
-                    },
-                    span,
-                }
+            StmtKind::Assert { cond, msg, args } => {
+                self.build_assert_check(cond, msg.as_ref(), args, span)
             }
             StmtKind::CtIf {
                 cond,
@@ -1089,19 +1090,7 @@ impl Analyzer {
     }
 
     fn check_contract_assert(&mut self, clause: &crate::c3c::ast::ContractClause) -> TypedStmt {
-        let ce = self.check_expr(&clause.cond, Some(TypeId::BOOL));
-        let ce = self.coerce_to_bool(ce);
-        let msg = clause.msg.clone().unwrap_or_else(|| {
-            String::from(if clause.is_ensure {
-                "@ensure contract failed"
-            } else {
-                "@require contract failed"
-            })
-        });
-        TypedStmt {
-            kind: TypedStmtKind::Assert { cond: ce, msg },
-            span: clause.span,
-        }
+        self.build_contract_check(clause)
     }
 
     fn check_return_stmt(

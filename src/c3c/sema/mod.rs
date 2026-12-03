@@ -3,6 +3,7 @@
 mod builtins;
 mod eval;
 mod expr;
+mod safety;
 mod stmt;
 mod types_resolve;
 
@@ -185,11 +186,25 @@ pub(crate) struct GenericItemTemplate {
 }
 
 /// Compile-time configuration for semantic analysis (`$feature` flags, `$embed` payloads, and line maps).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SemaConfig {
     pub features: BTreeSet<String>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
     pub unit_line_maps: Vec<super::span::LineMap>,
+    pub unit_sources: Vec<String>,
+    pub runtime_checks: bool,
+}
+
+impl Default for SemaConfig {
+    fn default() -> Self {
+        Self {
+            features: BTreeSet::new(),
+            embedded_files: BTreeMap::new(),
+            unit_line_maps: Vec::new(),
+            unit_sources: Vec::new(),
+            runtime_checks: true,
+        }
+    }
 }
 
 /// Analyze one or more parsed C3 source units into a typed HIR program.
@@ -247,6 +262,10 @@ pub(crate) struct Analyzer {
     pub(crate) typed_fns: Vec<TypedFn>,
     pub(crate) pending_fn_bodies: Vec<(String, usize, FnId, FnDecl)>,
     pub(crate) pending_structs: Vec<(String, usize, TypeId, StructDecl)>,
+    pub(crate) all_resolved_structs: Vec<ResolvedStructRecord>,
+    pub(crate) all_resolved_struct_tids: BTreeSet<TypeId>,
+    pub(crate) layout_dependent_consts: Vec<ResolvedConstRecord>,
+    pub(crate) structs_need_fixpoint: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
@@ -270,7 +289,10 @@ pub(crate) struct Analyzer {
     /// Current module and source unit being analyzed.
     pub(crate) unit_files: Vec<String>,
     pub(crate) unit_line_maps: Vec<super::span::LineMap>,
+    pub(crate) unit_sources: Vec<String>,
     pub(crate) unit_external_only: Vec<bool>,
+    pub(crate) runtime_checks: bool,
+    pub(crate) in_addr_of_deref: bool,
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
     /// Outermost macro call-site `(span, caller_module, caller_unit_idx)` so `$$LINE`/`$$FILE`/`$$MODULE`
@@ -294,6 +316,7 @@ pub(crate) struct Analyzer {
     pub(crate) loop_stack: Vec<LoopTarget>,
     pub(crate) macro_depth: u32,
     pub(crate) generic_depth: u32,
+    pub(crate) generic_limit_exceeded: bool,
     /// Hygienic `#expr` macro parameter frames.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, MacroExprBinding>>,
     /// Trailing `@body` macro blocks with caller scope, return, module, and owner-stack depths.
@@ -317,6 +340,27 @@ pub(crate) struct Analyzer {
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedStructRecord {
+    pub mname: String,
+    pub uidx: usize,
+    pub tid: TypeId,
+    pub decl: StructDecl,
+    pub generic_type_env: BTreeMap<String, TypeId>,
+    pub generic_const_env: BTreeMap<String, ConstVal>,
+    pub generic_const_types: BTreeMap<String, TypeId>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedConstRecord {
+    pub mname: String,
+    pub uidx: usize,
+    pub decl: ConstDecl,
+    pub generic_type_env: BTreeMap<String, TypeId>,
+    pub generic_const_env: BTreeMap<String, ConstVal>,
+    pub generic_const_types: BTreeMap<String, TypeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +444,10 @@ impl Analyzer {
             typed_fns: Vec::new(),
             pending_fn_bodies: Vec::new(),
             pending_structs: Vec::new(),
+            all_resolved_structs: Vec::new(),
+            all_resolved_struct_tids: BTreeSet::new(),
+            layout_dependent_consts: Vec::new(),
+            structs_need_fixpoint: false,
             pending_interfaces: Vec::new(),
             struct_interfaces: Vec::new(),
             used_iface_impls: BTreeSet::new(),
@@ -420,7 +468,10 @@ impl Analyzer {
             prelude_macro_origin: BTreeMap::new(),
             unit_files: Vec::new(),
             unit_line_maps: cfg.unit_line_maps.clone(),
+            unit_sources: cfg.unit_sources.clone(),
             unit_external_only: Vec::new(),
+            runtime_checks: cfg.runtime_checks,
+            in_addr_of_deref: false,
             cur_mod: String::new(),
             cur_unit_idx: 0,
             macro_call_site: None,
@@ -436,6 +487,7 @@ impl Analyzer {
             loop_stack: Vec::new(),
             macro_depth: 0,
             generic_depth: 0,
+            generic_limit_exceeded: false,
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
@@ -460,7 +512,9 @@ impl Analyzer {
         self.features.insert(String::from("LITTLE_ENDIAN"));
         self.features.insert(String::from("NATIVE_I128"));
         self.features.insert(String::from("NATIVE_F16"));
-        self.features.insert(String::from("SAFE_MODE"));
+        if self.runtime_checks {
+            self.features.insert(String::from("SAFE_MODE"));
+        }
         self.features.insert(String::from("PRINT_PANIC"));
         if !self.features.contains("NO_LIBC") {
             self.features.insert(String::from("LIBC"));
@@ -1708,6 +1762,7 @@ impl Analyzer {
                             .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
                             .unwrap_or(eval_ty);
                     self.insert_mod_const(&mname, uidx, &c, ty, val);
+                    self.record_layout_const(&mname, uidx, &c);
                     progressed = true;
                 } else {
                     next_consts.push((mname, uidx, c));
@@ -1893,6 +1948,7 @@ impl Analyzer {
                         .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
                         .unwrap_or(eval_ty);
                 self.insert_mod_const(&mname, uidx, &c, ty, val);
+                self.record_layout_const(&mname, uidx, &c);
             } else {
                 let cty =
                     c.ty.as_ref()
@@ -2117,38 +2173,72 @@ impl Analyzer {
     }
 
     fn resolve_pending_structs_fixpoint(&mut self) {
-        let mut all_structs = Vec::new();
+        if self.generic_limit_exceeded
+            || (self.pending_structs.is_empty()
+                && (self.generic_depth > 0 || !self.structs_need_fixpoint))
+        {
+            return;
+        }
+        let start_idx = if self.generic_depth == 0 {
+            0
+        } else {
+            self.all_resolved_structs.len()
+        };
+        let saved_mod = self.cur_mod.clone();
+        let saved_unit = self.cur_unit_idx;
+        let saved_tenv = self.generic_type_env.clone();
+        let saved_cenv = self.generic_const_env.clone();
+        let saved_ctenv = self.generic_const_types.clone();
         for pass in 0..16 {
+            self.generic_type_env = saved_tenv.clone();
+            self.generic_const_env = saved_cenv.clone();
+            self.generic_const_types = saved_ctenv.clone();
             while !self.pending_structs.is_empty() {
                 let batch = core::mem::take(&mut self.pending_structs);
-                for item in batch {
-                    self.cur_mod = item.0.clone();
-                    self.cur_unit_idx = item.1;
-                    self.finish_struct_layout(&item.0, item.2, &item.3);
-                    all_structs.push(item);
+                for (mname, uidx, tid, decl) in batch {
+                    self.cur_mod = mname.clone();
+                    self.cur_unit_idx = uidx;
+                    self.finish_struct_layout(&mname, tid, &decl);
+                    if self.all_resolved_struct_tids.insert(tid) {
+                        self.structs_need_fixpoint = true;
+                        self.all_resolved_structs.push(ResolvedStructRecord {
+                            mname,
+                            uidx,
+                            tid,
+                            decl,
+                            generic_type_env: self.generic_type_env.clone(),
+                            generic_const_env: self.generic_const_env.clone(),
+                            generic_const_types: self.generic_const_types.clone(),
+                        });
+                    }
                 }
             }
             self.types.refresh_distinct_layouts();
             let mut changed = false;
-            for (mname, uidx, tid, sdecl) in &all_structs {
-                let prev_sz = self.types.size_of(*tid);
-                let prev_al = self.types.align_of(*tid);
-                let prev_offs: Vec<u64> = match &self.types.get(*tid).kind {
+            let count = self.all_resolved_structs.len();
+            for i in start_idx..count {
+                let rec = self.all_resolved_structs[i].clone();
+                let prev_sz = self.types.size_of(rec.tid);
+                let prev_al = self.types.align_of(rec.tid);
+                let prev_offs: Vec<u64> = match &self.types.get(rec.tid).kind {
                     super::types::TypeKind::Struct(sl) => {
                         sl.fields.iter().map(|f| f.offset).collect()
                     }
                     _ => Vec::new(),
                 };
-                self.cur_mod = mname.clone();
-                self.cur_unit_idx = *uidx;
+                self.cur_mod = rec.mname.clone();
+                self.cur_unit_idx = rec.uidx;
+                self.generic_type_env = rec.generic_type_env;
+                self.generic_const_env = rec.generic_const_env;
+                self.generic_const_types = rec.generic_const_types;
                 let err_mark = self.errors.len();
-                self.finish_struct_layout(mname, *tid, sdecl);
-                if pass > 0 && self.errors.len() > err_mark {
+                self.finish_struct_layout(&rec.mname, rec.tid, &rec.decl);
+                if (pass > 0 || start_idx == 0) && self.errors.len() > err_mark {
                     self.errors.truncate(err_mark);
                 }
-                let new_sz = self.types.size_of(*tid);
-                let new_al = self.types.align_of(*tid);
-                let new_offs: Vec<u64> = match &self.types.get(*tid).kind {
+                let new_sz = self.types.size_of(rec.tid);
+                let new_al = self.types.align_of(rec.tid);
+                let new_offs: Vec<u64> = match &self.types.get(rec.tid).kind {
                     super::types::TypeKind::Struct(sl) => {
                         sl.fields.iter().map(|f| f.offset).collect()
                     }
@@ -2159,9 +2249,69 @@ impl Analyzer {
                 }
             }
             self.types.refresh_distinct_layouts();
-            if !changed && self.pending_structs.is_empty() {
+            if self.generic_depth == 0 && !self.layout_dependent_consts.is_empty() {
+                let const_recs = self.layout_dependent_consts.clone();
+                for crec in const_recs {
+                    self.cur_mod = crec.mname.clone();
+                    self.cur_unit_idx = crec.uidx;
+                    self.generic_type_env = crec.generic_type_env;
+                    self.generic_const_env = crec.generic_const_env;
+                    self.generic_const_types = crec.generic_const_types;
+                    let prev_val = self
+                        .modules
+                        .get(&crec.mname)
+                        .and_then(|m| {
+                            m.local_consts
+                                .get(&(crec.uidx, crec.decl.name.clone()))
+                                .or_else(|| m.consts.get(&crec.decl.name))
+                        })
+                        .map(|(_, v)| v.clone());
+                    let err_mark = self.errors.len();
+                    if let Some((eval_ty, val)) = self.eval_const_typed(&crec.decl.value) {
+                        if self.errors.len() > err_mark {
+                            self.errors.truncate(err_mark);
+                            continue;
+                        }
+                        if prev_val.as_ref() != Some(&val) {
+                            let ty = crec
+                                .decl
+                                .ty
+                                .as_ref()
+                                .map(|t| self.resolve_const_type(t, &crec.decl.value, Some(&val)))
+                                .unwrap_or(eval_ty);
+                            self.insert_mod_const(&crec.mname, crec.uidx, &crec.decl, ty, val);
+                            changed = true;
+                        }
+                    } else if self.errors.len() > err_mark {
+                        self.errors.truncate(err_mark);
+                    }
+                }
+            }
+            if self.generic_limit_exceeded || (!changed && self.pending_structs.is_empty()) {
                 break;
             }
+        }
+        if self.generic_depth == 0 {
+            self.structs_need_fixpoint = false;
+        }
+        self.generic_type_env = saved_tenv;
+        self.generic_const_env = saved_cenv;
+        self.generic_const_types = saved_ctenv;
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
+    }
+
+    fn record_layout_const(&mut self, mname: &str, uidx: usize, c: &ConstDecl) {
+        if self.generic_depth > 0 || expr_may_depend_on_layout(&c.value) {
+            self.structs_need_fixpoint = true;
+            self.layout_dependent_consts.push(ResolvedConstRecord {
+                mname: String::from(mname),
+                uidx,
+                decl: c.clone(),
+                generic_type_env: self.generic_type_env.clone(),
+                generic_const_env: self.generic_const_env.clone(),
+                generic_const_types: self.generic_const_types.clone(),
+            });
         }
     }
 
@@ -2372,6 +2522,7 @@ impl Analyzer {
             is_extern: false,
             attrs: m.attrs.clone(),
             contracts: Vec::new(),
+            ref_params: Vec::new(),
             body: Some(m.body.clone()),
             span: m.span,
         };
@@ -2863,11 +3014,14 @@ impl Analyzer {
         if let Some(existing) = self.generic_instances.get(&inst_key) {
             return Some(existing.clone());
         }
-        if self.generic_depth >= 32 {
-            self.err(
-                span,
-                format!("generic instantiation depth limit exceeded for `{base_mod}`"),
-            );
+        if self.generic_limit_exceeded || self.generic_depth >= 32 {
+            if !self.generic_limit_exceeded {
+                self.generic_limit_exceeded = true;
+                self.err(
+                    span,
+                    format!("generic instantiation depth limit exceeded for `{base_mod}`"),
+                );
+            }
             return None;
         }
         self.generic_depth += 1;
@@ -3027,11 +3181,14 @@ impl Analyzer {
         if let Some(existing) = self.generic_item_instances.get(&inst_key) {
             return Some(existing.clone());
         }
-        if self.generic_depth >= 32 {
-            self.err(
-                span,
-                format!("generic instantiation depth limit exceeded for `{item_name}`"),
-            );
+        if self.generic_limit_exceeded || self.generic_depth >= 32 {
+            if !self.generic_limit_exceeded {
+                self.generic_limit_exceeded = true;
+                self.err(
+                    span,
+                    format!("generic instantiation depth limit exceeded for `{item_name}`"),
+                );
+            }
             return None;
         }
         self.generic_depth += 1;
@@ -3701,5 +3858,39 @@ fn strip_decl_generic_params(decl: TopDecl) -> TopDecl {
             TopDecl::Macro(m)
         }
         other => other,
+    }
+}
+
+fn expr_may_depend_on_layout(expr: &super::ast::Expr) -> bool {
+    use super::ast::ExprKind;
+    match &expr.kind {
+        ExprKind::TypeProp { prop, .. } => {
+            matches!(
+                prop.as_str(),
+                "size" | "alignment" | "membersof" | "sizeof" | "alignof"
+            )
+        }
+        ExprKind::CtSizeof(_) | ExprKind::CtAlignof(_) => true,
+        ExprKind::Unary { expr: sub, .. }
+        | ExprKind::Cast { expr: sub, .. }
+        | ExprKind::Field { base: sub, .. }
+        | ExprKind::ForceUnwrap(sub) => expr_may_depend_on_layout(sub),
+        ExprKind::Binary { lhs, rhs, .. } => {
+            expr_may_depend_on_layout(lhs) || expr_may_depend_on_layout(rhs)
+        }
+        ExprKind::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_may_depend_on_layout(cond)
+                || expr_may_depend_on_layout(then_expr)
+                || expr_may_depend_on_layout(else_expr)
+        }
+        ExprKind::Call { callee, args, .. } => {
+            expr_may_depend_on_layout(callee)
+                || args.iter().any(|a| expr_may_depend_on_layout(&a.value))
+        }
+        _ => false,
     }
 }

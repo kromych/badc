@@ -98,6 +98,7 @@ pub struct CtIfTop {
 pub struct ContractClause {
     pub is_ensure: bool,
     pub cond: Expr,
+    pub cond_text: String,
     pub msg: Option<String>,
     pub span: Span,
 }
@@ -114,6 +115,7 @@ pub struct FnDecl {
     pub is_variadic: bool,
     pub attrs: Vec<Attribute>,
     pub contracts: Vec<ContractClause>,
+    pub ref_params: Vec<String>,
     pub body: Option<FnBody>,
     pub span: Span,
 }
@@ -134,6 +136,7 @@ pub struct MacroDecl {
     pub is_variadic: bool,
     pub body_param: Option<Vec<String>>,
     pub attrs: Vec<Attribute>,
+    pub ref_params: Vec<String>,
     pub body: FnBody,
     pub span: Span,
 }
@@ -456,6 +459,7 @@ pub enum StmtKind {
     Assert {
         cond: Expr,
         msg: Option<Expr>,
+        args: Vec<Expr>,
     },
     CtIf {
         cond: Expr,

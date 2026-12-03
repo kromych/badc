@@ -589,6 +589,7 @@ fn walk_expr(
             args,
             method_hash,
             targets,
+            on_miss,
             ..
         } => {
             live_iface_hashes.insert(*method_hash);
@@ -596,6 +597,16 @@ fn walk_expr(
                 if reachable.fns.insert(fid) {
                     fn_queue.push_back(fid);
                 }
+            }
+            if let Some(miss_stmt) = on_miss {
+                walk_stmt(
+                    typed,
+                    miss_stmt,
+                    reachable,
+                    fn_queue,
+                    glob_queue,
+                    live_iface_hashes,
+                );
             }
             walk_expr(
                 typed,

@@ -100,7 +100,6 @@ impl Analyzer {
             "BUILD_HASH" => return Some(ConstVal::String(b"badc".to_vec())),
             "PROJECT_VERSION" => return Some(ConstVal::String(b"0.8.7".to_vec())),
             "PROJECT_PATH" => return Some(ConstVal::String(Vec::new())),
-            "PANIC_FN" => return Some(ConstVal::Null),
             "rnd" => {
                 // Deterministic pseudo-random float in [0.0, 1.0) from span hash.
                 let h = fnv1a_64_nonzero(&span.start.to_le_bytes());
@@ -286,6 +285,15 @@ impl Analyzer {
                         false,
                     )
                 });
+            if let Some((_, fid)) =
+                self.lookup_fn_qualified_with_mod("std::core::builtin", "default_panic")
+            {
+                return TypedExpr {
+                    kind: TypedExprKind::FnRef(fid),
+                    ty: fn_ty,
+                    span,
+                };
+            }
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Null),
                 ty: fn_ty,
@@ -1320,16 +1328,32 @@ impl Analyzer {
         let is_load = matches!(name, "masked_load" | "gather");
         let is_indexed = matches!(name, "gather" | "scatter");
         let ptrs = self.check_expr(&args[0], None);
-        let (mask, vec_arg) = if is_load {
-            (
-                self.check_expr(&args[1], None),
-                self.check_expr(&args[2], None),
-            )
+        let (vec_arg, mask) = if is_load {
+            let v = self.check_expr(&args[2], None);
+            let mask_exp = self
+                .types
+                .vector_info(v.ty)
+                .map(|(_, l)| self.types.make_vector(TypeId::BOOL, l));
+            let m = self.check_expr(&args[1], mask_exp);
+            let m = if let Some(me) = mask_exp {
+                self.coerce_expr(m, me)
+            } else {
+                m
+            };
+            (v, m)
         } else {
-            (
-                self.check_expr(&args[2], None),
-                self.check_expr(&args[1], None),
-            )
+            let v = self.check_expr(&args[1], None);
+            let mask_exp = self
+                .types
+                .vector_info(v.ty)
+                .map(|(_, l)| self.types.make_vector(TypeId::BOOL, l));
+            let m = self.check_expr(&args[2], mask_exp);
+            let m = if let Some(me) = mask_exp {
+                self.coerce_expr(m, me)
+            } else {
+                m
+            };
+            (v, m)
         };
         let (elem, len) = self.types.vector_info(vec_arg.ty)?;
         let pty = ptrs.ty;

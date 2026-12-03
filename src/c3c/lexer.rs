@@ -123,7 +123,10 @@ impl<'a> Lexer<'a> {
                 }
                 if scan < bytes.len() {
                     let body = &self.src[start + 2..scan];
-                    if body.contains("@require") || body.contains("@ensure") {
+                    if body.contains("@require")
+                        || body.contains("@ensure")
+                        || body.contains("@param [&")
+                    {
                         break;
                     }
                     self.pos = scan + 2;
@@ -582,18 +585,54 @@ impl<'a> Lexer<'a> {
         let start = self.pos as u32;
         self.pos += 1;
         let mut bytes = Vec::new();
+        let mut unicode_cp: Option<(u32, u8)> = None;
+        let mut raw_byte_count = 0usize;
         while !self.eof() && self.peek() != b'\'' {
             if self.peek() == b'\\' {
                 self.pos += 1;
-                self.lex_escape(start, &mut bytes);
+                if !self.eof() && matches!(self.peek(), b'u' | b'U') {
+                    let esc = self.bump();
+                    let digits = if esc == b'U' { 8 } else { 4 };
+                    let cp = self.lex_hex_digits(digits, start);
+                    if raw_byte_count == 0 && unicode_cp.is_none() {
+                        let w = if esc == b'U' || cp > 0xffff { 4 } else { 2 };
+                        unicode_cp = Some((cp, w));
+                    } else {
+                        push_utf8(&mut bytes, cp);
+                    }
+                    raw_byte_count += 1;
+                } else {
+                    self.lex_escape(start, &mut bytes);
+                    raw_byte_count += 1;
+                }
+            } else if self.peek() >= 0x80 && raw_byte_count == 0 && unicode_cp.is_none() {
+                if let Some(ch) = self.src[self.pos..].chars().next() {
+                    let cp = ch as u32;
+                    let w = if cp > 0xffff { 4 } else { 2 };
+                    self.pos += ch.len_utf8();
+                    unicode_cp = Some((cp, w));
+                    raw_byte_count += 1;
+                } else {
+                    bytes.push(self.bump());
+                    raw_byte_count += 1;
+                }
             } else {
                 bytes.push(self.bump());
+                raw_byte_count += 1;
             }
         }
         if self.eof() {
             self.err(start, "unterminated character literal");
         } else {
             self.pos += 1;
+        }
+        if let Some((cp, w)) = unicode_cp
+            && raw_byte_count == 1
+        {
+            return Token {
+                kind: TokenKind::CharLit(u64::from(cp), w),
+                span: Span::new(start, self.pos as u32),
+            };
         }
         let mut val = 0u64;
         for &b in bytes.iter().take(8) {

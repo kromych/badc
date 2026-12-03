@@ -225,6 +225,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 method_hash,
                 targets,
                 is_optional,
+                on_miss,
             } => self.emit_interface_call(
                 receiver,
                 args,
@@ -232,6 +233,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 *method_hash,
                 targets,
                 *is_optional,
+                on_miss.as_deref(),
                 ty,
                 None,
             ),
@@ -536,6 +538,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 method_hash,
                 targets,
                 is_optional,
+                on_miss,
             } => {
                 let _ = self.emit_interface_call(
                     receiver,
@@ -544,6 +547,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     *method_hash,
                     targets,
                     *is_optional,
+                    on_miss.as_deref(),
                     ty,
                     Some(dst),
                 );
@@ -2770,6 +2774,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         method_hash: u64,
         targets: &[(u64, crate::c3c::hir::FnId, u64)],
         is_optional: bool,
+        on_miss: Option<&crate::c3c::hir::TypedStmt>,
         ret_ty: TypeId,
         out_dst: Option<ValueId>,
     ) -> ValueId {
@@ -2930,8 +2935,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             }
             self.b.jmp(done_bb);
         } else {
-            self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
-            self.b.unreachable();
+            if let Some(miss_stmt) = on_miss {
+                self.terminated = false;
+                self.emit_stmt(miss_stmt);
+            }
+            if !self.terminated {
+                self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
+                self.b.unreachable();
+            }
+            self.terminated = false;
         }
         self.b.switch_to(done_bb);
 

@@ -2252,6 +2252,7 @@ impl Analyzer {
                     .to_vec(),
             ),
             (TypeKind::Ptr(_), ConstVal::Null) => Some(alloc::vec![0u8; 8]),
+            (TypeKind::Slice(_), ConstVal::Bytes(_) | ConstVal::String(_)) => None,
             (_, ConstVal::Bytes(b) | ConstVal::String(b)) => {
                 let mut out = alloc::vec![0u8; sz];
                 let n = b.len().min(sz);
@@ -2389,18 +2390,7 @@ impl Analyzer {
         let exprs: Vec<crate::c3c::hir::TypedExpr> = items
             .iter()
             .cloned()
-            .map(|cv| {
-                let kind = match cv {
-                    ConstVal::String(b) => crate::c3c::hir::TypedExprKind::StringLit(b),
-                    ConstVal::Bytes(b) => crate::c3c::hir::TypedExprKind::BytesLit(b),
-                    other => crate::c3c::hir::TypedExprKind::Const(other),
-                };
-                crate::c3c::hir::TypedExpr {
-                    kind,
-                    ty: elem_ty,
-                    span,
-                }
-            })
+            .map(|cv| self.const_val_to_init_expr(cv, elem_ty, span))
             .collect();
         Some(self.alloc_static_const_global(
             arr_ty,
@@ -2413,6 +2403,33 @@ impl Analyzer {
                 locals: Vec::new(),
             },
         ))
+    }
+
+    fn const_val_to_init_expr(
+        &mut self,
+        cv: ConstVal,
+        ty: TypeId,
+        span: crate::c3c::span::Span,
+    ) -> crate::c3c::hir::TypedExpr {
+        use crate::c3c::hir::{TypedExpr, TypedExprKind};
+        let kind = match cv {
+            ConstVal::String(b) => TypedExprKind::StringLit(b),
+            ConstVal::Bytes(b) => TypedExprKind::BytesLit(b),
+            ConstVal::List(items) => {
+                if let Some(elem_ty) = self.types.slice_elem(ty)
+                    && let Some(gid) = self.alloc_const_slice_backing(&items, elem_ty)
+                {
+                    TypedExprKind::Const(ConstVal::GlobalSlice {
+                        gid: gid.0,
+                        len: items.len() as u64,
+                    })
+                } else {
+                    TypedExprKind::Const(ConstVal::List(items))
+                }
+            }
+            other => TypedExprKind::Const(other),
+        };
+        TypedExpr { kind, ty, span }
     }
 
     fn alloc_const_val_global(
@@ -2475,30 +2492,16 @@ impl Analyzer {
                         }
                         for (off, fty, bf_opt) in targets {
                             let cv = self.eval_const_for_type(&elem.value, fty)?;
-                            fields.push((
-                                off,
-                                bf_opt,
-                                TypedExpr {
-                                    kind: TypedExprKind::Const(cv),
-                                    ty: fty,
-                                    span,
-                                },
-                            ));
+                            let fexpr = self.const_val_to_init_expr(cv, fty, span);
+                            fields.push((off, bf_opt, fexpr));
                         }
                         continue;
                     }
                     let f = s.fields.get(pos)?;
                     pos += 1;
                     let cv = self.eval_const_for_type(&elem.value, f.ty)?;
-                    fields.push((
-                        f.offset,
-                        f.bitfield,
-                        TypedExpr {
-                            kind: TypedExprKind::Const(cv),
-                            ty: f.ty,
-                            span,
-                        },
-                    ));
+                    let fexpr = self.const_val_to_init_expr(cv, f.ty, span);
+                    fields.push((f.offset, f.bitfield, fexpr));
                 }
                 let gid = self.alloc_static_const_global(
                     ty,
@@ -2533,11 +2536,7 @@ impl Analyzer {
                         return None;
                     }
                     let cv = self.eval_const_for_type(&el.value, elem_ty)?;
-                    vals[pos] = TypedExpr {
-                        kind: TypedExprKind::Const(cv),
-                        ty: elem_ty,
-                        span,
-                    };
+                    vals[pos] = self.const_val_to_init_expr(cv, elem_ty, span);
                 }
                 let gid = self.alloc_static_const_global(
                     ty,

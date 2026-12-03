@@ -1113,10 +1113,11 @@ impl Parser {
         self.bump(); // `assert` or `$assert`
         if !is_ct && self.eat(&TokenKind::LParen) {
             let c = self.parse_expr();
+            let mut args = Vec::new();
             let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
                 let m = self.parse_expr();
                 while self.eat(&TokenKind::Comma) {
-                    let _fmt_arg = self.parse_expr();
+                    args.push(self.parse_expr());
                 }
                 Some(m)
             } else {
@@ -1125,15 +1126,16 @@ impl Parser {
             self.expect(&TokenKind::RParen, "`)`");
             let end = self.expect(&TokenKind::Semi, "`;`");
             return Stmt {
-                kind: StmtKind::Assert { cond: c, msg },
+                kind: StmtKind::Assert { cond: c, msg, args },
                 span: start.merge(end),
             };
         }
         let cond = self.parse_expr();
+        let mut args = Vec::new();
         let msg = if self.eat(&TokenKind::Comma) || self.eat(&TokenKind::Colon) {
             let m = self.parse_expr();
             while self.eat(&TokenKind::Comma) {
-                let _fmt_arg = self.parse_expr();
+                args.push(self.parse_expr());
             }
             Some(m)
         } else {
@@ -1143,7 +1145,7 @@ impl Parser {
         let kind = if is_ct {
             StmtKind::CtAssert { cond, msg }
         } else {
-            StmtKind::Assert { cond, msg }
+            StmtKind::Assert { cond, msg, args }
         };
         Stmt {
             kind,
@@ -1415,22 +1417,28 @@ impl Parser {
         self.eat(&TokenKind::Colon);
         let mut cases = Vec::new();
         let mut default = Vec::new();
+        let mut fallthrough_to_default: Vec<Vec<CasePattern>> = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
             if self.eat(&TokenKind::CtCase) {
                 let mut pats = Vec::new();
                 loop {
-                    let e1 = self.parse_expr();
-                    if self.eat(&TokenKind::DotDot) {
-                        let e2 = self.parse_expr();
-                        pats.push(CasePattern::Range(e1, e2));
-                    } else {
-                        pats.push(CasePattern::Single(e1));
+                    loop {
+                        let e1 = self.parse_expr();
+                        if self.eat(&TokenKind::DotDot) {
+                            let e2 = self.parse_expr();
+                            pats.push(CasePattern::Range(e1, e2));
+                        } else {
+                            pats.push(CasePattern::Single(e1));
+                        }
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
                     }
-                    if !self.eat(&TokenKind::Comma) {
+                    self.eat(&TokenKind::Colon);
+                    if !self.eat(&TokenKind::CtCase) {
                         break;
                     }
                 }
-                self.eat(&TokenKind::Colon);
                 let mut stmts = Vec::new();
                 while !self.at_eof()
                     && !matches!(
@@ -1444,9 +1452,14 @@ impl Parser {
                         self.bump();
                     }
                 }
-                cases.push((pats, stmts));
+                if stmts.is_empty() && *self.peek_kind() == TokenKind::CtDefault {
+                    fallthrough_to_default.push(pats);
+                } else {
+                    cases.push((pats, stmts));
+                }
             } else if self.eat(&TokenKind::CtDefault) {
                 self.eat(&TokenKind::Colon);
+                let mut def_stmts = Vec::new();
                 while !self.at_eof()
                     && !matches!(
                         self.peek_kind(),
@@ -1454,11 +1467,15 @@ impl Parser {
                     )
                 {
                     let before = self.pos;
-                    default.push(self.parse_stmt());
+                    def_stmts.push(self.parse_stmt());
                     if self.pos == before {
                         self.bump();
                     }
                 }
+                for fpats in fallthrough_to_default.drain(..) {
+                    cases.push((fpats, def_stmts.clone()));
+                }
+                default.extend(def_stmts);
             } else {
                 self.bump();
             }

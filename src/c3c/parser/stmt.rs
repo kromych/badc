@@ -1402,7 +1402,7 @@ impl Parser {
         {
             let is_ct = matches!(
                 self.peek_kind(),
-                TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
+                TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
             let (raw, _) = self.expect_any_ident("variable name");
             let name = if is_ct { format!("${raw}") } else { raw };
@@ -1438,7 +1438,7 @@ impl Parser {
             }
             let is_ct = matches!(
                 self.peek_kind(),
-                TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
+                TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
             let (raw, _) = self.expect_any_ident("variable name");
             let name = if is_ct { format!("${raw}") } else { raw };

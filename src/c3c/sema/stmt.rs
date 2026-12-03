@@ -299,6 +299,26 @@ impl Analyzer {
                 }
             }
             StmtKind::Expr(e) => {
+                if let crate::c3c::ast::ExprKind::Call { callee, args, .. } = &e.kind
+                    && let crate::c3c::ast::ExprKind::Ident(ref cname) = callee.kind
+                    && cname == "$expand"
+                    && args.len() == 1
+                {
+                    if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
+                        && let Ok(src) = core::str::from_utf8(&bytes)
+                        && let Ok(parsed) = crate::c3c::parser::parse_stmts_snippet(src)
+                    {
+                        let checked = self.check_stmt_list(&parsed);
+                        return TypedStmt {
+                            kind: TypedStmtKind::Block(checked),
+                            span,
+                        };
+                    }
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span,
+                    };
+                }
                 if self.is_ct_mutation_expr(e) {
                     self.exec_ct_step(e);
                     return TypedStmt {
@@ -334,7 +354,7 @@ impl Analyzer {
                 let tbody = self.check_stmt(body);
                 let tcond = cond.as_ref().map(|c| {
                     let ce = self.check_expr(c, Some(TypeId::BOOL));
-                    self.coerce_expr(ce, TypeId::BOOL)
+                    self.coerce_to_bool(ce)
                 });
                 self.loop_stack.pop();
                 TypedStmt {
@@ -428,7 +448,7 @@ impl Analyzer {
             }
             StmtKind::Assert { cond, msg } => {
                 let ce = self.check_expr(cond, Some(TypeId::BOOL));
-                let ce = self.coerce_expr(ce, TypeId::BOOL);
+                let ce = self.coerce_to_bool(ce);
                 let text = msg
                     .as_ref()
                     .and_then(|e| self.eval_const_expr(e))
@@ -633,18 +653,42 @@ impl Analyzer {
     }
 
     fn check_local_var(&mut self, vd: &VarDecl) -> TypedStmt {
-        if vd.name.starts_with('$')
-            && !vd.is_static
-            && !vd.is_tlocal
-            && vd.ty.is_none()
-            && let Some(ref init_e) = vd.init
-            && let Some(val) = self.eval_const_expr(init_e)
-        {
-            self.ct_var_env.insert(vd.name.clone(), val);
-            return TypedStmt {
-                kind: TypedStmtKind::Nop,
-                span: vd.span,
-            };
+        if vd.name.starts_with('$') && !vd.is_static && !vd.is_tlocal {
+            let rest = &vd.name[1..];
+            // Compile-time type variable: `var $FunctionType = $Typeof(...);` or `var $Rep;`
+            if rest.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let tid = if let Some(ref init_e) = vd.init {
+                    match self.eval_const_expr(init_e) {
+                        Some(ConstVal::Typeid(raw)) => self
+                            .find_type_by_stable_id(raw)
+                            .unwrap_or_else(|| self.resolve_type_or_expr_type(init_e)),
+                        _ => self.resolve_type_or_expr_type(init_e),
+                    }
+                } else {
+                    TypeId::INT
+                };
+                self.ct_type_env.insert(String::from(rest), tid);
+                return TypedStmt {
+                    kind: TypedStmtKind::Nop,
+                    span: vd.span,
+                };
+            }
+            // Compile-time value variable: `var $x = ...;`, `typeid[] $types = {};`, `sz $i = 0;`
+            if let Some(ref init_e) = vd.init {
+                if let Some(val) = self.eval_const_expr(init_e) {
+                    self.ct_var_env.insert(vd.name.clone(), val);
+                    return TypedStmt {
+                        kind: TypedStmtKind::Nop,
+                        span: vd.span,
+                    };
+                }
+            } else {
+                self.ct_var_env.insert(vd.name.clone(), ConstVal::Int(0));
+                return TypedStmt {
+                    kind: TypedStmtKind::Nop,
+                    span: vd.span,
+                };
+            }
         }
         // Handle inferred-size array `int[*] a = { 1, 2, 3 };` and vector `int[<*>] v = { 1, 2 };`
         let resolved_ty = if let Some(ref te) = vd.ty {
@@ -870,7 +914,7 @@ impl Analyzer {
 
     fn check_contract_assert(&mut self, clause: &crate::c3c::ast::ContractClause) -> TypedStmt {
         let ce = self.check_expr(&clause.cond, Some(TypeId::BOOL));
-        let ce = self.coerce_expr(ce, TypeId::BOOL);
+        let ce = self.coerce_to_bool(ce);
         let msg = clause.msg.clone().unwrap_or_else(|| {
             String::from(if clause.is_ensure {
                 "@ensure contract failed"
@@ -1161,7 +1205,7 @@ impl Analyzer {
         let cond_expr = match cond {
             IfCond::Expr(e) => {
                 let ce = self.check_expr(e, Some(TypeId::BOOL));
-                self.coerce_expr(ce, TypeId::BOOL)
+                self.coerce_to_bool(ce)
             }
             IfCond::VarBind {
                 ty,
@@ -1185,7 +1229,7 @@ impl Analyzer {
                 };
                 let cond_val = if let Some(ex) = extra {
                     let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
-                    self.coerce_expr(ex_ce, TypeId::BOOL)
+                    self.coerce_to_bool(ex_ce)
                 } else {
                     self.coerce_expr(
                         TypedExpr {
@@ -1300,7 +1344,7 @@ impl Analyzer {
         let cond_expr = match cond {
             IfCond::Expr(e) => {
                 let ce = self.check_expr(e, Some(TypeId::BOOL));
-                self.coerce_expr(ce, TypeId::BOOL)
+                self.coerce_to_bool(ce)
             }
             IfCond::VarBind {
                 ty,
@@ -1324,7 +1368,7 @@ impl Analyzer {
                 };
                 let cond_val = if let Some(ex) = extra {
                     let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
-                    self.coerce_expr(ex_ce, TypeId::BOOL)
+                    self.coerce_to_bool(ex_ce)
                 } else {
                     self.coerce_expr(
                         TypedExpr {
@@ -1412,7 +1456,7 @@ impl Analyzer {
         let init_s = init.map(|s| self.check_stmt(s));
         let cond_e = cond.map(|c| {
             let ce = self.check_expr(c, Some(TypeId::BOOL));
-            self.coerce_expr(ce, TypeId::BOOL)
+            self.coerce_to_bool(ce)
         });
         let step_e = step.map(|s| self.check_expr(s, None));
         let lid = self.alloc_label();
@@ -1999,7 +2043,7 @@ impl Analyzer {
         if let Some(sty) = scrut_ty {
             self.coerce_expr(checked, sty)
         } else {
-            self.coerce_expr(checked, TypeId::BOOL)
+            self.coerce_to_bool(checked)
         }
     }
 
@@ -2072,10 +2116,23 @@ impl Analyzer {
         None
     }
     fn is_ct_mutation_expr(&self, expr: &crate::c3c::ast::Expr) -> bool {
-        use crate::c3c::ast::{ExprKind, UnaryOp};
+        use crate::c3c::ast::{AssignOp, ExprKind, TypeExprKind, UnaryOp};
         match &expr.kind {
-            ExprKind::Assign { lhs, .. } => {
-                matches!(&lhs.kind, ExprKind::Ident(n) if self.ct_var_env.contains_key(n))
+            ExprKind::Assign { op, lhs, .. } => {
+                if matches!(&lhs.kind, ExprKind::Ident(n) if n.starts_with('$')) {
+                    return true;
+                }
+                *op == AssignOp::Assign
+                    && matches!(
+                        &lhs.kind,
+                        ExprKind::TypeProp { ty, prop }
+                            if prop == "typeid"
+                                && matches!(
+                                    &ty.kind,
+                                    TypeExprKind::Named { path, generic_args }
+                                        if generic_args.is_empty() && path.len() == 1
+                                )
+                    )
             }
             ExprKind::Unary { op, expr: sub } => {
                 matches!(

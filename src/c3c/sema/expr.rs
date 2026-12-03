@@ -72,9 +72,13 @@ impl Analyzer {
                         span,
                     }
                 } else {
+                    let sty = expected
+                        .filter(|&t| self.types.unwrap_distinct(t) == TypeId::STRING)
+                        .or_else(|| self.lookup_type_in_scope("String"))
+                        .unwrap_or(TypeId::STRING);
                     TypedExpr {
                         kind: TypedExprKind::StringLit(bytes.clone()),
-                        ty: TypeId::STRING,
+                        ty: sty,
                         span,
                     }
                 }
@@ -114,7 +118,7 @@ impl Analyzer {
                 else_expr,
             } => {
                 let c = self.check_expr(cond, Some(TypeId::BOOL));
-                let c = self.coerce_expr(c, TypeId::BOOL);
+                let c = self.coerce_to_bool(c);
                 let t = self.check_expr(then_expr, expected);
                 let e = self.check_expr(else_expr, expected.or(Some(t.ty)));
                 let res_ty = expected.unwrap_or_else(|| self.common_arith_type(t.ty, e.ty));
@@ -905,6 +909,21 @@ impl Analyzer {
                 span,
             };
         }
+        // In canonical C3, when the expected type is an enum (or optional enum), an unqualified
+        // enum variant name resolves against that enum BEFORE module constants (e.g. `ZERO` for
+        // `AllocInitType`, `POSIX` for `PathEnv`).
+        if let Some(et_raw) = expected {
+            let et = self.types.unwrap_optional(et_raw);
+            if let TypeKind::Enum(ref el) = self.types.get(et).kind
+                && let Some(v) = el.variants.iter().find(|v| v.name == name)
+            {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(v.value)),
+                    ty: et,
+                    span,
+                };
+            }
+        }
         if let Some((owner, (ty, cv))) = self.lookup_const_in_scope_with_mod(name) {
             self.check_visibility(&owner, name, span);
             if let ConstVal::String(bytes) = cv {
@@ -1295,7 +1314,7 @@ impl Analyzer {
                 }
             }
             UnaryOp::LogNot => {
-                let e = self.coerce_expr(e, TypeId::BOOL);
+                let e = self.coerce_to_bool(e);
                 TypedExpr {
                     kind: TypedExprKind::Unary {
                         op: TypedUnaryOp::LogNot,
@@ -1345,7 +1364,7 @@ impl Analyzer {
                 };
             }
             let r = self.check_expr(rhs, Some(TypeId::BOOL));
-            return self.coerce_expr(r, TypeId::BOOL);
+            return self.coerce_to_bool(r);
         }
         if op == BinaryOp::CtConcat {
             if let (Some(lv), Some(rv)) = (self.eval_const_expr(lhs), self.eval_const_expr(rhs)) {
@@ -1385,8 +1404,8 @@ impl Analyzer {
             if self.types.is_optional(l.ty) || self.types.is_optional(r.ty) {
                 return self.lift_logical_opt(op, l, r, span);
             }
-            let l = self.coerce_expr(l, TypeId::BOOL);
-            let r = self.coerce_expr(r, TypeId::BOOL);
+            let l = self.coerce_to_bool(l);
+            let r = self.coerce_to_bool(r);
             return TypedExpr {
                 kind: TypedExprKind::Binary {
                     op,
@@ -1479,7 +1498,7 @@ impl Analyzer {
                 span,
             }
         } else {
-            let rb = self.coerce_expr(r, TypeId::BOOL);
+            let rb = self.coerce_to_bool(r);
             TypedStmt {
                 kind: TypedStmtKind::Expr(TypedExpr {
                     kind: TypedExprKind::Assign {
@@ -1562,7 +1581,7 @@ impl Analyzer {
                 span,
             }
         } else {
-            let l_bool = self.coerce_expr(l, TypeId::BOOL);
+            let l_bool = self.coerce_to_bool(l);
             let (then_b, else_b) = if is_and {
                 (eval_r_stmt, short_stmt)
             } else {
@@ -2149,8 +2168,29 @@ impl Analyzer {
             };
         }
 
-        // Builtin `bitcast(expr, TargetType)` and `unreachable()` when not shadowed by a local.
+        // Builtin `bitcast(expr, TargetType)`, `$reflect(expr)`, `$expand(str)`, and `unreachable()`.
         if let ExprKind::Ident(s) = &callee.kind {
+            if s == "$reflect" && args.len() == 1 {
+                let tid = self.resolve_type_or_expr_type(&args[0].value);
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
+                    ty: TypeId::TYPEID,
+                    span,
+                };
+            }
+            if s == "$expand" && args.len() == 1 {
+                if let Some(ConstVal::String(bytes)) = self.eval_const_expr(&args[0].value)
+                    && let Ok(src) = core::str::from_utf8(&bytes)
+                    && let Ok(parsed) = crate::c3c::parser::parse_expr_snippet(src)
+                {
+                    return self.check_expr(&parsed, expected);
+                }
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: expected.unwrap_or(TypeId::VOID),
+                    span,
+                };
+            }
             if s == "bitcast" && args.len() == 2 && self.lookup_scope(s).is_none() {
                 let target_ty = self.resolve_type_or_expr_type(&args[1].value);
                 let src = self.check_expr(&args[0].value, None);
@@ -2182,38 +2222,42 @@ impl Analyzer {
             return self.check_method_call(base, name, args, trailing_body, expected, span);
         }
 
-        // Macro call (unqualified, qualified, or generic)
-        if let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, span) {
-            self.check_visibility(&mmod, &mdecl.name, span);
-            let munit = self
-                .macro_units
-                .get(&(mmod.clone(), mdecl.name.clone()))
-                .copied()
-                .unwrap_or(self.cur_unit_idx);
-            let switch_mod = self.generic_inst_mods.contains(&mmod);
-            let saved_mod = if switch_mod {
-                Some(core::mem::replace(&mut self.cur_mod, mmod.clone()))
-            } else {
-                None
-            };
-            let res = self.expand_macro_call(
-                (&mmod, munit),
-                &mdecl,
-                None,
+        // Type-qualified static method call: `NativeMutex::lock(&self.mtx)` or `String::to_long(s)`
+        if let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && prop != "from_ordinal"
+        {
+            let rty = self.resolve_type(ty);
+            if let Some(res) = self.try_check_type_qualified_method_call(
+                rty,
+                prop,
                 args,
                 trailing_body,
                 expected,
                 span,
-            );
-            if let Some(prev) = saved_mod {
-                self.cur_mod = prev;
+            ) {
+                return res;
             }
-            return res;
+        }
+
+        // Macro call vs function call: prefer an accessible macro first; never let an inaccessible
+        // `@local`/`@private` macro from another module shadow an accessible function of the same name.
+        let mac_cand = self.resolve_macro_callee(callee, span);
+        if let Some((ref mmod, ref mdecl)) = mac_cand
+            && self.is_item_accessible(mmod, &mdecl.name)
+        {
+            let (mmod, mdecl) = mac_cand.unwrap();
+            return self.invoke_resolved_macro(&mmod, &mdecl, args, trailing_body, expected, span);
         }
 
         // Direct or qualified function call
         if let Some(fid) = self.resolve_fn_callee(callee, span) {
             return self.build_direct_call(fid, None, args, span);
+        }
+
+        // Fallback to inaccessible macro so visibility diagnostic is still reported.
+        if let Some((mmod, mdecl)) = mac_cand {
+            self.check_visibility(&mmod, &mdecl.name, span);
+            return self.invoke_resolved_macro(&mmod, &mdecl, args, trailing_body, expected, span);
         }
 
         // Indirect function-pointer call (including optional `FnPtr?` call lifting)
@@ -2240,6 +2284,125 @@ impl Analyzer {
         }
     }
 
+    fn invoke_resolved_macro(
+        &mut self,
+        mmod: &str,
+        mdecl: &MacroDecl,
+        args: &[CallArg],
+        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> TypedExpr {
+        let munit = if mmod == self.cur_mod
+            && self.modules.get(mmod).is_some_and(|m| {
+                m.local_macros
+                    .contains_key(&(self.eff_unit_idx(), mdecl.name.clone()))
+            }) {
+            self.eff_unit_idx()
+        } else {
+            self.macro_units
+                .get(&(String::from(mmod), mdecl.name.clone()))
+                .copied()
+                .unwrap_or(self.cur_unit_idx)
+        };
+        let switch_mod = self.generic_inst_mods.contains(mmod);
+        let saved_mod = if switch_mod {
+            Some(core::mem::replace(&mut self.cur_mod, String::from(mmod)))
+        } else {
+            None
+        };
+        let res = self.expand_macro_call(
+            (mmod, munit),
+            mdecl,
+            None,
+            args,
+            trailing_body,
+            expected,
+            span,
+        );
+        if let Some(prev) = saved_mod {
+            self.cur_mod = prev;
+        }
+        res
+    }
+
+    fn try_check_type_qualified_method_call(
+        &mut self,
+        rty: TypeId,
+        method_name: &str,
+        args: &[CallArg],
+        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let mut candidates = alloc::vec![rty];
+        let unw = self.types.unwrap_distinct(rty);
+        if unw != rty {
+            candidates.push(unw);
+        }
+        let base_len = candidates.len();
+        for i in 0..base_len {
+            match self.types.get(candidates[i]).kind {
+                TypeKind::Vector { elem, len } if len > 0 => {
+                    let w = self.types.make_vector(elem, 0);
+                    if !candidates.contains(&w) {
+                        candidates.push(w);
+                    }
+                }
+                TypeKind::Array { elem, len } if len > 0 => {
+                    let w = self.types.make_array(elem, 0);
+                    if !candidates.contains(&w) {
+                        candidates.push(w);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (_, anc) in self.types.inline_ancestors(rty) {
+            if !candidates.contains(&anc) {
+                candidates.push(anc);
+            }
+        }
+        for &cty in &candidates {
+            if let Some((mmod, munit, mdecl)) = self
+                .macro_methods
+                .get(&(cty, String::from(method_name)))
+                .cloned()
+            {
+                self.check_method_visibility(cty, method_name, span);
+                let (recv, rest) = if let Some(first) = args.first() {
+                    (Some(self.check_expr(&first.value, None)), &args[1..])
+                } else {
+                    (None, args)
+                };
+                let saved = core::mem::replace(&mut self.cur_mod, mmod.clone());
+                let res = self.expand_macro_call(
+                    (&mmod, munit),
+                    &mdecl,
+                    recv,
+                    rest,
+                    trailing_body,
+                    expected,
+                    span,
+                );
+                self.cur_mod = saved;
+                return Some(res);
+            }
+        }
+        for &cty in &candidates {
+            if let Some(&fid) = self.methods.get(&(cty, String::from(method_name))) {
+                self.check_method_visibility(cty, method_name, span);
+                let (recv, rest) = if let Some(first) = args.first() {
+                    (Some(self.check_expr(&first.value, None)), &args[1..])
+                } else {
+                    (None, args)
+                };
+                return Some(self.build_direct_call(fid, recv, rest, span));
+            }
+        }
+        None
+    }
+
     fn check_method_call(
         &mut self,
         base: &Expr,
@@ -2250,6 +2413,30 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let recv = self.check_expr(base, None);
+        if self.types.is_optional(recv.ty) {
+            return self.lift_one_opt(recv, span, |this, inner| {
+                this.check_method_call_on_recv(
+                    inner,
+                    method_name,
+                    args,
+                    trailing_body,
+                    expected,
+                    span,
+                )
+            });
+        }
+        self.check_method_call_on_recv(recv, method_name, args, trailing_body, expected, span)
+    }
+
+    fn check_method_call_on_recv(
+        &mut self,
+        recv: TypedExpr,
+        method_name: &str,
+        args: &[CallArg],
+        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        expected: Option<TypeId>,
+        span: Span,
+    ) -> TypedExpr {
         let rty = recv.ty;
         let deref_ty = self.types.ptr_elem(rty);
 
@@ -2513,13 +2700,19 @@ impl Analyzer {
         if let Some(recv) = receiver
             && let Some(first_param) = sig.params.first()
         {
-            let adapted = if self.types.is_ptr(first_param.ty) && !self.types.is_ptr(recv.ty) {
+            let adapted = if recv.ty == first_param.ty {
+                recv
+            } else if self.types.ptr_elem(first_param.ty) == Some(recv.ty)
+                || (self.types.is_ptr(first_param.ty) && !self.types.is_ptr(recv.ty))
+            {
                 TypedExpr {
                     kind: TypedExprKind::AddrOf(Box::new(recv)),
                     ty: first_param.ty,
                     span,
                 }
-            } else if !self.types.is_ptr(first_param.ty) && self.types.is_ptr(recv.ty) {
+            } else if self.types.ptr_elem(recv.ty) == Some(first_param.ty)
+                || (!self.types.is_ptr(first_param.ty) && self.types.is_ptr(recv.ty))
+            {
                 TypedExpr {
                     kind: TypedExprKind::Deref(Box::new(recv)),
                     ty: first_param.ty,
@@ -3436,6 +3629,26 @@ impl Analyzer {
     }
 
     fn check_field(&mut self, base: &Expr, name: &str, span: Span) -> TypedExpr {
+        if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
+            let n = self
+                .macro_va_frames
+                .last()
+                .map(|(v, _)| v.len() as u128)
+                .unwrap_or(0);
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Uint(n)),
+                ty: TypeId::USZ,
+                span,
+            };
+        }
+        if let ExprKind::Call { callee, args, .. } = &base.kind
+            && let ExprKind::Ident(ref cname) = callee.kind
+            && cname == "$reflect"
+            && args.len() == 1
+            && let Some(cv) = self.eval_reflect_prop(&args[0].value, name)
+        {
+            return self.typed_expr_from_const_val(cv, span);
+        }
         let obj = self.check_expr(base, None);
         if self.types.is_optional(obj.ty) {
             return self.lift_one_opt(obj, span, |this, inner| {
@@ -3443,6 +3656,37 @@ impl Analyzer {
             });
         }
         self.check_field_typed(obj, name, span)
+    }
+
+    fn typed_expr_from_const_val(&mut self, cv: ConstVal, span: Span) -> TypedExpr {
+        match cv {
+            ConstVal::String(b) => {
+                let sty = self
+                    .lookup_type_in_scope("String")
+                    .unwrap_or(TypeId::STRING);
+                TypedExpr {
+                    kind: TypedExprKind::StringLit(b),
+                    ty: sty,
+                    span,
+                }
+            }
+            ConstVal::Bytes(b) => {
+                let ty = self.types.make_array(TypeId::CHAR, b.len() as u64);
+                TypedExpr {
+                    kind: TypedExprKind::BytesLit(b),
+                    ty,
+                    span,
+                }
+            }
+            other => {
+                let ty = self.const_default_type(&other);
+                TypedExpr {
+                    kind: TypedExprKind::Const(other),
+                    ty,
+                    span,
+                }
+            }
+        }
     }
 
     fn check_field_typed(&mut self, mut obj: TypedExpr, name: &str, span: Span) -> TypedExpr {
@@ -3520,7 +3764,7 @@ impl Analyzer {
                 span,
             };
         }
-        // `any` / `interface` `.ptr` and `.type`
+        // `any` / `interface` `.ptr`, `.type`, and optional interface method presence checks.
         if oty == TypeId::ANY || self.types.is_interface(oty) {
             if name == "ptr" {
                 return TypedExpr {
@@ -3535,6 +3779,77 @@ impl Analyzer {
                     ty: TypeId::TYPEID,
                     span,
                 };
+            }
+            if let Some(il) = self.types.interface_layout(oty)
+                && let Some(m) = il.methods.iter().find(|m| m.name == name)
+            {
+                let mut params = alloc::vec![TypeId::VOID_PTR];
+                params.extend_from_slice(&m.params);
+                let fpty = self.types.make_fn_ptr(m.ret, params, false);
+                return TypedExpr {
+                    kind: TypedExprKind::AnyPtr(Box::new(obj)),
+                    ty: fpty,
+                    span,
+                };
+            }
+        }
+        // `typeid` compile-time & runtime metadata properties (`.kind`, `.size`, `.sizeof`, `.inner`, `.len`, `.names`).
+        if self.types.unwrap_distinct(oty) == TypeId::TYPEID {
+            if let TypedExprKind::Const(ConstVal::Typeid(raw)) = obj.kind
+                && let Some(tid) = self.find_type_by_stable_id(raw)
+                && let Some(cv) = self.eval_type_prop_const(tid, name)
+            {
+                return self.typed_expr_from_const_val(cv, span);
+            }
+            match name {
+                "kind" => {
+                    let tk_ty = self
+                        .lookup_type_qualified_with_mod("std::core::types", "TypeKind")
+                        .map(|(_, t)| t)
+                        .unwrap_or(TypeId::INT);
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: tk_ty,
+                        span,
+                    };
+                }
+                "size" | "sizeof" | "alignment" | "alignof" | "len" => {
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                        ty: TypeId::USZ,
+                        span,
+                    };
+                }
+                "inner" | "parentof" => {
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Typeid(0)),
+                        ty: TypeId::TYPEID,
+                        span,
+                    };
+                }
+                "names" => {
+                    let sty = self
+                        .lookup_type_in_scope("String")
+                        .unwrap_or(TypeId::STRING);
+                    let sl = self.types.make_slice(sty);
+                    return TypedExpr {
+                        kind: TypedExprKind::SliceMake {
+                            ptr: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Null),
+                                ty: self.types.make_ptr(sty),
+                                span,
+                            }),
+                            len: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                                ty: TypeId::USZ,
+                                span,
+                            }),
+                        },
+                        ty: sl,
+                        span,
+                    };
+                }
+                _ => {}
             }
         }
         // User `@operator(len)` via `.len`
@@ -4881,7 +5196,11 @@ impl Analyzer {
         match &callee.kind {
             ExprKind::Ident(name) => {
                 let mut fallback: Option<(String, MacroDecl)> = None;
+                let eff_unit = self.eff_unit_idx();
                 if let Some(m) = self.modules.get(&self.cur_mod) {
+                    if let Some(mac) = m.local_macros.get(&(eff_unit, name.clone())) {
+                        return Some((self.cur_mod.clone(), mac.clone()));
+                    }
                     if let Some(mac) = m.macros.get(name) {
                         if self.is_item_accessible(&self.cur_mod, name) {
                             return Some((self.cur_mod.clone(), mac.clone()));
@@ -5028,7 +5347,11 @@ impl Analyzer {
 
     pub(crate) fn lookup_fn_in_scope_with_mod(&self, name: &str) -> Option<(String, FnId)> {
         let mut fallback: Option<(String, FnId)> = None;
+        let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
+            if let Some(&fid) = m.local_fns.get(&(eff_unit, String::from(name))) {
+                return Some((self.cur_mod.clone(), fid));
+            }
             if let Some(&fid) = m.fns.get(name) {
                 if self.is_item_accessible(&self.cur_mod, name) {
                     return Some((self.cur_mod.clone(), fid));
@@ -5124,20 +5447,60 @@ impl Analyzer {
 
     pub(crate) fn lookup_global_in_scope_with_mod(&self, name: &str) -> Option<(String, GlobalId)> {
         let mut fallback: Option<(String, GlobalId)> = None;
+        let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
+            if let Some(&gid) = m.local_globals.get(&(eff_unit, String::from(name))) {
+                return Some((self.cur_mod.clone(), gid));
+            }
             if let Some(&gid) = m.globals.get(name) {
                 if self.is_item_accessible(&self.cur_mod, name) {
                     return Some((self.cur_mod.clone(), gid));
                 }
                 fallback = Some((self.cur_mod.clone(), gid));
             }
-            for imp in &m.imports {
-                if let Some(&gid) = self.modules.get(imp).and_then(|im| im.globals.get(name)) {
-                    if self.is_item_accessible(imp, name) {
-                        return Some((imp.clone(), gid));
+            if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
+                && alias_gargs.is_empty()
+            {
+                if alias_path.len() == 1 {
+                    if alias_path[0] != name
+                        && let Some(res) = self.lookup_global_in_scope_with_mod(&alias_path[0])
+                    {
+                        return Some(res);
                     }
-                    if fallback.is_none() {
-                        fallback = Some((imp.clone(), gid));
+                } else {
+                    let p = alias_path[..alias_path.len() - 1].join("::");
+                    if let Some(res) =
+                        self.lookup_global_qualified_with_mod(&p, alias_path.last().unwrap())
+                    {
+                        return Some(res);
+                    }
+                }
+            }
+            for imp in &m.imports {
+                if let Some(im) = self.modules.get(imp) {
+                    if let Some(&gid) = im.globals.get(name) {
+                        if self.is_item_accessible(imp, name) {
+                            return Some((imp.clone(), gid));
+                        }
+                        if fallback.is_none() {
+                            fallback = Some((imp.clone(), gid));
+                        }
+                    } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
+                        && alias_gargs.is_empty()
+                        && self.is_item_accessible(imp, name)
+                    {
+                        if alias_path.len() == 1 {
+                            if let Some(&gid) = im.globals.get(&alias_path[0]) {
+                                return Some((imp.clone(), gid));
+                            }
+                        } else {
+                            let p = alias_path[..alias_path.len() - 1].join("::");
+                            if let Some(res) = self
+                                .lookup_global_qualified_with_mod(&p, alias_path.last().unwrap())
+                            {
+                                return Some(res);
+                            }
+                        }
                     }
                 }
             }
@@ -5150,15 +5513,34 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<(String, GlobalId)> {
-        if let Some(&gid) = self.modules.get(prefix).and_then(|m| m.globals.get(name)) {
-            return Some((String::from(prefix), gid));
+        if let Some(m) = self.modules.get(prefix) {
+            if let Some(&gid) = m.globals.get(name) {
+                return Some((String::from(prefix), gid));
+            }
+            if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
+                && alias_gargs.is_empty()
+            {
+                if alias_path.len() == 1 {
+                    if let Some(&gid) = m.globals.get(&alias_path[0]) {
+                        return Some((String::from(prefix), gid));
+                    }
+                } else {
+                    let p = alias_path[..alias_path.len() - 1].join("::");
+                    if let Some(res) =
+                        self.lookup_global_qualified_with_mod(&p, alias_path.last().unwrap())
+                    {
+                        return Some(res);
+                    }
+                }
+            }
         }
         let suffix = format!("::{prefix}");
         let mut fallback: Option<(String, GlobalId)> = None;
         if let Some(cur) = self.modules.get(&self.cur_mod) {
             for imp in &cur.imports {
                 if imp.ends_with(&suffix)
-                    && let Some(&gid) = self.modules.get(imp).and_then(|m| m.globals.get(name))
+                    && let Some(m) = self.modules.get(imp)
+                    && let Some(&gid) = m.globals.get(name)
                 {
                     if self.is_item_accessible(imp, name) {
                         return Some((imp.clone(), gid));

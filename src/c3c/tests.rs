@@ -2659,3 +2659,79 @@ fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn canonical_constinit_reflect_expand_opt_methods_and_global_aliases() {
+    let src = r#"
+    module lib;
+    typedef Handle @constinit = void*;
+    typedef MyStr @constinit = inline char[];
+    typedef MyZStr @constinit = inline char*;
+    enum Mode { ZERO, ONE }
+    const int ZERO = 999;
+
+    int backing_counter = 10;
+    alias counter_alias = backing_counter;
+
+    struct Counter { int n; }
+    fn int Counter.add(&self, int d) => self.n + d;
+    fn int? maybe_counter(bool ok, Counter* c) => ok ? c.n : 0;
+
+    fn int take_mode(Mode m) => m == Mode.ZERO ? 5 : 0;
+    fn bool has_ptr(void* p) => p != null;
+
+    macro int use_reflect_and_expand(x) {
+        var $sz = $reflect(x).size;
+        var $Ty;
+        $Ty = int;
+        $expand("int expanded_val = ($Ty)$sz + 1;");
+        return expanded_val;
+    }
+
+    module app;
+    import lib;
+    excuse MISSING;
+
+    fn Counter*? get_counter(Counter* c, bool ok) {
+        if (!ok) return MISSING~;
+        return c;
+    }
+
+    fn int main() {
+        // 1. `@constinit` typedefs & explicit-to-bool on non-inline distinct pointer
+        Handle h = null;
+        if (h) return 1;
+        int dummy = 7;
+        Handle h2 = (Handle)&dummy;
+        if (!h2) return 2;
+
+        // 2. `MyStr`/`MyZStr` string literals & `Slice -> void*`
+        MyStr s = "hello";
+        MyZStr z = "world";
+        if (!has_ptr(s) || !z) return 3;
+
+        // 3. Expected enum variant `ZERO` beats module `const int ZERO = 999`
+        if (take_mode(ZERO) != 5) return 4;
+
+        // 4. Global path alias (`counter_alias` -> `backing_counter`)
+        counter_alias += 5;
+        if (backing_counter != 15) return 5;
+
+        // 5. Type-qualified static method call (`Counter::add(&c, 7)`)
+        Counter c = { 20 };
+        if (Counter::add(&c, 7) != 27) return 6;
+
+        // 6. Optional method call lifting (`get_counter(&c, true).add(3)`)
+        int? lifted_ok = get_counter(&c, true).add(3);
+        int? lifted_err = get_counter(&c, false).add(3);
+        if ((lifted_ok ?? 0) != 23 || !catch(lifted_err)) return 7;
+
+        // 7. `$reflect(x).size`, CT type var `$Ty = int;`, and `$expand(...)`
+        if (use_reflect_and_expand(c) != 5) return 8;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

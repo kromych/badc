@@ -53,6 +53,7 @@ pub enum ConstVal {
     Null,
     Fault(u32),
     Typeid(u64),
+    List(Vec<ConstVal>),
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +154,7 @@ pub enum TypeKind {
         name: String,
         inner: TypeId,
         is_inline: bool,
+        is_constinit: bool,
     },
     Optional(TypeId),
     FnPtr {
@@ -515,7 +517,13 @@ impl TypeTable {
         }
     }
 
-    pub fn finish_distinct(&mut self, id: TypeId, inner: TypeId, is_inline: bool) {
+    pub fn finish_distinct(
+        &mut self,
+        id: TypeId,
+        inner: TypeId,
+        is_inline: bool,
+        is_constinit: bool,
+    ) {
         let size = self.size_of(inner);
         let align = self.align_of(inner);
         let name = match &self.entries[id.index()].kind {
@@ -527,6 +535,7 @@ impl TypeTable {
                 name,
                 inner,
                 is_inline,
+                is_constinit,
             },
             size,
             align,
@@ -574,9 +583,20 @@ impl TypeTable {
                 name,
                 inner,
                 is_inline,
+                is_constinit: false,
             },
             size,
             align,
+        )
+    }
+
+    pub fn is_constinit_distinct(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(id).kind,
+            TypeKind::Distinct {
+                is_constinit: true,
+                ..
+            }
         )
     }
 

@@ -777,6 +777,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             ConstVal::Bool(b) => self.b.imm(i64::from(*b)),
             ConstVal::Null => self.b.imm(0),
             ConstVal::Typeid(id) => self.b.imm(*id as i64),
+            ConstVal::List(_) => self.b.imm(0),
             ConstVal::Fault(fid) => {
                 if *fid == 0 {
                     self.b.imm(0)
@@ -1308,6 +1309,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     fn emit_cast(&mut self, sub: &TypedExpr, from: TypeId, to: TypeId) -> ValueId {
         let uf_raw = self.m.typed.types.underlying_repr(from);
         let ut_raw = self.m.typed.types.underlying_repr(to);
+        if self.m.typed.types.is_ptr(ut_raw)
+            && (self.m.typed.types.is_slice(uf_raw)
+                || uf_raw == TypeId::ANY
+                || self.m.typed.types.is_interface(uf_raw))
+        {
+            let addr = self.emit_aggregate_addr(sub);
+            return self.b.load(addr, LoadKind::I64);
+        }
         if self.m.typed.types.is_bool(ut_raw) {
             if self.m.typed.types.is_slice(uf_raw) {
                 let addr = self.emit_aggregate_addr(sub);

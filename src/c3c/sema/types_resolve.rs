@@ -356,7 +356,11 @@ impl Analyzer {
 
     pub(crate) fn lookup_type_in_scope_with_mod(&self, name: &str) -> Option<(String, TypeId)> {
         let mut fallback: Option<(String, TypeId)> = None;
+        let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
+            if let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name))) {
+                return Some((self.cur_mod.clone(), tid));
+            }
             if let Some(&tid) = m.types.get(name) {
                 if self.is_item_accessible(&self.cur_mod, name) {
                     return Some((self.cur_mod.clone(), tid));
@@ -862,6 +866,41 @@ impl Analyzer {
             };
         }
 
+        // String literal -> ZString / char* / void* or `typedef String = inline char[]`.
+        if let TypedExprKind::StringLit(ref bytes) = expr.kind {
+            if self.types.is_ptr(target_ty) {
+                return TypedExpr {
+                    kind: TypedExprKind::CStringLit(bytes.clone()),
+                    ty: target_ty,
+                    span,
+                };
+            }
+            if self.types.unwrap_distinct(target_ty) == TypeId::STRING {
+                return TypedExpr {
+                    kind: TypedExprKind::StringLit(bytes.clone()),
+                    ty: target_ty,
+                    span,
+                };
+            }
+        }
+
+        // `@constinit` typedef accepts constant expressions convertible to its underlying type.
+        if self.types.is_constinit_distinct(target_ty) && is_const_typed_expr(&expr) {
+            let inner = self.types.unwrap_distinct(target_ty);
+            if expr.ty == inner || self.can_implicitly_convert(expr.ty, inner) {
+                let from = expr.ty;
+                return TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(expr),
+                        from,
+                        to: target_ty,
+                    },
+                    ty: target_ty,
+                    span,
+                };
+            }
+        }
+
         // Reject implicit conversions across non-inline `distinct` boundaries or into any `distinct`.
         if self.types.is_non_inline_distinct(expr.ty)
             || matches!(self.types.get(target_ty).kind, TypeKind::Distinct { .. })
@@ -894,17 +933,6 @@ impl Analyzer {
                         span,
                     }),
                 },
-                ty: target_ty,
-                span,
-            };
-        }
-
-        // String literal -> ZString / char* / void*
-        if self.types.is_ptr(target_ty)
-            && let TypedExprKind::StringLit(bytes) = expr.kind
-        {
-            return TypedExpr {
-                kind: TypedExprKind::CStringLit(bytes),
                 ty: target_ty,
                 span,
             };
@@ -1140,6 +1168,46 @@ impl Analyzer {
         expr
     }
 
+    /// Canonical C3 boolean condition conversion (`if`, `while`, `for`, `?:`, `!`, `&&`, `||`).
+    /// Uses explicit-to-bool semantics so distinct typedefs over pointers/scalars (e.g. `ObjId`)
+    /// work directly in conditions, matching canonical `c3c`'s `cast_explicit(cond, type_bool)`.
+    pub(crate) fn coerce_to_bool(&mut self, expr: TypedExpr) -> TypedExpr {
+        if expr.ty == TypeId::BOOL {
+            return expr;
+        }
+        let span = expr.span;
+        let from = expr.ty;
+        let u = self.types.unwrap_distinct(from);
+        if !self.types.is_optional(u)
+            && (self.types.is_bool(u)
+                || self.types.is_int(u)
+                || self.types.is_float(u)
+                || self.types.is_ptr(u)
+                || self.types.is_slice(u)
+                || u == TypeId::ANY
+                || self.types.is_interface(u)
+                || matches!(
+                    self.types.get(u).kind,
+                    TypeKind::Enum(_)
+                        | TypeKind::Bitstruct(_)
+                        | TypeKind::Fault
+                        | TypeKind::Typeid
+                        | TypeKind::FnPtr { .. }
+                ))
+        {
+            return TypedExpr {
+                kind: TypedExprKind::Cast {
+                    expr: Box::new(expr),
+                    from,
+                    to: TypeId::BOOL,
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+        }
+        self.coerce_expr(expr, TypeId::BOOL)
+    }
+
     pub(crate) fn can_implicitly_convert(&self, from: TypeId, to: TypeId) -> bool {
         if from == to {
             return true;
@@ -1216,6 +1284,16 @@ impl Analyzer {
         {
             return true;
         }
+        // Canonical C3: `T[] -> void*`, `T[] -> T*`, `any -> void*`, `Interface -> void*`.
+        if let Some(se) = self.types.slice_elem(uf)
+            && let Some(pe) = self.types.ptr_elem(ut)
+            && (pe == TypeId::VOID || pe == se || self.types.unwrap_inline_distinct(se) == pe)
+        {
+            return true;
+        }
+        if (uf == TypeId::ANY || self.types.is_interface(uf)) && ut == TypeId::VOID_PTR {
+            return true;
+        }
         if let TypeKind::FnPtr {
             ret: r1,
             params: p1,
@@ -1240,5 +1318,18 @@ impl Analyzer {
             return true;
         }
         uf == TypeId::VOID_PTR && matches!(self.types.get(ut).kind, TypeKind::FnPtr { .. })
+    }
+}
+
+fn is_const_typed_expr(e: &TypedExpr) -> bool {
+    match &e.kind {
+        TypedExprKind::Const(_)
+        | TypedExprKind::StringLit(_)
+        | TypedExprKind::CStringLit(_)
+        | TypedExprKind::BytesLit(_)
+        | TypedExprKind::FnRef(_) => true,
+        TypedExprKind::AddrOf(sub) => matches!(sub.kind, TypedExprKind::FnRef(_)),
+        TypedExprKind::Cast { expr, .. } => is_const_typed_expr(expr),
+        _ => false,
     }
 }

@@ -27,6 +27,37 @@ pub fn parse(source: &str) -> Result<ModuleFile, Vec<C3Error>> {
     }
 }
 
+/// Parse a C3 statement snippet produced by `$expand(...)`.
+pub(crate) fn parse_stmts_snippet(source: &str) -> Result<Vec<super::ast::Stmt>, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new(tokens);
+    let mut stmts = Vec::new();
+    while !parser.at_eof() {
+        let before = parser.pos;
+        stmts.push(parser.parse_stmt());
+        if parser.pos == before {
+            parser.bump();
+        }
+    }
+    if parser.errors.is_empty() {
+        Ok(stmts)
+    } else {
+        Err(parser.errors)
+    }
+}
+
+/// Parse a C3 expression snippet produced by `$expand(...)`.
+pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C3Error>> {
+    let tokens = lex(source)?;
+    let mut parser = Parser::new(tokens);
+    let expr = parser.parse_expr();
+    if parser.errors.is_empty() {
+        Ok(expr)
+    } else {
+        Err(parser.errors)
+    }
+}
+
 pub(crate) struct Parser {
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,

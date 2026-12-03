@@ -12,6 +12,22 @@ impl Analyzer {
     pub(crate) fn resolve_type_or_expr_type(&mut self, expr: &Expr) -> TypeId {
         match &expr.kind {
             ExprKind::TypeProp { ty, prop } if prop == "typeid" => self.resolve_type(ty),
+            ExprKind::CtVaarg(idx_e) => {
+                if let Some(idx) = self.eval_const_int(idx_e)
+                    && idx >= 0
+                    && let Some(frame) = self.macro_va_frames.pop()
+                {
+                    let res = frame
+                        .0
+                        .get(idx as usize)
+                        .cloned()
+                        .map(|arg| self.resolve_type_or_expr_type(&arg))
+                        .unwrap_or(TypeId::INT);
+                    self.macro_va_frames.push(frame);
+                    return res;
+                }
+                TypeId::INT
+            }
             ExprKind::Ident(name) => {
                 if let Some(&tid) = self
                     .ct_type_env
@@ -289,8 +305,89 @@ impl Analyzer {
                 let v = self.eval_const_expr(sub)?;
                 self.cast_const_val(v, target)
             }
+            ExprKind::InitList(elems) => {
+                if elems.iter().any(|el| el.designator.is_some()) {
+                    return None;
+                }
+                let mut vals = Vec::with_capacity(elems.len());
+                for el in elems {
+                    vals.push(self.eval_const_expr(&el.value)?);
+                }
+                Some(ConstVal::List(vals))
+            }
+            ExprKind::Index {
+                base,
+                index,
+                from_end,
+            } => {
+                let bv = self.eval_const_expr(base)?;
+                let idx = self.eval_const_int(index)?;
+                if idx < 0 {
+                    return None;
+                }
+                let idx = idx as usize;
+                match bv {
+                    ConstVal::List(items) => {
+                        let i = if *from_end {
+                            items.len().checked_sub(idx)?
+                        } else {
+                            idx
+                        };
+                        items.get(i).cloned()
+                    }
+                    ConstVal::String(b) | ConstVal::Bytes(b) => {
+                        let i = if *from_end {
+                            b.len().checked_sub(idx)?
+                        } else {
+                            idx
+                        };
+                        b.get(i).map(|&c| ConstVal::Uint(u128::from(c)))
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Field { base, name } => {
+                if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
+                    let n = self
+                        .macro_va_frames
+                        .last()
+                        .map(|(v, _)| v.len() as u128)
+                        .unwrap_or(0);
+                    return Some(ConstVal::Uint(n));
+                }
+                if let ExprKind::Call { callee, args, .. } = &base.kind
+                    && let ExprKind::Ident(ref cname) = callee.kind
+                    && cname == "$reflect"
+                    && args.len() == 1
+                {
+                    return self.eval_reflect_prop(&args[0].value, name);
+                }
+                if let Some(bv) = self.eval_const_expr(base) {
+                    match bv {
+                        ConstVal::Typeid(raw) => {
+                            let tid = self.find_type_by_stable_id(raw)?;
+                            return self.eval_type_prop_const(tid, name);
+                        }
+                        ConstVal::String(b) | ConstVal::Bytes(b) if name == "len" => {
+                            return Some(ConstVal::Uint(b.len() as u128));
+                        }
+                        ConstVal::List(v) if name == "len" => {
+                            return Some(ConstVal::Uint(v.len() as u128));
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            }
             ExprKind::BuiltinCall { name, args } => self.eval_builtin_const(name, args, expr.span),
             ExprKind::Call { callee, args, .. } => {
+                if let ExprKind::Ident(ref name) = callee.kind
+                    && name == "$reflect"
+                    && args.len() == 1
+                {
+                    let tid = self.resolve_type_or_expr_type(&args[0].value);
+                    return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                }
                 if let ExprKind::Ident(ref name) = callee.kind
                     && name == "bitcast"
                     && args.len() == 2
@@ -833,6 +930,17 @@ impl Analyzer {
                 }
             }
             ExprKind::Assign { op, lhs, rhs } => {
+                if *op == AssignOp::Assign
+                    && let ExprKind::TypeProp { ty, prop } = &lhs.kind
+                    && prop == "typeid"
+                    && let crate::c3c::ast::TypeExprKind::Named { path, generic_args } = &ty.kind
+                    && generic_args.is_empty()
+                    && path.len() == 1
+                {
+                    let tid = self.resolve_type_or_expr_type(rhs);
+                    self.ct_type_env.insert(path[0].clone(), tid);
+                    return;
+                }
                 if let ExprKind::Ident(name) = &lhs.kind
                     && let Some(rv) = self.eval_const_expr(rhs)
                 {
@@ -938,6 +1046,37 @@ impl Analyzer {
             ConstVal::Null => TypeId::VOID_PTR,
             ConstVal::Fault(_) => TypeId::FAULT,
             ConstVal::Typeid(_) => TypeId::TYPEID,
+            ConstVal::List(_) => TypeId::VOID_PTR,
+        }
+    }
+
+    pub(crate) fn eval_reflect_prop(&mut self, arg: &Expr, prop: &str) -> Option<ConstVal> {
+        match prop {
+            "is_const" => {
+                let err_mark = self.errors.len();
+                let ok = self.eval_const_expr(arg).is_some() && self.errors.len() == err_mark;
+                self.errors.truncate(err_mark);
+                Some(ConstVal::Bool(ok))
+            }
+            "is_optional" => {
+                let err_mark = self.errors.len();
+                let tid = self.resolve_type_or_expr_type(arg);
+                self.errors.truncate(err_mark);
+                Some(ConstVal::Bool(self.types.is_optional(tid)))
+            }
+            "qname" | "name" => {
+                let err_mark = self.errors.len();
+                let tid = self.resolve_type_or_expr_type(arg);
+                self.errors.truncate(err_mark);
+                self.eval_type_prop_const(tid, prop)
+            }
+            _ => {
+                let err_mark = self.errors.len();
+                let tid = self.resolve_type_or_expr_type(arg);
+                self.errors.truncate(err_mark);
+                let tid = self.types.unwrap_optional(tid);
+                self.eval_type_prop_const(tid, prop)
+            }
         }
     }
 
@@ -1212,20 +1351,60 @@ impl Analyzer {
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
         let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
+        let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
+            if let Some(v) = m.local_consts.get(&(eff_unit, String::from(name))) {
+                return Some((self.cur_mod.clone(), v.clone()));
+            }
             if let Some(v) = m.consts.get(name) {
                 if self.is_item_accessible(&self.cur_mod, name) {
                     return Some((self.cur_mod.clone(), v.clone()));
                 }
                 fallback = Some((self.cur_mod.clone(), v.clone()));
             }
-            for imp in &m.imports {
-                if let Some(v) = self.modules.get(imp).and_then(|im| im.consts.get(name)) {
-                    if self.is_item_accessible(imp, name) {
-                        return Some((imp.clone(), v.clone()));
+            if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
+                && alias_gargs.is_empty()
+            {
+                if alias_path.len() == 1 {
+                    if alias_path[0] != name
+                        && let Some(res) = self.lookup_const_in_scope_with_mod(&alias_path[0])
+                    {
+                        return Some(res);
                     }
-                    if fallback.is_none() {
-                        fallback = Some((imp.clone(), v.clone()));
+                } else {
+                    let p = alias_path[..alias_path.len() - 1].join("::");
+                    if let Some(res) =
+                        self.lookup_const_qualified_with_mod(&p, alias_path.last().unwrap())
+                    {
+                        return Some(res);
+                    }
+                }
+            }
+            for imp in &m.imports {
+                if let Some(im) = self.modules.get(imp) {
+                    if let Some(v) = im.consts.get(name) {
+                        if self.is_item_accessible(imp, name) {
+                            return Some((imp.clone(), v.clone()));
+                        }
+                        if fallback.is_none() {
+                            fallback = Some((imp.clone(), v.clone()));
+                        }
+                    } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
+                        && alias_gargs.is_empty()
+                        && self.is_item_accessible(imp, name)
+                    {
+                        if alias_path.len() == 1 {
+                            if let Some(v) = im.consts.get(&alias_path[0]) {
+                                return Some((imp.clone(), v.clone()));
+                            }
+                        } else {
+                            let p = alias_path[..alias_path.len() - 1].join("::");
+                            if let Some(res) =
+                                self.lookup_const_qualified_with_mod(&p, alias_path.last().unwrap())
+                            {
+                                return Some(res);
+                            }
+                        }
                     }
                 }
             }
@@ -1361,24 +1540,37 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
             _ => None,
         };
     }
+    if op == BinaryOp::CtConcat {
+        match (lv, rv) {
+            (ConstVal::List(mut a), ConstVal::List(b)) => {
+                a.extend(b);
+                return Some(ConstVal::List(a));
+            }
+            (ConstVal::List(mut a), other) => {
+                a.push(other);
+                return Some(ConstVal::List(a));
+            }
+            (other, ConstVal::List(mut b)) => {
+                b.insert(0, other);
+                return Some(ConstVal::List(b));
+            }
+            (ConstVal::String(mut a), ConstVal::String(b)) => {
+                a.extend_from_slice(&b);
+                return Some(ConstVal::String(a));
+            }
+            (ConstVal::Bytes(mut a), ConstVal::Bytes(b)) => {
+                a.extend_from_slice(&b);
+                return Some(ConstVal::Bytes(a));
+            }
+            _ => return None,
+        }
+    }
     if let (ConstVal::String(a), ConstVal::String(b)) = (&lv, &rv) {
         return match op {
-            BinaryOp::CtConcat => {
-                let mut out = a.clone();
-                out.extend_from_slice(b);
-                Some(ConstVal::String(out))
-            }
             BinaryOp::Eq => Some(ConstVal::Bool(a == b)),
             BinaryOp::Ne => Some(ConstVal::Bool(a != b)),
             _ => None,
         };
-    }
-    if let (ConstVal::Bytes(a), ConstVal::Bytes(b)) = (&lv, &rv)
-        && op == BinaryOp::CtConcat
-    {
-        let mut out = a.clone();
-        out.extend_from_slice(b);
-        return Some(ConstVal::Bytes(out));
     }
     if let (ConstVal::Fault(a), ConstVal::Fault(b)) = (&lv, &rv) {
         return match op {

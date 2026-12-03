@@ -1820,6 +1820,7 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                     (_, ConstVal::Null) => out.push_str("null"),
                     (_, ConstVal::Fault(f)) => out.push_str(&format!("fault({f})")),
                     (_, ConstVal::Typeid(t)) => out.push_str(&format!("typeid({t:#x})")),
+                    (_, ConstVal::List(items)) => out.push_str(&format!("[{} items]", items.len())),
                 }
             }
         } else {

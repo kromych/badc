@@ -128,6 +128,12 @@ pub(crate) struct ModuleScope {
     pub macros: BTreeMap<String, MacroDecl>,
     pub fn_aliases: BTreeMap<String, (Vec<String>, Vec<super::ast::GenericArg>)>,
     pub item_vis: BTreeMap<String, (Visibility, usize)>,
+    pub local_vis: BTreeSet<(usize, String)>,
+    pub local_types: BTreeMap<(usize, String), TypeId>,
+    pub local_consts: BTreeMap<(usize, String), (TypeId, ConstVal)>,
+    pub local_globals: BTreeMap<(usize, String), GlobalId>,
+    pub local_fns: BTreeMap<(usize, String), FnId>,
+    pub local_macros: BTreeMap<(usize, String), MacroDecl>,
 }
 
 impl ModuleScope {
@@ -144,6 +150,12 @@ impl ModuleScope {
             macros: BTreeMap::new(),
             fn_aliases: BTreeMap::new(),
             item_vis: BTreeMap::new(),
+            local_vis: BTreeSet::new(),
+            local_types: BTreeMap::new(),
+            local_consts: BTreeMap::new(),
+            local_globals: BTreeMap::new(),
+            local_fns: BTreeMap::new(),
+            local_macros: BTreeMap::new(),
         }
     }
 }
@@ -221,7 +233,7 @@ pub(crate) struct Analyzer {
     pub(crate) pending_aliases: Vec<(String, AliasDecl)>,
     pub(crate) pending_typedefs: Vec<(String, TypeId, TypedefDecl)>,
     pub(crate) pending_bitstructs: Vec<(String, TypeId, BitstructDecl)>,
-    pub(crate) pending_consts: Vec<(String, ConstDecl)>,
+    pub(crate) pending_consts: Vec<(String, usize, ConstDecl)>,
     pub(crate) pending_globals: Vec<(String, usize, GlobalId, VarDecl)>,
     pub(crate) pending_enums: Vec<(String, TypeId, EnumDecl)>,
     pub(crate) entry_fn: Option<FnId>,
@@ -463,6 +475,15 @@ impl Analyzer {
         false
     }
 
+    pub(crate) fn eff_unit_idx(&self) -> usize {
+        let (raw_mod, raw_unit) = self
+            .macro_owner_stack
+            .last()
+            .map(|(m, u)| (m.as_str(), *u))
+            .unwrap_or((self.cur_mod.as_str(), self.cur_unit_idx));
+        self.effective_vis_origin(raw_mod, raw_unit).1
+    }
+
     pub(crate) fn is_item_accessible(&self, target_mod: &str, name: &str) -> bool {
         let vis_info = self
             .modules
@@ -482,7 +503,14 @@ impl Analyzer {
         match vis {
             Visibility::Public => true,
             Visibility::Private => self.is_private_allowed(raw_eff_mod, eff_mod, eff_target_mod),
-            Visibility::Local => eff_target_mod == eff_mod && def_unit == eff_unit,
+            Visibility::Local => {
+                eff_target_mod == eff_mod
+                    && (def_unit == eff_unit
+                        || self
+                            .modules
+                            .get(target_mod)
+                            .is_some_and(|m| m.local_vis.contains(&(eff_unit, String::from(name)))))
+            }
         }
     }
 
@@ -714,6 +742,14 @@ impl Analyzer {
             let mut next = Vec::new();
             let mut progressed = false;
             for (unit_idx, mname, c) in remaining {
+                if matches!(
+                    c.value.kind,
+                    super::ast::ExprKind::InitList(_)
+                        | super::ast::ExprKind::TypedInit { .. }
+                        | super::ast::ExprKind::VectorLit(_)
+                ) {
+                    continue;
+                }
                 self.cur_unit_idx = unit_idx;
                 self.cur_mod = mname.clone();
                 let err_mark = self.errors.len();
@@ -866,11 +902,22 @@ impl Analyzer {
         sec_attrs: &[Attribute],
     ) {
         let vis = visibility_of(item_attrs, sec_attrs);
-        if vis != Visibility::Public
-            && let Some(m) = self.modules.get_mut(mname)
-        {
-            m.item_vis
-                .insert(String::from(item), (vis, self.cur_unit_idx));
+        if let Some(m) = self.modules.get_mut(mname) {
+            match vis {
+                Visibility::Public => {
+                    m.item_vis.remove(item);
+                }
+                Visibility::Private => {
+                    m.item_vis
+                        .insert(String::from(item), (vis, self.cur_unit_idx));
+                }
+                Visibility::Local => {
+                    m.local_vis.insert((self.cur_unit_idx, String::from(item)));
+                    m.item_vis
+                        .entry(String::from(item))
+                        .or_insert((vis, self.cur_unit_idx));
+                }
+            }
         }
     }
 
@@ -901,7 +948,12 @@ impl Analyzer {
                 }
             }
             Visibility::Local => {
-                if eff_target_mod != eff_mod || def_unit != eff_unit {
+                let has_own_local = eff_target_mod == eff_mod
+                    && self
+                        .modules
+                        .get(target_mod)
+                        .is_some_and(|m| m.local_vis.contains(&(eff_unit, String::from(name))));
+                if !has_own_local && (eff_target_mod != eff_mod || def_unit != eff_unit) {
                     self.err(
                         span,
                         format!("symbol `{name}` in module `{target_mod}` is @local"),
@@ -1021,6 +1073,61 @@ impl Analyzer {
         }
     }
 
+    fn insert_mod_type(
+        &mut self,
+        mname: &str,
+        name: String,
+        tid: TypeId,
+        item_attrs: &[Attribute],
+        sec_attrs: &[Attribute],
+    ) {
+        let vis = visibility_of(item_attrs, sec_attrs);
+        let m = self.modules.get_mut(mname).unwrap();
+        if vis == Visibility::Local {
+            m.local_types.insert((self.cur_unit_idx, name.clone()), tid);
+            m.types.entry(name.clone()).or_insert(tid);
+        } else {
+            m.types.insert(name.clone(), tid);
+        }
+        if has_attr(item_attrs, "builtin") {
+            self.modules
+                .get_mut("__prelude__")
+                .unwrap()
+                .types
+                .insert(name.clone(), tid);
+        }
+        self.record_vis(mname, &name, item_attrs, sec_attrs);
+    }
+
+    fn insert_mod_const(
+        &mut self,
+        mname: &str,
+        unit_idx: usize,
+        c: &ConstDecl,
+        ty: TypeId,
+        val: ConstVal,
+    ) {
+        let is_local = self
+            .modules
+            .get(mname)
+            .is_some_and(|m| m.local_vis.contains(&(unit_idx, c.name.clone())));
+        if has_attr(&c.attrs, "builtin") {
+            self.modules
+                .get_mut("__prelude__")
+                .unwrap()
+                .consts
+                .insert(c.name.clone(), (ty, val.clone()));
+        }
+        let m = self.modules.get_mut(mname).unwrap();
+        if is_local {
+            m.local_consts
+                .insert((unit_idx, c.name.clone()), (ty, val.clone()));
+            m.consts.entry(c.name.clone()).or_insert((ty, val));
+        } else {
+            m.consts.insert(c.name.clone(), (ty, val));
+        }
+    }
+
     pub(crate) fn register_section_pass1(&mut self, mname: &str, sec: &ModuleSection) {
         self.cur_mod = String::from(mname);
         self.record_raw_imports(mname, &sec.imports);
@@ -1066,19 +1173,7 @@ impl Analyzer {
                         s.is_union,
                         packed,
                     );
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(s.name.clone(), tid);
-                    if has_attr(&s.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(s.name.clone(), tid);
-                    }
-                    self.record_vis(mname, &s.name, &s.attrs, &sec.attrs);
+                    self.insert_mod_type(mname, s.name.clone(), tid, &s.attrs, &sec.attrs);
                     if !s.interfaces.is_empty() {
                         self.struct_interfaces.push((
                             String::from(mname),
@@ -1093,28 +1188,26 @@ impl Analyzer {
                     let tid = self
                         .types
                         .add_interface_placeholder(format!("{mname}::{}", iface.name));
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(iface.name.clone(), tid);
-                    if has_attr(&iface.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(iface.name.clone(), tid);
-                    }
-                    self.record_vis(mname, &iface.name, &iface.attrs, &sec.attrs);
+                    self.insert_mod_type(mname, iface.name.clone(), tid, &iface.attrs, &sec.attrs);
                     self.pending_interfaces
                         .push((String::from(mname), tid, iface));
                 }
                 TopDecl::Enum(e) => {
-                    if self
-                        .modules
-                        .get(mname)
-                        .and_then(|m| m.types.get(&e.name))
-                        .is_some()
+                    let vis = visibility_of(&e.attrs, &sec.attrs);
+                    if vis != Visibility::Local
+                        && self
+                            .modules
+                            .get(mname)
+                            .and_then(|m| m.types.get(&e.name))
+                            .is_some()
+                    {
+                        continue;
+                    }
+                    if vis == Visibility::Local
+                        && self.modules.get(mname).is_some_and(|m| {
+                            m.local_types
+                                .contains_key(&(self.cur_unit_idx, e.name.clone()))
+                        })
                     {
                         continue;
                     }
@@ -1126,19 +1219,7 @@ impl Analyzer {
                         assoc_fields: Vec::new(),
                         variants: Vec::new(),
                     });
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(e.name.clone(), placeholder);
-                    if has_attr(&e.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(e.name.clone(), placeholder);
-                    }
-                    self.record_vis(mname, &e.name, &e.attrs, &sec.attrs);
+                    self.insert_mod_type(mname, e.name.clone(), placeholder, &e.attrs, &sec.attrs);
                     self.pending_enums
                         .push((String::from(mname), placeholder, e));
                 }
@@ -1180,19 +1261,13 @@ impl Analyzer {
                         TypeId::VOID,
                         td.is_inline,
                     );
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(td.name.clone(), placeholder);
-                    if has_attr(&td.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(td.name.clone(), placeholder);
-                    }
-                    self.record_vis(mname, &td.name, &td.attrs, &sec.attrs);
+                    self.insert_mod_type(
+                        mname,
+                        td.name.clone(),
+                        placeholder,
+                        &td.attrs,
+                        &sec.attrs,
+                    );
                     self.pending_typedefs
                         .push((String::from(mname), placeholder, td));
                 }
@@ -1200,28 +1275,24 @@ impl Analyzer {
                     let placeholder = self
                         .types
                         .alloc_bitstruct_placeholder(format!("{mname}::{}", bs.name));
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .types
-                        .insert(bs.name.clone(), placeholder);
-                    if has_attr(&bs.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .types
-                            .insert(bs.name.clone(), placeholder);
-                    }
-                    self.record_vis(mname, &bs.name, &bs.attrs, &sec.attrs);
+                    self.insert_mod_type(
+                        mname,
+                        bs.name.clone(),
+                        placeholder,
+                        &bs.attrs,
+                        &sec.attrs,
+                    );
                     self.pending_bitstructs
                         .push((String::from(mname), placeholder, bs));
                 }
                 TopDecl::Const(c) => {
                     self.record_vis(mname, &c.name, &c.attrs, &sec.attrs);
-                    self.pending_consts.push((String::from(mname), c));
+                    self.pending_consts
+                        .push((String::from(mname), self.cur_unit_idx, c));
                 }
                 TopDecl::Macro(m) => {
                     if m.receiver_type.is_none() {
+                        let vis = visibility_of(&m.attrs, &sec.attrs);
                         self.record_vis(mname, &m.name, &m.attrs, &sec.attrs);
                         self.macro_units
                             .insert((String::from(mname), m.name.clone()), self.cur_unit_idx);
@@ -1236,11 +1307,15 @@ impl Analyzer {
                                 .macros
                                 .insert(m.name.clone(), m.clone());
                         }
-                        self.modules
-                            .get_mut(mname)
-                            .unwrap()
-                            .macros
-                            .insert(m.name.clone(), m);
+                        let scope = self.modules.get_mut(mname).unwrap();
+                        if vis == Visibility::Local {
+                            scope
+                                .local_macros
+                                .insert((self.cur_unit_idx, m.name.clone()), m.clone());
+                            scope.macros.entry(m.name.clone()).or_insert(m);
+                        } else {
+                            scope.macros.insert(m.name.clone(), m);
+                        }
                     }
                 }
                 TopDecl::CtAssert { cond, msg, span } => {
@@ -1334,11 +1409,18 @@ impl Analyzer {
         for (mname, al) in aliases {
             if let super::ast::AliasTarget::Path { path, generic_args } = al.target {
                 if has_attr(&al.attrs, "builtin") {
+                    let qpath = if path.len() == 1 {
+                        let mut segs: Vec<String> = mname.split("::").map(String::from).collect();
+                        segs.push(path[0].clone());
+                        segs
+                    } else {
+                        path.clone()
+                    };
                     self.modules
                         .get_mut("__prelude__")
                         .unwrap()
                         .fn_aliases
-                        .insert(al.name.clone(), (path.clone(), generic_args.clone()));
+                        .insert(al.name.clone(), (qpath, generic_args.clone()));
                 }
                 self.modules
                     .get_mut(&mname)
@@ -1353,8 +1435,20 @@ impl Analyzer {
         for _ in 0..10 {
             let mut progressed = false;
             let mut next_consts = Vec::new();
-            for (mname, c) in rem_consts {
+            for (mname, uidx, c) in rem_consts {
+                if c.ty.is_some()
+                    && matches!(
+                        c.value.kind,
+                        super::ast::ExprKind::InitList(_)
+                            | super::ast::ExprKind::TypedInit { .. }
+                            | super::ast::ExprKind::VectorLit(_)
+                    )
+                {
+                    next_consts.push((mname, uidx, c));
+                    continue;
+                }
                 self.cur_mod = mname.clone();
+                self.cur_unit_idx = uidx;
                 let ty_ready =
                     c.ty.as_ref()
                         .is_none_or(|t| self.can_resolve_type_silently(t));
@@ -1366,27 +1460,16 @@ impl Analyzer {
                 };
                 if self.errors.len() > err_mark {
                     self.errors.truncate(err_mark);
-                    next_consts.push((mname, c));
+                    next_consts.push((mname, uidx, c));
                 } else if let Some(val) = eval_res {
                     let ty =
                         c.ty.as_ref()
                             .map(|t| self.resolve_type(t))
                             .unwrap_or_else(|| self.const_default_type(&val));
-                    if has_attr(&c.attrs, "builtin") {
-                        self.modules
-                            .get_mut("__prelude__")
-                            .unwrap()
-                            .consts
-                            .insert(c.name.clone(), (ty, val.clone()));
-                    }
-                    self.modules
-                        .get_mut(&mname)
-                        .unwrap()
-                        .consts
-                        .insert(c.name, (ty, val));
+                    self.insert_mod_const(&mname, uidx, &c, ty, val);
                     progressed = true;
                 } else {
-                    next_consts.push((mname, c));
+                    next_consts.push((mname, uidx, c));
                 }
             }
             rem_consts = next_consts;
@@ -1485,7 +1568,8 @@ impl Analyzer {
         for (mname, tid, td) in typedefs {
             self.cur_mod = mname.clone();
             let inner = self.resolve_type(&td.target);
-            self.types.finish_distinct(tid, inner, td.is_inline);
+            self.types
+                .finish_distinct(tid, inner, td.is_inline, has_attr(&td.attrs, "constinit"));
             if !td.interfaces.is_empty() {
                 self.struct_interfaces
                     .push((mname.clone(), tid, td.interfaces, td.span));
@@ -1494,25 +1578,22 @@ impl Analyzer {
 
         // Final scalar const pass (now that all aliases & typedefs exist); defer aggregate consts.
         let mut deferred_consts = Vec::new();
-        for (mname, c) in rem_consts {
+        for (mname, uidx, c) in rem_consts {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             let cty = c.ty.as_ref().map(|t| self.resolve_type(t));
-            if let Some(val) = self.eval_const_expr(&c.value) {
+            let is_agg_init = cty.is_some()
+                && matches!(
+                    c.value.kind,
+                    super::ast::ExprKind::InitList(_)
+                        | super::ast::ExprKind::TypedInit { .. }
+                        | super::ast::ExprKind::VectorLit(_)
+                );
+            if !is_agg_init && let Some(val) = self.eval_const_expr(&c.value) {
                 let ty = cty.unwrap_or_else(|| self.const_default_type(&val));
-                if has_attr(&c.attrs, "builtin") {
-                    self.modules
-                        .get_mut("__prelude__")
-                        .unwrap()
-                        .consts
-                        .insert(c.name.clone(), (ty, val.clone()));
-                }
-                self.modules
-                    .get_mut(&mname)
-                    .unwrap()
-                    .consts
-                    .insert(c.name, (ty, val));
+                self.insert_mod_const(&mname, uidx, &c, ty, val);
             } else {
-                deferred_consts.push((mname, cty, c));
+                deferred_consts.push((mname, uidx, cty, c));
             }
         }
 
@@ -1538,24 +1619,14 @@ impl Analyzer {
         self.types.refresh_distinct_layouts();
 
         // Now resolve deferred aggregate consts (struct/bitstruct/array literals).
-        for (mname, cty, c) in deferred_consts {
+        for (mname, uidx, cty, c) in deferred_consts {
             self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
             let ty = cty.unwrap_or(TypeId::INT);
             let val = self
                 .eval_const_for_type(&c.value, ty)
                 .unwrap_or(ConstVal::Int(0));
-            if has_attr(&c.attrs, "builtin") {
-                self.modules
-                    .get_mut("__prelude__")
-                    .unwrap()
-                    .consts
-                    .insert(c.name.clone(), (ty, val.clone()));
-            }
-            self.modules
-                .get_mut(&mname)
-                .unwrap()
-                .consts
-                .insert(c.name, (ty, val));
+            self.insert_mod_const(&mname, uidx, &c, ty, val);
         }
 
         // Finish enum variants and associated values now that struct layouts are complete.
@@ -1718,11 +1789,15 @@ impl Analyzer {
                     });
                     self.global_inits.push(None);
                     self.record_vis(mname, &gv.name, &gv.attrs, &sec.attrs);
-                    self.modules
-                        .get_mut(mname)
-                        .unwrap()
-                        .globals
-                        .insert(gv.name.clone(), gid);
+                    let mscope = self.modules.get_mut(mname).unwrap();
+                    if vis == Visibility::Local {
+                        mscope
+                            .local_globals
+                            .insert((self.cur_unit_idx, gv.name.clone()), gid);
+                        mscope.globals.entry(gv.name.clone()).or_insert(gid);
+                    } else {
+                        mscope.globals.insert(gv.name.clone(), gid);
+                    }
                     if has_attr(&gv.attrs, "builtin") {
                         self.modules
                             .get_mut("__prelude__")
@@ -1875,11 +1950,15 @@ impl Analyzer {
                     .fns
                     .insert(f.name.clone(), fid);
             }
-            self.modules
-                .get_mut(mname)
-                .unwrap()
-                .fns
-                .insert(f.name.clone(), fid);
+            let mscope = self.modules.get_mut(mname).unwrap();
+            if vis == Visibility::Local {
+                mscope
+                    .local_fns
+                    .insert((self.cur_unit_idx, f.name.clone()), fid);
+                mscope.fns.entry(f.name.clone()).or_insert(fid);
+            } else {
+                mscope.fns.insert(f.name.clone(), fid);
+            }
         }
 
         if is_extern_effective {
@@ -1905,6 +1984,17 @@ impl Analyzer {
     pub(crate) fn flatten_ct_top_decls(&mut self, decls: &[TopDecl]) -> Vec<TopDecl> {
         let mut out = Vec::new();
         for d in decls {
+            // Defer `@if(...)` evaluation on methods targeting uninstantiated item-level generics
+            // (e.g. `macro Type Atomic.or(...) @if(types::flat_kind(Type) != FLOAT)`).
+            if self.generic_type_env.is_empty()
+                && generic_item_info(d).is_none()
+                && let Some(base_tname) = method_generic_receiver_name(d)
+                && self
+                    .generic_items
+                    .contains_key(&(self.cur_mod.clone(), base_tname))
+            {
+                continue;
+            }
             let decl_attrs: Option<&[Attribute]> = match d {
                 TopDecl::Fn(x) => Some(&x.attrs),
                 TopDecl::Macro(x) => Some(&x.attrs),
@@ -1975,6 +2065,82 @@ impl Analyzer {
         out
     }
 
+    fn collect_generic_item_methods(
+        &mut self,
+        mname: &str,
+        decls: &[TopDecl],
+        out: &mut Vec<(String, TopDecl)>,
+    ) {
+        for d in decls {
+            match d {
+                TopDecl::CtIf(ct) => {
+                    let take_then = self
+                        .eval_const_expr(&ct.cond)
+                        .map(|v| const_is_truthy(&v))
+                        .unwrap_or(false);
+                    let branch = if take_then {
+                        &ct.then_decls
+                    } else {
+                        &ct.else_decls
+                    };
+                    self.collect_generic_item_methods(mname, branch, out);
+                }
+                TopDecl::CtSwitch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    let mut chosen: Option<&[TopDecl]> = None;
+                    if let Some(scrut) = expr {
+                        if let Some(sv) = self.eval_const_expr(scrut) {
+                            for (pats, body) in cases {
+                                if pats.iter().any(|p| {
+                                    self.eval_const_expr(p)
+                                        .is_some_and(|pv| const_val_eq(&pv, &sv))
+                                }) {
+                                    chosen = Some(body);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        for (pats, body) in cases {
+                            if pats.iter().any(|p| {
+                                self.eval_const_expr(p).is_some_and(|v| const_is_truthy(&v))
+                            }) {
+                                chosen = Some(body);
+                                break;
+                            }
+                        }
+                    }
+                    let branch = chosen.unwrap_or(default.as_slice());
+                    self.collect_generic_item_methods(mname, branch, out);
+                }
+                _ => {
+                    if generic_item_info(d).is_some() {
+                        continue;
+                    }
+                    let attrs = match d {
+                        TopDecl::Fn(x) => &x.attrs[..],
+                        TopDecl::Macro(x) => &x.attrs[..],
+                        _ => continue,
+                    };
+                    if !self.feat_attrs_enabled(attrs) {
+                        continue;
+                    }
+                    if let Some(base_tname) = method_generic_receiver_name(d)
+                        && self
+                            .generic_items
+                            .contains_key(&(String::from(mname), base_tname.clone()))
+                    {
+                        out.push((base_tname, d.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     fn attach_generic_item_methods(
         &mut self,
         concrete_sections: &[(usize, String, ModuleSection)],
@@ -1982,14 +2148,10 @@ impl Analyzer {
         for (unit_idx, mname, sec) in concrete_sections {
             self.cur_unit_idx = *unit_idx;
             self.cur_mod = mname.clone();
-            let decls = self.flatten_ct_top_decls(&sec.decls);
-            for decl in decls {
-                if generic_item_info(&decl).is_some() {
-                    continue;
-                }
-                if let Some(base_tname) = method_generic_receiver_name(&decl)
-                    && let Some(tmpl) = self.generic_items.get_mut(&(mname.clone(), base_tname))
-                {
+            let mut found = Vec::new();
+            self.collect_generic_item_methods(mname, &sec.decls, &mut found);
+            for (base_tname, decl) in found {
+                if let Some(tmpl) = self.generic_items.get_mut(&(mname.clone(), base_tname)) {
                     tmpl.methods.push((*unit_idx, decl));
                 }
             }
@@ -2517,6 +2679,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::String(s) | ConstVal::Bytes(s) => !s.is_empty(),
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
+        ConstVal::List(v) => !v.is_empty(),
     }
 }
 
@@ -2529,7 +2692,7 @@ struct BoundGenericArgs {
 struct PendingQueues {
     aliases: Vec<(String, AliasDecl)>,
     typedefs: Vec<(String, TypeId, TypedefDecl)>,
-    consts: Vec<(String, ConstDecl)>,
+    consts: Vec<(String, usize, ConstDecl)>,
     bitstructs: Vec<(String, TypeId, BitstructDecl)>,
     enums: Vec<(String, TypeId, EnumDecl)>,
     structs: Vec<(String, TypeId, StructDecl)>,

@@ -1,27 +1,27 @@
 //! Hare compiler driver persona (`badc --hare ...`, `harec`, or direct `.ha` inputs).
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use badc::hare::{CheckOptions, ErrorKind, HareError, compile, parse_and_check};
+use badc::hare::{CheckOptions, compile, parse_and_check};
 use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_reporting, jit_run_with_options};
 
 use super::diag::eprint_diagnostic;
+use super::hare_build;
 
-fn exit_code_for_error(err: &HareError) -> i32 {
-    match err.kind {
-        ErrorKind::Lex => 2,
-        ErrorKind::Parse => 3,
-        ErrorKind::Check => 4,
-        ErrorKind::User | ErrorKind::Lower => 1,
-    }
-}
+/// Internal environment variable set when the Hare driver re-invokes `badc`
+/// to assemble `.s` files or link objects so a `harec`-named executable does
+/// not re-enter the Hare persona.
+pub(crate) const NO_HARE_PERSONA_ENV: &str = "BADC_NO_HARE_PERSONA";
 
 /// Detect whether this CLI invocation targets the Hare frontend.
 /// Returns `Some(skip)` where `skip` is the index of the first Hare argument.
 pub(crate) fn detect(raw: &[String]) -> Option<usize> {
+    if std::env::var_os(NO_HARE_PERSONA_ENV).is_some() {
+        return None;
+    }
     let argv0 = raw.first().map(String::as_str).unwrap_or("");
-    let base = std::path::Path::new(argv0)
+    let base = Path::new(argv0)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("");
@@ -32,24 +32,39 @@ pub(crate) fn detect(raw: &[String]) -> Option<usize> {
         return Some(2);
     }
     // Route direct `.ha` invocations (`badc foo.ha --jit`, `badc -c foo.ha -o foo.o`, etc.)
-    // when at least one positional `.ha` input is given and no C/asm/object input is mixed in.
+    // when at least one positional `.ha` input precedes `--` and no C/asm/object input is mixed.
     let mut saw_ha = false;
     let mut i = 1;
     while i < raw.len() {
         let a = raw[i].as_str();
         if a == "--" {
-            for rest in &raw[i + 1..] {
-                if rest.ends_with(".ha") {
-                    saw_ha = true;
-                } else {
-                    return None;
-                }
-            }
             break;
         }
         if matches!(
             a,
-            "-o" | "-N" | "-t" | "-D" | "-m" | "-M" | "-a" | "--target"
+            "-o" | "-N"
+                | "-t"
+                | "-D"
+                | "-m"
+                | "-M"
+                | "-a"
+                | "--target"
+                | "-I"
+                | "-isystem"
+                | "-iquote"
+                | "-idirafter"
+                | "-include"
+                | "-imacros"
+                | "-MF"
+                | "-MT"
+                | "-MQ"
+                | "-x"
+                | "-u"
+                | "-L"
+                | "-l"
+                | "--sysroot"
+                | "-b"
+                | "-V"
         ) {
             i += 2;
             continue;
@@ -97,12 +112,39 @@ struct HareCli {
 }
 
 pub(crate) fn parse_target(s: &str) -> Result<Target, String> {
+    parse_target_with_host(s, false)
+}
+
+/// Parse an explicit target triple or architecture name. When `preserve_host_os`
+/// is true (e.g. `-a aarch64` in `build`/`run`/`test`), bare architecture names
+/// preserve the host OS when `badc` supports that `(os, arch)` pair.
+pub(crate) fn parse_target_with_host(s: &str, preserve_host_os: bool) -> Result<Target, String> {
     match s {
-        "linux-x64" | "x86_64" | "x64" | "amd64" => Ok(Target::LinuxX64),
-        "linux-aarch64" | "aarch64" | "arm64" => Ok(Target::LinuxAarch64),
+        "linux-x64" => Ok(Target::LinuxX64),
+        "linux-aarch64" => Ok(Target::LinuxAarch64),
         "macos-aarch64" | "darwin-aarch64" => Ok(Target::MacOSAarch64),
         "windows-x64" | "win64" => Ok(Target::WindowsX64),
         "windows-aarch64" => Ok(Target::WindowsAarch64),
+        "x86_64" | "x64" | "amd64" => {
+            if preserve_host_os
+                && matches!(Target::host(), Target::WindowsX64 | Target::WindowsAarch64)
+            {
+                Ok(Target::WindowsX64)
+            } else {
+                Ok(Target::LinuxX64)
+            }
+        }
+        "aarch64" | "arm64" => {
+            if preserve_host_os {
+                match Target::host() {
+                    Target::MacOSAarch64 => Ok(Target::MacOSAarch64),
+                    Target::WindowsX64 | Target::WindowsAarch64 => Ok(Target::WindowsAarch64),
+                    _ => Ok(Target::LinuxAarch64),
+                }
+            } else {
+                Ok(Target::LinuxAarch64)
+            }
+        }
         _ => Err(format!("unknown target/architecture '{s}'")),
     }
 }
@@ -240,23 +282,117 @@ fn parse_hare_args(args: &[String]) -> Result<Option<HareCli>, String> {
         && cli
             .output
             .as_deref()
-            .is_some_and(|p| p == std::path::Path::new("/dev/null"))
+            .is_some_and(|p| p == Path::new("/dev/null"))
     {
         cli.mode = HareMode::Object;
     }
     Ok(Some(cli))
 }
 
+fn read_hare_sources(inputs: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    let mut owned = Vec::with_capacity(inputs.len());
+    for path in inputs {
+        if path == Path::new("-") {
+            let mut src = String::new();
+            std::io::stdin()
+                .read_to_string(&mut src)
+                .map_err(|e| format!("failed to read stdin: {e}"))?;
+            owned.push((String::from("<stdin>"), src));
+        } else {
+            let src = std::fs::read_to_string(path)
+                .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+            owned.push((path.to_string_lossy().into_owned(), src));
+        }
+    }
+    Ok(owned)
+}
+
+fn write_typedefs(path: Option<&Path>, td: &str) -> Result<(), String> {
+    if let Some(td_path) = path {
+        std::fs::write(td_path, td)
+            .map_err(|e| format!("failed to write typedef '{}': {e}", td_path.display()))?;
+    }
+    Ok(())
+}
+
+fn emit_or_link_native(cli: &HareCli, program: badc::Program) -> Result<(), String> {
+    let needs_pe_link = matches!(cli.mode, HareMode::Executable)
+        && matches!(cli.target, Target::WindowsX64 | Target::WindowsAarch64);
+    let (output_kind, listing) = match cli.mode {
+        HareMode::Object => (OutputKind::Relocatable, false),
+        HareMode::Listing => (OutputKind::Relocatable, true),
+        HareMode::Executable if needs_pe_link => (OutputKind::Relocatable, false),
+        HareMode::Executable => (OutputKind::Executable, false),
+        _ => unreachable!(),
+    };
+    let mut nopts = NativeOptions {
+        optimize: cli.optimize,
+        debug_info: cli.debug_info,
+        verify_ssa: cli.verify_ssa,
+        output_kind,
+        listing,
+        ..NativeOptions::default()
+    };
+    if cli.dump_ssa {
+        nopts = nopts.with_dump_ssa();
+    }
+    let emitted = emit_native_reporting(program, cli.target, nopts, None)
+        .map_err(|e| format!("codegen error: {e}"))?;
+    if !emitted.ssa_dump.is_empty() {
+        eprintln!("{}", emitted.ssa_dump);
+    }
+    let out_path = cli.output.clone().unwrap_or_else(|| {
+        let first = &cli.inputs[0];
+        match cli.mode {
+            HareMode::Object => first.with_extension("o"),
+            HareMode::Listing => first.with_extension("s"),
+            HareMode::Executable if needs_pe_link => PathBuf::from("a.exe"),
+            HareMode::Executable => PathBuf::from("a.out"),
+            _ => unreachable!(),
+        }
+    });
+    if needs_pe_link {
+        let work_dir = hare_build::make_temp_dir("badc-hare-pe")?;
+        let tmp_obj = work_dir.join("out.o");
+        let res = (|| -> Result<(), String> {
+            std::fs::write(&tmp_obj, &emitted.image)
+                .map_err(|e| format!("failed to write temp object '{}': {e}", tmp_obj.display()))?;
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("failed to locate badc binary: {e}"))?;
+            hare_build::link_with_badc(&exe, cli.target, &[tmp_obj], &out_path)
+        })();
+        let _ = std::fs::remove_dir_all(&work_dir);
+        return res;
+    }
+    let payload: &[u8] = if matches!(cli.mode, HareMode::Listing) {
+        emitted.listing.as_bytes()
+    } else {
+        &emitted.image
+    };
+    if matches!(cli.mode, HareMode::Listing) && out_path.as_os_str() == "-" {
+        std::io::stdout()
+            .write_all(payload)
+            .map_err(|e| format!("write stdout: {e}"))?;
+        return Ok(());
+    }
+    std::fs::write(&out_path, payload)
+        .map_err(|e| format!("failed to write '{}': {e}", out_path.display()))?;
+    if matches!(cli.mode, HareMode::Executable) {
+        hare_build::mark_executable(&out_path);
+    }
+    Ok(())
+}
+
 pub(crate) fn run(args: &[String]) -> i32 {
     if let Some(first) = args.first().map(String::as_str) {
         let sub = match first {
-            "build" => Some(super::hare_build::SubCmd::Build),
-            "run" => Some(super::hare_build::SubCmd::Run),
-            "test" => Some(super::hare_build::SubCmd::Test),
+            "build" => Some(hare_build::SubCmd::Build),
+            "run" => Some(hare_build::SubCmd::Run),
+            "test" => Some(hare_build::SubCmd::Test),
             _ => None,
         };
         if let Some(subcmd) = sub {
-            return super::hare_build::run(subcmd, &args[1..]);
+            return hare_build::run(subcmd, &args[1..]);
         }
     }
     let cli = match parse_hare_args(args) {
@@ -267,40 +403,33 @@ pub(crate) fn run(args: &[String]) -> i32 {
             return 1;
         }
     };
-
-    let mut owned_sources = Vec::with_capacity(cli.inputs.len());
-    for path in &cli.inputs {
-        if path == std::path::Path::new("-") {
-            let mut src = String::new();
-            if let Err(e) = std::io::stdin().read_to_string(&mut src) {
-                eprint_diagnostic(format!("badc: hare: error: failed to read stdin: {e}"));
-                return 1;
-            }
-            owned_sources.push((String::from("<stdin>"), src));
-            continue;
-        }
-        match std::fs::read_to_string(path) {
-            Ok(src) => owned_sources.push((path.to_string_lossy().into_owned(), src)),
-            Err(e) => {
-                eprint_diagnostic(format!(
-                    "badc: hare: error: failed to read '{}': {e}",
-                    path.display()
-                ));
-                return 1;
-            }
-        }
+    if matches!(cli.mode, HareMode::Jit) && cli.target != Target::host() {
+        eprint_diagnostic(format!(
+            "badc: hare: error: cannot JIT target '{}' on host '{}'",
+            cli.target.id_str(),
+            Target::host().id_str()
+        ));
+        return 1;
     }
+
+    let owned_sources = match read_hare_sources(&cli.inputs) {
+        Ok(s) => s,
+        Err(e) => {
+            eprint_diagnostic(format!("badc: hare: error: {e}"));
+            return 1;
+        }
+    };
     let refs: Vec<(&str, &str)> = owned_sources
         .iter()
         .map(|(p, s)| (p.as_str(), s.as_str()))
         .collect();
 
     let mut opts = CheckOptions::new(cli.target);
-    opts.ns = cli.ns;
-    opts.defines = cli.defines;
+    opts.ns = cli.ns.clone();
+    opts.defines = cli.defines.clone();
     opts.is_test = cli.is_test;
-    opts.main_sym = cli.main_sym;
-    opts.mod_path = cli.mod_path;
+    opts.main_sym = cli.main_sym.clone();
+    opts.mod_path = cli.mod_path.clone();
     opts.strict_const = cli.strict_const;
     if matches!(
         cli.mode,
@@ -310,41 +439,30 @@ pub(crate) fn run(args: &[String]) -> i32 {
     }
 
     if matches!(cli.mode, HareMode::CheckOnly) {
-        match parse_and_check(&refs, opts) {
-            Ok((_, td)) => {
-                if let Some(ref td_path) = cli.typedef_out
-                    && let Err(e) = std::fs::write(td_path, td)
-                {
-                    eprint_diagnostic(format!(
-                        "badc: hare: error: failed to write typedef '{}': {e}",
-                        td_path.display()
-                    ));
-                    return 1;
+        return match parse_and_check(&refs, opts) {
+            Ok((_, td)) => match write_typedefs(cli.typedef_out.as_deref(), &td) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprint_diagnostic(format!("badc: hare: error: {e}"));
+                    1
                 }
-                return 0;
-            }
+            },
             Err(e) => {
                 eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
-                return exit_code_for_error(&e);
+                e.exit_code()
             }
-        }
+        };
     }
 
     let out = match compile(&refs, opts) {
         Ok(o) => o,
         Err(e) => {
             eprint_diagnostic(format!("badc: hare: {}", e.render_with_sources(&refs)));
-            return exit_code_for_error(&e);
+            return e.exit_code();
         }
     };
-
-    if let Some(ref td_path) = cli.typedef_out
-        && let Err(e) = std::fs::write(td_path, &out.typedefs)
-    {
-        eprint_diagnostic(format!(
-            "badc: hare: error: failed to write typedef '{}': {e}",
-            td_path.display()
-        ));
+    if let Err(e) = write_typedefs(cli.typedef_out.as_deref(), &out.typedefs) {
+        eprint_diagnostic(format!("badc: hare: error: {e}"));
         return 1;
     }
 
@@ -377,124 +495,13 @@ pub(crate) fn run(args: &[String]) -> i32 {
             }
         }
         HareMode::Object | HareMode::Listing | HareMode::Executable => {
-            let needs_pe_link = matches!(cli.mode, HareMode::Executable)
-                && matches!(cli.target, Target::WindowsX64 | Target::WindowsAarch64);
-            let (output_kind, listing) = match cli.mode {
-                HareMode::Object => (OutputKind::Relocatable, false),
-                HareMode::Listing => (OutputKind::Relocatable, true),
-                HareMode::Executable if needs_pe_link => (OutputKind::Relocatable, false),
-                HareMode::Executable => (OutputKind::Executable, false),
-                _ => unreachable!(),
-            };
-            let mut nopts = NativeOptions {
-                optimize: cli.optimize,
-                debug_info: cli.debug_info,
-                verify_ssa: cli.verify_ssa,
-                output_kind,
-                listing,
-                ..NativeOptions::default()
-            };
-            if cli.dump_ssa {
-                nopts = nopts.with_dump_ssa();
-            }
-            let emitted = match emit_native_reporting(out.program, cli.target, nopts, None) {
-                Ok(e) => e,
+            match emit_or_link_native(&cli, out.program) {
+                Ok(()) => 0,
                 Err(e) => {
-                    eprint_diagnostic(format!("badc: hare: codegen error: {e}"));
-                    return 1;
-                }
-            };
-            if !emitted.ssa_dump.is_empty() {
-                eprintln!("{}", emitted.ssa_dump);
-            }
-            let out_path = cli.output.unwrap_or_else(|| {
-                let first = &cli.inputs[0];
-                match cli.mode {
-                    HareMode::Object => first.with_extension("o"),
-                    HareMode::Listing => first.with_extension("s"),
-                    HareMode::Executable if needs_pe_link => PathBuf::from("a.exe"),
-                    HareMode::Executable => PathBuf::from("a.out"),
-                    _ => unreachable!(),
-                }
-            });
-            if needs_pe_link {
-                let tmp_obj = std::env::temp_dir().join(format!(
-                    "badc-hare-pe-{}-{}.o",
-                    std::process::id(),
-                    out_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("out")
-                ));
-                if let Err(e) = std::fs::write(&tmp_obj, &emitted.image) {
-                    eprint_diagnostic(format!(
-                        "badc: hare: error: failed to write temp object '{}': {e}",
-                        tmp_obj.display()
-                    ));
-                    return 1;
-                }
-                let exe = match std::env::current_exe() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp_obj);
-                        eprint_diagnostic(format!(
-                            "badc: hare: error: failed to locate badc binary: {e}"
-                        ));
-                        return 1;
-                    }
-                };
-                let link_res = std::process::Command::new(exe)
-                    .args([&format!("--target={}", cli.target.id_str()), "-o"])
-                    .arg(&out_path)
-                    .arg(&tmp_obj)
-                    .output();
-                let _ = std::fs::remove_file(&tmp_obj);
-                match link_res {
-                    Ok(o) if o.status.success() => return 0,
-                    Ok(o) => {
-                        eprint_diagnostic(format!(
-                            "badc: hare: link error: {}",
-                            String::from_utf8_lossy(&o.stderr)
-                        ));
-                        return 1;
-                    }
-                    Err(e) => {
-                        eprint_diagnostic(format!(
-                            "badc: hare: error: failed to invoke badc linker: {e}"
-                        ));
-                        return 1;
-                    }
+                    eprint_diagnostic(format!("badc: hare: {e}"));
+                    1
                 }
             }
-            let payload: &[u8] = if matches!(cli.mode, HareMode::Listing) {
-                emitted.listing.as_bytes()
-            } else {
-                &emitted.image
-            };
-            if matches!(cli.mode, HareMode::Listing) && out_path.as_os_str() == "-" {
-                if let Err(e) = std::io::stdout().write_all(payload) {
-                    eprint_diagnostic(format!("badc: hare: error: write stdout: {e}"));
-                    return 1;
-                }
-                return 0;
-            }
-            if let Err(e) = std::fs::write(&out_path, payload) {
-                eprint_diagnostic(format!(
-                    "badc: hare: error: failed to write '{}': {e}",
-                    out_path.display()
-                ));
-                return 1;
-            }
-            #[cfg(unix)]
-            if matches!(cli.mode, HareMode::Executable) {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(meta) = std::fs::metadata(&out_path) {
-                    let mut perm = meta.permissions();
-                    perm.set_mode(perm.mode() | 0o111);
-                    let _ = std::fs::set_permissions(&out_path, perm);
-                }
-            }
-            0
         }
     }
 }

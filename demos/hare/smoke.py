@@ -958,6 +958,20 @@ def check_badc_hare_frontend_parity(badc: Path, work: Path) -> None:
                 fail(f"badc --hare macos test {t.name} (rc={r.returncode})", r.stderr + r.stdout)
         print(f"smoke OK [badc --hare native]: {len(tests_ha)} harec tests passed on macOS arm64 (-O)")
 
+    # Verify one-command `badc --hare build` on the 48-module `cmd/hare` driver.
+    for arch, _qbe_tgt, badc_tgt, em in TARGET_SPECS:
+        out_bin = work / f"badc-hare-build-cmd-hare-{arch}"
+        _run_badc(
+            [
+                str(badc), "--hare", "build", "-O", "--verify-ssa",
+                f"--target={badc_tgt}", "-L", str(HARE_SRC),
+                "-o", str(out_bin), str(HARE_SRC / "cmd/hare"),
+            ],
+            {}, f"badc --hare build cmd/hare ({arch})",
+        )
+        verify_elf64_exec(out_bin, em)
+    print("smoke OK [badc --hare build]: cmd/hare (48 modules) built for x86_64 and aarch64")
+
 
 def main() -> int:
     if os.name != "posix" or sys.platform.startswith("win"):

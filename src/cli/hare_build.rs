@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use badc::hare::ast::{ImportMode, Subunit};
+use badc::hare::ast::Subunit;
 use badc::hare::hir::SymKind;
 use badc::hare::lower::lower_unit;
 use badc::hare::parse::Parser;
@@ -19,7 +19,7 @@ use badc::hare::{CheckOptions, parse_and_check};
 use badc::{NativeOptions, OutputKind, Target, emit_native_reporting};
 
 use super::diag::eprint_diagnostic;
-use super::hare::parse_target;
+use super::hare::{NO_HARE_PERSONA_ENV, parse_target, parse_target_with_host};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SubCmd {
@@ -49,6 +49,26 @@ struct ModuleFiles {
     s_files: Vec<PathBuf>,
 }
 
+struct DepGraph {
+    order: Vec<String>,
+    files: BTreeMap<String, ModuleFiles>,
+}
+
+struct ModuleCompileCfg<'a> {
+    mod_name: &'a str,
+    is_root: bool,
+    is_test: bool,
+    emit_native_init: bool,
+    rename_user_main: bool,
+    extra_src: Option<(&'a str, &'a str)>,
+}
+
+struct CompiledModule {
+    typedefs: String,
+    defines_rt_abort_fixed: bool,
+    defines_rt_abort: bool,
+}
+
 fn usage(subcmd: SubCmd) -> &'static str {
     match subcmd {
         SubCmd::Build => {
@@ -57,7 +77,7 @@ fn usage(subcmd: SubCmd) -> &'static str {
              Options:\n\
                -o <path>        Output executable path\n\
                -L <dir>         Add directory to module search path (prepends to HAREPATH)\n\
-               -T <+tag|-tag>   Add or remove Hare build tags (e.g. -T +debug-libc)\n\
+               -T <^|+tag|-tag> Modify Hare build tags (^ clears defaults, e.g. -T +debug-libc)\n\
                -D <ident=expr>  Override constant declaration in root module\n\
                -t, --target=<t> Target platform (linux-x64, linux-aarch64, macos-aarch64, windows-x64, windows-aarch64)\n\
                -a <arch>        Target architecture (x86_64, aarch64)\n\
@@ -78,6 +98,7 @@ fn usage(subcmd: SubCmd) -> &'static str {
             "Usage: badc --hare test [options] [<dir|file.ha>] [-- <args...>]\n\
              \n\
              Builds and executes `@test` functions in a Hare module or `.ha` file.\n\
+             Pass -o <path> to emit a test binary without executing it.\n\
              Accepts the same build options as `badc --hare build`.\n"
         }
     }
@@ -125,9 +146,22 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
             "-L" | "-I" => cli.search_paths.push(PathBuf::from(next_val(&mut i, a)?)),
             "-T" => cli.tag_mods.push(next_val(&mut i, "-T")?),
             "-D" => cli.defines.push(next_val(&mut i, "-D")?),
-            "-a" | "-t" | "--target" => cli.target = parse_target(&next_val(&mut i, a)?)?,
+            "-a" => cli.target = parse_target_with_host(&next_val(&mut i, "-a")?, true)?,
+            "-t" | "--target" => cli.target = parse_target(&next_val(&mut i, a)?)?,
             "--" => {
-                cli.run_args.extend(args[i + 1..].iter().cloned());
+                let tail = &args[i + 1..];
+                if subcmd == SubCmd::Build {
+                    for arg in tail {
+                        if !saw_root {
+                            cli.root_path = PathBuf::from(arg);
+                            saw_root = true;
+                        } else {
+                            return Err(format!("unexpected extra positional argument '{arg}'"));
+                        }
+                    }
+                } else {
+                    cli.run_args.extend(tail.iter().cloned());
+                }
                 break;
             }
             s if s.starts_with("--target=") => {
@@ -146,6 +180,9 @@ fn parse_build_args(subcmd: SubCmd, args: &[String]) -> Result<Option<BuildCli>,
                 cli.defines.push(String::from(&s[2..]));
             }
             s if s.starts_with("-a") && s.len() > 2 => {
+                cli.target = parse_target_with_host(&s[2..], true)?;
+            }
+            s if s.starts_with("-t") && s.len() > 2 => {
                 cli.target = parse_target(&s[2..])?;
             }
             s if s.starts_with('-') => return Err(format!("unknown Hare build option '{s}'")),
@@ -196,36 +233,69 @@ fn default_tags(target: Target, is_test: bool) -> BTreeSet<String> {
     tags
 }
 
-fn apply_tag_mods(tags: &mut BTreeSet<String>, mods: &[String]) {
-    for spec in mods {
-        let bytes = spec.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let sign = bytes[i];
-            if sign != b'+' && sign != b'-' {
-                i += 1;
-                continue;
-            }
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end] != b'+' && bytes[end] != b'-' {
-                end += 1;
-            }
-            let name = &spec[start..end];
-            if !name.is_empty() {
-                if sign == b'+' {
-                    tags.insert(String::from(name));
-                } else {
-                    tags.remove(name);
-                }
-            }
-            i = end;
-        }
+/// Parse a non-empty sequence of `+tag` / `-tag` clauses. Rejects empty tags
+/// (`+`, `-`, `foo+`) and any non-prefixed leading text.
+fn parse_tag_clauses(spec: &str) -> Option<Vec<(bool, &str)>> {
+    let bytes = spec.as_bytes();
+    if bytes.is_empty() {
+        return None;
     }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let sign = bytes[i];
+        if sign != b'+' && sign != b'-' {
+            return None;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b'+' && bytes[end] != b'-' {
+            end += 1;
+        }
+        let name = &spec[start..end];
+        if name.is_empty() {
+            return None;
+        }
+        out.push((sign == b'+', name));
+        i = end;
+    }
+    Some(out)
 }
 
-/// Split a Hare file or tag-directory name into `(base, ext, req_tags, forb_tags)`.
-fn parse_tagged_name(name: &str) -> (&str, &str, Vec<&str>, Vec<&str>) {
+fn apply_tag_mods(tags: &mut BTreeSet<String>, mods: &[String]) -> Result<(), String> {
+    for spec in mods {
+        let rest = if let Some(after) = spec.strip_prefix('^') {
+            tags.clear();
+            if after.is_empty() {
+                continue;
+            }
+            after
+        } else {
+            spec.as_str()
+        };
+        let Some(clauses) = parse_tag_clauses(rest) else {
+            return Err(format!("invalid build-tag modifier '-T {spec}'"));
+        };
+        for (inc, name) in clauses {
+            if inc {
+                tags.insert(String::from(name));
+            } else {
+                tags.remove(name);
+            }
+        }
+    }
+    Ok(())
+}
+
+struct TaggedName<'a> {
+    base: &'a str,
+    ext: &'a str,
+    clauses: Vec<(bool, &'a str)>,
+}
+
+/// Split a Hare file or tag-directory name into `(base, ext, clauses)`.
+/// Returns `None` if a tag suffix is malformed (e.g. empty tag like `foo+.ha` or `+`).
+fn parse_tagged_name(name: &str) -> Option<TaggedName<'_>> {
     let (stem, ext) = if let Some(s) = name.strip_suffix(".ha") {
         (s, ".ha")
     } else if let Some(s) = name.strip_suffix(".s") {
@@ -234,37 +304,21 @@ fn parse_tagged_name(name: &str) -> (&str, &str, Vec<&str>, Vec<&str>) {
         (name, "")
     };
     let Some(first_tag) = stem.find(['+', '-']) else {
-        return (stem, ext, Vec::new(), Vec::new());
+        return Some(TaggedName {
+            base: stem,
+            ext,
+            clauses: Vec::new(),
+        });
     };
     let base = &stem[..first_tag];
-    let tag_part = &stem[first_tag..];
-    let bytes = tag_part.as_bytes();
-    let mut req = Vec::new();
-    let mut forb = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let sign = bytes[i];
-        let start = i + 1;
-        let mut end = start;
-        while end < bytes.len() && bytes[end] != b'+' && bytes[end] != b'-' {
-            end += 1;
-        }
-        let tag = &tag_part[start..end];
-        if !tag.is_empty() {
-            if sign == b'+' {
-                req.push(tag);
-            } else {
-                forb.push(tag);
-            }
-        }
-        i = end;
-    }
-    (base, ext, req, forb)
+    let clauses = parse_tag_clauses(&stem[first_tag..])?;
+    Some(TaggedName { base, ext, clauses })
 }
 
-fn tags_match(name: &str, active: &BTreeSet<String>) -> bool {
-    let (_, _, req, forb) = parse_tagged_name(name);
-    req.iter().all(|t| active.contains(*t)) && forb.iter().all(|t| !active.contains(*t))
+fn clauses_match(clauses: &[(bool, &str)], active: &BTreeSet<String>) -> bool {
+    clauses
+        .iter()
+        .all(|&(inc, tag)| active.contains(tag) == inc)
 }
 
 fn is_tag_dir(name: &str) -> bool {
@@ -272,11 +326,30 @@ fn is_tag_dir(name: &str) -> bool {
 }
 
 /// Collect matching `.ha` and `.s` files from a module directory, applying Hare
-/// build-tag filtering and specificity override (`foo+linux.ha` overrides `foo.ha`).
+/// build-tag filtering and specificity override across the directory tree
+/// (including `+tag/` subdirectories) and rejecting ambiguous ties.
 fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFiles, String> {
+    let mut groups: BTreeMap<(String, String), (usize, Vec<PathBuf>)> = BTreeMap::new();
+    collect_dir_recursive(dir, active, 0, &mut groups)?;
     let mut ha_files = Vec::new();
     let mut s_files = Vec::new();
-    collect_dir_recursive(dir, active, &mut ha_files, &mut s_files)?;
+    for ((base, ext), (_, mut paths)) in groups {
+        paths.sort();
+        if paths.len() > 1 {
+            let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            return Err(format!(
+                "conflicting build-tag candidates for '{base}{ext}': {}",
+                list.join(", ")
+            ));
+        }
+        if let Some(p) = paths.pop() {
+            if ext == ".ha" {
+                ha_files.push(p);
+            } else {
+                s_files.push(p);
+            }
+        }
+    }
     ha_files.sort();
     s_files.sort();
     Ok(ModuleFiles { ha_files, s_files })
@@ -285,8 +358,8 @@ fn collect_module_dir(dir: &Path, active: &BTreeSet<String>) -> Result<ModuleFil
 fn collect_dir_recursive(
     dir: &Path,
     active: &BTreeSet<String>,
-    ha_out: &mut Vec<PathBuf>,
-    s_out: &mut Vec<PathBuf>,
+    dir_tag_depth: usize,
+    groups: &mut BTreeMap<(String, String), (usize, Vec<PathBuf>)>,
 ) -> Result<(), String> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("failed to read directory '{}': {e}", dir.display()))?
@@ -294,52 +367,43 @@ fn collect_dir_recursive(
         .collect();
     entries.sort();
 
-    let mut groups: BTreeMap<(String, String), Vec<(usize, PathBuf)>> = BTreeMap::new();
-    let mut tag_dirs: Vec<PathBuf> = Vec::new();
-
+    let mut tag_dirs: Vec<(PathBuf, usize)> = Vec::new();
     for path in entries {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
         if path.is_dir() {
-            if is_tag_dir(name) && tags_match(name, active) {
-                tag_dirs.push(path);
+            if is_tag_dir(name)
+                && let Some(tn) = parse_tagged_name(name)
+                && !tn.clauses.is_empty()
+                && clauses_match(&tn.clauses, active)
+            {
+                let depth = dir_tag_depth + tn.clauses.len();
+                tag_dirs.push((path, depth));
             }
         } else if path.is_file() && (name.ends_with(".ha") || name.ends_with(".s")) {
-            if !tags_match(name, active) {
+            let Some(tn) = parse_tagged_name(name) else {
+                continue;
+            };
+            if !clauses_match(&tn.clauses, active) {
                 continue;
             }
-            let (base, ext, req, forb) = parse_tagged_name(name);
-            let specificity = req.len() + forb.len();
-            groups
-                .entry((String::from(base), String::from(ext)))
-                .or_default()
-                .push((specificity, path));
-        }
-    }
-
-    for ((base, ext), items) in groups {
-        let chosen: Vec<PathBuf> = if base.is_empty() {
-            items.into_iter().map(|(_, p)| p).collect()
-        } else {
-            let max_spec = items.iter().map(|(s, _)| *s).max().unwrap_or(0);
-            items
-                .into_iter()
-                .filter(|(s, _)| *s == max_spec)
-                .map(|(_, p)| p)
-                .collect()
-        };
-        for p in chosen {
-            if ext == ".ha" {
-                ha_out.push(p);
-            } else {
-                s_out.push(p);
+            let spec = dir_tag_depth + tn.clauses.len();
+            let entry = groups
+                .entry((String::from(tn.base), String::from(tn.ext)))
+                .or_insert_with(|| (spec, Vec::new()));
+            if spec > entry.0 {
+                entry.0 = spec;
+                entry.1.clear();
+                entry.1.push(path);
+            } else if spec == entry.0 {
+                entry.1.push(path);
             }
         }
     }
 
-    for td in tag_dirs {
-        collect_dir_recursive(&td, active, ha_out, s_out)?;
+    for (td, depth) in tag_dirs {
+        collect_dir_recursive(&td, active, depth, groups)?;
     }
     Ok(())
 }
@@ -359,12 +423,8 @@ fn collect_search_roots(cli: &BuildCli) -> Vec<PathBuf> {
     }
     if cli.root_path.is_dir() {
         roots.push(cli.root_path.clone());
-        if let Some(parent) = cli.root_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            roots.push(parent.to_path_buf());
-        }
-    } else if let Some(parent) = cli.root_path.parent() {
+    }
+    if let Some(parent) = cli.root_path.parent() {
         let p = if parent.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -375,20 +435,53 @@ fn collect_search_roots(cli: &BuildCli) -> Vec<PathBuf> {
     roots
 }
 
+/// Return true if `dir` looks like a Hare module directory (contains a `.ha`
+/// file directly or in a tag subdirectory, a `hare.ini`, or a `README`).
+fn is_hare_module_dir(dir: &Path) -> bool {
+    if dir.join("hare.ini").is_file() || dir.join("README").is_file() {
+        return true;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if p.is_file() && name.ends_with(".ha") {
+            return true;
+        }
+        if p.is_dir() && is_tag_dir(name) && is_hare_module_dir(&p) {
+            return true;
+        }
+    }
+    false
+}
+
 fn resolve_module_dir(mod_name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     let rel: PathBuf = mod_name.split("::").collect();
     for root in roots {
         let cand = root.join(&rel);
-        if cand.is_dir() {
+        if cand.is_dir() && is_hare_module_dir(&cand) {
             return Some(cand);
         }
     }
     None
 }
 
-/// Extract raw `use` target module names from parsed Hare subunits, resolving
-/// `use a::b::sym;` to `a::b` when `a::b::sym` is not itself a module directory.
-fn extract_imports(ha_files: &[PathBuf], roots: &[PathBuf]) -> Result<BTreeSet<String>, String> {
+fn read_ha_sources(ha_files: &[PathBuf]) -> Result<Vec<(String, String)>, String> {
+    let mut owned = Vec::with_capacity(ha_files.len());
+    for p in ha_files {
+        let src = std::fs::read_to_string(p)
+            .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
+        owned.push((p.to_string_lossy().into_owned(), src));
+    }
+    Ok(owned)
+}
+
+/// Extract raw `use` target module names from parsed Hare subunits.
+fn extract_imports(ha_files: &[PathBuf]) -> Result<BTreeSet<String>, String> {
     let mut deps = BTreeSet::new();
     for (idx, path) in ha_files.iter().enumerate() {
         let src = std::fs::read_to_string(path)
@@ -399,57 +492,34 @@ fn extract_imports(ha_files: &[PathBuf], roots: &[PathBuf]) -> Result<BTreeSet<S
             e.render_with_sources(&[(pstr.as_ref(), &src)])
         })?;
         for imp in &sub.imports {
-            let full = imp.ident.unparse();
-            match &imp.mode {
-                ImportMode::Normal | ImportMode::Alias(_) | ImportMode::Wildcard => {
-                    if resolve_module_dir(&full, roots).is_some() {
-                        deps.insert(full);
-                    } else if imp.ident.0.len() > 1 {
-                        let parent = imp.ident.0[..imp.ident.0.len() - 1].join("::");
-                        if resolve_module_dir(&parent, roots).is_some() {
-                            deps.insert(parent);
-                        } else {
-                            deps.insert(full);
-                        }
-                    } else {
-                        deps.insert(full);
-                    }
-                }
-                ImportMode::Members(_) => {
-                    deps.insert(full);
-                }
-            }
+            deps.insert(imp.ident.unparse());
         }
     }
     Ok(deps)
 }
 
-struct DepGraph {
-    order: Vec<String>,
-    files: BTreeMap<String, ModuleFiles>,
-}
-
 /// Discover transitive module graph starting from the root module.
-/// `""` denotes the root module, placed last in topological order.
+/// `""` denotes the root module and is always placed last in topological order.
 fn discover_dep_graph(
+    root_path: &Path,
     root_files: ModuleFiles,
     roots: &[PathBuf],
     prod_tags: &BTreeSet<String>,
     target: Target,
     has_rt: bool,
 ) -> Result<DepGraph, String> {
+    let root_canon = root_path.canonicalize().ok();
     let mut files_map: BTreeMap<String, ModuleFiles> = BTreeMap::new();
     let mut deps_map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
-    let root_deps = extract_imports(&root_files.ha_files, roots)?;
+    let root_deps = extract_imports(&root_files.ha_files)?;
     files_map.insert(String::new(), root_files);
     deps_map.insert(String::new(), root_deps.clone());
 
     let mut queue: VecDeque<String> = root_deps.into_iter().collect();
     if has_rt && !deps_map[""].contains("rt") {
-        // Ensure `rt` (startup `_start`, `rt.abort*`, `rt.ensure`, etc.) is always
-        // compiled and linked without forcing a cycle with `rt`'s own dependencies
-        // (`sys`, `format::elf`).
+        // Ensure `rt` (startup `_start`, `rt.abort*`, `rt.ensure`, etc.) is compiled
+        // and linked without adding an edge from `rt`'s own dependencies (`sys`, etc.).
         queue.push_back(String::from("rt"));
     }
     while let Some(mod_name) = queue.pop_front() {
@@ -461,8 +531,20 @@ fn discover_dep_graph(
                 "cannot find Hare module '{mod_name}' in search paths (set HAREPATH or pass -L <dir>)"
             ));
         };
+        if let Some(rc) = &root_canon
+            && mdir.canonicalize().ok().as_ref() == Some(rc)
+        {
+            // Root directory is itself `mod_name` (e.g. `badc --hare test $HAREPATH/rt`);
+            // do not compile it a second time under a separate namespace.
+            if deps_map[""].contains(&mod_name) {
+                return Err(format!(
+                    "circular module dependency detected: root module imports itself as '{mod_name}'"
+                ));
+            }
+            continue;
+        }
         let mut mf = collect_module_dir(&mdir, prod_tags)?;
-        // Upstream Hare `rt` keeps Linux startup/restore `.s` under `rt/linux/<arch>/`.
+        // Hare `rt` keeps Linux startup/restore `.s` under `rt/linux/<arch>/`.
         if mod_name == "rt" && matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
             let arch = if target == Target::LinuxX64 {
                 "x86_64"
@@ -487,8 +569,12 @@ fn discover_dep_graph(
                 mdir.display()
             ));
         }
-        let mut mdeps = extract_imports(&mf.ha_files, roots)?;
-        mdeps.remove(&mod_name);
+        let mdeps = extract_imports(&mf.ha_files)?;
+        if mdeps.contains(&mod_name) {
+            return Err(format!(
+                "circular module dependency detected involving: {mod_name}"
+            ));
+        }
         for d in &mdeps {
             if !files_map.contains_key(d) {
                 queue.push_back(d.clone());
@@ -498,10 +584,14 @@ fn discover_dep_graph(
         deps_map.insert(mod_name, mdeps);
     }
 
-    // Kahn's topological sort (dependencies before dependents; root `""` last).
+    // Kahn's topological sort over non-root modules (dependencies before dependents),
+    // always placing root `""` last so library/runtime `@init` arrays precede root's.
     let mut in_deg: BTreeMap<String, usize> = BTreeMap::new();
     let mut rev: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (m, ds) in &deps_map {
+        if m.is_empty() {
+            continue;
+        }
         in_deg.insert(m.clone(), ds.len());
         for d in ds {
             rev.entry(d.clone()).or_default().push(m.clone());
@@ -525,17 +615,11 @@ fn discover_dep_graph(
             }
         }
     }
-    if order.len() != deps_map.len() {
+    if order.len() + 1 != deps_map.len() {
         let mut cyc: Vec<String> = in_deg
             .into_iter()
             .filter(|(_, d)| *d > 0)
-            .map(|(m, _)| {
-                if m.is_empty() {
-                    String::from("<root>")
-                } else {
-                    m
-                }
-            })
+            .map(|(m, _)| m)
             .collect();
         cyc.sort();
         return Err(format!(
@@ -543,82 +627,79 @@ fn discover_dep_graph(
             cyc.join(", ")
         ));
     }
+    order.push(String::new());
     Ok(DepGraph {
         order,
         files: files_map,
     })
 }
 
-struct CompiledModule {
-    typedefs: String,
-    defines_rt_abort_fixed: bool,
-    defines_rt_abort: bool,
-}
-
-/// Compile one Hare module (`.ha` files + optional extra synthetic source) to an object file
-/// and return its `.td` typedef string and runtime symbol info.
-#[allow(clippy::too_many_arguments)]
+/// Compile one Hare module from pre-loaded sources + optional synthetic subunit
+/// to an object file and return its `.td` typedefs and runtime symbol flags.
 fn compile_hare_module(
-    mod_name: &str,
-    ha_files: &[PathBuf],
-    extra_src: Option<(&str, &str)>,
+    owned_sources: &[(String, String)],
     module_tds: &BTreeMap<String, String>,
     cli: &BuildCli,
-    is_root: bool,
-    is_test: bool,
-    emit_native_init: bool,
-    rename_user_main: bool,
+    cfg: ModuleCompileCfg<'_>,
     obj_out: &Path,
 ) -> Result<CompiledModule, String> {
-    let mut owned: Vec<(String, String)> = Vec::with_capacity(ha_files.len() + 1);
-    for p in ha_files {
-        let src = std::fs::read_to_string(p)
-            .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        owned.push((p.to_string_lossy().into_owned(), src));
-    }
-    if let Some((name, src)) = extra_src {
-        owned.push((String::from(name), String::from(src)));
-    }
-    let refs: Vec<(&str, &str)> = owned
+    let mut refs: Vec<(&str, &str)> = owned_sources
         .iter()
         .map(|(p, s)| (p.as_str(), s.as_str()))
         .collect();
+    if let Some((name, src)) = cfg.extra_src {
+        refs.push((name, src));
+    }
 
     let mut opts = CheckOptions::new(cli.target);
-    if !mod_name.is_empty() {
-        opts.ns = mod_name.split("::").map(String::from).collect();
+    if !cfg.mod_name.is_empty() {
+        opts.ns = cfg.mod_name.split("::").map(String::from).collect();
     }
-    opts.is_test = is_test;
+    opts.is_test = cfg.is_test;
     opts.strict_const = cli.strict_const;
     opts.module_tds = module_tds.clone();
     opts.read_env_tds = false;
-    opts.emit_native_init_funcs = emit_native_init;
-    if rename_user_main {
+    opts.emit_native_init_funcs = cfg.emit_native_init;
+    if cfg.rename_user_main {
         opts.main_sym = String::from("__badc_user_main");
     }
-    if is_root {
+    if cfg.is_root {
         opts.defines = cli.defines.clone();
     }
 
-    let (hir, typedefs) = parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
-    let defines_rt_abort_fixed = hir.symbols.iter().any(|s| {
-        matches!(
-            s.kind,
-            SymKind::Func {
-                defined_here: true,
-                ..
+    let (mut hir, typedefs) =
+        parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
+    if cfg.rename_user_main {
+        // Rename any user-defined `main` (including explicit `@symbol("main")`)
+        // so the test runner's `main` never collides with it.
+        for sym in &mut hir.symbols {
+            if matches!(
+                sym.kind,
+                SymKind::Func {
+                    defined_here: true,
+                    ..
+                }
+            ) && sym.link_name == "main"
+                && sym.ident.unparse() != "__badc_test_main"
+            {
+                sym.link_name = String::from("__badc_user_main");
             }
-        ) && s.link_name == "rt.abort_fixed"
-    });
-    let defines_rt_abort = hir.symbols.iter().any(|s| {
-        matches!(
-            s.kind,
-            SymKind::Func {
-                defined_here: true,
-                ..
-            }
-        ) && s.link_name == "rt.abort"
-    });
+        }
+    }
+    let defines_fn = |name: &str| {
+        hir.symbols.iter().any(|s| {
+            matches!(
+                s.kind,
+                SymKind::Func {
+                    defined_here: true,
+                    ..
+                }
+            ) && s.link_name == name
+        })
+    };
+    let defines_rt_abort_fixed = defines_fn("rt.abort_fixed");
+    let defines_rt_abort = defines_fn("rt.abort");
+
     let program = lower_unit(&hir, cli.target);
     let nopts = NativeOptions {
         optimize: cli.optimize,
@@ -630,10 +711,10 @@ fn compile_hare_module(
     let emitted = emit_native_reporting(program, cli.target, nopts, None).map_err(|e| {
         format!(
             "codegen error in module '{}': {e}",
-            if mod_name.is_empty() {
+            if cfg.mod_name.is_empty() {
                 "<root>"
             } else {
-                mod_name
+                cfg.mod_name
             }
         )
     })?;
@@ -654,6 +735,7 @@ fn assemble_s_file(
     obj_out: &Path,
 ) -> Result<(), String> {
     let out = Command::new(badc_exe)
+        .env(NO_HARE_PERSONA_ENV, "1")
         .args(["-q", &format!("--target={}", target.id_str()), "-c", "-o"])
         .arg(obj_out)
         .arg(src)
@@ -670,19 +752,13 @@ fn assemble_s_file(
 }
 
 /// Synthesize a standalone Hare test runner subunit for the root module when no
-/// upstream `rt/hare.sc` test array linker script is active.
+/// `rt/hare.sc` test-array linker script is active.
 fn build_standalone_test_harness(
-    ha_files: &[PathBuf],
+    owned_sources: &[(String, String)],
     module_tds: &BTreeMap<String, String>,
     cli: &BuildCli,
-) -> Result<(String, usize, bool), String> {
-    let mut owned: Vec<(String, String)> = Vec::with_capacity(ha_files.len());
-    for p in ha_files {
-        let src = std::fs::read_to_string(p)
-            .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        owned.push((p.to_string_lossy().into_owned(), src));
-    }
-    let refs: Vec<(&str, &str)> = owned
+) -> Result<(String, usize), String> {
+    let refs: Vec<(&str, &str)> = owned_sources
         .iter()
         .map(|(p, s)| (p.as_str(), s.as_str()))
         .collect();
@@ -692,30 +768,27 @@ fn build_standalone_test_harness(
     opts.module_tds = module_tds.clone();
     opts.read_env_tds = false;
     opts.defines = cli.defines.clone();
+    opts.main_sym = String::from("__badc_user_main");
     let (hir, _) = parse_and_check(&refs, opts).map_err(|e| e.render_with_sources(&refs))?;
 
     let mut test_links: Vec<String> = Vec::new();
-    let mut has_user_main = false;
     for sym in &hir.symbols {
         if let SymKind::Func {
             flags,
             defined_here: true,
             ..
         } = sym.kind
+            && flags.test
         {
-            if flags.test {
-                test_links.push(sym.link_name.clone());
-            }
-            if sym.link_name == "main" {
-                has_user_main = true;
-            }
+            test_links.push(sym.link_name.clone());
         }
     }
 
     let mut harness = String::new();
     for (idx, link_name) in test_links.iter().enumerate() {
+        let escaped = link_name.replace('\\', "\\\\").replace('"', "\\\"");
         harness.push_str(&format!(
-            "@symbol(\"{link_name}\") fn __badc_test_{idx}() void;\n"
+            "@symbol(\"{escaped}\") fn __badc_test_{idx}() void;\n"
         ));
     }
     harness.push_str("export @symbol(\"main\") fn __badc_test_main() int = {\n");
@@ -723,7 +796,32 @@ fn build_standalone_test_harness(
         harness.push_str(&format!("    __badc_test_{idx}();\n"));
     }
     harness.push_str("    return 0;\n};\n");
-    Ok((harness, test_links.len(), has_user_main))
+    Ok((harness, test_links.len()))
+}
+
+pub(crate) fn link_with_badc(
+    badc_exe: &Path,
+    target: Target,
+    objs: &[PathBuf],
+    out_path: &Path,
+) -> Result<(), String> {
+    let mut cmd = Command::new(badc_exe);
+    cmd.env(NO_HARE_PERSONA_ENV, "1")
+        .args([&format!("--target={}", target.id_str()), "-o"])
+        .arg(out_path);
+    for o in objs {
+        cmd.arg(o);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke badc linker: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "link failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
 }
 
 fn link_executable(
@@ -752,22 +850,7 @@ fn link_executable(
         }
         return Ok(());
     }
-    let mut cmd = Command::new(badc_exe);
-    cmd.args([&format!("--target={}", target.id_str()), "-o"])
-        .arg(out_path);
-    for o in objs {
-        cmd.arg(o);
-    }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("failed to invoke badc linker: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "link failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(())
+    link_with_badc(badc_exe, target, objs, out_path)
 }
 
 fn default_out_path(root: &Path, target: Target) -> PathBuf {
@@ -782,23 +865,133 @@ fn default_out_path(root: &Path, target: Target) -> PathBuf {
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_else(|| String::from("a.out"))
     };
-    if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
+    let cand = if matches!(target, Target::WindowsX64 | Target::WindowsAarch64) {
         PathBuf::from(format!("{stem}.exe"))
     } else {
-        PathBuf::from(stem)
+        PathBuf::from(&stem)
+    };
+    if cand.is_dir() {
+        PathBuf::from(format!("{stem}.out"))
+    } else {
+        cand
     }
 }
 
-fn make_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+pub(crate) fn make_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     let base = std::env::temp_dir();
     let pid = std::process::id();
     for seq in 0u64..10_000 {
         let cand = base.join(format!("{prefix}-{pid}-{seq}"));
-        if std::fs::create_dir(&cand).is_ok() {
-            return Ok(cand);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut b = std::fs::DirBuilder::new();
+            b.mode(0o700);
+            if b.create(&cand).is_ok() {
+                return Ok(cand);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if std::fs::create_dir(&cand).is_ok() {
+                return Ok(cand);
+            }
         }
     }
     Err(String::from("failed to create temporary build directory"))
+}
+
+pub(crate) fn mark_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perm = meta.permissions();
+            perm.set_mode(perm.mode() | 0o111);
+            let _ = std::fs::set_permissions(path, perm);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn emit_rt_abort_fallback(
+    cli: &BuildCli,
+    module_tds: &BTreeMap<String, String>,
+    work_dir: &Path,
+    has_rt_abort_fixed: bool,
+    has_rt_abort: bool,
+) -> Result<PathBuf, String> {
+    let mut rt_stub = String::from("@symbol(\"exit\") fn __badc_c_exit(code: int) never;\n");
+    if !has_rt_abort_fixed {
+        rt_stub.push_str(
+            "export @symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
+                 p: *str, l: u64, c: u64, r: u64) never = {\n\
+                 _ = p; _ = l; _ = c; _ = r;\n\
+                 __badc_c_exit(1);\n\
+             };\n",
+        );
+    }
+    if !has_rt_abort {
+        rt_stub.push_str(
+            "export @symbol(\"rt.abort\") fn __badc_rt_abort(\
+                 p: *str, l: u64, c: u64, msg: str) never = {\n\
+                 _ = p; _ = l; _ = c; _ = msg;\n\
+                 __badc_c_exit(1);\n\
+             };\n",
+        );
+    }
+    let stub_o = work_dir.join("998_rt_fallback.o");
+    compile_hare_module(
+        &[],
+        module_tds,
+        cli,
+        ModuleCompileCfg {
+            mod_name: "",
+            is_root: false,
+            is_test: false,
+            emit_native_init: false,
+            rename_user_main: false,
+            extra_src: Some(("<badc_rt_fallback>", &rt_stub)),
+        },
+        &stub_o,
+    )?;
+    Ok(stub_o)
+}
+
+fn emit_elf_test_runner(
+    cli: &BuildCli,
+    module_tds: &BTreeMap<String, String>,
+    work_dir: &Path,
+) -> Result<PathBuf, String> {
+    let runner_src = "\
+type __badc_test_entry = struct { name: str, func: *fn() void };\n\
+@symbol(\"__hare_test_array_start\") const __badc_ts: [*]__badc_test_entry;\n\
+@symbol(\"__hare_test_array_end\") const __badc_te: [*]__badc_test_entry;\n\
+export fn main() void = {\n\
+    const n = ((&__badc_te: uintptr - &__badc_ts: uintptr): size) / size(__badc_test_entry);\n\
+    for (let i = 0z; i < n; i += 1) {\n\
+        __badc_ts[i].func();\n\
+    };\n\
+};\n";
+    let runner_o = work_dir.join("999_test_runner.o");
+    compile_hare_module(
+        &[],
+        module_tds,
+        cli,
+        ModuleCompileCfg {
+            mod_name: "",
+            is_root: false,
+            is_test: false,
+            emit_native_init: false,
+            rename_user_main: false,
+            extra_src: Some(("<badc_test_runner>", runner_src)),
+        },
+        &runner_o,
+    )?;
+    Ok(runner_o)
 }
 
 pub(crate) fn run(subcmd: SubCmd, args: &[String]) -> i32 {
@@ -835,9 +1028,9 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
 
     let is_test = cli.subcmd == SubCmd::Test;
     let mut root_tags = default_tags(cli.target, is_test);
-    apply_tag_mods(&mut root_tags, &cli.tag_mods);
+    apply_tag_mods(&mut root_tags, &cli.tag_mods)?;
     let mut prod_tags = default_tags(cli.target, false);
-    apply_tag_mods(&mut prod_tags, &cli.tag_mods);
+    apply_tag_mods(&mut prod_tags, &cli.tag_mods)?;
 
     let root_files = if cli.root_path.is_file() {
         ModuleFiles {
@@ -870,6 +1063,7 @@ fn execute(cli: &BuildCli) -> Result<i32, String> {
     };
 
     let graph = discover_dep_graph(
+        &cli.root_path,
         root_files,
         &search_roots,
         &prod_tags,
@@ -926,12 +1120,12 @@ fn build_and_maybe_run(
             );
         }
 
+        let owned_sources = read_ha_sources(&mf.ha_files)?;
         let (extra_harness, rename_user_main) = if is_root && is_test && hare_sc.is_none() {
-            let (hsrc, ntests, has_user_main) =
-                build_standalone_test_harness(&mf.ha_files, &module_tds, cli)?;
+            let (hsrc, ntests) = build_standalone_test_harness(&owned_sources, &module_tds, cli)?;
             standalone_test_count = Some(ntests);
-            (Some(hsrc), has_user_main)
-        } else if is_root && is_test && hare_sc.is_some() {
+            (Some(hsrc), true)
+        } else if is_root && is_test {
             (None, true)
         } else {
             (None, false)
@@ -939,15 +1133,17 @@ fn build_and_maybe_run(
 
         let obj_path = work_dir.join(format!("{idx:03}_{safe}.o"));
         let cm = compile_hare_module(
-            mod_name,
-            &mf.ha_files,
-            extra_harness.as_deref().map(|s| ("<badc_test_harness>", s)),
+            &owned_sources,
             &module_tds,
             cli,
-            is_root,
-            is_root && is_test,
-            emit_native_init,
-            rename_user_main,
+            ModuleCompileCfg {
+                mod_name,
+                is_root,
+                is_test: is_root && is_test,
+                emit_native_init,
+                rename_user_main,
+                extra_src: extra_harness.as_deref().map(|s| ("<badc_test_harness>", s)),
+            },
             &obj_path,
         )?;
         has_rt_abort_fixed |= cm.defines_rt_abort_fixed;
@@ -964,71 +1160,18 @@ fn build_and_maybe_run(
         }
     }
 
-    // Standalone builds without Hare `rt` still lower `assert` and bounds checks to
-    // `rt.abort_fixed` / `rt.abort`; provide minimal C `exit(1)` fallbacks if absent.
     if !use_linux_rt && (!has_rt_abort_fixed || !has_rt_abort) {
-        let mut rt_stub = String::from("@symbol(\"exit\") fn __badc_c_exit(code: int) never;\n");
-        if !has_rt_abort_fixed {
-            rt_stub.push_str(
-                "export @symbol(\"rt.abort_fixed\") fn __badc_rt_abort_fixed(\
-                     p: *str, l: u64, c: u64, r: u64) never = {\n\
-                     _ = p; _ = l; _ = c; _ = r;\n\
-                     __badc_c_exit(1);\n\
-                 };\n",
-            );
-        }
-        if !has_rt_abort {
-            rt_stub.push_str(
-                "export @symbol(\"rt.abort\") fn __badc_rt_abort(\
-                     p: *str, l: u64, c: u64, msg: str) never = {\n\
-                     _ = p; _ = l; _ = c; _ = msg;\n\
-                     __badc_c_exit(1);\n\
-                 };\n",
-            );
-        }
-        let stub_o = work_dir.join("998_rt_fallback.o");
-        compile_hare_module(
-            "",
-            &[],
-            Some(("<badc_rt_fallback>", &rt_stub)),
-            &module_tds,
+        objs.push(emit_rt_abort_fallback(
             cli,
-            false,
-            false,
-            false,
-            false,
-            &stub_o,
-        )?;
-        objs.push(stub_o);
+            &module_tds,
+            work_dir,
+            has_rt_abort_fixed,
+            has_rt_abort,
+        )?);
     }
 
-    // For Linux ELF `test` with `rt/hare.sc`, append a pure-Hare test runner walking
-    // `__hare_test_array_start..__hare_test_array_end`.
     if is_test && hare_sc.is_some() {
-        let runner_src = "\
-type __badc_test_entry = struct { name: str, func: *fn() void };\n\
-@symbol(\"__hare_test_array_start\") const __badc_ts: [*]__badc_test_entry;\n\
-@symbol(\"__hare_test_array_end\") const __badc_te: [*]__badc_test_entry;\n\
-export fn main() void = {\n\
-    const n = ((&__badc_te: uintptr - &__badc_ts: uintptr): size) / size(__badc_test_entry);\n\
-    for (let i = 0z; i < n; i += 1) {\n\
-        __badc_ts[i].func();\n\
-    };\n\
-};\n";
-        let runner_o = work_dir.join("999_test_runner.o");
-        compile_hare_module(
-            "",
-            &[],
-            Some(("<badc_test_runner>", runner_src)),
-            &module_tds,
-            cli,
-            false,
-            false,
-            false,
-            false,
-            &runner_o,
-        )?;
-        objs.push(runner_o);
+        objs.push(emit_elf_test_runner(cli, &module_tds, work_dir)?);
     }
 
     let out_path = match (&cli.output, cli.subcmd) {
@@ -1038,16 +1181,7 @@ export fn main() void = {\n\
     };
 
     link_executable(&badc_exe, cli.target, hare_sc, &objs, &out_path)?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&out_path) {
-            let mut perm = meta.permissions();
-            perm.set_mode(perm.mode() | 0o111);
-            let _ = std::fs::set_permissions(&out_path, perm);
-        }
-    }
+    mark_executable(&out_path);
 
     if cli.subcmd == SubCmd::Build || (cli.subcmd == SubCmd::Test && cli.output.is_some()) {
         return Ok(0);

@@ -52,11 +52,12 @@ OPERAND_FIX = {
 # Rows absent from the database, written in its schema so they take the same
 # parse. The SGX leaf-dispatch instructions are not cataloged by it at all;
 # they are operandless members of the 0F 01 group, like the SVM ones beside
-# them.
+# them, and so is `wrpkru`, whose read form `rdpkru` the database carries.
 EXTRA = (
     ('encls', '0F 01 CF'),
     ('enclu', '0F 01 D7'),
     ('enclv', '0F 01 C0'),
+    ('wrpkru', '0F 01 EF'),
 )
 
 ACCESS = re.compile(r'^[a-zA-Z]:')

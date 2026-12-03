@@ -4643,13 +4643,10 @@ fn run_inline_asm(
                 // the VM's register model.
             }
             // The string primitives step %rsi / %rdi and access guest memory,
-            // and the x87, far-branch and `wrpkru` forms have no
-            // register-model equivalent. Rejecting keeps the VM from silently
-            // skipping a memory effect the caller depends on.
-            Mnemonic::Fixed(_)
-            | Mnemonic::X87 { .. }
-            | Mnemonic::StringOp { .. }
-            | Mnemonic::FarBranch { .. } => {
+            // and the x87 and far-branch forms have no register-model
+            // equivalent. Rejecting keeps the VM from silently skipping a
+            // memory effect the caller depends on.
+            Mnemonic::X87 { .. } | Mnemonic::StringOp { .. } | Mnemonic::FarBranch { .. } => {
                 return Err(C5Error::Runtime(alloc::string::String::from(
                     "inline asm: string / x87 / far-branch / system instruction is not supported under the VM",
                 )));

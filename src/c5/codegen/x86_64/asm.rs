@@ -97,9 +97,6 @@ pub(crate) enum Mnemonic {
     /// statement (`rep stosw`); the parser emits it as its own entry either
     /// way, so it precedes the operand-size prefix the instruction adds.
     Prefix(u8),
-    /// An operandless instruction the catalog's database omits, with its
-    /// fixed encoding: `wrpkru`.
-    Fixed(&'static [u8]),
     /// An x87 instruction ([`super::x87`]), with the memory width its
     /// suffix names.
     X87 {
@@ -966,8 +963,6 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         "ds" => Mnemonic::Prefix(0x3E),
         "fs" => Mnemonic::Prefix(0x64),
         "gs" => Mnemonic::Prefix(0x65),
-        // Protection-key register write (the read form is cataloged).
-        "wrpkru" => Mnemonic::Fixed(&[0x0F, 0x01, 0xEF]),
         "crc32" => Mnemonic::Crc32,
         // Far branch: FF /3 indirect and 9A direct for `lcall`, FF /5 and EA
         // for `ljmp`. The AT&T suffix sets the offset width, absent it the
@@ -3033,10 +3028,6 @@ fn encode_bespoke(
             // The instruction it applies to is the next entry, so the prefix
             // byte precedes any operand-size prefix that instruction emits.
             code.push(b);
-            Ok(())
-        }
-        Mnemonic::Fixed(bytes) => {
-            code.extend_from_slice(bytes);
             Ok(())
         }
         // `encode_in` routes it to the catalog.
@@ -6385,6 +6376,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"ldmxcsr (%r13)"), [0x41, 0x0F, 0xAE, 0x55, 0x00]);
         assert_eq!(asm_bytes(b"stmxcsr (%rax)"), [0x0F, 0xAE, 0x18]);
         assert_eq!(asm_bytes(b"pause"), [0xF3, 0x90]);
+        assert_eq!(asm_bytes(b"wrpkru"), [0x0F, 0x01, 0xEF]);
         // `int $3` is the one-byte breakpoint, as GNU as and clang encode it.
         assert_eq!(asm_bytes(b"int $3"), [0xCC]);
         assert_eq!(asm_bytes(b"int $0x80"), [0xCD, 0x80]);

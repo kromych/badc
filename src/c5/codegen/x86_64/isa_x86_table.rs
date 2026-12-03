@@ -342,6 +342,7 @@ pub(crate) enum Mnem {
     Wrmsr,
     Wrmsrlist,
     Wrmsrns,
+    Wrpkru,
     Wrssd,
     Wrssq,
     Wrussd,
@@ -909,6 +910,7 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Wrmsr, mnemonic: "wrmsr", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x30], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // wrmsr edx eax ecx
     Form { mnem: Wrmsrlist, mnemonic: "wrmsrlist", ops: &[], pp: &[0xF3], map: Map::Op0F, opcode: &[0x01, 0xC6], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // wrmsrlist mem(ds:rsi) mem(ds:rdi) rcx
     Form { mnem: Wrmsrns, mnemonic: "wrmsrns", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xC6], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // wrmsrns edx eax ecx
+    Form { mnem: Wrpkru, mnemonic: "wrpkru", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xEF], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // wrpkru
     Form { mnem: Wrssd, mnemonic: "wrssd", ops: &[Mem(W::L), Reg(W::L)], pp: &[], map: Map::Op0F38, opcode: &[0xF6], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // wrssd m32 r32
     Form { mnem: Wrssq, mnemonic: "wrssq", ops: &[Mem(W::Q), Reg(W::Q)], pp: &[], map: Map::Op0F38, opcode: &[0xF6], plus_r: false, rexw: W1, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // wrssq m64 r64
     Form { mnem: Wrussd, mnemonic: "wrussd", ops: &[Mem(W::L), Reg(W::L)], pp: &[0x66], map: Map::Op0F38, opcode: &[0xF5], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // wrussd m32 r32

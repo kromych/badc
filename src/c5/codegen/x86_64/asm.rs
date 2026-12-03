@@ -3319,45 +3319,55 @@ fn encode_bespoke(
             super::simd::encode(code, mode, addr, m, &intel, suffix.map(|s| s.bytes()))
         }
         Mnemonic::In | Mnemonic::Out => {
-            // AT&T `in port, acc` / `out acc, port`. The accumulator
-            // (AL/AX/EAX) is implicit; only the width and the port form
-            // select the opcode. Width comes from the suffix (inb/inw/inl),
-            // else the accumulator operand.
+            // AT&T `in port, acc` / `out acc, port`. GNU as reads `(%dx)` as
+            // the `%dx` port and takes the accumulator from the suffix when
+            // it is not written; the catalog refuses any other register.
+            use super::table::Opnd;
             let is_in = matches!(mnemonic, Mnemonic::In);
-            let (port, acc) = if is_in {
-                (ops.first(), ops.get(1))
-            } else {
-                (ops.get(1), ops.first())
+            let (port, acc) = match ops {
+                [port] => (Some(port), None),
+                [port, acc] if is_in => (Some(port), Some(acc)),
+                [acc, port] => (Some(port), Some(acc)),
+                _ => (None, None),
             };
-            let size = suffix
-                .or(acc.and_then(|o| match o {
-                    Concrete::Reg { size, .. } => Some(*size),
-                    _ => None,
-                }))
-                .unwrap_or(AsmRegSize::Long);
-            if size == AsmRegSize::Word {
-                code.push(0x66);
-            }
-            let byte = size == AsmRegSize::Byte;
-            match port {
-                // Immediate-port form: E4/E5 (in), E6/E7 (out), imm8 port.
-                Some(Concrete::Imm(p)) if (0..=255).contains(p) => {
-                    code.push(match (is_in, byte) {
-                        (true, true) => 0xE4,
-                        (true, false) => 0xE5,
-                        (false, true) => 0xE6,
-                        (false, false) => 0xE7,
-                    });
-                    code.push(*p as u8);
+            let port = match port {
+                Some(&Concrete::Mem {
+                    base: 2,
+                    index: None,
+                    disp: 0,
+                    ..
+                }) => Opnd::Reg { num: 2, width: 2 },
+                // GNU as truncates a wider port with a warning.
+                Some(&Concrete::Imm(v)) if !(0..=0xFF).contains(&v) => {
+                    return Err(format!("inline asm: I/O port {v:#x} is not a byte"));
                 }
-                // Variable-port form: EC/ED (in), EE/EF (out), port in dx.
-                _ => code.push(match (is_in, byte) {
-                    (true, true) => 0xEC,
-                    (true, false) => 0xED,
-                    (false, true) => 0xEE,
-                    (false, false) => 0xEF,
-                }),
-            }
+                Some(p) => table_opnd(p),
+                None => return Err(String::from("inline asm: port I/O needs a port")),
+            };
+            let acc = match (acc, suffix) {
+                (Some(&Concrete::Reg { size, .. }), Some(s)) if size != s => {
+                    return Err(String::from(
+                        "inline asm: the size suffix disagrees with the accumulator",
+                    ));
+                }
+                (Some(a), _) => table_opnd(a),
+                (None, Some(s)) => Opnd::Reg {
+                    num: 0,
+                    width: s.bytes(),
+                },
+                (None, None) => {
+                    return Err(String::from(
+                        "inline asm: port I/O needs an accumulator or a suffix",
+                    ));
+                }
+            };
+            let (m, tops) = if is_in {
+                (super::table::Mnem::In, [acc, port])
+            } else {
+                (super::table::Mnem::Out, [port, acc])
+            };
+            let width = suffix.map(|s| s.bytes());
+            code.extend_from_slice(&super::table::encode_in(mode, addr, m, width, &tops)?);
             Ok(())
         }
         // Only control / debug / segment register moves reach here; the general
@@ -4256,9 +4266,24 @@ mod tests {
             enc(Mnemonic::In, Some(AsmRegSize::Byte), &[port, al]),
             [0xEC]
         );
+        let ax = Concrete::Reg {
+            reg: 0,
+            size: AsmRegSize::Word,
+        };
         assert_eq!(
-            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[al, port]),
+            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[ax, port]),
             [0x66, 0xEF]
+        );
+        // A suffix contradicting the accumulator is refused, as GNU as does.
+        assert!(
+            encode(
+                &mut Vec::new(),
+                8,
+                Mnemonic::Out,
+                Some(AsmRegSize::Word),
+                &[al, port]
+            )
+            .is_err()
         );
     }
 
@@ -4684,17 +4709,48 @@ mod tests {
 
     #[test]
     fn port_io_variable_form() {
-        // `in`/`out` DX-port form: width from the AT&T suffix; word takes
-        // the 0x66 prefix. Registers are implicit (accumulator + DX).
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Byte), &[]), [0xEC]);
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Word), &[]), [0x66, 0xED]);
-        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Long), &[]), [0xED]);
-        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Byte), &[]), [0xEE]);
+        // `in`/`out` DX-port form with the accumulator left to the AT&T
+        // suffix; word takes the 0x66 prefix. GNU as 2.46.1 and clang 22
+        // refuse a port I/O with no port, an accumulator other than
+        // AL / AX / EAX, and an immediate port past a byte.
+        let dx = Concrete::Reg {
+            reg: 2,
+            size: AsmRegSize::Word,
+        };
+        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Byte), &[dx]), [0xEC]);
         assert_eq!(
-            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[]),
+            enc(Mnemonic::In, Some(AsmRegSize::Word), &[dx]),
+            [0x66, 0xED]
+        );
+        assert_eq!(enc(Mnemonic::In, Some(AsmRegSize::Long), &[dx]), [0xED]);
+        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Byte), &[dx]), [0xEE]);
+        assert_eq!(
+            enc(Mnemonic::Out, Some(AsmRegSize::Word), &[dx]),
             [0x66, 0xEF]
         );
-        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Long), &[]), [0xEF]);
+        assert_eq!(enc(Mnemonic::Out, Some(AsmRegSize::Long), &[dx]), [0xEF]);
+        let ebx = Concrete::Reg {
+            reg: 3,
+            size: AsmRegSize::Long,
+        };
+        let al = Concrete::Reg {
+            reg: 0,
+            size: AsmRegSize::Byte,
+        };
+        for (m, sfx, ops) in [
+            (Mnemonic::In, Some(AsmRegSize::Byte), &[][..]),
+            (Mnemonic::In, None, &[dx, ebx][..]),
+            (
+                Mnemonic::In,
+                Some(AsmRegSize::Byte),
+                &[Concrete::Imm(0x300), al][..],
+            ),
+        ] {
+            assert!(
+                encode(&mut Vec::new(), 8, m, sfx, ops).is_err(),
+                "{m:?} {ops:?}"
+            );
+        }
     }
 
     #[test]

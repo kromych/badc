@@ -2501,6 +2501,55 @@ fn string_operation_operands_follow_the_segment_and_address_rules() {
     assert!(errors[5].contains("differ in address size"), "{errors:?}");
 }
 
+/// An immediate where an AArch64 branch, `adr` or literal load takes its
+/// target is the target's byte offset from the instruction, as `.` plus that
+/// offset; a misaligned or out-of-range one is an error, and `adrp`, whose
+/// operand is a page, takes none.
+#[test]
+fn a64_immediate_targets_are_offsets_from_the_instruction() {
+    let src = concat!(
+        "b #8\n",
+        "bl #-8\n",
+        "b.eq #8\n",
+        "cbz x0, #-4\n",
+        "tbnz w0, #3, #12\n",
+        "adr x0, #8\n",
+        "ldr x0, #8\n",
+        "ldrsw x0, #12\n",
+        "ldr q0, #32\n",
+        "ldr x0, .+8\n",
+    );
+    let text = section64(
+        &object_for("a64-imm-targets", src, "linux-aarch64"),
+        ".text",
+    );
+    let words: Vec<u32> = (text.as_chunks::<4>().0.iter())
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    assert_eq!(
+        words,
+        [
+            0x1400_0002,
+            0x97FF_FFFE,
+            0x5400_0040,
+            0xB4FF_FFE0,
+            0x3718_0060,
+            0x1000_0040,
+            0x5800_0040,
+            0x9800_0060,
+            0x9C00_0100,
+            0x5800_0040,
+        ]
+    );
+    let errors = assembly_errors(
+        "linux-aarch64",
+        "targets.s",
+        "b #6\nldr x0, #6\nb.ne #0x100000\nadrp x0, #4096\n",
+        &[],
+    );
+    assert_eq!(errors.len(), 4, "{errors:?}");
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

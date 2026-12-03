@@ -2177,6 +2177,19 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
                 // target this stream resolves; direction does not apply, a
                 // name has one definition. Register names stay registers.
                 let tok = op.trim();
+                // An immediate there is the target's byte offset from the
+                // instruction, as `.` plus that offset (`b #8`, `cbz x0, #-4`);
+                // `adrp` takes a page, which no offset from here names.
+                if label_at == Some(k)
+                    && mnem != "adrp"
+                    && let Some(off) = tok.strip_prefix('#').and_then(|v| parse_int(v.trim()))
+                {
+                    let off = i32::try_from(off).map_err(|_| {
+                        format!("inline asm: branch offset `{tok}` is out of range")
+                    })?;
+                    operands.push(AsmOpndA64::Here(off));
+                    continue;
+                }
                 if label_at == Some(k)
                     && label_num(tok).is_none()
                     && let Some(expr) = split_sym_addend(tok)

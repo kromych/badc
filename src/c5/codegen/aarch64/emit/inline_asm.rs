@@ -68,9 +68,26 @@ pub(super) enum LabelBranch {
     B,
     Bl,
     BCond(u8),
-    Cb { nz: bool, rt: u8, is64: bool },
-    Tb { nz: bool, rt: u8, bit: u8 },
-    Adr { rd: u8 },
+    Cb {
+        nz: bool,
+        rt: u8,
+        is64: bool,
+    },
+    Tb {
+        nz: bool,
+        rt: u8,
+        bit: u8,
+    },
+    Adr {
+        rd: u8,
+    },
+    /// LDR (literal): the word with its register, the 19-bit word offset
+    /// clear.
+    Literal {
+        word: u32,
+        rt: super::table::Opnd,
+        mnem: &'static str,
+    },
 }
 
 /// Encode a resolved label branch; `delta` is the byte displacement
@@ -140,6 +157,15 @@ pub(super) fn label_branch_word(
                 true => super::encode::enc_tbnz(Reg(rt), bit, words),
             }
         }
+        LabelBranch::Literal { word, rt, mnem } => {
+            if !fits(19) {
+                return Err(String::from(
+                    "aarch64 inline asm: literal load target out of range",
+                ));
+            }
+            let field = (words as u32 & 0x7_FFFF) << 5;
+            insn!(word | field, mnem, [text::Op::T(rt), text::target(5, 19)])
+        }
         LabelBranch::Adr { .. } => {
             return Err(String::from(
                 "aarch64 inline asm: adr is not a branch encoding",
@@ -149,7 +175,8 @@ pub(super) fn label_branch_word(
 }
 
 /// Classify a label-branch instruction (`b` / `b.cond` / `cbz` / `cbnz`
-/// / `tbz` / `tbnz` / `adr` with a local label, `.` or `%l[...]` target).
+/// / `tbz` / `tbnz` / `adr` / a literal load with a local label, `.` or
+/// `%l[...]` target).
 /// Register and bit operands go through `conv`, the table encoder's
 /// converter, so the main stream and the replacement region admit the
 /// same forms.
@@ -163,6 +190,17 @@ fn build_label_branch(
     Ok(match insn.mnemonic.as_str() {
         "b" if insn.operands.len() == 1 => LabelBranch::B,
         "bl" if insn.operands.len() == 1 => LabelBranch::Bl,
+        "ldr" | "ldrsw" if insn.operands.len() == 2 => {
+            let shape = concrete_reg_shape(&insn.operands[0], conv);
+            let (word, _) = a64_ldr_literal_word(&insn.mnemonic, &shape).ok_or_else(|| {
+                String::from("aarch64 inline asm: `ldr` literal needs a register destination")
+            })?;
+            LabelBranch::Literal {
+                word,
+                rt: conv(&insn.operands[0])?,
+                mnem: ldst_mnemonic(&insn.mnemonic),
+            }
+        }
         "cbz" | "cbnz" if insn.operands.len() == 2 => match conv(&insn.operands[0])? {
             Opnd::Reg { num: rt, is64, .. } => LabelBranch::Cb {
                 nz: insn.mnemonic == "cbnz",
@@ -221,7 +259,8 @@ fn build_label_branch(
                 Some(c) => LabelBranch::BCond(c),
                 None => {
                     return Err(String::from(
-                        "aarch64 inline asm: label branch must be b/b.cond/cbz/cbnz",
+                        "aarch64 inline asm: a label target belongs to b, bl, b.cond, cbz, \
+                         cbnz, tbz, tbnz, adr or a literal load",
                     ));
                 }
             }
@@ -3284,6 +3323,7 @@ fn a64_label_branch_reloc(
         }
         LabelBranch::Tb { .. } => (label_branch_word(kind, 0)?, K::A64Tstbr14),
         LabelBranch::Adr { rd } => (super::encode::enc_adr(super::Reg(rd), 0), K::A64Adr21),
+        LabelBranch::Literal { .. } => (label_branch_word(kind, 0)?, K::A64LdrLit19),
     })
 }
 

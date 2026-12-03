@@ -789,7 +789,7 @@ impl Parser {
                 let mut value = None;
                 let mut assoc_values = Vec::new();
                 if self.eat(&TokenKind::Eq) {
-                    if self.eat(&TokenKind::LBrace) {
+                    if !assoc_params.is_empty() && self.eat(&TokenKind::LBrace) {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
                             assoc_values.push(self.parse_expr());
                             if !self.eat(&TokenKind::Comma) {

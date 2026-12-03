@@ -54,6 +54,9 @@ pub enum ConstVal {
     Fault(u32),
     Typeid(u64),
     List(Vec<ConstVal>),
+    GlobalAddr { gid: u32, offset: i64 },
+    GlobalSlice { gid: u32, len: u64 },
+    GlobalValue(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +90,7 @@ pub struct StructLayout {
 pub struct EnumVariantLayout {
     pub name: String,
     pub value: i128,
+    pub const_value: Option<ConstVal>,
     pub assoc_values: Vec<ConstVal>,
 }
 

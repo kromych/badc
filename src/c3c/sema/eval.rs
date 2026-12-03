@@ -467,6 +467,9 @@ impl Analyzer {
                         ConstVal::List(v) if name == "len" => {
                             return Some(ConstVal::Uint(v.len() as u128));
                         }
+                        ConstVal::GlobalSlice { len, .. } if name == "len" => {
+                            return Some(ConstVal::Uint(u128::from(len)));
+                        }
                         _ => {}
                     }
                 }
@@ -880,7 +883,7 @@ impl Analyzer {
                 if let TypeKind::Enum(e) = &self.types.get(unw).kind {
                     for v in &e.variants {
                         if v.name == prop {
-                            return Some(ConstVal::Int(v.value));
+                            return Some(v.const_value.clone().unwrap_or(ConstVal::Int(v.value)));
                         }
                     }
                 }
@@ -1064,6 +1067,7 @@ impl Analyzer {
         let ct_type_saved = self.ct_type_env.clone();
         let lam_envs_saved = self.lambda_ct_envs.clone();
         let lam_cache_saved = self.lambda_cache.clone();
+        let cback_saved = self.const_backing_globals.clone();
 
         if self.scopes.is_empty() {
             self.scopes.push(alloc::collections::BTreeMap::new());
@@ -1106,6 +1110,7 @@ impl Analyzer {
         self.ct_type_env = ct_type_saved;
         self.lambda_ct_envs = lam_envs_saved;
         self.lambda_cache = lam_cache_saved;
+        self.const_backing_globals = cback_saved;
         ok
     }
 
@@ -1553,7 +1558,10 @@ impl Analyzer {
             ConstVal::Null => TypeId::VOID_PTR,
             ConstVal::Fault(_) => TypeId::FAULT,
             ConstVal::Typeid(_) => TypeId::TYPEID,
-            ConstVal::List(_) => TypeId::VOID_PTR,
+            ConstVal::List(_)
+            | ConstVal::GlobalAddr { .. }
+            | ConstVal::GlobalSlice { .. }
+            | ConstVal::GlobalValue(_) => TypeId::VOID_PTR,
         }
     }
 
@@ -1669,7 +1677,22 @@ impl Analyzer {
                     }
                     return Some(ConstVal::List(items));
                 }
-                self.eval_const_init_bytes(elems, ut).map(ConstVal::Bytes)
+                if let Some(bytes) = self.eval_const_init_bytes(elems, ut) {
+                    return Some(ConstVal::Bytes(bytes));
+                }
+                self.eval_const_agg_to_global(elems, ut, expr.span)
+            }
+            ExprKind::Unary {
+                op: UnaryOp::TempAddrOf,
+                expr: sub,
+            } => {
+                let pointee = self.types.ptr_elem(ut)?;
+                let sub_cv = self.eval_const_for_type(sub, pointee)?;
+                let gid = self.alloc_const_val_global(sub_cv, pointee, expr.span)?;
+                Some(ConstVal::GlobalAddr {
+                    gid: gid.0,
+                    offset: 0,
+                })
             }
             ExprKind::VectorLit(elems) => {
                 let init_elems: Vec<crate::c3c::ast::InitElem> = elems
@@ -1699,6 +1722,191 @@ impl Analyzer {
                 }
                 None
             }
+        }
+    }
+
+    pub(crate) fn alloc_const_slice_backing(
+        &mut self,
+        items: &[ConstVal],
+        elem_ty: TypeId,
+    ) -> Option<crate::c3c::hir::GlobalId> {
+        let arr_ty = self.types.make_array(elem_ty, items.len() as u64);
+        let mut packed = Vec::new();
+        let mut all_bytes = true;
+        for item in items {
+            if let Some(b) = self.serialize_const_bytes(item, elem_ty) {
+                packed.extend_from_slice(&b);
+            } else {
+                all_bytes = false;
+                break;
+            }
+        }
+        if all_bytes {
+            return Some(
+                self.alloc_static_const_global(arr_ty, crate::c3c::hir::GlobalInit::Bytes(packed)),
+            );
+        }
+        let span = crate::c3c::span::Span::new(0, 0);
+        let exprs: Vec<crate::c3c::hir::TypedExpr> = items
+            .iter()
+            .cloned()
+            .map(|cv| crate::c3c::hir::TypedExpr {
+                kind: crate::c3c::hir::TypedExprKind::Const(cv),
+                ty: elem_ty,
+                span,
+            })
+            .collect();
+        Some(self.alloc_static_const_global(
+            arr_ty,
+            crate::c3c::hir::GlobalInit::RuntimeExpr {
+                expr: crate::c3c::hir::TypedExpr {
+                    kind: crate::c3c::hir::TypedExprKind::ArrayLit(exprs),
+                    ty: arr_ty,
+                    span,
+                },
+                locals: Vec::new(),
+            },
+        ))
+    }
+
+    fn alloc_const_val_global(
+        &mut self,
+        cv: ConstVal,
+        ty: TypeId,
+        span: crate::c3c::span::Span,
+    ) -> Option<crate::c3c::hir::GlobalId> {
+        if let Some(bytes) = self.serialize_const_bytes(&cv, ty) {
+            return Some(
+                self.alloc_static_const_global(ty, crate::c3c::hir::GlobalInit::Bytes(bytes)),
+            );
+        }
+        if let ConstVal::String(ref bytes) = cv
+            && self.types.is_slice(ty)
+        {
+            return Some(self.alloc_static_const_global(
+                ty,
+                crate::c3c::hir::GlobalInit::StringSlice(bytes.clone()),
+            ));
+        }
+        if matches!(
+            cv,
+            ConstVal::GlobalAddr { .. } | ConstVal::GlobalSlice { .. } | ConstVal::GlobalValue(_)
+        ) {
+            return Some(self.alloc_static_const_global(
+                ty,
+                crate::c3c::hir::GlobalInit::RuntimeExpr {
+                    expr: crate::c3c::hir::TypedExpr {
+                        kind: crate::c3c::hir::TypedExprKind::Const(cv),
+                        ty,
+                        span,
+                    },
+                    locals: Vec::new(),
+                },
+            ));
+        }
+        None
+    }
+
+    fn eval_const_agg_to_global(
+        &mut self,
+        elems: &[crate::c3c::ast::InitElem],
+        ty: TypeId,
+        span: crate::c3c::span::Span,
+    ) -> Option<ConstVal> {
+        use crate::c3c::hir::{GlobalInit, TypedExpr, TypedExprKind};
+        match self.types.get(ty).kind.clone() {
+            TypeKind::Struct(s) => {
+                let mut fields = Vec::new();
+                let mut pos = 0usize;
+                for elem in elems {
+                    if elem.is_splat {
+                        return None;
+                    }
+                    if let Some(ref des) = elem.designator {
+                        let targets = self.resolve_designator_paths(ty, des);
+                        if targets.is_empty() {
+                            return None;
+                        }
+                        for (off, fty, bf_opt) in targets {
+                            let cv = self.eval_const_for_type(&elem.value, fty)?;
+                            fields.push((
+                                off,
+                                bf_opt,
+                                TypedExpr {
+                                    kind: TypedExprKind::Const(cv),
+                                    ty: fty,
+                                    span,
+                                },
+                            ));
+                        }
+                        continue;
+                    }
+                    let f = s.fields.get(pos)?;
+                    pos += 1;
+                    let cv = self.eval_const_for_type(&elem.value, f.ty)?;
+                    fields.push((
+                        f.offset,
+                        f.bitfield,
+                        TypedExpr {
+                            kind: TypedExprKind::Const(cv),
+                            ty: f.ty,
+                            span,
+                        },
+                    ));
+                }
+                let gid = self.alloc_static_const_global(
+                    ty,
+                    GlobalInit::RuntimeExpr {
+                        expr: TypedExpr {
+                            kind: TypedExprKind::StructLit { fields },
+                            ty,
+                            span,
+                        },
+                        locals: Vec::new(),
+                    },
+                );
+                Some(ConstVal::GlobalValue(gid.0))
+            }
+            TypeKind::Array { elem: elem_ty, len } | TypeKind::Vector { elem: elem_ty, len } => {
+                if len > 65_536 {
+                    return None;
+                }
+                let mut vals = alloc::vec![
+                    TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: elem_ty,
+                        span,
+                    };
+                    len as usize
+                ];
+                for (pos, el) in elems.iter().enumerate() {
+                    if el.is_splat || el.designator.is_some() {
+                        return None;
+                    }
+                    if pos >= vals.len() {
+                        return None;
+                    }
+                    let cv = self.eval_const_for_type(&el.value, elem_ty)?;
+                    vals[pos] = TypedExpr {
+                        kind: TypedExprKind::Const(cv),
+                        ty: elem_ty,
+                        span,
+                    };
+                }
+                let gid = self.alloc_static_const_global(
+                    ty,
+                    GlobalInit::RuntimeExpr {
+                        expr: TypedExpr {
+                            kind: TypedExprKind::ArrayLit(vals),
+                            ty,
+                            span,
+                        },
+                        locals: Vec::new(),
+                    },
+                );
+                Some(ConstVal::GlobalValue(gid.0))
+            }
+            _ => None,
         }
     }
 

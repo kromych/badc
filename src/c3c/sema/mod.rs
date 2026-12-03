@@ -292,6 +292,8 @@ pub(crate) struct Analyzer {
     pub(crate) lambda_ct_envs: BTreeMap<FnId, LambdaCtEnv>,
     /// Deduplication cache for macro-instantiated lambdas keyed by `(span.start, span.end, ct_key)`.
     pub(crate) lambda_cache: BTreeMap<(u32, u32, String), FnId>,
+    /// Cached static backing globals for aggregate/slice `const` declarations so addresses stay stable.
+    pub(crate) const_backing_globals: BTreeMap<(String, String), GlobalId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
@@ -417,6 +419,7 @@ impl Analyzer {
             ct_type_env: BTreeMap::new(),
             lambda_ct_envs: BTreeMap::new(),
             lambda_cache: BTreeMap::new(),
+            const_backing_globals: BTreeMap::new(),
             features: cfg.features.clone(),
             embedded_files: cfg.embedded_files.clone(),
         };
@@ -501,6 +504,24 @@ impl Analyzer {
             e = e.with_file(fname.clone());
         }
         self.errors.push(e);
+    }
+
+    pub(crate) fn alloc_static_const_global(&mut self, ty: TypeId, init: GlobalInit) -> GlobalId {
+        let gid = GlobalId(self.globals.len() as u32);
+        let name = format!("__c3_const_tmp_{}", gid.0);
+        self.globals.push(GlobalInfo {
+            id: gid,
+            name: name.clone(),
+            link_name: name,
+            ty,
+            is_const: true,
+            is_tlocal: false,
+            is_extern: false,
+            is_exported: false,
+            is_external_linkage: false,
+        });
+        self.global_inits.push(Some(init));
+        gid
     }
 
     fn effective_vis_origin<'a>(&'a self, mod_name: &'a str, unit: usize) -> (&'a str, usize) {
@@ -3203,6 +3224,8 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
         ConstVal::List(v) => !v.is_empty(),
+        ConstVal::GlobalAddr { .. } | ConstVal::GlobalValue(_) => true,
+        ConstVal::GlobalSlice { len, .. } => *len != 0,
     }
 }
 

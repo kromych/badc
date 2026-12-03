@@ -1098,8 +1098,9 @@ impl Analyzer {
             if let TypeKind::Enum(ref el) = self.types.get(et).kind
                 && let Some(v) = el.variants.iter().find(|v| v.name == name)
             {
+                let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
                 return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Int(v.value)),
+                    kind: TypedExprKind::Const(cv),
                     ty: et,
                     span,
                 };
@@ -1107,53 +1108,7 @@ impl Analyzer {
         }
         if let Some((owner, (ty, cv))) = self.lookup_const_in_scope_with_mod(name) {
             self.check_visibility(&owner, name, span);
-            if let ConstVal::String(bytes) = cv {
-                if self.types.is_ptr(ty) {
-                    return TypedExpr {
-                        kind: TypedExprKind::CStringLit(bytes),
-                        ty,
-                        span,
-                    };
-                }
-                if self.types.is_slice(ty) {
-                    return TypedExpr {
-                        kind: TypedExprKind::StringLit(bytes),
-                        ty,
-                        span,
-                    };
-                }
-                return TypedExpr {
-                    kind: TypedExprKind::BytesLit(bytes),
-                    ty,
-                    span,
-                };
-            }
-            if let ConstVal::List(ref items) = cv
-                && let Some(elem_ty) = self.types.slice_elem(ty)
-            {
-                let mut packed = Vec::new();
-                let mut ok = true;
-                for item in items {
-                    if let Some(b) = self.serialize_const_bytes(item, elem_ty) {
-                        packed.extend_from_slice(&b);
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Bytes(packed)),
-                        ty,
-                        span,
-                    };
-                }
-            }
-            return TypedExpr {
-                kind: TypedExprKind::Const(cv),
-                ty,
-                span,
-            };
+            return self.materialize_named_const(&owner, name, ty, cv, span);
         }
         if let Some(fid) = self.lookup_fault_in_scope(name) {
             return TypedExpr {
@@ -1180,8 +1135,9 @@ impl Analyzer {
             && let TypeKind::Enum(ref el) = self.types.get(et).kind
             && let Some(v) = el.variants.iter().find(|v| v.name == name)
         {
+            let cv = v.const_value.clone().unwrap_or(ConstVal::Int(v.value));
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Int(v.value)),
+                kind: TypedExprKind::Const(cv),
                 ty: et,
                 span,
             };
@@ -1334,11 +1290,7 @@ impl Analyzer {
             }
             if let Some((owner, (ty, cv))) = self.lookup_const_qualified_with_mod(&prefix, leaf) {
                 self.check_visibility(&owner, leaf, span);
-                return TypedExpr {
-                    kind: TypedExprKind::Const(cv),
-                    ty,
-                    span,
-                };
+                return self.materialize_named_const(&owner, leaf, ty, cv, span);
             }
             if let Some(fid) = self.lookup_fault_qualified(&prefix, leaf) {
                 return TypedExpr {
@@ -6542,6 +6494,101 @@ impl Analyzer {
             qualified: String::from("std::io::FILE_NOT_FOUND"),
         });
         fid
+    }
+
+    fn materialize_named_const(
+        &mut self,
+        owner: &str,
+        name: &str,
+        ty: TypeId,
+        cv: ConstVal,
+        span: Span,
+    ) -> TypedExpr {
+        if let ConstVal::GlobalValue(gid) = cv {
+            return TypedExpr {
+                kind: TypedExprKind::Global(GlobalId(gid)),
+                ty,
+                span,
+            };
+        }
+        if let ConstVal::GlobalSlice { gid, len } = cv {
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }),
+                ty,
+                span,
+            };
+        }
+        if let ConstVal::String(bytes) = cv {
+            if self.types.is_ptr(ty) {
+                return TypedExpr {
+                    kind: TypedExprKind::CStringLit(bytes),
+                    ty,
+                    span,
+                };
+            }
+            if self.types.is_slice(ty) {
+                return TypedExpr {
+                    kind: TypedExprKind::StringLit(bytes),
+                    ty,
+                    span,
+                };
+            }
+            return TypedExpr {
+                kind: TypedExprKind::BytesLit(bytes),
+                ty,
+                span,
+            };
+        }
+        let cache_key = (String::from(owner), String::from(name));
+        if let ConstVal::List(ref items) = cv
+            && let Some(elem_ty) = self.types.slice_elem(ty)
+        {
+            if let Some(&gid) = self.const_backing_globals.get(&cache_key) {
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::GlobalSlice {
+                        gid: gid.0,
+                        len: items.len() as u64,
+                    }),
+                    ty,
+                    span,
+                };
+            }
+            if let Some(gid) = self.alloc_const_slice_backing(items, elem_ty) {
+                self.const_backing_globals.insert(cache_key, gid);
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::GlobalSlice {
+                        gid: gid.0,
+                        len: items.len() as u64,
+                    }),
+                    ty,
+                    span,
+                };
+            }
+        }
+        if self.types.is_aggregate(ty) && !self.types.is_slice(ty) && !self.types.is_int128(ty) {
+            if let Some(&gid) = self.const_backing_globals.get(&cache_key) {
+                return TypedExpr {
+                    kind: TypedExprKind::Global(gid),
+                    ty,
+                    span,
+                };
+            }
+            if let Some(bytes) = self.serialize_const_bytes(&cv, ty) {
+                let gid =
+                    self.alloc_static_const_global(ty, crate::c3c::hir::GlobalInit::Bytes(bytes));
+                self.const_backing_globals.insert(cache_key, gid);
+                return TypedExpr {
+                    kind: TypedExprKind::Global(gid),
+                    ty,
+                    span,
+                };
+            }
+        }
+        TypedExpr {
+            kind: TypedExprKind::Const(cv),
+            ty,
+            span,
+        }
     }
 
     fn materialize_const_val(

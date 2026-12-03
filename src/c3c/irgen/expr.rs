@@ -433,6 +433,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.mcpy(dst, src, copy_len, 1);
                 }
             }
+            TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }) => {
+                let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                let lv = self.b.imm(*len as i64);
+                self.b.store(dst, ptr, StoreKind::I64);
+                let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                self.b.store(laddr, lv, StoreKind::I64);
+            }
+            TypedExprKind::Const(ConstVal::GlobalValue(gid)) => {
+                let src = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                if sz > 0 {
+                    self.b.mcpy(dst, src, sz, al);
+                }
+            }
             TypedExprKind::Const(_) => {
                 if sz > 0 {
                     self.b.mzero(dst, sz, al);
@@ -904,6 +917,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         match &expr.kind {
             TypedExprKind::Local(lid) => self.b.local_addr(self.local_slots[lid.0 as usize]),
             TypedExprKind::Global(gid) => self.emit_global_addr(*gid),
+            TypedExprKind::Const(ConstVal::GlobalValue(gid)) => {
+                self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
+            }
             TypedExprKind::OptionalVal(opt) => self.emit_aggregate_addr(opt),
             TypedExprKind::Deref(ptr) => self.emit_scalar_expr(ptr),
             TypedExprKind::Field { base, offset, .. } => {
@@ -1022,7 +1038,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             ConstVal::Bool(b) => self.b.imm(i64::from(*b)),
             ConstVal::Null => self.b.imm(0),
             ConstVal::Typeid(id) => self.b.imm(*id as i64),
-            ConstVal::List(_) => self.b.imm(0),
+            ConstVal::List(_) | ConstVal::GlobalSlice { .. } => self.b.imm(0),
+            ConstVal::GlobalAddr { gid, offset } => {
+                let base = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                if *offset == 0 {
+                    base
+                } else {
+                    self.b.binop_imm(BinOp::Add, base, *offset)
+                }
+            }
+            ConstVal::GlobalValue(gid) => {
+                let addr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                self.emit_load_scalar(addr, ty)
+            }
             ConstVal::Fault(fid) => {
                 if *fid == 0 {
                     self.b.imm(0)
@@ -3094,6 +3122,31 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     self.b.switch_to(hit);
                     let off = self.m.alloc_data(bytes, al, true);
                     let ptr = self.b.imm_data(off);
+                    self.b.mcpy(dst, ptr, sz, al as u32);
+                    self.b.jmp(done_bb);
+                    self.b.switch_to(next);
+                }
+                Some(ConstVal::GlobalSlice { gid, len }) => {
+                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+                    let hit = self.b.new_block();
+                    let next = self.b.new_block();
+                    self.b.branch_nonzero(cmp, hit, next);
+                    self.b.switch_to(hit);
+                    let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                    let lv = self.b.imm(*len as i64);
+                    self.b.store(dst, ptr, StoreKind::I64);
+                    let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
+                    self.b.store(laddr, lv, StoreKind::I64);
+                    self.b.jmp(done_bb);
+                    self.b.switch_to(next);
+                }
+                Some(ConstVal::GlobalValue(gid)) => {
+                    let cmp = self.b.binop_imm(BinOp::Eq, val, v.value as i64);
+                    let hit = self.b.new_block();
+                    let next = self.b.new_block();
+                    self.b.branch_nonzero(cmp, hit, next);
+                    self.b.switch_to(hit);
+                    let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
                     self.b.mcpy(dst, ptr, sz, al as u32);
                     self.b.jmp(done_bb);
                     self.b.switch_to(next);

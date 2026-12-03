@@ -633,6 +633,7 @@ impl Analyzer {
             variants.push(EnumVariantLayout {
                 name: v.name.clone(),
                 value: val,
+                const_value: None,
                 assoc_values: Vec::new(),
             });
         }
@@ -666,10 +667,28 @@ impl Analyzer {
         let mut variants = Vec::new();
         let mut next_val = 0i128;
         for v in &decl.variants {
-            let val = if let Some(ref ve) = v.value {
-                self.eval_const_int(ve).unwrap_or(next_val)
+            let (val, const_value) = if decl.is_constset && !self.types.is_int(backing) {
+                let cv = v.value.as_ref().and_then(|ve| {
+                    let raw = self.eval_const_for_type(ve, backing)?;
+                    if let ConstVal::List(ref items) = raw
+                        && let Some(elem_ty) = self.types.slice_elem(backing)
+                        && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
+                    {
+                        return Some(ConstVal::GlobalSlice {
+                            gid: gid.0,
+                            len: items.len() as u64,
+                        });
+                    }
+                    Some(raw)
+                });
+                (next_val, cv)
             } else {
-                next_val
+                let val = if let Some(ref ve) = v.value {
+                    self.eval_const_int(ve).unwrap_or(next_val)
+                } else {
+                    next_val
+                };
+                (val, None)
             };
             next_val = match val.checked_add(1) {
                 Some(n) => n,
@@ -684,8 +703,19 @@ impl Analyzer {
                 .enumerate()
                 .map(|(ai, ae)| {
                     if let Some(&(_, aty)) = assoc_fields.get(ai) {
-                        self.eval_const_for_type(ae, aty)
-                            .unwrap_or(ConstVal::Int(0))
+                        let raw = self
+                            .eval_const_for_type(ae, aty)
+                            .unwrap_or(ConstVal::Int(0));
+                        if let ConstVal::List(ref items) = raw
+                            && let Some(elem_ty) = self.types.slice_elem(aty)
+                            && let Some(gid) = self.alloc_const_slice_backing(items, elem_ty)
+                        {
+                            return ConstVal::GlobalSlice {
+                                gid: gid.0,
+                                len: items.len() as u64,
+                            };
+                        }
+                        raw
                     } else {
                         self.eval_const_expr(ae).unwrap_or(ConstVal::Int(0))
                     }
@@ -694,6 +724,7 @@ impl Analyzer {
             variants.push(EnumVariantLayout {
                 name: v.name.clone(),
                 value: val,
+                const_value,
                 assoc_values,
             });
             // Expose enum variants in const table for `Enum.VARIANT` or unqualified lookup if needed.

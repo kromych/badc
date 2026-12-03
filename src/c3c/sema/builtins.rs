@@ -2110,6 +2110,13 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
                     (_, ConstVal::Fault(f)) => out.push_str(&format!("fault({f})")),
                     (_, ConstVal::Typeid(t)) => out.push_str(&format!("typeid({t:#x})")),
                     (_, ConstVal::List(items)) => out.push_str(&format!("[{} items]", items.len())),
+                    (_, ConstVal::GlobalAddr { gid, offset }) => {
+                        out.push_str(&format!("&g{gid}+{offset}"));
+                    }
+                    (_, ConstVal::GlobalSlice { len, .. }) => {
+                        out.push_str(&format!("[{len} items]"));
+                    }
+                    (_, ConstVal::GlobalValue(gid)) => out.push_str(&format!("g{gid}")),
                 }
             }
         } else {

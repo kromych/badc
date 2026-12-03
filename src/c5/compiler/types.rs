@@ -175,6 +175,13 @@ pub(crate) fn add_ptr_level(ty: i64) -> i64 {
     ty + Ty::Ptr as i64
 }
 
+/// `ty` with its outermost pointer level removed and every qualifier bit
+/// kept, as the tag spells the level below; [`pointee_ty`] also drops the
+/// removed level's qualifiers.
+pub(crate) fn remove_ptr_level(ty: i64) -> i64 {
+    ty - Ty::Ptr as i64
+}
+
 /// The pointer levels a type may have: a level is 2 in a tag's band of
 /// 100, so a 50th would read as another type. C17 5.2.4.1 asks for 12.
 pub(crate) const MAX_PTR_LEVELS: i64 = 49;

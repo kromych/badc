@@ -8,7 +8,7 @@ use super::super::diag::Code;
 use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::expr::TypeName;
-use super::types::{is_struct_value_ty, struct_id_of, struct_ptr_depth};
+use super::types::{is_struct_value_ty, remove_ptr_level, struct_id_of, struct_ptr_depth};
 use super::{Compiler, Extent, ObjectRef, StructField};
 
 impl Compiler {
@@ -182,7 +182,7 @@ impl Compiler {
                 array_bytes
             } else if array_count > 0 {
                 // A decayed 1D array: `N * sizeof(T)` from the `T *` type.
-                let elem_ty = expr_ty - Ty::Ptr as i64;
+                let elem_ty = remove_ptr_level(expr_ty);
                 array_count * self.size_of_type(elem_ty) as i64
             } else if array_count < 0 {
                 // A decayed zero-length array: 0 bytes.

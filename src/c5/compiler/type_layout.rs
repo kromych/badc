@@ -18,9 +18,9 @@ use super::super::ir::AggDesc;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    UNSIGNED_BIT, is_floating_scalar, is_long_double_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty, strip_unsigned,
-    struct_id_of, struct_ptr_depth, struct_ty_for, usual_arith_common_ty,
+    UNSIGNED_BIT, add_ptr_level, is_floating_scalar, is_long_double_scalar, is_pointer_ty,
+    is_struct_ty, is_struct_value_ty, is_type_start_token, pointee_size_no_struct, pointee_ty,
+    strip_unsigned, struct_id_of, struct_ptr_depth, struct_ty_for, usual_arith_common_ty,
 };
 use super::{StructDef, StructField};
 
@@ -41,14 +41,12 @@ impl Compiler {
             return self.structs[struct_id_of(ptr_ty)].size as i64;
         }
         let stripped = strip_unsigned(ptr_ty);
-        if stripped == (Ty::Long as i64) + (Ty::Ptr as i64) && self.target.is_windows() {
+        if stripped == add_ptr_level(Ty::Long as i64) && self.target.is_windows() {
             return 4;
         }
         // `long double *` strides by the storage size (16 on the wide
         // targets); deeper pointer levels stride by the pointer size.
-        if super::types::is_long_double_ty(ptr_ty)
-            && stripped == (Ty::Double as i64) + (Ty::Ptr as i64)
-        {
+        if super::types::is_long_double_ty(ptr_ty) && stripped == add_ptr_level(Ty::Double as i64) {
             return self.target.long_double().size() as i64;
         }
         pointee_size_no_struct(ptr_ty)

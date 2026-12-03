@@ -175,7 +175,7 @@ pub(super) fn sign_extend_kind(rs: usize) -> crate::c5::ir::LoadKind {
 pub(crate) fn arg_value_ty(e: &Expr) -> Option<i64> {
     match e {
         Expr::CompoundLiteral { ty, array_size, .. } if *array_size != 0 => {
-            Some(*ty + crate::c5::token::Ty::Ptr as i64)
+            Some(crate::c5::compiler::types::add_ptr_level(*ty))
         }
         _ => expr_ty(e),
     }

@@ -17,8 +17,8 @@ use super::decl_base;
 use super::initializer::DataStore;
 use super::redeclaration::{DeclaredType, Definition, LinkClaim, Params, Spelled};
 use super::types::{
-    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth,
+    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_void_ty, remove_ptr_level, strip_unsigned,
+    struct_id_of, struct_ptr_depth,
 };
 use super::{Compiler, Site};
 
@@ -826,7 +826,7 @@ impl Compiler {
         // the typedef's prototype and result, so a following definition of
         // the same name merges as a redeclaration rather than colliding.
         if bare_function_type && preconsumed_params.is_none() && self.lex.tk != '(' {
-            b.ty -= Ty::Ptr as i64;
+            b.ty = remove_ptr_level(b.ty);
             let f = decl_fn.unwrap_or_default();
             b.base_conv = f.conv_named.then_some(f.conv);
             self.symbols[id_idx].fn_type.ret = f.ret;

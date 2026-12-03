@@ -36,10 +36,10 @@ use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
 use super::types::{
-    LONG_DOUBLE_BIT, UNSIGNED_BIT, integer_promote, is_floating_scalar, is_floating_ty,
-    is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
-    narrow_const_int, pointee_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
-    unqualified_version_ty, void_ty,
+    LONG_DOUBLE_BIT, UNSIGNED_BIT, add_ptr_level, integer_promote, is_floating_scalar,
+    is_floating_ty, is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
+    is_unsigned_ty, is_void_ty, narrow_const_int, pointee_ty, strip_unsigned, struct_id_of,
+    struct_ptr_depth, unqualified_version_ty, void_ty,
 };
 
 /// Compile-time arithmetic value of a constant expression. Integer
@@ -251,7 +251,7 @@ impl ConstVal {
         match self {
             ConstVal::Int { ty, .. } => ty,
             ConstVal::Float { .. } => Ty::Int as i64,
-            ConstVal::Addr(_) => Ty::Ptr as i64,
+            ConstVal::Addr(_) => add_ptr_level(Ty::Char as i64),
         }
     }
 
@@ -3052,7 +3052,7 @@ impl Compiler {
     /// pointer-wide slot of `size` bytes of type `ty` stores: a data
     /// object's or a function's, relative to the symbol it was taken from.
     fn relocated_address_at(&self, at: usize, size: usize, ty: i64) -> Option<ConstAddr> {
-        if size != self.size_of_type(Ty::Ptr as i64) {
+        if size != self.size_of_type(add_ptr_level(Ty::Char as i64)) {
             return None;
         }
         let at = at as u64;

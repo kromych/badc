@@ -23,9 +23,9 @@ use super::AnonMember;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
-    is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty,
-    is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned, struct_id_of,
-    struct_ptr_depth, struct_ty_for,
+    add_ptr_level, is_bool_ty, is_integer_scalar_ty, is_pointer_ty, is_struct_ty,
+    is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ty, pointee_ty, strip_unsigned,
+    struct_id_of, struct_ptr_depth, struct_ty_for,
 };
 
 /// A resolved chained array designator `[i][j]...`: `base` and
@@ -763,7 +763,7 @@ impl Compiler {
         is_pointer_ty(ty)
             || (!floating
                 && !is_bool_ty(ty)
-                && self.size_of_type(ty) >= self.size_of_type(Ty::Ptr as i64))
+                && self.size_of_type(ty) >= self.size_of_type(add_ptr_level(Ty::Char as i64)))
     }
 
     /// The relocation an initializer value takes in an object of type

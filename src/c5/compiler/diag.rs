@@ -19,8 +19,8 @@ use super::super::token::Ty;
 use super::Compiler;
 use super::types::{
     UNSIGNED_BIT, bool_ptr_depth, is_bool_ty, is_floating_scalar, is_pointer_ty, is_struct_ty,
-    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, strip_unsigned,
-    struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
+    is_struct_value_ty, is_unsigned_ty, is_void_ty, narrow_const_int, remove_ptr_level,
+    strip_unsigned, struct_ptr_depth, unqualified_object_ty, void_ptr_ty,
 };
 
 /// A target-vs-source type mismatch reported by
@@ -158,7 +158,7 @@ fn sign_only_difference(structs: &[super::StructDef], a: i64, b: i64) -> bool {
     {
         return false;
     }
-    let pointee = strip_unsigned(a) - Ty::Ptr as i64;
+    let pointee = remove_ptr_level(strip_unsigned(a));
     let int128 = is_struct_ty(pointee)
         && structs
             .get(struct_id_of(pointee))

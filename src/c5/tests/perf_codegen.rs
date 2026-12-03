@@ -1663,7 +1663,10 @@ fn a_return_narrower_than_the_register_at_the_target_rides_the_low_word() {
         for ty in [Ty::Bool, Ty::Char, Ty::Short, Ty::Int] {
             assert!(return_rides_low_word(ty as i64, target), "{ty:?}");
             assert!(return_rides_low_word(ty as i64 | UNSIGNED_BIT, target));
-            assert!(!return_rides_low_word(ty as i64 + Ty::Ptr as i64, target));
+            assert!(!return_rides_low_word(
+                crate::c5::compiler::types::add_ptr_level(ty as i64),
+                target
+            ));
         }
         for ty in [Ty::LongLong, Ty::Float, Ty::Double] {
             assert!(!return_rides_low_word(ty as i64, target), "{ty:?}");

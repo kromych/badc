@@ -18,7 +18,7 @@ use super::Compiler;
 use super::initializer::{DataStore, DesignatorRule, InitTarget};
 use super::types::{
     apply_qual_bits, is_float_ty, is_floating_scalar, is_long_double_ty, is_pointer_ty,
-    is_struct_value_ty, is_vector_ty, struct_id_of,
+    is_struct_value_ty, is_vector_ty, remove_ptr_level, struct_id_of,
 };
 
 /// Alignment facts a block-scope declarator carries into its storage
@@ -1010,7 +1010,7 @@ impl Compiler {
         let conv = self.add_conv(base.named_conv(), self.pending.attrs.call_conv)?;
         let f = BlockFunction {
             ret: super::redeclaration::Spelled {
-                ty: ty.ty - Ty::Ptr as i64,
+                ty: remove_ptr_level(ty.ty),
                 ..ty
             },
             params: super::function::ParsedParams::of_type(base.params),

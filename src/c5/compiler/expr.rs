@@ -64,12 +64,12 @@ pub(super) fn mem_transfer_lib_name(op: super::super::ast::MemTransferOp) -> &'s
     }
 }
 use super::types::{
-    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, apply_qual_bits, format_type, fp_result_ty,
-    integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
+    CONST_BIT, UNSIGNED_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type,
+    fp_result_ty, integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
     is_void_ty, narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty,
-    segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth, unqualified_version_ty,
-    void_ty,
+    remove_ptr_level, segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth,
+    unqualified_version_ty, void_ty,
 };
 
 impl Compiler {
@@ -3182,7 +3182,7 @@ impl Compiler {
         } else if is(Intrinsic::VaArg) {
             // The address of the just-vacated slot; the `<stdarg.h>` macro
             // dereferences it as the requested type.
-            (Ty::Char as i64) + (Ty::Ptr as i64)
+            add_ptr_level(Ty::Char as i64)
         } else if is(Intrinsic::Fma) {
             Ty::Double as i64
         } else if is(Intrinsic::Fmaf) {
@@ -6641,7 +6641,7 @@ impl Compiler {
         let dims = if !p.last_array_decay_dims.is_empty() {
             p.last_array_decay_dims.clone()
         } else if p.last_array_decay_bytes > 0 {
-            let elem_size = self.size_of_type(value_ty - Ty::Ptr as i64) as i64;
+            let elem_size = self.size_of_type(remove_ptr_level(value_ty)) as i64;
             if elem_size <= 0 || p.last_array_decay_bytes % elem_size != 0 {
                 return None;
             }
@@ -6662,7 +6662,7 @@ impl Compiler {
     pub(super) fn decayed_elem_ty(&self, value_ty: i64, dims: &[i64]) -> i64 {
         match self.ptr_array_id_depth1(value_ty) {
             Some(id) if dims.len() >= 2 => self.structs[id].fields[0].ty,
-            _ => value_ty - Ty::Ptr as i64,
+            _ => remove_ptr_level(value_ty),
         }
     }
 

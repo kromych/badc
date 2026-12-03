@@ -240,6 +240,16 @@ def op_pattern(raw):
     return None, None
 
 
+# The general registers an operandless row names implicitly, by width.
+IMPLICIT_GPR = {'al': 1, 'ax': 2, 'dx': 2, 'eax': 4, 'edx': 4, 'rax': 8, 'rdx': 8}
+
+
+def implicit_width(sig_operands):
+    """The width of the first general register an operandless row names."""
+    return next((IMPLICIT_GPR[o['raw']] for o in sig_operands
+                 if o['implicit'] and o['raw'] in IMPLICIT_GPR), 0)
+
+
 def build_form(mnem, sig_operands, enc):
     explicit = [o for o in sig_operands if not o['implicit']]
     pats, roles = [], []
@@ -337,6 +347,7 @@ def build_form(mnem, sig_operands, enc):
         'imm': imm_enc, 'imm_op': 255 if imm_idx is None else imm_idx,
         'imm2': 'None' if imm2_idx is None else f'Some({pats[imm2_idx].split("(")[1][:-1]})',
         'legacy': 'false',
+        'implicit_w': implicit_width(sig_operands) if not explicit else 0,
         'src': sig_from(mnem, sig_operands, enc),
     }
 
@@ -801,6 +812,19 @@ def main():
                 continue
             seen.add(key)
             forms.append(f)
+    # An operandless form's implicit registers fix its width when the opcode
+    # has members at other widths (`cbw` / `cwde` / `cdqe` on `98`), so the
+    # mode's own operand size does not stand in for it.
+    def opcode_key(f):
+        pp = f['pp'].split(', ') if f['pp'] else []
+        return (f['map'], f['opcode'], tuple(pp[1:] if pp[:1] == ['0x66'] else pp))
+    widths = {}
+    for f in forms:
+        if not f['ops'] and f['implicit_w']:
+            widths.setdefault(opcode_key(f), set()).add(f['implicit_w'])
+    for f in forms:
+        many = len(widths.get(opcode_key(f), ())) > 1
+        f['width'] = f['implicit_w'] if not f['ops'] and many else 0
     # Sort by mnemonic so the consumer can binary-search the catalog; the sort
     # is stable, preserving database (preference) order among a mnemonic's forms
     # for the shortest-encoding tie-break.
@@ -845,7 +869,7 @@ def emit(forms, out):
             f'pp: &[{f["pp"]}], map: Map::{f["map"]}, opcode: &[{f["opcode"]}], '
             f'plus_r: {f["plus_r"]}, rexw: {f["rexw"]}, reg: {f["reg"]}, '
             f'rm: {f["rm"]}, imm: {f["imm"]}, imm_op: {f["imm_op"]}, '
-            f'imm2: {f["imm2"]}, legacy: {f["legacy"]} }},'
+            f'imm2: {f["imm2"]}, legacy: {f["legacy"]}, width: {f["width"]} }},'
             f'  // {f["src"]}')
     lines.append('];')
     lines.append('')

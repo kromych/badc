@@ -2191,8 +2191,9 @@ fn far_pointer_loads_follow_the_mode() {
 
 /// The operand-size prefix outside long mode, as GNU as and clang encode
 /// it: the register of `vmread` and its group is 32-bit whatever the mode's
-/// operand size, `crc32`'s operand size selects its source alone, and an
-/// extending move's destination is operand-sized, a `y` one included.
+/// operand size, `crc32`'s operand size selects its source alone, an
+/// extending move's destination is operand-sized, a `y` one included, and
+/// the accumulator sign-extensions are sized by their implicit registers.
 #[test]
 fn operand_size_prefix_follows_what_it_selects() {
     for (mode, insn, want) in [
@@ -2211,6 +2212,16 @@ fn operand_size_prefix_follows_what_it_selects() {
         (".code16", "movzwl %ax, %ecx", "66 0f b7 c8"),
         (".code16", "movzbl %al, %ecx", "66 0f b6 c8"),
         (".code32", "movswl %ax, %ecx", "0f bf c8"),
+        (".code16", "cwtl", "66 98"),
+        (".code16", "cltd", "66 99"),
+        (".code16", "cbtw", "98"),
+        (".code16", "cwde", "66 98"),
+        (".code32", "cbtw", "66 98"),
+        (".code32", "cwtl", "98"),
+        (".code64", "cltq", "48 98"),
+        (".code64", "cqto", "48 99"),
+        (".code64", "cwtd", "66 99"),
+        (".code16", "cpuid", "0f a2"),
     ] {
         let hex: Vec<String> = text_of("opsize", &format!("{mode}\n{insn}\n.code64\n"))
             .iter()

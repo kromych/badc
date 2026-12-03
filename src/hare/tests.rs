@@ -1736,3 +1736,317 @@ export fn main() void = {
         "rendered={rendered}"
     );
 }
+
+#[test]
+fn lowering_and_abi_adversarial_regressions() {
+    use crate::c5::codegen::abi_classify::{AggClass, classify_aggregate};
+    use crate::c5::ir::Inst;
+
+    // 1. SysV AMD64 @packed classification (MEMORY) & AAPCS64 HFA union detection.
+    let abi_src = r#"
+type packed_unaligned = struct @packed { pad: u8, x: u32, y: u32 };
+type hfa_union_f64 = union { a: f64, b: [2]f64 };
+type hfa_union_f32 = union { a: [2]f32, b: struct { x: f32, y: f32 } };
+type non_hfa_mixed = union { a: f32, b: f64 };
+type non_hfa_int = union { a: f64, b: i64 };
+export type emb_packed = struct @packed { pad: u8, val: u64, arr: [2]i64 };
+export type outer_emb = struct { emb_packed };
+
+export fn read_emb(o: *outer_emb) i64 = {
+    let s: i64 = o.val: i64;
+    for (let x .. o.arr) {
+        s += x;
+    };
+    return s;
+};
+"#;
+    let find_ty = |hir: &super::hir::HirUnit, name: &str| {
+        hir.symbols
+            .iter()
+            .find_map(|s| match s.kind {
+                super::hir::SymKind::Type(tid)
+                    if s.ident.0.last().map(String::as_str) == Some(name) =>
+                {
+                    Some(tid)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let mut x64_opts = CheckOptions::new(Target::LinuxX64);
+    x64_opts.read_env_tds = false;
+    let (hir_x64, _) = parse_and_check(&[("abi.ha", abi_src)], x64_opts).expect("check x64");
+    let pu_ty = find_ty(&hir_x64, "packed_unaligned");
+    let pu_desc = super::lower::abi::build_agg_desc(&hir_x64.types, Target::LinuxX64, pu_ty);
+    assert!(
+        matches!(
+            classify_aggregate(&pu_desc, Target::LinuxX64.abi(), false),
+            AggClass::ByStack
+        ),
+        "unaligned @packed struct param must classify as ByStack (MEMORY) on SysV AMD64"
+    );
+    assert!(
+        matches!(
+            classify_aggregate(&pu_desc, Target::LinuxX64.abi(), true),
+            AggClass::ReturnIndirect
+        ),
+        "unaligned @packed struct return must classify as ReturnIndirect (MEMORY) on SysV AMD64"
+    );
+
+    for target in [Target::LinuxAarch64, Target::MacOSAarch64] {
+        let mut opts = CheckOptions::new(target);
+        opts.read_env_tds = false;
+        let (hir, _) = parse_and_check(&[("abi.ha", abi_src)], opts).expect("check arm64");
+        let u64_hfa =
+            super::lower::abi::build_agg_desc(&hir.types, target, find_ty(&hir, "hfa_union_f64"));
+        assert_eq!(u64_hfa.homogeneous.map(|h| h.count()), Some(2));
+        let u32_hfa =
+            super::lower::abi::build_agg_desc(&hir.types, target, find_ty(&hir, "hfa_union_f32"));
+        assert_eq!(u32_hfa.homogeneous.map(|h| h.count()), Some(2));
+        let mix =
+            super::lower::abi::build_agg_desc(&hir.types, target, find_ty(&hir, "non_hfa_mixed"));
+        assert!(mix.homogeneous.is_none());
+        let bad =
+            super::lower::abi::build_agg_desc(&hir.types, target, find_ty(&hir, "non_hfa_int"));
+        assert!(bad.homogeneous.is_none());
+    }
+
+    // Embedded @packed fields and packed array iteration must emit align=1 loads.
+    let prog_emb = super::lower::lower_unit(&hir_x64, Target::LinuxX64);
+    let read_emb_fn = prog_emb
+        .user_ssa_funcs
+        .iter()
+        .find(|f| f.name == "read_emb")
+        .expect("read_emb");
+    let align1_loads = read_emb_fn
+        .insts
+        .iter()
+        .filter(|i| matches!(i, Inst::Load { align: 1, .. }))
+        .count();
+    assert!(
+        align1_loads >= 2,
+        "expected align=1 loads for embedded @packed field and array iter, got {align1_loads}"
+    );
+
+    // 2. TLS alignment padding + non-null zero-length global slice in .tdata.
+    let tls_src = r#"
+let backing: [4]int = [1, 2, 3, 4];
+@threadlocal let t_byte: u8 = 7;
+@threadlocal let t_zero_slice: []int = backing[0..0];
+@threadlocal let t_tbss: [2]i64 = [0, 0];
+
+export fn probe_tls() i64 = (t_byte: i64) + (len(t_zero_slice): i64) + t_tbss[0];
+"#;
+    let mut tls_opts = CheckOptions::new(Target::LinuxX64);
+    tls_opts.read_env_tds = false;
+    let (tls_hir, _) = parse_and_check(&[("tls.ha", tls_src)], tls_opts).expect("check tls");
+    let tls_prog = super::lower::lower_unit(&tls_hir, Target::LinuxX64);
+    assert_eq!(
+        tls_prog.tls_init_size % tls_prog.tls_align.max(8),
+        0,
+        "tls_init_size must align to TLS block alignment"
+    );
+    assert!(
+        !tls_prog.tls_data_relocs.is_empty(),
+        "non-null zero-length slice in TLS must stay in .tdata with relocation"
+    );
+    let tbss_sym = tls_prog
+        .symbols
+        .iter()
+        .find(|s| s.name.contains("t_tbss"))
+        .expect("t_tbss");
+    assert!(
+        (tbss_sym.val as usize) >= tls_prog.tls_init_size && tbss_sym.val % 8 == 0,
+        "t_tbss offset {} must start at/after aligned tls_init_size {}",
+        tbss_sym.val,
+        tls_prog.tls_init_size
+    );
+
+    // 3. End-to-end VM & native JIT (-O0 and -O) runtime regressions.
+    let rt_src = r#"
+type myint = int;
+type ps_box = struct @packed { tag: u8, sl: []int, arr: [3]i64 };
+
+fn va_sum_f32(n: int, ...) f32 = {
+    let ap = vastart();
+    defer vaend(ap);
+    let total: f32 = 0.0f32;
+    for (let i = 0; i < n; i += 1) {
+        total += vaarg(ap, f32);
+    };
+    return total;
+};
+
+fn def_sliced(s: []int = [10, 20, 30, 40][1..3]) int = {
+    let out = s[0] * 100 + s[1];
+    s[0] = 999;
+    return out;
+};
+
+let sw_g1: int = 11;
+let sw_g2: int = 22;
+fn sw_fa() int = 1;
+fn sw_fb() int = 2;
+
+fn switch_ptr(p: *int) int = switch (p) {
+case &sw_g1 => yield 10;
+case &sw_g2 => yield 20;
+case => yield 30;
+};
+
+fn switch_fn(fp: *fn() int) int = switch (fp) {
+case &sw_fa => yield 100;
+case &sw_fb => yield 200;
+case => yield 300;
+};
+
+fn die() never = abort("boom");
+
+fn guarded_never(x: int) int = {
+    if (x < 0) {
+        die();
+    };
+    return x + 1;
+};
+
+let iter_step: int = 0;
+fn next_multi() (int | str | done) = {
+    iter_step += 1;
+    if (iter_step == 1) { return 7; };
+    if (iter_step == 2) { return "ok"; };
+    return done;
+};
+
+fn bump_slice(p: *[]int, calls: *int) *[]int = {
+    *calls += 1;
+    return p;
+};
+
+export fn test_main() int = {
+    // vaarg(ap, f32) promoted through f64.
+    let fsum = va_sum_f32(3, 1.5f32, 2.25f32, -3.5f32);
+    assert((fsum * 4.0f32): int == 1);
+
+    // nullable *(A | B) with `is` and `as`.
+    let u: (int | i64) = 42i64;
+    let p: nullable *(int | i64) = &u;
+    assert(!(p is null));
+    assert(!(p is *int));
+    assert(p is *i64);
+    assert(p is *(int | i64));
+    assert(*(p as *i64) == 42i64);
+    let np: nullable *(int | i64) = null;
+    assert(np is null);
+    assert(!(np is *int));
+    assert(!(np is *i64));
+
+    // Inline sliced ConstVal::Slice with start > 0 (fresh copy each call).
+    assert(def_sliced() == 2030);
+    assert(def_sliced() == 2030);
+
+    // Overflow checks in alloc and append.
+    let huge: size = (~0z) / 2z + 1z;
+    assert(alloc([0i32...], huge) is nomem);
+    let ov_s: []i32 = alloc([1i32, 2i32])!;
+    defer free(ov_s);
+    assert(append(ov_s, [0i32...], huge) is nomem);
+    assert(len(ov_s) == 2 && ov_s[0] == 1 && ov_s[1] == 2);
+
+    // Self-append and self-insert aliasing (single agg, multi realloc, multi overlap, static).
+    let ss: []str = alloc(["aa", "bb"])!;
+    defer free(ss);
+    append(ss, ss[0])!;
+    insert(ss[0], ss[2])!;
+    assert(len(ss) == 4 && ss[0] == "aa" && ss[1] == "aa" && ss[2] == "bb" && ss[3] == "aa");
+
+    let nums: []int = alloc([1, 2, 3, 4])!;
+    defer free(nums);
+    append(nums, nums...)!;
+    append(nums, nums...)!;
+    assert(len(nums) == 16);
+    assert(nums[0] == 1 && nums[4] == 1 && nums[7] == 4 && nums[12] == 1 && nums[15] == 4);
+
+    let ins: []int = alloc([10, 20, 30])!;
+    defer free(ins);
+    insert(ins[1], ins...)!;
+    assert(len(ins) == 6 && ins[0] == 10 && ins[1] == 10 && ins[2] == 20 && ins[3] == 30 && ins[4] == 20 && ins[5] == 30);
+
+    let sbuf: [8]int = [1, 2, 3, 0...];
+    let st = sbuf[..3];
+    static insert(st[1], st...)!;
+    assert(len(st) == 6 && st[0] == 1 && st[1] == 1 && st[2] == 2 && st[3] == 3 && st[4] == 2 && st[5] == 3);
+
+    // for-each coercions (f32->f64, [2]int->[]int, &.. to (*int|void), multi-variant =>).
+    let f32s: [2]f32 = [1.5f32, 2.5f32];
+    let f64_acc: f64 = 0.0;
+    for (let d: f64 .. f32s) {
+        f64_acc += d;
+    };
+    assert(f64_acc: int == 4);
+
+    let mat: [2][2]int = [[1, 2], [3, 4]];
+    let msum = 0;
+    for (let row: []int .. mat) {
+        msum += row[0] + row[1];
+    };
+    assert(msum == 10);
+
+    let parr: [2]int = [5, 6];
+    for (let tp: (*int | void) &.. parr) {
+        *(tp as *int) += 10;
+    };
+    assert(parr[0] == 15 && parr[1] == 16);
+
+    iter_step = 0;
+    let it_sum = 0;
+    for (let item: (int | str | void) => next_multi()) {
+        match (item) {
+        case let n: int => it_sum += n;
+        case let s: str => it_sum += len(s): int;
+        case void => void;
+        };
+    };
+    assert(it_sum == 9);
+
+    // [N]Alias -> [N]T cast.
+    let ma: [3]myint = [10: myint, 20: myint, 30: myint];
+    let mb = ma: [3]int;
+    assert(mb[0] + mb[1] + mb[2] == 60);
+
+    // switch on global and function pointers.
+    assert(switch_ptr(&sw_g1) == 10 && switch_ptr(&sw_g2) == 20);
+    assert(switch_fn(&sw_fa) == 100 && switch_fn(&sw_fb) == 200);
+
+    // never-returning helper.
+    assert(guarded_never(41) == 42);
+
+    // delete evaluates target lvalue once.
+    let dsl: []int = alloc([10, 20, 30, 40])!;
+    defer free(dsl);
+    let dcalls = 0;
+    delete((*bump_slice(&dsl, &dcalls))[1..]);
+    assert(dcalls == 1 && len(dsl) == 1 && dsl[0] == 10);
+
+    // Packed struct with slice & array fields.
+    let psl: []int = alloc([100, 200])!;
+    defer free(psl);
+    let pb = ps_box { tag = 1, sl = psl, arr = [10i64, 20i64, 30i64] };
+    append(pb.sl, 300)!;
+    delete(pb.sl[0]);
+    let ps_sub = pb.sl[0..2];
+    let p_acc: i64 = (ps_sub[0] + ps_sub[1]): i64;
+    for (let v .. pb.arr) {
+        p_acc += v;
+    };
+    psl = pb.sl;
+    assert(p_acc == 560);
+    if (_rt_aborts != 0) return -1;
+
+    return 77;
+};
+
+export fn main() void = { _ = test_main(); };
+"#;
+    let full_rt_src = format!("{MINI_RT}\n{rt_src}");
+    run_vm_and_jit(&full_rt_src, 77);
+}

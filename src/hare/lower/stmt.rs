@@ -7,14 +7,43 @@ use crate::c5::ir::{BinOp as SsaBinOp, LoadKind, StoreKind, ValueId};
 use super::super::ast::{BinOp, ForKind};
 use super::super::error::Loc;
 use super::super::hir::{
-    ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirIterTarget,
-    HirMatchCase, HirSwitchCase, LocalId, ScopeId,
+    FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirIterTarget, HirMatchCase,
+    HirSwitchCase, LocalId, ScopeId,
 };
 use super::super::types::{ArrayKind, TyKind, TypeId};
 use super::abi;
 use super::{EvalVal, FuncLowerer, LocalStorage, ScopeLower};
 
+pub(crate) struct ForArgs<'a> {
+    pub scope: ScopeId,
+    pub kind: ForKind,
+    pub bindings: Option<&'a HirExpr>,
+    pub cond: Option<&'a HirExpr>,
+    pub afterthought: Option<&'a HirExpr>,
+    pub body: &'a HirExpr,
+    pub else_br: Option<&'a HirExpr>,
+    pub iter_target: Option<&'a HirIterTarget>,
+    pub res_ty: TypeId,
+}
+
 impl<'a, 'b> FuncLowerer<'a, 'b> {
+    fn finish_scope_result(
+        &mut self,
+        end_bb: u32,
+        res_slot: Option<i64>,
+        res_ty: TypeId,
+    ) -> EvalVal {
+        self.b.switch_to(end_bb);
+        if self.ts().dealias(res_ty) == TypeId::NEVER {
+            self.b.unreachable();
+            return EvalVal::Void;
+        }
+        match res_slot {
+            Some(slot) => self.load_val_from_slot(slot, res_ty),
+            None => EvalVal::Void,
+        }
+    }
+
     pub(crate) fn lower_compound(
         &mut self,
         scope: ScopeId,
@@ -22,14 +51,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         res_ty: TypeId,
     ) -> EvalVal {
         let yield_bb = self.b.new_block();
-        let res_slot = self.alloc_temp_for(res_ty).map(|s| (s, res_ty));
+        let res_slot = self.alloc_temp_for(res_ty);
         let sc_idx = self.scopes.len();
         self.scopes.push(ScopeLower {
             id: scope,
             break_bb: None,
             continue_bb: None,
             yield_bb: Some(yield_bb),
-            result_slot: res_slot,
+            result_slot: res_slot.map(|s| (s, res_ty)),
             defers: Vec::new(),
         });
 
@@ -41,9 +70,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
 
         if self.b.is_block_open() {
-            // Fall off end of block: implicit `void` result if block yields a value (e.g. `(int | void)`).
-            if let Some((slot, rty)) = res_slot {
-                self.store_coerced_to_slot(slot, EvalVal::Void, TypeId::VOID, rty);
+            if let Some(slot) = res_slot {
+                self.store_coerced_to_slot(slot, EvalVal::Void, TypeId::VOID, res_ty);
             }
             self.run_defers_down_to(sc_idx);
             if self.b.is_block_open() {
@@ -51,15 +79,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             }
         }
         self.scopes.pop();
-        self.b.switch_to(yield_bb);
-
-        if res_ty == TypeId::NEVER {
-            return EvalVal::Void;
-        }
-        match res_slot {
-            Some((slot, rty)) => self.load_val_from_slot(slot, rty),
-            None => EvalVal::Void,
-        }
+        self.finish_scope_result(yield_bb, res_slot, res_ty)
     }
 
     pub(crate) fn lower_bindings(&mut self, items: &[HirBinding]) {
@@ -79,37 +99,30 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             HirBindDest::Tuple(slots) => {
                 let base = self.materialize_addr(val, val_ty);
                 for (off, lid_opt) in slots {
-                    if let Some(lid) = lid_opt {
-                        let (l_ty, storage) = match self.locals[lid.0 as usize] {
-                            LocalStorage::ZeroSized => continue,
-                            LocalStorage::Scalar { ty, .. } => (ty, self.locals[lid.0 as usize]),
-                            LocalStorage::Aggregate { ty, .. } => (ty, self.locals[lid.0 as usize]),
-                        };
-                        let faddr = if *off == 0 {
-                            base
-                        } else {
-                            self.b.binop_imm(SsaBinOp::Add, base, *off as i64)
-                        };
-                        let fv = self.read_val_from_addr(faddr, l_ty);
-                        match storage {
-                            LocalStorage::Scalar { slot, ty }
-                            | LocalStorage::Aggregate { slot, ty, .. } => {
-                                self.store_val_to_slot(slot, fv, ty);
-                            }
-                            LocalStorage::ZeroSized => {}
-                        }
-                    }
+                    let Some(lid) = lid_opt else {
+                        continue;
+                    };
+                    let Some(storage) = self.locals.get(lid.0 as usize).copied() else {
+                        continue;
+                    };
+                    let (slot, l_ty) = match storage {
+                        LocalStorage::ZeroSized => continue,
+                        LocalStorage::Scalar { slot, ty }
+                        | LocalStorage::Aggregate { slot, ty } => (slot, ty),
+                    };
+                    let faddr = self.offset_ptr(base, *off as i64);
+                    let fv = self.read_val_from_addr(faddr, l_ty);
+                    self.store_val_to_slot(slot, fv, l_ty);
                 }
             }
         }
     }
 
     pub(crate) fn store_local_var(&mut self, lid: LocalId, val: EvalVal, val_ty: TypeId) {
-        match self.locals[lid.0 as usize] {
-            LocalStorage::ZeroSized => {}
-            LocalStorage::Scalar { slot, ty } | LocalStorage::Aggregate { slot, ty, .. } => {
-                self.store_coerced_to_slot(slot, val, val_ty, ty);
-            }
+        if let Some(LocalStorage::Scalar { slot, ty } | LocalStorage::Aggregate { slot, ty }) =
+            self.locals.get(lid.0 as usize).copied()
+        {
+            self.store_coerced_to_slot(slot, val, val_ty, ty);
         }
     }
 
@@ -128,7 +141,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.lower_slice_assign(targ, value);
             return;
         }
-        let align = if self.is_packed_access(targ) { 1 } else { 0 };
+        let align = u8::from(self.is_packed_access(targ));
         let addr = self.lower_lvalue(targ);
         if !self.b.is_block_open() {
             return;
@@ -142,7 +155,6 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             return;
         };
 
-        // Short-circuit `&&=` / `||=`
         if matches!(bop, BinOp::Land | BinOp::Lor) {
             let cur = self.b.load_at(addr, LoadKind::U8, false, align);
             let rhs_bb = self.b.new_block();
@@ -170,13 +182,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         let ls = self.as_scalar(cur_v);
         let rs = self.as_scalar(rv);
-        let new_val = self.eval_scalar_binop(targ.ty, bop, ls, rs);
+        let new_val = self.emit_scalar_binop(targ.ty, targ.ty, bop, ls, rs);
         let sk = abi::store_kind(self.ts(), targ.ty);
         self.b.store_at(addr, new_val, sk, false, align);
     }
 
     fn lower_slice_assign(&mut self, targ: &HirExpr, value: &HirExpr) {
         let lhs_ev = self.lower_expr(targ);
+        if !self.b.is_block_open() {
+            return;
+        }
         let lhs_addr = self.materialize_addr(lhs_ev, targ.ty);
         let rhs_ev = self.lower_expr(value);
         if !self.b.is_block_open() {
@@ -187,9 +202,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             _ => TypeId::U8,
         };
         let esz = self.elem_size_of(elem_ty);
-        let dst_ptr = self.b.load(lhs_addr, LoadKind::I64);
-        let dla = self.b.binop_imm(SsaBinOp::Add, lhs_addr, 8);
-        let dst_len = self.b.load(dla, LoadKind::I64);
+        let (dst_ptr, dst_len) = self.load_slice_ptr_len(lhs_addr, 0);
 
         match self.ts().get(self.ts().dealias(value.ty)).kind {
             TyKind::Array {
@@ -200,134 +213,19 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 let min_n = self.b.imm(n as i64);
                 let ok = self.b.binop(SsaBinOp::Uge, dst_len, min_n);
                 self.emit_assert_cond_fixed(targ.loc, ok, FixedAbort::Oob);
-                if esz > 0 {
-                    let i_slot = self.b.alloc_synthetic_local();
-                    let z = self.b.imm(0);
-                    self.b.store_local(i_slot, z, StoreKind::I64);
-                    let hdr = self.b.new_block();
-                    let body = self.b.new_block();
-                    let done = self.b.new_block();
-                    self.b.jmp(hdr);
-                    self.b.switch_to(hdr);
-                    let cur = self.b.load_local(i_slot, LoadKind::I64);
-                    let lt = self.b.binop(SsaBinOp::Ult, cur, dst_len);
-                    self.b.branch_zero(lt, done, body);
-                    self.b.switch_to(body);
-                    let last_i = self.b.imm(n.saturating_sub(1) as i64);
-                    let in_init = self.b.binop(SsaBinOp::Ult, cur, last_i);
-                    let sidx_slot = self.b.alloc_synthetic_local();
-                    let b1 = self.b.new_block();
-                    let b2 = self.b.new_block();
-                    let b3 = self.b.new_block();
-                    self.b.branch_zero(in_init, b2, b1);
-                    self.b.switch_to(b1);
-                    self.b.store_local(sidx_slot, cur, StoreKind::I64);
-                    self.b.jmp(b3);
-                    self.b.switch_to(b2);
-                    self.b.store_local(sidx_slot, last_i, StoreKind::I64);
-                    self.b.jmp(b3);
-                    self.b.switch_to(b3);
-                    let sidx = self.b.load_local(sidx_slot, LoadKind::I64);
-                    let soff = self.b.binop_imm(SsaBinOp::Mul, sidx, esz as i64);
-                    let doff = self.b.binop_imm(SsaBinOp::Mul, cur, esz as i64);
-                    let sp = self.b.binop(SsaBinOp::Add, src_base, soff);
-                    let dp = self.b.binop(SsaBinOp::Add, dst_ptr, doff);
-                    let eb = self.b.imm(esz as i64);
-                    self.emit_rt_memcpy(dp, sp, eb);
-                    let nxt = self.b.binop_imm(SsaBinOp::Add, cur, 1);
-                    self.b.store_local(i_slot, nxt, StoreKind::I64);
-                    self.b.jmp(hdr);
-                    self.b.switch_to(done);
-                }
+                self.emit_clamped_expand_copy(dst_ptr, src_base, n, dst_len, esz);
             }
             _ => {
                 let rhs_addr = self.materialize_addr(rhs_ev, value.ty);
-                let src_ptr = self.b.load(rhs_addr, LoadKind::I64);
-                let rla = self.b.binop_imm(SsaBinOp::Add, rhs_addr, 8);
-                let src_len = self.b.load(rla, LoadKind::I64);
+                let (src_ptr, src_len) = self.load_slice_ptr_len(rhs_addr, 0);
                 let eq = self.b.binop(SsaBinOp::Eq, dst_len, src_len);
                 self.emit_assert_cond_fixed(targ.loc, eq, FixedAbort::Oob);
                 if esz > 0 {
                     let bytes = self.b.binop_imm(SsaBinOp::Mul, dst_len, esz as i64);
-                    let z = self.b.imm(0);
-                    let nz = self.b.binop(SsaBinOp::Ne, bytes, z);
-                    let cp = self.b.new_block();
-                    let done = self.b.new_block();
-                    self.b.branch_zero(nz, done, cp);
-                    self.b.switch_to(cp);
-                    self.emit_rt_memmove(dst_ptr, src_ptr, bytes);
-                    self.b.jmp(done);
-                    self.b.switch_to(done);
+                    self.emit_nonzero_memop(dst_ptr, src_ptr, bytes, true);
                 }
             }
         }
-    }
-
-    fn eval_scalar_binop(&mut self, ty: TypeId, op: BinOp, ls: ValueId, rs: ValueId) -> ValueId {
-        if op == BinOp::Lxor {
-            return self.b.binop(SsaBinOp::Ne, ls, rs);
-        }
-        if abi::is_float(self.ts(), ty) {
-            let fop = match op {
-                BinOp::Add => SsaBinOp::Fadd,
-                BinOp::Sub => SsaBinOp::Fsub,
-                BinOp::Mul => SsaBinOp::Fmul,
-                BinOp::Div => SsaBinOp::Fdiv,
-                _ => SsaBinOp::Fadd,
-            };
-            let r = self.b.binop(fop, ls, rs);
-            return if abi::is_f32(self.ts(), ty) {
-                self.b.mark_f32(r)
-            } else {
-                r
-            };
-        }
-        let signed = self.ts().is_signed(ty);
-        let sz = self.ts().size_of(self.ts().enum_storage(ty));
-        let r = match op {
-            BinOp::Shl => {
-                let mask = if sz <= 4 { 31 } else { 63 };
-                let sh = self.b.binop_imm(SsaBinOp::And, rs, mask);
-                self.b.binop(SsaBinOp::Shl, ls, sh)
-            }
-            BinOp::Shr => {
-                let mask = if sz <= 4 { 31 } else { 63 };
-                let sh = self.b.binop_imm(SsaBinOp::And, rs, mask);
-                let sop = if signed {
-                    SsaBinOp::Shr
-                } else {
-                    SsaBinOp::Shru
-                };
-                self.b.binop(sop, ls, sh)
-            }
-            _ => {
-                let sop = match op {
-                    BinOp::Add => SsaBinOp::Add,
-                    BinOp::Sub => SsaBinOp::Sub,
-                    BinOp::Mul => SsaBinOp::Mul,
-                    BinOp::Div => {
-                        if signed {
-                            SsaBinOp::Div
-                        } else {
-                            SsaBinOp::Divu
-                        }
-                    }
-                    BinOp::Mod => {
-                        if signed {
-                            SsaBinOp::Mod
-                        } else {
-                            SsaBinOp::Modu
-                        }
-                    }
-                    BinOp::Band => SsaBinOp::And,
-                    BinOp::Bor => SsaBinOp::Or,
-                    BinOp::Bxor => SsaBinOp::Xor,
-                    _ => SsaBinOp::Add,
-                };
-                self.b.binop(sop, ls, rs)
-            }
-        };
-        self.normalize_scalar(r, ty)
     }
 
     pub(crate) fn lower_if(
@@ -373,11 +271,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.jmp(merge_bb);
         }
 
-        self.b.switch_to(merge_bb);
-        match res_slot {
-            Some(slot) if res_ty != TypeId::NEVER => self.load_val_from_slot(slot, res_ty),
-            _ => EvalVal::Void,
-        }
+        self.finish_scope_result(merge_bb, res_slot, res_ty)
     }
 
     pub(crate) fn lower_if_let(
@@ -407,45 +301,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 ) =>
             {
                 let p = self.as_scalar(init_v);
-                if self.ts().dealias(expected_ty) == TypeId::NULL {
-                    let z = self.b.imm(0);
-                    let ok = self.b.binop(SsaBinOp::Eq, p, z);
-                    (ok, IfLetExtract::Ptr(p))
-                } else {
-                    let want = match self.ts().get(self.ts().dealias(expected_ty)).kind {
-                        TyKind::Pointer { referent: r2, .. } => r2,
-                        _ => expected_ty,
-                    };
-                    let ok = if nullable {
-                        let ok_slot = self.b.alloc_synthetic_local();
-                        let z = self.b.imm(0);
-                        self.b.store_local(ok_slot, z, StoreKind::I64);
-                        let nn_bb = self.b.new_block();
-                        let done_bb = self.b.new_block();
-                        let nn = self.b.binop(SsaBinOp::Ne, p, z);
-                        self.b.branch_zero(nn, done_bb, nn_bb);
-                        self.b.switch_to(nn_bb);
-                        let m = if self.ts().dealias(want) == self.ts().dealias(referent) {
-                            self.b.imm(1)
-                        } else {
-                            self.emit_tag_matches(p, referent, want)
-                        };
-                        self.b.store_local(ok_slot, m, StoreKind::I64);
-                        self.b.jmp(done_bb);
-                        self.b.switch_to(done_bb);
-                        self.b.load_local(ok_slot, LoadKind::I64)
-                    } else if self.ts().dealias(want) == self.ts().dealias(referent) {
-                        self.b.imm(1)
-                    } else {
-                        self.emit_tag_matches(p, referent, want)
-                    };
-                    let ptr_val = if self.ts().dealias(want) == self.ts().dealias(referent) {
-                        p
-                    } else {
-                        self.tagged_member_ptr(p, referent, want)
-                    };
-                    (ok, IfLetExtract::Ptr(ptr_val))
-                }
+                let ok = self.emit_ptr_tagged_test(p, nullable, referent, expected_ty);
+                (ok, IfLetExtract::PtrTagged { ptr: p, referent })
             }
             TyKind::Pointer { nullable: true, .. } => {
                 let p = self.as_scalar(init_v);
@@ -477,6 +334,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         EvalVal::Scalar(p)
                     }
                 }
+                IfLetExtract::PtrTagged { ptr, referent } => {
+                    self.emit_ptr_tagged_extract(ptr, referent, expected_ty)
+                }
                 IfLetExtract::Tagged(addr) => self.extract_tagged_value(addr, init.ty, expected_ty),
                 IfLetExtract::Val(v) => v,
             };
@@ -506,27 +366,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.jmp(merge_bb);
         }
 
-        self.b.switch_to(merge_bb);
-        match res_slot {
-            Some(slot) if res_ty != TypeId::NEVER => self.load_val_from_slot(slot, res_ty),
-            _ => EvalVal::Void,
-        }
+        self.finish_scope_result(merge_bb, res_slot, res_ty)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower_for(
-        &mut self,
-        scope: ScopeId,
-        kind: ForKind,
-        bindings: Option<&HirExpr>,
-        cond: Option<&HirExpr>,
-        afterthought: Option<&HirExpr>,
-        body: &HirExpr,
-        else_br: Option<&HirExpr>,
-        iter_target: Option<&HirIterTarget>,
-        res_ty: TypeId,
-    ) -> EvalVal {
-        let res_slot = self.alloc_temp_for(res_ty).map(|s| (s, res_ty));
+    pub(crate) fn lower_for(&mut self, args: ForArgs<'_>) -> EvalVal {
+        let res_slot = self.alloc_temp_for(args.res_ty);
         let cond_bb = self.b.new_block();
         let body_bb = self.b.new_block();
         let step_bb = self.b.new_block();
@@ -535,15 +379,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
 
         let outer_sc_idx = self.scopes.len();
         self.scopes.push(ScopeLower {
-            id: scope,
+            id: args.scope,
             break_bb: Some(exit_bb),
             continue_bb: Some(step_bb),
             yield_bb: None,
-            result_slot: res_slot,
+            result_slot: res_slot.map(|s| (s, args.res_ty)),
             defers: Vec::new(),
         });
 
-        // Pre-loop setup according to loop kind.
         enum IterState {
             None,
             SliceOrArr {
@@ -551,22 +394,30 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 len_slot: i64,
                 idx_slot: i64,
                 elem_ty: TypeId,
+                elem_align: u8,
                 by_ptr: bool,
             },
             Iterator,
         }
 
-        let iter_state = match kind {
+        let iter_state = match args.kind {
             ForKind::Accumulator => {
-                if let Some(b_expr) = bindings {
+                if let Some(b_expr) = args.bindings {
                     let _ = self.lower_expr(b_expr);
                 }
                 IterState::None
             }
             ForKind::EachValue | ForKind::EachPointer => {
-                let it = iter_target.unwrap();
-                let src = &it.source;
-                let (data_ptr, len_val, elem_ty) = self.eval_for_each_source(src);
+                let Some(it) = args.iter_target else {
+                    self.scopes.pop();
+                    return EvalVal::Void;
+                };
+                let (data_ptr, len_val, elem_ty, elem_align) =
+                    self.eval_for_each_source(&it.source);
+                if !self.b.is_block_open() {
+                    self.scopes.pop();
+                    return EvalVal::Void;
+                }
                 let ptr_slot = self.b.alloc_synthetic_local();
                 let len_slot = self.b.alloc_synthetic_local();
                 let idx_slot = self.b.alloc_synthetic_local();
@@ -579,7 +430,8 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     len_slot,
                     idx_slot,
                     elem_ty,
-                    by_ptr: kind == ForKind::EachPointer,
+                    elem_align,
+                    by_ptr: args.kind == ForKind::EachPointer,
                 }
             }
             ForKind::EachIterator => IterState::Iterator,
@@ -589,11 +441,10 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.b.jmp(cond_bb);
         }
 
-        // Loop condition / iterator step header.
         self.b.switch_to(cond_bb);
         match iter_state {
             IterState::None => {
-                if let Some(c) = cond {
+                if let Some(c) = args.cond {
                     let cv = self.lower_expr(c);
                     if self.b.is_block_open() {
                         let cs = self.as_scalar(cv);
@@ -608,6 +459,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 len_slot,
                 idx_slot,
                 elem_ty,
+                elem_align,
                 by_ptr,
             } => {
                 let idx = self.b.load_local(idx_slot, LoadKind::I64);
@@ -624,43 +476,44 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     let off = self.b.binop_imm(SsaBinOp::Mul, idx, esz as i64);
                     self.b.binop(SsaBinOp::Add, base, off)
                 };
-                let it = iter_target.unwrap();
-                if by_ptr {
-                    let pty = self.ts().dealias(elem_ty);
-                    let _ = pty;
-                    self.bind_value(&it.dest, EvalVal::Scalar(eaddr), TypeId::UINTPTR);
-                } else {
-                    let ev = self.read_val_from_addr(eaddr, elem_ty);
-                    self.bind_value(&it.dest, ev, elem_ty);
+                if let Some(it) = args.iter_target {
+                    if by_ptr {
+                        self.bind_value(&it.dest, EvalVal::Scalar(eaddr), it.elem_ty);
+                    } else {
+                        let ev = self.read_val_from_addr_aligned(eaddr, elem_ty, elem_align);
+                        self.bind_value(&it.dest, ev, elem_ty);
+                    }
                 }
                 self.b.jmp(body_bb);
             }
             IterState::Iterator => {
-                let it = iter_target.unwrap();
-                let iv = self.lower_expr(&it.source);
-                if self.b.is_block_open() {
-                    let addr = self.materialize_addr(iv, it.source.ty);
-                    let done_member = match &self.ts().get(self.ts().dealias(it.source.ty)).kind {
-                        TyKind::Tagged(ms) => ms
-                            .iter()
-                            .copied()
-                            .find(|&m| self.ts().dealias(m) == TypeId::DONE)
-                            .unwrap_or(TypeId::DONE),
-                        _ => TypeId::DONE,
-                    };
-                    let is_done = self.emit_tag_matches(addr, it.source.ty, done_member);
-                    let bind_bb = self.b.new_block();
-                    self.b.branch_nonzero(is_done, else_bb, bind_bb);
-                    self.b.switch_to(bind_bb);
-                    let rem_ty = self.iter_elem_ty(it.source.ty);
-                    let ev = self.extract_tagged_value(addr, it.source.ty, rem_ty);
-                    self.bind_value(&it.dest, ev, rem_ty);
-                    self.b.jmp(body_bb);
+                if let Some(it) = args.iter_target {
+                    let iv = self.lower_expr(&it.source);
+                    if self.b.is_block_open() {
+                        let addr = self.materialize_addr(iv, it.source.ty);
+                        let done_member = match &self.ts().get(self.ts().dealias(it.source.ty)).kind
+                        {
+                            TyKind::Tagged(ms) => ms
+                                .iter()
+                                .copied()
+                                .find(|&m| self.ts().dealias(m) == TypeId::DONE)
+                                .unwrap_or(TypeId::DONE),
+                            _ => TypeId::DONE,
+                        };
+                        let is_done = self.emit_tag_matches(addr, it.source.ty, done_member);
+                        let bind_bb = self.b.new_block();
+                        self.b.branch_nonzero(is_done, else_bb, bind_bb);
+                        self.b.switch_to(bind_bb);
+                        let rem_ty = it.elem_ty;
+                        let ev = self.extract_tagged_value(addr, it.source.ty, rem_ty);
+                        self.bind_value(&it.dest, ev, rem_ty);
+                        self.b.jmp(body_bb);
+                    }
                 }
             }
         }
 
-        // Loop body (with its own per-iteration defer scope!).
+        // Loop body (with its own per-iteration defer scope).
         self.b.switch_to(body_bb);
         let body_sc_idx = self.scopes.len();
         self.scopes.push(ScopeLower {
@@ -671,7 +524,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             result_slot: None,
             defers: Vec::new(),
         });
-        let _ = self.lower_expr(body);
+        let _ = self.lower_expr(args.body);
         if self.b.is_block_open() {
             self.run_defers_down_to(body_sc_idx);
             if self.b.is_block_open() {
@@ -684,7 +537,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.b.switch_to(step_bb);
         match iter_state {
             IterState::None => {
-                if let Some(af) = afterthought {
+                if let Some(af) = args.afterthought {
                     let _ = self.lower_expr(af);
                 }
             }
@@ -703,77 +556,62 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         self.b.switch_to(else_bb);
         self.run_defers_down_to(outer_sc_idx);
         if self.b.is_block_open() {
-            if let Some(eb) = else_br {
+            if let Some(eb) = args.else_br {
                 let ev = self.lower_expr(eb);
                 if self.b.is_block_open() {
-                    if let Some((slot, rty)) = res_slot {
-                        self.store_coerced_to_slot(slot, ev, eb.ty, rty);
+                    if let Some(slot) = res_slot {
+                        self.store_coerced_to_slot(slot, ev, eb.ty, args.res_ty);
                     }
                     self.b.jmp(exit_bb);
                 }
             } else {
-                if let Some((slot, rty)) = res_slot {
-                    self.store_coerced_to_slot(slot, EvalVal::Void, TypeId::VOID, rty);
+                if let Some(slot) = res_slot {
+                    self.store_coerced_to_slot(slot, EvalVal::Void, TypeId::VOID, args.res_ty);
                 }
                 self.b.jmp(exit_bb);
             }
         }
 
         self.scopes.pop();
-        self.b.switch_to(exit_bb);
-        if res_ty == TypeId::NEVER {
-            return EvalVal::Void;
-        }
-        match res_slot {
-            Some((slot, rty)) => self.load_val_from_slot(slot, rty),
-            None => EvalVal::Void,
-        }
+        self.finish_scope_result(exit_bb, res_slot, args.res_ty)
     }
 
-    fn eval_for_each_source(&mut self, src: &HirExpr) -> (ValueId, ValueId, TypeId) {
+    fn eval_for_each_source(&mut self, src: &HirExpr) -> (ValueId, ValueId, TypeId, u8) {
         let mut cur_ty = self.ts().dealias(src.ty);
-        let mut is_ptr = false;
         let mut ptr_depth = 0usize;
         while let TyKind::Pointer { referent, .. } = self.ts().get(cur_ty).kind {
             cur_ty = self.ts().dealias(referent);
-            is_ptr = true;
             ptr_depth += 1;
         }
-        let base_addr = if is_ptr {
+        let packed_src = ptr_depth == 0 && self.is_packed_access(src);
+        let base_addr = if ptr_depth > 0 {
             let sv = self.lower_expr(src);
+            if !self.b.is_block_open() {
+                return (self.b.imm(0), self.b.imm(0), TypeId::U8, 0);
+            }
             let mut p = self.as_scalar(sv);
             for _ in 1..ptr_depth {
                 p = self.b.load(p, LoadKind::I64);
             }
             p
         } else {
-            self.lower_lvalue(src)
+            let a = self.lower_lvalue(src);
+            if !self.b.is_block_open() {
+                return (self.b.imm(0), self.b.imm(0), TypeId::U8, 0);
+            }
+            a
         };
         match self.ts().get(cur_ty).kind {
             TyKind::Slice(elem) => {
-                let dp = self.b.load(base_addr, LoadKind::I64);
-                let la = self.b.binop_imm(SsaBinOp::Add, base_addr, 8);
-                let len = self.b.load(la, LoadKind::I64);
-                (dp, len, elem)
+                let (dp, len) = self.load_slice_ptr_len(base_addr, u8::from(packed_src));
+                (dp, len, elem, 0)
             }
             TyKind::Array {
                 elem,
                 kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
-            } => (base_addr, self.b.imm(n as i64), elem),
-            _ => (base_addr, self.b.imm(0), TypeId::U8),
+            } => (base_addr, self.b.imm(n as i64), elem, u8::from(packed_src)),
+            _ => (base_addr, self.b.imm(0), TypeId::U8, 0),
         }
-    }
-
-    fn iter_elem_ty(&self, tagged_ty: TypeId) -> TypeId {
-        let TyKind::Tagged(ref ms) = self.ts().get(self.ts().dealias(tagged_ty)).kind else {
-            return TypeId::VOID;
-        };
-        let rem: Vec<TypeId> = ms
-            .iter()
-            .copied()
-            .filter(|&m| self.ts().dealias(m) != TypeId::DONE)
-            .collect();
-        if rem.len() == 1 { rem[0] } else { tagged_ty }
     }
 
     pub(crate) fn lower_switch(
@@ -800,35 +638,36 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         let end_bb = self.b.new_block();
-        let res_slot = self.alloc_temp_for(res_ty).map(|s| (s, res_ty));
+        let res_slot = self.alloc_temp_for(res_ty);
         let sc_idx = self.scopes.len();
         self.scopes.push(ScopeLower {
             id: scope,
             break_bb: None,
             continue_bb: None,
             yield_bb: Some(end_bb),
-            result_slot: res_slot,
+            result_slot: res_slot.map(|s| (s, res_ty)),
             defers: Vec::new(),
         });
 
         let case_bbs: Vec<u32> = (0..cases.len()).map(|_| self.b.new_block()).collect();
         let mut default_bb = None;
 
-        // Dispatch chain.
         for (i, c) in cases.iter().enumerate() {
             if c.options.is_empty() {
                 default_bb = Some(case_bbs[i]);
                 continue;
             }
             for opt in &c.options {
-                let eq = if is_str {
+                let eq = if let Some(sa) = scrut_addr {
                     let opt_off = self.db.stage_const_object(TypeId::STR, opt) as i64;
                     let opt_addr = self.b.imm_data(opt_off);
-                    self.emit_rt_strcmp(scrut_addr.unwrap(), opt_addr)
+                    self.emit_rt_strcmp(sa, opt_addr)
+                } else if let Some(ss) = scrut_scalar {
+                    let ov_ev = self.lower_const(value.ty, opt);
+                    let ov = self.as_scalar(ov_ev);
+                    self.b.binop(SsaBinOp::Eq, ss, ov)
                 } else {
-                    let oval = self.const_to_imm(opt);
-                    let ov = self.b.imm(oval);
-                    self.b.binop(SsaBinOp::Eq, scrut_scalar.unwrap(), ov)
+                    self.b.imm(0)
                 };
                 let next_check = self.b.new_block();
                 self.b.branch_nonzero(eq, case_bbs[i], next_check);
@@ -841,13 +680,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             self.emit_abort_fixed(value.loc, FixedAbort::Unreachable);
         }
 
-        // Case bodies.
         for (i, c) in cases.iter().enumerate() {
             self.b.switch_to(case_bbs[i]);
             let cv = self.lower_expr(&c.body);
             if self.b.is_block_open() {
-                if let Some((slot, rty)) = res_slot {
-                    self.store_coerced_to_slot(slot, cv, c.body.ty, rty);
+                if let Some(slot) = res_slot {
+                    self.store_coerced_to_slot(slot, cv, c.body.ty, res_ty);
                 }
                 self.run_defers_down_to(sc_idx);
                 if self.b.is_block_open() {
@@ -857,14 +695,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
 
         self.scopes.pop();
-        self.b.switch_to(end_bb);
-        if res_ty == TypeId::NEVER {
-            return EvalVal::Void;
-        }
-        match res_slot {
-            Some((slot, rty)) => self.load_val_from_slot(slot, rty),
-            None => EvalVal::Void,
-        }
+        self.finish_scope_result(end_bb, res_slot, res_ty)
     }
 
     pub(crate) fn lower_match(
@@ -880,22 +711,29 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
         let vd = self.ts().dealias(value.ty);
         enum MatchScrut {
-            Tagged { addr: ValueId, ty: TypeId },
-            PtrTagged { ptr: ValueId, referent: TypeId },
-            NullablePtr { ptr: ValueId },
-            NullablePtrTagged { ptr: ValueId, referent: TypeId },
+            Tagged {
+                addr: ValueId,
+                ty: TypeId,
+            },
+            PtrTagged {
+                ptr: ValueId,
+                nullable: bool,
+                referent: TypeId,
+            },
+            NullablePtr {
+                ptr: ValueId,
+            },
         }
         let scrut = match self.ts().get(vd).kind {
-            TyKind::Pointer {
-                nullable: true,
-                referent,
-            } if matches!(
-                self.ts().get(self.ts().dealias(referent)).kind,
-                TyKind::Tagged(_)
-            ) =>
+            TyKind::Pointer { nullable, referent }
+                if matches!(
+                    self.ts().get(self.ts().dealias(referent)).kind,
+                    TyKind::Tagged(_)
+                ) =>
             {
-                MatchScrut::NullablePtrTagged {
+                MatchScrut::PtrTagged {
                     ptr: self.as_scalar(mv),
+                    nullable,
                     referent,
                 }
             }
@@ -905,10 +743,11 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
             TyKind::Pointer {
                 nullable: false,
                 referent,
-            } => {
-                let ptr = self.as_scalar(mv);
-                MatchScrut::PtrTagged { ptr, referent }
-            }
+            } => MatchScrut::PtrTagged {
+                ptr: self.as_scalar(mv),
+                nullable: false,
+                referent,
+            },
             _ => {
                 let addr = self.materialize_addr(mv, value.ty);
                 MatchScrut::Tagged { addr, ty: value.ty }
@@ -916,14 +755,14 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         };
 
         let end_bb = self.b.new_block();
-        let res_slot = self.alloc_temp_for(res_ty).map(|s| (s, res_ty));
+        let res_slot = self.alloc_temp_for(res_ty);
         let sc_idx = self.scopes.len();
         self.scopes.push(ScopeLower {
             id: scope,
             break_bb: None,
             continue_bb: None,
             yield_bb: Some(end_bb),
-            result_slot: res_slot,
+            result_slot: res_slot.map(|s| (s, res_ty)),
             defers: Vec::new(),
         });
 
@@ -944,41 +783,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         self.b.binop(SsaBinOp::Ne, ptr, z)
                     }
                 }
-                MatchScrut::NullablePtrTagged { ptr, referent } => {
-                    let z = self.b.imm(0);
-                    if self.ts().dealias(cty) == TypeId::NULL {
-                        self.b.binop(SsaBinOp::Eq, ptr, z)
-                    } else {
-                        let want = match self.ts().get(self.ts().dealias(cty)).kind {
-                            TyKind::Pointer { referent: r2, .. } => r2,
-                            _ => cty,
-                        };
-                        if self.ts().dealias(want) == self.ts().dealias(referent) {
-                            self.b.binop(SsaBinOp::Ne, ptr, z)
-                        } else {
-                            let ok_slot = self.b.alloc_synthetic_local();
-                            self.b.store_local(ok_slot, z, StoreKind::I64);
-                            let nn_bb = self.b.new_block();
-                            let after_bb = self.b.new_block();
-                            let nn = self.b.binop(SsaBinOp::Ne, ptr, z);
-                            self.b.branch_zero(nn, after_bb, nn_bb);
-                            self.b.switch_to(nn_bb);
-                            let m = self.emit_tag_matches(ptr, referent, want);
-                            self.b.store_local(ok_slot, m, StoreKind::I64);
-                            self.b.jmp(after_bb);
-                            self.b.switch_to(after_bb);
-                            self.b.load_local(ok_slot, LoadKind::I64)
-                        }
-                    }
-                }
+                MatchScrut::PtrTagged {
+                    ptr,
+                    nullable,
+                    referent,
+                } => self.emit_ptr_tagged_test(ptr, nullable, referent, cty),
                 MatchScrut::Tagged { addr, ty } => self.emit_tag_matches(addr, ty, cty),
-                MatchScrut::PtrTagged { ptr, referent } => {
-                    let want = match self.ts().get(self.ts().dealias(cty)).kind {
-                        TyKind::Pointer { referent: r2, .. } => r2,
-                        _ => cty,
-                    };
-                    self.emit_tag_matches(ptr, referent, want)
-                }
             };
             let next_check = self.b.new_block();
             self.b.branch_nonzero(matched, case_bbs[i], next_check);
@@ -1002,31 +812,16 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                         }
                     }
                     MatchScrut::Tagged { addr, ty } => self.extract_tagged_value(addr, ty, cty),
-                    MatchScrut::PtrTagged { ptr, referent }
-                    | MatchScrut::NullablePtrTagged { ptr, referent } => {
-                        if abi::is_zero_sized(self.ts(), cty)
-                            || self.ts().dealias(cty) == TypeId::NULL
-                        {
-                            EvalVal::Void
-                        } else {
-                            let want = match self.ts().get(self.ts().dealias(cty)).kind {
-                                TyKind::Pointer { referent: r2, .. } => r2,
-                                _ => cty,
-                            };
-                            if self.ts().dealias(want) == self.ts().dealias(referent) {
-                                EvalVal::Scalar(ptr)
-                            } else {
-                                EvalVal::Scalar(self.tagged_member_ptr(ptr, referent, want))
-                            }
-                        }
+                    MatchScrut::PtrTagged { ptr, referent, .. } => {
+                        self.emit_ptr_tagged_extract(ptr, referent, cty)
                     }
                 };
                 self.store_local_var(lid, bound, cty);
             }
             let cv = self.lower_expr(&c.body);
             if self.b.is_block_open() {
-                if let Some((slot, rty)) = res_slot {
-                    self.store_coerced_to_slot(slot, cv, c.body.ty, rty);
+                if let Some(slot) = res_slot {
+                    self.store_coerced_to_slot(slot, cv, c.body.ty, res_ty);
                 }
                 self.run_defers_down_to(sc_idx);
                 if self.b.is_block_open() {
@@ -1036,21 +831,26 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
 
         self.scopes.pop();
-        self.b.switch_to(end_bb);
-        if res_ty == TypeId::NEVER {
-            return EvalVal::Void;
-        }
-        match res_slot {
-            Some((slot, rty)) => self.load_val_from_slot(slot, rty),
-            None => EvalVal::Void,
-        }
+        self.finish_scope_result(end_bb, res_slot, res_ty)
     }
 
-    pub(crate) fn lower_break(&mut self, target: ScopeId, value: Option<&HirExpr>) {
+    pub(crate) fn lower_scope_exit(
+        &mut self,
+        target: ScopeId,
+        value: Option<&HirExpr>,
+        is_yield: bool,
+    ) {
         let Some(idx) = self.scopes.iter().rposition(|s| s.id == target) else {
             return;
         };
-        let dest_bb = self.scopes[idx].break_bb.unwrap();
+        let dest_bb_opt = if is_yield {
+            self.scopes[idx].yield_bb
+        } else {
+            self.scopes[idx].break_bb
+        };
+        let Some(dest_bb) = dest_bb_opt else {
+            return;
+        };
         let res_slot = self.scopes[idx].result_slot;
         if let Some(v) = value {
             let ev = self.lower_expr(v);
@@ -1073,8 +873,9 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let Some(idx) = self.scopes.iter().rposition(|s| s.id == target) else {
             return;
         };
-        let dest_bb = self.scopes[idx].continue_bb.unwrap();
-        // Run defers inside the loop body (strictly inner to `idx`).
+        let Some(dest_bb) = self.scopes[idx].continue_bb else {
+            return;
+        };
         if idx + 1 < self.scopes.len() {
             self.run_defers_down_to(idx + 1);
         }
@@ -1083,38 +884,15 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         }
     }
 
-    pub(crate) fn lower_yield(&mut self, target: ScopeId, value: Option<&HirExpr>) {
-        let Some(idx) = self.scopes.iter().rposition(|s| s.id == target) else {
-            return;
-        };
-        let dest_bb = self.scopes[idx].yield_bb.unwrap();
-        let res_slot = self.scopes[idx].result_slot;
-        if let Some(v) = value {
-            let ev = self.lower_expr(v);
-            if !self.b.is_block_open() {
-                return;
-            }
-            if let Some((slot, rty)) = res_slot {
-                self.store_coerced_to_slot(slot, ev, v.ty, rty);
-            }
-        } else if let Some((slot, rty)) = res_slot {
-            self.store_coerced_to_slot(slot, EvalVal::Void, TypeId::VOID, rty);
-        }
-        self.run_defers_down_to(idx);
-        if self.b.is_block_open() {
-            self.b.jmp(dest_bb);
-        }
-    }
-
     pub(crate) fn lower_return(&mut self, value: Option<&HirExpr>) {
-        let (ev, vty) = match value {
-            Some(v) => (self.lower_expr(v), v.ty),
-            None => (EvalVal::Void, TypeId::VOID),
+        let ev = match value {
+            Some(v) => self.lower_expr(v),
+            None => EvalVal::Void,
         };
         if !self.b.is_block_open() {
             return;
         }
-        self.emit_return_val(ev, vty);
+        self.emit_return_val(ev);
     }
 
     pub(crate) fn lower_assert(
@@ -1124,14 +902,20 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         message: Option<&HirExpr>,
         fixed: FixedAbort,
     ) {
-        let Some(c) = cond else {
+        let emit_fail = |fl: &mut Self| {
             if let Some(m) = message {
-                let mv = self.lower_expr(m);
-                let maddr = self.materialize_addr(mv, m.ty);
-                self.emit_abort_msg(loc, maddr);
+                let mv = fl.lower_expr(m);
+                if !fl.b.is_block_open() {
+                    return;
+                }
+                let maddr = fl.materialize_addr(mv, m.ty);
+                fl.emit_abort_msg(loc, maddr);
             } else {
-                self.emit_abort_fixed(loc, fixed);
+                fl.emit_abort_fixed(loc, fixed);
             }
+        };
+        let Some(c) = cond else {
+            emit_fail(self);
             return;
         };
         let cv = self.lower_expr(c);
@@ -1143,18 +927,12 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
         let fail_bb = self.b.new_block();
         self.b.branch_zero(cs, fail_bb, ok_bb);
         self.b.switch_to(fail_bb);
-        if let Some(m) = message {
-            let mv = self.lower_expr(m);
-            let maddr = self.materialize_addr(mv, m.ty);
-            self.emit_abort_msg(loc, maddr);
-        } else {
-            self.emit_abort_fixed(loc, fixed);
-        }
+        emit_fail(self);
         self.b.switch_to(ok_bb);
     }
 
     /// Store `val` (of type `from_ty`) into `slot` (of type `to_ty`), wrapping into
-    /// a tagged union or converting scalar widths when `from_ty != to_ty`.
+    /// a tagged union or converting scalar/array/slice representations when `from_ty != to_ty`.
     pub(crate) fn store_coerced_to_slot(
         &mut self,
         slot: i64,
@@ -1201,48 +979,20 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                     let sub_addr = self.b.local_addr(sub_slot);
                     self.b.mcpy(paddr, sub_addr, msz, mal as u32);
                 } else {
-                    let coerced =
-                        if abi::is_zero_sized(self.ts(), from_ty) && from_d == TypeId::NULL {
-                            EvalVal::Scalar(self.b.imm(0))
-                        } else {
-                            val
-                        };
+                    let coerced = self.convert_eval_val(val, from_ty, matched);
                     self.write_val_to_addr(paddr, coerced, matched);
                 }
             }
             return;
         }
-        // Null -> nullable pointer.
-        if from_d == TypeId::NULL && matches!(self.ts().get(to_d).kind, TyKind::Pointer { .. }) {
-            let z = self.b.imm(0);
-            self.b.store_local(slot, z, StoreKind::I64);
-            return;
-        }
-        // Tagged union reduced to a member / nullable pointer (e.g. `(*int | nullable *int)` -> `nullable *int`).
-        if matches!(self.ts().get(from_d).kind, TyKind::Tagged(_)) {
-            let src = self.materialize_addr(val, from_ty);
-            let extracted = self.extract_tagged_value(src, from_ty, to_ty);
-            self.store_val_to_slot(slot, extracted, to_ty);
-            return;
-        }
-        // Fallback: direct store.
-        self.store_val_to_slot(slot, val, to_ty);
-    }
-
-    fn const_to_imm(&self, cv: &ConstVal) -> i64 {
-        match cv {
-            ConstVal::Bool(b) => *b as i64,
-            ConstVal::Int(n) => *n as i64,
-            ConstVal::Uint(n) => *n as i64,
-            ConstVal::Rune(r) => *r as i64,
-            ConstVal::Null => 0,
-            _ => 0,
-        }
+        let converted = self.convert_eval_val(val, from_ty, to_ty);
+        self.store_val_to_slot(slot, converted, to_ty);
     }
 }
 
 enum IfLetExtract {
     Ptr(ValueId),
+    PtrTagged { ptr: ValueId, referent: TypeId },
     Tagged(ValueId),
     Val(EvalVal),
 }

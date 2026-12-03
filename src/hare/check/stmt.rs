@@ -674,6 +674,7 @@ impl Checker {
                     self.bind_pattern(&it.pattern, bind_ty, *bkind == BindingKind::Const, it.loc)?;
                 iter_target = Some(HirIterTarget {
                     dest,
+                    elem_ty,
                     source: Box::new(hsrc),
                 });
             }

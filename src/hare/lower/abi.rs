@@ -138,7 +138,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
         return;
     }
     let d = ts.enum_storage(ty);
-    match ts.get(d).kind.clone() {
+    match &ts.get(d).kind {
         TyKind::Prim(PrimType::F32) => out.push(FlatField {
             offset: base_off,
             size: 4,
@@ -193,15 +193,9 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 single_fp_vector: false,
             });
         }
-        TyKind::Struct { packed, fields } => {
+        TyKind::Struct { fields, .. } => {
             for f in fields {
-                let start = out.len();
                 flatten_hare_fields(ts, f.ty, base_off + f.offset as u32, out);
-                if packed {
-                    for ff in &mut out[start..] {
-                        ff.align = 1;
-                    }
-                }
             }
         }
         TyKind::Union { fields } => {
@@ -215,7 +209,6 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
             }
         }
         TyKind::Tagged(members) => {
-            // Tag u32 at offset 0.
             out.push(FlatField {
                 offset: base_off,
                 size: 4,
@@ -223,8 +216,7 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
                 align: 4,
                 single_fp_vector: false,
             });
-            // Union of all non-zero-sized payloads at their aligned offsets.
-            for m in members {
+            for &m in members {
                 if !is_zero_sized(ts, m) {
                     let poff = ts.tagged_payload_offset(m) as u32;
                     flatten_hare_fields(ts, m, base_off + poff, out);
@@ -235,56 +227,86 @@ fn flatten_hare_fields(ts: &TypeStore, ty: TypeId, base_off: u32, out: &mut Vec<
             elem,
             kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
         } => {
-            let esz = ts.size_of(elem);
+            let esz = ts.size_of(*elem);
             if esz == 0 || esz == SIZE_UNDEFINED {
                 return;
             }
-            let total = esz.saturating_mul(n);
-            // Large arrays (> 64 bytes) always classify as MEMORY/by-ref, but
-            // `AggDesc.fields` must still cover the full byte span because the
-            // inliner (`agg_pieces`) copies returned aggregates by their fields.
+            let total = esz.saturating_mul(*n);
             if total > 64 {
                 out.push(FlatField {
                     offset: base_off,
                     size: total.min(u64::from(u32::MAX)) as u32,
                     kind: ScalarKind::Int,
-                    align: (ts.align_of(elem).clamp(1, 16)) as u32,
+                    align: (ts.align_of(*elem).clamp(1, 16)) as u32,
                     single_fp_vector: false,
                 });
                 return;
             }
-            for i in 0..n {
-                flatten_hare_fields(ts, elem, base_off + (i * esz) as u32, out);
+            for i in 0..*n {
+                flatten_hare_fields(ts, *elem, base_off + (i * esz) as u32, out);
             }
         }
         _ => {}
     }
 }
 
-/// Detect AAPCS64 homogeneous floating-point aggregate (1..=4 identical f32 or f64 fields).
-fn detect_hfa(target: Target, size: u32, fields: &[FlatField]) -> Option<HomogeneousAggregate> {
+fn homogeneous_elements(ts: &TypeStore, ty: TypeId) -> Option<(Option<(ScalarKind, u32)>, u32)> {
+    if is_zero_sized(ts, ty) {
+        return Some((None, 0));
+    }
+    let d = ts.dealias(ty);
+    let combine = |iter: &mut dyn Iterator<Item = TypeId>, is_union: bool| {
+        let (mut base, mut count) = (None, 0u32);
+        for sub_ty in iter {
+            let (kind, n) = homogeneous_elements(ts, sub_ty)?;
+            if kind.is_some() && base.is_some() && kind != base {
+                return None;
+            }
+            base = base.or(kind);
+            count = if is_union {
+                count.max(n)
+            } else {
+                count.saturating_add(n)
+            };
+        }
+        let width = base.map_or(0, |(_, w)| w);
+        (ts.size_of(d) == u64::from(count) * u64::from(width)).then_some((base, count))
+    };
+    match &ts.get(d).kind {
+        TyKind::Prim(PrimType::F32) => Some((Some((ScalarKind::F32, 4)), 1)),
+        TyKind::Prim(PrimType::F64) => Some((Some((ScalarKind::F64, 8)), 1)),
+        TyKind::Struct { fields, .. } => combine(&mut fields.iter().map(|f| f.ty), false),
+        TyKind::Union { fields } => combine(&mut fields.iter().map(|f| f.ty), true),
+        TyKind::Tuple(elems) => combine(&mut elems.iter().map(|e| e.ty), false),
+        TyKind::Array {
+            elem,
+            kind: ArrayKind::Bounded(n) | ArrayKind::Expandable(n),
+        } => {
+            let (kind, elem_cnt) = homogeneous_elements(ts, *elem)?;
+            let len = u32::try_from(*n).ok()?;
+            let count = elem_cnt.checked_mul(len)?;
+            let width = kind.map_or(0, |(_, w)| w);
+            (ts.size_of(d) == u64::from(count) * u64::from(width)).then_some((kind, count))
+        }
+        _ => None,
+    }
+}
+
+/// Detect AAPCS64 homogeneous floating-point aggregate (1..=4 identical f32 or f64 elements).
+fn detect_hfa(ts: &TypeStore, target: Target, ty: TypeId) -> Option<HomogeneousAggregate> {
     if !matches!(
         target,
         Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64
     ) {
         return None;
     }
-    if fields.is_empty() || fields.len() > 4 {
+    let (Some((kind, width)), count) = homogeneous_elements(ts, ty)? else {
+        return None;
+    };
+    if !(1..=4).contains(&count) {
         return None;
     }
-    let first = fields[0];
-    if !matches!(first.kind, ScalarKind::F32 | ScalarKind::F64) {
-        return None;
-    }
-    if size != first.size * (fields.len() as u32) {
-        return None;
-    }
-    for (k, f) in fields.iter().enumerate() {
-        if f.kind != first.kind || f.size != first.size || f.offset != (k as u32) * first.size {
-            return None;
-        }
-    }
-    HomogeneousAggregate::new(first.kind, first.size, fields.len() as u32)
+    HomogeneousAggregate::new(kind, width, count)
 }
 
 pub(crate) fn build_agg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> AggDesc {
@@ -293,7 +315,7 @@ pub(crate) fn build_agg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> AggD
     let align = (ts.align_of(d).max(1)) as u32;
     let mut fields = Vec::new();
     flatten_hare_fields(ts, d, 0, &mut fields);
-    let homogeneous = detect_hfa(target, size, &fields);
+    let homogeneous = detect_hfa(ts, target, d);
     AggDesc {
         size,
         align,
@@ -359,37 +381,26 @@ pub(crate) fn classify_param_abi_variadic(
 /// the backend expects a 3rd stack-temporary argument (`HOMOGENEOUS` on AAPCS64
 /// or `EIGHTBYTES` on SysV x86-64). Mirrors `c5::compiler::expr::parse_va_arg_operands`.
 pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (VaArgDesc, bool) {
+    let mk = |size, kind, align| VaArgDesc {
+        size,
+        kind,
+        align,
+        by_ref: false,
+        elements: 0,
+        eightbytes: 0,
+    };
     if is_zero_sized(ts, ty) {
-        return (
-            VaArgDesc {
-                size: 0,
-                kind: VaArgDesc::NONE,
-                align: 8,
-                by_ref: false,
-                elements: 0,
-                eightbytes: 0,
-            },
-            false,
-        );
+        return (mk(0, VaArgDesc::NONE, 8), false);
     }
     if !is_aggregate(ts, ty) {
         let is_fp = is_float(ts, ty);
         let sz = if is_fp { 8 } else { ts.size_of(ty) as u32 };
-        return (
-            VaArgDesc {
-                size: sz,
-                kind: if is_fp {
-                    VaArgDesc::FLOAT
-                } else {
-                    VaArgDesc::INT
-                },
-                align: 8,
-                by_ref: false,
-                elements: 0,
-                eightbytes: 0,
-            },
-            false,
-        );
+        let kind = if is_fp {
+            VaArgDesc::FLOAT
+        } else {
+            VaArgDesc::INT
+        };
+        return (mk(sz, kind, 8), false);
     }
     let agg = build_agg_desc(ts, target, ty);
     let abi_obj = target.abi();
@@ -402,101 +413,29 @@ pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (
     };
     let slot_align = arg_align(agg.align, agg.member_align, abi_obj).clamp(8, 16);
     if by_ref {
-        return (
-            VaArgDesc {
-                size: agg.size,
-                kind: VaArgDesc::INT,
-                align: 8,
-                by_ref: true,
-                elements: 0,
-                eightbytes: 0,
-            },
-            false,
-        );
+        let mut d = mk(agg.size, VaArgDesc::INT, 8);
+        d.by_ref = true;
+        return (d, false);
     }
     if abi_obj.aarch64_host_variadic()
         && let Some(hfa) = agg.homogeneous
     {
-        return (
-            VaArgDesc {
-                size: agg.size,
-                kind: VaArgDesc::HOMOGENEOUS,
-                align: slot_align,
-                by_ref: false,
-                elements: hfa.count() as u8,
-                eightbytes: 0,
-            },
-            true,
-        );
+        let mut d = mk(agg.size, VaArgDesc::HOMOGENEOUS, slot_align);
+        d.elements = hfa.count() as u8;
+        return (d, true);
     }
     if abi_obj.sysv_host_variadic() {
         let AggClass::Regs(classes) = classify_aggregate(&agg, abi_obj, false) else {
-            return (
-                VaArgDesc {
-                    size: agg.size,
-                    kind: VaArgDesc::MEMORY,
-                    align: slot_align,
-                    by_ref: false,
-                    elements: 0,
-                    eightbytes: 0,
-                },
-                false,
-            );
+            return (mk(agg.size, VaArgDesc::MEMORY, slot_align), false);
         };
-        match classes.as_slice() {
-            [RegClass::Sse] => {
-                return (
-                    VaArgDesc {
-                        size: agg.size,
-                        kind: VaArgDesc::FLOAT,
-                        align: slot_align,
-                        by_ref: false,
-                        elements: 0,
-                        eightbytes: 0,
-                    },
-                    false,
-                );
-            }
-            [RegClass::Vector] => {
-                return (
-                    VaArgDesc {
-                        size: agg.size,
-                        kind: VaArgDesc::VECTOR,
-                        align: slot_align,
-                        by_ref: false,
-                        elements: 0,
-                        eightbytes: 0,
-                    },
-                    false,
-                );
-            }
-            [RegClass::Vector256] => {
-                return (
-                    VaArgDesc {
-                        size: agg.size,
-                        kind: VaArgDesc::MEMORY,
-                        align: slot_align,
-                        by_ref: false,
-                        elements: 0,
-                        eightbytes: 0,
-                    },
-                    false,
-                );
-            }
+        return match classes.as_slice() {
+            [RegClass::Sse] => (mk(agg.size, VaArgDesc::FLOAT, slot_align), false),
+            [RegClass::Vector] => (mk(agg.size, VaArgDesc::VECTOR, slot_align), false),
+            [RegClass::Vector256] => (mk(agg.size, VaArgDesc::MEMORY, slot_align), false),
             c if c.iter().all(|c| *c == RegClass::Integer)
                 && c.len() == agg.size.div_ceil(8) as usize =>
             {
-                return (
-                    VaArgDesc {
-                        size: agg.size,
-                        kind: VaArgDesc::INT,
-                        align: slot_align,
-                        by_ref: false,
-                        elements: 0,
-                        eightbytes: 0,
-                    },
-                    false,
-                );
+                (mk(agg.size, VaArgDesc::INT, slot_align), false)
             }
             _ => {
                 let codes = register_slots(&classes).fold(0u8, |codes, (class, off)| {
@@ -511,31 +450,13 @@ pub(crate) fn build_va_arg_desc(ts: &TypeStore, target: Target, ty: TypeId) -> (
                             _ => 0,
                         }
                 });
-                return (
-                    VaArgDesc {
-                        size: agg.size,
-                        kind: VaArgDesc::EIGHTBYTES,
-                        align: slot_align,
-                        by_ref: false,
-                        elements: 0,
-                        eightbytes: codes,
-                    },
-                    true,
-                );
+                let mut d = mk(agg.size, VaArgDesc::EIGHTBYTES, slot_align);
+                d.eightbytes = codes;
+                (d, true)
             }
-        }
+        };
     }
-    (
-        VaArgDesc {
-            size: agg.size,
-            kind: VaArgDesc::INT,
-            align: slot_align,
-            by_ref: false,
-            elements: 0,
-            eightbytes: 0,
-        },
-        false,
-    )
+    (mk(agg.size, VaArgDesc::INT, slot_align), false)
 }
 
 pub(crate) fn classify_return_abi(ts: &TypeStore, target: Target, ty: TypeId) -> ReturnAbi {

@@ -334,6 +334,7 @@ pub struct HirBinding {
 #[derive(Debug, Clone)]
 pub struct HirIterTarget {
     pub dest: HirBindDest,
+    pub elem_ty: TypeId,
     pub source: Box<HirExpr>,
 }
 

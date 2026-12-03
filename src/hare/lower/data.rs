@@ -18,7 +18,7 @@ use super::abi;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum GlobalLoc {
     Data { offset: u64, c5_sym: u32 },
-    Tls { offset: u64, c5_sym: u32 },
+    Tls { offset: u64 },
     Extern { c5_sym: u32, threadlocal: bool },
 }
 
@@ -36,7 +36,6 @@ pub(crate) struct DataBuilder<'a> {
     pub next_extern_pc: usize,
     str_cache: BTreeMap<Vec<u8>, u64>,
     path_str_cache: BTreeMap<usize, u64>,
-    anon_idx: u32,
 }
 
 impl<'a> DataBuilder<'a> {
@@ -80,7 +79,6 @@ impl<'a> DataBuilder<'a> {
             next_extern_pc,
             str_cache: BTreeMap::new(),
             path_str_cache: BTreeMap::new(),
-            anon_idx: 0,
         };
         db.register_functions();
         db.register_globals();
@@ -189,6 +187,22 @@ impl<'a> DataBuilder<'a> {
     }
 
     fn register_globals(&mut self) {
+        // Compute overall TLS alignment across all defined TLS globals first so
+        // `.tdata` pads cleanly to the final `p_align` before `.tbss` begins.
+        for sym in &self.unit.symbols {
+            if let SymKind::Global {
+                ty,
+                threadlocal: true,
+                defined_here: true,
+                ..
+            } = sym.kind
+            {
+                let al = self.unit.types.align_of(ty).max(1) as usize;
+                if al > self.program.tls_align {
+                    self.program.tls_align = al;
+                }
+            }
+        }
         // Place initialized (non-zero) `@threadlocal` globals before zero-init
         // ones so `.tdata` (`0..tls_init_size`) holds only non-zero TLS bytes
         // and zero-init `@threadlocal` globals live cleanly in `.tbss`.
@@ -232,6 +246,12 @@ impl<'a> DataBuilder<'a> {
                 continue;
             }
             self.register_defined_global(idx, ty, is_const, threadlocal);
+        }
+        if !self.program.tls_data.is_empty() {
+            let pad_align = self.program.tls_align.max(8);
+            let padded = self.program.tls_data.len().next_multiple_of(pad_align);
+            self.program.tls_data.resize(padded, 0);
+            self.program.tls_init_size = padded;
         }
         for idx in zero_tls {
             let sym = &self.unit.symbols[idx];
@@ -285,7 +305,7 @@ impl<'a> DataBuilder<'a> {
         self.globals.insert(
             sym_id,
             if threadlocal {
-                GlobalLoc::Tls { offset, c5_sym }
+                GlobalLoc::Tls { offset }
             } else {
                 GlobalLoc::Data { offset, c5_sym }
             },
@@ -293,134 +313,102 @@ impl<'a> DataBuilder<'a> {
     }
 
     fn populate_global_inits(&mut self) {
-        let entries: Vec<(SymId, TypeId, bool, ConstVal)> = self
-            .unit
-            .symbols
-            .iter()
-            .filter_map(|sym| match &sym.kind {
-                SymKind::Global {
-                    ty,
-                    threadlocal,
-                    defined_here: true,
-                    init: Some(cv),
-                    ..
-                } => Some((sym.id, *ty, *threadlocal, cv.clone())),
-                _ => None,
-            })
-            .collect();
-
-        for (sym_id, ty, tls, cv) in entries {
-            let off = match self.globals.get(&sym_id) {
+        let unit = self.unit;
+        for sym in &unit.symbols {
+            let SymKind::Global {
+                ty,
+                threadlocal: tls,
+                defined_here: true,
+                init: Some(cv),
+                ..
+            } = &sym.kind
+            else {
+                continue;
+            };
+            let off = match self.globals.get(&sym.id) {
                 Some(&GlobalLoc::Data { offset, .. }) | Some(&GlobalLoc::Tls { offset, .. }) => {
                     offset
                 }
                 _ => continue,
             };
-            if tls && const_is_zero(&cv) {
+            if *tls && const_is_zero(cv) {
                 continue;
             }
-            self.write_const_val(off, ty, &cv, tls);
-            if tls {
-                let sz = self.unit.types.size_of(ty);
-                if sz != SIZE_UNDEFINED {
-                    let end = (off + sz) as usize;
-                    if end > self.program.tls_init_size {
-                        self.program.tls_init_size = end;
-                    }
-                }
-            }
+            self.write_const_val(off, *ty, cv, *tls);
+        }
+    }
+
+    fn emit_init_fini_entry(
+        &mut self,
+        i: usize,
+        finfo: FuncRefInfo,
+        link_name: &str,
+        is_fini: bool,
+    ) {
+        let (prefix, section) = if is_fini {
+            (".hare_fini", ".data.hare_fini_array")
+        } else {
+            (".hare_init", ".data.hare_init_array")
+        };
+        let off = self.alloc_data_bytes(8, 8, false);
+        self.program.code_relocs.push(CodeReloc {
+            data_offset: off,
+            target_ent_pc: finfo.ent_pc as u64,
+            addend: 0,
+        });
+        let c5s = C5Symbol {
+            name: format!("{prefix}.{i}"),
+            class: C5Token::Glo as i64,
+            val: off as i64,
+            defined_here: true,
+            linkage: Linkage::Internal,
+            data_byte_size: 8,
+            data_align: 8,
+            section_name: Some(String::from(section)),
+            is_used: true,
+            ..C5Symbol::default()
+        };
+        self.alloc_c5_sym(c5s);
+        if self.unit.emit_native_init_funcs {
+            self.program.init_funcs.push(InitFunc {
+                name: String::from(link_name),
+                ent_pc: finfo.ent_pc,
+                priority: None,
+                is_destructor: is_fini,
+            });
         }
     }
 
     fn emit_hare_sections(&mut self) {
-        let special: Vec<(SymId, String, String, bool, bool, bool)> = self
-            .unit
-            .symbols
-            .iter()
-            .filter_map(|sym| match sym.kind {
-                SymKind::Func {
-                    flags,
-                    defined_here: true,
-                    ..
-                } if flags.init || flags.fini || flags.test => Some((
-                    sym.id,
-                    sym.ident.unparse(),
-                    sym.link_name.clone(),
-                    flags.init,
-                    flags.fini,
-                    flags.test,
-                )),
-                _ => None,
-            })
-            .collect();
-
-        for (i, (sym_id, disp_name, link_name, is_init, is_fini, is_test)) in
-            special.into_iter().enumerate()
-        {
-            let Some(&finfo) = self.funcs.get(&sym_id) else {
+        let unit = self.unit;
+        let mut special_idx = 0usize;
+        for sym in &unit.symbols {
+            let SymKind::Func {
+                flags,
+                defined_here: true,
+                ..
+            } = sym.kind
+            else {
                 continue;
             };
-            if is_init {
-                let off = self.alloc_data_bytes(8, 8, false);
-                self.program.code_relocs.push(CodeReloc {
-                    data_offset: off,
-                    target_ent_pc: finfo.ent_pc as u64,
-                    addend: 0,
-                });
-                let c5s = C5Symbol {
-                    name: format!(".hare_init.{i}"),
-                    class: C5Token::Glo as i64,
-                    val: off as i64,
-                    defined_here: true,
-                    linkage: Linkage::Internal,
-                    data_byte_size: 8,
-                    data_align: 8,
-                    section_name: Some(String::from(".data.hare_init_array")),
-                    is_used: true,
-                    ..C5Symbol::default()
-                };
-                self.alloc_c5_sym(c5s);
-                if self.unit.emit_native_init_funcs {
-                    self.program.init_funcs.push(InitFunc {
-                        name: link_name.clone(),
-                        ent_pc: finfo.ent_pc,
-                        priority: None,
-                        is_destructor: false,
-                    });
-                }
+            if !(flags.init || flags.fini || flags.test) {
+                continue;
             }
-            if is_fini {
-                let off = self.alloc_data_bytes(8, 8, false);
-                self.program.code_relocs.push(CodeReloc {
-                    data_offset: off,
-                    target_ent_pc: finfo.ent_pc as u64,
-                    addend: 0,
-                });
-                let c5s = C5Symbol {
-                    name: format!(".hare_fini.{i}"),
-                    class: C5Token::Glo as i64,
-                    val: off as i64,
-                    defined_here: true,
-                    linkage: Linkage::Internal,
-                    data_byte_size: 8,
-                    data_align: 8,
-                    section_name: Some(String::from(".data.hare_fini_array")),
-                    is_used: true,
-                    ..C5Symbol::default()
-                };
-                self.alloc_c5_sym(c5s);
-                if self.unit.emit_native_init_funcs {
-                    self.program.init_funcs.push(InitFunc {
-                        name: link_name.clone(),
-                        ent_pc: finfo.ent_pc,
-                        priority: None,
-                        is_destructor: true,
-                    });
-                }
+            let i = special_idx;
+            special_idx += 1;
+            let Some(&finfo) = self.funcs.get(&sym.id) else {
+                continue;
+            };
+            if flags.init {
+                self.emit_init_fini_entry(i, finfo, &sym.link_name, false);
             }
-            if is_test {
+            if flags.fini {
+                self.emit_init_fini_entry(i, finfo, &sym.link_name, true);
+            }
+            if flags.test {
                 // struct { name: str, func: *fn() void } (32 bytes on 64-bit).
                 let off = self.alloc_data_bytes(32, 8, false);
+                let disp_name = sym.ident.unparse();
                 self.write_str_at(off, disp_name.as_bytes(), false);
                 self.program.code_relocs.push(CodeReloc {
                     data_offset: off + 24,
@@ -601,6 +589,38 @@ impl<'a> DataBuilder<'a> {
         self.write_bytes(off + 16, &len.to_le_bytes(), tls);
     }
 
+    fn emit_global_reloc(&mut self, slot: u64, sym: SymId, addend: i64, tls: bool) {
+        if let Some(&loc) = self.globals.get(&sym) {
+            match loc {
+                GlobalLoc::Data {
+                    offset: base,
+                    c5_sym,
+                } => {
+                    let target = (base as i64).wrapping_add(addend) as u64;
+                    self.emit_data_reloc(slot, target, base, Some(c5_sym), tls);
+                }
+                GlobalLoc::Tls { .. } => {
+                    // TLS symbols have no static address; frontend rejects `&tls_var`.
+                    self.write_bytes(slot, &0u64.to_le_bytes(), tls);
+                }
+                GlobalLoc::Extern {
+                    c5_sym,
+                    threadlocal: false,
+                } => {
+                    let name = self.program.symbols[c5_sym as usize].name.clone();
+                    self.emit_extern_data_reloc(slot, name, addend, tls);
+                }
+                GlobalLoc::Extern {
+                    threadlocal: true, ..
+                } => {
+                    self.write_bytes(slot, &0u64.to_le_bytes(), tls);
+                }
+            }
+        } else if let Some(&finfo) = self.funcs.get(&sym) {
+            self.emit_code_reloc(slot, finfo.ent_pc as u64, addend, tls);
+        }
+    }
+
     pub(crate) fn write_const_val(&mut self, off: u64, ty: TypeId, cv: &ConstVal, tls: bool) {
         if abi::is_zero_sized(&self.unit.types, ty) || matches!(cv, ConstVal::Undefined) {
             return;
@@ -630,32 +650,7 @@ impl<'a> DataBuilder<'a> {
             ConstVal::Null => self.write_bytes(off, &0u64.to_le_bytes(), tls),
             ConstVal::Void | ConstVal::Done | ConstVal::Nomem | ConstVal::Undefined => {}
             ConstVal::Str(bytes) => self.write_str_at(off, bytes, tls),
-            ConstVal::Addr { sym, offset } => {
-                if let Some(&loc) = self.globals.get(sym) {
-                    match loc {
-                        GlobalLoc::Data {
-                            offset: base,
-                            c5_sym,
-                        } => {
-                            let target = (base as i64).wrapping_add(*offset) as u64;
-                            self.emit_data_reloc(off, target, base, Some(c5_sym), tls);
-                        }
-                        GlobalLoc::Tls {
-                            offset: base,
-                            c5_sym,
-                        } => {
-                            let target = (base as i64).wrapping_add(*offset) as u64;
-                            self.emit_data_reloc(off, target, base, Some(c5_sym), tls);
-                        }
-                        GlobalLoc::Extern { c5_sym, .. } => {
-                            let name = self.program.symbols[c5_sym as usize].name.clone();
-                            self.emit_extern_data_reloc(off, name, *offset, tls);
-                        }
-                    }
-                } else if let Some(&finfo) = self.funcs.get(sym) {
-                    self.emit_code_reloc(off, finfo.ent_pc as u64, *offset, tls);
-                }
-            }
+            ConstVal::Addr { sym, offset } => self.emit_global_reloc(off, *sym, *offset, tls),
             ConstVal::Array(elems) => {
                 if let TyKind::Array { elem, .. } = self.unit.types.get(d).kind {
                     let esz = self.unit.types.size_of(elem);
@@ -686,7 +681,6 @@ impl<'a> DataBuilder<'a> {
                         if !elems.is_empty() && esz > 0 {
                             let total = (elems.len() as u64) * esz;
                             let arr_off = self.alloc_data_bytes(total, eal, false);
-                            self.anon_idx += 1;
                             for (i, el) in elems.iter().enumerate() {
                                 self.write_const_val(
                                     arr_off + (i as u64) * esz,
@@ -703,30 +697,7 @@ impl<'a> DataBuilder<'a> {
                     }
                     SliceBase::Global { sym, offset } => {
                         let byte_off = (*offset) + (*start) * esz;
-                        if let Some(&loc) = self.globals.get(sym) {
-                            match loc {
-                                GlobalLoc::Data {
-                                    offset: gbase,
-                                    c5_sym,
-                                }
-                                | GlobalLoc::Tls {
-                                    offset: gbase,
-                                    c5_sym,
-                                } => {
-                                    self.emit_data_reloc(
-                                        off,
-                                        gbase + byte_off,
-                                        gbase,
-                                        Some(c5_sym),
-                                        tls,
-                                    );
-                                }
-                                GlobalLoc::Extern { c5_sym, .. } => {
-                                    let name = self.program.symbols[c5_sym as usize].name.clone();
-                                    self.emit_extern_data_reloc(off, name, byte_off as i64, tls);
-                                }
-                            }
-                        }
+                        self.emit_global_reloc(off, *sym, byte_off as i64, tls);
                     }
                 }
                 self.write_bytes(off + 8, &len.to_le_bytes(), tls);
@@ -781,7 +752,9 @@ fn const_is_zero(cv: &ConstVal) -> bool {
             fields.iter().all(|(_, _, v)| const_is_zero(v))
         }
         ConstVal::Str(bytes) => bytes.is_empty(),
-        ConstVal::Slice { len, cap, .. } => *len == 0 && *cap == 0,
+        ConstVal::Slice { base, len, cap, .. } => {
+            *len == 0 && *cap == 0 && matches!(base, SliceBase::Inline(e) if e.is_empty())
+        }
         ConstVal::Bool(true)
         | ConstVal::Int(_)
         | ConstVal::Uint(_)

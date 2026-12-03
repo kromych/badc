@@ -1440,11 +1440,14 @@ impl Parser {
             self.peek_kind(),
             TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
         );
+        let is_hash = matches!(self.peek_kind(), TokenKind::HashIdent(_));
         let (first, first_span) = self.expect_any_ident("identifier");
         let first = if is_at {
             format!("@{first}")
         } else if is_ct {
             format!("${first}")
+        } else if is_hash {
+            format!("#{first}")
         } else {
             first
         };

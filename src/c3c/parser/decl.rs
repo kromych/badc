@@ -446,6 +446,7 @@ impl Parser {
                     ty: None,
                     name: pname,
                     kind: MacroParamKind::Normal,
+                    is_vararg_typed: true,
                     default: None,
                     span: pstart.merge(pend),
                 });
@@ -484,9 +485,10 @@ impl Parser {
                 break;
             }
             let pstart = self.peek().span;
-            let (ty, kind, pname) = self.parse_macro_param();
-            let _vararg_typed = self.eat(&TokenKind::Ellipsis);
-            if _vararg_typed {
+            let (ty, kind, pname, param_vararg) = self.parse_macro_param();
+            let trailing_vararg = self.eat(&TokenKind::Ellipsis);
+            let is_vararg_typed = param_vararg || trailing_vararg;
+            if is_vararg_typed {
                 is_variadic = true;
             }
             let default = if self.eat(&TokenKind::Eq) {
@@ -503,6 +505,7 @@ impl Parser {
                 ty,
                 name: pname,
                 kind,
+                is_vararg_typed,
                 default,
                 span: pstart.merge(pend),
             });
@@ -555,24 +558,24 @@ impl Parser {
         ) && matches!(self.peek_at(1), TokenKind::LParen | TokenKind::Lt)
     }
 
-    fn parse_macro_param(&mut self) -> (Option<TypeExpr>, MacroParamKind, String) {
+    fn parse_macro_param(&mut self) -> (Option<TypeExpr>, MacroParamKind, String, bool) {
         match self.peek_kind() {
             TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro parameter");
-                (None, MacroParamKind::CtValue, format!("${n}"))
+                (None, MacroParamKind::CtValue, format!("${n}"), false)
             }
             TokenKind::CtTypeIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro type parameter");
-                (None, MacroParamKind::CtType, n)
+                (None, MacroParamKind::CtType, n, false)
             }
             TokenKind::HashIdent(_) => {
                 let (n, _) = self.expect_any_ident("macro expr parameter");
-                (None, MacroParamKind::Expr, n)
+                (None, MacroParamKind::Expr, format!("#{n}"), false)
             }
             TokenKind::Amp => {
                 self.bump();
                 let (n, _) = self.expect_any_ident("macro ref parameter");
-                (None, MacroParamKind::Ref, n)
+                (None, MacroParamKind::Ref, n, false)
             }
             _ => {
                 // Either `Type name` / `Type $name` / `Type #name` or untyped `name`.
@@ -583,16 +586,10 @@ impl Parser {
                     )
                 {
                     let (n, _) = self.expect_any_ident("macro parameter");
-                    return (None, MacroParamKind::Normal, n);
+                    return (None, MacroParamKind::Normal, n, false);
                 }
-                let mut ty = self.parse_type();
-                if self.eat(&TokenKind::Ellipsis) {
-                    let sp = ty.span.merge(self.prev_span());
-                    ty = TypeExpr {
-                        kind: TypeExprKind::Slice(Box::new(ty)),
-                        span: sp,
-                    };
-                }
+                let ty = self.parse_type();
+                let is_vararg_typed = self.eat(&TokenKind::Ellipsis);
                 let kind = match self.peek_kind() {
                     TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) => MacroParamKind::CtValue,
                     TokenKind::HashIdent(_) => MacroParamKind::Expr,
@@ -612,10 +609,12 @@ impl Parser {
                 };
                 let n = if kind == MacroParamKind::CtValue {
                     format!("${n}")
+                } else if kind == MacroParamKind::Expr {
+                    format!("#{n}")
                 } else {
                     n
                 };
-                (Some(ty), kind, n)
+                (Some(ty), kind, n, is_vararg_typed)
             }
         }
     }

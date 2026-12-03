@@ -143,6 +143,7 @@ pub struct MacroParam {
     pub ty: Option<TypeExpr>,
     pub name: String,
     pub kind: MacroParamKind,
+    pub is_vararg_typed: bool,
     pub default: Option<Expr>,
     pub span: Span,
 }

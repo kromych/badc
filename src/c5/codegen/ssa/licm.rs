@@ -1096,7 +1096,7 @@ fn losing_copies(
     hoists: &[PureHoist],
     copies: &[ValueId],
 ) -> Vec<bool> {
-    let weights = super::reg_alloc::block_weights(func);
+    let weights = &alloc.block_weights;
     let mut hoist_of = vec![usize::MAX; func.insts.len()];
     for (k, &c) in copies.iter().enumerate() {
         hoist_of[c as usize] = k;

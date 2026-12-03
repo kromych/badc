@@ -27,8 +27,10 @@ const MAX_TREE_DEPTH: usize = 12;
 pub(crate) fn run_one(func: &mut FunctionSsa, opts: &Options, objects: &[(i64, i64)]) -> usize {
     let mut vectorized_groups = 0usize;
     let n_blocks = func.blocks.len();
+    // The function's facts hold until a block is rewritten.
+    let mut facts = None;
     for b_idx in 0..n_blocks {
-        vectorized_groups += run_block(func, b_idx as BlockId, opts, objects);
+        vectorized_groups += run_block(func, b_idx as BlockId, opts, objects, &mut facts);
     }
     vectorized_groups
 }
@@ -102,28 +104,27 @@ struct ForestPlan {
     net_gain: i32,
 }
 
-struct BlockCtx<'a> {
+struct BlockCtx<'a, 'o> {
     func: &'a FunctionSsa,
     block: BlockId,
     first_non_phi: ValueId,
     end: ValueId,
     opts: &'a Options,
+    facts: &'a mut Facts<'o>,
+}
+
+/// What the blocks of one function share: each value's readers and the
+/// alias queries.
+struct Facts<'o> {
     uses: Vec<u32>,
     block_of: Vec<BlockId>,
     users: Vec<Vec<ValueId>>,
     term_or_exit_used: Vec<bool>,
-    alias: Alias<'a>,
+    alias: Alias<'o>,
 }
 
-impl<'a> BlockCtx<'a> {
-    fn new(
-        func: &'a FunctionSsa,
-        block: BlockId,
-        first_non_phi: ValueId,
-        end: ValueId,
-        opts: &'a Options,
-        objects: &'a [(i64, i64)],
-    ) -> Self {
+impl<'o> Facts<'o> {
+    fn new(func: &FunctionSsa, objects: &'o [(i64, i64)]) -> Self {
         let n = func.insts.len();
         let uses = compute_use_counts(func);
         let mut block_of = vec![BlockId::MAX; n];
@@ -153,12 +154,7 @@ impl<'a> BlockCtx<'a> {
                 }
             });
         }
-        Self {
-            func,
-            block,
-            first_non_phi,
-            end,
-            opts,
+        Facts {
             uses,
             block_of,
             users,
@@ -166,7 +162,9 @@ impl<'a> BlockCtx<'a> {
             alias: Alias::new(func, objects),
         }
     }
+}
 
+impl BlockCtx<'_, '_> {
     fn is_f32(&self, v: ValueId) -> bool {
         self.func
             .f32_values
@@ -176,12 +174,12 @@ impl<'a> BlockCtx<'a> {
     }
 
     fn is_dead_pure(&self, v: ValueId) -> bool {
-        self.uses.get(v as usize).copied().unwrap_or(0) == 0
+        self.facts.uses.get(v as usize).copied().unwrap_or(0) == 0
             && self.func.is_pure(&self.func.insts[v as usize])
     }
 
     fn avail_pos(&self, v: ValueId) -> ValueId {
-        if self.block_of.get(v as usize).copied() == Some(self.block) {
+        if self.facts.block_of.get(v as usize).copied() == Some(self.block) {
             (v + 1).max(self.first_non_phi)
         } else {
             self.first_non_phi
@@ -189,7 +187,9 @@ impl<'a> BlockCtx<'a> {
     }
 
     fn in_block_def(&self, v: ValueId, lane: VecLane) -> bool {
-        if self.block_of.get(v as usize).copied() != Some(self.block) || v < self.first_non_phi {
+        if self.facts.block_of.get(v as usize).copied() != Some(self.block)
+            || v < self.first_non_phi
+        {
             return false;
         }
         if lane == VecLane::F32 && !self.is_f32(v) {
@@ -220,7 +220,7 @@ impl<'a> BlockCtx<'a> {
             if s_i >= pos_store {
                 continue;
             }
-            let Some(acc_s) = self.alias.access(self.func, s_i, self.block) else {
+            let Some(acc_s) = self.facts.alias.access(self.func, s_i, self.block) else {
                 return false;
             };
             for u in (s_i + 1)..pos_store {
@@ -235,18 +235,18 @@ impl<'a> BlockCtx<'a> {
                         | Inst::LoadIndexed { .. }
                         | Inst::SegLoad { .. }
                 ) {
-                    let Some(acc_u) = self.alias.access(self.func, u, self.block) else {
+                    let Some(acc_u) = self.facts.alias.access(self.func, u, self.block) else {
                         return false;
                     };
-                    if !self.alias.disjoint(self.func, &acc_s, &acc_u) {
+                    if !self.facts.alias.disjoint(self.func, &acc_s, &acc_u) {
                         return false;
                     }
                     continue;
                 }
-                match self.alias.effect(self.func, u, self.block) {
+                match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
                     Effect::Write(acc_w) => {
-                        if !self.alias.disjoint(self.func, &acc_s, &acc_w) {
+                        if !self.facts.alias.disjoint(self.func, &acc_s, &acc_w) {
                             return false;
                         }
                     }
@@ -262,17 +262,17 @@ impl<'a> BlockCtx<'a> {
             if l_j <= pos_load {
                 continue;
             }
-            let Some(acc_l) = self.alias.access(self.func, l_j, self.block) else {
+            let Some(acc_l) = self.facts.alias.access(self.func, l_j, self.block) else {
                 return false;
             };
             for u in pos_load..l_j {
                 if self.is_dead_pure(u) {
                     continue;
                 }
-                match self.alias.effect(self.func, u, self.block) {
+                match self.facts.alias.effect(self.func, u, self.block) {
                     Effect::None => {}
                     Effect::Write(acc_w) => {
-                        if !self.alias.disjoint(self.func, &acc_w, &acc_l) {
+                        if !self.facts.alias.disjoint(self.func, &acc_w, &acc_l) {
                             return false;
                         }
                     }
@@ -304,11 +304,12 @@ fn has_two_scalar_stores(func: &FunctionSsa, start: ValueId, end: ValueId) -> bo
     false
 }
 
-fn run_block(
+fn run_block<'o>(
     func: &mut FunctionSsa,
     block: BlockId,
     opts: &Options,
-    objects: &[(i64, i64)],
+    objects: &'o [(i64, i64)],
+    cache: &mut Option<Facts<'o>>,
 ) -> usize {
     let range = func.blocks[block as usize].inst_range.clone();
     if range.len() < 4 {
@@ -324,7 +325,15 @@ fn run_block(
         return 0;
     }
 
-    let mut ctx = BlockCtx::new(func, block, first_non_phi, range.end, opts, objects);
+    let facts = cache.get_or_insert_with(|| Facts::new(func, objects));
+    let mut ctx = BlockCtx {
+        func,
+        block,
+        first_non_phi,
+        end: range.end,
+        opts,
+        facts,
+    };
     let seeds = collect_store_seeds(&mut ctx);
     if seeds.is_empty() {
         return 0;
@@ -384,15 +393,15 @@ fn run_block(
         return 0;
     };
     let count = accepted.len();
-    drop(ctx);
     emit_forest(func, &nodes, &accepted, &plan);
+    *cache = None;
     count
 }
 
 /// Check that moving multiple store groups and hoisted vector loads within the
 /// same block preserves relative order for every potentially aliasing scalar pair.
 fn cross_seed_motion_ok(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     nodes: &[SlpNode],
     accepted: &[AcceptedSeed],
     live_node: &[bool],
@@ -411,13 +420,13 @@ fn cross_seed_motion_ok(
                         a < b
                     };
                     if reversed {
-                        let Some(acc_a) = ctx.alias.access(ctx.func, a, ctx.block) else {
+                        let Some(acc_a) = ctx.facts.alias.access(ctx.func, a, ctx.block) else {
                             return false;
                         };
-                        let Some(acc_b) = ctx.alias.access(ctx.func, b, ctx.block) else {
+                        let Some(acc_b) = ctx.facts.alias.access(ctx.func, b, ctx.block) else {
                             return false;
                         };
-                        if !ctx.alias.disjoint(ctx.func, &acc_a, &acc_b) {
+                        if !ctx.facts.alias.disjoint(ctx.func, &acc_a, &acc_b) {
                             return false;
                         }
                     }
@@ -436,13 +445,13 @@ fn cross_seed_motion_ok(
                 for &s in &seed.stores {
                     let reversed = if load_before_store { l >= s } else { l <= s };
                     if reversed {
-                        let Some(acc_l) = ctx.alias.access(ctx.func, l, ctx.block) else {
+                        let Some(acc_l) = ctx.facts.alias.access(ctx.func, l, ctx.block) else {
                             return false;
                         };
-                        let Some(acc_s) = ctx.alias.access(ctx.func, s, ctx.block) else {
+                        let Some(acc_s) = ctx.facts.alias.access(ctx.func, s, ctx.block) else {
                             return false;
                         };
-                        if !ctx.alias.disjoint(ctx.func, &acc_l, &acc_s) {
+                        if !ctx.facts.alias.disjoint(ctx.func, &acc_l, &acc_s) {
                             return false;
                         }
                     }
@@ -453,7 +462,7 @@ fn cross_seed_motion_ok(
     true
 }
 
-fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
+fn collect_store_seeds(ctx: &mut BlockCtx<'_, '_>) -> Vec<StoreSeed> {
     #[derive(Clone, Copy)]
     struct ScalarStore {
         id: ValueId,
@@ -464,7 +473,7 @@ fn collect_store_seeds(ctx: &mut BlockCtx<'_>) -> Vec<StoreSeed> {
 
     let mut groups: BTreeMap<(ValueId, VecLane), Vec<ScalarStore>> = BTreeMap::new();
     for pc in ctx.first_non_phi..ctx.end {
-        if ctx.uses[pc as usize] != 0 {
+        if ctx.facts.uses[pc as usize] != 0 {
             continue;
         }
         let Inst::Store {
@@ -608,7 +617,7 @@ fn all_distinct(lanes: &[ValueId]) -> bool {
 }
 
 fn build_tree(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     raw_lanes: &[ValueId],
     lane: VecLane,
     bytes: u8,
@@ -659,7 +668,7 @@ fn build_tree(
 }
 
 fn try_match_loads(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     lanes: &[ValueId],
     lane: VecLane,
     bytes: u8,
@@ -722,7 +731,7 @@ fn try_match_loads(
 }
 
 fn try_match_fma(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     lanes: &[ValueId],
     lane: VecLane,
     bytes: u8,
@@ -827,7 +836,7 @@ fn try_match_fma(
 }
 
 fn try_match_unary(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     lanes: &[ValueId],
     lane: VecLane,
     bytes: u8,
@@ -861,7 +870,7 @@ fn try_match_unary(
 }
 
 fn try_match_binary(
-    ctx: &mut BlockCtx<'_>,
+    ctx: &mut BlockCtx<'_, '_>,
     lanes: &[ValueId],
     lane: VecLane,
     bytes: u8,
@@ -976,7 +985,11 @@ fn try_match_binary(
 
 /// Compute reachable forest nodes, scalar elimination / lane-extract sets, and
 /// net instruction savings (`saved - added`).
-fn analyze_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSeed]) -> ForestPlan {
+fn analyze_forest(
+    ctx: &BlockCtx<'_, '_>,
+    nodes: &[SlpNode],
+    accepted: &[AcceptedSeed],
+) -> ForestPlan {
     let n_insts = ctx.func.insts.len();
     let mut live_node = vec![false; nodes.len()];
     let mut stack: Vec<NodeId> = accepted.iter().map(|s| s.root).collect();
@@ -1110,22 +1123,27 @@ fn analyze_forest(ctx: &BlockCtx<'_>, nodes: &[SlpNode], accepted: &[AcceptedSee
 }
 
 fn external_use_info(
-    ctx: &BlockCtx<'_>,
+    ctx: &BlockCtx<'_, '_>,
     target_v: ValueId,
     eliminated: &[bool],
     store_replaced: &[bool],
 ) -> (bool, ValueId) {
     let idx = target_v as usize;
-    let mut found = ctx.term_or_exit_used.get(idx).copied().unwrap_or(false);
+    let mut found = ctx
+        .facts
+        .term_or_exit_used
+        .get(idx)
+        .copied()
+        .unwrap_or(false);
     let mut earliest = ctx.end;
-    if let Some(list) = ctx.users.get(idx) {
+    if let Some(list) = ctx.facts.users.get(idx) {
         for &pc in list {
             let u = pc as usize;
             if eliminated[u] || store_replaced[u] {
                 continue;
             }
             found = true;
-            if ctx.block_of[u] == ctx.block && pc < earliest {
+            if ctx.facts.block_of[u] == ctx.block && pc < earliest {
                 earliest = pc;
             }
         }

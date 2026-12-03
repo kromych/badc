@@ -71,7 +71,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{self, dominators, predecessors};
+use super::super::ssa::mem2reg::{self, SuccGraph, dominators_of};
 use super::super::ssa::reg_alloc::produces_fp_result;
 use super::super::ssa::tape::Rebuild;
 use super::inline::{map_v, remap_inst_operands};
@@ -321,8 +321,9 @@ fn find_partial_unrollable(
     if func.blocks.len() < 2 {
         return None;
     }
-    let idom = dominators(func);
-    let preds = predecessors(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     for l in &loops {
@@ -615,8 +616,9 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     if func.blocks.len() < 3 {
         return Found::None;
     }
-    let preds = predecessors(func);
-    let idom = dominators(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let plan = loops.iter().find_map(|l| {

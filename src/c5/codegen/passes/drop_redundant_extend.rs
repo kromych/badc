@@ -1200,7 +1200,7 @@ struct EntryPlan {
 /// A phi the ranges do not then bound keeps its entering values.
 fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadKind>>) {
     use crate::c5::codegen::passes::layout::{natural_loops, rpo_numbers};
-    use crate::c5::codegen::ssa::mem2reg::{dominators, predecessors};
+    use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators_of};
     use crate::c5::codegen::ssa::tape::{At, Insertion};
     let n = func.insts.len();
     let mut block_of = alloc::vec![BlockId::MAX; n];
@@ -1227,8 +1227,9 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
     if norm_of.iter().all(Option::is_none) {
         return;
     }
-    let idom = dominators(func);
-    let loops = natural_loops(func, &idom, &predecessors(func), &rpo_numbers(func));
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let loops = natural_loops(func, &idom, &graph.pred_lists(), &rpo_numbers(func));
     let high = compute_high_observed(func);
     let ranges = super::value_range::Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();

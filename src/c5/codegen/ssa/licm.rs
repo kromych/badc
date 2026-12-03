@@ -69,7 +69,7 @@ use super::super::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId,
 };
 use super::alias::{Access, Alias, Effect};
-use super::mem2reg::{dominators, predecessors};
+use super::mem2reg::{SuccGraph, dominators, dominators_of};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
 use super::{FixedRegs, Target};
@@ -534,8 +534,9 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let idom = dominators(func);
-    let preds = predecessors(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     if loops.is_empty() {
@@ -568,7 +569,7 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
     let bound = sym_of(&func.extern_imm_data_refs);
     let weights = super::reg_alloc::block_weights(func);
     let uses = super::operands::compute_use_counts(func);
-    let succ = super::mem2reg::SuccGraph::new(func);
+    let succ = &graph;
     let block_writes = |b: BlockId| {
         (func.blocks[b as usize].inst_range.clone())
             .any(|v| func.insts[v as usize].may_write_memory())
@@ -592,7 +593,7 @@ fn plan_loads(func: &FunctionSsa, data_len: usize, objects: &[(i64, i64)]) -> Ve
                 None => At::Before(at),
             };
             // The loop's own writes are each checked against the load.
-            let between = blocks_between(&succ, &preds, dest, l.header);
+            let between = blocks_between(succ, &preds, dest, l.header);
             (!between
                 .into_iter()
                 .any(|b| !l.contains(b) && block_writes(b)))
@@ -862,8 +863,9 @@ fn plan_pure(func: &FunctionSsa) -> Vec<PureHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let idom = dominators(func);
-    let preds = predecessors(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
     if loops.is_empty() {
@@ -1230,8 +1232,9 @@ fn losing_loads(
 
 /// The natural loops of `func`.
 fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
-    let idom = dominators(func);
-    let preds = predecessors(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let rpo = rpo_numbers(func);
     natural_loops(func, &idom, &preds, &rpo)
 }

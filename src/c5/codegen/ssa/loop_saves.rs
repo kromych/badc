@@ -36,7 +36,7 @@ use super::liveness::{BlockLiveness, Liveness};
 use crate::c5::codegen::passes::layout::{
     LoopForest, NaturalLoop, is_irreducible, natural_loops, rpo_numbers,
 };
-use crate::c5::codegen::ssa::mem2reg::{dominators, predecessors, successors};
+use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators_of, successors};
 use crate::c5::ir::{BlockId, FunctionSsa, Inst, NO_VALUE, Terminator, ValueId};
 
 const NO_REGION: u32 = u32::MAX;
@@ -319,8 +319,9 @@ fn regions<'a>(
         return None;
     }
     let rpo = rpo_numbers(func);
-    let idom = dominators(func);
-    let preds = predecessors(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let loops = natural_loops(func, &idom, &preds, &rpo);
     let succs: Vec<Vec<BlockId>> = (func.blocks.iter())
         .map(|b| {

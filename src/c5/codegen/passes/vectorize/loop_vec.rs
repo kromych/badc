@@ -10,7 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::super::ssa::alias::{Alias, SweepRel};
-use super::super::super::ssa::mem2reg::{DomOrder, dominators, predecessors};
+use super::super::super::ssa::mem2reg::{DomOrder, SuccGraph, dominators, dominators_of};
 use super::super::layout::{natural_loops, rpo_numbers};
 use super::super::narrow::is_cmp32;
 use super::Options;
@@ -297,8 +297,9 @@ fn planned_loops(
     first: bool,
 ) -> Vec<LoopPlan> {
     let mut out = Vec::new();
-    let preds = predecessors(func);
-    let idom = dominators(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
+    let preds = graph.pred_lists();
     let dom = DomOrder::build(&idom);
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);

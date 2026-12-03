@@ -31,7 +31,9 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use super::super::ssa::mem2reg::{DomOrder, dominators, postorder, predecessors, successors};
+use super::super::ssa::mem2reg::{
+    DomOrder, SuccGraph, dominators_of, postorder, predecessors, successors,
+};
 use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 
 /// Sentinel matching `mem2reg`'s undefined immediate dominator.
@@ -56,13 +58,14 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     // layout below and to the liveness bitsets, sized blocks x values.
     super::prune_unreachable::run_one(func);
     let rpo = rpo_numbers(func);
-    let idom = dominators(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
     // A multiple-entry loop has no header to lay its body out from: the
     // function is placed without loop units.
     let loops = if is_irreducible(func, &idom, &rpo) {
         Vec::new()
     } else {
-        natural_loops(func, &idom, &predecessors(func), &rpo)
+        natural_loops(func, &idom, &graph.pred_lists(), &rpo)
     };
     let forest = LoopForest::build(func.blocks.len(), &loops);
     let order = layout_order(func, &loops, &forest);
@@ -450,11 +453,12 @@ pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
         return depth;
     }
     let rpo = rpo_numbers(func);
-    let idom = dominators(func);
+    let graph = SuccGraph::new(func);
+    let idom = dominators_of(&graph);
     if is_irreducible(func, &idom, &rpo) {
         return cycle_depths(func, &rpo);
     }
-    let preds = predecessors(func);
+    let preds = graph.pred_lists();
     for l in natural_loops(func, &idom, &preds, &rpo) {
         for &b in &l.body {
             depth[b as usize] = depth[b as usize].saturating_add(1);
@@ -972,6 +976,7 @@ fn layout_order(func: &FunctionSsa, loops: &[NaturalLoop], forest: &LoopForest) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::c5::codegen::ssa::mem2reg::dominators;
     use crate::c5::ir::{Block, LoadKind};
     use alloc::vec;
 
@@ -1026,8 +1031,9 @@ mod tests {
     /// loop's header.
     fn max_backedge_uncond_branches(func: &FunctionSsa) -> usize {
         let rpo = rpo_numbers(func);
-        let idom = dominators(func);
-        let preds = predecessors(func);
+        let graph = SuccGraph::new(func);
+        let idom = dominators_of(&graph);
+        let preds = graph.pred_lists();
         let loops = natural_loops(func, &idom, &preds, &rpo);
         let mut worst = 0;
         for l in &loops {

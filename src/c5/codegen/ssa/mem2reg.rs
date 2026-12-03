@@ -179,14 +179,7 @@ pub(crate) fn successors_into(
 /// Predecessor block ids for every block, indexed by `BlockId`.
 /// Built by inverting each block's terminator successors.
 pub(crate) fn predecessors(func: &FunctionSsa) -> Vec<Vec<BlockId>> {
-    let graph = SuccGraph::new(func);
-    let mut preds: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); func.blocks.len()];
-    for b in 0..func.blocks.len() {
-        for &succ in graph.of(b as BlockId) {
-            preds[succ as usize].push(b as BlockId);
-        }
-    }
-    preds
+    SuccGraph::new(func).pred_lists()
 }
 
 /// The predecessors past which a merge's incoming lists are indexed.
@@ -327,6 +320,14 @@ impl SuccGraph {
         #[cfg(test)]
         EDGE_LIST_READS.with(|n| n.set(n.get() + 1));
         &self.targets[self.offsets[b as usize] as usize..self.offsets[b as usize + 1] as usize]
+    }
+
+    /// Each node's predecessors as a list of its own, in ascending order
+    /// with an edge's repeats, as [`predecessors`] gives them.
+    pub(crate) fn pred_lists(&self) -> Vec<Vec<BlockId>> {
+        (self.pred_offsets.windows(2))
+            .map(|w| self.preds[w[0] as usize..w[1] as usize].to_vec())
+            .collect()
     }
 
     pub(crate) fn preds_of(&self, b: BlockId) -> &[u32] {
@@ -5131,6 +5132,24 @@ mod tests {
         assert_eq!(preds[1], alloc::vec![0]);
         assert_eq!(preds[2], alloc::vec![0]);
         assert_eq!(preds[3], alloc::vec![1, 2]);
+    }
+
+    #[test]
+    fn predecessor_lists_ascend_and_keep_an_edges_repeats() {
+        // Block 2 branches to 1 both ways; blocks 0 and 3 jump to 1.
+        let blocks = alloc::vec![
+            empty_block(Terminator::Jmp(1)),
+            empty_block(Terminator::Return(None)),
+            empty_block(Terminator::Bnz {
+                cond: NO_VALUE,
+                target: 1,
+                fall_through: 1,
+            }),
+            empty_block(Terminator::Jmp(1)),
+        ];
+        let f = func_with(Vec::new(), blocks);
+        let graph = SuccGraph::new(&f);
+        assert_eq!(graph.pred_lists()[1], alloc::vec![0, 2, 2, 3]);
     }
 
     /// Loop-head dom-tree children where the body has multiple

@@ -612,9 +612,7 @@ pub(crate) fn emit_long_nop(code: &mut CodeBuf, len: usize) {
 
 /// `UD2`: `0F 0B`, an undefined opcode that raises #UD.
 pub(crate) fn emit_ud2(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_bytes(code, &[0x0F, 0x0B]);
-    code.describe(at, || String::from("ud2"));
+    super::table::encode_into(code, Mnem::Ud2, None, &[]);
 }
 
 /// `PAUSE`: `F3 90`, the spin-loop hint.
@@ -2111,9 +2109,7 @@ pub(crate) fn emit_jmp_r(code: &mut CodeBuf, target: Reg) {
 /// CET indirect-branch tracking is active; emitted under
 /// `-fcf-protection=branch`. Decodes as a NOP on parts without CET.
 pub(crate) fn emit_endbr64(code: &mut CodeBuf) {
-    let at = code.len();
-    emit_bytes(code, &[0xF3, 0x0F, 0x1E, 0xFA]);
-    code.describe(at, || String::from("endbr64"));
+    super::table::encode_into(code, Mnem::Endbr64, None, &[]);
 }
 
 /// `INT3`. Placed after an unconditional transfer under

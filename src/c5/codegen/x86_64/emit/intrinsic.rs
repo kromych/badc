@@ -1353,34 +1353,36 @@ fn emit_mem_operand_insn(
     if addr.0 != s0.0 {
         super::encode::emit_mov_rr(code, s0, addr);
     }
-    let (opc, reg_field, name): (&[u8], u8, &str) = match intrinsic {
-        I::X87StoreControlWord => (&[0xD9], 7, "fnstcw"),
-        I::X87LoadControlWord => (&[0xD9], 5, "fldcw"),
-        I::X86FxSave => (&[0x0F, 0xAE], 0, "fxsave"),
-        I::X86FxRestore => (&[0x0F, 0xAE], 1, "fxrstor"),
-        I::X86Sgdt => (&[0x0F, 0x01], 0, "sgdt"),
-        I::X86Sidt => (&[0x0F, 0x01], 1, "sidt"),
-        I::X86Lgdt => (&[0x0F, 0x01], 2, "lgdt"),
-        I::X86Lidt => (&[0x0F, 0x01], 3, "lidt"),
-        I::X86Sldt => (&[0x0F, 0x00], 0, "sldtw"),
-        I::X86Str => (&[0x0F, 0x00], 1, "strw"),
-        I::X86Lldt => (&[0x0F, 0x00], 2, "lldtw"),
-        _ => (&[0x0F, 0xAE], 7, "clflush"),
+    // The descriptor-table selectors are words in memory.
+    let (name, word) = match intrinsic {
+        I::X87StoreControlWord => ("fnstcw", false),
+        I::X87LoadControlWord => ("fldcw", false),
+        I::X86FxSave => ("fxsave", false),
+        I::X86FxRestore => ("fxrstor", false),
+        I::X86Sgdt => ("sgdt", false),
+        I::X86Sidt => ("sidt", false),
+        I::X86Lgdt => ("lgdt", false),
+        I::X86Lidt => ("lidt", false),
+        I::X86Sldt => ("sldt", true),
+        I::X86Str => ("str", true),
+        I::X86Lldt => ("lldt", true),
+        _ => ("clflush", false),
     };
-    let at = code.len();
-    if s0.0 >= 8 {
-        code.push(0x41);
-    }
-    code.extend_from_slice(opc);
-    // rm 100 takes a SIB byte, and rm 101 with mod 00 is rip-relative, so
-    // that base takes mod 01 and a zero displacement.
-    match s0.0 & 7 {
-        4 => code.extend_from_slice(&[(reg_field << 3) | 0x04, 0x24]),
-        5 => code.extend_from_slice(&[0x40 | (reg_field << 3) | 0x05, 0]),
-        lo => code.push((reg_field << 3) | lo),
-    }
-    code.describe(at, || alloc::format!("{name} {}", t::mem_at(s0.0, 0)));
-    Ok(())
+    use crate::c5::ir::AsmRegSize;
+    let size = if word {
+        AsmRegSize::Word
+    } else {
+        AsmRegSize::Quad
+    };
+    let mem = super::asm::Concrete::Mem {
+        base: s0.0,
+        index: None,
+        scale: 1,
+        disp: 0,
+        size,
+    };
+    let m = super::asm::mnemonic_by_name(name).unwrap_or(super::asm::Mnemonic::Table(name));
+    encode_named(code, name, false, m, &[mem]).or_else(fail)
 }
 
 /// Unsigned 128/64 division (`udiv_qrnnd`): `div` reads rdx:rax = n1:n0

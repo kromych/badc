@@ -583,7 +583,7 @@ fn devirtualize_indirect_calls(
     regions: &BTreeMap<usize, CallerRegions>,
     code_syms: &BTreeMap<u32, usize>,
     extern_fns: &BTreeMap<usize, ExternFnTarget>,
-) -> bool {
+) -> Vec<usize> {
     let idx_of: BTreeMap<usize, usize> = funcs
         .iter()
         .enumerate()
@@ -617,7 +617,7 @@ fn devirtualize_indirect_calls(
         }
         seen
     };
-    let mut changed = false;
+    let mut changed: Vec<usize> = Vec::new();
     for fi in 0..funcs.len() {
         let ref_sym: BTreeMap<u32, u32> = funcs[fi].extern_imm_code_refs.iter().copied().collect();
         let recorded: Vec<usize> = regions
@@ -695,7 +695,9 @@ fn devirtualize_indirect_calls(
             if let Some(ki) = ki {
                 succ[fi].insert(ki);
             }
-            changed = true;
+            if changed.last() != Some(&fi) {
+                changed.push(fi);
+            }
         }
     }
     changed
@@ -4557,6 +4559,10 @@ pub(crate) fn run(
         Specialized,
     }
     let size_cap = cap;
+    // Per function, its candidacy at the cap it was judged at, kept while
+    // its body is: a round's splices and devirtualizations clear the
+    // entries of the functions they rewrite.
+    let mut verdicts: Vec<Option<(u32, bool)>> = alloc::vec![None; funcs.len()];
     for phase in [Phase::Size, Phase::CalledOnce, Phase::Specialized] {
         let cap = match phase {
             Phase::Size => size_cap,
@@ -4575,7 +4581,11 @@ pub(crate) fn run(
             // next to an `ImmCode` argument, so the devirtualized call is an
             // inline candidate this round.
             if iter > 0 || phase != Phase::Size {
-                devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns);
+                for fi in
+                    devirtualize_indirect_calls(funcs, &sp_tainted, &regions, code_syms, extern_fns)
+                {
+                    verdicts[fi] = None;
+                }
             }
             let sites = if phase != Phase::Size {
                 call_site_counts(funcs)
@@ -4594,9 +4604,8 @@ pub(crate) fn run(
             // Shape and own-size verdict first; the expanded-size estimate
             // then declines a body whose own calls this pass will splice
             // into it, which the caller would pay once per site.
-            let shape: Vec<bool> = funcs
-                .iter()
-                .map(|f| {
+            let shape: Vec<bool> = (funcs.iter().enumerate())
+                .map(|(fi, f)| {
                     let phase_ok = match phase {
                         Phase::Size => true,
                         Phase::CalledOnce => {
@@ -4615,7 +4624,15 @@ pub(crate) fn run(
                                 && !cyclic.contains(&f.ent_pc)
                         }
                     };
-                    phase_ok && is_inline_candidate(f, cap, abi, None)
+                    phase_ok
+                        && match verdicts[fi] {
+                            Some((at, admitted)) if at == cap => admitted,
+                            _ => {
+                                let admitted = is_inline_candidate(f, cap, abi, None);
+                                verdicts[fi] = Some((cap, admitted));
+                                admitted
+                            }
+                        }
                 })
                 .collect();
             let est = inlined_inst_counts(funcs, &shape, &sccs, cap);
@@ -4719,6 +4736,8 @@ pub(crate) fn run(
                 // block id, `Inst::BlockAddr`, and `computed_goto_targets`
                 // entry valid. Multi-block splicing shifts block ids and
                 // carries each of those reference sets across the shift.
+                // The caller may change below, its candidacy with it.
+                verdicts[fi] = None;
                 let spliced = inline_caller(
                     caller,
                     &local,
@@ -7933,7 +7952,7 @@ mod tests {
         extern_fns: &BTreeMap<usize, ExternFnTarget>,
     ) -> bool {
         let sp: BTreeSet<usize> = sp.iter().copied().collect();
-        devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns)
+        !devirtualize_indirect_calls(funcs, &sp, regions, syms, extern_fns).is_empty()
     }
 
     /// The pair rewrites into the direct call; the guards each hold it

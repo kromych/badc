@@ -24,8 +24,8 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::{
-    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, is_decl_modifier,
-    ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
+    self, CONST_BIT, SEG_FS_BIT, SEG_GS_BIT, VOLATILE_BIT, apply_qual_bits, as_long_double,
+    is_decl_modifier, long_double_ty, ptr_depth_of, remove_ptr_level, struct_ty_for, unsigned_ty,
 };
 
 /// The declaration decorators a `__attribute__` / `__declspec` / `[[ ]]`
@@ -1804,7 +1804,7 @@ impl Compiler {
             self.next()?;
             // `long double` is the `double` band with `LONG_DOUBLE_BIT`.
             if m.saw_long() {
-                Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+                long_double_ty()
             } else {
                 Ty::Double as i64
             }
@@ -2114,7 +2114,7 @@ impl Compiler {
             } else if base_tok == Token::Char {
                 bt = m.char_tag(self.lex.char_signed);
             } else if base_tok == Token::Double && m.saw_long() {
-                bt |= super::types::LONG_DOUBLE_BIT;
+                bt = as_long_double(bt);
             } else if m.saw_unsigned && self.is_int128_ty(bt) {
                 // Trailing modifier form `__int128 unsigned`.
                 bt = unsigned_ty(bt);

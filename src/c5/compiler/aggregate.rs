@@ -13,7 +13,8 @@ use super::super::error::C5Error;
 use super::super::token::{Token, Ty};
 use super::decl_base;
 use super::types::{
-    is_decl_modifier, is_pointer_ty, is_struct_value_ty, round_up, struct_id_of, struct_ty_for,
+    as_long_double, is_decl_modifier, is_pointer_ty, is_struct_value_ty, long_double_ty, round_up,
+    struct_id_of, struct_ty_for,
 };
 use super::{AnonBitfield, AnonMember, Compiler, StructField};
 
@@ -1006,7 +1007,7 @@ impl Compiler {
         } else if self.lex.tk == Token::Double {
             self.next()?;
             if mods.saw_long() {
-                Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+                long_double_ty()
             } else {
                 Ty::Double as i64
             }
@@ -1078,7 +1079,7 @@ impl Compiler {
                 field_base = mods.char_tag(self.lex.char_signed);
             } else if field_base_tok == Token::Double && mods.saw_long() {
                 // `double long m;` -- the trailing-modifier spelling.
-                field_base |= super::types::LONG_DOUBLE_BIT;
+                field_base = as_long_double(field_base);
             }
         }
         // `vector_size(N)` among the specifiers makes the base type a vector,

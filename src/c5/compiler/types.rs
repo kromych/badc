@@ -490,6 +490,16 @@ pub(crate) const LONG_DOUBLE_BIT: i64 = 1 << 43;
 
 /// True when `ty`'s base type was spelled `long double`, at any
 /// qualification or pointer depth.
+/// `ty`, a `double` tag, made `long double`.
+pub(crate) fn as_long_double(ty: i64) -> i64 {
+    ty | LONG_DOUBLE_BIT
+}
+
+/// The `long double` type tag.
+pub(crate) fn long_double_ty() -> i64 {
+    as_long_double(Ty::Double as i64)
+}
+
 pub(crate) fn is_long_double_ty(ty: i64) -> bool {
     (ty & LONG_DOUBLE_BIT) != 0
 }

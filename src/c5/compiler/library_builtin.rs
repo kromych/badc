@@ -8,7 +8,7 @@ use super::super::token::{Token, Ty};
 use super::Compiler;
 use super::types::ATOMIC_LIBCALLS;
 use super::types::{
-    LONG_DOUBLE_BIT, is_struct_value_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
+    is_struct_value_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ty,
 };
 use crate::c5::symbol::FnParams;
 
@@ -145,7 +145,7 @@ impl Compiler {
             "long long" => Ty::LongLong as i64,
             "float" => Ty::Float as i64,
             "double" => Ty::Double as i64,
-            "long double" => Ty::Double as i64 | LONG_DOUBLE_BIT,
+            "long double" => long_double_ty(),
             "size_t" => self.size_t_ty(),
             "intmax_t" => self.intmax_t_ty(),
             "wchar_t" => self

@@ -36,8 +36,8 @@ use super::Compiler;
 use super::diag::Category;
 use super::enum_conversion::{common_enum, original_enum};
 use super::types::{
-    LONG_DOUBLE_BIT, add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty,
-    is_long_double_ty, is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty,
+    add_ptr_level, integer_promote, is_floating_scalar, is_floating_ty, is_long_double_ty,
+    is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_void_ty, long_double_ty,
     narrow_const_int, pointee_ty, signed_ty, strip_unsigned, struct_id_of, struct_ptr_depth,
     unqualified_version_ty, unsigned_ty, void_ty,
 };
@@ -286,7 +286,7 @@ impl ConstVal {
         let ty = if strip_unsigned(ty) == Ty::Float as i64 {
             Ty::Float as i64
         } else if is_long_double_ty(ty) {
-            Ty::Double as i64 | LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };
@@ -1609,7 +1609,7 @@ impl Compiler {
         let ty = if self.lex.float_suffix_f32 {
             Ty::Float as i64
         } else if self.lex.float_suffix_long {
-            Ty::Double as i64 | LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };

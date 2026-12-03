@@ -15,7 +15,7 @@ use super::super::vm::eval::apply_binop;
 use super::Compiler;
 use super::const_expr::ConstVal;
 use super::types::{
-    LONG_DOUBLE_BIT, is_pointer_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ptr_ty,
+    is_pointer_ty, long_double_ty, plain_char_ty, pointer_to_const, unsigned_ty, void_ptr_ty,
     void_ty,
 };
 
@@ -59,7 +59,7 @@ impl ValueBuiltin {
             "__builtin_assume_aligned" => Self::AssumeAligned,
             "__builtin_inf" | "__builtin_huge_val" => Self::Inf(double),
             "__builtin_inff" | "__builtin_huge_valf" => Self::Inf(float),
-            "__builtin_infl" | "__builtin_huge_vall" => Self::Inf(double | LONG_DOUBLE_BIT),
+            "__builtin_infl" | "__builtin_huge_vall" => Self::Inf(long_double_ty()),
             "__builtin_nan" => Self::Nan(double),
             "__builtin_nanf" => Self::Nan(float),
             "__builtin_isdigit" => Self::IsDigit,
@@ -78,7 +78,7 @@ impl ValueBuiltin {
             "__builtin_imaxabs" => Self::Abs(None),
             "__builtin_fabs" => Self::FAbs(double),
             "__builtin_fabsf" => Self::FAbs(float),
-            "__builtin_fabsl" => Self::FAbs(double | LONG_DOUBLE_BIT),
+            "__builtin_fabsl" => Self::FAbs(long_double_ty()),
             _ => return None,
         })
     }

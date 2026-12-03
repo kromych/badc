@@ -67,9 +67,9 @@ use super::types::{
     CONST_BIT, VOLATILE_BIT, add_ptr_level, apply_qual_bits, format_type, fp_result_ty,
     integer_promote, is_bool_ty, is_const_object_ty, is_float_ty, is_floating_scalar,
     is_pointer_ty, is_struct_ty, is_struct_value_ty, is_unsigned_ty, is_vector_ty, is_void_ptr_ty,
-    is_void_ty, narrow_const_int, object_segment_bits, pointee_qual_bits, pointee_ty,
-    remove_ptr_level, segment_of_ty, strip_object_const, struct_id_of, struct_ptr_depth,
-    unqualified_version_ty, unsigned_ty, void_ty,
+    is_void_ty, long_double_ty, narrow_const_int, object_segment_bits, pointee_qual_bits,
+    pointee_ty, remove_ptr_level, segment_of_ty, strip_object_const, struct_id_of,
+    struct_ptr_depth, unqualified_version_ty, unsigned_ty, void_ty,
 };
 
 impl Compiler {
@@ -2197,7 +2197,7 @@ impl Compiler {
         self.ty = if self.lex.float_suffix_f32 {
             Ty::Float as i64
         } else if self.lex.float_suffix_long {
-            Ty::Double as i64 | super::types::LONG_DOUBLE_BIT
+            long_double_ty()
         } else {
             Ty::Double as i64
         };

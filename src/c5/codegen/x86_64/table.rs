@@ -969,7 +969,9 @@ fn encode_best(
     let supplemental = FORMS_SUPPLEMENT.iter().filter(|f| f.mnem == mnem);
     for f in generated.chain(supplemental) {
         let (opw, opw_known) = form_width(f, ops, width_override, mode);
-        if !form_matches(f, ops, opw, opw_known, mode, width_override) {
+        if !form_matches(f, ops, opw, opw_known, mode, width_override)
+            || !states_a_register(f, ops, width_override)
+        {
             continue;
         }
         matched = true;
@@ -981,6 +983,22 @@ fn encode_best(
         }
     }
     (best, matched)
+}
+
+/// Whether a stated width is that of a register the form's general-register
+/// slots hold, when they hold any: `addw %al, %bl` is no `add`. A fixed
+/// register slot (the `%cl` count, the `%dx` port) is not sized by it.
+fn states_a_register(f: &Form, ops: &[Opnd], width: Option<u8>) -> bool {
+    let Some(w) = width else {
+        return true;
+    };
+    let mut regs = f.ops.iter().zip(ops).filter_map(|(p, o)| match (p, o) {
+        (OpPat::Reg(_) | OpPat::Rm(_), Opnd::Reg { width, .. }) => Some(*width),
+        (OpPat::Reg(_) | OpPat::Rm(_), Opnd::HighByteReg(_)) => Some(1),
+        _ => None,
+    });
+    let first = regs.next();
+    first.is_none() || first.into_iter().chain(regs).any(|r| r == w)
 }
 
 /// Forms the external instruction database omits, encoded by the same

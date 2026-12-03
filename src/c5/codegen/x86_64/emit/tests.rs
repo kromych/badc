@@ -2290,6 +2290,26 @@ mod code_mode_tests {
         assert_eq!(assemble("vpdpbusd %xmm3, %xmm2, %xmm1\n")[0], 0x62);
     }
 
+    /// An AT&T size suffix states the width of the registers in the
+    /// instruction's general-register slots: one that none of them has is
+    /// refused, as GNU as and clang refuse it, while a fixed register slot
+    /// (the `%cl` count, the `%dx` port) is not sized by it. Bytes from clang.
+    #[test]
+    fn a_size_suffix_names_the_registers_width() {
+        for (src, want) in [
+            ("movzbl %al, %ecx\n", &[0x0f, 0xb6, 0xc8][..]),
+            ("shlw %cl, %ax\n", &[0x66, 0xd3, 0xe0][..]),
+            ("outb %al, %dx\n", &[0xee][..]),
+            ("addw %ax, %bx\n", &[0x66, 0x01, 0xc3][..]),
+            ("movb %ah, %bl\n", &[0x88, 0xe3][..]),
+        ] {
+            assert_eq!(assemble(src), want, "{src}");
+        }
+        for src in ["addw %al, %bl\n", "movl %ax, %bx\n", "outw %al, %dx\n"] {
+            assert!(!assemble_err(src).is_empty(), "{src}");
+        }
+    }
+
     /// `.code16` / `.code32` / `.code64` select the encoding mode of the
     /// instructions that follow, and the state carries across a section switch
     /// as it does in the assembler's input stream. Bytes measured with GNU as

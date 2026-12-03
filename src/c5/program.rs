@@ -1152,7 +1152,7 @@ mod data_offset_tests {
         sym.name = alloc::string::String::from("g");
         p.symbols = alloc::vec![sym];
         let with_imm = |off: i64| crate::c5::ir::FunctionSsa {
-            insts: alloc::vec![crate::c5::ir::Inst::ImmData(off)],
+            insts: alloc::vec![crate::c5::ir::Inst::ImmData(off)].into(),
             ..Default::default()
         };
         p.synthetic_ssa_funcs = alloc::vec![with_imm(88)];
@@ -1239,7 +1239,7 @@ mod data_offset_tests {
     fn a_body_drops_its_references_to_a_dropped_object() {
         use crate::c5::ir::{FunctionSsa, Inst, LabelDataReloc};
         let mut f = FunctionSsa {
-            insts: alloc::vec![Inst::ImmData(88), Inst::ImmData(96)],
+            insts: alloc::vec![Inst::ImmData(88), Inst::ImmData(96)].into(),
             label_data_relocs: alloc::vec![LabelDataReloc {
                 data_offset: 104,
                 block: 0,

@@ -802,7 +802,7 @@ mod tests {
         FunctionSsa {
             inst_src: alloc::vec![InstSrc::default(); n],
             f32_values: alloc::vec![false; n],
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![
                 block(
                     0..2,
@@ -815,7 +815,8 @@ mod tests {
                 block(2..5, Terminator::Jmp(3)),
                 block(5..6, Terminator::Jmp(3)),
                 block(6..7, Terminator::Return(None)),
-            ],
+            ]
+            .into(),
             ..Default::default()
         }
     }

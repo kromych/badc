@@ -241,9 +241,10 @@ impl SsaBuilder {
             no_stack_protector: false,
             const_params: 0,
             restrict_params: 0,
-            insts: Vec::new(),
+            insts: Default::default(),
             inst_src: Vec::new(),
-            blocks: Vec::new(),
+            blocks: Default::default(),
+            use_counts: Default::default(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -2263,7 +2264,7 @@ impl SsaBuilder {
                 terminator,
             });
         }
-        self.func.blocks = blocks;
+        self.func.blocks = blocks.into();
         if self.func.seh_scopes.is_empty() {
             self.func.block_seh.clear();
         } else {

@@ -943,16 +943,17 @@ mod tests {
         let mut funcs = vec![FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()],
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         }];
         run(&mut funcs);
-        funcs.pop().unwrap().insts
+        funcs.pop().unwrap().insts.to_vec()
     }
 
     fn param(idx: u8, kind: LoadKind) -> Inst {

@@ -131,8 +131,8 @@ mod tests {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..FunctionSsa::default()
         }
     }

@@ -81,12 +81,7 @@ fn forward_phis(func: &mut FunctionSsa, preds: &Preds) -> bool {
         }
         v
     };
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|op| *op = resolve(*op));
-    }
-    for block in func.blocks.iter_mut() {
-        block.terminator.for_each_operand_mut(|v| *v = resolve(*v));
-    }
+    func.map_operands(resolve);
     for &(phi, _) in &to {
         func.insts[phi as usize] = Inst::Imm(0);
         if let Some(f) = func.f32_values.get_mut(phi as usize) {
@@ -216,8 +211,8 @@ mod tests {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }

@@ -1279,7 +1279,8 @@ mod tests {
                         kind: I::ObjectSize as i64,
                         args: alloc::vec![1, 2],
                     },
-                ],
+                ]
+                .into(),
                 extern_imm_data_refs: if extern_ref {
                     alloc::vec![(0, 0)]
                 } else {

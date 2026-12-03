@@ -563,7 +563,7 @@ fn partial_unroll_chain(
     }
 
     tape.install(func);
-    func.blocks = new_blocks;
+    func.blocks = new_blocks.into();
 }
 
 /// A loop that passed every gate. `chain` is the loop's non-header
@@ -1493,7 +1493,7 @@ fn expand(func: &mut FunctionSsa, plan: &Expansion) {
     // A reference on a loop instruction lands on every clone: each still
     // names the cross-TU symbol.
     tape.install(func);
-    func.blocks = new_blocks;
+    func.blocks = new_blocks.into();
     super::remap_blocks::remap_block_ids(func, &new_bid);
 }
 
@@ -1665,8 +1665,8 @@ mod tests {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..FunctionSsa::default()
         }
     }

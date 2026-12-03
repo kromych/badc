@@ -485,19 +485,7 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 /// Rewrite every operand and terminator through `redirect`.
 /// Reports whether any reference actually moved.
 fn apply_redirect(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) -> bool {
-    let mut moved = false;
-    let mut fix = |op: &mut ValueId| {
-        let t = resolve(redirect, *op);
-        moved |= t != *op;
-        *op = t;
-    };
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(&mut fix);
-    }
-    for block in func.blocks.iter_mut() {
-        block.terminator.for_each_operand_mut(&mut fix);
-    }
-    moved
+    func.map_operands(|v| resolve(redirect, v))
 }
 
 /// A byte range of a slot whose contents are known.

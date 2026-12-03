@@ -705,8 +705,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(0)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         };
         let text = dump_ssa(&f, None);

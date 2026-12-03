@@ -187,8 +187,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }

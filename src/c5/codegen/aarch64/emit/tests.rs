@@ -34,7 +34,8 @@ mod asm_scratch_tests {
                     asm: alloc::boxed::Box::new(asm),
                     args: alloc::vec![0],
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         }
     }

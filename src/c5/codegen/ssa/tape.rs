@@ -60,6 +60,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         insts,
         inst_src,
         blocks,
+        use_counts: _,
         extern_call_refs,
         extern_imm_code_refs,
         extern_imm_data_refs,
@@ -320,12 +321,12 @@ pub(crate) struct Undo {
 
 impl Undo {
     pub(crate) fn restore(self, func: &mut FunctionSsa) {
-        func.insts = self.insts;
+        func.insts = self.insts.into();
         func.inst_src = self.inst_src;
         func.f32_values = self.f32_values;
         func.cmp32 = self.cmp32;
         func.div32 = self.div32;
-        func.blocks = self.blocks;
+        func.blocks = self.blocks.into();
         func.extern_call_refs = self.extern_call_refs;
         func.extern_imm_code_refs = self.extern_imm_code_refs;
         func.extern_imm_data_refs = self.extern_imm_data_refs;
@@ -709,8 +710,8 @@ mod tests {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
             f32_values: vec![false; n],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }

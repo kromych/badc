@@ -871,7 +871,7 @@ fn rewrite(func: &mut FunctionSsa, plan: &Plan) {
     }
 
     tape.install(func);
-    func.blocks = new_blocks;
+    func.blocks = new_blocks.into();
     // The entry's test now ends the header, and its prediction with it.
     if let Some(arm) = func.predicted.get_mut(0).and_then(Option::take) {
         func.predicted.resize(n_blocks + 1, None);

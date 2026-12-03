@@ -3651,9 +3651,10 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         is_internal: original.is_internal,
         const_params: original.const_params,
         restrict_params: original.restrict_params,
-        insts: out.insts,
+        insts: out.insts.into(),
         inst_src: out.src,
-        blocks: new_blocks,
+        blocks: new_blocks.into(),
+        use_counts: Default::default(),
         extern_call_refs: call_refs,
         extern_imm_code_refs: code_refs,
         extern_imm_data_refs: data_refs,
@@ -4285,7 +4286,7 @@ fn inline_caller(
         // A kept caller instruction takes its marks and table entries along;
         // an inlined call's go with it.
         tape.install(caller);
-        caller.blocks = new_blocks;
+        caller.blocks = new_blocks.into();
 
         // Append the symbol references carried from spliced callee insts.
         caller
@@ -5214,8 +5215,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(2)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -5258,8 +5260,9 @@ mod tests {
                     inst_range: 3..4,
                     terminator: Terminator::Return(Some(3)),
                 },
-            ],
-            insts,
+            ]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -5284,8 +5287,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -5312,8 +5316,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(n - 1)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -5352,8 +5357,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Return(None),
-            }],
-            insts: alloc::vec![Inst::Imm(7)],
+            }]
+            .into(),
+            insts: alloc::vec![Inst::Imm(7)].into(),
             ..Default::default()
         };
         let caller = |next: Inst| FunctionSsa {
@@ -5364,8 +5370,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
-            insts: alloc::vec![call_to(100), next],
+            }]
+            .into(),
+            insts: alloc::vec![call_to(100), next].into(),
             ..Default::default()
         };
         let calls = |f: &FunctionSsa| {
@@ -5502,8 +5509,9 @@ mod tests {
                     inst_range: 4..5,
                     terminator: Terminator::Return(Some(4)),
                 },
-            ],
-            insts,
+            ]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         };
         let mut funcs = alloc::vec![multi_call_caller(1, 2, 200, 2), callee];
@@ -5530,14 +5538,15 @@ mod tests {
         let partner = FunctionSsa {
             ent_pc: 400,
             is_variadic: true,
-            insts: alloc::vec![call_to(300), Inst::Imm(0)],
+            insts: alloc::vec![call_to(300), Inst::Imm(0)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut funcs = alloc::vec![
@@ -5559,14 +5568,15 @@ mod tests {
         FunctionSsa {
             ent_pc,
             locals,
-            insts: alloc::vec![Inst::Imm(7)],
+            insts: alloc::vec![Inst::Imm(7)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
             f32_values: alloc::vec![false],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         }
     }
@@ -5756,7 +5766,7 @@ mod tests {
             }
         }
         insts.append(&mut caller.insts);
-        caller.insts = insts;
+        caller.insts = insts.into();
         let total = caller.insts.len() as u32;
         caller.inst_src = alloc::vec![crate::c5::ir::InstSrc::default(); total as usize];
         caller.f32_values = alloc::vec![false; total as usize];
@@ -5905,14 +5915,15 @@ mod tests {
             callee.is_always_inline = always;
             let leaf = FunctionSsa {
                 ent_pc: 600,
-                insts: alloc::vec![Inst::Imm(7)],
+                insts: alloc::vec![Inst::Imm(7)].into(),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
                 f32_values: alloc::vec![false],
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..1,
                     terminator: Terminator::Return(Some(0)),
-                }],
+                }]
+                .into(),
                 ..Default::default()
             };
             let mut funcs = alloc::vec![multi_call_caller(1, 2, 500, 1), callee, leaf];
@@ -6042,14 +6053,15 @@ mod tests {
         };
         let f = FunctionSsa {
             ent_pc: 5,
-            insts: alloc::vec![call_self, Inst::Imm(0)],
+            insts: alloc::vec![call_self, Inst::Imm(0)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut reason = alloc::string::String::new();
@@ -6118,8 +6130,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(result)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -6205,14 +6218,15 @@ mod tests {
             let mut funcs = alloc::vec![
                 FunctionSsa {
                     ent_pc: 1,
-                    insts: alloc::vec![call_to(100)],
+                    insts: alloc::vec![call_to(100)].into(),
                     inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 1],
                     f32_values: alloc::vec![false; 1],
                     blocks: alloc::vec![Block {
                         start_pc: 0,
                         inst_range: 0..1,
                         terminator: Terminator::Return(Some(0)),
-                    }],
+                    }]
+                    .into(),
                     ..Default::default()
                 },
                 callee,
@@ -6245,14 +6259,15 @@ mod tests {
         assert_eq!(emitted_inst_count(&leaf), 22);
         let mid = FunctionSsa {
             ent_pc: 2,
-            insts: alloc::vec![call_to(1), call_to(1)],
+            insts: alloc::vec![call_to(1), call_to(1)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         assert_eq!(emitted_inst_count(&mid), 3);
@@ -6279,14 +6294,15 @@ mod tests {
     fn a_call_inside_a_cycle_does_not_expand_the_estimate() {
         let mutual = |ent_pc: usize, target: usize| FunctionSsa {
             ent_pc,
-            insts: alloc::vec![Inst::Imm(0), call_to(target)],
+            insts: alloc::vec![Inst::Imm(0), call_to(target)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let funcs = alloc::vec![mutual(1, 2), mutual(2, 1)];
@@ -6335,7 +6351,7 @@ mod tests {
                         },
                     })
                     .collect(),
-                insts,
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -6361,14 +6377,15 @@ mod tests {
         }
         let caller = FunctionSsa {
             ent_pc: 1,
-            insts: alloc::vec![arg, call],
+            insts: alloc::vec![arg, call].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut funcs = alloc::vec![callee, caller];
@@ -6417,7 +6434,8 @@ mod tests {
                 inst_range: split..n + 1,
                 terminator: Terminator::Return(Some(n)),
             },
-        ];
+        ]
+        .into();
         let mut call = call_to(5);
         if let Inst::Call { call, .. } = &mut call {
             let CallOperands { args, .. } = &mut **call;
@@ -6425,14 +6443,15 @@ mod tests {
         }
         let caller = FunctionSsa {
             ent_pc: 1,
-            insts: alloc::vec![Inst::Imm(0), call],
+            insts: alloc::vec![Inst::Imm(0), call].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             extern_call_refs: alloc::vec![(1, 9)],
             ..Default::default()
         };
@@ -6475,7 +6494,7 @@ mod tests {
             n_params: 1,
             ret_is_fp,
             ret_type_tag,
-            insts: alloc::vec![Inst::Imm(0), Inst::Imm(1), Inst::Imm(2)],
+            insts: alloc::vec![Inst::Imm(0), Inst::Imm(1), Inst::Imm(2)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 3],
             f32_values: alloc::vec![false; 3],
             blocks: alloc::vec![
@@ -6498,7 +6517,8 @@ mod tests {
                     inst_range: 2..3,
                     terminator: Terminator::Return(Some(2)),
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         assert!(is_inline_candidate(&two_return(false, None), 32, abi, None));
@@ -6529,12 +6549,14 @@ mod tests {
             insts: vec![Inst::Intrinsic {
                 kind: crate::c5::op::Intrinsic::VaStart as i64,
                 args: Vec::new(),
-            }],
+            }]
+            .into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Return(None),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut reason = alloc::string::String::new();
@@ -6606,8 +6628,9 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..insts.len() as u32,
                     terminator: Terminator::Return(Some(ret)),
-                }],
-                insts,
+                }]
+                .into(),
+                insts: insts.into(),
                 ..Default::default()
             };
             assert!(is_inline_candidate(&f, 32, abi, None), "{:?}", f.insts);
@@ -6625,8 +6648,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(ret)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         };
         let in_range = single(
@@ -6759,8 +6783,9 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..n,
                     terminator: Terminator::Return(Some(n - 1)),
-                }],
-                insts,
+                }]
+                .into(),
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -6808,14 +6833,16 @@ mod tests {
                     args: alloc::vec![0],
                 },
                 Inst::Imm(0),
-            ],
+            ]
+            .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 3],
             f32_values: alloc::vec![false; 3],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         assert!(is_inline_candidate(&input_only, 32, abi, None));
@@ -6857,14 +6884,16 @@ mod tests {
                     volatile: false,
                     seg: AsmSeg::Gs,
                 },
-            ],
+            ]
+            .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 4],
             f32_values: alloc::vec![false; 4],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut reason = alloc::string::String::new();
@@ -6900,14 +6929,16 @@ mod tests {
                     volatile: false,
                     seg: AsmSeg::Fs,
                 },
-            ],
+            ]
+            .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 5],
             f32_values: alloc::vec![false; 5],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..5,
                 terminator: Terminator::Return(Some(4)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         reason.clear();
@@ -6955,14 +6986,16 @@ mod tests {
                     args: alloc::vec![],
                 },
                 Inst::Imm(0),
-            ],
+            ]
+            .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
             f32_values: alloc::vec![false; 2],
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
                 terminator: Terminator::Return(Some(1)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut reason = alloc::string::String::new();
@@ -6986,14 +7019,15 @@ mod tests {
                 is_noreturn,
                 is_always_inline,
                 ret_type_tag: Some(crate::c5::compiler::types::void_ty()),
-                insts: alloc::vec![Inst::Imm(0)],
+                insts: alloc::vec![Inst::Imm(0)].into(),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
                 f32_values: alloc::vec![false],
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..1,
                     terminator,
-                }],
+                }]
+                .into(),
                 ..Default::default()
             };
         let mut reason = alloc::string::String::new();
@@ -7044,7 +7078,8 @@ mod tests {
                     parts: Vec::new(),
                 }
                 .into(),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let va_body = || {
@@ -7066,8 +7101,8 @@ mod tests {
             name: "va".into(),
             is_variadic: true,
             is_always_inline: true,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         };
         let (insts, blocks) = va_body();
@@ -7076,8 +7111,8 @@ mod tests {
             name: "va_unused".into(),
             is_variadic: true,
             is_always_inline: true,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         };
         let funcs = [caller, callee, uncalled];
@@ -7104,7 +7139,8 @@ mod tests {
                 start_pc: 5,
                 inst_range: 0..0,
                 terminator: Terminator::Return(None),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let mut reason = alloc::string::String::new();
@@ -7140,7 +7176,7 @@ mod tests {
             let caller = FunctionSsa {
                 ent_pc: 1,
                 name: "use".into(),
-                insts: vec![call(5)],
+                insts: vec![call(5)].into(),
                 ..Default::default()
             };
             let callee = FunctionSsa {
@@ -7150,12 +7186,14 @@ mod tests {
                 insts: vec![Inst::Intrinsic {
                     kind,
                     args: Vec::new(),
-                }],
+                }]
+                .into(),
                 blocks: vec![crate::c5::ir::Block {
                     start_pc: 5,
                     inst_range: 0..1,
                     terminator: crate::c5::ir::Terminator::Return(Some(0)),
-                }],
+                }]
+                .into(),
                 ..Default::default()
             };
             let funcs = [caller, callee];
@@ -7229,8 +7267,9 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..n,
                     terminator: Terminator::Return(Some(3)),
-                }],
-                insts,
+                }]
+                .into(),
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -7398,8 +7437,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..4,
                 terminator: Terminator::Return(Some(3)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         };
         let used = value_use_mask(&callee);
@@ -7445,8 +7485,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..5,
                 terminator: Terminator::Return(Some(4)),
-            }],
-            insts: caller_insts,
+            }]
+            .into(),
+            insts: caller_insts.into(),
             ..Default::default()
         };
         let mut funcs = alloc::vec![caller, callee];
@@ -7501,8 +7542,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -7519,8 +7561,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(None),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -7669,8 +7712,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..3,
                 terminator: Terminator::Return(Some(2)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -7696,7 +7740,8 @@ mod tests {
                     rhs: 0,
                 },
                 Inst::LocalAddr(-4),
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         let at = |addr| slot_base_offset(&func, addr, -3);
@@ -7719,8 +7764,9 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..n as u32,
                     terminator: Terminator::Return(Some(ret)),
-                }],
-                insts,
+                }]
+                .into(),
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -7783,8 +7829,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(Some(n as u32 - 1)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             is_inline: true,
             ..Default::default()
         }
@@ -7833,8 +7880,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..1,
                 terminator: Terminator::Return(Some(0)),
-            }],
-            insts: alloc::vec![Inst::Imm(7)],
+            }]
+            .into(),
+            insts: alloc::vec![Inst::Imm(7)].into(),
             ..Default::default()
         }
     }

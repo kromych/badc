@@ -394,7 +394,7 @@ mod tests {
         let mut f = FunctionSsa {
             inst_src: alloc::vec![InstSrc::default(); n],
             f32_values: alloc::vec![false; n],
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![
                 block(
                     0..3,
@@ -407,7 +407,8 @@ mod tests {
                 block(3..5, Terminator::Jmp(3)),
                 block(5..7, Terminator::Jmp(3)),
                 block(7..9, Terminator::Return(Some(7))),
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         run(core::slice::from_mut(&mut f), Target::LinuxAarch64);

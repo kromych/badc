@@ -2188,12 +2188,13 @@ mod tests {
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: alloc::vec![false; insts.len()],
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: term,
-            }],
+            }]
+            .into(),
             multi_cell_slots: multi_cell,
             locals: 4,
             ..FunctionSsa::default()
@@ -2411,7 +2412,7 @@ mod tests {
             rhs: k + 4,
         }); //                                v18
         let mut f = func(
-            insts,
+            insts.to_vec(),
             Terminator::Return(Some(k + 5)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
@@ -2487,7 +2488,7 @@ mod tests {
             rhs: k + 6,
         }); //                               k+7
         let mut f = func(
-            insts,
+            insts.to_vec(),
             Terminator::Return(Some(k + 7)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
@@ -3670,7 +3671,7 @@ mod tests {
             rhs: k + 1,
         }); //                              k+2
         f = func(
-            insts,
+            insts.to_vec(),
             Terminator::Return(Some(k + 2)),
             alloc::vec![(-2, 2), (-3, 1)],
         );
@@ -4025,12 +4026,13 @@ mod tests {
             n_params: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: alloc::vec![false; insts.len()],
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: term,
-            }],
+            }]
+            .into(),
             ..FunctionSsa::default()
         }
     }

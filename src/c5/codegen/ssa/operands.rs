@@ -16,6 +16,35 @@ use crate::c5::ir::{FunctionSsa, Inst, NO_VALUE, ValueId};
 /// dead-code skip, and the static DCE's address edges: both must
 /// agree on which materializations lower.
 pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Vec<u32> {
+    let key = use_counts_key(func);
+    if let Some(held) = func.use_counts.held(key) {
+        debug_assert!(
+            held == count_uses(func),
+            "use counts held past a write to the body"
+        );
+        return held;
+    }
+    let counts = count_uses(func);
+    func.use_counts.hold(key, counts.clone());
+    counts
+}
+
+fn use_counts_key(func: &FunctionSsa) -> (u64, u64, bool) {
+    (func.insts.stamp(), func.blocks.stamp(), func.fenv_access)
+}
+
+/// Under the SSA checks: the use counts `func` holds for its body as it
+/// stands are the ones it counts afresh.
+pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    match func.use_counts.held(use_counts_key(func)) {
+        Some(held) if held != count_uses(func) => Err(alloc::string::String::from(
+            "use counts held past a write to the body",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn count_uses(func: &FunctionSsa) -> Vec<u32> {
     let n = func.insts.len();
     let mut counts = operand_reads(func);
     let decrement = |counts: &mut Vec<u32>, v: ValueId| {
@@ -192,5 +221,72 @@ pub(crate) fn for_each_operand(inst: &Inst, mut f: impl FnMut(ValueId)) {
             ..
         } => f(*value),
         _ => inst.for_each_operand(f),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_held_use_counts, compute_use_counts};
+    use crate::c5::ir::{BinOp, Block, FunctionSsa, Inst, Terminator};
+    use alloc::vec;
+
+    fn add_of_two() -> FunctionSsa {
+        FunctionSsa {
+            insts: vec![
+                Inst::Imm(1),
+                Inst::Imm(2),
+                Inst::Binop {
+                    op: BinOp::Add,
+                    lhs: 0,
+                    rhs: 1,
+                },
+            ]
+            .into(),
+            blocks: vec![Block {
+                start_pc: 0,
+                inst_range: 0..3,
+                terminator: Terminator::Return(Some(2)),
+            }]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    /// The counts are held for the body they were taken over: a read
+    /// keeps them, and a write to the instructions or to a terminator
+    /// takes them afresh.
+    #[test]
+    fn held_use_counts_follow_the_body() {
+        let mut f = add_of_two();
+        assert_eq!(compute_use_counts(&f), [1, 1, 1]);
+        assert!(
+            f.use_counts
+                .held((f.insts.stamp(), f.blocks.stamp(), false))
+                .is_some()
+        );
+        f.insts[2] = Inst::Binop {
+            op: BinOp::Add,
+            lhs: 0,
+            rhs: 0,
+        };
+        assert_eq!(compute_use_counts(&f), [2, 0, 1]);
+        f.blocks[0].terminator = Terminator::Return(Some(0));
+        assert_eq!(compute_use_counts(&f), [1, 0, 0]);
+        assert_eq!(check_held_use_counts(&f), Ok(()));
+    }
+
+    /// An operand map that moves nothing writes nothing, so the counts
+    /// stay held; one that moves an operand writes only its instruction.
+    #[test]
+    fn an_operand_map_writes_only_what_it_moves() {
+        let mut f = add_of_two();
+        compute_use_counts(&f);
+        let key = |f: &FunctionSsa| (f.insts.stamp(), f.blocks.stamp(), false);
+        let before = key(&f);
+        assert!(!f.map_operands(|v| v));
+        assert_eq!(key(&f), before);
+        assert!(f.map_operands(|v| if v == 1 { 0 } else { v }));
+        assert_ne!(key(&f), before);
+        assert_eq!(compute_use_counts(&f), [2, 0, 1]);
     }
 }

@@ -1018,14 +1018,7 @@ fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) {
     if redirect.iter().all(Option::is_none) {
         return;
     }
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|op| *op = resolve(redirect, *op));
-    }
-    for block in func.blocks.iter_mut() {
-        block
-            .terminator
-            .for_each_operand_mut(|v| *v = resolve(redirect, *v));
-    }
+    func.map_operands(|v| resolve(redirect, v));
 }
 
 /// Per value: its register contents have a clear high word by range.
@@ -1340,6 +1333,7 @@ mod tests {
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1400,8 +1394,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

@@ -32,7 +32,8 @@ mod asm_scratch_tests {
                     asm: alloc::boxed::Box::new(asm),
                     args: alloc::vec![0],
                 },
-            ],
+            ]
+            .into(),
             ..Default::default()
         }
     }
@@ -155,7 +156,7 @@ mod asm_scratch_tests {
                 kind: crate::c5::ir::LoadKind::I64,
             }));
             FunctionSsa {
-                insts,
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -314,7 +315,7 @@ mod asm_scratch_tests {
             args: args.clone(),
         });
         let func = FunctionSsa {
-            insts,
+            insts: insts.into(),
             ..Default::default()
         };
         let output = Place::IntReg(Reg::RSI.0);

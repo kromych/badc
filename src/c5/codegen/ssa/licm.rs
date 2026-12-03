@@ -1302,18 +1302,10 @@ fn apply_loads(func: &mut FunctionSsa, hoists: &[LoadHoist]) -> (Undo, Vec<Value
 /// Point every operand and terminator that names a value
 /// with a `redirect` entry at that entry.
 fn redirect_uses(func: &mut FunctionSsa, redirect: &[ValueId]) {
-    let redirect_of = |op: &mut ValueId| {
-        if *op != NO_VALUE && (*op as usize) < redirect.len() && redirect[*op as usize] != NO_VALUE
-        {
-            *op = redirect[*op as usize];
-        }
-    };
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(redirect_of);
-    }
-    for block in func.blocks.iter_mut() {
-        block.terminator.for_each_operand_mut(redirect_of);
-    }
+    func.map_operands(|v| match redirect.get(v as usize) {
+        Some(&to) if v != NO_VALUE && to != NO_VALUE => to,
+        _ => v,
+    });
 }
 
 /// Place each hoist's copy and point its sites at it.
@@ -1603,8 +1595,8 @@ mod tests {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
             f32_values: vec![false; n],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }

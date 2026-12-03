@@ -330,14 +330,7 @@ fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
     if redirect.iter().all(Option::is_none) {
         return !expansions.is_empty();
     }
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|v| *v = resolve(&redirect, *v));
-    }
-    for block in func.blocks.iter_mut() {
-        block
-            .terminator
-            .for_each_operand_mut(|v| *v = resolve(&redirect, *v));
-    }
+    func.map_operands(|v| resolve(&redirect, v));
     true
 }
 

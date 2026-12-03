@@ -19,6 +19,9 @@
 
 use alloc::vec::Vec;
 
+mod stamped;
+pub(crate) use stamped::{Derived, Stamped};
+
 /// Index into a function's instruction list.
 pub(crate) type ValueId = u32;
 pub(crate) const NO_VALUE: ValueId = u32::MAX;
@@ -2821,7 +2824,7 @@ pub(crate) struct FunctionSsa {
     /// Flat list of all SSA instructions in the function, indexed
     /// by [`ValueId`]. Each [`Block::inst_range`] is a contiguous
     /// slice of this list.
-    pub insts: Vec<Inst>,
+    pub insts: Stamped<Inst>,
     /// Source position per `Inst`, parallel to `insts`. Line 0 means "no
     /// source information"; the DWARF line table skips those rows. Filled
     /// in by the walker as it lowers AST nodes; empty for SSA produced
@@ -2829,7 +2832,10 @@ pub(crate) struct FunctionSsa {
     pub inst_src: Vec<InstSrc>,
     /// Basic blocks in source / execution order. Block 0 is the
     /// entry block.
-    pub blocks: Vec<Block>,
+    pub blocks: Stamped<Block>,
+    /// The use counts of the body, held with the state of `insts`,
+    /// `blocks` and `fenv_access` they were counted at.
+    pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -3147,6 +3153,34 @@ impl FunctionSsa {
         !self.seh_scopes.is_empty()
     }
 
+    /// Rewrite each operand `v` of the instructions and terminators to
+    /// `map(v)`, writing only those whose operands change, so an unchanged
+    /// body keeps its stamps. Returns whether any changed.
+    pub(crate) fn map_operands(&mut self, map: impl Fn(ValueId) -> ValueId) -> bool {
+        let mut changed = false;
+        for i in 0..self.insts.len() {
+            let mut moves = false;
+            self.insts[i].for_each_operand(|v| moves |= map(v) != v);
+            if moves {
+                self.insts[i].for_each_operand_mut(|v| *v = map(*v));
+                changed = true;
+            }
+        }
+        for b in 0..self.blocks.len() {
+            let mut moves = false;
+            self.blocks[b]
+                .terminator
+                .for_each_operand(|v| moves |= map(v) != v);
+            if moves {
+                self.blocks[b]
+                    .terminator
+                    .for_each_operand_mut(|v| *v = map(*v));
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// What value `v` is besides its instruction, from the per-value tables.
     pub(crate) fn marks(&self, v: ValueId) -> Marks {
         use super::codegen::passes::narrow;
@@ -3439,6 +3473,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             insts,
             inst_src: _,
             blocks: _,
+            use_counts: _,
             extern_call_refs: _,
             extern_imm_code_refs: _,
             extern_imm_data_refs: _,

@@ -402,12 +402,13 @@ mod tests {
         let mut f = FunctionSsa {
             inst_src: vec![Default::default(); len as usize],
             f32_values: vec![false; len as usize],
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..len,
                 terminator: Terminator::Return(None),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let capacity = BankCapacity {

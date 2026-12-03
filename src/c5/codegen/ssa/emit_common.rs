@@ -3801,8 +3801,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
                 terminator: Terminator::Return(Some(ret)),
-            }],
-            insts: insts.clone(),
+            }]
+            .into(),
+            insts: insts.clone().into(),
             ..Default::default()
         };
         let f = func(4);

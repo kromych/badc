@@ -193,6 +193,7 @@ mod tests {
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -253,8 +254,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

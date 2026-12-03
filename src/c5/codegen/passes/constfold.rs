@@ -911,26 +911,7 @@ fn forward_identities(func: &mut FunctionSsa) -> bool {
         }
         v
     };
-    let mut changed = false;
-    for inst in func.insts.iter_mut() {
-        inst.for_each_operand_mut(|op| {
-            let t = resolve(*op);
-            if t != *op {
-                *op = t;
-                changed = true;
-            }
-        });
-    }
-    for block in func.blocks.iter_mut() {
-        block.terminator.for_each_operand_mut(|v| {
-            let t = resolve(*v);
-            if t != *v {
-                *v = t;
-                changed = true;
-            }
-        });
-    }
-    changed
+    func.map_operands(resolve)
 }
 
 /// The constant the operation `v` computes from `l` and `r`: a comparison
@@ -1904,6 +1885,7 @@ mod tests {
     fn fresh(insts: Vec<Inst>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1964,12 +1946,13 @@ mod tests {
             over_aligned: Default::default(),
             frame_align: 0,
             realign_region_bytes: 0,
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(None),
-            }],
+            }]
+            .into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

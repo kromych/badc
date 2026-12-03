@@ -2139,8 +2139,9 @@ mod tests {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(ret)),
-            }],
-            insts,
+            }]
+            .into(),
+            insts: insts.into(),
             ..Default::default()
         }
     }
@@ -2988,7 +2989,7 @@ mod tests {
                     terminator,
                 })
                 .collect(),
-            insts,
+            insts: insts.into(),
             ..Default::default()
         }
     }

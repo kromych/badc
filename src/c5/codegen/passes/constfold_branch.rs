@@ -48,11 +48,11 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             _ => None,
         })
         .collect();
-    for (bidx, block) in func.blocks.iter_mut().enumerate() {
+    for bidx in 0..func.blocks.len() {
         let self_id = bidx as BlockId;
         let mut dropped: alloc::vec::Vec<BlockId> = alloc::vec::Vec::new();
         let nonzero = decisions[bidx];
-        let new_term = match block.terminator {
+        let new_term = match func.blocks[bidx].terminator {
             Terminator::Bz {
                 target,
                 fall_through,
@@ -104,7 +104,7 @@ pub(crate) fn run_one(func: &mut FunctionSsa) -> bool {
             _ => None,
         };
         if let Some(t) = new_term {
-            block.terminator = t;
+            func.blocks[bidx].terminator = t;
             for nt in dropped {
                 removed_edges.push((self_id, nt));
             }
@@ -739,6 +739,7 @@ mod tests {
 
     fn fresh(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -799,8 +800,8 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

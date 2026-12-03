@@ -1980,7 +1980,7 @@ mod tests {
             rhs_imm: 5,
         };
         let mut f = FunctionSsa {
-            insts: alloc::vec![Inst::Imm(0), lt.clone(), lt],
+            insts: alloc::vec![Inst::Imm(0), lt.clone(), lt].into(),
             ..Default::default()
         };
         assert!(same_value(&f, 1, 2, 3));

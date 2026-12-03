@@ -409,7 +409,7 @@ mod tests {
 
     fn fresh(insts: alloc::vec::Vec<Inst>) -> FunctionSsa {
         FunctionSsa {
-            insts,
+            insts: insts.into(),
             ..Default::default()
         }
     }

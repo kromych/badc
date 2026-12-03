@@ -25,7 +25,7 @@ const NO_BLOCK: BlockId = BlockId::MAX;
 /// and the first violation.
 pub(crate) fn after_pass(funcs: &[FunctionSsa], pass: &str) {
     for f in funcs {
-        if let Err(e) = check(f) {
+        if let Err(e) = check(f).and_then(|()| super::operands::check_held_use_counts(f)) {
             panic!("ICE: SSA check after `{pass}`: `{}`: {e}", f.name);
         }
     }
@@ -366,8 +366,8 @@ mod tests {
             name: "f".into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
             f32_values: alloc::vec![false; n],
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             ..Default::default()
         }
     }

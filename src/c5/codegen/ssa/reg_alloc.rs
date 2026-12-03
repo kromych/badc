@@ -7873,8 +7873,9 @@ mod tests {
                     start_pc: 0,
                     inst_range: 0..n as u32,
                     terminator: Terminator::Return(Some(n as u32 - 1)),
-                }],
-                insts,
+                }]
+                .into(),
+                insts: insts.into(),
                 ..Default::default()
             }
         };
@@ -8676,12 +8677,14 @@ int main(void) { return 0; }
                 },
                 Inst::ImmExtCode(0),
                 Inst::Imm(0),
-            ],
+            ]
+            .into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..6,
                 terminator: Terminator::Return(Some(5)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         let alloc = allocate(&f, Target::LinuxX64);
@@ -8734,12 +8737,14 @@ int main(void) { return 0; }
                     lhs: 1,
                     rhs: 2,
                 },
-            ],
+            ]
+            .into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(Some(4)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
@@ -8777,12 +8782,13 @@ int main(void) { return 0; }
         }
         let n = insts.len() as u32;
         let f = FunctionSsa {
-            insts,
+            insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(acc)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         };
         (f, dead)
@@ -9640,6 +9646,7 @@ int main(void) { return 0; }
             },
         ];
         let func = FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9700,8 +9707,8 @@ int main(void) { return 0; }
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -9808,12 +9815,13 @@ int main(void) { return 0; }
             cmp32: Vec::new(),
             div32: Vec::new(),
             low_word_tests: Vec::new(),
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![crate::c5::ir::Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: Terminator::Return(None),
-            }],
+            }]
+            .into(),
             ..FunctionSsa::default()
         }
     }
@@ -9896,6 +9904,7 @@ int main(void) { return 0; }
     fn func_with(insts: Vec<Inst>, blocks: Vec<super::super::super::ir::Block>) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9956,8 +9965,8 @@ int main(void) { return 0; }
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
-            blocks,
+            insts: insts.into(),
+            blocks: blocks.into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),

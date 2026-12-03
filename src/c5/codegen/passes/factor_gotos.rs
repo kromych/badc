@@ -81,13 +81,14 @@ mod tests {
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
             f32_values: vec![false; insts.len()],
-            insts,
+            insts: insts.into(),
             blocks: vec![
                 block(0..3, Terminator::GotoIndirect { target: 2 }),
                 block(3..4, Terminator::GotoIndirect { target: 3 }),
                 block(4..5, Terminator::GotoIndirect { target: 4 }),
                 block(5..5, Terminator::Return(None)),
-            ],
+            ]
+            .into(),
             ..FunctionSsa::default()
         };
         f.computed_goto_targets = vec![1, 3];

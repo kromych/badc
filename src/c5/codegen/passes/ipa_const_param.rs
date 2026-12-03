@@ -327,11 +327,11 @@ pub(crate) fn run(
             })
             .collect();
         let mut folded: u64 = 0;
-        for (v, inst) in f.insts.iter_mut().enumerate() {
+        for v in 0..f.insts.len() {
             if pinned.contains(&(v as ValueId)) {
                 continue;
             }
-            let Inst::ParamRef { idx, kind } = inst else {
+            let Inst::ParamRef { idx, kind } = &f.insts[v] else {
                 continue;
             };
             if *idx >= 64 {
@@ -344,7 +344,7 @@ pub(crate) fn run(
                 continue;
             };
             folded |= 1u64 << *idx;
-            *inst = Inst::Imm(c);
+            f.insts[v] = Inst::Imm(c);
         }
         f.const_params |= folded;
     }
@@ -368,12 +368,13 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             ent_pc,
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
                 terminator: Terminator::Return(Some(ret)),
-            }],
+            }]
+            .into(),
             ..Default::default()
         }
     }

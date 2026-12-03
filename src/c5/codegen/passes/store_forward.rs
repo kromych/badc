@@ -1214,16 +1214,7 @@ fn resolve(redirect: &[Option<ValueId>], mut v: ValueId) -> ValueId {
 
 /// Rewrite every operand to the value its chain of redirects ends at.
 fn apply_redirects(func: &mut FunctionSsa, redirect: &[Option<ValueId>]) {
-    for inst in func.insts.iter_mut() {
-        // A forwarded load keeps its slot but is now unreferenced; its
-        // own operand need not be resolved.
-        inst.for_each_operand_mut(|op| *op = resolve(redirect, *op));
-    }
-    for block in func.blocks.iter_mut() {
-        block
-            .terminator
-            .for_each_operand_mut(|v| *v = resolve(redirect, *v));
-    }
+    func.map_operands(|v| resolve(redirect, v));
 }
 
 /// The value a load of `kind` yields from a location whose low bytes
@@ -1810,6 +1801,7 @@ mod tests {
     fn fresh(insts: Vec<Inst>, term: Terminator) -> FunctionSsa {
         let n = insts.len();
         FunctionSsa {
+            use_counts: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1870,12 +1862,13 @@ mod tests {
             frees_rbp: false,
             fenv_access: false,
             ret_low_word: false,
-            insts,
+            insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
                 terminator: term,
-            }],
+            }]
+            .into(),
             extern_call_refs: Vec::new(),
             extern_imm_code_refs: Vec::new(),
             extern_imm_data_refs: Vec::new(),
@@ -3651,7 +3644,8 @@ mod tests {
         f.blocks = alloc::vec![
             block(0..split, Terminator::Jmp(1)),
             block(split..n, Terminator::Return(Some(ret))),
-        ];
+        ]
+        .into();
         f
     }
 
@@ -3756,7 +3750,8 @@ mod tests {
             ),
             block(2..reload, Terminator::Return(Some(chain))),
             block(reload..n, Terminator::Return(Some(n - 1))),
-        ];
+        ]
+        .into();
         run_one(&mut f, &[]);
         assert!(
             matches!(f.insts[n as usize - 1], Inst::Binop { lhs: 1, rhs: 1, .. }),

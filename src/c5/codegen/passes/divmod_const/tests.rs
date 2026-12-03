@@ -13,12 +13,13 @@ fn func(insts: Vec<Inst>) -> FunctionSsa {
         n_params: 1,
         inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
         f32_values: alloc::vec![false; n],
-        insts,
+        insts: insts.into(),
         blocks: alloc::vec![Block {
             start_pc: 0,
             inst_range: 0..n as u32,
             terminator: Terminator::Return(Some(n as ValueId - 1)),
-        }],
+        }]
+        .into(),
         ..FunctionSsa::default()
     }
 }

@@ -179,6 +179,11 @@ pub(crate) struct Form {
     /// Index of the immediate operand, or `255` when the immediate is implicit
     /// (the `1` of a shift-by-one form).
     pub imm_op: u8,
+    /// A second immediate, the operand after `imm_op`, emitted after the
+    /// first (`enter`'s nesting level).
+    pub imm2: Option<ImmC>,
+    /// The form exists only in 16- and 32-bit mode.
+    pub legacy: bool,
 }
 
 /// A resolved operand handed to [`encode`]. Register numbers are architectural
@@ -888,14 +893,19 @@ pub(crate) fn encode_in(
         ));
     }
     let (best, matched) = encode_best(mnem, width_override, ops, mode, addr);
+    let name = mnem.name();
+    let forms = super::isa_x86_table::FORMS.iter().chain(FORMS_SUPPLEMENT);
     match best {
         Some((b, _)) => Ok(b.as_slice().to_vec()),
+        None if mode == Mode::Bits64 && forms.filter(|f| f.mnem == mnem).all(|f| f.legacy) => Err(
+            format!("inline asm: `{name}` has no encoding in 64-bit mode"),
+        ),
         None if matched => Err(format!(
-            "inline asm: `{mnem:?}` operand form not encodable ({})",
+            "inline asm: `{name}` operand form not encodable ({})",
             describe_operands(ops)
         )),
         None => Err(format!(
-            "inline asm: no encoding for `{mnem:?}` with these operands ({})",
+            "inline asm: no encoding for `{name}` with these operands ({})",
             describe_operands(ops)
         )),
     }
@@ -968,6 +978,9 @@ fn encode_best(
     let generated = forms[start..].iter().take_while(|f| f.mnem == mnem);
     let supplemental = FORMS_SUPPLEMENT.iter().filter(|f| f.mnem == mnem);
     for f in generated.chain(supplemental) {
+        if f.legacy && mode == Mode::Bits64 {
+            continue;
+        }
         let (opw, opw_known) = form_width(f, ops, width_override, mode);
         if !form_matches(f, ops, opw, opw_known, mode, width_override)
             || !states_a_register(f, ops, width_override)
@@ -975,7 +988,11 @@ fn encode_best(
             continue;
         }
         matched = true;
-        let imm = f.imm.and_then(|c| imm_field_bytes(c, opw)).unwrap_or(0);
+        let imm = [f.imm, f.imm2]
+            .into_iter()
+            .flatten()
+            .map(|c| imm_field_bytes(c, opw).unwrap_or(0))
+            .sum::<u8>();
         if let Ok(buf) = encode_form(f, ops, opw, opw_known, mode, addr)
             && best.is_none_or(|(b, bi)| (buf.len, imm) < (b.len, bi))
         {
@@ -1052,6 +1069,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: Some(ImmC::Ib),
         imm_op: 2,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ret,
@@ -1066,6 +1085,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: Some(ImmC::Iw),
         imm_op: 0,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Retf,
@@ -1080,6 +1101,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: Some(ImmC::Iw),
         imm_op: 0,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Inc,
@@ -1094,6 +1117,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lea,
@@ -1108,6 +1133,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Dec,
@@ -1122,6 +1149,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1136,6 +1165,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1150,6 +1181,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1164,6 +1197,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1178,6 +1213,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Verr,
@@ -1192,6 +1229,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Verw,
@@ -1206,6 +1245,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lldt,
@@ -1220,6 +1261,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ltr,
@@ -1234,6 +1277,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Sldt,
@@ -1248,6 +1293,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Str,
@@ -1262,6 +1309,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Smsw,
@@ -1276,6 +1325,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lmsw,
@@ -1290,6 +1341,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 0,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ud0,
@@ -1304,6 +1357,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ud0,
@@ -1318,6 +1373,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ud1,
@@ -1332,6 +1389,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Ud1,
@@ -1346,6 +1405,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1360,6 +1421,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lsl,
@@ -1374,6 +1437,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1388,6 +1453,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Lar,
@@ -1402,6 +1469,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 1,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Vmload,
@@ -1416,6 +1485,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Vmsave,
@@ -1430,6 +1501,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Vmrun,
@@ -1444,6 +1517,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Invlpga,
@@ -1458,6 +1533,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Skinit,
@@ -1472,6 +1549,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 255,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Umwait,
@@ -1490,6 +1569,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 2,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
     Form {
         mnem: Mnem::Tpause,
@@ -1508,6 +1589,8 @@ static FORMS_SUPPLEMENT: &[Form] = &[
         rm: 2,
         imm: None,
         imm_op: 255,
+        imm2: None,
+        legacy: false,
     },
 ];
 
@@ -1757,6 +1840,12 @@ fn encode_form(
                 code.extend_from_slice(&val.to_le_bytes()[..n as usize]);
             }
             _ => emit_imm(&mut code, c, val, opw),
+        }
+    }
+    if let Some(c) = f.imm2 {
+        match ops.get(f.imm_op as usize + 1) {
+            Some(&Opnd::Imm(v)) => emit_imm(&mut code, c, v, opw),
+            _ => return Err(String::from("inline asm: immediate operand expected")),
         }
     }
     Ok(code)

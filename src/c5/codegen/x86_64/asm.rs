@@ -2751,6 +2751,10 @@ fn to_table_generic(
         [Concrete::Imm(v), dst] if name == "imul" => {
             alloc::vec![table_opnd(dst), table_opnd(dst), Opnd::Imm(*v)]
         }
+        // GNU as keeps a pair of immediates (`enter`) and `bound`'s operands
+        // in Intel order.
+        [a @ Concrete::Imm(_), b @ Concrete::Imm(_)] => alloc::vec![table_opnd(a), table_opnd(b)],
+        [a, b] if name == "bound" => alloc::vec![table_opnd(a), table_opnd(b)],
         [src, dst] => alloc::vec![table_opnd(dst), table_opnd(src)],
         [src, rm, dst] => alloc::vec![table_opnd(dst), table_opnd(rm), table_opnd(src)],
         _ => return None,

@@ -45,20 +45,41 @@ RENAME = {
 # spelling: corrected spelling}. `6A ib` sign-extends its byte to the operand
 # size, so its field is the `imms8` the `83 /n` and `6B` groups carry, not the
 # `imm8` whose value the operation reads at the field's own width.
+# `bound`'s memory operand is a pair of bounds at the register's width, so
+# the register selects the form and the memory is no width of its own.
 OPERAND_FIX = {
     ('push', '6A'): {'imm8': 'imms8'},
+    ('bound', '66 62'): {'m32': 'mem'},
+    ('bound', '62'): {'m64': 'mem'},
 }
 
 # Rows absent from the database, written in its schema so they take the same
 # parse. The SGX leaf-dispatch instructions are not cataloged by it at all;
 # they are operandless members of the 0F 01 group, like the SVM ones beside
 # them, and so is `wrpkru`, whose read form `rdpkru` the database carries.
+# The database gives `rsm` to 16- and 32-bit mode only; the SDM lists it valid
+# in 64-bit mode, where GNU as and LLVM encode it.
 EXTRA = (
     ('encls', '0F 01 CF'),
     ('enclu', '0F 01 D7'),
     ('enclv', '0F 01 C0'),
     ('wrpkru', '0F 01 EF'),
+    ('rsm', '0F AA'),
 )
+# Rows of 16- and 32-bit mode absent from the database: `aad` / `aam` without
+# an operand take base 10, and `salc` is the undocumented D6, as GNU as and
+# LLVM encode them.
+EXTRA_LEGACY = (
+    ('aad', 'D5 0A'),
+    ('aam', 'D4 0A'),
+    ('salc', 'D6'),
+)
+# Rows valid only outside long mode are cataloged when no row valid in it
+# carries their mnemonic, which keeps the forms long mode shares with the
+# other modes as they are. The sized stack and flag forms stay out: AT&T
+# spells their operand size as a suffix on the mode's default, which the
+# database's names (`pusha` is its 16-bit form) do not follow.
+LEGACY_DENY = {'pusha', 'popa', 'pushad', 'popad', 'pushfd', 'popfd'}
 
 ACCESS = re.compile(r'^[a-zA-Z]:')
 # Rows whose operand size is 64-bit by opcode in long mode, so REX.W is not
@@ -102,7 +123,7 @@ def parse_op(op):
         return None
     enc = {'tag': tag, 'map': 'Legacy', 'rexw': False, 'opbytes': [],
            'plus_r': False, 'ext': None, 'modrm_r': False, 'imm': None,
-           'rel': None, 'pp': []}
+           'rel': None, 'pp': [], 'imms': []}
     seen = False
     i = 0
     while i < len(parts):
@@ -152,7 +173,9 @@ def parse_op(op):
                 enc['ext'] = int(mo.group(1), 2)
             continue
         if p in ('ib', 'iw', 'id', 'iq', 'iv', 'if'):
-            enc['imm'] = p; continue
+            enc['imm'] = p
+            enc['imms'].append(p)
+            continue
         if p in ('cb', 'cw', 'cd'):
             enc['rel'] = p; continue
         return None
@@ -218,15 +241,22 @@ def build_form(mnem, sig_operands, enc):
         if p is None:
             return None
         pats.append(p); roles.append(role)
-    # The form has one immediate slot; a two-immediate row (enter) is out.
-    if sum(1 for r in roles if r == 'imm') > 1:
+    # A second immediate is the operand after the first and is emitted after
+    # it; a row whose fields run in another order than its operands (the
+    # direct far branches, `id iw` for `imm16, imm32`) is out.
+    imms = [i for i, r in enumerate(roles) if r == 'imm']
+    imm2_idx = None
+    if len(imms) == 2:
+        fields = {'ib': 'Imm(ImmC::Ib)', 'iw': 'Imm(ImmC::Iw)', 'id': 'Imm(ImmC::Id)'}
+        if (imms[1] != imms[0] + 1
+                or [fields.get(t) for t in enc['imms']] != [pats[i] for i in imms]):
+            return None
+        imm2_idx = imms[1]
+    elif len(imms) > 2:
         return None
-    # role indices
-    reg_idx = rm_idx = imm_idx = None
+    reg_idx = rm_idx = None
+    imm_idx = imms[0] if imms else None
     tag = enc['tag']
-    for i, role in enumerate(roles):
-        if role == 'imm':
-            imm_idx = i
     # reg / rm assignment from the tag
     regmem = [i for i, r in enumerate(roles) if r in ('reg', 'rm', 'fixed')]
     if enc['plus_r']:
@@ -297,6 +327,8 @@ def build_form(mnem, sig_operands, enc):
         'plus_r': str(enc['plus_r']).lower(), 'rexw': rexw, 'reg': regfield,
         'rm': 255 if rm_idx is None else rm_idx,
         'imm': imm_enc, 'imm_op': 255 if imm_idx is None else imm_idx,
+        'imm2': 'None' if imm2_idx is None else f'Some({pats[imm2_idx].split("(")[1][:-1]})',
+        'legacy': 'false',
         'src': sig_from(mnem, sig_operands, enc),
     }
 
@@ -719,14 +751,23 @@ def main():
     # AT&T spellings the database does not carry; GCC inline asm uses these for
     # the accumulator sign-extends.
     att_aliases = {'cbw': ['cbtw'], 'cwd': ['cwtd'], 'cwde': ['cwtl'],
-                   'cdqe': ['cltq'], 'cdq': ['cltd'], 'cqo': ['cqto']}
+                   'cdqe': ['cltq'], 'cdq': ['cltd'], 'cqo': ['cqto'],
+                   'xlatb': ['xlat']}
     forms = []
     seen = set()
     rows = [schema_row(it) for g in d['instructions'] if g['category'] in CATS
             for it in g['instructions']]
     rows += [{'any': sig, 'op': op} for sig, op in EXTRA]
+    rows += [{'x86': sig, 'op': op} for sig, op in EXTRA_LEGACY]
+    long_mnems = {sig_ops(it.get('any') or it.get('x64'))[0] for it in rows
+                  if it.get('any') or it.get('x64')}
     for it in rows:
         sig = it.get('any') or it.get('x64')
+        legacy = not sig and 'x86' in it
+        if legacy:
+            sig = it['x86']
+            if sig_ops(sig)[0] in long_mnems | LEGACY_DENY:
+                continue
         if not sig:
             continue
         mnem, ops = sig_ops(sig)
@@ -746,6 +787,7 @@ def main():
             f = build_form(name, ops, enc)
             if f is None:
                 continue
+            f['legacy'] = str(legacy).lower()
             key = (f['mnem'], f['ops'], f['opcode'], f['imm'])
             if key in seen:
                 continue
@@ -794,7 +836,8 @@ def emit(forms, out):
             f'ops: &[{f["ops"]}], '
             f'pp: &[{f["pp"]}], map: Map::{f["map"]}, opcode: &[{f["opcode"]}], '
             f'plus_r: {f["plus_r"]}, rexw: {f["rexw"]}, reg: {f["reg"]}, '
-            f'rm: {f["rm"]}, imm: {f["imm"]}, imm_op: {f["imm_op"]} }},'
+            f'rm: {f["rm"]}, imm: {f["imm"]}, imm_op: {f["imm_op"]}, '
+            f'imm2: {f["imm2"]}, legacy: {f["legacy"]} }},'
             f'  // {f["src"]}')
     lines.append('];')
     lines.append('')

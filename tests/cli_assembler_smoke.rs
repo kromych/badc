@@ -2111,6 +2111,51 @@ fn an_unsized_memory_operand_takes_the_width_gnu_as_gives_it() {
     }
 }
 
+/// The forms only 16- and 32-bit mode have, `enter`'s two immediates,
+/// `bound`'s Intel operand order and `xlat`, as GNU as encodes them; in
+/// 64-bit mode the forms it lacks are errors.
+#[test]
+fn legacy_forms_and_enter_follow_the_mode() {
+    for (mode, insn, want) in [
+        (".code32", "aaa", "37"),
+        (".code32", "daa", "27"),
+        (".code32", "das", "2f"),
+        (".code32", "aas", "3f"),
+        (".code32", "aad", "d5 0a"),
+        (".code32", "aam $16", "d4 10"),
+        (".code32", "into", "ce"),
+        (".code32", "salc", "d6"),
+        (".code32", "arpl %ax, %bx", "63 c3"),
+        (".code32", "bound %eax, 4(%ebx,%ecx,2)", "62 44 4b 04"),
+        (".code32", "bound %ax, (%eax)", "66 62 00"),
+        (".code16", "bound %eax, (%eax)", "67 66 62 00"),
+        (".code32", "enter $0x1234, $3", "c8 34 12 03"),
+        (".code32", "enterw $8, $0", "66 c8 08 00 00"),
+        (".code16", "enterl $8, $0", "66 c8 08 00 00"),
+        (".code64", "enter $8, $0", "c8 08 00 00"),
+        (".code64", "enterw $8, $0", "66 c8 08 00 00"),
+        (".code64", "rsm", "0f aa"),
+        (".code64", "xlat", "d7"),
+    ] {
+        let hex: Vec<String> = text_of("legacy-forms", &format!("{mode}\n{insn}\n.code64\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{mode} {insn}");
+    }
+    let errors = assembly_errors(
+        "linux-x64",
+        "legacy.s",
+        ".code64\naaa\nbound %eax, (%eax)\nsalc\n",
+        &[],
+    );
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        (errors.iter()).all(|e| e.contains("has no encoding in 64-bit mode")),
+        "{errors:?}"
+    );
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

@@ -5,7 +5,6 @@
 //! assembling and get `__ASSEMBLER__` predefined, `.s` is taken
 //! verbatim, `-c -o` names the object, the `-M` family describes the
 //! unit, and `-Wa,` / `-Xassembler` hand options to the assembler.
-//! Expected object shape is GNU as 2.46.1's for the same source.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +24,7 @@ const TARGET: &str = if cfg!(target_arch = "aarch64") {
     "linux-x64"
 };
 
-/// A trivial leaf function in the host ISA's GNU assembler syntax.
+/// A trivial leaf function in the host ISA's assembler syntax.
 const LEAF: &str = if cfg!(target_arch = "aarch64") {
     "\t.text\n\t.globl leaf\n\t.type leaf, @function\nleaf:\n\tmov x0, #7\n\tret\n"
 } else {
@@ -419,7 +418,6 @@ fn apple_section_visibility_and_page_operands_assemble() {
 /// An ELF section with a special name takes its type from the name and adds
 /// the name's attributes to the written ones unless the written ones name
 /// another attribute. A symbol in a thread-local section is `STT_TLS`.
-/// Rows measured against gas 2.46.1 on x86-64.
 #[test]
 fn special_section_names_take_their_type_and_attributes() {
     const PROGBITS: u32 = 1;
@@ -474,8 +472,8 @@ fn special_section_names_take_their_type_and_attributes() {
 
 /// A `.globl` naming a symbol the unit neither defines nor references still
 /// gets an undefined global entry; a `.weak` in the same position gets no
-/// entry at all. Both are GNU as 2.46.1's symbol table for the same source,
-/// and `ld -r` carries the undefined global into the next link stage.
+/// entry at all, and `ld -r` carries the undefined global into the next link
+/// stage.
 #[test]
 fn an_unreferenced_globl_declaration_reaches_the_symbol_table() {
     const STB_GLOBAL: u8 = 1;
@@ -546,8 +544,7 @@ fn a_folded_expression_immediate_takes_the_narrow_form() {
 
 /// `inc` / `dec` on a 16- or 32-bit register take the one-byte `0x40+rd` /
 /// `0x48+rd` form outside 64-bit mode, where those opcodes are the REX
-/// prefix instead. Every expectation is GNU as 2.46.1's encoding of the
-/// same source.
+/// prefix instead.
 #[test]
 fn one_byte_inc_and_dec_encode_outside_long_mode() {
     let t = text_of(
@@ -564,10 +561,9 @@ fn one_byte_inc_and_dec_encode_outside_long_mode() {
 
 #[test]
 fn hidden_visibility_reaches_the_symbol_table() {
-    // GNU as 2.46.1 on the same source: `_bss` and `_ebss` are
-    // `GLOBAL HIDDEN UND`, and a defined `.hidden` symbol keeps its
-    // definition with STV_HIDDEN, as a unit marks the symbols a linker
-    // script defines for it.
+    // `_bss` and `_ebss` are `GLOBAL HIDDEN UND`, and a defined `.hidden`
+    // symbol keeps its definition with STV_HIDDEN, as a unit marks the
+    // symbols a linker script defines for it.
     let d = dir("hidden");
     write(
         &d,
@@ -599,9 +595,9 @@ fn hidden_visibility_reaches_the_symbol_table() {
 fn reloc_directive_places_a_relocation_of_the_named_type() {
     // `.reloc offset, TYPE, expr` measures the offset from the section
     // start, not the location counter, and takes the addend literally.
-    // GNU as 2.46.1 on this source emits, in `.rela.myrel`, PC32 at 0 with
-    // addend 0x10, PC32 at 4 with 0x20, 32 at 8, and 64 at 12 with 1. The
-    // arm64 hypervisor relocation table is built entirely out of this.
+    // The source gives, in `.rela.myrel`, PC32 at 0 with addend 0x10, PC32 at
+    // 4 with 0x20, 32 at 8, and 64 at 12 with 1. The arm64 hypervisor
+    // relocation table is built entirely out of this.
     let d = dir("reloc");
     let (kind32, kind64) = if cfg!(target_arch = "aarch64") {
         ("R_AARCH64_PREL32", "R_AARCH64_ABS64")
@@ -649,9 +645,9 @@ fn reloc_directive_places_a_relocation_of_the_named_type() {
 #[test]
 fn reloc_directive_offset_may_be_the_location_counter() {
     // `.reloc .`, `. - 4` and `. + 4` measure from the location counter.
-    // GNU as 2.46.1 on this source emits, in `.rela.myrel`, the 32-bit
-    // pc-relative type at 8 with addend 0 and at 12 with 8, and the 64-bit
-    // absolute type at 20 with 1, on x86-64 and aarch64 alike.
+    // The source gives, in `.rela.myrel`, the 32-bit pc-relative type at 8
+    // with addend 0 and at 12 with 8, and the 64-bit absolute type at 20 with
+    // 1, on x86-64 and aarch64 alike.
     let d = dir("reloc-here");
     let (kind32, kind64, want32, want64) = if cfg!(target_arch = "aarch64") {
         ("R_AARCH64_PREL32", "R_AARCH64_ABS64", 261, 257)
@@ -770,9 +766,9 @@ fn section_data(bytes: &[u8], want: &str) -> Vec<u8> {
 /// needing a relocation, x86_64 as an unsupported instruction -- so both
 /// targets are checked here.
 ///
-/// The section is GNU as 2.46.1's for the same source: two PC-relative
-/// `.long`s per entry, then the type and data shorts as `02 00 ff 03`
-/// (type 2, and 31 in both 5-bit register fields).
+/// The section holds two PC-relative `.long`s per entry, then the type and
+/// data shorts as `02 00 ff 03` (type 2, and 31 in both 5-bit register
+/// fields).
 #[test]
 fn a_reassigned_gpr_number_table_leaves_the_exception_table_encodable() {
     const HEAD: &str = r#"
@@ -861,8 +857,7 @@ int f(unsigned *p)
 }
 
 /// `.set name, .` assigns the location counter's value, not an alias to a
-/// symbol spelled `.`: the name reads back as a label at that spot. GNU as
-/// 2.46 fills the same values.
+/// symbol spelled `.`: the name reads back as a label at that spot.
 #[test]
 fn a_set_to_the_location_counter_defines_a_label() {
     let b = object_of(
@@ -877,7 +872,7 @@ fn a_set_to_the_location_counter_defines_a_label() {
 fn assembler_options_are_checked_rather_than_passed_on() {
     let d = dir("wa");
     write(&d, "leaf.s", LEAF);
-    // GNU as options a build passes through `-Wa,`. `-march=` is an
+    // Assembler options a build passes through `-Wa,`. `-march=` is an
     // instruction-set ceiling, which selects nothing badc varies.
     run_ok(
         &d,
@@ -1017,9 +1012,8 @@ fn elf32_sections(b: &[u8]) -> Vec<(String, u32, usize, usize, u32, u32)> {
 }
 
 /// `-m16` / `-m32` put an assembly unit's object out as ELFCLASS32 /
-/// EM_386, the container `as --32` writes for either. Record widths,
-/// `SHT_REL` shape, `R_386_*` numbering and the implicit addend are the
-/// values GNU as 2.46.1 produces for the same source.
+/// EM_386 for either, with the i386 psABI's record widths, `SHT_REL` shape,
+/// `R_386_*` numbering and implicit addend.
 #[test]
 fn m16_and_m32_write_an_i386_object() {
     const SRC: &str = concat!(
@@ -1105,7 +1099,7 @@ fn m16_and_m32_write_an_i386_object() {
 }
 
 /// The assembler starts in 32-bit mode under `-m16` / `-m32`; `.code16`
-/// in the source moves it from there. Bytes are GNU as 2.46.1's.
+/// in the source moves it from there.
 #[test]
 fn m32_starts_the_encoder_in_32_bit_mode() {
     let d = dir("m32-mode");
@@ -1132,9 +1126,7 @@ fn m32_starts_the_encoder_in_32_bit_mode() {
 }
 
 /// The direct far branch of real-mode mode-switch code, in its 16- and
-/// 32-bit shapes. Bytes, `R_386_*`
-/// numbering and the implicit addend are GNU as 2.46.1's for the same
-/// source.
+/// 32-bit shapes.
 #[test]
 fn direct_far_branches_assemble_to_an_i386_object() {
     const SRC: &str = concat!(
@@ -1248,7 +1240,7 @@ fn a_branch_an_earlier_long_form_brings_into_reach_stays_short() {
 
 /// `jcxz` / `jecxz` / `jrcxz` are one `E3 rel8` opcode; the counter the name
 /// spells is the address size, so the name off the mode's default carries the
-/// `67` prefix. Bytes are GNU as 2.46.1's for the same unit.
+/// `67` prefix.
 #[test]
 fn e3_branches_take_the_address_size_prefix_by_mode() {
     const SRC: &str = concat!(
@@ -1297,8 +1289,7 @@ fn sse_quadword_move_refuses_a_special_register_operand() {
 
 /// Opmask registers as first-class operands in a `.S` unit, where basic asm
 /// reads `%kN` under a single `%` as a register (extended asm keeps the GNU C
-/// `%k<N>` operand-modifier meaning). Bytes are GNU as 2.46.1's, and llvm-mc
-/// agrees on every instruction.
+/// `%k<N>` operand-modifier meaning).
 #[test]
 fn opmask_operands_assemble_in_a_section_unit() {
     const SRC: &str = concat!(
@@ -1355,9 +1346,8 @@ fn text_bytes(b: &[u8]) -> Vec<u8> {
 /// A difference of two local numeric labels is an absolute value in every
 /// operand position, in plain `.text` as much as inside a `.pushsection`:
 /// a patch site stores it as a length byte and reads it as an
-/// instruction field. GNU as 2.46.1 emits these bytes for the same unit --
-/// a backward difference takes the narrow field, a forward one keeps the
-/// wide field the encoding chose.
+/// instruction field. A backward difference takes the narrow field, a
+/// forward one keeps the wide field the encoding chose.
 #[test]
 fn label_difference_operands_in_plain_text() {
     const SRC: &str = concat!(
@@ -1393,8 +1383,7 @@ fn label_difference_operands_in_plain_text() {
 /// A constant operand expression encodes as the literal, so it reaches
 /// every short form the encoder has, not only the one-field-narrower one:
 /// `disp8` and `imm8` in one instruction, the dropped displacement byte of
-/// a zero, and the `D1` shift-by-one opcode. Each expectation is GNU as
-/// 2.46's encoding of the same source.
+/// a zero, and the `D1` shift-by-one opcode.
 #[test]
 fn a_folded_operand_expression_takes_every_short_form() {
     let t = text_of(
@@ -1427,8 +1416,7 @@ fn a_folded_operand_expression_takes_every_short_form() {
 /// between the labels keep the wide field even though the final layout
 /// would fit the narrow one -- the value is still resolved in place. A
 /// fixed-size span folds whatever it holds: data, a `call`, an instruction
-/// whose own wide field waits for a relocation. Each expectation is GNU as
-/// 2.46's encoding of the same source.
+/// whose own wide field waits for a relocation.
 #[test]
 fn an_operand_difference_narrows_only_over_a_parse_fixed_span() {
     let t = text_of(
@@ -1482,8 +1470,7 @@ fn an_operand_difference_narrows_only_over_a_parse_fixed_span() {
 /// chain, a `.set` to the location counter as a label, and a weak or global
 /// binding not at all -- a difference of two defined locations is a value
 /// whatever their binding. A subsection is its own chain, so a difference
-/// across two of them stays wide. Each expectation is GNU as 2.46's
-/// encoding of the same source.
+/// across two of them stays wide.
 #[test]
 fn an_operand_difference_resolves_names_as_the_parse_defined_them() {
     let t = text_of(
@@ -1835,8 +1822,7 @@ fn the_dependency_scan_follows_the_code_model() {
 /// `-m16` preprocesses as i386, so a CPUID-presence probe guarded by
 /// `#ifndef __x86_64__` stays in a unit built `-m16`. Preprocessing it
 /// with `__x86_64__` defined drops the probe, leaving a `cpuid` on a CPU
-/// never established to have one. Bytes are GNU as 2.46.1's for the same
-/// source.
+/// never established to have one.
 #[test]
 fn m16_selects_the_realmode_cpuid_check() {
     const SRC: &str = concat!(
@@ -2042,8 +2028,7 @@ fn section64(bytes: &[u8], want: &str) -> Vec<u8> {
 /// An instruction whose memory operand neither a suffix nor a register
 /// sizes takes a default width: the mode's default operand size
 /// (`inc (%rax)` is `incl`), the mode's stack size for the stack and
-/// near-branch group, and a form's sole width. Each row is GNU as 2.47's
-/// encoding, as is each mode's below.
+/// near-branch group, and a form's sole width.
 #[test]
 fn an_unsized_memory_operand_takes_its_default_width() {
     for (insn, want) in [
@@ -2563,8 +2548,7 @@ fn named_relocs(bytes: &[u8], want: &str) -> Vec<(u64, u32, String, i64)> {
 
 /// A direct branch takes `R_X86_64_PLT32` only where the link may bind it
 /// through a PLT slot -- a named function symbol. A target the assembler
-/// reduces to a section symbol takes `R_X86_64_PC32`, which is what GNU as
-/// 2.46.1 emits for the same source.
+/// reduces to a section symbol takes `R_X86_64_PC32`.
 #[test]
 fn a_branch_against_a_section_symbol_takes_pc32() {
     const PC32: u32 = 2;
@@ -2591,8 +2575,7 @@ fn a_branch_against_a_section_symbol_takes_pc32() {
         [(1, PLT32, String::from("undef"), -4)],
     );
     // A `call` to a same-section global keeps PLT32; the relaxable `jmp`
-    // to the same target resolves in place, which is GNU as 2.46.1's
-    // encoding of each source.
+    // to the same target resolves in place.
     assert_eq!(
         text_relocs(
             "reloc-glob-call",
@@ -2610,8 +2593,7 @@ fn a_branch_against_a_section_symbol_takes_pc32() {
 }
 
 /// `rel8` reaches a displacement in `-128..=127` measured from the end of
-/// the short form, and nothing wider. Each expectation is GNU as 2.46.1's
-/// encoding of the same source.
+/// the short form, and nothing wider.
 #[test]
 fn short_branches_take_the_rel8_displacement_range() {
     // Backward: 126 bytes of filler puts the target 128 back from the end
@@ -2686,9 +2668,9 @@ fn a_relocated_branch_keeps_the_long_form() {
         "\t.text\nf:\n\tjmp o\n\t.section .other,\"ax\"\no:\n\tnop\n",
     );
     assert_eq!(&t[..5], [0xe9, 0, 0, 0, 0], "target in another section");
-    // A global definition in the same section relaxes: GNU as 2.46.1 emits
-    // `eb 01` here, while the non-relaxable `call` to the same target keeps
-    // rel32 and its relocation.
+    // A global definition in the same section relaxes to `eb 01` here, while
+    // the non-relaxable `call` to the same target keeps rel32 and its
+    // relocation.
     let t = text_of(
         "relax-glob",
         "\t.text\n\t.globl g\nf:\n\tjmp g\n\tnop\ng:\n\tnop\n",
@@ -2703,9 +2685,9 @@ fn a_relocated_branch_keeps_the_long_form() {
 
 /// The same binding rule inside a function-body template: an in-stream
 /// definition satisfies a `jmp` / `jcc` only when the link cannot rebind it.
-/// GNU as 2.46.1 for the stream this template pastes keeps the rel32 form
-/// and `R_X86_64_PLT32 wk - 4`, and resolves a `.globl`-declared target
-/// against its definition.
+/// The stream this template pastes keeps the rel32 form and
+/// `R_X86_64_PLT32 wk - 4`, and resolves a `.globl`-declared target against
+/// its definition.
 #[test]
 fn a_template_branch_to_a_weak_label_keeps_its_relocation() {
     const PLT32: u32 = 4;
@@ -2731,10 +2713,9 @@ fn a_template_branch_to_a_weak_label_keeps_its_relocation() {
 }
 
 /// A template branch to a label of its own stream settles on the rel8 form
-/// where the layout reaches, as the section path settles one. GNU as 2.46.1
-/// for the stream this template pastes gives `eb 01` over the nop and
-/// `75 fc` back over the `inc`, and holds the branch over the 130-byte
-/// `.skip` on the rel32 form; nothing here relocates.
+/// where the layout reaches, as the section path settles one: `eb 01` over
+/// the nop and `75 fc` back over the `inc`, while the branch over the
+/// 130-byte `.skip` holds the rel32 form; nothing here relocates.
 #[test]
 fn a_template_stream_branch_takes_the_short_form() {
     let bytes = object_of_c(
@@ -2756,9 +2737,9 @@ fn a_template_stream_branch_takes_the_short_form() {
 }
 
 /// A branch relaxes across `.align` and a label-valued `.skip`, whose
-/// padding absorbs the branch's own width. The bytes are GNU as 2.46.1's
-/// for the same source, which needs the function's base to keep the
-/// 64-byte modulus the padding is measured against.
+/// padding absorbs the branch's own width. The bytes depend on the
+/// function's base keeping the 64-byte modulus the padding is measured
+/// against.
 #[test]
 fn a_branch_over_alignment_padding_assembles() {
     let src = "\t.text\n\t.skip 32, 0x90\n\t.globl f\nf:\n\tpush %rbp\n\tmov %rsp, %rbp\n\
@@ -2780,9 +2761,9 @@ fn a_branch_over_alignment_padding_assembles() {
 /// A branch to a `.set name, symbol` alias takes the location and the
 /// binding of the name the chain ends at. An alias of a local label of the
 /// branch's own section resolves at assembly time and takes the short form,
-/// and one of a label of another section reduces to that section's symbol;
-/// both are GNU as 2.46.1's encoding of the same source. An alias of a name
-/// the unit binds global relaxes, as a direct reference to that name does.
+/// and one of a label of another section reduces to that section's symbol.
+/// An alias of a name the unit binds global relaxes, as a direct reference
+/// to that name does.
 #[test]
 fn a_branch_to_a_set_alias_follows_the_chain() {
     let src = "\t.text\nf:\n\tjmp a\n\tnop\nt:\n\tnop\n\t.set a, t\n";
@@ -2800,18 +2781,17 @@ fn a_branch_to_a_set_alias_follows_the_chain() {
         [(1, 2, String::from(".other"), -4)],
     );
     // An alias of a same-section global relaxes, as a direct reference to
-    // that name does; GNU as 2.46.1 emits `eb 01` with no relocation.
+    // that name does: `eb 01` with no relocation.
     let src = "\t.text\n\t.globl g\nf:\n\tjmp ga\n\tnop\ng:\n\tnop\n\t.set ga, g\n";
     assert_eq!(&text_of("alias-glob", src)[..2], [0xeb, 0x01]);
     assert_eq!(text_relocs("alias-glob-rel", src), []);
 }
 
 /// A data field naming a `.set name, symbol` alias relocates against the
-/// name the source wrote: the chain supplies the value, not the symbol the
-/// relocation names, which is how GNU as 2.46.1 assembles the source below
-/// on both targets. An export table holding one entry per name, read back
-/// by matching each entry's label suffix against the name its relocation
-/// targets, rejects an entry reduced to the aliased name.
+/// name the source wrote, on both targets: the chain supplies the value, not
+/// the symbol the relocation names. An export table holding one entry per
+/// name, read back by matching each entry's label suffix against the name
+/// its relocation targets, rejects an entry reduced to the aliased name.
 #[test]
 fn a_data_reference_to_a_set_alias_names_the_written_symbol() {
     const X86_64: u32 = 1;
@@ -2847,11 +2827,10 @@ fn a_data_reference_to_a_set_alias_names_the_written_symbol() {
 }
 
 /// A `.set` alias takes the binding the unit gave the name it assigns: local
-/// unless a `.globl` or a `.weak` of the unit declared it, which is GNU as
-/// 2.46.1's symbol table for the source below. The three positions the
-/// assignment holds -- a `.s` unit, file-scope asm, and a function body's code
-/// stream -- share the rule, and every local entry precedes the rest, as ELF
-/// requires of `sh_info`.
+/// unless a `.globl` or a `.weak` of the unit declared it. The three
+/// positions the assignment holds -- a `.s` unit, file-scope asm, and a
+/// function body's code stream -- share the rule, and every local entry
+/// precedes the rest, as ELF requires of `sh_info`.
 #[test]
 fn a_set_alias_binds_as_the_unit_declared_the_name() {
     const LOCAL: u8 = 0;
@@ -2963,10 +2942,10 @@ fn a_set_alias_of_an_undefined_name_resolves_against_the_name() {
 /// `.set name, sym + k` assigns the symbol at an offset. Where the unit's
 /// layout does not place `sym`, the name is an alias with an addend: it
 /// takes no symbol and every reference lands on `sym`, the offset folded
-/// into the addend. For `.text: .set x, ext+8; call x; jmp x` GNU as 2.46.1
-/// writes `e8 00 00 00 00 e9 00 00 00 00` with `PLT32 ext + 4` at 0x1 and
-/// 0x6; for `.set x, ext+8; .data; .quad x; .long x` it writes `64 ext + 8`
-/// at 0 and `32 ext + 8` at 8. An alias of a name the unit defines takes its
+/// into the addend. `.text: .set x, ext+8; call x; jmp x` assembles to
+/// `e8 00 00 00 00 e9 00 00 00 00` with `PLT32 ext + 4` at 0x1 and 0x6, and
+/// `.set x, ext+8; .data; .quad x; .long x` to `64 ext + 8` at 0 and
+/// `32 ext + 8` at 8. An alias of a name the unit defines takes its
 /// place at the offset, keeping the target's type and size: `d+8` value 8
 /// size 16 OBJECT and `f+1` value 1 size 1 FUNC.
 #[test]
@@ -3048,11 +3027,11 @@ fn a_set_alias_of_a_symbol_at_an_offset_carries_the_addend() {
 
 /// A `.set` alias whose chain ends at a definition of this unit takes that
 /// definition's section, value, type and size, through whichever channel
-/// defines the name. GNU as 2.46.1 over the equivalent assembly emits
-/// `(value, size, type, bind)` `(0, 4, OBJECT, LOCAL)` for an alias of a
-/// `.data` object, `(0, 4, TLS, LOCAL)` for one of a `.tdata` object,
-/// `(1, 0, NOTYPE, LOCAL)` for one of a code-stream label at `.text+1`, and
-/// `(0, 3, FUNC, GLOBAL)` for a `.globl` alias of a 3-byte function.
+/// defines the name. As `(value, size, type, bind)`: `(0, 4, OBJECT, LOCAL)`
+/// for an alias of a `.data` object, `(0, 4, TLS, LOCAL)` for one of a
+/// `.tdata` object, `(1, 0, NOTYPE, LOCAL)` for one of a code-stream label
+/// at `.text+1`, and `(0, 3, FUNC, GLOBAL)` for a `.globl` alias of a 3-byte
+/// function.
 #[test]
 fn a_set_alias_of_a_defined_name_takes_its_place() {
     const NOTYPE_LOCAL: u8 = 0x00;
@@ -3161,8 +3140,7 @@ fn an_attribute_alias_binds_as_its_declarator() {
 /// offset is no entry point, so it binds no PLT slot. A plain reference keeps
 /// `PLT32`, and so does one whose expression leaves no offset. A target in
 /// the branch's own section resolves in place and takes the short form,
-/// through a `.set` alias as a bare name does. The bytes and the relocations
-/// are GNU as 2.46.1's for the same source.
+/// through a `.set` alias as a bare name does.
 #[test]
 fn a_branch_takes_an_expression_target() {
     let src = "\t.text\nf:\n\tjmp sym+4\n\tcall sym+8\n\tje sym+4\n\tjmp sym+0\n";
@@ -3189,11 +3167,10 @@ fn a_branch_takes_an_expression_target() {
     assert_eq!(text_relocs("branch-expr-alias-rel", src), []);
 }
 
-/// GNU as writes a 64-bit far branch with its `rex[.WRXB]` prefix and has no
-/// `q` suffix for one; LLVM spells the same encoding `ljmpq` and prints it
-/// that way, so both are accepted. On one statement the prefix merges into
-/// the instruction's own REX byte, which is where the extended base register
-/// puts its bit. The bytes are GNU as 2.46.1's for the same source.
+/// A 64-bit far branch is written with its `rex[.WRXB]` prefix or, in
+/// LLVM's spelling, with a `q` suffix (`ljmpq`); both are accepted. On one
+/// statement the prefix merges into the instruction's own REX byte, which is
+/// where the extended base register puts its bit.
 #[test]
 fn a_rex_prefix_writes_a_far_branch() {
     let t = text_of(
@@ -3210,8 +3187,8 @@ fn a_rex_prefix_writes_a_far_branch() {
 /// then repeat / lock, whatever order the statement writes them in, and a
 /// memory operand's address size is the base register's. The three
 /// positions a template holds -- a `.s` unit, file-scope asm, and a function
-/// body -- share the ordering, so each yields GNU as 2.46.1's bytes for the
-/// source below.
+/// body -- share the ordering, so each yields the same bytes for the source
+/// below.
 #[test]
 fn legacy_prefixes_keep_one_order_in_every_position() {
     const BODY: &str = "\tlock cmpxchgw %bx, 2(%rax)\n\
@@ -3263,9 +3240,9 @@ fn a_near_call_is_not_shortened() {
 
 /// A near branch through an absolute address: AT&T's `*` makes the operand
 /// the memory holding the target, which long mode addresses with a base-less
-/// SIB. GNU as 2.46.1 writes `ff 24 25 34 12 00 00` for `jmp *0x1234` and
-/// `ff 14 25 34 12 00 00` for `call *0x1234`; the symbol spelling takes an
-/// `R_X86_64_32S` in the same displacement field.
+/// SIB: `jmp *0x1234` is `ff 24 25 34 12 00 00` and `call *0x1234`
+/// `ff 14 25 34 12 00 00`; the symbol spelling takes an `R_X86_64_32S` in
+/// the same displacement field.
 #[test]
 fn a_near_indirect_branch_takes_an_absolute_address() {
     const X86_64_32S: u32 = 11;
@@ -3281,9 +3258,8 @@ fn a_near_indirect_branch_takes_an_absolute_address() {
         [(3, X86_64_32S, String::from("sym"), 0)],
     );
     // Outside long mode the reference takes the mode's operand size, and the
-    // address size decides the r/m form and the `67` prefix: gas writes
-    // `ff 26 34 12` / `ff 27` in `.code16` and `ff 25 34 12 00 00` /
-    // `67 ff 27` in `.code32`.
+    // address size decides the r/m form and the `67` prefix: `ff 26 34 12` /
+    // `ff 27` in `.code16` and `ff 25 34 12 00 00` / `67 ff 27` in `.code32`.
     let t = text_of("jmp-abs-16", "\t.code16\n\tjmp *0x1234\n\tjmp *(%bx)\n");
     assert_eq!(t, [0xff, 0x26, 0x34, 0x12, 0xff, 0x27]);
     let t = text_of("jmp-abs-32", "\t.code32\n\tjmp *0x1234\n\tjmp *(%bx)\n");
@@ -3293,9 +3269,8 @@ fn a_near_indirect_branch_takes_an_absolute_address() {
 const X64: &str = "linux-x64";
 const A64: &str = "linux-aarch64";
 
-/// A prologue described by `.cfi_*` and nothing else. Every byte below is
-/// GNU as 2.46.1's for the same source: a `zR` CIE carrying the x86-64
-/// entry rules, then one FDE whose address field is a PC-relative
+/// A prologue described by `.cfi_*` and nothing else: a `zR` CIE carrying
+/// the x86-64 entry rules, then one FDE whose address field is a PC-relative
 /// displacement the link resolves against `.text`.
 #[test]
 fn cfi_directives_build_the_eh_frame() {
@@ -3325,7 +3300,7 @@ fn cfi_directives_build_the_eh_frame() {
 
 /// `.cfi_sections .debug_frame` moves the same description to the offline
 /// table: an all-ones `cie_id`, an absolute address field, and a CIE
-/// pointer the link rebases. GNU as 2.46.1's bytes for the same source.
+/// pointer the link rebases.
 #[test]
 fn cfi_sections_moves_the_table_to_debug_frame() {
     let b = object_for(
@@ -3358,7 +3333,7 @@ fn cfi_sections_moves_the_table_to_debug_frame() {
 /// `.cfi_signal_frame` marks the CIE in both tables: `zRS` where the
 /// augmentation block exists, a bare `S` in `.debug_frame`. An unwinder
 /// reads it to take the return address unmodified, which is what lets a
-/// walk step out of a signal handler. GNU as 2.46.1's augmentation bytes.
+/// walk step out of a signal handler.
 #[test]
 fn a_signal_frame_is_marked_in_both_tables() {
     let b = object_for(
@@ -3373,7 +3348,7 @@ fn a_signal_frame_is_marked_in_both_tables() {
 }
 
 /// The AArch64 PCS puts the entry CFA at `sp` with the return address in
-/// x30, and factors code offsets by four. GNU as 2.46.1's bytes.
+/// x30, and factors code offsets by four.
 #[test]
 fn an_aarch64_frame_takes_the_pcs_alignment_factors() {
     let b = object_for(
@@ -3399,8 +3374,7 @@ fn an_aarch64_frame_takes_the_pcs_alignment_factors() {
 
 /// `-m32` narrows the object to i386, whose frame registers are numbered
 /// from a different table (`ecx` is 1, the return column 8) and whose data
-/// alignment factor is -4. This is the shape the 32-bit vDSO ships, so it
-/// is checked against GNU as 2.46.1's bytes for the same source.
+/// alignment factor is -4. This is the shape the 32-bit vDSO ships.
 #[test]
 fn an_i386_frame_takes_the_i386_register_numbering() {
     let d = dir("cfi-i386");
@@ -3434,8 +3408,7 @@ fn an_i386_frame_takes_the_i386_register_numbering() {
 /// `.cfi_val_offset` states a register's value rather than where it was
 /// saved, and takes the signed opcode when the factored offset is negative.
 /// `.cfi_negate_ra_state` is the AArch64 return-address-signing toggle,
-/// which shares its vendor opcode with `DW_CFA_GNU_window_save`. GNU as
-/// 2.46.1's bytes.
+/// which shares its vendor opcode with `DW_CFA_GNU_window_save`.
 #[test]
 fn val_offset_and_ra_state_take_their_own_opcodes() {
     let b = object_for(
@@ -3542,10 +3515,10 @@ const SHAPE_X64: &str = "\t.text\n\t.globl f\n\t.type f, @function\nf:\n\
 \tcall ext\n\tmovq v(%rip), %rax\n\tret\n\
 \t.data\n\t.globl v\nv:\n\t.quad 7\n";
 
-/// A `.s` object carries the GNU as section roster and nothing else: no
-/// `.note.badc`, no `.comment`, and no `.debug_*` without `-g`. GNU as
-/// 2.46 emits exactly the null section, the three defaults, the used
-/// `.rela.text`, and the three table sections for the same source.
+/// A `.s` object carries the default section roster and nothing else: the
+/// null section, the three defaults, the used `.rela.text`, and the three
+/// table sections; no `.note.badc`, no `.comment`, and no `.debug_*` without
+/// `-g`.
 #[test]
 fn a_dot_s_object_carries_the_default_section_roster() {
     for (target, src) in [("linux-aarch64", SHAPE_A64), (X64, SHAPE_X64)] {
@@ -3814,7 +3787,6 @@ fn a_gnu_unique_object_is_bound_stb_gnu_unique() {
 
 /// `.comm` defines a common symbol in any section, its value the alignment;
 /// `.lcomm`, and `.comm` after `.local`, allocate a local object in `.bss`.
-/// The default alignments and values are GNU as 2.46.1's for the source.
 #[test]
 fn a_common_symbol_is_defined_whatever_the_current_section() {
     let src = "\t.section .mysec,\"aw\",@progbits\n\t.long 1\n\t.comm c, 8, 8\n\t.comm a3, 3\n\
@@ -3958,10 +3930,10 @@ fn rel_list(rows: &[(u64, u32, &str, i64)]) -> Vec<(u64, u32, String, i64)> {
         .collect()
 }
 
-/// The x86-64 relocation operators gas reads on an operand or a data value
-/// take GNU as 2.46.1's relocations: `@PLT` (a same-section target folds),
-/// `@GOTPCREL` (`[REX_]GOTPCRELX` on a relaxable load or branch), `@GOT`,
-/// `@GOTOFF`, `@TPOFF`, `@GOTTPOFF`, `@TLSGD`, `@TLSLD` and `@DTPOFF`.
+/// The x86-64 relocation operators on an operand or a data value take their
+/// relocations: `@PLT` (a same-section target folds), `@GOTPCREL`
+/// (`[REX_]GOTPCRELX` on a relaxable load or branch), `@GOT`, `@GOTOFF`,
+/// `@TPOFF`, `@GOTTPOFF`, `@TLSGD`, `@TLSLD` and `@DTPOFF`.
 #[test]
 fn x86_64_relocation_operators_take_their_relocations() {
     let src = "\t.text\n\t.globl f\nf:\n\tcall wf@PLT\n\tjmp wf@PLT\n\tcall loc@PLT\n\
@@ -4010,7 +3982,7 @@ fn x86_64_relocation_operators_take_their_relocations() {
 }
 
 /// i386's `@PLT`, `@GOT` (`GOT32X` on a relaxable load or branch) and
-/// `@GOTOFF` take GNU as 2.46.1's relocations, the addend in the field.
+/// `@GOTOFF` take their relocations, the addend in the field.
 #[test]
 fn i386_relocation_operators_take_their_relocations() {
     let d = dir("i386-reloc-ops");
@@ -4395,7 +4367,7 @@ fn every_layout_error_is_reported_at_its_line() {
     }
 }
 
-/// A unit in GNU as's Intel syntax: registers and immediates bare, the
+/// A unit in Intel syntax: registers and immediates bare, the
 /// destination first, `size ptr` memory with a segment, a scaled index and a
 /// RIP base, `offset`, an equated constant, MASM's `0FFh`, a character
 /// constant, extending moves from memory, a size `ptr` gives where no
@@ -4658,7 +4630,7 @@ fn relocs_by_symbol(bytes: &[u8], want: &str) -> Vec<(u32, String, i64)> {
         .collect()
 }
 
-/// A relocation a gas operator writes (`@GOTPCREL`) against a label
+/// A relocation an operator writes (`@GOTPCREL`) against a label
 /// the unit defines names the label, not its section plus its offset: the
 /// addend of a GOT relocation applies to the slot, so the section's slot
 /// stepped by the offset would read another entry. A `.L` temporary so
@@ -4687,10 +4659,10 @@ fn operator_relocations_name_a_local_label() {
     );
 }
 
-/// The aarch64 GOT access GNU as and clang assemble -- `adrp :got:` and
-/// `ldr :got_lo12:`, the `#` optional -- names its symbol, a local label's
-/// own among them, since the slot belongs to the symbol. A plain reference
-/// to the label still reduces to its section.
+/// The aarch64 GOT access -- `adrp :got:` and `ldr :got_lo12:`, the `#`
+/// optional -- names its symbol, a local label's own among them, since the
+/// slot belongs to the symbol. A plain reference to the label still reduces
+/// to its section.
 #[test]
 fn aarch64_got_accesses_name_their_symbol() {
     let d = dir("a64-got");

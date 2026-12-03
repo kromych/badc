@@ -646,8 +646,7 @@ fn x86_seg_qualified_memory_operand_rides_a_segment_prefix() {
 fn x86_function_body_asm_takes_the_address_size_prefix() {
     use crate::{NativeOptions, Target};
     // A 32-bit base or index in a function-body template addresses 32 bits and
-    // takes the `67` prefix, as it does in file-scope and `.s` asm. The
-    // expected run is what GNU as 2.46.1 emits for the same statements.
+    // takes the `67` prefix, as it does in file-scope and `.s` asm.
     let src = "void f(void){ __asm__ volatile(\
                \"movl 2(%%eax), %%ebx\\n\\t\"\
                \"movl (%%eax,%%ecx,4), %%ebx\\n\\t\"\
@@ -683,7 +682,7 @@ fn x86_function_body_asm_takes_the_address_size_prefix() {
     ];
     assert!(
         image.windows(want.len()).any(|w| w == want),
-        "function-body asm must encode a 32-bit base the way GNU as does"
+        "function-body asm must encode a 32-bit base with the `67` prefix"
     );
 }
 
@@ -1716,11 +1715,11 @@ fn asm_emit(
 }
 
 /// An assembled `G` section joins the group its argument names (System V
-/// gABI, "Section Groups"; checked against GNU as 2.46.1): one `SHT_GROUP`
-/// section per group ahead of its members, linked to `.symtab`,
-/// `GRP_COMDAT` under `comdat`; each member and its `.rela` flagged
-/// `SHF_GROUP` and listed; the signature the unit's symbol of the group's
-/// name or, without one, a local `STT_NOTYPE` defined in the group section.
+/// gABI, "Section Groups"): one `SHT_GROUP` section per group ahead of its
+/// members, linked to `.symtab`, `GRP_COMDAT` under `comdat`; each member
+/// and its `.rela` flagged `SHF_GROUP` and listed; the signature the unit's
+/// symbol of the group's name or, without one, a local `STT_NOTYPE` defined
+/// in the group section.
 #[cfg(feature = "native-emit")]
 #[test]
 fn a_g_section_joins_its_section_group() {
@@ -1802,9 +1801,8 @@ fn inline_asm_global_directive_declares_an_undefined_symbol() {
     use crate::c5::linker::relocatable::EtSymRef;
     use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
     // A `.global` in the instruction stream of an ordinary extended asm,
-    // naming a symbol the unit does not define. GNU as 2.46.1 for
-    //     .global __SCK__xen_hypercall
-    // emits one undefined STB_GLOBAL STT_NOTYPE entry, value 0, size 0.
+    // naming a symbol the unit does not define, gives one undefined
+    // STB_GLOBAL STT_NOTYPE entry, value 0, size 0.
     let src = "int f(int x) { __asm__ volatile(\".global __SCK__xen_hypercall\\n\\t\" \
                \"nop\" : \"+r\"(x) :: \"memory\"); return x; } \
                int main(void) { return f(0); }";
@@ -1835,9 +1833,8 @@ fn aarch64_function_body_symbol_operands_relocate() {
     // Each admitted operand shape, one instruction per site: `adrp`, the
     // sized `:lo12:` load/store immediates, the `add :lo12:` form, a
     // symbol addend, `movz`/`movk` `:abs_gN:`, and `adr` of a function.
-    // The rows match GNU as 2.46.1 for the same template: a static
-    // resolves section-relative, an external-linkage or undefined name
-    // keeps its own symbol.
+    // A static resolves section-relative, an external-linkage or undefined
+    // name keeps its own symbol.
     let src = "static int s_arr[4] = {1, 2, 3, 4};\n\
                int g_obj;\n\
                extern int e_obj;\n\
@@ -1918,9 +1915,9 @@ fn x86_64_riprel_const_operand_takes_any_address_constant() {
     // The operand is a C99 6.6p9 address constant --
     // the address of a function or of a static-storage object, reached
     // through casts between object-pointer and integer types of the same
-    // width. GNU as 2.46.1 assembles each site as
-    // `leaq <symbol>(%rip), %reg`: a same-unit definition resolves
-    // section-relative, a cross-TU name keeps its own symbol.
+    // width. Each site assembles as `leaq <symbol>(%rip), %reg`: a same-unit
+    // definition resolves section-relative, a cross-TU name keeps its own
+    // symbol.
     let src = "extern int e_fn(void);\n\
                __attribute__((used)) static int s_fn(void) { return 1; }\n\
                static struct { char pad[16]; int v; } obj;\n\
@@ -2039,7 +2036,7 @@ fn aarch64_symbol_operand_layout_expression_is_refused() {
 fn inline_asm_global_directive_binds_a_code_stream_label() {
     use crate::c5::linker::relocatable::EtSymRef;
     use crate::c5::object::elf_abi::{STB_GLOBAL, STT_NOTYPE};
-    // `.global` naming a label the same template defines. GNU as 2.46.1 for
+    // `.global` naming a label the same template defines:
     //     .global my_alias
     //     my_alias:
     //     nop
@@ -2072,7 +2069,7 @@ fn inline_asm_global_directive_binds_a_code_stream_label() {
         0,
         "an undeclared label stays STB_LOCAL"
     );
-    // `.type` and `.size` reach the same label. GNU as 2.46.1 for
+    // `.type` and `.size` reach the same label:
     //     .global my_fn / .type my_fn, @function / .size my_fn, 3 / my_fn:
     // gives STT_FUNC STB_GLOBAL, value 0 in `.text`, size 3.
     use crate::c5::object::elf_abi::STT_FUNC;
@@ -2121,10 +2118,10 @@ fn x86_branch_to_a_weak_template_label_keeps_its_relocation() {
     use crate::c5::object::elf_abi::STB_WEAK;
     use crate::c5::object::elf_reloc_types::R_X86_64_PLT32;
     // A weak definition never satisfies a branch in place: the link may
-    // bind another one. GNU as 2.46.1 for the stream this template pastes
-    // keeps `e9 00000000` / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4`
-    // on each field; a `.globl`-declared target resolves against its
-    // definition here with no relocation, as the section path resolves it.
+    // bind another one. The stream this template pastes keeps `e9 00000000`
+    // / `0f 85 00000000` with `R_X86_64_PLT32 wk - 4` on each field; a
+    // `.globl`-declared target resolves against its definition here with no
+    // relocation, as the section path resolves it.
     // The `if` gives the function a relaxable branch of its own, so the
     // body re-emit re-records the rows instead of duplicating them.
     let src = "void f(int x) { if (x) { __asm__ volatile(\
@@ -2180,10 +2177,10 @@ fn x86_template_stream_branches_relax_to_rel8() {
         assert!(t.relocs.is_empty(), "in-stream targets resolve in place");
         t.bytes.clone()
     };
-    // GNU as 2.46.1 for the stream this template pastes settles the
-    // in-reach pair on the rel8 forms -- `eb 01` over the nop, `75 fc`
-    // back over the `inc` -- and holds the branch whose 130-byte `.skip`
-    // pushes the target out of the byte's reach on `e9 82 00 00 00`.
+    // The stream this template pastes settles the in-reach pair on the rel8
+    // forms -- `eb 01` over the nop, `75 fc` back over the `inc` -- and holds
+    // the branch whose 130-byte `.skip` pushes the target out of the byte's
+    // reach on `e9 82 00 00 00`.
     let t = text_of(
         "void f(void) { __asm__ volatile(\
          \"jmp 1f\\n\\tnop\\n1:\\n\\tinc %eax\\n\\tjne 1b\\n\\t\" \
@@ -2199,8 +2196,8 @@ fn x86_template_stream_branches_relax_to_rel8() {
     );
     // Lengthening cascades: the first branch reaches only while the second
     // stays short, so one round lengthens the second and the next round the
-    // first. GNU as 2.46.1 settles the same stream on both long forms,
-    // `e9 81 00 00 00` then `e9 80 00 00 00`.
+    // first. The stream settles on both long forms, `e9 81 00 00 00` then
+    // `e9 80 00 00 00`.
     let t = text_of(
         "void g(void) { __asm__ volatile(\
          \"jmp 2f\\n\\tjmp 3f\\n\\t.skip 124\\n2:\\n\\t.skip 4\\n3:\\n\\tnop\"); }\n\
@@ -2229,9 +2226,9 @@ fn file_scope_size_reaches_a_label_of_an_earlier_statement() {
     use crate::c5::linker::relocatable::EtSymRef;
     use crate::c5::object::elf_abi::{STB_LOCAL, STT_OBJECT};
     // A set label defined in one `asm()` and sized with `. - name` in
-    // another, after a third has appended to it. GNU as 2.46.1 for the same
-    // three statements emits `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00
-    // and one STB_LOCAL STT_OBJECT symbol of size 12 at offset 0 of it.
+    // another, after a third has appended to it. The three statements emit
+    // `.BTF_ids` = 00 00 00 00 00 00 00 00 d2 04 00 00 and one STB_LOCAL
+    // STT_OBJECT symbol of size 12 at offset 0 of it.
     let src = "asm(\".pushsection .BTF_ids,\\\"a\\\"\\n\"\
                    \".local __BTF_ID__set8__my_ids\\n\"\
                    \".type  __BTF_ID__set8__my_ids, @object\\n\"\
@@ -2383,8 +2380,7 @@ fn aarch64_named_label_in_a_code_stream_defines_a_symbol() {
     // A named label in an asm code stream defines a symbol of the unit: a
     // `.text` NOTYPE symbol at the label's offset, local unless a
     // directive on the name rebinds it. A `.L`-prefixed name is
-    // assembler-local and reaches no symbol table. Goldens from GNU as 2.46.1
-    // (aarch64).
+    // assembler-local and reaches no symbol table.
     let src = "\
         void f(void) { __asm__ volatile(\"plain:\\n\\tnop\\n\\t.Lhidden:\\n\\tnop\"); }\n\
         void g(void) { __asm__ volatile(\".globl gl\\n\\tgl:\\n\\tnop\"); }\n\
@@ -2535,8 +2531,8 @@ fn aarch64_pushsection_assembles_instructions_in_both_positions() {
         R_AARCH64_ADD_ABS_LO12_NC, R_AARCH64_ADR_PREL_PG_HI21, R_AARCH64_CALL26,
     };
     // A pushed executable section holding instructions, at file scope and in a
-    // function body. GNU as 2.46.1 for the same statements emits 24 bytes --
-    // `nop`, `mov x0, x1`, `b 1b` resolved in place, `bl other`, `adrp x2, g`,
+    // function body. The statements emit 24 bytes -- `nop`, `mov x0, x1`,
+    // `b 1b` resolved in place, `bl other`, `adrp x2, g`,
     // `add x2, x2, :lo12:g` -- with three relocations at 0x0c, 0x10 and 0x14.
     let body = ".pushsection .text.alt,\\\"ax\\\"\\n\
                 1:\\n\\tnop\\n\\tmov x0, x1\\n\\tb 1b\\n\\tbl other\\n\
@@ -2587,7 +2583,7 @@ fn aarch64_pushsection_reads_the_enclosing_template_operands() {
                \\tmov x9, %0\\n\\tmov x0, %c1\\n\\t.popsection\" :: \"r\"(v), \"i\"(7)); }\n";
     let (alt, _) = asm_section(src, ".text.alt");
     let (text, _) = asm_section(src, ".text");
-    // `movz x0, #7`, which GNU as 2.46.1 emits for `mov x0, 7`.
+    // `movz x0, #7`, the encoding of `mov x0, 7`.
     assert_eq!(&alt[4..8], &0xd28000e0u32.to_le_bytes());
     assert!(
         text.windows(4).any(|w| w == &alt[..4]),
@@ -2716,11 +2712,11 @@ fn aarch64_numeric_branch_into_a_pushed_section_relocates_to_it() {
 #[cfg(feature = "native-emit")]
 #[test]
 fn aarch64_function_body_layout_directives_assemble() {
-    // `.balign` / `.skip` / `.org` in the main instruction stream. GNU as
-    // 2.46.1 for the same statements in a `.text` body emits 44 bytes: the
-    // `.balign 16` pads with three NOP words, the `.skip` deposits eight
-    // zeros, the instruction after them is already word-aligned, and the
-    // `.org` pads to twelve bytes past the label.
+    // `.balign` / `.skip` / `.org` in the main instruction stream. The
+    // statements in a `.text` body emit 44 bytes: the `.balign 16` pads with
+    // three NOP words, the `.skip` deposits eight zeros, the instruction after
+    // them is already word-aligned, and the `.org` pads to twelve bytes past
+    // the label.
     let src = "__attribute__((naked)) void probe(void);\n\
                __attribute__((naked)) void probe(void) { __asm__ volatile(\
                \"nop\\n\\t.balign 16\\n\\tnop\\n\\t.skip 8\\n\
@@ -2742,8 +2738,7 @@ fn aarch64_function_body_layout_directives_assemble() {
 #[test]
 fn aarch64_alignment_fill_max_skip_and_zero_assemble() {
     // An explicit fill byte, a max skip that drops the alignment, a sub-word
-    // gap after data, and a zero alignment, which reads as one. GNU as
-    // 2.46.1 for the same statements emits 28 bytes.
+    // gap after data, and a zero alignment, which reads as one: 28 bytes.
     let src = "__attribute__((naked)) void probe(void);\n\
                __attribute__((naked)) void probe(void) { __asm__ volatile(\
                \"nop\\n\\t.balign 16, 0\\n\\tnop\\n\\t.balign 16, , 2\\n\
@@ -2846,8 +2841,7 @@ fn alignment_directive_family_reads_one_grammar_everywhere() {
 fn alignment_fill_width_family_assembles() {
     // `.balignw` / `.balignl` / `.p2alignw` / `.p2alignl` repeat a 2- or
     // 4-byte little-endian fill over the gap, truncating a wider value; with
-    // no fill they pad like the unsuffixed spelling. GNU as 2.46.1 emits
-    // these bytes for the same statements.
+    // no fill they pad like the unsuffixed spelling.
     let sec = |body: &str| {
         let src = alloc::format!("__asm__(\".section .t,\\\"a\\\"\\n\" \"{body}\");\n");
         asm_section(&src, ".t").0
@@ -2919,9 +2913,9 @@ fn alignment_fill_width_rejects_a_partial_unit() {
 #[test]
 fn alignment_over_a_label_difference_assembles() {
     // A backward label difference is a constant where the directive stands,
-    // so it is an alignment operand like any other. GNU as 2.46.1 emits these
-    // bytes; the padding is the section's default fill, which is the AArch64
-    // NOP only for a gap of whole instructions.
+    // so it is an alignment operand like any other. The padding is the
+    // section's default fill, which is the AArch64 NOP only for a gap of whole
+    // instructions.
     let sec = |body: &str, flags: &str| {
         let src = alloc::format!("__asm__(\".section .t,\\\"{flags}\\\"\\n\" \"{body}\");\n");
         asm_section(&src, ".t").0
@@ -2939,7 +2933,7 @@ fn alignment_over_a_label_difference_assembles() {
             "a",
             &[0x11, 0x22, 0x33, 0x44, 0xaa, 0, 0, 0, 0xbb],
         ),
-        // The expression is the whole GNU as grammar, not just a difference.
+        // The expression is the whole expression grammar, not just a difference.
         (
             ".balign (2b-1b)*2",
             "a",
@@ -3143,9 +3137,9 @@ fn x86_inlined_parameter_feeds_immediate_and_address_operands() {
     use crate::c5::object::elf_reloc_types::R_X86_64_PC32;
     // An always-inline function whose parameter feeds every `i` operand: an
     // immediate (`%[bitnum]`) and, under `%a`, the address of a byte of a
-    // global (`%a[cap_byte]`). gcc 16 and GNU as 2.46 spell the site
+    // global (`%a[cap_byte]`). The site expands to
     //     testb $8, boot_cpu_data+17(%rip)
-    // as `f6 05 <rel32> 08` with `R_X86_64_PC32 boot_cpu_data+0xc` (the
+    // encoded as `f6 05 <rel32> 08` with `R_X86_64_PC32 boot_cpu_data+0xc` (the
     // immediate follows the displacement), under `-mcmodel=kernel` and
     // without, and `%a` of an integer constant as the absolute address
     // `testb $1, 4660` (`f6 04 25 34 12 00 00 01`). The same instruction

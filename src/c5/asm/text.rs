@@ -34,7 +34,7 @@ pub(crate) fn split_leading_labels(s: &str) -> (alloc::vec::Vec<&str>, &str) {
 }
 
 /// Label numbers at and above this mark are interned named labels
-/// (`name:` definitions); below it, GNU-as numeric locals (`1:`).
+/// (`name:` definitions); below it, numeric local labels (`1:`).
 pub(crate) const NAMED_LABEL_BASE: u32 = 1 << 31;
 
 /// Peel one leading label definition off a statement, returning the label
@@ -486,9 +486,8 @@ pub(crate) fn rewrite_multidef_local_labels(text: &str) -> Option<alloc::string:
 /// as statement separators, and never strip inside a string literal. They
 /// differ in the line-comment characters:
 ///
-/// * x86-64: `#` and `//` start a comment anywhere in a line. GNU as rejects
-///   `//` as junk after an operand, so no valid template gives it another
-///   meaning.
+/// * x86-64: `#` and `//` start a comment anywhere in a line. `//` is not
+///   valid after an operand, so no valid template gives it another meaning.
 /// * aarch64: `//` starts a comment anywhere. `#` prefixes an immediate
 ///   (`mov x0, #1`) and starts a comment only as the first token of a
 ///   statement, which is where the `#`-prefixed line markers appear.
@@ -774,7 +773,8 @@ mod asm_comment_tests {
     }
 
     /// `//` is a line comment on both targets: it is aarch64's comment
-    /// character, and GNU as rejects it on x86-64 so no template relies on it.
+    /// character, and on x86-64 it is not valid after an operand, so no
+    /// template relies on it.
     #[test]
     fn slash_slash_is_a_line_comment() {
         assert_eq!(a64("mov x0, x1 // tail"), "mov x0, x1 ");

@@ -173,7 +173,7 @@ fn reg_number(name: &str, t: CfiTarget) -> Option<u64> {
     if let Some(rest) = n.strip_prefix('r').filter(|_| t.arch == CfiArch::Aarch64) {
         return rest.parse::<u64>().ok().filter(|&v| v < 32);
     }
-    // Each view of a register names its column, as gas reads it.
+    // Each view of a register names its column.
     let numbered = |prefix: char, below: u64| {
         let digits = n.strip_prefix(prefix)?;
         digits.parse::<u64>().ok().filter(|&v| v < below)
@@ -246,7 +246,7 @@ pub(crate) enum CfiOp {
     Seh(SehOp),
 }
 
-/// GNU as's `.seh_*` directives: a function's start (`.seh_proc`) and end,
+/// The `.seh_*` directives: a function's start (`.seh_proc`) and end,
 /// its prologue steps as the PE unwind codes describe them, and on arm64
 /// each epilogue's.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1816,7 +1816,7 @@ mod seh_tests {
 #[cfg(test)]
 mod frame_tests {
     /// A `.cfi_*` operand names a register by any of its views (`w29`,
-    /// `b8`). The columns are the ones GNU as 2.47 writes.
+    /// `b8`). The columns are the AArch64 DWARF register numbers.
     #[test]
     fn an_aarch64_register_view_names_the_registers_column() {
         let t = CfiTarget {

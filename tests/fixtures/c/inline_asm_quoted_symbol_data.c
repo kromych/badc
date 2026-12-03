@@ -1,4 +1,4 @@
-/* A double-quoted symbol name in a data directive: GNU as accepts
+/* A double-quoted symbol name in a data directive: the assembler accepts
  * `.quad "name"` wherever the bare spelling is valid, referencing the
  * symbol (not string data). The addressable-record shape: the section
  * collects symbol addresses and is discarded from an executable. */

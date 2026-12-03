@@ -1,5 +1,5 @@
 /* File-scope asm pasting several fragments into one statement, each
- * defining the same GNU as numeric labels (`10:`, `11:`). The labels are
+ * defining the same numeric labels (`10:`, `11:`). The labels are
  * redefinable: every definition is a new instance and a `10b` reference
  * binds to the nearest one backward, including from a nested pushed
  * section. The second fragment routes its table entry through a

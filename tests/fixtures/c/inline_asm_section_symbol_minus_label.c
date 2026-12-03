@@ -1,5 +1,5 @@
 // A data directive in a pushed section subtracting a label of that
-// section from a symbol, `.long sym - 2b`, is what GNU as makes it: a
+// section from a symbol, `.long sym - 2b`, assembles to a
 // PC-relative field whose addend is the field's distance from the label,
 // so the stored value is `sym - 2b` wherever the field sits. A table entry
 // may spell a pointer field `.long %c0 - 2b` four bytes past its label,

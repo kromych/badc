@@ -2718,8 +2718,7 @@ impl<'a> RelocWriter<'a> {
     fn emit_local_asm_symbols(&mut self) -> Result<(), C5Error> {
         let build = self.build;
         // The names a GOT access of the C code reaches, and those an asm
-        // relocation written with a gas operator names, which keep their
-        // own symbols.
+        // relocation operator names, which keep their own symbols.
         let operator = |kind: &crate::c5::asm::AsmRelocKind| kind.names_own_symbol();
         let named = |t: &'a crate::c5::asm::AsmSectionTarget| match t {
             crate::c5::asm::AsmSectionTarget::Symbol(n) => Some(n.as_str()),
@@ -3730,7 +3729,7 @@ impl<'a> RelocWriter<'a> {
         Ok((sym, base + addend + alias_off))
     }
 
-    /// A name a relocation written with a gas operator (`sym@GOTPCREL`,
+    /// A name a relocation written with an operator (`sym@GOTPCREL`,
     /// `sym@PLT`, `sym@TLSGD`, ...) or an aarch64 GOT access references: an
     /// asm label's or an internal-linkage object's own symbol, kept for the
     /// GOT, PLT and TLS relocations, whose slot belongs to the symbol, else
@@ -3811,8 +3810,7 @@ impl<'a> RelocWriter<'a> {
         Ok(())
     }
 
-    /// The type a gas relocation operator names for a field of `width`
-    /// (measured with GNU as 2.46.1).
+    /// The type a relocation operator names for a field of `width`.
     fn asm_op_reloc_type(
         &self,
         op: crate::c5::asm::AsmRelocOp,
@@ -5887,15 +5885,9 @@ fn emit_abs32_ref_reloc(out: &mut Vec<u8>, instr_offset: u64, sym_idx: u64, adde
     write_struct(out, &rela);
 }
 
-/// Rewrite each external-address materialization into the GOT-load form
-/// (paired with the relocs from [`emit_got_ref_relocs`]): the `add` half of
-/// an aarch64 `adrp + add` becomes `ldr`, and an x86_64 rip-relative `lea`
-/// becomes `mov` (opcode 0x8d -> 0x8b, same REX/modrm/disp32).
-/// The operator GNU as spells an AArch64 relocation of an instruction field
-/// with, ahead of the symbol.
+/// The operator written after the symbol of x86-64 relocation `rtype`, as
+/// `@tpoff`; none for an address or a call.
 #[cfg(feature = "listing")]
-/// The operator GNU as spells after the symbol of x86-64 relocation `rtype`,
-/// as `@tpoff`; none for an address or a call.
 fn x86_reloc_suffix(rtype: u32) -> &'static str {
     match rtype {
         R_X86_64_TPOFF32 => "@tpoff",
@@ -5910,6 +5902,8 @@ fn x86_reloc_suffix(rtype: u32) -> &'static str {
     }
 }
 
+/// The operator written ahead of the symbol of an AArch64 relocation of an
+/// instruction field.
 #[cfg(feature = "listing")]
 fn a64_reloc_spec(rtype: u32) -> &'static str {
     match rtype {
@@ -5940,6 +5934,10 @@ fn a64_reloc_spec(rtype: u32) -> &'static str {
     }
 }
 
+/// Rewrite each external-address materialization into the GOT-load form
+/// (paired with the relocs from [`emit_got_ref_relocs`]): the `add` half of
+/// an aarch64 `adrp + add` becomes `ldr`, and an x86_64 rip-relative `lea`
+/// becomes `mov` (opcode 0x8d -> 0x8b, same REX/modrm/disp32).
 fn rewrite_extern_addr_loads_to_got(
     machine: Machine,
     text: &[u8],

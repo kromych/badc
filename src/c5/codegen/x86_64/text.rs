@@ -1,6 +1,6 @@
 //! The text of x86-64 instructions for the assembly listing: AT&T syntax in
-//! LLVM's spelling, which GNU as reads. Immediates and displacements print
-//! in hex; a general-purpose instruction carries its operand-size suffix.
+//! LLVM's spelling. Immediates and displacements print in hex; a
+//! general-purpose instruction carries its operand-size suffix.
 
 use alloc::format;
 use alloc::string::String;

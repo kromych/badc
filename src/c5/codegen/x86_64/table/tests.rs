@@ -162,10 +162,8 @@ fn double_precision_and_ext_moves() {
 #[test]
 fn immediate_reduced_to_operation_width() {
     // An immediate wider than the operation is reduced to the operation
-    // width. Form selection still sees the
-    // value as written, so a short imm8 form is chosen only when the
-    // untruncated value fits it. Every expected encoding below was taken
-    // from the reference assemblers, GNU as and clang.
+    // width. Form selection still sees the value as written, so a short imm8
+    // form is chosen only when the untruncated value fits it.
     let imm = |v: i64| Opnd::Imm(v);
     // mov: no imm8 form, so the imm32/imm16/imm8 field truncates.
     assert_eq!(
@@ -209,9 +207,7 @@ fn immediate_reduced_to_operation_width() {
         [0x81, 0xe9, 0x01, 0xff, 0xff, 0xff]
     );
     // A byte operation reduces to one byte whatever the field carries, shift
-    // counts included. GNU as takes these (warning "shortened to") and the
-    // bytes below are its output; clang's integrated assembler is stricter
-    // and rejects the shift forms.
+    // counts included; clang's integrated assembler rejects the shift forms.
     assert_eq!(enc("shl", &[r(0, 1), imm(0x1234)]), [0xc0, 0xe0, 0x34]);
     assert_eq!(enc("rol", &[r(0, 1), imm(0x1ff)]), [0xc0, 0xc0, 0xff]);
     assert_eq!(enc("add", &[r(0, 1), imm(0x1234)]), [0x04, 0x34]);
@@ -220,7 +216,7 @@ fn immediate_reduced_to_operation_width() {
 #[test]
 fn immediate_narrower_than_operation_is_rejected() {
     // A field narrower than the operation still has to hold the value as
-    // written; both reference assemblers reject these rather than truncate.
+    // written, so these are rejected rather than truncated.
     let m = |n: &str| Mnem::from_name(n).unwrap();
     // add r64, imm32 (sign-extended): no imm64 form to fall back on.
     assert!(encode(m("add"), None, &[r(0, 8), Opnd::Imm(0x1_ffff_ffff)]).is_err());
@@ -488,8 +484,7 @@ fn widened_catalog_encodings() {
 }
 
 // ------------------------------------------------------------------
-// `.code16` / `.code32`. Every expectation below is the byte string GNU as
-// 2.46.1 produces for the same AT&T source under the same `.code` directive.
+// `.code16` / `.code32`.
 // ------------------------------------------------------------------
 
 fn enc_in(mode: Mode, addr: u8, mnem: &str, w: Option<u8>, ops: &[Opnd]) -> Vec<u8> {
@@ -1203,14 +1198,13 @@ mod differential {
             && prefixes(&got.bytes) == prefixes(&intent.bytes)
     }
 
-    /// Forms whose register-register operand order the reference toolchains
-    /// assign differently. badc puts the data register in ModRM.rm and the
-    /// MSR index in ModRM.reg for both directions of the user MSR pair, as
-    /// the immediate forms do; GNU as agrees, and LLVM exchanges the two for
-    /// `urdmsr` alone. A case for such a form agrees
-    /// when the reference decodes the same instruction with its two
-    /// operands exchanged; the tally counts it apart, so the divergence
-    /// stays visible without turning the run red.
+    /// Forms whose register-register operand order LLVM assigns differently.
+    /// badc puts the data register in ModRM.rm and the MSR index in ModRM.reg
+    /// for both directions of the user MSR pair, as the immediate forms do;
+    /// LLVM exchanges the two for `urdmsr` alone. A case for such a form
+    /// agrees when the reference decodes the same instruction with its two
+    /// operands exchanged; the tally counts it apart, so the divergence stays
+    /// visible without turning the run red.
     const OPERAND_ORDER_DIVERGENT: &[&str] = &["urdmsr"];
 
     fn agrees_with_operands_exchanged(got: &Decoded, intent: &Decoded) -> bool {
@@ -1489,10 +1483,9 @@ mod differential {
         Ok(out)
     }
 
-    /// Every cataloged form, written in Intel syntax as GNU as reads it,
-    /// assembles to the bytes the table encodes it to: the Intel front
-    /// restates each operand shape and size in the AT&T syntax the
-    /// assembler reads.
+    /// Every cataloged form, written in Intel syntax, assembles to the bytes
+    /// the table encodes it to: the Intel front restates each operand shape
+    /// and size in the AT&T syntax the assembler reads.
     #[test]
     fn intel_syntax_assembles_every_form_as_the_table_encodes_it() {
         let (mut agree, mut differ) = (0usize, Vec::new());

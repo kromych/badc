@@ -34,7 +34,7 @@ def r_symsize(t):
 
 
 def r_typeform(t):
-    # `.type X STT_FUNC` (space-separated, no @) -> gas comma/@ form
+    # `.type X STT_FUNC` (space-separated, no @) -> comma/@ form
     return re.sub(r"\.type\s+([\w.$]+)\s+STT_(\w+)", r".type \1,@\2", t)
 
 

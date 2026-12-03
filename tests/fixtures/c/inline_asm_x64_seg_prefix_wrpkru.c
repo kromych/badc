@@ -3,7 +3,7 @@
 //
 // A segment override prefixes the instruction it applies to, the same
 // statement shape as `lock` / `rep`. Only `cs`, `ds`, `fs` and `gs` are
-// spellable: 64-bit mode ignores `es` and `ss`, and GNU as rejects both.
+// spellable: 64-bit mode ignores `es` and `ss`, so both are rejected.
 //
 // `wrpkru` faults unless the OS enabled protection keys, so it is only
 // compiled here, never executed. Everything the fixture runs is a

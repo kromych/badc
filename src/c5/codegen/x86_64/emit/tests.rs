@@ -1833,7 +1833,7 @@ mod code_mode_tests {
     /// A label difference is an absolute value in an immediate and in a
     /// memory displacement. The field is fixed when the instruction is
     /// assembled, so a backward difference takes the narrow field and a
-    /// forward one keeps the wide one. Bytes from GNU as 2.46.1.
+    /// forward one keeps the wide one.
     #[test]
     fn file_scope_x86_label_difference_operand_assembles() {
         let (bytes, relocs) = assemble_relocs(
@@ -1955,8 +1955,7 @@ mod code_mode_tests {
     /// chain ends at and the binding of the name written: a local alias of a
     /// global resolves in place, a global or weak one keeps its relocation at
     /// the long form's width, against its own name. A data field keeps the
-    /// name written. Bytes from GNU as 2.46.1; the relocation targets are
-    /// GNU as 2.47's and clang's.
+    /// name written.
     #[test]
     fn file_scope_x86_branch_binds_as_the_alias_name_does() {
         let (bytes, relocs) = assemble_relocs(
@@ -2009,8 +2008,7 @@ mod code_mode_tests {
     /// reference to it, and a reference the link may rebind cannot reduce to a
     /// location of this unit. So where the chain ends at a name the link does
     /// not bind, a rebindable alias keeps its own relocation rather than the
-    /// chain end, and a local one resolves in place. Relocations from GNU as
-    /// 2.46.1 for the same source.
+    /// chain end, and a local one resolves in place.
     #[test]
     fn a_rebindable_alias_of_a_local_target_keeps_its_relocation() {
         let (_, relocs) = assemble_relocs(
@@ -2039,8 +2037,8 @@ mod code_mode_tests {
     }
 
     /// `.org` reads its target against the final layout, so operator order
-    /// does not decide whether the target reduces. GNU as 2.46.1 accepts
-    /// every spelling with the same padding.
+    /// does not decide whether the target reduces: every spelling is
+    /// accepted with the same padding.
     #[test]
     fn file_scope_x86_org_target_folds_regardless_of_association() {
         for expr in [". + 662b-661b", ". + (662b-661b)", ". + 662b - 661b"] {
@@ -2121,7 +2119,7 @@ mod code_mode_tests {
             assert_eq!(assemble(src), want, "{src}");
         }
         // Pairs the encoding has no room for, and a suffix contradicting the
-        // source register: GNU as rejects each.
+        // source register: each is rejected.
         for src in [
             "crc32 %rax, %edi\n",
             "crc32 %eax, %rdi\n",
@@ -2270,8 +2268,8 @@ mod code_mode_tests {
                 "{vex} vpdpbusd %xmm3, %xmm2, %xmm1\n",
                 &[0xc4, 0xe2, 0x69, 0x50, 0xcb][..],
             ),
-            // `movd` with a 64-bit register is `movq`, as GNU as reads it,
-            // and the MMX forms take no SIMD prefix.
+            // `movd` with a 64-bit register is `movq`, and the MMX forms take
+            // no SIMD prefix.
             ("movd %rax, %xmm0\n", &[0x66, 0x48, 0x0f, 0x6e, 0xc0][..]),
             ("movd %xmm9, %r10\n", &[0x66, 0x4d, 0x0f, 0x7e, 0xca][..]),
             ("movd %eax, %mm1\n", &[0x0f, 0x6e, 0xc8][..]),
@@ -2292,8 +2290,8 @@ mod code_mode_tests {
 
     /// An AT&T size suffix states the width of the registers in the
     /// instruction's general-register slots: one that none of them has is
-    /// refused, as GNU as and clang refuse it, while a fixed register slot
-    /// (the `%cl` count, the `%dx` port) is not sized by it. Bytes from clang.
+    /// refused, while a fixed register slot (the `%cl` count, the `%dx` port)
+    /// is not sized by it. Bytes from clang.
     #[test]
     fn a_size_suffix_names_the_registers_width() {
         for (src, want) in [
@@ -2340,8 +2338,8 @@ mod code_mode_tests {
 
     /// The mode also selects the no-op forms alignment padding takes: a
     /// 32-bit no-op decodes to a shorter instruction under 16-bit addressing,
-    /// leaving its tail bytes to run as whatever they decode to. GNU as bytes
-    /// for the same source: a 7-byte gap in each mode.
+    /// leaving its tail bytes to run as whatever they decode to. A 7-byte gap
+    /// in each mode.
     #[test]
     fn code_directives_select_the_alignment_nops() {
         assert_eq!(
@@ -2554,8 +2552,7 @@ mod code_mode_tests {
     /// A near `jmp` / `call` through an absolute address: AT&T's `*` marks
     /// the operand as the memory holding the target, so a bare address after
     /// it is a displacement-only memory reference rather than the branch
-    /// target itself. Long mode addresses it with a base-less SIB. Bytes
-    /// measured with GNU as 2.46.1 and llvm-mc 21 for the same source:
+    /// target itself. Long mode addresses it with a base-less SIB:
     /// `jmp *0x1234` is `ff 24 25 34 12 00 00`, `call *0x1234`
     /// `ff 14 25 34 12 00 00`, and `jmp *sym` the same with a signed 32-bit
     /// relocation in the displacement.
@@ -2751,10 +2748,9 @@ mod code_mode_tests {
 
     /// Undefined-opcode and descriptor-table forms. A 64-bit `lsl` / `lar`
     /// destination takes the SDM's `REX.W + 0F 02 /r` / `REX.W + 0F 03 /r`
-    /// row; GNU as encodes it as the 32-bit form instead (`0f 03 c0`,
-    /// `45 0f 03 ec`, `0f 03 03`, `0f 02 c0` for the four below), which
-    /// zero-extends to the same value. `ud2a` / `ud2b` are its spellings of
-    /// `ud2` / `ud1`, and both `ud0` and `ud1` have an operandless form.
+    /// row; the 32-bit form (`0f 03 c0`, `45 0f 03 ec`, `0f 03 03`, `0f 02 c0`
+    /// for the four below) zero-extends to the same value. `ud2a` / `ud2b`
+    /// spell `ud2` / `ud1`, and both `ud0` and `ud1` have an operandless form.
     #[test]
     fn undefined_opcode_and_descriptor_forms() {
         for (src, want) in [
@@ -2907,7 +2903,7 @@ mod code_mode_tests {
     }
 
     /// A character constant is an expression leaf wherever a number is, with
-    /// the C escapes plus GNU as's octal and hex forms.
+    /// the C escapes plus the assembler's octal and hex forms.
     #[test]
     fn character_constants_assemble() {
         for (src, want) in [
@@ -3205,7 +3201,7 @@ mod code_mode_tests {
     /// A label outside a branch is an operand like any other: `Nf(%%rip)` is
     /// the label's address, `$Nf` its address as an immediate, and a bare `Nf`
     /// the absolute address the boot stubs patch through. The whole stream's
-    /// bytes and relocations, measured with GNU as 2.46.1.
+    /// bytes and relocations are checked.
     #[test]
     fn label_operands_assemble() {
         let (bytes, relocs) = assemble_relocs(concat!(
@@ -3571,9 +3567,7 @@ mod code_mode_tests {
     /// `66` prefix; a 64-bit register operand takes the REX.W row the SDM
     /// gives both directions, and a memory operand is `m16` in either row and
     /// takes neither prefix. Neither row has a byte operand, and an AT&T size
-    /// suffix names the operand as written. Bytes measured with GNU as 2.46.1
-    /// and clang 22 for the same source, the REX.W ones being clang's, which
-    /// GNU as drops.
+    /// suffix names the operand as written.
     #[test]
     fn segment_register_move_operand_widths() {
         #[rustfmt::skip]
@@ -3618,7 +3612,7 @@ mod code_mode_tests {
         }
         // Neither row has a byte operand, and the size suffix names the
         // operand as written: the register's own width, or the memory form's
-        // 16 bits. GNU as rejects all of these.
+        // 16 bits, so all of these are rejected.
         for src in [
             "mov %ds, %al\n",
             "mov %al, %ds\n",
@@ -3672,7 +3666,7 @@ mod code_mode_tests {
             assert_eq!(assemble(src), *want, "{src}");
         }
         // Only the mode's own row width is spelled, in either direction, and
-        // no row takes memory. GNU as and clang reject all of these.
+        // no row takes memory, so all of these are rejected.
         for src in [
             "mov %cr0, %al\n",
             "mov %cr0, %ax\n",

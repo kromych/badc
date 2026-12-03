@@ -1,9 +1,9 @@
-/* GNU as replacement-section and callee-save inline-asm forms on x86-64.
+/* Replacement-section and callee-save inline-asm forms on x86-64.
  *
  *  - A callee-save wrapper whose label is written with no whitespace before
  *    the first instruction (`name:push %rcx`) and is followed by a
  *    multi-instruction push/call/pop/ret body in a named executable section.
- *    GNU as terminates the label at the colon; the body is a sequence of
+ *    The label ends at the colon; the body is a sequence of
  *    instructions, not one, and the wrapper preserves the pushed registers
  *    across the forwarded call.
  *

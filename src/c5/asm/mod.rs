@@ -1,4 +1,4 @@
-//! The target-neutral assembler. GNU as source -- a `.s` unit, a
+//! The target-neutral assembler. Assembler source -- a `.s` unit, a
 //! file-scope `asm` block, or an extended inline-asm template -- is
 //! preprocessed here, parsed into section items, laid out, and
 //! materialized into section bytes plus relocations. The per-target

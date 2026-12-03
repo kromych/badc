@@ -8192,7 +8192,7 @@ fn code_seg_and_alloc_text_place_functions_in_code_sections() {
     }
 }
 
-/// GNU as's `.seh_*` directives in a `.s` unit give its function a PE
+/// The `.seh_*` directives in a `.s` unit give its function a PE
 /// unwind row, on x64 and arm64, so an exception raised past the
 /// function's frame reaches a handler beyond it; the `.def` / `.scl` /
 /// `.type` / `.endef` block gcc writes for the symbol is accepted.
@@ -21548,8 +21548,7 @@ fn aarch64_low12_references_sharing_one_adrp_are_all_patched() {
     // serving several in-page references at -O2. Assembling and linking
     // the sequence through the driver must patch every in-page site.
     //
-    // The instruction forms are GNU ld 2.46.1's for the same two objects
-    // from GNU as 2.46.1, whose `.o` bytes badc's assembler reproduces.
+    // The instruction forms are GNU ld 2.46.1's for the same two sources.
     // Each field is checked against `gdata`'s own in-page offset, so a
     // site left unpatched fails whatever the data layout is.
     let dir = tempdir("a64-shared-adrp");
@@ -23226,8 +23225,8 @@ fn gc_sections_drops_unreachable_named_sections() {
 }
 
 // AArch64 input-section alignment and the MOVW group relocations.
-// Every golden here was measured against GNU as 2.46.1 + GNU ld
-// 2.46.1 on linux-aarch64; the cross-target links run on any host.
+// Every golden here was measured against GNU ld 2.46.1 on
+// linux-aarch64; the cross-target links run on any host.
 mod aarch64_link {
     use super::{badc, run, tempdir};
     use std::path::{Path, PathBuf};

@@ -148,9 +148,9 @@ fn a_mach_o_asm_name_loses_one_underscore_or_is_raw() {
 
 #[test]
 fn a_reentered_section_keeps_its_identity_or_is_refused() {
-    // gas 2.46.1: a section is its name, group and linked-to section; a
-    // second directive without flags keeps the first one's attributes, one
-    // that writes others is refused unless the name is special.
+    // A section is its name, group and linked-to section; a second directive
+    // without flags keeps the first one's attributes, one that writes others
+    // is refused unless the name is special.
     let blocks = |text: &str| {
         extract_asm_sections(text, false).map(|e| {
             let AsmExtract { blocks, .. } = e.expect("sections");
@@ -306,7 +306,7 @@ fn att_syntax_is_the_syntax_read() {
     assert!(parse(text, false).is_err());
 }
 
-/// `.zero` is `.skip` under another name (gas, "Zero"): it takes the fill
+/// `.zero` is `.skip` under another name: it takes the fill
 /// operand `.skip` takes. The bytes are the ones clang lays down for a
 /// vector constant of one repeated byte.
 #[test]
@@ -329,11 +329,10 @@ fn zero_takes_the_fill_operand_skip_takes() {
     );
 }
 
-/// A constant expression is computed in 64 bits and wraps, as gas and
-/// clang's assembler compute it: each value below is the 8 bytes both lay
-/// down for a `.quad` of the expression. The negation of 2^63, the bit
-/// pattern its literal already holds, was refused as an overflow, and so
-/// was every sum and product past the signed range.
+/// A constant expression is computed in 64 bits and wraps: each value
+/// below is the 8 bytes a `.quad` of the expression lays down. The negation
+/// of 2^63, the bit pattern its literal already holds, was refused as an
+/// overflow, and so was every sum and product past the signed range.
 #[test]
 fn a_constant_expression_wraps_at_64_bits() {
     for (text, want) in [
@@ -380,7 +379,7 @@ fn align_fill_and_max_skip() {
     // `.balign`/`.p2align`/`.align` fill: an executable section defaults to
     // the target NOP, a data section to zero, and an explicit fill byte
     // other than the one-byte NOP wins for either. A max skip drops the
-    // alignment when the gap is larger. Matches GNU as byte-for-byte.
+    // alignment when the gap is larger.
     let mat = |text: &str, aarch64: bool| -> alloc::vec::Vec<u8> {
         let AsmExtract { blocks, .. } = extract_asm_sections(text, aarch64).unwrap().unwrap();
         let mut sink = AsmSectionSink::default();
@@ -434,7 +433,7 @@ fn a64_exec_align_fill_assembles() {
     // An AArch64 code-section alignment gap splits into the gap's
     // sub-word remainder as zeros, then whole NOPs. The split is by the
     // gap, not by the offset, so a `.balign 2` over one byte writes one
-    // zero. Each row is `(gap, zeros, nops)` read off `as` 2.46.
+    // zero. Each row is `(gap, zeros, nops)`.
     for &(gap, zeros, nops) in &[
         (0usize, 0usize, 0usize),
         (1, 1, 0),
@@ -508,11 +507,9 @@ fn an_alignment_of_one_leaves_the_mapping_state_alone() {
     );
 }
 
-/// GNU as 2.46 output for an x86-64 executable-section alignment gap
-/// of 1..=24 bytes: the fill after a data directive and the fill after
-/// an instruction, as `(gap, data_fill, insn_fill)`. Measured by
-/// assembling `.fill n, 1, 0xcc` / `n` one-byte NOPs followed by
-/// `.balign 64` and reading back the padding.
+/// The fill of an x86-64 executable-section alignment gap of 1..=24
+/// bytes after a data directive and after an instruction, as
+/// `(gap, data_fill, insn_fill)`.
 const ALIGN_FILL: &[(usize, &[u8], &[u8])] = &[
     (1, &[0x90], &[0x90]),
     (2, &[0x90, 0x90], &[0x66, 0x90]),
@@ -663,7 +660,7 @@ const ALIGN_FILL: &[(usize, &[u8], &[u8])] = &[
     ),
 ];
 
-/// GNU as output for an 88-byte x86-64 alignment gap after an instruction:
+/// The fill of an 88-byte x86-64 alignment gap after an instruction:
 /// the first gap over seven maximal NOPs, so the first one jumped over.
 const ALIGN_FILL_88: &[u8] = &[
     0xeb, 0x56, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x66, 0x2e, 0x0f, 0x1f,
@@ -674,9 +671,9 @@ const ALIGN_FILL_88: &[u8] = &[
     0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-/// The jump GNU as opens a wide x86-64 alignment gap with, as `(gap, jump)`:
-/// the `rel8` form up to the last displacement it reaches, the `rel32` form
-/// past it. Measured the same way as [`ALIGN_FILL`].
+/// The jump that opens a wide x86-64 alignment gap, as `(gap, jump)`: the
+/// `rel8` form up to the last displacement it reaches, the `rel32` form past
+/// it.
 const ALIGN_JUMP: &[(usize, &[u8])] = &[
     (88, &[0xeb, 0x56]),
     (89, &[0xeb, 0x57]),
@@ -685,10 +682,10 @@ const ALIGN_JUMP: &[(usize, &[u8])] = &[
     (260, &[0xe9, 0xff, 0x00, 0x00, 0x00]),
 ];
 
-/// GNU as output for a `.code16` executable-section alignment gap of 1..=16
-/// bytes, in the same columns as [`ALIGN_FILL`] and measured the same
-/// way. The 16-bit no-op forms run to five bytes and only two maximal ones
-/// are laid before the padding is jumped over, so the jump appears at 15.
+/// The fill of a `.code16` executable-section alignment gap of 1..=16
+/// bytes, in the same columns as [`ALIGN_FILL`]. The 16-bit no-op forms run
+/// to five bytes and only two maximal ones are laid before the padding is
+/// jumped over, so the jump appears at 15.
 const ALIGN_FILL_16: &[(usize, &[u8], &[u8])] = &[
     (1, &[0x90], &[0x90]),
     (2, &[0x90, 0x90], &[0x89, 0xf6]),
@@ -747,7 +744,7 @@ const ALIGN_FILL_16: &[(usize, &[u8], &[u8])] = &[
     ),
 ];
 
-/// The jump GNU as opens a wide `.code16` alignment gap with. Past the `rel8`
+/// The jump that opens a wide `.code16` alignment gap. Past the `rel8`
 /// range the 32-bit displacement takes the operand-size prefix, so the jump
 /// is six bytes rather than five.
 const ALIGN_JUMP_16: &[(usize, &[u8])] = &[
@@ -769,7 +766,7 @@ fn code16_exec_align_fill_assembles() {
             assert_eq!(
                 fill(gap, after_insn),
                 want,
-                "gap {gap}, after_insn {after_insn}: fill differs from GNU as"
+                "gap {gap}, after_insn {after_insn}: fill differs from the expected bytes"
             );
         }
     }
@@ -779,7 +776,7 @@ fn code16_exec_align_fill_assembles() {
         assert_eq!(
             &got[..jump.len()],
             jump,
-            "gap {gap}: jump differs from GNU as"
+            "gap {gap}: jump differs from the expected bytes"
         );
     }
     // The widest gap the 16-bit NOP count still covers takes no jump.
@@ -804,7 +801,7 @@ fn x86_exec_align_fill_jumps_over_a_wide_gap() {
         assert_eq!(
             &got[..jump.len()],
             jump,
-            "gap {gap}: jump differs from GNU as"
+            "gap {gap}: jump differs from the expected bytes"
         );
         // The jump's displacement reaches the byte past the padding.
         let disp = match jump.len() {
@@ -828,7 +825,7 @@ fn x86_exec_align_fill_assembles() {
             push_x86_exec_align_fill(&mut got, gap, after_insn, AlignNops::X86);
             assert_eq!(
                 got, want,
-                "gap {gap}, after_insn {after_insn}: fill differs from GNU as"
+                "gap {gap}, after_insn {after_insn}: fill differs from the expected bytes"
             );
         }
     }
@@ -981,9 +978,8 @@ fn operand_reloc_subtracts_a_location() {
 #[test]
 fn shift_right_is_logical() {
     // `>>` is a logical shift of the 64-bit value, so it never replicates
-    // the sign bit. Verified against `as` (`.quad` of each expression): the
-    // bit-mask expression below reduces to 1, not -1, which is what makes it
-    // a valid AArch64 logical immediate.
+    // the sign bit: the bit-mask expression below reduces to 1, not -1,
+    // which is what makes it a valid AArch64 logical immediate.
     assert_eq!(eval_const_expr("~0 >> 63"), Some(1));
     assert_eq!(eval_const_expr("-8 >> 1"), Some(0x7fff_ffff_ffff_fffc));
     assert_eq!(eval_const_expr("1 << 63 >> 60"), Some(8));
@@ -995,10 +991,9 @@ fn shift_right_is_logical() {
 
 #[test]
 fn octa_and_cfi_assemble() {
-    // GNU as reference (x86-64 `as`, section `.probe,"a"`). `.octa` takes a
-    // 16-byte little-endian field: a literal too wide for 64 bits keeps its
-    // full value, a narrower expression sign-extends. `.cfi_*` deposits no
-    // bytes.
+    // `.octa` takes a 16-byte little-endian field: a literal too wide for 64
+    // bits keeps its full value, a narrower expression sign-extends. `.cfi_*`
+    // deposits no bytes.
     let text = ".pushsection .probe,\"a\"\n\
                 .cfi_sections .debug_frame\n\
                 .octa 0x000102030405060708090a0b0c0d0e0f\n\
@@ -1030,7 +1025,7 @@ fn octa_and_cfi_assemble() {
 
 #[test]
 fn location_valued_expressions_assemble() {
-    // GNU as reference (x86-64 `as`, one section `.probe,"a"`):
+    // x86-64, one section `.probe,"a"`:
     //   a: .long 8
     //   b: .long b - a          -> 4 (constant)
     //   .long a - b             -> -4
@@ -1416,9 +1411,8 @@ fn word_directive_width_is_target_dependent() {
 #[test]
 fn section_label_difference_bytes() {
     // Distances between two template labels are constants sized to the
-    // field, forward or backward, byte-verified against GNU as (a 4-byte
-    // instruction between the labels: `.byte 2b - 1b` is 0x04, `1b - 2b`
-    // is 0xFC).
+    // field, forward or backward (a 4-byte instruction between the labels:
+    // `.byte 2b - 1b` is 0x04, `1b - 2b` is 0xFC).
     let text = "1: nop\n2: nop\n.pushsection .x,\"a\"\n\
                 .byte 2b - 1b\n.short 2b - 1b\n.long 2b - 1b\n.byte 1b - 2b\n\
                 .popsection\n";
@@ -1886,8 +1880,8 @@ fn section_labels_become_offsets() {
 fn section_type_and_size_set_symbol_attributes() {
     // The static-call trampoline shape: `.type name, @function` sets the
     // label's ELF type, `.size name, . - name` its byte extent (the
-    // distance from the label to the directive). gas emits STT_FUNC with
-    // st_size = 8 for this body.
+    // distance from the label to the directive): STT_FUNC with st_size = 8
+    // for this body.
     let text = ".pushsection .static_call.text, \"ax\"\n\
                 .globl tramp\n\
                 tramp:\n\
@@ -2201,8 +2195,8 @@ fn asm_macro_malformed_forms_are_rejected() {
 #[test]
 fn asm_macro_spaced_qualifiers_bind() {
     // A formal's `=` / `:` separator is its own token, so whitespace may
-    // border either. Verified against `as`: `m1 x5` binds
-    // `a`, `m2` takes the default x7 and `m2 x9` overrides it.
+    // border either: `m1 x5` binds `a`, `m2` takes the default x7 and `m2 x9`
+    // overrides it.
     let none = |_: &str| None;
     let text = ".macro m1, a : req\nadd x0, x0, \\a\n.endm\n\
                 .macro m2, b = x7\nadd x1, x1, \\b\n.endm\n\
@@ -2223,9 +2217,9 @@ fn asm_macro_spaced_qualifiers_bind() {
 
 /// `.ifdef` answers against the names defined so far, so the guard that
 /// keeps one datum per variable across macro expansions sees the label
-/// the first expansion placed. Measured against `as`: only the first
-/// expansion emits the body, a definition further down the stream does
-/// not count, and a declaration or a dead branch defines nothing.
+/// the first expansion placed: only the first expansion emits the body, a
+/// definition further down the stream does not count, and a declaration or
+/// a dead branch defines nothing.
 #[test]
 fn asm_ifdef_sees_definitions() {
     let none = |_: &str| None;
@@ -2274,8 +2268,8 @@ fn asm_ifdef_sees_definitions() {
 fn altmacro_percent_arguments_evaluate() {
     // Under `.altmacro` a `%`-led argument is evaluated at the invocation
     // and bound as its decimal value, which drives a recursive macro over a
-    // register range; assembled with `as`, the body below emits
-    // `add x0, x0, #0` through `#7` in order.
+    // register range: the body below emits `add x0, x0, #0` through `#7` in
+    // order.
     let none = |_: &str| None;
     let text = ".macro __for from:req, to:req\n\
                 .if (\\from) == (\\to)\n\
@@ -2360,10 +2354,9 @@ fn rept(text: &str) -> Result<alloc::string::String, alloc::string::String> {
 }
 
 /// The repeat directive is `.rept` or `.rep`, and `.irpc` iterates the
-/// characters of an operand. Bytes measured with GNU as
-/// 2.46.1: `.rep 3 / .byte 0xaa / .endr` deposits `aa aa aa`;
-/// `.irpc l, 0123 / .byte \l / .endr` deposits `00 01 02 03`; an empty
-/// `.irpc` operand still expands the body once.
+/// characters of an operand: `.rep 3 / .byte 0xaa / .endr` deposits
+/// `aa aa aa`; `.irpc l, 0123 / .byte \l / .endr` deposits `00 01 02 03`;
+/// an empty `.irpc` operand still expands the body once.
 #[test]
 fn rep_and_irpc_assemble() {
     assert_eq!(
@@ -2819,9 +2812,8 @@ fn sink_labels_span_templates_and_unwind() {
 /// `.popsection` restores the `.previous` slot saved at the matching
 /// `.pushsection`, so a push/pop pair leaves a later `.previous` where the
 /// `.section` before the pair put it: a macro expanded between a `.section`
-/// and its `.previous` may push and pop sections of its own. Every binding
-/// is GNU as 2.46.1's for the same source, including the `.previous` with
-/// no change to return to, which it ignores.
+/// and its `.previous` may push and pop sections of its own. A `.previous`
+/// with no change to return to is ignored.
 #[test]
 fn popsection_restores_the_previous_slot_the_push_saved() {
     let text = "first:\n.previous\nstill:\n.section .a,\"a\"\ninit:\n.pushsection .b,\"a\"\n\

@@ -1,7 +1,7 @@
 /* File-scope aarch64 asm function: numeric-label branches (26-bit, 19-bit
  * conditional, 14-bit test-bit), an `adr` and a literal `ldr` to a
  * same-section constant, and a `bl` out to C -- all resolved through the
- * section relocation path GNU as would fold or emit. */
+ * section relocation path, folded or emitted as a relocation. */
 
 unsigned long bump_calls;
 

@@ -5221,7 +5221,7 @@ fn q_constraint_acquire_release_aarch64() {
 
 /// The AArch64 `m` constraint: `%N` is the memory reference `[xN]` through
 /// the register holding the object's address, both in a plain template and
-/// in one the GNU-as directive pass substitutes. Each word is verified
+/// in one the assembler directive pass substitutes. Each word is verified
 /// against `clang -target aarch64-linux-gnu`.
 #[test]
 fn m_constraint_substitutes_as_a_memory_reference_aarch64() {
@@ -7811,7 +7811,7 @@ fn local_label_jump_inline_asm_x64() {
     use crate::{NativeOptions, Target, emit_native_with_options};
     // Numeric local labels resolve within the block: `Nb` branches backward to
     // the nearest prior `N:`, `Nf` forward to the next. An in-reach target
-    // settles the branch on the rel8 form (checked against GNU as 2.46.1).
+    // settles the branch on the rel8 form.
     // The windows below are self-relative, so they hold regardless of
     // the block's position.
     let program = super::compile_str_bare(
@@ -9480,9 +9480,8 @@ fn alias_defined_object_referenced_from_asm_binds_to_its_definition() {
 }
 
 /// An assembly-time assignment to a name defines an `SHN_ABS` symbol, and
-/// a `.size` naming a `.set` alias states the alias's own extent (checked
-/// against GNU as 2.46.1). A name carrying the local-label prefix stays out
-/// of the table.
+/// a `.size` naming a `.set` alias states the alias's own extent. A name
+/// carrying the local-label prefix stays out of the table.
 #[test]
 fn an_assembly_time_assignment_defines_an_absolute_symbol() {
     use crate::c5::object::elf_abi::SHN_ABS;
@@ -9550,9 +9549,9 @@ fn file_scope_export_records_take_the_expected_shape() {
         int ns_sym; \
         asm(\".section \\\".export_symbol\\\",\\\"a\\\" ; __export_symbol_plain_sym: ; .asciz \\\"\\\" ; .ascii \\\"\\\" \\\"\\\\0\\\" ; .balign 8 ; .quad plain_sym ; .previous\"); \
         asm(\".section \\\".export_symbol\\\",\\\"a\\\" ; __export_symbol_ns_sym: ; .asciz \\\"GPL\\\" ; .ascii \\\"module:\\\" \\\"m_one,m_two\\\" \\\"\\\\0\\\" ; .balign 8 ; .quad ns_sym ; .previous\");";
-    // GNU as 2.44 layout for the same input: record 0 holds two empty
-    // strings and its pointer slot at +8; record 1 starts at +16 with
-    // "GPL\0", the concatenated namespace, padding, and its slot at +40.
+    // Record 0 holds two empty strings and its pointer slot at +8; record 1
+    // starts at +16 with "GPL\0", the concatenated namespace, padding, and
+    // its slot at +40.
     let mut want = [0u8; 48];
     want[16..20].copy_from_slice(b"GPL\0");
     want[20..39].copy_from_slice(b"module:m_one,m_two\0");
@@ -9571,7 +9570,10 @@ fn file_scope_export_records_take_the_expected_shape() {
         let obj = crate::emit_native_with_options(&program, target, opts)
             .unwrap_or_else(|e| panic!("emit ({target:?}): {e}"));
         let sec = elf64_section(&obj, ".export_symbol").expect("export section");
-        assert_eq!(sec, want, "{target:?}: record bytes diverge from gas");
+        assert_eq!(
+            sec, want,
+            "{target:?}: record bytes differ from the expected layout"
+        );
         let (flags, addralign, sec_idx) =
             elf64_shdr_flags_align(&obj, ".export_symbol").expect("export header");
         assert_eq!(flags, 2, "{target:?}: section flags are not SHF_ALLOC");
@@ -9680,8 +9682,7 @@ fn block_scope_static_shadowing_an_extern_binds_locally() {
 /// stream the arch backend encodes and reaches the unit's declarations. A
 /// constant binds the name `SHN_ABS`, an assignment to another name takes
 /// that name's definition, and an assignment to a name the unit does not
-/// define emits no symbol. The entries are GNU as 2.46.1's for the same
-/// statements.
+/// define emits no symbol.
 #[test]
 fn code_level_assignment_defines_a_unit_symbol() {
     use crate::c5::object::elf_abi::SHN_ABS;
@@ -15726,8 +15727,7 @@ fn a64_asm_template_ending_in_data_pads_only_ahead_of_an_instruction() {
     // at the end of a data run. A naked function's body is its
     // inline asm, so a template ending in a data directive is the last
     // content of the section and takes no padding; an ordinary function's
-    // epilogue follows, and the padding is the gap ahead of it. Every
-    // expectation was read off `as` (binutils 2.46.1) for the same input.
+    // epilogue follows, and the padding is the gap ahead of it.
     const NAKED: &str = "__attribute__((naked)) void f(void) { __asm__(\".byte 9\"); }\n";
     const NAKED_TWO: &str = "__attribute__((naked)) void f(void) \
          { __asm__(\".byte 9\"); __asm__(\".byte 8\"); }\n";
@@ -15783,8 +15783,8 @@ fn a64_asm_template_ending_in_data_pads_only_ahead_of_an_instruction() {
     );
     assert_eq!(clobber.len() % 4, 0, "the body ends on an instruction");
     // The mapping state spans the section, so the next function's entry pays
-    // the padding its predecessor's data tail left owing. GNU as gives the
-    // same layout, `g` at 1 and its first instruction at 4.
+    // the padding its predecessor's data tail left owing: `g` is at 1 and
+    // its first instruction at 4.
     const TWO_NAKED: &str = "__attribute__((naked)) void f(void) \
          { __asm__(\".byte 9\"); }\n\
          __attribute__((naked)) void g(void) { __asm__(\"nop\"); }\n";

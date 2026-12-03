@@ -599,7 +599,7 @@ impl AsmOperands<'_> {
         self.asm.operands.get(idx as usize).map(|o| o.constraint)
     }
 
-    /// The GNU-as macro pass substitutes each operand reference with its
+    /// The assembler macro pass substitutes each operand reference with its
     /// register name -- the register the capture and write-back use.
     fn macro_subst(&self, tok: &str) -> Option<alloc::string::String> {
         use super::super::ir::AsmConstraint;
@@ -1559,7 +1559,7 @@ fn emit_bound_loads(
 /// The template text after the passes that run before the operands are
 /// substituted: comments stripped, and `%=` expanded once so the code text
 /// and any `.pushsection` content share one instance number. The `.if`
-/// conditionals are the GNU-as pass's, which values them once the operands
+/// conditionals are the macro pass's, which values them once the operands
 /// are registers and the template's `.equ` symbols are defined.
 fn template_text(
     asm: &super::super::ir::AsmBlock,
@@ -2483,7 +2483,7 @@ fn lower_inline_asm(
     let bound = super::frame::asm_binds_directly(func, asm, args, frame.fixed_regs)
         .then(|| bind_operands(asm, args, func, alloc, frame, &outs))
         .transpose()?;
-    // The GNU-as macro pass substitutes each reference with its register.
+    // The assembler macro pass substitutes each reference with its register.
     let ops = AsmOperands {
         asm,
         args,

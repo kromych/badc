@@ -958,7 +958,7 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         // Segment overrides lead the instruction they apply to, the same
         // shape as `lock` / `rep`. The name is a register only in an operand
         // position, which this table is never consulted for. `es` and `ss`
-        // are omitted: 64-bit mode ignores them and GNU as rejects both.
+        // are omitted: 64-bit mode ignores them, so both are rejected.
         "cs" => Mnemonic::Prefix(0x2E),
         "ds" => Mnemonic::Prefix(0x3E),
         "fs" => Mnemonic::Prefix(0x64),
@@ -1049,7 +1049,7 @@ pub(crate) fn splice_rex(code: &mut Vec<u8>, at: usize, rex: u8) -> Result<(), S
     Ok(())
 }
 
-/// The compare and imm8 predicate gas's `cmp<predicate>{ss,sd,ps,pd}`
+/// The compare and imm8 predicate a `cmp<predicate>{ss,sd,ps,pd}` mnemonic
 /// spells (Intel SDM, CMPPS).
 fn sse_cmp_predicate(name: &str) -> Option<(&'static str, usize)> {
     const PREDICATES: [&str; 8] = ["eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"];
@@ -1158,7 +1158,7 @@ fn split_mnemonic_exact(tok: &str) -> Option<(Mnemonic, Option<AsmRegSize>)> {
     if let Some(sized) = match tok {
         "pushf" => Some("pushfq"),
         "popf" => Some("popfq"),
-        // GNU as spellings of the two undefined-opcode instructions. Checked
+        // `ud2a` and `ud2b` spell the two undefined-opcode instructions. Checked
         // before the size-suffix split, which would otherwise read `ud2b` as
         // `ud2` with a byte suffix.
         "ud2a" => Some("ud2"),
@@ -1239,7 +1239,7 @@ fn simd_by_name(name: &str) -> Option<Mnemonic> {
         .map(Mnemonic::Simd)
 }
 
-/// A GNU-as label reference: a numeric local `Nf` / `Nb` (digits then a single
+/// An assembler label reference: a numeric local `Nf` / `Nb` (digits then a single
 /// direction letter) or a named label from `labels`. Returns the label number
 /// and direction (a name has one definition, so its direction is forward).
 fn parse_label_ref(tok: &str, labels: &[&str]) -> Option<(u32, bool)> {
@@ -2649,7 +2649,7 @@ pub(crate) fn to_table(
     if let M::Table(name) = mnemonic {
         return to_table_generic(name, suffix, ops);
     }
-    // GNU as and clang encode `int $3` as the one-byte breakpoint `int3`.
+    // `int $3` encodes as the one-byte breakpoint `int3`.
     if let (M::Int, [Concrete::Imm(3)]) = (mnemonic, ops) {
         return Some(("int3", None, Vec::new()));
     }
@@ -3247,9 +3247,9 @@ fn encode_bespoke(
             super::simd::encode(code, mode, addr, m, &intel, suffix.map(|s| s.bytes()))
         }
         Mnemonic::In | Mnemonic::Out => {
-            // AT&T `in port, acc` / `out acc, port`. GNU as reads `(%dx)` as
-            // the `%dx` port and takes the accumulator from the suffix when
-            // it is not written; the catalog refuses any other register.
+            // AT&T `in port, acc` / `out acc, port`. `(%dx)` is the `%dx` port,
+            // and the suffix gives the accumulator when it is not written; the
+            // catalog refuses any other register.
             use super::table::Opnd;
             let is_in = matches!(mnemonic, Mnemonic::In);
             let (port, acc) = match ops {
@@ -3265,7 +3265,7 @@ fn encode_bespoke(
                     disp: 0,
                     ..
                 }) => Opnd::Reg { num: 2, width: 2 },
-                // GNU as truncates a wider port with a warning.
+                // The immediate port is a byte (Intel SDM, IN / OUT `imm8`).
                 Some(&Concrete::Imm(v)) if !(0..=0xFF).contains(&v) => {
                     return Err(format!("inline asm: I/O port {v:#x} is not a byte"));
                 }
@@ -3820,8 +3820,7 @@ mod tests {
     /// The WAITPKG and SVM system forms. `umonitor` takes its address in a
     /// register whose width is the address size, so the mode's other width
     /// takes 0x67 ahead of the F3; `skinit` and the VMCB ops take their
-    /// implicit register spelled or not. Bytes measured with GNU as 2.46.1
-    /// under each `.code` directive; llvm-mc 22.1.8 agrees in long mode.
+    /// implicit register spelled or not.
     #[test]
     fn waitpkg_and_svm_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -3870,7 +3869,6 @@ mod tests {
     /// `umwait` and `tpause` take their implicit `edx:eax` deadline spelled
     /// after the register, encoded as the one-operand form, in both modes.
     /// The register is any 32-bit GPR, and the deadline only `%edx, %eax`.
-    /// Bytes and refusals measured with GNU as 2.46.1 (`--64` and `--32`);
     /// llvm-mc 22.1.8 refuses the three-operand spelling.
     #[test]
     fn waitpkg_deadline_operands_assemble() {
@@ -4094,8 +4092,7 @@ mod tests {
         assert_eq!(insns[0].mnemonic, Mnemonic::RawBytes);
     }
 
-    /// `nop` with an operand is the multi-byte NOP at the operand's width;
-    /// the bytes are GNU as's and clang's.
+    /// `nop` with an operand is the multi-byte NOP at the operand's width.
     #[test]
     fn nop_with_an_operand_is_the_multi_byte_form() {
         assert_eq!(asm_bytes(b"nop"), [0x90]);
@@ -4201,7 +4198,7 @@ mod tests {
             enc(Mnemonic::Out, Some(AsmRegSize::Word), &[ax, port]),
             [0x66, 0xEF]
         );
-        // A suffix contradicting the accumulator is refused, as GNU as does.
+        // A suffix contradicting the accumulator is refused.
         assert!(
             encode(
                 &mut Vec::new(),
@@ -4555,8 +4552,8 @@ mod tests {
 
     #[test]
     fn movq_mmx_forms() {
-        // Byte-exact vs GNU as: mm<->mem (0F 7F / 6F), mm<->mm (0F 6F),
-        // GP64<->mm (REX.W 0F 6E/7E), and the WAIT prefix byte.
+        // mm<->mem (0F 7F / 6F), mm<->mm (0F 6F), GP64<->mm (REX.W 0F 6E/7E),
+        // and the WAIT prefix byte.
         assert_eq!(asm_bytes(b"movq %%mm0, (%%rdi)"), [0x0F, 0x7F, 0x07]);
         assert_eq!(asm_bytes(b"movq (%%rdi), %%mm1"), [0x0F, 0x6F, 0x0F]);
         assert_eq!(asm_bytes(b"movq %%mm2, %%mm3"), [0x0F, 0x6F, 0xDA]);
@@ -4574,8 +4571,7 @@ mod tests {
     fn movq_rejects_operands_its_rows_do_not_name() {
         // The r/m64 row of the xmm and mm quadword moves names a 64-bit
         // general register: not a control, debug or segment register, not
-        // a register of another class, and not a narrower spelling. GNU as
-        // 2.46.1 and clang 22 reject every one of these.
+        // a register of another class, and not a narrower spelling.
         let rejected: &[&[u8]] = &[
             b"movq %%cr0, %%xmm0",
             b"movq %%xmm0, %%cr0",
@@ -4603,8 +4599,8 @@ mod tests {
 
     #[test]
     fn x87_and_invept_forms() {
-        // Byte-exact vs GNU as: fnclex (DB E2), fdivl m64 (DC /6), and
-        // invept r64, m128 (66 0F 38 80 /r).
+        // fnclex (DB E2), fdivl m64 (DC /6), and invept r64, m128
+        // (66 0F 38 80 /r).
         assert_eq!(asm_bytes(b"fnclex"), [0xDB, 0xE2]);
         assert_eq!(asm_bytes(b"fdivl (%%rax)"), [0xDC, 0x30]);
         assert_eq!(asm_bytes(b"fdivl 8(%%rbx)"), [0xDC, 0x73, 0x08]);
@@ -4617,9 +4613,9 @@ mod tests {
     #[test]
     fn port_io_variable_form() {
         // `in`/`out` DX-port form with the accumulator left to the AT&T
-        // suffix; word takes the 0x66 prefix. GNU as 2.46.1 and clang 22
-        // refuse a port I/O with no port, an accumulator other than
-        // AL / AX / EAX, and an immediate port past a byte.
+        // suffix; word takes the 0x66 prefix. A port I/O with no port, an
+        // accumulator other than AL / AX / EAX, and an immediate port past a
+        // byte are refused.
         let dx = Concrete::Reg {
             reg: 2,
             size: AsmRegSize::Word,
@@ -4948,8 +4944,8 @@ mod tests {
     /// operands sharing the vector length have to agree, and the ones fixed
     /// at 128 bits -- the lane inserts' and extracts' r/m operand, the
     /// broadcasts' and packed extends' source, the variable shifts' count --
-    /// have to be xmm. GNU as 2.46.1 refuses every row below and accepts
-    /// every row of `vex_mixed_widths_that_are_legal`.
+    /// have to be xmm. Every row below is refused, and every row of
+    /// `vex_mixed_widths_that_are_legal` accepted.
     #[test]
     fn vex_operand_widths_must_agree() {
         let bits64 = super::super::table::Mode::Bits64;
@@ -5103,8 +5099,7 @@ mod tests {
 
     /// A VEX form encodes only at a vector length it has a member at: the
     /// scalar ops at 128 bits, the ops that cross the 128-bit lanes or read
-    /// one lane at 256. GNU as 2.46.1 and clang 22.1.8 refuse every row
-    /// below, one instruction per object.
+    /// one lane at 256. Every row below is refused.
     #[test]
     fn vex_forms_refuse_absent_vector_lengths() {
         let bits64 = super::super::table::Mode::Bits64;
@@ -5167,8 +5162,7 @@ mod tests {
     }
 
     /// Every vector length the forms above do have, and the forms that keep
-    /// both members at either length. Bytes measured with GNU as 2.46.1 and
-    /// matched by clang 22.1.8.
+    /// both members at either length.
     #[test]
     fn vex_form_vector_lengths_that_are_legal() {
         #[rustfmt::skip]
@@ -5356,8 +5350,7 @@ mod tests {
 
     /// The conversions between the integer and floating forms, register and
     /// memory sources, 32- and 64-bit integers, and the float-width and
-    /// packed ones. A memory integer without a suffix is 32 bits. Bytes from
-    /// llvm-mc 18, equal to GNU as 2.42's.
+    /// packed ones. A memory integer without a suffix is 32 bits.
     #[test]
     fn scalar_and_packed_conversion_rows() {
         #[rustfmt::skip]
@@ -5695,8 +5688,8 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"lcall *(%rax)"), [0xFF, 0x18]);
         assert_eq!(asm_bytes(b"lcalll *(%rax)"), [0xFF, 0x18]);
         // The `q` spelling is LLVM's, which its disassembler also prints;
-        // GNU as has no far-branch `q` suffix and writes the same encoding
-        // `rex.W lcall`. Both are accepted.
+        // `rex.W lcall` is the same encoding with the prefix written. Both are
+        // accepted.
         assert_eq!(asm_bytes(b"lcallq *(%rax)"), [0x48, 0xFF, 0x18]);
         assert_eq!(asm_bytes(b"rex.W lcall *(%rax)"), [0x48, 0xFF, 0x18]);
         // x87 load / store-and-pop of a 64-bit float (DD /0, DD /3).
@@ -5708,7 +5701,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"fstpl (%r14)"), [0x41, 0xDD, 0x1E]);
         // Far indirect jump (FF /5); the AT&T suffix sets the operand size.
         // `ljmpq` is LLVM's spelling of the 64-bit offset form, kept beside
-        // GNU as's `rex.W ljmp`.
+        // `rex.W ljmp`.
         assert_eq!(asm_bytes(b"ljmpl *(%rax)"), [0xFF, 0x28]);
         assert_eq!(asm_bytes(b"ljmpq *(%rax)"), [0x48, 0xFF, 0x28]);
         assert_eq!(asm_bytes(b"rex.W ljmp *(%rax)"), [0x48, 0xFF, 0x28]);
@@ -5749,8 +5742,7 @@ mod string_and_prefix_tests {
     }
 
     /// Register forms whose operand size is 64-bit by opcode in long mode:
-    /// no REX.W, a REX only for the register extensions. Bytes measured with
-    /// clang and GNU as 2.46.1.
+    /// no REX.W, a REX only for the register extensions.
     #[test]
     fn fixed_64_bit_forms_take_no_rex_w() {
         assert_eq!(
@@ -5833,12 +5825,10 @@ mod string_and_prefix_tests {
     /// takes the operand-size prefix outside the 16-bit spelling, and an AT&T
     /// size suffix names the operand as written.
     ///
-    /// Bytes measured with GNU as 2.46.1 and clang 22. Where the two differ
-    /// the row the SDM spells is the one pinned, which is clang's: GNU as
-    /// suppresses REX.W over the whole `0F 00` / `0F 02` / `0F 03` group and
-    /// keeps it on `smsw` (`str %rax` is `0f 00 c8` there, `lsl %rbx, %rbx`
-    /// `0f 03 db`), storing the same zero-extended field either way. Taking
-    /// the SDM row is what keeps one instruction to one encoding: without it
+    /// A 64-bit spelling takes the REX.W row the SDM gives it. Without REX.W
+    /// (`str %rax` as `0f 00 c8`, `lsl %rbx, %rbx` as `0f 03 db`) the
+    /// instruction stores the same zero-extended field. Taking the SDM row is
+    /// what keeps one instruction to one encoding: without it
     /// `lsl %ebx, %rbx` and `lsl %rbx, %rbx` differ by the prefix.
     #[test]
     fn descriptor_field_spellings() {
@@ -5965,10 +5955,10 @@ mod string_and_prefix_tests {
         }
     }
 
-    /// Spellings of the same fields both GNU as and clang reject: a byte
-    /// register is narrower than the field, `lmsw` admits no wider spelling
-    /// than the `r/m16` the SDM gives it, and a size suffix that does not
-    /// name the operand as written selects no form.
+    /// Rejected spellings of the same fields: a byte register is narrower
+    /// than the field, `lmsw` admits no wider spelling than the `r/m16` the
+    /// SDM gives it, and a size suffix that does not name the operand as
+    /// written selects no form.
     #[test]
     fn descriptor_field_spellings_rejected() {
         for tmpl in [
@@ -6065,7 +6055,7 @@ mod string_and_prefix_tests {
 
     /// Size suffixes naming a pseudo-descriptor base the mode has no row for.
     /// Long mode has no `m16&16` or `m16&32` row and the other modes no
-    /// `m16&64` one; both GNU as and clang reject all of these.
+    /// `m16&64` one, so all of these are rejected.
     #[test]
     fn pseudo_descriptor_spellings_rejected() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -6109,12 +6099,10 @@ mod string_and_prefix_tests {
     /// An AT&T size suffix names the operand as written: a register's own
     /// width, or the 16 bits both rows give the memory form.
     ///
-    /// Bytes measured with GNU as 2.46.1 and clang 22. Where the two differ
-    /// the SDM row is the one pinned, which is clang's: GNU as drops the
-    /// REX.W, as it does over the `0F 00` / `0F 02` / `0F 03` descriptor-field
-    /// group whose 64-bit rows `descriptor_field_spellings` pins. Both
-    /// encodings move the same 16 bits and zero-fill the rest of the
-    /// destination.
+    /// A 64-bit spelling takes the REX.W row the SDM gives it, as in the
+    /// `0F 00` / `0F 02` / `0F 03` descriptor-field group whose 64-bit rows
+    /// `descriptor_field_spellings` pins. The encoding without REX.W moves the
+    /// same 16 bits and zero-fills the rest of the destination.
     #[test]
     fn segment_register_move_spellings() {
         for (tmpl, want) in [
@@ -6184,7 +6172,7 @@ mod string_and_prefix_tests {
 
     /// Segment-move spellings with no row: a byte register, which neither
     /// `r16/r32/r64/m16` nor `r/m16` covers, and a size suffix that does not
-    /// name the operand as written. GNU as rejects every one of these.
+    /// name the operand as written. Every one of these is rejected.
     ///
     /// clang differs on four of them -- `movl %ax, %ds`, `movw %eax, %ds`,
     /// `movl %r9w, %ds` and `movw %r9d, %ds` -- which it takes as `8E` reading
@@ -6301,8 +6289,7 @@ mod string_and_prefix_tests {
 
     /// Control / debug move spellings with no row: a register of any width
     /// but the mode's, a size suffix that does not name it, and a memory
-    /// operand, which neither `0F 20`-`0F 23` row has. GNU as 2.46.1 and
-    /// clang 22 reject every one of these.
+    /// operand, which neither `0F 20`-`0F 23` row has.
     #[test]
     fn control_debug_register_move_spellings_rejected() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};
@@ -6386,7 +6373,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"stmxcsr (%rax)"), [0x0F, 0xAE, 0x18]);
         assert_eq!(asm_bytes(b"pause"), [0xF3, 0x90]);
         assert_eq!(asm_bytes(b"wrpkru"), [0x0F, 0x01, 0xEF]);
-        // `int $3` is the one-byte breakpoint, as GNU as and clang encode it.
+        // `int $3` is the one-byte breakpoint.
         assert_eq!(asm_bytes(b"int $3"), [0xCC]);
         assert_eq!(asm_bytes(b"int $0x80"), [0xCD, 0x80]);
         assert_eq!(
@@ -6474,7 +6461,7 @@ mod string_and_prefix_tests {
         ));
     }
 
-    /// The FDIV-bug probe's x87 sequence, byte-exact vs GNU as.
+    /// The FDIV-bug probe's x87 sequence.
     #[test]
     fn x87_fdiv_bug_probe_forms() {
         assert_eq!(asm_bytes(b"fmull (%%rax)"), [0xDC, 0x08]);
@@ -6486,7 +6473,7 @@ mod string_and_prefix_tests {
         assert_eq!(asm_bytes(b"emms"), [0x0F, 0x77]);
     }
 
-    /// AT&T extending moves, byte-exact vs GNU as.
+    /// AT&T extending moves.
     #[test]
     fn extending_move_forms() {
         assert_eq!(

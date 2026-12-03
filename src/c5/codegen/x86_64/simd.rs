@@ -449,7 +449,7 @@ fn evex_fits(f: &EForm, ops: &[Concrete], d: Decor, width: Option<u8>) -> bool {
 /// Encode `name`'s AVX-512 form over `ops`, in Intel order, under the
 /// decorators `d`. A stated memory `width` selects among forms differing
 /// there; a memory operand takes a general-register-or-memory slot before a
-/// vector-or-memory one, as GNU as does (`vmovq 8(%rcx), %xmm16` is `6E`).
+/// vector-or-memory one (`vmovq 8(%rcx), %xmm16` is `6E`).
 pub(crate) fn encode_evex(
     code: &mut impl Bytes,
     mode: Mode,

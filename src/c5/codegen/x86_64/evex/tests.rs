@@ -1,11 +1,9 @@
 //! EVEX encoding tests.
 //!
-//! Every expected byte string is what GNU as 2.46.1 emits for the AT&T text on
-//! the left, taken from `objdump -d` of an assembled object. The `disp8*N`
-//! cases carry, per tuple type, a displacement that compresses, the largest and
-//! smallest that do, and the neighbors that must fall back to disp32: a wrong
-//! scale factor encodes cleanly and addresses the wrong memory, so the boundary
-//! is where it shows.
+//! The `disp8*N` cases carry, per tuple type, a displacement that compresses,
+//! the largest and smallest that do, and the neighbors that must fall back to
+//! disp32: a wrong scale factor encodes cleanly and addresses the wrong
+//! memory, so the boundary is where it shows.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -58,22 +56,22 @@ fn enc_in(text: &str, mode: Mode) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Check one instruction against the bytes GNU as emits for it.
+/// Check one instruction against its expected bytes.
 #[track_caller]
 fn assert_encodes(text: &str, bytes: &[u8]) {
     match enc(text) {
         Ok(got) if got == bytes => {}
-        Ok(got) => panic!("{text}\n  badc {got:02x?}\n  gas  {bytes:02x?}"),
+        Ok(got) => panic!("{text}\n  badc {got:02x?}\n  want {bytes:02x?}"),
         Err(e) => panic!("{text}: {e}"),
     }
 }
 
-/// Check one instruction in a given code mode against the bytes GNU as emits.
+/// Check one instruction in a given code mode against its expected bytes.
 #[track_caller]
 fn assert_encodes_in(text: &str, mode: Mode, bytes: &[u8]) {
     match enc_in(text, mode) {
         Ok(got) if got == bytes => {}
-        Ok(got) => panic!("{text}\n  badc {got:02x?}\n  gas  {bytes:02x?}"),
+        Ok(got) => panic!("{text}\n  badc {got:02x?}\n  want {bytes:02x?}"),
         Err(e) => panic!("{text}: {e}"),
     }
 }
@@ -898,8 +896,7 @@ fn opmask_decorators() {
 }
 
 /// Opmask registers as instruction operands: the VEX-encoded `k*` set and
-/// the EVEX forms that read or write one. Byte strings are GNU as 2.46.1's
-/// and llvm-mc's, which agree on every case.
+/// the EVEX forms that read or write one.
 #[test]
 fn opmask_operands() {
     // The 0F-map families: byte and dword forms take 0x66, dword and qword
@@ -1784,7 +1781,7 @@ fn permutes_and_broadcasts_across_code_modes() {
         for mode in [Mode::Bits16, Mode::Bits32, Mode::Bits64] {
             match enc_in(text, mode) {
                 Ok(got) if got == bytes => {}
-                Ok(got) => panic!("{text} at {mode:?}\n  badc {got:02x?}\n  gas  {bytes:02x?}"),
+                Ok(got) => panic!("{text} at {mode:?}\n  badc {got:02x?}\n  want {bytes:02x?}"),
                 Err(e) => panic!("{text} at {mode:?}: {e}"),
             }
         }
@@ -1818,7 +1815,7 @@ fn permutes_and_broadcasts_across_code_modes() {
 
 /// The VEX forms of the SSE integer instructions -- saturating, averaging,
 /// min/max, multiply-high, horizontal, interleave and pack -- at 128 and
-/// 256 bits, byte-exact against GNU as.
+/// 256 bits.
 #[test]
 fn vex_integer_forms_assemble() {
     let cases: &[(&str, &[u8])] = &[
@@ -2012,7 +2009,7 @@ fn vex_integer_forms_assemble() {
 /// The AVX512BW byte and word arithmetic, the AVX512F unsigned and dword
 /// forms of it, AVX512CD's counts, AVX512-VNNI's dot products and the FMA
 /// family at 512 bits, a masked and zeroing memory form and a broadcast
-/// one included. Bytes from GNU as 2.46.1.
+/// one included.
 #[test]
 fn avx512_integer_vnni_cd_and_fma_forms() {
     let forms: &[(&str, &[u8])] = &[

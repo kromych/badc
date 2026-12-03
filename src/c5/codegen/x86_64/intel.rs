@@ -1,4 +1,4 @@
-//! GNU as's Intel syntax (`.intel_syntax noprefix`), restated as the AT&T
+//! The Intel syntax (`.intel_syntax noprefix`), restated as the AT&T
 //! syntax the x86-64 assembler reads: destination first, registers and
 //! immediates bare, memory as `size ptr seg:[base + index*scale + disp]`,
 //! `offset sym` for a symbol's address.
@@ -524,8 +524,8 @@ fn terms(s: &str) -> Vec<(bool, &str)> {
     }
     out.push((neg, &s[start..]));
     out.retain(|(_, t)| !t.trim().is_empty());
-    // A group of added terms holding a register is its terms, as GNU as and
-    // clang read `[(r11 + 0) + 4 * rax]`.
+    // A group of added terms holding a register is its terms:
+    // `[(r11 + 0) + 4 * rax]` is `[r11 + 0 + 4 * rax]`.
     out.into_iter()
         .flat_map(|(neg, t)| match grouped(t) {
             Some(inner) if !neg && holds_register(inner) => terms(inner),
@@ -558,7 +558,7 @@ fn holds_register(s: &str) -> bool {
 }
 
 /// The C operator an Intel-syntax operator word stands for in an
-/// expression, as GNU as and clang read them: `NOT 15`, `3 SHL 4`.
+/// expression: `NOT 15`, `3 SHL 4`.
 fn operator_word(w: &str) -> Option<&'static str> {
     const WORDS: [(&str, &str); 7] = [
         ("not", "~"),

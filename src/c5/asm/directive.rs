@@ -541,7 +541,7 @@ fn extract_asm_sections_impl(
                 // File-scope base-section shorthands (`.text`, `.data`, ...): switch
                 // the current base to that section, reusing an existing block of the
                 // same name so repeated switches accumulate into one section. An
-                // operand is the subsection (gas, `.text subsection`).
+                // operand is the subsection (`.text subsection`).
                 _ if file_scope && base_section_shorthand(tok) => {
                     let base = match first.base(&blocks, tok) {
                         Some(i) => i,
@@ -647,8 +647,8 @@ fn extract_asm_sections_impl(
     })
 }
 
-/// `.comm` / `.lcomm name, size[, align]` in the ELF syntax. TODO: Mach-O's
-/// `as` reads the alignment as a power of two.
+/// `.comm` / `.lcomm name, size[, align]` in the ELF syntax. TODO: the Mach-O
+/// syntax gives the alignment as a power of two.
 fn parse_common_args<'a>(
     tok: &str,
     rest: &'a str,

@@ -2907,10 +2907,10 @@ pub(crate) fn reject_unit_symbol_items(
 }
 
 /// Prepare a file-scope template for section extraction: strip comments,
-/// expand GNU as macro directives (file scope has no operands to
-/// substitute), and rename numeric labels defined more than once to
-/// per-definition unique names, each `Nb` / `Nf` reference binding to the
-/// nearest definition in its direction (GNU as redefinable local labels).
+/// expand the macro directives (file scope has no operands to substitute),
+/// and rename numeric labels defined more than once to per-definition
+/// unique names, each `Nb` / `Nf` reference binding to the nearest
+/// definition in its direction (redefinable local labels).
 /// The parse stores the prepared text, so the codegen materialization and
 /// the parse-time validation see identical statements. Stripping and
 /// renaming keep every line where it is; the expansion maps its own.

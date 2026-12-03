@@ -1,4 +1,4 @@
-// GNU as lets any number of labels share a statement with what follows
+// Any number of labels may share a statement with what follows
 // them, so
 //
 //     1:  .irp num,0,1,2,3

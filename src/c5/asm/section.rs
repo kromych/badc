@@ -70,7 +70,7 @@ pub(crate) enum AsmSectionValue {
         /// assembled, which makes the field PC-relative.
         minus: Option<alloc::string::String>,
     },
-    /// `sym@OP + addend`: a field the gas relocation operator relocates.
+    /// `sym@OP + addend`: a field the relocation operator relocates.
     RelocOp {
         name: alloc::string::String,
         addend: i64,
@@ -467,14 +467,14 @@ pub(crate) enum AsmRelocKind {
     /// `.reloc`: the ELF relocation type is named in the source, and the
     /// section deposits no field for it.
     Explicit(u32),
-    /// A field a gas relocation operator names (`sym@GOTPCREL`); the object
+    /// A field a relocation operator names (`sym@GOTPCREL`); the object
     /// writer picks the type for the psABI and the field's width.
     Op { op: AsmRelocOp, relax: AsmGotRelax },
 }
 
 impl AsmRelocKind {
     /// Whether the field reaches the symbol itself rather than an address,
-    /// so the relocation names the symbol, never its section: a gas
+    /// so the relocation names the symbol, never its section: a relocation
     /// operator's, or an aarch64 GOT access, whose addend would offset the
     /// slot.
     pub(crate) fn names_own_symbol(self) -> bool {
@@ -514,7 +514,7 @@ pub(crate) fn relax_a64_got(
     }
 }
 
-/// A gas x86 relocation operator written on a symbol (`sym@PLT`).
+/// An x86 relocation operator written on a symbol (`sym@PLT`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AsmRelocOp {
     Plt,

@@ -1,4 +1,4 @@
-//! The GNU as preprocessing layer: constant conditionals, `.macro` /
+//! The assembler's preprocessing layer: constant conditionals, `.macro` /
 //! `.rept` / `.irp` expansion with their argument binding, and the
 //! subsection split. Runs over the source text before it is parsed
 //! into section items.
@@ -29,7 +29,7 @@ struct ExpandStop;
 
 const MACRO_DEPTH_LIMIT: usize = 64;
 
-/// Expand the GNU as macro directives an inline-asm block uses to generate
+/// Expand the assembler macro directives an inline-asm block uses to generate
 /// instructions: `.rept`/`.rep`/`.irp`/`.irpc`/`.endr` (repeat),
 /// `.macro`/`.endm`/`.purgem`
 /// (local macro definition, invocation, removal), `.equ`/`.set` (symbol

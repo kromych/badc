@@ -965,7 +965,7 @@ fn parse_sve_vector_address(parts: &[&str]) -> Option<Option<AsmOpndA64>> {
     }))
 }
 
-/// An assembler integer operand: a literal or a GNU as constant expression
+/// An assembler integer operand: a literal or an assembler constant expression
 /// (`(1 << 16)`, `4 * 0`). Operand references do not appear here, so the
 /// expression resolver yields None for them.
 fn parse_int(s: &str) -> Option<i64> {
@@ -1100,7 +1100,7 @@ fn parse_mem(inner: &str, pre: bool) -> Result<AsmOpndA64, String> {
         };
     }
     let off = if parts.len() == 2 {
-        // The offset is a GNU as constant expression, not just a literal
+        // The offset is an assembler constant expression, not just a literal
         // (`[xN, #4 * 0]` folds to 0), with the `#` optional. Operand
         // references do not appear in an offset, so the resolver yields None.
         let expr = parts[1].strip_prefix('#').unwrap_or(parts[1]).trim();
@@ -1632,7 +1632,7 @@ fn parse_operand(tok: &str) -> Result<AsmOpndA64, String> {
     Err(format!("inline asm: unsupported operand `{tok}`"))
 }
 
-/// Whether a token is a well-formed GNU as expression whose value only the
+/// Whether a token is a well-formed assembler expression whose value only the
 /// section layout knows. Leaves stand in as zero, so this checks the syntax
 /// alone; the constant folder has already run.
 fn is_layout_expr(tok: &str) -> bool {
@@ -2213,7 +2213,7 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
 }
 
 /// The operand of `mnem` that is a label (Arm ARM C6.2). No register goes
-/// there, so gas reads a name in it as a symbol whatever it spells.
+/// there, so a name in it is a symbol whatever it spells.
 fn label_operand(mnem: &str) -> Option<usize> {
     let conditional = |m: &str| {
         let cond = m.strip_prefix("b.").or_else(|| m.strip_prefix('b'));
@@ -2605,7 +2605,7 @@ mod tests {
 
     #[test]
     fn immediate_literal_radices() {
-        // GNU as radix rules: a leading `0` with more digits is octal, `0x`
+        // The radix rules: a leading `0` with more digits is octal, `0x`
         // hex, `0b` binary, and a `u`/`l` suffix is dropped.
         let insns =
             parse_template(b"brk #010; brk #10; brk #0x10; brk #0b101; brk #0; brk #10L").unwrap();
@@ -2761,8 +2761,8 @@ mod tests {
             })
         ));
         assert!(parse_template(b".balign 3").is_err());
-        // GNU as has no `.alignw` / `.alignl`, so neither is a layout
-        // directive and the encoder rejects the mnemonic.
+        // `.alignw` / `.alignl` are not AArch64 directives: neither parses
+        // as layout, and the encoder rejects the mnemonic.
         for tmpl in [b".alignl 8".as_slice(), b".alignw 8".as_slice()] {
             assert!(parse_template(tmpl).unwrap()[0].layout.is_none());
         }
@@ -3154,8 +3154,8 @@ mod tests {
         assert!(parse_template(b"prfm pldl1keep, x0").is_err());
     }
 
-    /// gas makes the `#` optional before an immediate, and gcc leaves it
-    /// out; a value `fmov` cannot hold stays refused.
+    /// The `#` before an immediate is optional in A64 syntax, and gcc leaves
+    /// it out; a value `fmov` cannot hold stays refused.
     #[test]
     fn an_immediate_reads_without_its_hash() {
         for (bare, hashed) in [
@@ -3182,7 +3182,7 @@ mod tests {
     }
 
     /// The operand a label goes in takes no register: a name there is a
-    /// symbol whatever it spells, as gas reads it.
+    /// symbol whatever it spells.
     #[test]
     fn a_name_in_a_label_operand_is_a_symbol_whatever_it_spells() {
         let sym = |name: &str| AsmOpndA64::Sym {

@@ -285,8 +285,8 @@ pub(crate) fn parse_raw_template(template: &[u8], aarch64: bool) -> Option<alloc
 /// the name is internal and cannot collide with a source directive.
 pub(crate) const INST_BYTES_DIRECTIVE: &str = ".c5_inst_bytes";
 
-/// Element width of a `.byte`-family data directive keyword as gas reads
-/// it for the architecture, or `None`. `.word` is 2 bytes on x86 and 4 on
+/// Element width of a `.byte`-family data directive keyword for the
+/// architecture, or `None`. `.word` is 2 bytes on x86 and 4 on
 /// AArch64, which also names 8 bytes `.xword` and `.dword`; `.value` is
 /// x86's alone.
 pub(crate) fn data_directive_width(tok: &str, aarch64: bool) -> Option<usize> {
@@ -420,7 +420,7 @@ mod raw_template_tests {
         assert_eq!(parse_raw_template(b".byte 0x90; 90").unwrap(), [0x90, 0x90]);
     }
 
-    /// gas's AArch64 directives: `.word` is 4 bytes there and 2 on x86,
+    /// The AArch64 data directives: `.word` is 4 bytes there and 2 on x86,
     /// `.xword` and `.dword` are 8 and AArch64's alone, `.value` is x86's.
     #[test]
     fn element_widths_follow_the_architecture() {

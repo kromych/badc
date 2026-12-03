@@ -1,6 +1,6 @@
 //! Assembler expression evaluation: the location-value domain a `.set`,
 //! a data directive operand or an instruction field expression folds
-//! into, the GNU as operator grouping over it, and the constant-only
+//! into, the assembler operator grouping over it, and the constant-only
 //! entry points the template parsers use.
 
 use super::*;
@@ -127,7 +127,7 @@ impl AsmExprValue {
         } else {
             (rhs.pos, rhs.neg)
         };
-        // gas computes in 64 bits and wraps: `-9223372036854775808` is the
+        // The expression computes in 64 bits and wraps: `-9223372036854775808` is the
         // negation of a literal that already holds that bit pattern.
         self.add = match sub {
             true => self.add.wrapping_sub(rhs.add),
@@ -306,7 +306,7 @@ pub(crate) fn eval_asm_count(s: &str, op: &dyn Fn(u8) -> Option<i64>) -> Option<
     eval_const_expr_ops(s, op)
 }
 
-/// Evaluate a GNU as constant expression whose leaves may be label
+/// Evaluate an assembler constant expression whose leaves may be label
 /// references, resolved through `resolve` (a label name to its value). A
 /// replacement-padding `.skip` count mixes template-label and section-label
 /// differences (`-(((775f-774f)-(772b-771b)) > 0) * (...)`). `None` when a
@@ -323,7 +323,7 @@ pub(crate) fn eval_asm_expr_with_labels(
     eval_asm_value(expr, &ctx).ok().and_then(|v| v.to_abs())
 }
 
-/// Whether `tok` is a well-formed GNU as expression whose value only the
+/// Whether `tok` is a well-formed assembler expression whose value only the
 /// layout knows. Every leaf stands in as zero, so this checks grammar alone.
 pub(crate) fn is_asm_layout_expr(tok: &str) -> bool {
     let ctx = AsmExprCtx {

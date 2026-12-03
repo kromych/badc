@@ -431,7 +431,7 @@ fn reloc_names(sym: &str, syms: &Symbols) -> Vec<String> {
     names
 }
 
-/// Spellings GNU as reads as the instruction llvm-objdump names otherwise:
+/// Spellings of an instruction that llvm-objdump names otherwise:
 /// a template's mnemonic without the suffix its operands imply, a string
 /// or port operation without its implicit operands.
 fn alias(lm: &str, lops: &[String], om: &str, oops: &[String]) -> bool {

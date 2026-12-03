@@ -810,11 +810,10 @@ pub struct CompileOptions {
     /// passes a `#` line naming no directive through as text.
     pub asm_source: bool,
     /// Mirror of [`crate::NativeOptions::elf_class`]. The assembler's
-    /// starting code mode follows it, the way `as --32` starts in
-    /// 32-bit mode and `as --64` in 64-bit; a `.code16` / `.code32` /
-    /// `.code64` directive overrides it from that point on. The
-    /// preprocessor's data-model predefines follow it as well (`-m16` /
-    /// `-m32`).
+    /// starting code mode follows it, 32-bit for ELFCLASS32 and 64-bit for
+    /// ELFCLASS64; a `.code16` / `.code32` / `.code64` directive overrides
+    /// it from that point on. The preprocessor's data-model predefines
+    /// follow it as well (`-m16` / `-m32`).
     pub elf_class: crate::c5::ElfClass,
     /// Mirror of [`crate::NativeOptions::code_model`] (`-mcmodel`).
     /// The preprocessor's `__code_model_*__` predefine follows it.
@@ -3385,7 +3384,7 @@ impl Compiler {
         })
     }
 
-    /// Assemble one GNU-as source unit for `target`, yielding the program the
+    /// Assemble one assembly source unit for `target`, yielding the program the
     /// object writers consume. The unit routes through the same
     /// section-directive engine as a file-scope `asm("...")`, so the two
     /// accept the same constructs and diagnose the rest identically, each

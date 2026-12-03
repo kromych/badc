@@ -297,7 +297,7 @@ EXCLUDED_ROWS = {
 # Forms the instruction database does not carry as rows.
 # `bic (immediate)` assembles as `and Rd, Rn, #~imm`; the LogicalImmNot field
 # encodes the complement at the operand width. `bics (immediate)` is not
-# accepted by GNU as, so only `bic` is added.
+# an accepted spelling, so only `bic` is added.
 # `ldxp` is the non-acquire load-exclusive pair, identical to the database's
 # `ldaxp` with the acquire `o0` bit (15) cleared; it is the load half of the
 # pre-LSE cmpxchg128 loop. Keyed as the catalog is:
@@ -328,16 +328,15 @@ for _e in range(4):
 # The FEAT_LSUI unprivileged atomics, absent from the database. Operand layout
 # is the LSE one -- Rs at 16, Rt at 0, base register at 5 -- so only the base
 # words differ. Acquire is bit 23, release bit 22, the 64-bit width bit 30; the
-# no-order 32-bit word of each read-modify-write stem is below. Base words taken
-# from GNU as under `.arch armv9.6-a+lsui`. The family has no exclusive-or form:
-# the assembler rejects `ldteor`.
+# no-order 32-bit word of each read-modify-write stem is below. The family has
+# no exclusive-or form, so `ldteor` is rejected.
 LSE_RMW_FIELDS = ['Reg { op: 0, shift: 16 }', 'Reg { op: 1, shift: 0 }',
                   'Reg { op: 2, shift: 5 }']
 LSUI_RMW = {'ldtadd': 0x19200400, 'ldtclr': 0x19201400,
             'ldtset': 0x19203400, 'swpt': 0x19208400}
 LSUI_ORDER = {'': 0, 'a': 1 << 23, 'l': 1 << 22, 'al': (1 << 23) | (1 << 22)}
-# The LSUI compare-and-swap forms are 64-bit only; GNU as rejects a W register
-# pair, so there is no 32-bit row to derive.
+# The LSUI compare-and-swap forms are 64-bit only, so there is no 32-bit row
+# to derive.
 LSUI_CAS = {'cast': 0xC9807C00, 'casat': 0xC9C07C00,
             'caslt': 0xC980FC00, 'casalt': 0xC9C0FC00}
 

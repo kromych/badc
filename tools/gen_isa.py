@@ -32,12 +32,12 @@ DENY = {
             'width-free operand cannot carry; the bespoke far-branch encoder places it',
     'lcall': 'as ljmp',
 }
-# Database spelling fixes: (mnemonic, prefix+opcode byte string) -> GNU-as
+# Database spelling fixes: (mnemonic, prefix+opcode byte string) -> AT&T
 # mnemonic. The database folds jrcxz (E3 in 64-bit mode) under `jecxz` (the
 # real jecxz, 67 E3, is excluded with the other address-size-prefixed rows)
 # and names the 66-prefixed 16-bit stack / flag / interrupt-return forms
-# after their plain spellings; GNU as reserves those for the 64-bit default
-# forms and spells the 16-bit ones with a `w` suffix.
+# after their plain spellings; AT&T syntax reserves those for the 64-bit
+# default forms and spells the 16-bit ones with a `w` suffix.
 RENAME = {
     ('jecxz', 'E3'): 'jrcxz',
     ('push', '66 68'): 'pushw',
@@ -387,7 +387,7 @@ SIMD_FIXES = {
 
 
 # VEX forms of AVX-512 instructions, from extensions that came after them:
-# GNU as and LLVM encode the bare name as EVEX and these only under `{vex}`.
+# the bare name encodes as EVEX, and these only under `{vex}`.
 SIMD_EVEX_FIRST = ('vcvtneps2bf16', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd',
                    'vpdpwssds', 'vpmadd52huq', 'vpmadd52luq')
 
@@ -451,8 +451,7 @@ def simd_forms(d):
     if ROW_ERRORS:
         sys.exit('database rows the generator cannot place:\n  ' + '\n  '.join(ROW_ERRORS))
     forms += simd_length_aliases(forms)
-    # GNU as and LLVM read `movd` / `vmovd` with a 64-bit general register as
-    # `movq` / `vmovq`.
+    # `movd` / `vmovd` with a 64-bit general register is `movq` / `vmovq`.
     forms += [dict(f, mnem=f['mnem'][:-1] + 'd') for f in forms
               if f['mnem'] in ('movq', 'vmovq') and re.search(r'\bR(?:M)?\(8', f['ops'])]
     forms.sort(key=lambda f: f['mnem'])

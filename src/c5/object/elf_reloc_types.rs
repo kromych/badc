@@ -728,8 +728,8 @@ mod tests {
     use super::*;
     use alloc::format;
 
-    /// The MOVW field rules, against the specifiers GNU as emits each
-    /// type for: the group's shift, whether a negative value takes `movn`,
+    /// The MOVW field rules, against the specifier each type is written
+    /// with: the group's shift, whether a negative value takes `movn`,
     /// and the width the link checks. Only the `_NC` forms and
     /// `MOVW_UABS_G3` go unchecked.
     #[test]

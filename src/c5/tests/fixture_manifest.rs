@@ -2216,7 +2216,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("array_init_constant_expression.c", 0),
     row("array_typedef_dimensions_propagate.c", 0),
     no_status("asm_call_function_operand.c", NO_REFERENCE),
-    row("asm_goto_immediate_operand_no_frame.c", 0).skip(X64 | CLI_X64, "gas reads its `.align 3` as 8 bytes on AArch64 and refuses it as 3 bytes on x86-64"),
+    row("asm_goto_immediate_operand_no_frame.c", 0).skip(X64 | CLI_X64, "its `.align 3` is 8 bytes on AArch64 and a byte count that is not a power of two on x86-64"),
     row("asm_matching_constraint_is_its_whole_number.c", 0),
     no_status("asm_table_call_accessors.c", NO_REFERENCE),
     row("asm_template_mnemonic_not_a_reference.c", 0),

@@ -1685,7 +1685,7 @@ fn comment_section_is_a_mergeable_single_line_identification() {
         want.push(0);
         assert_eq!(
             content, want,
-            ".comment is the version line in GNU as string-pool shape"
+            ".comment is a leading NUL, then the NUL-terminated version line"
         );
         assert!(
             !content.contains(&b'\n'),

@@ -129,7 +129,7 @@ fn scalar_fp_forms_a_compiler_writes_are_encoded() {
 }
 
 /// Register 31 written as `sp` selects the encoding that reads it as the
-/// stack pointer. Words match GNU as / clang for `aarch64-linux-gnu`.
+/// stack pointer.
 #[test]
 fn stack_pointer_operand_selects_the_extended_form() {
     // add/sub/adds/subs with a register source: the extended-register form
@@ -1090,8 +1090,7 @@ fn prefetch() {
     };
     assert_eq!(enc("prfm", &[Opnd::Imm(2), mr]), 0xF8A2_6822); // pldl2keep, [x1, x2]
     // An offset the scaled field cannot hold -- not a multiple of the access
-    // size, or negative -- takes the unscaled `prfum` sibling. Words from
-    // `as`.
+    // size, or negative -- takes the unscaled `prfum` sibling.
     assert_eq!(enc("prfm", &[Opnd::Imm(0), mem(1, 4)]), 0xF880_4020);
     assert_eq!(enc("prfum", &[Opnd::Imm(0), mem(1, 4)]), 0xF880_4020);
     assert_eq!(enc("prfm", &[Opnd::Imm(9), mem(30, -8)]), 0xF89F_83C9); // plil1strm
@@ -1255,7 +1254,7 @@ fn fp_load_store() {
 
 /// An FP/SIMD offset that is negative, misaligned, or beyond the scaled uimm12
 /// range takes the unscaled simm9 group, which `ldur`/`stur` also name
-/// directly. Words match GNU as.
+/// directly.
 #[test]
 fn fp_load_store_unscaled() {
     let q = Opnd::QReg;
@@ -1488,7 +1487,7 @@ fn simd_vector() {
 }
 
 /// `cmtst Vd.T, Vn.T, Vm.T` is the U = 0 sibling of the register `cmeq` and
-/// covers every arrangement. Words match GNU as.
+/// covers every arrangement.
 #[test]
 fn simd_cmtst() {
     let v = |num: u8, size: u8, q: bool| Opnd::VecReg { num, size, q };
@@ -2128,7 +2127,7 @@ fn fp_vector_conversions() {
 fn scalar_shift_and_shift_left_long() {
     // The AdvSIMD scalar shifts by immediate take the 64-bit element only;
     // sshll/ushll take esize + shift over the source element size, and
-    // sxtl/uxtl are their shift-0 aliases. Words match GNU as 2.46.1.
+    // sxtl/uxtl are their shift-0 aliases.
     let d = |n: u8| Opnd::VReg { num: n, is_d: true };
     assert_eq!(enc("shl", &[d(8), d(8), Opnd::Imm(56)]), 0x5F78_5508);
     assert_eq!(enc("ushr", &[d(29), d(22), Opnd::Imm(26)]), 0x7F66_06DD);
@@ -2176,7 +2175,7 @@ fn vector_shift() {
     assert!(encode("shl", &[v(0, 3, false), v(1, 3, false), Opnd::Imm(1)]).is_err());
     // shrn/rshrn narrow while shifting: immh:immb is 2*esize - shift over the
     // DESTINATION element size, the source being one size wider and always
-    // 128-bit; the `2` form writes the upper half. Words match GNU as 2.46.1.
+    // 128-bit; the `2` form writes the upper half.
     let nr = |m: &str, ds: u8, dq: bool, amt: i64, rd: u8, rn: u8| {
         enc(m, &[v(rd, ds, dq), v(rn, ds + 1, true), Opnd::Imm(amt)])
     };
@@ -2198,8 +2197,7 @@ fn vector_shift() {
     assert!(encode("shrn", &[v(0, 2, false), v(1, 3, true), Opnd::Imm(33)]).is_err());
 }
 
-/// Widening multiply by one element of the second source. Words match GNU as
-/// 2.46.1 for `aarch64-linux-gnu`.
+/// Widening multiply by one element of the second source.
 #[test]
 fn vector_widening_by_element() {
     let v = |n: u8, size: u8, q: bool| Opnd::VecReg { num: n, size, q };
@@ -2607,8 +2605,7 @@ fn simd_ld1r() {
 }
 
 /// Single-structure lane load/store `<ld1..ld4|st1..st4> {Vt.T, ..}[i], [Xn]`
-/// with its three addressing modes. Words match GNU as 2.46.1 for
-/// `aarch64-linux-gnu`.
+/// with its three addressing modes.
 #[test]
 fn simd_ld_st_single_lane() {
     let ll = |first: u8, count: u8, size: u8, index: u8| Opnd::VecListLane {
@@ -3067,7 +3064,7 @@ fn sve_forms_check_sizes_predicates_and_tied_registers() {
 
 #[test]
 fn sve_negations_and_reductions_take_their_operand_fields() {
-    // GNU as 2.46.1 words: the source at bit 5, the destination at bit 0.
+    // The source is at bit 5, the destination at bit 0.
     let z = |num, size| Opnd::ZReg {
         num,
         size: Some(size),
@@ -3412,7 +3409,7 @@ fn logical_immediate_encoder() {
 #[test]
 fn bic_immediate_is_and_of_complement() {
     // `bic Rd, Rn, #imm` assembles as `and Rd, Rn, #~imm`, the complement taken
-    // at the operand width. Golden words from GNU as / clang.
+    // at the operand width.
     // bic x0, x1, #(1<<55) == and x0, x1, #0xff7fffffffffffff
     assert_eq!(enc("bic", &[x(0), x(1), Opnd::Imm(1 << 55)]), 0x9248F820);
     // bic w0, w1, #0xf == and w0, w1, #0xfffffff0
@@ -3477,7 +3474,7 @@ fn memory_and_positional_registers() {
     assert_eq!(enc("ldadd", &[x(17), x(18), m(19)]), 0xF8310272);
     // Compare-and-swap-pair: Rs@16, Rt@0, base@5; the 2nd/4th operands are the
     // implied Rs+1 / Rt+1 (validated, not encoded). Bit 30 is the 64-bit form,
-    // bit 22 acquire, bit 15 release. Byte-identical to GNU as.
+    // bit 22 acquire, bit 15 release.
     assert_eq!(enc("casp", &[x(0), x(1), x(2), x(3), m(4)]), 0x48207C82);
     assert_eq!(enc("caspal", &[x(0), x(1), x(2), x(3), m(4)]), 0x4860FC82);
     assert_eq!(enc("casp", &[w(0), w(1), w(2), w(3), m(4)]), 0x08207C82);
@@ -3517,8 +3514,7 @@ fn memory_and_positional_registers() {
 }
 
 /// FEAT_LSUI unprivileged atomics: the read-modify-write family in both widths
-/// and all four orderings, and the 64-bit-only compare-and-swap forms. Every
-/// word byte-compared against GNU as under `.arch armv9.6-a+lsui`. The
+/// and all four orderings, and the 64-bit-only compare-and-swap forms. The
 /// architecture has no exclusive-or member, so the family stops at
 /// add/clear/set/swap.
 #[test]

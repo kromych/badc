@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe: tally directives / mnemonics / gas-macro use across preprocessed .S.
+"""Probe: tally directives / mnemonics / assembler-macro use across preprocessed .S.
 
 Emits JSON: {directives: {name: [nfiles, nuses]}, mnemonics: {...},
 macros_defined: {...}, macro_calls: {...}, features: {...}}

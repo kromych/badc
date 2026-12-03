@@ -252,7 +252,7 @@ impl Compiler {
         }
     }
 
-    /// Run one GNU-as source unit through the section-directive engine and
+    /// Run one assembly source unit through the section-directive engine and
     /// record it for the object writers. `globl_shortcut` routes a stream of
     /// nothing but `.globl` at C symbols, which only a translation unit has.
     ///
@@ -268,7 +268,7 @@ impl Compiler {
             return Err(crate::c5::asm::NO_ASSEMBLER.into());
         }
         use crate::c5::asm::{AsmError, AsmErrors, AsmSectionItem};
-        // Comment stripping, GNU as macro expansion, and the per-definition
+        // Comment stripping, assembler macro expansion, and the per-definition
         // rename of redefined numeric labels, once; the stored text is the
         // prepared form so the codegen materialization sees the same
         // statements the validation below does.

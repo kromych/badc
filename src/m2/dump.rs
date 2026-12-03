@@ -414,8 +414,17 @@ impl<'a> Dumper<'a> {
                 self.dump_expr(*value);
                 let _ = writeln!(self.out, ")");
             }
-            StmtKind::Call { callee, args, .. } => {
-                self.out.push_str("(call ");
+            StmtKind::Call {
+                callee,
+                args,
+                discard_result,
+                ..
+            } => {
+                self.out.push_str(if *discard_result {
+                    "(func-call "
+                } else {
+                    "(call "
+                });
                 self.dump_designator(callee);
                 for &a in args {
                     self.out.push(' ');
@@ -662,32 +671,19 @@ impl<'a> Dumper<'a> {
                     self.out.push(' ');
                     self.dump_qual_ident(q);
                 }
-                self.out.push_str(" {");
-                for (i, el) in elements.iter().enumerate() {
-                    if i > 0 {
-                        self.out.push_str(", ");
-                    }
-                    match el {
-                        ConstructorElement::Single(e) => self.dump_expr(*e),
-                        ConstructorElement::Range { low, high, .. } => {
-                            self.dump_expr(*low);
-                            self.out.push_str("..");
-                            self.dump_expr(*high);
-                        }
-                        ConstructorElement::Repeated { value, count, .. } => {
-                            self.dump_expr(*value);
-                            self.out.push_str(" BY ");
-                            self.dump_expr(*count);
-                        }
-                    }
-                }
-                self.out.push_str("})");
+                self.dump_ctor_elements(elements);
+            }
+            ExprKind::OpenArrayCtor { elem_ty, elements } => {
+                self.out.push_str("(ctor ARRAY OF ");
+                self.dump_qual_ident(elem_ty);
+                self.dump_ctor_elements(elements);
             }
             ExprKind::Unary { op, operand } => {
                 let sym = match op {
                     UnaryOp::Plus => "+",
                     UnaryOp::Minus => "-",
                     UnaryOp::Not => "NOT",
+                    UnaryOp::BitNot => "BNOT",
                 };
                 let _ = write!(self.out, "({sym} ");
                 self.dump_expr(*operand);
@@ -704,6 +700,9 @@ impl<'a> Dumper<'a> {
                     BinaryOp::Rem => "REM",
                     BinaryOp::And => "AND",
                     BinaryOp::Or => "OR",
+                    BinaryOp::BitAnd => "BAND",
+                    BinaryOp::BitOr => "BOR",
+                    BinaryOp::BitXor => "BXOR",
                     BinaryOp::Eq => "=",
                     BinaryOp::Ne => "#",
                     BinaryOp::Lt => "<",
@@ -724,5 +723,28 @@ impl<'a> Dumper<'a> {
                 self.out.push(')');
             }
         }
+    }
+
+    fn dump_ctor_elements(&mut self, elements: &[ConstructorElement]) {
+        self.out.push_str(" {");
+        for (i, el) in elements.iter().enumerate() {
+            if i > 0 {
+                self.out.push_str(", ");
+            }
+            match el {
+                ConstructorElement::Single(e) => self.dump_expr(*e),
+                ConstructorElement::Range { low, high, .. } => {
+                    self.dump_expr(*low);
+                    self.out.push_str("..");
+                    self.dump_expr(*high);
+                }
+                ConstructorElement::Repeated { value, count, .. } => {
+                    self.dump_expr(*value);
+                    self.out.push_str(" BY ");
+                    self.dump_expr(*count);
+                }
+            }
+        }
+        self.out.push_str("})");
     }
 }

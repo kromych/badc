@@ -478,7 +478,36 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
 
-        if self.peek(0) == Some(b'H') {
+        // XDS / Stony Brook / TopSpeed extension: accept lowercase hex digits
+        // and/or a lowercase `h` suffix (e.g. `0Dh`, `04ffh`, `0FFFFFFFFh`)
+        // when followed by a non-identifier character.
+        let lower_hex_end = if self.peek(0) != Some(b'H') {
+            let mut j = self.pos;
+            while matches!(
+                self.bytes.get(j),
+                Some(b'0'..=b'9' | b'A'..=b'F' | b'a'..=b'f')
+            ) {
+                j += 1;
+            }
+            if matches!(self.bytes.get(j), Some(b'H' | b'h'))
+                && !matches!(
+                    self.bytes.get(j + 1),
+                    Some(b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_')
+                )
+            {
+                Some(j)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(hex_end) = lower_hex_end {
+            self.pos = hex_end;
+        }
+
+        if matches!(self.peek(0), Some(b'H')) || lower_hex_end.is_some() {
             let digits = &self.source[start..self.pos];
             self.pos += 1;
             match u128::from_str_radix(digits, 16) {

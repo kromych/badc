@@ -61,6 +61,7 @@ pub struct RecordField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamSig {
     pub is_var: bool,
+    pub allow_nil: bool,
     pub ty: M2TypeId,
 }
 
@@ -153,6 +154,8 @@ pub struct TypeTable {
     pub ty_real_lit: M2TypeId,
     pub ty_complex_lit: M2TypeId,
     pub ty_boolean: M2TypeId,
+    pub ty_bool16: M2TypeId,
+    pub ty_bool32: M2TypeId,
     pub ty_char: M2TypeId,
     pub ty_shortint: M2TypeId,
     pub ty_int16: M2TypeId,
@@ -194,6 +197,8 @@ impl TypeTable {
         let ty_int_lit = push(M2TypeKind::IntLit, 8, 8);
         let ty_real_lit = push(M2TypeKind::RealLit, 8, 8);
         let ty_boolean = push(M2TypeKind::Boolean, 1, 1);
+        let ty_bool16 = push(M2TypeKind::Boolean, 2, 2);
+        let ty_bool32 = push(M2TypeKind::Boolean, 4, 4);
         let ty_char = push(M2TypeKind::Char, 1, 1);
         let ty_shortint = push(
             M2TypeKind::Int {
@@ -314,6 +319,8 @@ impl TypeTable {
             ty_real_lit,
             ty_complex_lit,
             ty_boolean,
+            ty_bool16,
+            ty_bool32,
             ty_char,
             ty_shortint,
             ty_int16,
@@ -404,6 +411,10 @@ impl TypeTable {
             self.get(self.resolve_opaque(id)).kind,
             M2TypeKind::Real(_) | M2TypeKind::RealLit
         )
+    }
+
+    pub fn is_boolean(&self, id: M2TypeId) -> bool {
+        matches!(self.get(self.base_type(id)).kind, M2TypeKind::Boolean)
     }
 
     pub fn is_ordinal(&self, id: M2TypeId) -> bool {
@@ -576,12 +587,18 @@ impl TypeTable {
             return true;
         }
         match (&self.get(dst_base).kind, &self.get(src_base).kind) {
+            (M2TypeKind::Boolean, M2TypeKind::Boolean) => true,
             (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => true,
             (M2TypeKind::Int { .. }, M2TypeKind::Int { .. }) => true,
             (M2TypeKind::Real(_), M2TypeKind::RealLit) => true,
             (M2TypeKind::Real(_), M2TypeKind::Real(_)) => true,
             (M2TypeKind::Complex(_), M2TypeKind::ComplexLit) => true,
             (M2TypeKind::Char, M2TypeKind::StringLit { len: 0 | 1 }) => true,
+            (M2TypeKind::Pointer { target }, M2TypeKind::StringLit { .. })
+                if self.base_type(*target) == self.ty_char =>
+            {
+                true
+            }
             (
                 M2TypeKind::Array {
                     low: la,
@@ -693,9 +710,16 @@ impl TypeTable {
     pub fn load_width(&self, id: M2TypeId) -> Option<(IntWidth, bool)> {
         let base = self.base_type(id);
         match self.get(base).kind {
-            M2TypeKind::Boolean | M2TypeKind::Char | M2TypeKind::Byte => {
-                Some((IntWidth::I8, false))
+            M2TypeKind::Boolean => {
+                let w = match self.get(base).size {
+                    2 => IntWidth::I16,
+                    4 => IntWidth::I32,
+                    8 => IntWidth::I64,
+                    _ => IntWidth::I8,
+                };
+                Some((w, false))
             }
+            M2TypeKind::Char | M2TypeKind::Byte => Some((IntWidth::I8, false)),
             M2TypeKind::Int { width, signed } => Some((width, signed)),
             M2TypeKind::Enum { width, .. } => Some((width, false)),
             M2TypeKind::Set {

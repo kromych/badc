@@ -410,10 +410,12 @@ impl<'a> ModuleIrGen<'a> {
                 params: alloc::vec![
                     ParamSig {
                         is_var: false,
+                        allow_nil: false,
                         ty: self.typed.types.ty_integer,
                     },
                     ParamSig {
                         is_var: false,
+                        allow_nil: false,
                         ty: self.typed.types.ty_address,
                     },
                 ],
@@ -1625,6 +1627,32 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     self.emit_libc_exit(code);
                 }
             }
+            TypedStmtKind::MemFill { addr, val, len } => {
+                let base = self.emit_expr(addr);
+                let byte = self.emit_expr(val);
+                let count = self.emit_expr(len);
+                let ptr_slot = self.b.alloc_synthetic_local();
+                let rem_slot = self.b.alloc_synthetic_local();
+                self.b.store_local(ptr_slot, base, StoreKind::I64);
+                self.b.store_local(rem_slot, count, StoreKind::I64);
+                let head = self.b.new_block();
+                let body = self.b.new_block();
+                let done = self.b.new_block();
+                self.b.jmp(head);
+                self.b.switch_to(head);
+                let rem = self.b.load_local(rem_slot, LoadKind::I64);
+                let has_more = self.b.binop_imm(BinOp::Ne, rem, 0);
+                self.b.branch_zero(has_more, done, body);
+                self.b.switch_to(body);
+                let cur = self.b.load_local(ptr_slot, LoadKind::I64);
+                self.b.store(cur, byte, StoreKind::I8);
+                let next_ptr = self.b.binop_imm(BinOp::Add, cur, 1);
+                self.b.store_local(ptr_slot, next_ptr, StoreKind::I64);
+                let next_rem = self.b.binop_imm(BinOp::Sub, rem, 1);
+                self.b.store_local(rem_slot, next_rem, StoreKind::I64);
+                self.b.jmp(head);
+                self.b.switch_to(done);
+            }
             TypedStmtKind::Seq(stmts) => {
                 self.emit_stmts(stmts);
             }
@@ -2440,6 +2468,10 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                         }
                     }
                     TypedUnaryOp::BoolNot => self.b.binop_imm(BinOp::Eq, v, 0),
+                    TypedUnaryOp::BitNot => {
+                        let inv = self.b.binop_imm(BinOp::Xor, v, -1);
+                        self.renormalize(inv, expr.ty)
+                    }
                     TypedUnaryOp::ComplexNeg => unreachable!(),
                 }
             }
@@ -2780,6 +2812,18 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
         match op {
             TypedBinaryOp::IntAdd | TypedBinaryOp::IntSub | TypedBinaryOp::IntMul => {
                 self.emit_checked_int_binop(op, lv, rv, res_ty)
+            }
+            TypedBinaryOp::BitAnd => {
+                let r = self.b.binop(BinOp::And, lv, rv);
+                self.renormalize(r, res_ty)
+            }
+            TypedBinaryOp::BitOr => {
+                let r = self.b.binop(BinOp::Or, lv, rv);
+                self.renormalize(r, res_ty)
+            }
+            TypedBinaryOp::BitXor => {
+                let r = self.b.binop(BinOp::Xor, lv, rv);
+                self.renormalize(r, res_ty)
             }
             TypedBinaryOp::IntDivFloor => {
                 if self.module.runtime_checks {
@@ -4825,6 +4869,7 @@ fn build_proc_abi(types: &TypeTable, proc: &TypedProc) -> AbiSig {
             .iter()
             .map(|p| ParamSig {
                 is_var: p.is_var,
+                allow_nil: p.allow_nil,
                 ty: p.ty,
             })
             .collect(),

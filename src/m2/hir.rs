@@ -69,6 +69,7 @@ pub struct ParamVar {
     pub name: String,
     pub ty: M2TypeId,
     pub is_var: bool,
+    pub allow_nil: bool,
     pub captured: bool,
     pub span: Span,
 }
@@ -190,6 +191,11 @@ pub enum TypedStmtKind {
         low: i128,
     },
     Halt(Option<TypedExpr>),
+    MemFill {
+        addr: TypedExpr,
+        val: TypedExpr,
+        len: TypedExpr,
+    },
     Seq(Vec<TypedStmt>),
 }
 
@@ -442,6 +448,7 @@ pub enum TypedUnaryOp {
     ComplexNeg,
     SetComplement,
     BoolNot,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -449,6 +456,9 @@ pub enum TypedBinaryOp {
     IntAdd,
     IntSub,
     IntMul,
+    BitAnd,
+    BitOr,
+    BitXor,
     IntDivFloor,
     IntDivTrunc,
     IntModFloor,

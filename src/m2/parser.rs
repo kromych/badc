@@ -778,35 +778,51 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn eat_lang_tag(&mut self) {
+    fn eat_lang_tag(&mut self) -> Option<Span> {
         if !self.at(TokenKind::LBracket) {
-            return;
+            return None;
         }
-        let Some(first) = self.tokens.get(self.pos + 1) else {
-            return;
-        };
-        let end_idx = match first.kind {
-            TokenKind::IntLit { .. } | TokenKind::StringLit(_) => self.pos + 2,
-            TokenKind::Ident => {
-                let mut i = self.pos + 2;
-                while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot)
-                    && self
-                        .tokens
-                        .get(i + 1)
-                        .is_some_and(|t| t.kind == TokenKind::Ident)
-                {
-                    i += 2;
+        let mut i = self.pos + 1;
+        let mut count = 0usize;
+        loop {
+            let tok = self.tokens.get(i)?;
+            match tok.kind {
+                TokenKind::IntLit { .. } | TokenKind::StringLit(_) | TokenKind::Export => {
+                    i += 1;
                 }
-                i
+                TokenKind::Ident => {
+                    i += 1;
+                    while self.tokens.get(i).is_some_and(|t| t.kind == TokenKind::Dot)
+                        && self
+                            .tokens
+                            .get(i + 1)
+                            .is_some_and(|t| t.kind == TokenKind::Ident)
+                    {
+                        i += 2;
+                    }
+                }
+                _ => return None,
             }
-            _ => return,
-        };
-        if self
-            .tokens
-            .get(end_idx)
-            .is_some_and(|t| t.kind == TokenKind::RBracket)
+            count += 1;
+            if self
+                .tokens
+                .get(i)
+                .is_some_and(|t| t.kind == TokenKind::Comma)
+            {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if count > 0
+            && let Some(rb) = self.tokens.get(i)
+            && rb.kind == TokenKind::RBracket
         {
-            self.pos = end_idx + 1;
+            let span = rb.span;
+            self.pos = i + 1;
+            Some(span)
+        } else {
+            None
         }
     }
 
@@ -910,6 +926,9 @@ impl<'a> Parser<'a> {
                 return_type = Some(ret);
             }
         }
+        if let Some(attr_end) = self.eat_lang_tag() {
+            end = attr_end;
+        }
 
         Ok(ProcHeading {
             name,
@@ -923,6 +942,7 @@ impl<'a> Parser<'a> {
     fn parse_fp_section(&mut self) -> Result<ParamSection, ()> {
         let start = self.current().span;
         let is_var = self.eat(TokenKind::Var).is_some();
+        let allow_nil = is_var && self.eat_var_nil_tag();
         let mut names = Vec::new();
         names.push(self.expect_ident()?);
         let _ = self.eat(TokenKind::Minus);
@@ -935,10 +955,29 @@ impl<'a> Parser<'a> {
         let span = start.merge(ty.span);
         Ok(ParamSection {
             is_var,
+            allow_nil,
             names,
             ty,
             span,
         })
+    }
+
+    fn eat_var_nil_tag(&mut self) -> bool {
+        if self.at(TokenKind::LBracket)
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::Ident && t.span.slice(self.source) == "NIL")
+            && self
+                .tokens
+                .get(self.pos + 2)
+                .is_some_and(|t| t.kind == TokenKind::RBracket)
+        {
+            self.pos += 3;
+            true
+        } else {
+            false
+        }
     }
 
     fn parse_formal_type(&mut self) -> Result<FormalType, ()> {
@@ -1014,11 +1053,13 @@ impl<'a> Parser<'a> {
             TokenKind::Array => {
                 let start = self.advance().span;
                 let mut indices = Vec::new();
-                indices.push(self.parse_simple_type()?);
-                while self.eat(TokenKind::Comma).is_some() {
+                if self.eat(TokenKind::Of).is_none() {
                     indices.push(self.parse_simple_type()?);
+                    while self.eat(TokenKind::Comma).is_some() {
+                        indices.push(self.parse_simple_type()?);
+                    }
+                    self.expect(TokenKind::Of)?;
                 }
-                self.expect(TokenKind::Of)?;
                 let elem = self.parse_type()?;
                 let end = self.arena.types[elem.index()].span;
                 Ok(self.arena.alloc_type(Type {
@@ -1143,10 +1184,12 @@ impl<'a> Parser<'a> {
                     }
                     let p_start = self.current().span;
                     let is_var = self.eat(TokenKind::Var).is_some();
+                    let allow_nil = is_var && self.eat_var_nil_tag();
                     let ty = self.parse_formal_type()?;
                     let p_span = p_start.merge(ty.span);
                     params.push(ProcTypeParam {
                         is_var,
+                        allow_nil,
                         ty,
                         span: p_span,
                     });
@@ -1178,6 +1221,9 @@ impl<'a> Parser<'a> {
                 end = ret.span;
                 return_type = Some(ret);
             }
+        }
+        if let Some(attr_end) = self.eat_lang_tag() {
+            end = attr_end;
         }
 
         Ok(self.arena.alloc_type(Type {
@@ -1456,8 +1502,29 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assign_or_call(&mut self) -> Result<StmtId, ()> {
+        // Stony Brook / ADW extension: `FUNC <call>;` discards the return value
+        // of a function procedure in statement position.
+        if self.at(TokenKind::Ident)
+            && self.current().span.slice(self.source) == "FUNC"
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::Ident)
+        {
+            let func_span = self.advance().span;
+            return self.parse_discard_call(func_span);
+        }
         let target = self.parse_designator()?;
         let start = target.span;
+        if self.at(TokenKind::Ident)
+            && target.base.name == "SYSTEM"
+            && matches!(
+                target.selectors.as_slice(),
+                [Selector::Field(f)] if f.name == "FUNC"
+            )
+        {
+            return self.parse_discard_call(start);
+        }
         if self.eat(TokenKind::Assign).is_some() {
             let value = self.parse_expr()?;
             let end = self.arena.exprs[value.index()].span;
@@ -1472,6 +1539,7 @@ impl<'a> Parser<'a> {
                     callee: target,
                     args,
                     has_parens: true,
+                    discard_result: false,
                 },
                 span: start.merge(end),
             }))
@@ -1481,8 +1549,36 @@ impl<'a> Parser<'a> {
                     callee: target,
                     args: Vec::new(),
                     has_parens: false,
+                    discard_result: false,
                 },
                 span: start,
+            }))
+        }
+    }
+
+    fn parse_discard_call(&mut self, start: Span) -> Result<StmtId, ()> {
+        let callee = self.parse_designator()?;
+        if self.at(TokenKind::LParen) {
+            let (args, end) = self.parse_actual_params()?;
+            Ok(self.arena.alloc_stmt(Stmt {
+                kind: StmtKind::Call {
+                    callee,
+                    args,
+                    has_parens: true,
+                    discard_result: true,
+                },
+                span: start.merge(end),
+            }))
+        } else {
+            let end = callee.span;
+            Ok(self.arena.alloc_stmt(Stmt {
+                kind: StmtKind::Call {
+                    callee,
+                    args: Vec::new(),
+                    has_parens: false,
+                    discard_result: true,
+                },
+                span: start.merge(end),
             }))
         }
     }
@@ -1682,6 +1778,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Not
                 | TokenKind::LParen
                 | TokenKind::LBrace
+                | TokenKind::Array
                 | TokenKind::Ident
                 | TokenKind::IntLit { .. }
                 | TokenKind::RealLit(_)
@@ -1732,6 +1829,11 @@ impl<'a> Parser<'a> {
                 TokenKind::Plus => BinaryOp::Add,
                 TokenKind::Minus => BinaryOp::Sub,
                 TokenKind::Or => BinaryOp::Or,
+                TokenKind::Ident => match self.current().span.slice(self.source) {
+                    "BOR" => BinaryOp::BitOr,
+                    "BXOR" => BinaryOp::BitXor,
+                    _ => break,
+                },
                 _ => break,
             };
             self.advance();
@@ -1757,6 +1859,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Mod => BinaryOp::Mod,
                 TokenKind::Rem => BinaryOp::Rem,
                 TokenKind::And => BinaryOp::And,
+                TokenKind::Ident if self.current().span.slice(self.source) == "BAND" => {
+                    BinaryOp::BitAnd
+                }
                 _ => break,
             };
             self.advance();
@@ -1813,6 +1918,16 @@ impl<'a> Parser<'a> {
                 }))
             }
             TokenKind::LBrace => self.parse_constructor(None),
+            TokenKind::Array => {
+                self.advance();
+                self.expect(TokenKind::Of)?;
+                let elem_ty = self.parse_qual_ident()?;
+                let (elements, rb) = self.parse_constructor_body()?;
+                Ok(self.arena.alloc_expr(Expr {
+                    kind: ExprKind::OpenArrayCtor { elem_ty, elements },
+                    span: tok.span.merge(rb),
+                }))
+            }
             TokenKind::Not => {
                 self.advance();
                 let operand = self.parse_factor()?;
@@ -1831,6 +1946,30 @@ impl<'a> Parser<'a> {
                 let end = self.expect(TokenKind::RParen)?.span;
                 Ok(self.arena.alloc_expr(Expr {
                     kind: ExprKind::Paren(inner),
+                    span: tok.span.merge(end),
+                }))
+            }
+            TokenKind::Ident
+                if tok.span.slice(self.source) == "BNOT"
+                    && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                        matches!(
+                            t.kind,
+                            TokenKind::Ident
+                                | TokenKind::IntLit { .. }
+                                | TokenKind::CharLit(_)
+                                | TokenKind::LParen
+                                | TokenKind::Not
+                        )
+                    }) =>
+            {
+                self.advance();
+                let operand = self.parse_factor()?;
+                let end = self.arena.exprs[operand.index()].span;
+                Ok(self.arena.alloc_expr(Expr {
+                    kind: ExprKind::Unary {
+                        op: UnaryOp::BitNot,
+                        operand,
+                    },
                     span: tok.span.merge(end),
                 }))
             }
@@ -1889,8 +2028,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_constructor(&mut self, ty: Option<QualIdent>) -> Result<ExprId, ()> {
-        let lb = self.expect(TokenKind::LBrace)?;
-        let start = ty.as_ref().map(|q| q.span).unwrap_or(lb.span);
+        let lb_span = self.current().span;
+        let start = ty.as_ref().map(|q| q.span).unwrap_or(lb_span);
+        let (elements, rb) = self.parse_constructor_body()?;
+        Ok(self.arena.alloc_expr(Expr {
+            kind: ExprKind::Constructor { ty, elements },
+            span: start.merge(rb),
+        }))
+    }
+
+    fn parse_constructor_body(&mut self) -> Result<(Vec<ConstructorElement>, Span), ()> {
+        self.expect(TokenKind::LBrace)?;
         let mut elements = Vec::new();
         if !self.at(TokenKind::RBrace) {
             loop {
@@ -1927,11 +2075,8 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        let rb = self.expect(TokenKind::RBrace)?;
-        Ok(self.arena.alloc_expr(Expr {
-            kind: ExprKind::Constructor { ty, elements },
-            span: start.merge(rb.span),
-        }))
+        let rb = self.expect(TokenKind::RBrace)?.span;
+        Ok((elements, rb))
     }
 
     fn parse_designator(&mut self) -> Result<Designator, ()> {

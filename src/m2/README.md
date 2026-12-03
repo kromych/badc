@@ -280,13 +280,16 @@ A `DEFINITION MODULE`, `DEFINITION MODULE FOR "C"` (`gm2` syntax),
 `DEFINITION MODULE [2]` / `["C"]` / `["StdCall"]` (XDS C-binding header syntax),
 or `FOREIGN MODULE` (MOCKA syntax) with no matching `IMPLEMENTATION MODULE`
 binds its declared procedures directly to external C-ABI symbols of the same
-unmangled name. XDS language tags are also accepted on `PROCEDURE [...]`,
-procedural types, and `IMPLEMENTATION MODULE [...]`, alongside XDS read-only
-export/parameter markers (`VAR x-: T;`, `x-: T`) and variadic `SEQ x: BYTE`
-parameters. Foreign C procedures also support trailing `...` (or `SEQ x: BYTE`)
-variadic parameters (applying C default argument promotion of `REAL` to
-`LONGREAL`), discarding return values in statement position, and passing
-`ARRAY OF CHAR` as a raw C pointer without a hidden `HIGH` parameter:
+unmangled name. Leading XDS language tags (`PROCEDURE ["C"]`,
+`PROCEDURE [CALLBACK]`), trailing Stony Brook / ADW procedure attributes
+(`PROCEDURE WndProc(...): LRESULT [EXPORT, OSCall]`), XDS `VAR [NIL]` nullable
+`VAR` parameters, XDS read-only export/parameter markers (`VAR x-: T;`, `x-: T`),
+and variadic `SEQ x: BYTE` parameters are also accepted. Foreign C procedures
+support trailing `...` (or `SEQ x: BYTE`) variadic parameters (applying C
+default argument promotion of `REAL` to `LONGREAL`), discarding return values in
+statement position, passing string literals or `ARRAY OF CHAR` to `POINTER TO
+CHAR` (`PCSTR`), and passing `ARRAY OF CHAR` as a raw C pointer without a hidden
+`HIGH` parameter:
 
 ```modula2
 DEFINITION MODULE [2] CBridge;
@@ -356,7 +359,8 @@ two dialects. The default is `Dialect::Iso` (ISO/IEC 10514-1).
 ### Lexical and Syntactic Features
 
 - Case-sensitive keywords and identifiers.
-- Integer literals in decimal, octal (`B` suffix), and hexadecimal (`H` suffix),
+- Integer literals in decimal, octal (`B` suffix), and hexadecimal (`H` / `h`
+  suffix, including lowercase hex digits as an XDS/Stony Brook extension),
   character literals (`C` suffix), and real literals (disambiguated from `..`
   subrange tokens).
 - Escape-free `'...'` and `"..."` string literals.
@@ -447,16 +451,21 @@ Composite and user-defined types:
   `IM`, `ABS`, unary `+`/`-`, binary `+`/`-`/`*`/`/`, equality `=`/`#`, and
   `CONST` evaluation.
 - **Pointers**: `POINTER TO T` (supporting forward-declared record/type names,
-  deferred inline `POINTER TO RECORD ... END` definitions, `NIL`, `ADDRESS^`
-  byte dereference and equality, and `INC`/`DEC` pointer arithmetic).
+  deferred inline `POINTER TO RECORD ... END` definitions, dynamic open-array
+  pointers `POINTER TO ARRAY OF T` with 2-argument `NEW(p, count)` and
+  `DISPOSE(p)`, `NIL`, `ADDRESS^` byte dereference and equality, and
+  `INC`/`DEC` pointer arithmetic).
 - **Procedure types**: support `VAR` and open-array parameters and indirect
   calls. Only top-level (non-nested) procedures may be assigned to procedure
   variables or passed as procedure values.
 
 ### Expressions, Operators, and Statements
 
-- Four-level Modula-2 operator precedence (`NOT`/`~`, multiplicative, additive,
-  relational).
+- Four-level Modula-2 operator precedence (`NOT`/`~`/`BNOT`, multiplicative
+  including `BAND`, additive including `BOR`/`BXOR`, relational). The Stony
+  Brook bitwise operators `BOR`, `BAND`, `BXOR`, and `BNOT` are parsed
+  contextually (so variables named `BOR`/`BAND` remain valid) and work in both
+  `CONST` and runtime expressions on integers and sets.
 - **Floored `DIV`/`MOD` and truncated `/`/`REM`**: integer `DIV` and `MOD`
   follow Modula-2's mathematical (floored) semantics (`(-7) DIV 3 = -3`,
   `(-7) MOD 3 = 2`). ISO whole-number `/` and `REM` implement truncated
@@ -470,11 +479,12 @@ Composite and user-defined types:
 - **Value constructors and `CONST` expressions**: set constructors (including
   runtime elements and `lo..hi` ranges), record constructors (including nested
   anonymous `{...}` fields), and array constructors (including `n BY v`
-  repetition and single- or multi-string `ARRAY OF CHAR` flattening and NUL
-  padding). `CONST` declarations also support constant string `+` concatenation,
-  `VAL`/`SYSTEM.CAST`/PIM type-transfer casts, `LENGTH`, `HIGH` on constant
-  arrays, `SYSTEM.ROTATE`/`SHIFT`, and local or qualified procedure aliases
-  (`CONST ws = STextIO.WriteString;`).
+  repetition, XDS open-array constructors `ARRAY OF T {...}`, and single- or
+  multi-string `ARRAY OF CHAR` flattening and NUL padding). `CONST` declarations
+  also support constant string `+` concatenation, `VAL`/`SYSTEM.CAST`/PIM
+  type-transfer casts, `LENGTH`, XDS `LEN`, `SIZE` on constant aggregates,
+  `HIGH` on constant arrays, `SYSTEM.ROTATE`/`SHIFT`, and local or qualified
+  procedure aliases (`CONST ws = STextIO.WriteString;`).
 - **Type conversions and PIM type-transfer**: ISO `VAL(T, x)` and PIM
   `TypeName(x)` type-transfer calls.
 - **Strings**: assigning a string literal or `CHAR` value to a fixed
@@ -485,11 +495,12 @@ Composite and user-defined types:
   the first `0C` terminator or array length.
 - **Statements**: assignment (scalars and aggregates), procedure calls (function
   return values cannot be discarded as statements except for foreign C
-  procedures), `IF`/`ELSIF`/`ELSE`, `CASE` (single labels, `lo..hi` ranges,
-  negative values, `ELSE`), `WHILE`, `REPEAT`/`UNTIL`, `LOOP`/`EXIT`, `FOR`
-  (constant nonzero `BY` step, overflow-safe termination across full scalar
-  domains such as `0C..377C` and `FALSE..TRUE`), `WITH` (captures the base
-  record address once before entering the body), and `RETURN`.
+  procedures or Stony Brook `FUNC <call>;` / `SYSTEM.FUNC <call>;`),
+  `IF`/`ELSIF`/`ELSE`, `CASE` (single labels, `lo..hi` ranges, negative values,
+  `ELSE`), `WHILE`, `REPEAT`/`UNTIL`, `LOOP`/`EXIT`, `FOR` (constant nonzero
+  `BY` step, overflow-safe termination across full scalar domains such as
+  `0C..377C` and `FALSE..TRUE`), `WITH` (captures the base record address once
+  before entering the body), and `RETURN`.
 - **Procedures**: `FORWARD` declarations, mutual recursion, by-value and
   out-pointer aggregate returns, target-ABI register and stack-spilled arguments
   (including `f32`/`f64`), `VAR` parameters (rejecting non-lvalues such as
@@ -561,7 +572,8 @@ Composite and user-defined types:
   - Builtins: `ADR` (variables, procedures, string literals, and `CONST`
     aggregates), `CAST`, `SIZE`, `TSIZE`, `TBITSIZE`, `VAL`, `ADDADR`,
     `SUBADR`, `DIFADR`, `MAKEADR`, `ROTATE` (scalar and wide sets), `SHIFT`
-    (scalar and wide sets), `NEWPROCESS`, `TRANSFER`, `IOTRANSFER`, `LISTEN`.
+    (scalar and wide sets), `FILL`, `FUNC`, `NEWPROCESS`, `TRANSFER`,
+    `IOTRANSFER`, `LISTEN`.
 
 ### Program Entry, `HALT`, and Target Output
 
@@ -586,8 +598,9 @@ Composite and user-defined types:
 
 ## Notable Codebases
 
-`badc` (`--features full,modula2`) is exercised against eight public Modula-2
-test suites, example collections, libraries, and compiler codebases.
+`badc` (`--features full,modula2`) is exercised against ten public Modula-2
+test suites, example collections, Win32 tutorials, libraries, and compiler
+codebases.
 
 ### Test Suites and Examples
 
@@ -616,8 +629,11 @@ compile and pass under `--jit` (**216 / 315** with `--m2-no-checks`).
 | [`trijezdci/MOCKA`](https://github.com/trijezdci/MOCKA) | ISO | 166 | 166 / 166 (100.0%) | 32 | 100% parse cleanliness across the entire MOCKA compiler codebase |
 | [`GunterMueller/VM2_A_Simple_Machine`](https://github.com/GunterMueller/VM2_A_Simple_Machine) | PIM | 93 | 90 / 93 (96.8%) | 29 | 3 files use non-standard syntax |
 | [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (`Lib/src/isodef`) | ISO | 42 | 42 / 42 (100.0%) | 41 / 42 | All 42 ISO/IEC 10514-1 `.def` modules parse cleanly; 41/42 pass full sema |
+| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (`API/src/Win32`) | ISO | 34 | 32 / 34 (32 / 32 `.def`) | 28 / 34 | All 32 Win32 SDK `.def` headers parse cleanly; 28 pass full sema (`WinDef`, `WinBase`, `WinUser`, `WinGDI`, `WinNT`, `CommDlg`, `CommCtrl`, `ShellAPI`, `WinSock`, etc.) |
 | [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (`Lib/src/isoimp`) | ISO | 42 | 32 / 42 (76.2%) | 0 | Remaining 10 use XDS-only syntax extensions |
-| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (all `.def`/`.mod`) | ISO | 836 | 447 / 836 (53.5%) | 166 | Repository mixes Oberon-2 `.def`/`.mod` sources into the same tree |
+| [`excelsior-oss/xds`](https://github.com/excelsior-oss/xds) (all `.def`/`.mod`) | ISO | 836 | 470 / 836 (56.2%) | 190 | Repository mixes Oberon-2 `.def`/`.mod` sources into the same tree |
+| [`M2win32_XDS`](https://www.modula2.org/win32tutor/download/M2win32_XDS.zip) | ISO | 38 | 38 / 38 (100.0%) | 38 / 38 | With XDS `API/src/Win32` headers: all 38 files pass full sema and all 16 Win32 GUI apps compile via `-c -O --verify-ssa --target=windows-x64` to COFF objects |
+| [`M2win32`](https://www.modula2.org/win32tutor/download/M2win32.zip) (Stony Brook) | ISO | 38 | 38 / 38 (100.0%) | 22 / 38 | All 38 files parse cleanly (`BOR`/`BAND`/`BXOR`/`BNOT`, `FUNC`, `[EXPORT, OSCall]`, `POINTER TO ARRAY OF`); remaining 16 sema failures are external Stony Brook Win32 SDK modules (`WIN32`/`WINUSER`/`WINX`) |
 | [`GunterMueller/Modula-2_Libraries`](https://github.com/GunterMueller/Modula-2_Libraries) | ISO / PIM | 575 | 390 / 575 (67.8% ISO), 345 / 575 (60.0% PIM) | 93 / 121 | Mixed PIM2 `EXPORT` lists, ISO underscores, and legacy Logitech/TopSpeed extensions |
 
 ## Limitations and Unimplemented Features

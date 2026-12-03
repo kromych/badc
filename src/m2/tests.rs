@@ -1133,3 +1133,62 @@ END DefOpts.
         ExprKind::Int { value: 42, .. }
     ));
 }
+
+#[test]
+fn parse_stony_brook_and_xds_win32_extensions() {
+    // Lowercase hex literals, trailing [EXPORT, OSCall] attributes, FUNC call
+    // discard, contextual BOR/BAND/BXOR/BNOT (while still allowing them as
+    // variable names), VAR [NIL], POINTER TO ARRAY OF T, and ARRAY OF T {...}.
+    let src = "
+DEFINITION MODULE [\"StdCall\"] WinApi;
+FROM SYSTEM IMPORT BOOL32, ADDRESS, CARD16;
+TYPE
+  PCSTR = POINTER TO CHAR;
+  WndProc = PROCEDURE(ADDRESS, CARDINAL): INTEGER [OSCall];
+CONST
+  VK_RETURN = 0Dh;
+  CTL_LAST  = 04ffh;
+  MASK_ALL  = 0FFFFFFFFh;
+  WIDE_NAME = ARRAY OF CARD16 {ORD('O'), ORD('K'), 0};
+  NAME_LEN  = LEN('Hello');
+PROCEDURE Msg(caption: PCSTR; VAR [NIL] outFlag: CARDINAL; flags: CARDINAL): BOOL32;
+END WinApi.
+";
+    let u_def = parse_ok(src);
+    let dumped_def = dump_ast(&u_def);
+    assert!(dumped_def.contains("DH"));
+    assert!(dumped_def.contains("4FFH"));
+    assert!(dumped_def.contains("FFFFFFFFH"));
+    assert!(dumped_def.contains("ARRAY OF CARD16"));
+
+    let prog = "
+MODULE SbpAndXds;
+FROM SYSTEM IMPORT FUNC, FILL, ADR;
+TYPE
+  CharBuf = POINTER TO ARRAY OF CHAR;
+PROCEDURE Callback(x: INTEGER): INTEGER [EXPORT, OSCall];
+VAR BOR: INTEGER;
+BEGIN
+  BOR := (x BAND 0fh) BOR 10h BXOR 03h;
+  IF BNOT 0 # 0 THEN
+    FUNC Callback(BOR);
+    SYSTEM.FUNC Callback(BOR);
+  END;
+  RETURN BOR;
+END Callback;
+VAR
+  p: CharBuf;
+BEGIN
+  NEW(p, 16);
+  FILL(ADR(p^), CHR(0), 16);
+  DISPOSE(p);
+END SbpAndXds.
+";
+    let u_prog = parse_ok(prog);
+    let dumped_prog = dump_ast(&u_prog);
+    assert!(dumped_prog.contains("(func-call Callback BOR)"));
+    assert!(dumped_prog.contains("(BAND x FH)"));
+    assert!(dumped_prog.contains("(BOR (paren (BAND x FH)) 10H)"));
+    assert!(dumped_prog.contains("(BXOR (BOR (paren (BAND x FH)) 10H) 3H)"));
+    assert!(dumped_prog.contains("(BNOT 0)"));
+}

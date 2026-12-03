@@ -3700,3 +3700,206 @@ END PragmaDefines.
     assert_eq!(Vm::new(def_prog.clone()).run().expect("VM") as i32, 42);
     assert_eq!(jit_run(&def_prog, &[]).expect("JIT"), 42);
 }
+
+#[test]
+fn exec_stony_brook_and_xds_extensions() {
+    let def_src = r#"
+DEFINITION MODULE ["StdCall"] FakeWin;
+FROM SYSTEM IMPORT BOOL32, CARD16;
+TYPE
+  PCSTR = POINTER TO CHAR;
+  WCHAR = CARD16;
+CONST
+  FLAG_A = 01h;
+  FLAG_B = 04h;
+  FLAG_C = 0ffh;
+  TAG_A  = "hello";
+  TAG_W  = ARRAY OF WCHAR {ORD('h'), ORD('i'), 0};
+  TAG_N  = LEN(TAG_A);
+PROCEDURE Check(s: PCSTR; VAR [NIL] out: CARDINAL; flags: CARDINAL): BOOL32;
+END FakeWin.
+"#;
+
+    let impl_src = r#"
+IMPLEMENTATION MODULE FakeWin;
+FROM SYSTEM IMPORT BOOL32, CAST, ADDRESS;
+PROCEDURE Check(s: PCSTR; VAR [NIL] out: CARDINAL; flags: CARDINAL): BOOL32;
+VAR p: ADDRESS;
+BEGIN
+  p := CAST(ADDRESS, out);
+  IF (s # NIL) & (s^ = 'A') & (flags = 5) THEN
+    IF p # NIL THEN out := 99 END;
+    RETURN CAST(BOOL32, 0100h)
+  END;
+  RETURN FALSE
+END Check;
+END FakeWin.
+"#;
+
+    let main_src = r#"
+MODULE WinExtTest;
+FROM SYSTEM IMPORT ADR, CAST, FILL, FUNC, BOOL32, CARD16;
+FROM Storage IMPORT ALLOCATE, DEALLOCATE;
+FROM FakeWin IMPORT FLAG_A, FLAG_B, FLAG_C, TAG_A, TAG_W, TAG_N, PCSTR;
+IMPORT Strings;
+
+TYPE
+  IntArr = ARRAY [0..2] OF INTEGER;
+  DynChars = POINTER TO ARRAY OF CHAR;
+  DynInts = POINTER TO ARRAY OF INTEGER;
+
+CONST
+  C_BITS  = (0ffh BAND 0f0h) BOR 05h BXOR 01h;
+  C_NOT   = BNOT 0FFFFFFF0h;
+  C_INTS  = IntArr {10, 20, 30};
+  C_OPEN  = ARRAY OF CARD16 {1, 2, 3, 4};
+
+VAR
+  side: INTEGER;
+
+PROCEDURE Bump(n: INTEGER): INTEGER [EXPORT, OSCall];
+BEGIN
+  INC(side, n);
+  RETURN side
+END Bump;
+
+PROCEDURE FillStr(VAR dst: ARRAY OF CHAR; src: ARRAY OF CHAR);
+BEGIN
+  Strings.Assign(src, dst)
+END FillStr;
+
+PROCEDURE Run(): INTEGER;
+VAR
+  score: INTEGER;
+  a, b: CARDINAL;
+  p: DynChars;
+  ip: DynInts;
+  raw: ARRAY [0..7] OF CHAR;
+  b32: BOOL32;
+  b8: BOOLEAN;
+  arrLen: CARDINAL;
+  s: BITSET;
+BEGIN
+  score := 0;
+  side := 0;
+
+  (* Bitwise BOR/BAND/BXOR/BNOT in CONST and runtime (integers and sets) *)
+  a := 0aah;
+  b := 00fh;
+  IF (C_BITS = 0f4h) & ((C_NOT BAND 0ffh) = 0fh)
+     & ((a BAND b) = 0ah) & ((a BOR b) = 0afh) & ((a BXOR b) = 0a5h)
+     & (((BNOT b) BAND 0ffh) = 0f0h) THEN
+    INC(score, 10)
+  END;
+  s := ({0, 2} BOR {1, 2}) BAND ({0, 1, 3} BXOR {3});
+  IF s = {0, 1} THEN INC(score, 10) END;
+
+  (* FUNC discard-return-value statement *)
+  FUNC Bump(7);
+  SYSTEM.FUNC Bump(5);
+  IF side = 12 THEN INC(score, 10) END;
+
+  (* POINTER TO ARRAY OF T + 2-arg NEW / indexing / VAR open array / DISPOSE *)
+  NEW(p, 16);
+  IF p # NIL THEN
+    FILL(ADR(p^), CHR(0), 16);
+    FillStr(p^, "Abc");
+    IF (p^[0] = 'A') & (p^[1] = 'b') & (p^[2] = 'c') & (p^[3] = 0C) THEN
+      INC(score, 10)
+    END;
+    DISPOSE(p);
+    IF p = NIL THEN INC(score, 5) END
+  END;
+
+  NEW(ip, 4);
+  IF ip # NIL THEN
+    ip^[0] := 3; ip^[1] := 6; ip^[2] := 9; ip^[3] := 12;
+    IF ip^[0] + ip^[1] + ip^[2] + ip^[3] = 30 THEN INC(score, 10) END;
+    DISPOSE(ip)
+  END;
+
+  (* SYSTEM.FILL (including zero-length no-op) *)
+  FILL(ADR(raw), CHR(65), SIZE(raw));
+  FILL(ADR(raw), CHR(66), 0);
+  IF (raw[0] = 'A') & (raw[7] = 'A') THEN INC(score, 10) END;
+
+  (* LEN vs LENGTH, ARRAY OF T {...}, SIZE(const_array) *)
+  arrLen := LEN(raw);
+  IF (TAG_N = 6) & (LENGTH(TAG_A) = 5) & (LEN(TAG_A) = 6)
+     & (LEN(TAG_W) = 3) & (arrLen = 8)
+     & (SIZE(C_INTS) = 12) & (SIZE(C_OPEN) = 8) & (FLAG_C = 255) THEN
+    INC(score, 10)
+  END;
+
+  (* BOOL32 condition + narrowing normalization (0x100 -> TRUE) + StringLit -> PCSTR *)
+  b32 := CAST(BOOL32, 0100h);
+  b8 := b32;
+  IF b32 & b8 & (b32 = TRUE) THEN INC(score, 10) END;
+  IF (FLAG_A BOR FLAG_B) = 5 THEN INC(score, 5) END;
+  (* Verify PCSTR accepts string literals directly *)
+  IF CAST(PCSTR, ADR(raw)) # NIL THEN INC(score, 10) END;
+
+  RETURN score
+END Run;
+
+BEGIN
+  HALT(Run())
+END WinExtTest.
+"#;
+
+    let prog = compile_modules(&[def_src], &[impl_src], main_src, CompileOptions::default())
+        .expect("compile Stony Brook / XDS extensions");
+    assert_eq!(Vm::new(prog.clone()).run().expect("VM") as i32, 100);
+    assert_eq!(jit_run(&prog, &[]).expect("JIT -O0"), 100);
+    #[cfg(feature = "optimizer")]
+    {
+        let opts = NativeOptions::new().with_optimize().with_verify_ssa();
+        let jit_opt = jit_run_with_options(&prog, &[], opts, &mut |_| {}).expect("JIT -O");
+        assert_eq!(jit_opt, 100);
+    }
+
+    // Passing dereferenced POINTER TO ARRAY OF T by value to a Modula-2 proc is rejected.
+    let bad_byval = "
+MODULE BadDynByVal;
+TYPE P = POINTER TO ARRAY OF CHAR;
+PROCEDURE Take(s: ARRAY OF CHAR); BEGIN END Take;
+VAR p: P;
+BEGIN
+  Take(p^)
+END BadDynByVal.
+";
+    assert!(compile(bad_byval).is_err());
+
+    // Passing NIL to a regular (non-[NIL]) VAR parameter is still rejected.
+    let bad_var_nil = "
+MODULE BadVarNil;
+PROCEDURE P(VAR x: CARDINAL); BEGIN x := 1 END P;
+BEGIN
+  P(NIL)
+END BadVarNil.
+";
+    assert!(compile(bad_var_nil).is_err());
+
+    // VAR [NIL] in a foreign C definition module accepts both NIL and a VAR lvalue.
+    let foreign_def = r#"
+DEFINITION MODULE ["StdCall"] ForeignNil;
+FROM SYSTEM IMPORT BOOL32;
+TYPE PCSTR = POINTER TO CHAR;
+PROCEDURE Probe(s: PCSTR; VAR [NIL] out: CARDINAL): BOOL32;
+END ForeignNil.
+"#;
+    let foreign_use = r#"
+MODULE UseForeignNil;
+FROM ForeignNil IMPORT Probe;
+VAR
+  x: CARDINAL;
+  buf: ARRAY [0..7] OF CHAR;
+BEGIN
+  buf := "ok";
+  IF Probe("hi", NIL) THEN END;
+  IF Probe(buf, x) THEN END
+END UseForeignNil.
+"#;
+    let _ = compile_modules(&[foreign_def], &[], foreign_use, CompileOptions::default())
+        .expect("compile foreign VAR [NIL] and PCSTR string/array args");
+}

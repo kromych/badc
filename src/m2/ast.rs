@@ -246,6 +246,7 @@ pub struct ProcHeading {
 #[derive(Debug, Clone)]
 pub struct ParamSection {
     pub is_var: bool,
+    pub allow_nil: bool,
     pub names: Vec<Ident>,
     pub ty: FormalType,
     pub span: Span,
@@ -305,6 +306,7 @@ pub enum TypeKind {
 #[derive(Debug, Clone)]
 pub struct ProcTypeParam {
     pub is_var: bool,
+    pub allow_nil: bool,
     pub ty: FormalType,
     pub span: Span,
 }
@@ -348,6 +350,7 @@ pub enum StmtKind {
         callee: Designator,
         args: Vec<ExprId>,
         has_parens: bool,
+        discard_result: bool,
     },
     If {
         cond: ExprId,
@@ -438,6 +441,10 @@ pub enum ExprKind {
         ty: Option<QualIdent>,
         elements: Vec<ConstructorElement>,
     },
+    OpenArrayCtor {
+        elem_ty: QualIdent,
+        elements: Vec<ConstructorElement>,
+    },
     Unary {
         op: UnaryOp,
         operand: ExprId,
@@ -508,6 +515,7 @@ pub enum UnaryOp {
     Plus,
     Minus,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +529,9 @@ pub enum BinaryOp {
     Rem,
     And,
     Or,
+    BitAnd,
+    BitOr,
+    BitXor,
     Eq,
     Ne,
     Lt,

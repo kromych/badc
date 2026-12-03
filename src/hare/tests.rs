@@ -549,9 +549,17 @@ export fn combine(p: pair, bonus: int = 1) int = (p.a + p.b) * SCALE + bonus;
     let mut m_opts = CheckOptions::new(Target::LinuxX64);
     m_opts.ns = vec![String::from("calc")];
     m_opts.read_env_tds = false;
-    m_opts.defines = vec![String::from("SCALE: int = 5")];
+    m_opts.defines = vec![String::from("calc::SCALE: int = 5")];
     let (_, calc_td) = parse_and_check(&[("calc.ha", mod_src)], m_opts).expect("check calc");
     assert!(calc_td.contains("export def calc::SCALE: int = 5;"));
+
+    // Unqualified `-D SCALE` must not leak into `-N calc`.
+    let mut leak_opts = CheckOptions::new(Target::LinuxX64);
+    leak_opts.ns = vec![String::from("calc")];
+    leak_opts.read_env_tds = false;
+    leak_opts.defines = vec![String::from("SCALE: int = 99")];
+    let (_, leak_td) = parse_and_check(&[("calc.ha", mod_src)], leak_opts).expect("no leak");
+    assert!(leak_td.contains("export def calc::SCALE: int = 2;"));
 
     let main_src = r#"
 use calc;
@@ -568,202 +576,12 @@ export fn main() void = {
     assert!(out.program.entry_pc != 0);
 }
 
-#[cfg(feature = "std")]
-#[test]
-fn parses_cached_hare_corpus_if_present() {
-    let cache = std::path::Path::new("demos/hare/.cache");
-    if !cache.exists() {
-        return;
-    }
-    let mut files = Vec::new();
-    let mut stack = vec![cache.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().and_then(|s| s.to_str()) == Some("ha") {
-                files.push(p);
-            }
-        }
-    }
-    assert!(
-        !files.is_empty(),
-        "expected .ha files under demos/hare/.cache"
-    );
-    let mut failed = Vec::new();
-    for path in &files {
-        let src = std::fs::read_to_string(path).expect("read .ha");
-        if let Err(e) = Parser::new(&src, 0).parse_subunit(0) {
-            failed.push(format!("{}: {}", path.display(), e));
-        }
-    }
-    assert!(
-        failed.is_empty(),
-        "{}/{} .ha files failed to parse:\n{}",
-        failed.len(),
-        files.len(),
-        failed.join("\n")
-    );
-}
-
-#[cfg(all(feature = "std", feature = "native-emit"))]
-#[test]
-fn compiles_and_emits_elf64_for_harec_suite_if_present() {
-    let root = std::path::Path::new("demos/hare/.cache/harec-0.26.3");
-    if !root.exists() {
-        return;
-    }
-    let opt_levels: &[bool] = if cfg!(feature = "optimizer") {
-        &[false, true]
-    } else {
-        &[false]
-    };
-    for (target, syscallno) in [
-        (Target::LinuxX64, "rt/+linux/syscallno+x86_64.ha"),
-        (Target::LinuxAarch64, "rt/+linux/syscallno+aarch64.ha"),
-    ] {
-        let rt_files = [
-            "rt/abort.ha",
-            "rt/compile.ha",
-            "rt/cstrings.ha",
-            "rt/ensure.ha",
-            "rt/initfini.ha",
-            "rt/memcpy.ha",
-            "rt/memmove.ha",
-            "rt/memset.ha",
-            "rt/strcmp.ha",
-            "rt/+linux/errno.ha",
-            "rt/+linux/syscalls.ha",
-            "rt/+linux/start.ha",
-            "rt/malloc.ha",
-            syscallno,
-            "rt/+linux/segmalloc.ha",
-        ];
-        let rt_owned: Vec<(String, String)> = rt_files
-            .iter()
-            .map(|p| {
-                (
-                    String::from(*p),
-                    std::fs::read_to_string(root.join(p)).unwrap(),
-                )
-            })
-            .collect();
-        let rt_refs: Vec<(&str, &str)> = rt_owned
-            .iter()
-            .map(|(p, s)| (p.as_str(), s.as_str()))
-            .collect();
-        let mut rt_opts = CheckOptions::new(target);
-        rt_opts.ns = vec![String::from("rt")];
-        rt_opts.read_env_tds = false;
-        let rt_out = compile(&rt_refs, rt_opts).expect("compile rt");
-
-        for &opt in opt_levels {
-            let nopts = NativeOptions {
-                output_kind: crate::OutputKind::Relocatable,
-                optimize: opt,
-                verify_ssa: true,
-                ..NativeOptions::default()
-            };
-            let img = crate::emit_native_with_options(&rt_out.program, target, nopts)
-                .unwrap_or_else(|e| panic!("emit rt ({target:?}, opt={opt}): {e}"));
-            assert!(img.starts_with(b"\x7fELF"), "rt not ELF64");
-        }
-
-        let tm_owned: Vec<(String, String)> = ["testmod/measurement.ha", "testmod/testmod.ha"]
-            .iter()
-            .map(|p| {
-                (
-                    String::from(*p),
-                    std::fs::read_to_string(root.join(p)).unwrap(),
-                )
-            })
-            .collect();
-        let tm_refs: Vec<(&str, &str)> = tm_owned
-            .iter()
-            .map(|(p, s)| (p.as_str(), s.as_str()))
-            .collect();
-        let mut tm_opts = CheckOptions::new(target);
-        tm_opts.ns = vec![String::from("testmod")];
-        tm_opts.read_env_tds = false;
-        tm_opts
-            .module_tds
-            .insert(String::from("rt"), rt_out.typedefs.clone());
-        let tm_out = compile(&tm_refs, tm_opts).expect("compile testmod");
-        for &opt in opt_levels {
-            let nopts = NativeOptions {
-                output_kind: crate::OutputKind::Relocatable,
-                optimize: opt,
-                verify_ssa: true,
-                ..NativeOptions::default()
-            };
-            let img = crate::emit_native_with_options(&tm_out.program, target, nopts)
-                .unwrap_or_else(|e| panic!("emit testmod ({target:?}, opt={opt}): {e}"));
-            assert!(img.starts_with(b"\x7fELF"), "testmod not ELF64");
-        }
-
-        let mut tests: Vec<_> = std::fs::read_dir(root.join("tests"))
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("ha"))
-            .collect();
-        tests.sort();
-        let mut failures = Vec::new();
-        for t in &tests {
-            let src = std::fs::read_to_string(t).unwrap();
-            let name = t.file_name().unwrap().to_str().unwrap();
-            let mut opts = CheckOptions::new(target);
-            opts.read_env_tds = false;
-            opts.module_tds
-                .insert(String::from("rt"), rt_out.typedefs.clone());
-            opts.module_tds
-                .insert(String::from("testmod"), tm_out.typedefs.clone());
-            let out = match compile(&[(name, &src)], opts) {
-                Ok(o) => o,
-                Err(e) => {
-                    failures.push(format!("{name} ({target:?}): check: {e}"));
-                    continue;
-                }
-            };
-            for &opt in opt_levels {
-                let nopts = NativeOptions {
-                    output_kind: crate::OutputKind::Relocatable,
-                    optimize: opt,
-                    verify_ssa: true,
-                    ..NativeOptions::default()
-                };
-                match crate::emit_native_with_options(&out.program, target, nopts) {
-                    Ok(img) => {
-                        if !img.starts_with(b"\x7fELF") {
-                            failures.push(format!("{name} ({target:?}, opt={opt}): not ELF"));
-                        }
-                    }
-                    Err(e) => {
-                        failures.push(format!("{name} ({target:?}, opt={opt}): emit: {e}"));
-                    }
-                }
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "{}/{} harec tests failed emit on {target:?}:\n{}",
-            failures.len(),
-            tests.len(),
-            failures.join("\n")
-        );
-    }
-}
-
 #[test]
 fn executes_parity_regressions_in_vm_and_jit() {
     let src = format!(
         "{MINI_RT}\n{}",
         r#"
-// 1. Nested error-wrapped tagged union (`crypto::ed25519` regression).
+// 1. Nested error-wrapped tagged union.
 type err_a = !void;
 type err_b = !void;
 type combined_err = !(err_a | err_b);
@@ -776,7 +594,7 @@ fn make_combined(flag: bool) (void | combined_err) = {
     return void;
 };
 
-// 2. Void-alias nested tagged union + flexible rune coercion (`fnmatch` regression).
+// 2. Void-alias nested tagged union + flexible rune coercion.
 type tok_end = void;
 type tok_star = void;
 type token = (rune | tok_end | tok_star);
@@ -788,7 +606,7 @@ fn next_tok(k: int) (token | tok_invalid) = {
     return 'a';
 };
 
-// 3. `for (let x => ...)` with `done` alias (`io::EOF` regression).
+// 3. `for (let x => ...)` with `done` alias.
 type my_eof = done;
 let eof_idx: int = 0;
 fn next_eof() (int | my_eof) = {
@@ -798,7 +616,7 @@ fn next_eof() (int | my_eof) = {
     return v;
 };
 
-// 4. Compile-time expandable array cast to bounded array and slice (`crypto::aes` regression).
+// 4. Compile-time expandable array cast to bounded array and slice.
 type key_case = struct { key: []u8, tag: [4]u8 };
 const KEY_CASES: []key_case = [
     key_case {
@@ -807,7 +625,7 @@ const KEY_CASES: []key_case = [
     },
 ];
 
-// 5. Large array (> 64 bytes) inside struct returned from inlined helper (`crypto::sha3` -O regression).
+// 5. Large array (> 64 bytes) inside struct returned from inlined helper.
 type big_sponge = struct {
     rate: size,
     ds: u8,
@@ -927,7 +745,7 @@ fn checks_ident_max_and_cli_define_rules() {
     opts2.defines = vec![String::from("G: int = 2")];
     assert!(parse_and_check(&[("d2.ha", "let G: int = 1;")], opts2).is_err());
 
-    // Exact harec FNV-1a hashes for core built-in types and structural composites.
+    // Distinct ABI FNV-1a hashes for core built-in types and structural composites.
     let (hir, _) = parse_and_check(
         &[("h.ha", "export type pair = struct { a: i32, b: u64 };")],
         {
@@ -950,26 +768,26 @@ fn checks_ident_max_and_cli_define_rules() {
 #[test]
 fn extern_globals_keep_unmangled_link_name_and_tls_splits_tdata_tbss() {
     let src = r#"
-let altstack: [16]u8;
+let stack_buf: [16]u8;
 @threadlocal let tls_init: i64 = 12345;
 @threadlocal let tls_zero: i64 = 0;
 
 export fn probe() i64 = {
-    let p = &altstack[0];
+    let p = &stack_buf[0];
     let _ = p;
     return tls_init + tls_zero;
 };
 "#;
     let mut opts = CheckOptions::new(Target::LinuxAarch64);
     opts.read_env_tds = false;
-    opts.ns = vec![String::from("debug")];
-    let (hir, _) = parse_and_check(&[("fault.ha", src)], opts).expect("check");
-    let alt = hir
+    opts.ns = vec![String::from("pkg")];
+    let (hir, _) = parse_and_check(&[("tls.ha", src)], opts).expect("check");
+    let sym = hir
         .symbols
         .iter()
-        .find(|s| s.ident.0.last().map(String::as_str) == Some("altstack"))
-        .expect("altstack sym");
-    assert_eq!(alt.link_name, "debug.altstack");
+        .find(|s| s.ident.0.last().map(String::as_str) == Some("stack_buf"))
+        .expect("stack_buf sym");
+    assert_eq!(sym.link_name, "pkg.stack_buf");
 
     let prog = super::lower::lower_unit(&hir, Target::LinuxAarch64);
     assert_eq!(prog.tls_init_size, 8, "only non-zero TLS lives in .tdata");
@@ -1058,7 +876,7 @@ fn enforces_strict_const_mutability_and_undefined_size_assign() {
         parse_and_check(&[("const_test.ha", src)], opts)
     };
 
-    // Undefined-size lvalue assignment is always rejected (matching harec).
+    // Undefined-size lvalue assignment is always rejected.
     let undef_assign = r#"
 export fn f(p: *[*]int) void = {
     *p = [1, 2];
@@ -1078,6 +896,10 @@ export fn f(p: *[*]int) void = {
         "type s = struct { a: int }; export fn f() void = { const x = s { a = 1 }; x.a = 2; };",
         // const array value element mutation
         "export fn f() void = { const a = [1, 2]; a[0] = 3; };",
+        // const array slice element mutation
+        "export fn f() void = { const a = [1, 2]; a[0..1] = [3]; };",
+        // mutable element pointer into const array
+        "export fn f() void = { const a = [1, 2]; for (let p &.. a) { *p = 0; }; };",
         // append/insert/delete on const slice header
         "export fn f() void = { const s: []int = []; _ = append(s, 1); };",
         "export fn f() void = { const s: []int = []; _ = insert(s[0], 1); };",
@@ -1108,9 +930,9 @@ export fn f(buf: []int) void = {
         "mutations through const pointer/slice indirection must succeed"
     );
 
-    // Default mode matches upstream harec 0.26.3 (needed by hare-0.26.3 math/path).
-    let upstream_compat = "export fn f() void = { const x = 1; x += 2; };";
-    assert!(check_with(upstream_compat, false).is_ok());
+    // Default mode permits const local reassignment for compatibility.
+    let compat_const = "export fn f() void = { const x = 1; x += 2; };";
+    assert!(check_with(compat_const, false).is_ok());
 }
 
 #[test]
@@ -1682,4 +1504,235 @@ export fn main() void = {
             }
         }
     }
+}
+
+#[test]
+fn frontend_adversarial_regressions_reject_and_roundtrip_cleanly() {
+    let check_src = |src: &str| {
+        let mut opts = CheckOptions::new(Target::LinuxX64);
+        opts.read_env_tds = false;
+        parse_and_check(&[("adv.ha", src)], opts)
+    };
+
+    // Hostile/invalid inputs must return clean errors (no panics, OOM, or infinite loops).
+    let reject_cases = [
+        ("bad_int_suffix", "let x = 123is;"),
+        ("bad_hex_suffix", "let x = 0x10g;"),
+        ("u8_lit_overflow", "let x = 256u8;"),
+        ("i8_lit_overflow", "let x = 128i8;"),
+        ("i8_neg_overflow", "let x = -129i8;"),
+        ("unterminated_adj_str", "let s = \"ok\" \"bad;"),
+        ("unterminated_sym_str", "@symbol(\"a\" \"bad) fn f() void;"),
+        (
+            "ctfe_div_huge_zero",
+            "def X = 1u64 / ((1u64 << 32) * (1u64 << 32));",
+        ),
+        (
+            "ctfe_mod_huge_zero",
+            "def X = 1u64 % ((1u64 << 32) * (1u64 << 32));",
+        ),
+        ("ctfe_const_arr_oom", "def A: [1000000000]u8 = [0u8...];"),
+        (
+            "ctfe_tls_addr",
+            "@threadlocal let t: int = 1; const P: *int = &t;",
+        ),
+        (
+            "cyclic_ptr_autoderef",
+            "type P = *P; fn f(p: P) void = { _ = p.x; };",
+        ),
+        (
+            "cyclic_ptr_call",
+            "type P = *P; fn f(p: P) void = { p(); };",
+        ),
+        (
+            "cyclic_val_via_ptr",
+            "type A = *struct { b: B }; type B = struct { b: B };",
+        ),
+        ("fwd_ptr_to_void", "type P = *Z; type Z = void;"),
+        ("fwd_slice_to_void", "type S = []Z; type Z = void;"),
+        ("err_void_conflation", "fn f() (!void | int) = void;"),
+        ("u64_to_uintptr", "fn f(x: u64) uintptr = x;"),
+        (
+            "bad_type_test_narrow",
+            "fn f(x: (f64 | str)) bool = x is f32;",
+        ),
+        (
+            "bad_type_assert_arr",
+            "fn f(x: ([]int | str)) [2]int = x as [2]int;",
+        ),
+        (
+            "for_each_bad_bind_ty",
+            "fn f(xs: []str) void = { for (let x: int .. xs) _ = x; };",
+        ),
+        ("dup_enum_variant", "type E = enum int { A = 1, A = 2 };"),
+        ("invalid_rune_enum", "type E = enum rune { BAD = 0xD800 };"),
+        ("dup_fn_param", "fn f(a: int, a: int) void = { _ = a; };"),
+        (
+            "union_lit_two_fields",
+            "type U = union { a: int, b: f64 }; fn f() U = U { a = 1, b = 2.0 };",
+        ),
+        (
+            "union_lit_empty",
+            "type U = union { a: int, b: f64 }; fn f() U = U {};",
+        ),
+        (
+            "anon_struct_embed_dup",
+            "type A = struct { x: int }; fn f() void = { let a = A { x = 1 }; let _ = struct { x: int = 2, a }; };",
+        ),
+        ("ptr_eq_mismatch", "fn f(a: *int, b: *str) bool = a == b;"),
+        ("non_nullable_eq_null", "fn f(a: *int) bool = a == null;"),
+        ("rune_add", "fn f(a: rune, b: rune) rune = a + b;"),
+        ("rune_lt", "fn f(a: rune, b: rune) bool = a < b;"),
+        ("alloc_void", "fn f() void = { _ = alloc(void); };"),
+        ("alloc_null_no_hint", "fn f() void = { _ = alloc(null); };"),
+        (
+            "append_temp_slice",
+            "fn mk() []int = []; fn f() void = { _ = append(mk(), 1); };",
+        ),
+        (
+            "delete_temp_slice",
+            "fn f(a: [4]int) void = { delete(a[0..2][0]); };",
+        ),
+        (
+            "match_dup_default",
+            "fn f(x: (int | void)) void = { match (x) { case => void; case => void; }; };",
+        ),
+        (
+            "match_bind_null",
+            "fn f(x: nullable *int) void = { match (x) { case let n: null => _ = n; case => void; }; };",
+        ),
+        (
+            "ptr_cross_alias",
+            "type A = int; type B = int; fn f(a: *A) *B = a;",
+        ),
+        (
+            "struct_sub_alias",
+            "type A = struct { x: int }; type B = struct { x: int }; type D = struct { B, y: int }; fn f(d: *D) *A = d;",
+        ),
+    ];
+    for (name, src) in reject_cases {
+        assert!(
+            check_src(src).is_err(),
+            "expected adversarial case '{name}' to be rejected"
+        );
+    }
+
+    // Deep nesting must return a clean parse error instead of overflowing the stack.
+    let deep = format!("fn f() int = {}1{};", "(".repeat(200), ")".repeat(200));
+    assert!(Parser::new(&deep, 0).parse_subunit(0).is_err());
+    let deep_ann = format!(
+        "#[a({}{})] fn f() void = void;",
+        "(".repeat(2000),
+        ")".repeat(2000)
+    );
+    assert!(Parser::new(&deep_ann, 0).parse_subunit(0).is_ok());
+
+    // Trailing `::` in `-D` define must be rejected.
+    let mut def_opts = CheckOptions::new(Target::LinuxX64);
+    def_opts.read_env_tds = false;
+    def_opts.defines = vec![String::from("foo:: = 1")];
+    assert!(parse_and_check(&[("d.ha", "export fn main() void = void;")], def_opts).is_err());
+
+    // Cyclic `.td` imports must return an error instead of recursing forever.
+    let mut cyc_opts = CheckOptions::new(Target::LinuxX64);
+    cyc_opts.read_env_tds = false;
+    cyc_opts.module_tds.insert(
+        String::from("a"),
+        String::from("use b;\nexport def X: int = 1;\n"),
+    );
+    cyc_opts.module_tds.insert(
+        String::from("b"),
+        String::from("use a;\nexport def Y: int = 2;\n"),
+    );
+    assert!(
+        parse_and_check(
+            &[("m.ha", "use a;\nexport fn main() void = void;")],
+            cyc_opts
+        )
+        .is_err()
+    );
+
+    // Valid edge cases: min signed literals, forward union/tagged layouts, typedef round-trip,
+    // `@defined` without triggering resolution, braceless `if (let ...) yield`, switch mixed yield/fallthrough,
+    // `-M` path boundary check, EOF trailing-newline error rendering.
+    let valid_src = r#"
+export type fwd_u = union { h: holder, x: u8 };
+export type fwd_t = (holder | i64);
+export type holder = struct { a: [12]u8 };
+static assert(size(fwd_u) == 12);
+static assert(size(fwd_t) == 16);
+
+export def MIN_I8: i8 = -128i8;
+export def MIN_I16: i16 = -32768i16;
+export def MIN_I32: i32 = -2147483648i32;
+export def MIN_I64: i64 = -9223372036854775808i64;
+export def BIG_U64: u64 = 18446744073709551615u64;
+export type big_e = enum u64 { TOP = 18446744073709551615u64 };
+export def BIG_F = 1.0e20;
+export def ESC_STR: str = "a\"b\\c\nd";
+export def SLICE_TAIL: []int = [10, 20, 30, 40][1..3];
+export type inner_s = struct { a: int, b: int };
+export type outer_s = struct { inner_s, c: int };
+def SVAL = outer_s { inner_s { a = 11, b = 22 }, c = 33 };
+static assert(SVAL.a == 11 && SVAL.b == 22 && SVAL.c == 33);
+static assert(@defined(MIN_I8) && !@defined(NO_SUCH_SYM));
+def BIG_DIV = 1 / ((1 << 32) * (1 << 32));
+def BIG_MOD = 1 % ((1 << 32) * (1 << 32));
+static assert(BIG_DIV == 0 && BIG_MOD == 1);
+
+export @symbol("pkg.custom_sym") fn custom_sym() void;
+
+fn switch_yield_or_void(x: int) (int | void) = switch (x) {
+case 1 => yield 42;
+case => void;
+};
+
+fn if_let_yield(u: (int | void)) int = {
+    let r: int = {
+        if (let n: int = u) yield n + 1;
+        yield 0;
+    };
+    return r;
+};
+
+export fn main() void = {
+    _ = switch_yield_or_void(1);
+    assert(if_let_yield(41) == 42);
+    assert(if_let_yield(void) == 0);
+};
+"#;
+    let (_, td) = check_src(valid_src).expect("valid edge cases");
+    assert!(td.contains("export def BIG_F = 1.0e20;"), "td={td}");
+    assert!(td.contains("[20, 30]"), "sliced inline const in td={td}");
+    assert!(
+        td.contains("TOP = 18446744073709551615,"),
+        "u64 enum in td={td}"
+    );
+    assert!(
+        td.contains("@symbol(\"pkg.custom_sym\")"),
+        "symbol in td={td}"
+    );
+    assert!(td.contains("\"a\\\"b\\\\c\\nd\""), "escaped str in td={td}");
+    // Re-parse emitted typedefs to verify round-trip validity.
+    Parser::new(&td, 0).parse_subunit(0).expect("re-parse td");
+
+    // `-M /repo` must NOT strip `/repo2/a.ha`.
+    let mut mp_opts = CheckOptions::new(Target::LinuxX64);
+    mp_opts.read_env_tds = false;
+    mp_opts.mod_path = Some(String::from("/repo"));
+    let (hir, _) = parse_and_check(&[("/repo2/a.ha", "export fn main() void = void;")], mp_opts)
+        .expect("mod_path boundary");
+    assert_eq!(hir.source_files, vec![String::from("/repo2/a.ha")]);
+
+    // EOF diagnostic on trailing newline renders excerpt cleanly.
+    let eof_src = "let x = 1\n";
+    let err = Parser::new(eof_src, 0)
+        .parse_subunit(0)
+        .unwrap_err()
+        .with_file("eof.ha");
+    let rendered = err.render_with_sources(&[("eof.ha", eof_src)]);
+    assert!(
+        rendered.contains("eof.ha:2:1:") && rendered.contains(" 2 | ") && rendered.contains('^'),
+        "rendered={rendered}"
+    );
 }

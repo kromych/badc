@@ -100,18 +100,19 @@ impl Checker {
                     }
                     ArrayLen::Bounded(len_expr) => {
                         let hexpr = self.check_expr(len_expr, Some(TypeId::SIZE))?;
-                        let cv = self.eval_const(&hexpr)?;
-                        let n = const_to_i128(&cv).ok_or_else(|| {
-                            super::super::error::HareError::new(
-                                super::super::error::ErrorKind::Check,
-                                len_expr.loc,
-                                "array length must be a constant integer",
-                            )
-                        })?;
-                        if n < 0 {
-                            return self.err(len_expr.loc, "array length must be non-negative");
+                        if !self.types.is_integer(hexpr.ty) {
+                            return self
+                                .err(len_expr.loc, "array length must be a constant integer");
                         }
-                        self.types.mk_array(elem_id, ArrayKind::Bounded(n as u64))
+                        let cv = self.eval_const(&hexpr)?;
+                        let Some(n) = const_to_i128(&cv) else {
+                            return self
+                                .err(len_expr.loc, "array length must be a constant integer");
+                        };
+                        let Ok(u) = u64::try_from(n) else {
+                            return self.err(len_expr.loc, "array length must be non-negative");
+                        };
+                        self.types.mk_array(elem_id, ArrayKind::Bounded(u))
                     }
                 };
                 if self.types.layout_overflows(arr_id) {
@@ -120,42 +121,7 @@ impl Checker {
                 arr_id
             }
             TypeKind::Struct { packed, fields } => {
-                let mut resolved = Vec::with_capacity(fields.len());
-                let mut seen_names = alloc::collections::BTreeSet::new();
-                for (i, f) in fields.iter().enumerate() {
-                    let fty = self.resolve_type(&f.ty)?;
-                    let unresolved_ind =
-                        self.in_indirect_depth > 0 && self.types.is_unresolved_alias(fty);
-                    if self.types.has_undefined_align(fty) && !unresolved_ind {
-                        return self.err(f.loc, "struct field has undefined alignment");
-                    }
-                    if self.types.size_of(fty) == SIZE_UNDEFINED
-                        && i + 1 != fields.len()
-                        && !unresolved_ind
-                    {
-                        return self.err(f.loc, "non-final struct field has undefined size");
-                    }
-                    if let Some(ref name) = f.name {
-                        if name != "_" && !seen_names.insert(name.clone()) {
-                            return self.err(f.loc, format!("duplicate struct member '{name}'"));
-                        }
-                    } else {
-                        if !matches!(
-                            self.types.get(self.types.dealias(fty)).kind,
-                            TyKind::Struct { .. } | TyKind::Union { .. }
-                        ) {
-                            return self.err(f.loc, "embedded field must be a struct or union");
-                        }
-                        let mut emb_names = Vec::new();
-                        collect_struct_field_names(&self.types, fty, &mut emb_names);
-                        for en in emb_names {
-                            if !seen_names.insert(en.clone()) {
-                                return self.err(f.loc, format!("duplicate struct member '{en}'"));
-                            }
-                        }
-                    }
-                    resolved.push((f.name.clone(), fty));
-                }
+                let resolved = self.resolve_record_fields(fields, true)?;
                 let st_id = self.types.mk_struct(*packed, resolved);
                 if self.types.layout_overflows(st_id) {
                     return self.err(te.loc, "type is too big");
@@ -163,36 +129,7 @@ impl Checker {
                 st_id
             }
             TypeKind::Union { fields } => {
-                let mut resolved = Vec::with_capacity(fields.len());
-                let mut seen_names = alloc::collections::BTreeSet::new();
-                for f in fields {
-                    let fty = self.resolve_type(&f.ty)?;
-                    let unresolved_ind =
-                        self.in_indirect_depth > 0 && self.types.is_unresolved_alias(fty);
-                    if self.types.has_undefined_align(fty) && !unresolved_ind {
-                        return self.err(f.loc, "union field has undefined alignment");
-                    }
-                    if let Some(ref name) = f.name {
-                        if name != "_" && !seen_names.insert(name.clone()) {
-                            return self.err(f.loc, format!("duplicate union member '{name}'"));
-                        }
-                    } else {
-                        if !matches!(
-                            self.types.get(self.types.dealias(fty)).kind,
-                            TyKind::Struct { .. } | TyKind::Union { .. }
-                        ) {
-                            return self.err(f.loc, "embedded field must be a struct or union");
-                        }
-                        let mut emb_names = Vec::new();
-                        collect_struct_field_names(&self.types, fty, &mut emb_names);
-                        for en in emb_names {
-                            if !seen_names.insert(en.clone()) {
-                                return self.err(f.loc, format!("duplicate union member '{en}'"));
-                            }
-                        }
-                    }
-                    resolved.push((f.name.clone(), fty));
-                }
+                let resolved = self.resolve_record_fields(fields, false)?;
                 let un_id = self.types.mk_union(resolved);
                 if self.types.layout_overflows(un_id) {
                     return self.err(te.loc, "type is too big");
@@ -263,6 +200,51 @@ impl Checker {
         Ok(BindingType::Concrete(id))
     }
 
+    fn resolve_record_fields(
+        &mut self,
+        fields: &[super::super::ast::StructFieldDecl],
+        is_struct: bool,
+    ) -> HareResult<Vec<(Option<alloc::string::String>, TypeId)>> {
+        let kind_name = if is_struct { "struct" } else { "union" };
+        let mut resolved = Vec::with_capacity(fields.len());
+        let mut seen_names = alloc::collections::BTreeSet::new();
+        for (i, f) in fields.iter().enumerate() {
+            let fty = self.resolve_type(&f.ty)?;
+            let unresolved_ind = self.in_indirect_depth > 0 && self.types.is_unresolved_alias(fty);
+            if self.types.has_undefined_align(fty) && !unresolved_ind {
+                return self.err(f.loc, format!("{kind_name} field has undefined alignment"));
+            }
+            if is_struct
+                && self.types.size_of(fty) == SIZE_UNDEFINED
+                && i + 1 != fields.len()
+                && !unresolved_ind
+            {
+                return self.err(f.loc, "non-final struct field has undefined size");
+            }
+            if let Some(ref name) = f.name {
+                if name != "_" && !seen_names.insert(name.clone()) {
+                    return self.err(f.loc, format!("duplicate {kind_name} member '{name}'"));
+                }
+            } else {
+                if !matches!(
+                    self.types.get(self.types.dealias(fty)).kind,
+                    TyKind::Struct { .. } | TyKind::Union { .. }
+                ) {
+                    return self.err(f.loc, "embedded field must be a struct or union");
+                }
+                let mut emb_names = Vec::new();
+                collect_struct_field_names(&self.types, fty, &mut emb_names);
+                for en in emb_names {
+                    if !seen_names.insert(en.clone()) {
+                        return self.err(f.loc, format!("duplicate {kind_name} member '{en}'"));
+                    }
+                }
+            }
+            resolved.push((f.name.clone(), fty));
+        }
+        Ok(resolved)
+    }
+
     fn resolve_indirect_type(&mut self, te: &TypeExpr) -> HareResult<TypeId> {
         if let TypeKind::Alias(ident) = &te.kind
             && ident.is_single()
@@ -282,8 +264,12 @@ impl Checker {
 
     pub(crate) fn resolve_func_type(&mut self, ft: &FuncType) -> HareResult<TypeId> {
         let mut params = Vec::with_capacity(ft.params.len());
+        let mut seen_params = alloc::collections::BTreeSet::new();
         let mut saw_default = false;
         for (i, p) in ft.params.iter().enumerate() {
+            if p.name != "_" && !seen_params.insert(p.name.as_str()) {
+                return self.err(p.loc, format!("duplicate parameter name '{}'", p.name));
+            }
             let mut pty = self.resolve_type(&p.ty)?;
             let unresolved_ind = self.in_indirect_depth > 0 && self.types.is_unresolved_alias(pty);
             if self.types.dealias(pty) == TypeId::NEVER
@@ -338,6 +324,18 @@ pub(crate) fn collect_struct_field_names(
     ty: TypeId,
     out: &mut Vec<alloc::string::String>,
 ) {
+    collect_struct_field_names_rec(types, ty, out, 0);
+}
+
+fn collect_struct_field_names_rec(
+    types: &TypeStore,
+    ty: TypeId,
+    out: &mut Vec<alloc::string::String>,
+    depth: u32,
+) {
+    if depth > 64 {
+        return;
+    }
     let d = types.dealias(ty);
     match &types.get(d).kind {
         TyKind::Struct { fields, .. } | TyKind::Union { fields } => {
@@ -347,7 +345,7 @@ pub(crate) fn collect_struct_field_names(
                         out.push(name.clone());
                     }
                 } else {
-                    collect_struct_field_names(types, f.ty, out);
+                    collect_struct_field_names_rec(types, f.ty, out, depth + 1);
                 }
             }
         }

@@ -32,6 +32,25 @@ pub struct HareOutput {
     pub typedefs: String,
 }
 
+fn strip_mod_path_prefix<'a>(path: &'a str, prefix: Option<&str>) -> &'a str {
+    let Some(raw) = prefix else {
+        return path;
+    };
+    if raw.is_empty() {
+        return path;
+    }
+    let trimmed = raw.trim_end_matches('/');
+    let stripped = if trimmed.is_empty() {
+        path.strip_prefix('/')
+    } else {
+        path.strip_prefix(trimmed).and_then(|r| r.strip_prefix('/'))
+    };
+    match stripped {
+        Some(rest) if !rest.is_empty() => rest,
+        _ => path,
+    }
+}
+
 /// Parse and type-check one Hare module consisting of one or more `(path, source)` subunits.
 pub fn parse_and_check(
     sources: &[(&str, &str)],
@@ -42,10 +61,7 @@ pub fn parse_and_check(
     let mut full_file_names = Vec::with_capacity(sources.len());
     for (i, (path, src)) in sources.iter().enumerate() {
         full_file_names.push(String::from(*path));
-        let display = match opts.mod_path.as_deref() {
-            Some(prefix) if !prefix.is_empty() => path.strip_prefix(prefix).unwrap_or(path),
-            _ => path,
-        };
+        let display = strip_mod_path_prefix(path, opts.mod_path.as_deref());
         file_names.push(String::from(display));
         let sub = Parser::new(src, i)
             .parse_subunit(i)

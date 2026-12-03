@@ -75,7 +75,7 @@ impl Checker {
                 fields,
                 autofill,
                 undefined,
-            } => self.check_struct_lit(loc, ty.as_ref(), fields, *autofill, *undefined, hint),
+            } => self.check_struct_lit(loc, ty.as_ref(), fields, *autofill, *undefined),
             ExprKind::Field { obj, name } => self.check_field_access(loc, obj, name),
             ExprKind::TupleIndex { obj, index } => self.check_tuple_index(loc, obj, *index),
             ExprKind::Index { obj, index } => self.check_index(loc, obj, index),
@@ -83,7 +83,7 @@ impl Checker {
                 self.check_slice(loc, obj, start.as_deref(), end.as_deref())
             }
             ExprKind::Unary { op, operand } => self.check_unary(loc, *op, operand, hint),
-            ExprKind::Binary { op, lhs, rhs } => self.check_binary(loc, *op, lhs, rhs, hint),
+            ExprKind::Binary { op, lhs, rhs } => self.check_binary(loc, *op, lhs, rhs),
             ExprKind::Cast { kind, value, ty } => self.check_cast(loc, *kind, value, ty),
             ExprKind::Propagate { value, abort } => self.check_propagate(loc, value, *abort, hint),
             ExprKind::Assign { op, target, value } => {
@@ -112,25 +112,7 @@ impl Checker {
                 then_br,
                 else_br,
             } => self.check_if_let(loc, binding, then_br, else_br.as_deref(), hint),
-            ExprKind::For {
-                kind,
-                label,
-                bindings,
-                cond,
-                afterthought,
-                body,
-                else_br,
-            } => self.check_for(
-                loc,
-                *kind,
-                label.as_deref(),
-                bindings.as_deref(),
-                cond.as_deref(),
-                afterthought.as_deref(),
-                body,
-                else_br.as_deref(),
-                hint,
-            ),
+            ExprKind::For { .. } => self.check_for(expr, hint),
             ExprKind::Switch {
                 label,
                 value,
@@ -142,11 +124,11 @@ impl Checker {
                 cases,
             } => self.check_match(loc, label.as_deref(), value, cases, hint),
             ExprKind::Break { label, value } => {
-                self.check_break(loc, label.as_deref(), value.as_deref())
+                self.check_break_or_yield(loc, label.as_deref(), value.as_deref(), true)
             }
             ExprKind::Continue { label } => self.check_continue(loc, label.as_deref()),
             ExprKind::Yield { label, value } => {
-                self.check_yield(loc, label.as_deref(), value.as_deref())
+                self.check_break_or_yield(loc, label.as_deref(), value.as_deref(), false)
             }
             ExprKind::Return { value } => self.check_return(loc, value.as_deref()),
             ExprKind::Defer(inner) => self.check_defer(loc, inner),
@@ -159,36 +141,7 @@ impl Checker {
                 self.check_alloc(loc, *kind, init, cap.as_deref(), hint)
             }
             ExprKind::Free(inner) => self.check_free(loc, inner),
-            ExprKind::Append {
-                object,
-                value,
-                length,
-                is_static,
-                is_multi,
-            } => self.check_append_insert(
-                loc,
-                false,
-                object,
-                value,
-                length.as_deref(),
-                *is_static,
-                *is_multi,
-            ),
-            ExprKind::Insert {
-                object,
-                value,
-                length,
-                is_static,
-                is_multi,
-            } => self.check_append_insert(
-                loc,
-                true,
-                object,
-                value,
-                length.as_deref(),
-                *is_static,
-                *is_multi,
-            ),
+            ExprKind::Append { .. } | ExprKind::Insert { .. } => self.check_append_insert(expr),
             ExprKind::Delete { expr, is_static } => self.check_delete(loc, expr, *is_static),
             ExprKind::SizeOf(ty) => {
                 let tid = self.resolve_type(ty)?;
@@ -218,7 +171,7 @@ impl Checker {
             ExprKind::LenOf(inner) => self.check_len(loc, inner),
             ExprKind::OffsetOf(inner) => self.check_offset(loc, inner),
             ExprKind::Defined(ident) => {
-                let ok = self.lookup_ident(ident, loc).is_ok();
+                let ok = self.is_ident_defined(ident);
                 Ok(HirExpr {
                     loc,
                     ty: TypeId::BOOL,
@@ -305,6 +258,18 @@ impl Checker {
             NumSuffix::U64 => TypeId::U64,
             NumSuffix::F32 | NumSuffix::F64 => unreachable!(),
         };
+        if suffix != NumSuffix::None
+            && let Some((lo, hi)) = self.types.int_bounds(ty)
+            && ((val as i128) < lo || (val as i128) > hi)
+        {
+            return self.err(
+                loc,
+                format!(
+                    "integer literal {val} out of range for '{}'",
+                    self.types.format_type(ty)
+                ),
+            );
+        }
         let cv = if self.types.is_signed(ty) {
             let sz = self.types.size_of(ty);
             let sv = match sz {
@@ -582,7 +547,6 @@ impl Checker {
         fields: &[ast::StructFieldInit],
         autofill: bool,
         undefined: bool,
-        hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
         if let Some(ident) = ty_ident {
             let struct_ty = match self.lookup_ident(ident, loc)? {
@@ -599,6 +563,14 @@ impl Checker {
                     loc,
                     format!("'{}' is not a struct or union", ident.unparse()),
                 );
+            }
+            if !is_struct && !undefined && fields.is_empty() {
+                if !autofill {
+                    return self.err(loc, "union initializer must specify a field or '...'");
+                }
+                if !self.type_has_default(struct_ty) {
+                    return self.err(loc, "union type has no default value");
+                }
             }
             let mut out = Vec::with_capacity(fields.len());
             let mut seen_names = alloc::collections::BTreeSet::new();
@@ -640,6 +612,16 @@ impl Checker {
                     out.push((off, val));
                 }
             }
+            if !is_struct {
+                let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(out.len());
+                for (off, e) in &out {
+                    let end = off.saturating_add(self.types.size_of(e.ty).max(1));
+                    if ranges.iter().any(|&(s, t)| *off < t && s < end) {
+                        return self.err(e.loc, "overlapping fields in union initializer");
+                    }
+                    ranges.push((*off, end));
+                }
+            }
             if is_struct && !undefined {
                 self.check_struct_init_completeness(
                     loc,
@@ -650,7 +632,6 @@ impl Checker {
                     &covered_embed_offsets,
                 )?;
             }
-            let _ = hint;
             return Ok(HirExpr {
                 loc,
                 ty: struct_ty,
@@ -689,6 +670,21 @@ impl Checker {
                 }
                 None => self.lower_flexible_expr(&mut val),
             };
+            if f.name.is_none() {
+                if !matches!(
+                    self.types.get(self.types.dealias(fty)).kind,
+                    TyKind::Struct { .. } | TyKind::Union { .. }
+                ) {
+                    return self.err(f.loc, "embedded field must be a struct or union");
+                }
+                let mut emb_names = Vec::new();
+                super::ty::collect_struct_field_names(&self.types, fty, &mut emb_names);
+                for en in emb_names {
+                    if !seen_names.insert(en.clone()) {
+                        return self.err(f.loc, format!("duplicate struct member '{en}'"));
+                    }
+                }
+            }
             if self.types.has_undefined_align(fty) {
                 return self.err(f.loc, "struct field has undefined alignment");
             }
@@ -723,12 +719,11 @@ impl Checker {
         seen_names: &alloc::collections::BTreeSet<String>,
         covered_embed_offsets: &alloc::collections::BTreeSet<u64>,
     ) -> HareResult<()> {
-        let TyKind::Struct { fields, .. } =
-            self.types.get(self.types.dealias(struct_ty)).kind.clone()
+        let TyKind::Struct { fields, .. } = &self.types.get(self.types.dealias(struct_ty)).kind
         else {
             return Ok(());
         };
-        for f in &fields {
+        for f in fields {
             let abs_off = base_off + f.offset;
             if let Some(ref name) = f.name {
                 if name == "_" {
@@ -798,11 +793,16 @@ impl Checker {
         loc: Loc,
     ) -> HareResult<(HirExpr, bool)> {
         let mut did_deref = false;
+        let mut depth = 0u32;
         loop {
             let d = self.types.dealias(expr.ty);
             if let TyKind::Pointer { nullable, referent } = self.types.get(d).kind {
                 if nullable {
                     return self.err(loc, "cannot automatically dereference nullable pointer");
+                }
+                depth += 1;
+                if depth > 64 {
+                    return self.err(loc, "cyclic pointer type in auto-dereference");
                 }
                 // Check if referent is another pointer; wrap in explicit Deref step
                 let next_d = self.types.dealias(referent);
@@ -824,6 +824,25 @@ impl Checker {
             }
         }
         Ok((expr, did_deref))
+    }
+
+    pub(crate) fn auto_deref_value(&mut self, expr: HirExpr, loc: Loc) -> HareResult<HirExpr> {
+        let (hobj, did_deref) = self.auto_deref(expr, loc)?;
+        if !did_deref {
+            return Ok(hobj);
+        }
+        let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
+            TyKind::Pointer { referent, .. } => referent,
+            _ => unreachable!(),
+        };
+        Ok(HirExpr {
+            loc,
+            ty: referent,
+            kind: HirExprKind::Unary {
+                op: UnOp::Deref,
+                operand: Box::new(hobj),
+            },
+        })
     }
 
     fn check_field_access(&mut self, loc: Loc, obj: &ast::Expr, name: &str) -> HareResult<HirExpr> {
@@ -887,23 +906,7 @@ impl Checker {
 
     fn check_index(&mut self, loc: Loc, obj: &ast::Expr, index: &ast::Expr) -> HareResult<HirExpr> {
         let hobj = self.check_expr(obj, None)?;
-        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
-        let hobj = if auto_deref {
-            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
-                TyKind::Pointer { referent, .. } => referent,
-                _ => unreachable!(),
-            };
-            HirExpr {
-                loc,
-                ty: referent,
-                kind: HirExprKind::Unary {
-                    op: UnOp::Deref,
-                    operand: Box::new(hobj),
-                },
-            }
-        } else {
-            hobj
-        };
+        let hobj = self.auto_deref_value(hobj, loc)?;
         let mut hidx = self.check_expr(index, Some(TypeId::SIZE))?;
         if !self.types.is_integer(hidx.ty) {
             return self.err(index.loc, "array/slice index must be an integer");
@@ -950,23 +953,7 @@ impl Checker {
         end: Option<&ast::Expr>,
     ) -> HareResult<HirExpr> {
         let hobj = self.check_expr(obj, None)?;
-        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
-        let hobj = if auto_deref {
-            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
-                TyKind::Pointer { referent, .. } => referent,
-                _ => unreachable!(),
-            };
-            HirExpr {
-                loc,
-                ty: referent,
-                kind: HirExprKind::Unary {
-                    op: UnOp::Deref,
-                    operand: Box::new(hobj),
-                },
-            }
-        } else {
-            hobj
-        };
+        let hobj = self.auto_deref_value(hobj, loc)?;
         let (elem_ty, unbounded, arr_len) = match self.types.get(self.types.dealias(hobj.ty)).kind {
             TyKind::Slice(e) => (e, false, None),
             TyKind::Array { elem, kind } => match kind {
@@ -1140,38 +1127,72 @@ impl Checker {
             }
             UnOp::Neg => {
                 // Handle `-128i8`, `-9223372036854775808i64`, `-42` directly on constant literals.
-                if let ExprKind::Int { val, suffix } = operand.kind
-                    && suffix == NumSuffix::None
-                    && val <= (i64::MAX as u64) + 1
-                {
-                    let neg = -(val as i128);
-                    let ty = match hint {
-                        Some(h)
-                            if self.types.is_integer(self.types.dealias(h))
-                                && !self.types.is_flexible(self.types.dealias(h))
-                                && self
-                                    .types
-                                    .int_bounds(h)
-                                    .is_some_and(|(lo, hi)| neg >= lo && neg <= hi) =>
-                        {
-                            h
-                        }
-                        _ => self.types.mk_iconst(neg, neg),
+                if let ExprKind::Int { val, suffix } = operand.kind {
+                    if suffix == NumSuffix::None && val <= (i64::MAX as u64) + 1 {
+                        let neg = -(val as i128);
+                        let ty = match hint {
+                            Some(h)
+                                if self.types.is_integer(self.types.dealias(h))
+                                    && !self.types.is_flexible(self.types.dealias(h))
+                                    && self
+                                        .types
+                                        .int_bounds(h)
+                                        .is_some_and(|(lo, hi)| neg >= lo && neg <= hi) =>
+                            {
+                                h
+                            }
+                            _ => self.types.mk_iconst(neg, neg),
+                        };
+                        return Ok(HirExpr {
+                            loc,
+                            ty,
+                            kind: HirExprKind::Const(ConstVal::Int(neg)),
+                        });
+                    }
+                    let signed_ty = match suffix {
+                        NumSuffix::I => Some(TypeId::INT),
+                        NumSuffix::I8 => Some(TypeId::I8),
+                        NumSuffix::I16 => Some(TypeId::I16),
+                        NumSuffix::I32 => Some(TypeId::I32),
+                        NumSuffix::I64 => Some(TypeId::I64),
+                        _ => None,
                     };
-                    return Ok(HirExpr {
-                        loc,
-                        ty,
-                        kind: HirExprKind::Const(ConstVal::Int(neg)),
-                    });
+                    if let Some(ty) = signed_ty {
+                        let neg = -(val as i128);
+                        if let Some((lo, hi)) = self.types.int_bounds(ty)
+                            && (neg < lo || neg > hi)
+                        {
+                            return self.err(
+                                loc,
+                                format!(
+                                    "integer literal -{val} out of range for '{}'",
+                                    self.types.format_type(ty)
+                                ),
+                            );
+                        }
+                        return Ok(HirExpr {
+                            loc,
+                            ty,
+                            kind: HirExprKind::Const(ConstVal::Int(neg)),
+                        });
+                    }
                 }
                 let hop = self.check_expr(operand, hint)?;
                 let d = self.types.dealias(hop.ty);
                 if !self.types.is_numeric(d) {
                     return self.err(loc, "unary '-' requires numeric operand");
                 }
+                let res_ty = if let TyKind::IconConst { min, max } = self.types.get(d).kind {
+                    let (Some(nmin), Some(nmax)) = (max.checked_neg(), min.checked_neg()) else {
+                        return self.err(loc, "integer negation overflow");
+                    };
+                    self.types.mk_iconst(nmin, nmax)
+                } else {
+                    hop.ty
+                };
                 Ok(HirExpr {
                     loc,
-                    ty: hop.ty,
+                    ty: res_ty,
                     kind: HirExprKind::Unary {
                         op: UnOp::Neg,
                         operand: Box::new(hop),
@@ -1202,7 +1223,6 @@ impl Checker {
         op: BinOp,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
-        _hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
         if matches!(op, BinOp::Land | BinOp::Lor | BinOp::Lxor) {
             let hl = self.check_expr(lhs, Some(TypeId::BOOL))?;
@@ -1243,6 +1263,31 @@ impl Checker {
                 TyKind::Pointer { .. } | TyKind::Prim(ast::PrimType::Null)
             );
             if lptr && rptr {
+                let alias_ref_compat = match (&self.types.get(ld).kind, &self.types.get(rd).kind) {
+                    (
+                        TyKind::Pointer { referent: lr, .. },
+                        TyKind::Pointer { referent: rr, .. },
+                    ) => {
+                        let lr_alias = matches!(self.types.get(*lr).kind, TyKind::Alias { .. });
+                        let rr_alias = matches!(self.types.get(*rr).kind, TyKind::Alias { .. });
+                        !(lr_alias && rr_alias)
+                            && self.types.dealias(*lr) == self.types.dealias(*rr)
+                    }
+                    _ => false,
+                };
+                if !alias_ref_compat
+                    && !self.types.is_assignable(hl.ty, hr.ty)
+                    && !self.types.is_assignable(hr.ty, hl.ty)
+                {
+                    return self.err(
+                        loc,
+                        format!(
+                            "incompatible pointer comparison '{}' and '{}'",
+                            self.types.format_type(hl.ty),
+                            self.types.format_type(hr.ty)
+                        ),
+                    );
+                }
                 return Ok(HirExpr {
                     loc,
                     ty: TypeId::BOOL,
@@ -1284,6 +1329,9 @@ impl Checker {
             || self.types.enum_storage(ld) == TypeId::RUNE
             || self.types.enum_storage(rd) == TypeId::RUNE;
         if same_enum || is_rune_pair {
+            if is_rune_pair && !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return self.err(loc, "invalid operator on rune");
+            }
             let common = if ld == rd {
                 hl.ty
             } else if self.types.is_flexible(hl.ty) {
@@ -1380,24 +1428,7 @@ impl Checker {
         if self.types.is_flexible(expr.ty) || self.types.is_assignable(target, expr.ty) {
             return self.coerce_in_place(expr, target);
         }
-        let loc = expr.loc;
-        let inner = core::mem::replace(
-            expr,
-            HirExpr {
-                loc,
-                ty: target,
-                kind: HirExprKind::Const(ConstVal::Void),
-            },
-        );
-        *expr = HirExpr {
-            loc,
-            ty: target,
-            kind: HirExprKind::Cast {
-                kind: CastKind::Cast,
-                target,
-                value: Box::new(inner),
-            },
-        };
+        Self::wrap_cast_in_place(expr, target);
         Ok(())
     }
 
@@ -1562,7 +1593,7 @@ impl Checker {
                     },
                 }
             } else {
-                let lid = self.alloc_local(String::from("_err"), e, true, false);
+                let lid = self.alloc_local(String::from("_err"), e, true);
                 let mut ret_val = HirExpr {
                     loc,
                     ty: e,
@@ -1589,7 +1620,7 @@ impl Checker {
             });
         }
         for ok in oks {
-            let lid = self.alloc_local(String::from("_ok"), ok, true, false);
+            let lid = self.alloc_local(String::from("_ok"), ok, true);
             let mut val = HirExpr {
                 loc,
                 ty: ok,
@@ -1621,17 +1652,18 @@ impl Checker {
         variadic_spread: bool,
     ) -> HareResult<HirExpr> {
         let mut hcallee = self.check_expr(callee, None)?;
-        let callee_sym = match hcallee.kind {
-            HirExprKind::FuncRef(s) => Some(s),
-            _ => None,
-        };
         // Auto-deref arbitrary pointer chains to a function type (e.g. `**fn(...)`).
         let mut fn_ty = self.types.dealias(hcallee.ty);
+        let mut deref_depth = 0u32;
         while let TyKind::Pointer {
             nullable: false,
             referent,
         } = self.types.get(fn_ty).kind
         {
+            deref_depth += 1;
+            if deref_depth > 64 {
+                return self.err(loc, "cyclic pointer type in function call");
+            }
             let next_d = self.types.dealias(referent);
             if matches!(self.types.get(next_d).kind, TyKind::Func(_)) {
                 fn_ty = next_d;
@@ -1681,7 +1713,7 @@ impl Checker {
                     self.coerce_in_place(&mut ha, pty)?;
                     hargs.push(ha);
                 }
-                for (i, param) in sig.params.iter().enumerate().skip(args.len()) {
+                for param in sig.params.iter().skip(args.len()) {
                     let pty = param.ty;
                     if let Some(cv) = param.default_val.clone() {
                         hargs.push(HirExpr {
@@ -1689,14 +1721,6 @@ impl Checker {
                             ty: pty,
                             kind: HirExprKind::Const(cv),
                         });
-                    } else if let Some(def_ast) = callee_sym
-                        .and_then(|s| self.fn_defaults.get(&s))
-                        .and_then(|v| v.get(i))
-                        .and_then(|o| o.clone())
-                    {
-                        let mut ha = self.check_expr(&def_ast, Some(pty))?;
-                        self.coerce_in_place(&mut ha, pty)?;
-                        hargs.push(ha);
                     } else {
                         return self.err(loc, "too few arguments to function call");
                     }
@@ -1868,13 +1892,22 @@ impl Checker {
                         self.lower_flexible_expr(&mut hinit)
                     }
                 } else if let Some(t) = exact_target
-                    && self.types.dealias(hinit.ty) == self.types.dealias(t)
+                    && (self.types.dealias(hinit.ty) == self.types.dealias(t)
+                        || (hinit.ty == TypeId::NULL && self.types.is_assignable(t, TypeId::NULL)))
                 {
                     self.coerce_in_place(&mut hinit, t)?;
                     t
                 } else {
                     hinit.ty
                 };
+                let elem_d = self.types.dealias(elem_ty);
+                if elem_d == TypeId::NULL
+                    || elem_d == TypeId::NEVER
+                    || self.types.size_of(elem_ty) == 0
+                    || self.types.size_of(elem_ty) == SIZE_UNDEFINED
+                {
+                    return self.err(loc, "cannot allocate value of invalid or zero-sized type");
+                }
                 let ptr_ty = self.types.mk_pointer(elem_ty, false);
                 let res_ty = self.types.mk_tagged(vec![ptr_ty, nomem_err]);
                 Ok(HirExpr {
@@ -1907,6 +1940,13 @@ impl Checker {
                     }
                     _ => return self.err(loc, "alloc(x...) requires bounded array or slice"),
                 };
+                if self.types.size_of(elem_ty) == 0 || self.types.size_of(elem_ty) == SIZE_UNDEFINED
+                {
+                    return self.err(
+                        loc,
+                        "cannot allocate slice of zero-sized or undefined-size elements",
+                    );
+                }
                 let slice_ty = self.types.mk_slice(elem_ty);
                 if matches!(
                     self.types.get(self.types.dealias(hinit.ty)).kind,
@@ -1938,6 +1978,13 @@ impl Checker {
                     TyKind::Slice(elem) => (elem, false),
                     _ => return self.err(loc, "alloc(init, cap) requires array literal"),
                 };
+                if self.types.size_of(elem_ty) == 0 || self.types.size_of(elem_ty) == SIZE_UNDEFINED
+                {
+                    return self.err(
+                        loc,
+                        "cannot allocate slice of zero-sized or undefined-size elements",
+                    );
+                }
                 let slice_ty = self.types.mk_slice(elem_ty);
                 let res_ty = self.types.mk_tagged(vec![slice_ty, nomem_err]);
                 Ok(HirExpr {
@@ -1977,17 +2024,54 @@ impl Checker {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn check_append_insert(
-        &mut self,
-        loc: Loc,
-        is_insert: bool,
-        object: &ast::Expr,
-        value: &ast::Expr,
-        length: Option<&ast::Expr>,
-        is_static: bool,
-        is_multi: bool,
-    ) -> HareResult<HirExpr> {
+    fn is_header_lvalue(expr: &HirExpr) -> bool {
+        matches!(
+            expr.kind,
+            HirExprKind::LocalRef(_)
+                | HirExprKind::GlobalRef(_)
+                | HirExprKind::Field { .. }
+                | HirExprKind::TupleIndex { .. }
+                | HirExprKind::Index { .. }
+                | HirExprKind::Unary {
+                    op: UnOp::Deref,
+                    ..
+                }
+        )
+    }
+
+    fn check_append_insert(&mut self, expr: &ast::Expr) -> HareResult<HirExpr> {
+        let loc = expr.loc;
+        let (is_insert, object, value, length, is_static, is_multi) = match &expr.kind {
+            ExprKind::Append {
+                object,
+                value,
+                length,
+                is_static,
+                is_multi,
+            } => (
+                false,
+                object.as_ref(),
+                value.as_ref(),
+                length.as_deref(),
+                *is_static,
+                *is_multi,
+            ),
+            ExprKind::Insert {
+                object,
+                value,
+                length,
+                is_static,
+                is_multi,
+            } => (
+                true,
+                object.as_ref(),
+                value.as_ref(),
+                length.as_deref(),
+                *is_static,
+                *is_multi,
+            ),
+            _ => unreachable!(),
+        };
         let (hobj, hidx) = if is_insert {
             let ExprKind::Index { obj, index } = &object.kind else {
                 return self.err(object.loc, "insert requires an indexing expression");
@@ -1999,23 +2083,10 @@ impl Checker {
         } else {
             (self.check_expr(object, None)?, None)
         };
-        let (hobj, auto_deref) = self.auto_deref(hobj, loc)?;
-        let hobj = if auto_deref {
-            let referent = match self.types.get(self.types.dealias(hobj.ty)).kind {
-                TyKind::Pointer { referent, .. } => referent,
-                _ => unreachable!(),
-            };
-            HirExpr {
-                loc,
-                ty: referent,
-                kind: HirExprKind::Unary {
-                    op: UnOp::Deref,
-                    operand: Box::new(hobj),
-                },
-            }
-        } else {
-            hobj
-        };
+        let hobj = self.auto_deref_value(hobj, loc)?;
+        if !Self::is_header_lvalue(&hobj) {
+            return self.err(loc, "append/insert target must be an addressable slice");
+        }
         let TyKind::Slice(elem_ty) = self.types.get(self.types.dealias(hobj.ty)).kind else {
             return self.err(loc, "append/insert target must be a slice");
         };
@@ -2119,6 +2190,9 @@ impl Checker {
                 );
             }
         };
+        if !Self::is_header_lvalue(slice_obj) {
+            return self.err(loc, "delete() target must be an addressable slice");
+        }
         let TyKind::Slice(elem_ty) = self.types.get(self.types.dealias(slice_obj.ty)).kind else {
             return self.err(loc, "delete() target must be a slice");
         };
@@ -2235,6 +2309,27 @@ impl Checker {
         Ok(())
     }
 
+    fn wrap_cast_in_place(expr: &mut HirExpr, target: TypeId) {
+        let loc = expr.loc;
+        let inner = core::mem::replace(
+            expr,
+            HirExpr {
+                loc,
+                ty: target,
+                kind: HirExprKind::Const(ConstVal::Void),
+            },
+        );
+        *expr = HirExpr {
+            loc,
+            ty: target,
+            kind: HirExprKind::Cast {
+                kind: CastKind::Cast,
+                value: Box::new(inner),
+                target,
+            },
+        };
+    }
+
     pub(crate) fn coerce_in_place(&mut self, expr: &mut HirExpr, target: TypeId) -> HareResult<()> {
         if expr.ty == target || target == TypeId::INVALID || expr.ty == TypeId::INVALID {
             return Ok(());
@@ -2258,16 +2353,7 @@ impl Checker {
                 } else {
                     self.retype_flexible(expr, sub)?;
                 }
-                let inner = expr.clone();
-                *expr = HirExpr {
-                    loc: inner.loc,
-                    ty: target,
-                    kind: HirExprKind::Cast {
-                        kind: CastKind::Cast,
-                        value: Box::new(inner),
-                        target,
-                    },
-                };
+                Self::wrap_cast_in_place(expr, target);
                 return Ok(());
             }
             if self.types.flexible_fits(target, expr.ty) {
@@ -2304,16 +2390,7 @@ impl Checker {
                 TyKind::Tagged(_)
             )
         {
-            let inner = expr.clone();
-            *expr = HirExpr {
-                loc: inner.loc,
-                ty: target,
-                kind: HirExprKind::Cast {
-                    kind: CastKind::Cast,
-                    value: Box::new(inner),
-                    target,
-                },
-            };
+            Self::wrap_cast_in_place(expr, target);
         } else {
             expr.ty = target;
         }

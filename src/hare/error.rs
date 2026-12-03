@@ -78,30 +78,31 @@ impl HareError {
             out.push_str(&format!("{err}"));
             if err.loc.line > 0
                 && let Some((_, src)) = sources.get(err.loc.file)
-                && let Some(raw_line) = src.lines().nth((err.loc.line - 1) as usize)
             {
-                let line_text = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-                let lnum = format!("{}", err.loc.line);
-                let gutter_pad = " ".repeat(lnum.len());
-                out.push_str(&format!("\n {lnum} | {line_text}"));
-                let target_col = (err.loc.col.saturating_sub(1)) as usize;
-                let mut caret_pad = String::new();
-                for (i, ch) in line_text.chars().enumerate() {
-                    if i >= target_col {
-                        break;
+                let line_idx = (err.loc.line - 1) as usize;
+                let raw_line = src.lines().nth(line_idx).or_else(|| {
+                    (src.ends_with('\n') && line_idx == src.lines().count()).then_some("")
+                });
+                if let Some(raw_line) = raw_line {
+                    let line_text = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                    let lnum = format!("{}", err.loc.line);
+                    let gutter_pad = " ".repeat(lnum.len());
+                    out.push_str(&format!("\n {lnum} | {line_text}"));
+                    let target_col = (err.loc.col.saturating_sub(1)) as usize;
+                    let mut caret_pad = String::new();
+                    let mut cols_seen = 0usize;
+                    for ch in line_text.chars() {
+                        if cols_seen >= target_col {
+                            break;
+                        }
+                        caret_pad.push(if ch == '\t' { '\t' } else { ' ' });
+                        cols_seen += 1;
                     }
-                    if ch == '\t' {
-                        caret_pad.push('\t');
-                    } else {
+                    for _ in cols_seen..target_col {
                         caret_pad.push(' ');
                     }
+                    out.push_str(&format!("\n {gutter_pad} | {caret_pad}^"));
                 }
-                if target_col > line_text.chars().count() {
-                    for _ in line_text.chars().count()..target_col {
-                        caret_pad.push(' ');
-                    }
-                }
-                out.push_str(&format!("\n {gutter_pad} | {caret_pad}^"));
             }
         }
         out

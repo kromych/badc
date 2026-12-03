@@ -16,15 +16,27 @@ type ForPredicate = (
     Option<Box<Expr>>,
 );
 
+const MAX_PARSE_DEPTH: u32 = 64;
+
 pub struct Parser<'a> {
     lex: Lexer<'a>,
+    depth: u32,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(src: &'a str, file: usize) -> Self {
         Self {
             lex: Lexer::new(src, file),
+            depth: 0,
         }
+    }
+
+    fn enter_depth(&mut self, loc: Loc) -> HareResult<()> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return self.err(loc, "nesting depth limit exceeded");
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     fn err<T>(&self, loc: Loc, msg: impl Into<String>) -> HareResult<T> {
@@ -90,7 +102,10 @@ impl<'a> Parser<'a> {
     /// Parse a single `-D ident[:type]=value` define override.
     pub fn parse_define_decl(&mut self) -> HareResult<Decl> {
         let loc = self.lex.loc();
-        let ident = self.parse_ident(None)?.0;
+        let (ident, trailing) = self.parse_ident(None)?;
+        if trailing {
+            return self.err(loc, "trailing '::' in -D identifier");
+        }
         let ty = if self.eat(&TokenKind::Colon)? {
             Some(self.parse_type(true)?)
         } else {
@@ -376,7 +391,8 @@ impl<'a> Parser<'a> {
             _ => return self.err(tok.loc, "expected string literal in @symbol"),
         };
         let mut all = bytes;
-        while let Ok(next) = self.next() {
+        loop {
+            let next = self.next()?;
             if let TokenKind::StrLit(b) = next.kind {
                 all.extend_from_slice(&b);
             } else {
@@ -415,7 +431,11 @@ impl<'a> Parser<'a> {
                     self.want(&TokenKind::Rparen, "')'")?;
                     break;
                 }
-                TokenKind::Name(name) => {
+                TokenKind::Name(_) | TokenKind::Underscore => {
+                    let name = match tok.kind {
+                        TokenKind::Name(s) => s,
+                        _ => String::from("_"),
+                    };
                     self.want(&TokenKind::Colon, "':'")?;
                     let ty = self.parse_type(false)?;
                     let default_val = if self.eat(&TokenKind::Equal)? {
@@ -426,21 +446,6 @@ impl<'a> Parser<'a> {
                     params.push(FuncParam {
                         loc: tok.loc,
                         name,
-                        ty,
-                        default_val,
-                    });
-                }
-                TokenKind::Underscore => {
-                    self.want(&TokenKind::Colon, "':'")?;
-                    let ty = self.parse_type(false)?;
-                    let default_val = if self.eat(&TokenKind::Equal)? {
-                        Some(self.parse_expr()?)
-                    } else {
-                        None
-                    };
-                    params.push(FuncParam {
-                        loc: tok.loc,
-                        name: String::from("_"),
                         ty,
                         default_val,
                     });
@@ -468,6 +473,13 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self, allow_contextual_array: bool) -> HareResult<TypeExpr> {
+        self.enter_depth(self.lex.loc())?;
+        let res = self.parse_type_inner(allow_contextual_array);
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_type_inner(&mut self, allow_contextual_array: bool) -> HareResult<TypeExpr> {
         let _ = self.eat(&TokenKind::Const)?;
         let tok = self.next()?;
         let loc = tok.loc;
@@ -767,6 +779,13 @@ impl<'a> Parser<'a> {
     }
 
     pub fn parse_expr(&mut self) -> HareResult<Expr> {
+        self.enter_depth(self.lex.loc())?;
+        let res = self.parse_expr_inner();
+        self.depth -= 1;
+        res
+    }
+
+    fn parse_expr_inner(&mut self) -> HareResult<Expr> {
         let tok = self.next()?;
         match tok.kind {
             TokenKind::Static => return self.parse_static_expr(tok.loc, false),
@@ -906,17 +925,41 @@ impl<'a> Parser<'a> {
             _ => None,
         };
         if let Some(op) = op {
-            let operand = self.parse_unary_expr()?;
+            self.enter_depth(tok.loc)?;
+            let operand = self.parse_unary_expr();
+            self.depth -= 1;
             return Ok(Expr {
                 loc: tok.loc,
                 kind: ExprKind::Unary {
                     op,
-                    operand: Box::new(operand),
+                    operand: Box::new(operand?),
                 },
             });
         }
         self.unlex(tok);
-        let base = self.parse_builtin_or_plain()?;
+        let base = if matches!(
+            self.peek()?.kind,
+            TokenKind::Alloc
+                | TokenKind::Free
+                | TokenKind::Append
+                | TokenKind::Insert
+                | TokenKind::Delete
+                | TokenKind::Static
+                | TokenKind::Assert
+                | TokenKind::Abort
+                | TokenKind::Size
+                | TokenKind::Align
+                | TokenKind::Len
+                | TokenKind::Offset
+                | TokenKind::AttrDefined
+                | TokenKind::Vastart
+                | TokenKind::Vaarg
+                | TokenKind::Vaend
+        ) {
+            self.parse_builtin_or_plain()?
+        } else {
+            self.parse_plain_expr()?
+        };
         self.parse_postfix_tail(base)
     }
 
@@ -1227,7 +1270,8 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Rune(ch),
             }),
             TokenKind::StrLit(mut bytes) => {
-                while let Ok(next) = self.next() {
+                loop {
+                    let next = self.next()?;
                     if let TokenKind::StrLit(more) = next.kind {
                         bytes.extend_from_slice(&more);
                     } else {

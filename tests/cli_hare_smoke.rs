@@ -313,7 +313,7 @@ export type rec = struct { a: u8, b: u64 };
             "--target=macos-aarch64",
             "-N",
             "fpmod",
-            "-DLIMIT:int=42",
+            "-Dfpmod::LIMIT:int=42",
             "-t",
         ])
         .arg(&fp_td)

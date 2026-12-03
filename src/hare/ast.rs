@@ -13,10 +13,6 @@ impl Ident {
         Self(alloc::vec![name.into()])
     }
 
-    pub fn push(&mut self, seg: String) {
-        self.0.push(seg);
-    }
-
     pub fn last(&self) -> &str {
         self.0.last().map(String::as_str).unwrap_or("")
     }
@@ -82,6 +78,37 @@ pub enum PrimType {
     Uintptr,
     Valist,
     Void,
+}
+
+impl PrimType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Done => "done",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::Int => "int",
+            Self::Never => "never",
+            Self::Nomem => "nomem",
+            Self::Null => "null",
+            Self::Opaque => "opaque",
+            Self::Rune => "rune",
+            Self::Size => "size",
+            Self::Str => "str",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::Uint => "uint",
+            Self::Uintptr => "uintptr",
+            Self::Valist => "valist",
+            Self::Void => "void",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

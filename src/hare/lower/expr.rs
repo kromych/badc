@@ -230,7 +230,7 @@ impl<'a, 'b> FuncLowerer<'a, 'b> {
                 self.lower_return(value.as_deref());
                 EvalVal::Void
             }
-            HirExprKind::Defer { expr: inner, .. } => {
+            HirExprKind::Defer(inner) => {
                 if let Some(sc) = self.scopes.last_mut() {
                     sc.defers.push((**inner).clone());
                 }

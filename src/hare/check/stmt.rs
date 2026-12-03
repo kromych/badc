@@ -4,23 +4,21 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::super::ast::{
-    self, BinOp, BindingItem, BindingKind, BindingPattern, ForKind, FuncFlags, FuncType, Ident,
-    MatchCase, SwitchCase,
+    self, BinOp, BindingItem, BindingKind, BindingPattern, ForKind, FuncType, Ident, MatchCase,
+    SwitchCase,
 };
 use super::super::error::HareResult;
 use super::super::hir::{
     ConstVal, FixedAbort, HirBindDest, HirBinding, HirExpr, HirExprKind, HirFunc, HirIterTarget,
-    HirMatchCase, HirSwitchCase, ScopeId, SymId, SymKind, Symbol,
+    HirMatchCase, HirSwitchCase, SymId, SymKind, Symbol,
 };
 use super::super::types::{ArrayKind, SIZE_UNDEFINED, TyKind, TypeId};
-use super::ty::BindingType;
 use super::{Checker, ControlScopeKind, ScopeItem};
 
 impl Checker {
     pub(crate) fn check_func_body(
         &mut self,
         sym: SymId,
-        flags: FuncFlags,
         proto: &FuncType,
         body_ast: &ast::Expr,
     ) -> HareResult<HirFunc> {
@@ -33,10 +31,8 @@ impl Checker {
             _ => unreachable!(),
         };
         self.cur_ret_ty = sig.result;
-        self.cur_locals.clear();
-        self.scopes.clear();
-        self.active_iter_slices.clear();
-        let root_scope = self.push_scope(ControlScopeKind::Func, None);
+        self.reset_fn_state();
+        self.push_scope(ControlScopeKind::Func, None);
 
         let mut params = Vec::with_capacity(sig.params.len());
         for (i, pinfo) in sig.params.iter().enumerate() {
@@ -45,7 +41,7 @@ impl Checker {
                 .get(i)
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| pinfo.name.clone());
-            let lid = self.alloc_local(pname.clone(), pinfo.ty, false, true);
+            let lid = self.alloc_local(pname.clone(), pinfo.ty, false);
             if pname != "_" {
                 self.bind_local_item(pname, ScopeItem::Local(lid));
             }
@@ -60,12 +56,9 @@ impl Checker {
         let locals = core::mem::take(&mut self.cur_locals);
         Ok(HirFunc {
             sym,
-            ty: fn_ty,
-            flags,
             params,
             locals,
             body,
-            root_scope,
         })
     }
 
@@ -138,85 +131,14 @@ impl Checker {
                 Some(t) => Some(self.resolve_type_binding_kind(t)?),
                 None => None,
             };
-            let hint = bty.map(|b| match b {
-                BindingType::Concrete(id) => id,
-                BindingType::ContextualArray(elem) => {
-                    self.types.mk_array(elem, ArrayKind::Unbounded)
-                }
-            });
-            let mut hinit = self.check_expr(&it.init, hint)?;
-            let ty = match bty {
-                Some(BindingType::Concrete(t)) => {
-                    if self.types.size_of(t) == super::super::types::SIZE_UNDEFINED {
-                        return self.err(it.loc, "cannot initialize binding of undefined size");
-                    }
-                    if self.types.dealias(t) == TypeId::NEVER {
-                        return self.err(it.loc, "cannot declare binding of type never");
-                    }
-                    self.coerce_in_place(&mut hinit, t)?;
-                    t
-                }
-                Some(BindingType::ContextualArray(elem)) => {
-                    let n = match self.types.get(self.types.dealias(hinit.ty)).kind {
-                        TyKind::Array {
-                            kind: ArrayKind::Bounded(n),
-                            ..
-                        } => n,
-                        _ => {
-                            return self.err(
-                                it.loc,
-                                "contextual array requires bounded array initializer",
-                            );
-                        }
-                    };
-                    let concrete = self.types.mk_array(elem, ArrayKind::Bounded(n));
-                    self.coerce_in_place(&mut hinit, concrete)?;
-                    concrete
-                }
-                None => {
-                    if matches!(hinit.ty, TypeId::NULL | TypeId::UNDEFINED | TypeId::NEVER) {
-                        return self.err(
-                            it.init.loc,
-                            "cannot infer binding type from null, @undefined, or never",
-                        );
-                    }
-                    if let TyKind::Array {
-                        elem,
-                        kind: ArrayKind::Bounded(0),
-                    } = self.types.get(hinit.ty).kind
-                        && elem == TypeId::VOID
-                    {
-                        return self.err(it.init.loc, "cannot infer type of empty array literal");
-                    }
-                    if self.types.size_of(hinit.ty) == super::super::types::SIZE_UNDEFINED {
-                        return self.err(it.init.loc, "cannot bind value of undefined size");
-                    }
-                    self.lower_flexible_expr(&mut hinit)
-                }
-            };
+            let (ty, hinit) = self.check_binding_init(it.loc, bty, &it.init, false, false)?;
 
             if is_static {
                 let cv = self.eval_const(&hinit)?;
                 match &it.pattern {
                     BindingPattern::Single(None) => {}
                     BindingPattern::Single(Some(name)) => {
-                        self.anon_counter += 1;
-                        let link_name = format!(".static.{}.{}", name, self.anon_counter);
-                        let sym = self.alloc_sym(Symbol {
-                            id: SymId(0),
-                            ident: Ident::single(name.clone()),
-                            link_name,
-                            exported: false,
-                            imported: false,
-                            kind: SymKind::Global {
-                                ty,
-                                is_const,
-                                threadlocal: false,
-                                defined_here: true,
-                                init: Some(cv),
-                            },
-                        });
-                        self.bind_local_item(name.clone(), ScopeItem::Sym(sym));
+                        self.alloc_static_local(name, ty, is_const, cv);
                     }
                     BindingPattern::Tuple(names) => {
                         if !names.iter().any(Option::is_some) {
@@ -232,23 +154,7 @@ impl Checker {
                         }
                         for (name_opt, (_, ety, eval)) in names.iter().zip(items) {
                             if let Some(name) = name_opt {
-                                self.anon_counter += 1;
-                                let link_name = format!(".static.{}.{}", name, self.anon_counter);
-                                let sym = self.alloc_sym(Symbol {
-                                    id: SymId(0),
-                                    ident: Ident::single(name.clone()),
-                                    link_name,
-                                    exported: false,
-                                    imported: false,
-                                    kind: SymKind::Global {
-                                        ty: ety,
-                                        is_const,
-                                        threadlocal: false,
-                                        defined_here: true,
-                                        init: Some(eval),
-                                    },
-                                });
-                                self.bind_local_item(name.clone(), ScopeItem::Sym(sym));
+                                self.alloc_static_local(name, ety, is_const, eval);
                             }
                         }
                     }
@@ -266,6 +172,26 @@ impl Checker {
         })
     }
 
+    fn alloc_static_local(&mut self, name: &str, ty: TypeId, is_const: bool, init: ConstVal) {
+        self.anon_counter += 1;
+        let link_name = format!(".static.{name}.{}", self.anon_counter);
+        let sym = self.alloc_sym(Symbol {
+            id: SymId(0),
+            ident: Ident::single(String::from(name)),
+            link_name,
+            exported: false,
+            imported: false,
+            kind: SymKind::Global {
+                ty,
+                is_const,
+                threadlocal: false,
+                defined_here: true,
+                init: Some(init),
+            },
+        });
+        self.bind_local_item(String::from(name), ScopeItem::Sym(sym));
+    }
+
     pub(crate) fn bind_pattern(
         &mut self,
         pat: &BindingPattern,
@@ -276,7 +202,7 @@ impl Checker {
         match pat {
             BindingPattern::Single(None) => Ok(HirBindDest::Discard),
             BindingPattern::Single(Some(name)) => {
-                let lid = self.alloc_local(name.clone(), ty, is_const, false);
+                let lid = self.alloc_local(name.clone(), ty, is_const);
                 self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                 Ok(HirBindDest::Local(lid))
             }
@@ -294,7 +220,7 @@ impl Checker {
                 let mut slots = Vec::with_capacity(names.len());
                 for (name_opt, elem) in names.iter().zip(&elems) {
                     if let Some(name) = name_opt {
-                        let lid = self.alloc_local(name.clone(), elem.ty, is_const, false);
+                        let lid = self.alloc_local(name.clone(), elem.ty, is_const);
                         self.bind_local_item(name.clone(), ScopeItem::Local(lid));
                         slots.push((elem.offset, Some(lid)));
                     } else {
@@ -463,6 +389,28 @@ impl Checker {
         })
     }
 
+    fn finish_if_else(
+        &mut self,
+        loc: super::super::error::Loc,
+        hthen: &mut HirExpr,
+        else_br: Option<&ast::Expr>,
+        hint: Option<TypeId>,
+    ) -> HareResult<(TypeId, Option<Box<HirExpr>>)> {
+        if let Some(else_ast) = else_br {
+            let mut he = self.check_expr(else_ast, hint)?;
+            let ty = self.merge_two_types(hthen, &mut he, hint, loc)?;
+            Ok((ty, Some(Box::new(he))))
+        } else {
+            let mut void_else = HirExpr {
+                loc,
+                ty: TypeId::VOID,
+                kind: HirExprKind::Const(ConstVal::Void),
+            };
+            let ty = self.merge_two_types(hthen, &mut void_else, hint, loc)?;
+            Ok((ty, None))
+        }
+    }
+
     pub(crate) fn check_if(
         &mut self,
         loc: super::super::error::Loc,
@@ -476,32 +424,14 @@ impl Checker {
             return self.err(cond.loc, "if condition must be bool");
         }
         let mut hthen = self.check_expr(then_br, hint)?;
-        let Some(else_ast) = else_br else {
-            let mut void_else = HirExpr {
-                loc,
-                ty: TypeId::VOID,
-                kind: HirExprKind::Const(ConstVal::Void),
-            };
-            let ty = self.merge_two_types(&mut hthen, &mut void_else, hint, loc)?;
-            return Ok(HirExpr {
-                loc,
-                ty,
-                kind: HirExprKind::If {
-                    cond: Box::new(hcond),
-                    then_br: Box::new(hthen),
-                    else_br: None,
-                },
-            });
-        };
-        let mut helse = self.check_expr(else_ast, hint)?;
-        let ty = self.merge_two_types(&mut hthen, &mut helse, hint, loc)?;
+        let (ty, helse) = self.finish_if_else(loc, &mut hthen, else_br, hint)?;
         Ok(HirExpr {
             loc,
             ty,
             kind: HirExprKind::If {
                 cond: Box::new(hcond),
                 then_br: Box::new(hthen),
-                else_br: Some(Box::new(helse)),
+                else_br: helse,
             },
         })
     }
@@ -539,32 +469,24 @@ impl Checker {
                 ),
             );
         }
+        if name_opt.is_some() && self.types.dealias(target_ty) == TypeId::NULL {
+            return self.err(it.loc, "null is not a valid type for a binding");
+        }
         let is_const = *kind == BindingKind::Const;
 
-        self.push_scope(ControlScopeKind::Compound, None);
+        self.push_scope(ControlScopeKind::Lexical, None);
         let lid = if let Some(name) = name_opt {
-            let id = self.alloc_local(name.clone(), target_ty, is_const, false);
+            let id = self.alloc_local(name.clone(), target_ty, is_const);
             self.bind_local_item(name.clone(), ScopeItem::Local(id));
             Some(id)
         } else {
             None
         };
-        let mut hthen = self.check_expr(then_br, hint)?;
+        let hthen_res = self.check_expr(then_br, hint);
         self.pop_scope();
+        let mut hthen = hthen_res?;
 
-        let (ty, helse) = if let Some(else_ast) = else_br {
-            let mut he = self.check_expr(else_ast, hint)?;
-            let t = self.merge_two_types(&mut hthen, &mut he, hint, loc)?;
-            (t, Some(Box::new(he)))
-        } else {
-            let mut void_else = HirExpr {
-                loc,
-                ty: TypeId::VOID,
-                kind: HirExprKind::Const(ConstVal::Void),
-            };
-            let t = self.merge_two_types(&mut hthen, &mut void_else, hint, loc)?;
-            (t, None)
-        };
+        let (ty, helse) = self.finish_if_else(loc, &mut hthen, else_br, hint)?;
         Ok(HirExpr {
             loc,
             ty,
@@ -578,19 +500,53 @@ impl Checker {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn deref_collection_ty(
+        &self,
+        mut ty: TypeId,
+        loc: super::super::error::Loc,
+    ) -> HareResult<TypeId> {
+        let mut depth = 0u32;
+        loop {
+            let d = self.types.dealias(ty);
+            if let TyKind::Pointer { nullable, referent } = self.types.get(d).kind {
+                if nullable {
+                    return self.err(loc, "cannot automatically dereference nullable pointer");
+                }
+                depth += 1;
+                if depth > 64 {
+                    return self.err(loc, "cyclic pointer type in auto-dereference");
+                }
+                ty = referent;
+            } else {
+                return Ok(d);
+            }
+        }
+    }
+
     pub(crate) fn check_for(
         &mut self,
-        loc: super::super::error::Loc,
-        kind: ForKind,
-        label: Option<&str>,
-        bindings: Option<&ast::Expr>,
-        cond: Option<&ast::Expr>,
-        afterthought: Option<&ast::Expr>,
-        body: &ast::Expr,
-        else_br: Option<&ast::Expr>,
+        expr: &ast::Expr,
         hint: Option<TypeId>,
     ) -> HareResult<HirExpr> {
+        let loc = expr.loc;
+        let ast::ExprKind::For {
+            kind,
+            label,
+            bindings,
+            cond,
+            afterthought,
+            body,
+            else_br,
+        } = &expr.kind
+        else {
+            unreachable!()
+        };
+        let kind = *kind;
+        let label = label.as_deref();
+        let bindings = bindings.as_deref();
+        let cond = cond.as_deref();
+        let afterthought = afterthought.as_deref();
+        let else_br = else_br.as_deref();
         let scope_id =
             self.push_scope_with_hint(ControlScopeKind::Loop, label.map(String::from), hint);
         let mut hbind = None;
@@ -630,16 +586,8 @@ impl Checker {
                 let hsrc = self.check_expr(&it.init, None)?;
                 let elem_ty = match kind {
                     ForKind::EachValue | ForKind::EachPointer => {
-                        let (hsrc_d, auto_d) = self.auto_deref(hsrc.clone(), it.loc)?;
-                        let cty = if auto_d {
-                            match self.types.get(self.types.dealias(hsrc_d.ty)).kind {
-                                TyKind::Pointer { referent, .. } => referent,
-                                _ => unreachable!(),
-                            }
-                        } else {
-                            hsrc_d.ty
-                        };
-                        let base_elem = match self.types.get(self.types.dealias(cty)).kind {
+                        let cty = self.deref_collection_ty(hsrc.ty, it.loc)?;
+                        let base_elem = match self.types.get(cty).kind {
                             TyKind::Slice(e) => {
                                 if let Some(sref) = Self::slice_ref_of(&hsrc) {
                                     self.active_iter_slices.push(sref);
@@ -657,6 +605,15 @@ impl Checker {
                             }
                         };
                         if kind == ForKind::EachPointer {
+                            if self.opts.strict_const
+                                && matches!(self.types.get(cty).kind, TyKind::Array { .. })
+                                && self.is_const_lvalue(&hsrc)
+                            {
+                                return self.err(
+                                    it.loc,
+                                    "cannot take mutable element pointer from const array",
+                                );
+                            }
                             self.types.mk_pointer(base_elem, false)
                         } else {
                             base_elem
@@ -697,7 +654,20 @@ impl Checker {
                     ForKind::Accumulator => unreachable!(),
                 };
                 let bind_ty = match &it.ty {
-                    Some(t) => self.resolve_type(t)?,
+                    Some(t) => {
+                        let resolved = self.resolve_type(t)?;
+                        if !self.types.is_assignable(resolved, elem_ty) {
+                            return self.err(
+                                t.loc,
+                                format!(
+                                    "for-each element type '{}' is not assignable to '{}'",
+                                    self.types.format_type(elem_ty),
+                                    self.types.format_type(resolved)
+                                ),
+                            );
+                        }
+                        resolved
+                    }
                     None => elem_ty,
                 };
                 let dest =
@@ -828,34 +798,11 @@ impl Checker {
                 }
                 opts.push(cv);
             }
-            let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
-            let mut body_stmts = Vec::with_capacity(c.body.len());
-            for s in &c.body {
-                let hs = self.check_expr(s, None)?;
-                if self.type_contains_error(hs.ty) {
-                    return self.err(s.loc, "unhandled error expression");
-                }
-                body_stmts.push(hs);
-            }
-            let csc = self.pop_scope();
-            let bty = if csc.has_yield_or_break_val {
-                self.merge_result_types(&csc.result_types, hint, c.loc)?
-            } else if body_stmts.last().is_some_and(|e| e.ty == TypeId::NEVER) {
-                TypeId::NEVER
-            } else {
-                TypeId::VOID
-            };
-            case_tys.push(bty);
+            let body = self.check_case_body(c.loc, &c.body, None, hint)?;
+            case_tys.push(body.ty);
             hcases.push(HirSwitchCase {
                 options: opts,
-                body: HirExpr {
-                    loc: c.loc,
-                    ty: bty,
-                    kind: HirExprKind::Compound {
-                        scope: cscope,
-                        stmts: body_stmts,
-                    },
-                },
+                body,
             });
         }
         if !has_default {
@@ -874,9 +821,7 @@ impl Checker {
         }
         let sc = self.pop_scope();
         let mut all_tys = sc.result_types;
-        if all_tys.is_empty() {
-            all_tys = case_tys;
-        }
+        all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
         Ok(HirExpr {
             loc,
@@ -885,6 +830,49 @@ impl Checker {
                 scope: scope_id,
                 value: Box::new(hval),
                 cases: hcases,
+            },
+        })
+    }
+
+    fn check_case_body(
+        &mut self,
+        loc: super::super::error::Loc,
+        stmts: &[ast::Expr],
+        local_bind: Option<(&str, TypeId)>,
+        hint: Option<TypeId>,
+    ) -> HareResult<HirExpr> {
+        let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
+        if let Some((name, ty)) = local_bind {
+            let lid = self.alloc_local(String::from(name), ty, false);
+            self.bind_local_item(String::from(name), ScopeItem::Local(lid));
+        }
+        let mut body_stmts = Vec::with_capacity(stmts.len());
+        for s in stmts {
+            let hs = self.check_expr(s, None)?;
+            if self.type_contains_error(hs.ty) {
+                return self.err(s.loc, "unhandled error expression");
+            }
+            body_stmts.push(hs);
+        }
+        let csc = self.pop_scope();
+        let ends_never = body_stmts.last().is_some_and(|e| e.ty == TypeId::NEVER);
+        let bty = if csc.has_yield_or_break_val {
+            let mut rtypes = csc.result_types;
+            if !ends_never {
+                rtypes.push(TypeId::VOID);
+            }
+            self.merge_result_types(&rtypes, hint, loc)?
+        } else if ends_never {
+            TypeId::NEVER
+        } else {
+            TypeId::VOID
+        };
+        Ok(HirExpr {
+            loc,
+            ty: bty,
+            kind: HirExprKind::Compound {
+                scope: cscope,
+                stmts: body_stmts,
             },
         })
     }
@@ -917,6 +905,8 @@ impl Checker {
             self.push_scope_with_hint(ControlScopeKind::Match, label.map(String::from), hint);
         let mut hcases = Vec::with_capacity(cases.len());
         let mut case_tys = Vec::new();
+        let mut has_default = false;
+        let mut seen_case_tys = alloc::collections::BTreeSet::<TypeId>::new();
         for c in cases {
             let cty = match &c.ty {
                 Some(t) => {
@@ -931,54 +921,41 @@ impl Checker {
                             ),
                         );
                     }
+                    if !seen_case_tys.insert(resolved) {
+                        return self.err(t.loc, "duplicate match case type");
+                    }
                     Some(resolved)
                 }
-                None => None,
+                None => {
+                    if has_default {
+                        return self.err(c.loc, "duplicate default case in match");
+                    }
+                    has_default = true;
+                    None
+                }
             };
-            let cscope = self.push_scope_with_hint(ControlScopeKind::Compound, None, hint);
-            let local = match (&c.name, cty) {
+            let local_bind = match (&c.name, cty) {
                 (Some(n), Some(t)) => {
-                    let lid = self.alloc_local(n.clone(), t, false, false);
-                    self.bind_local_item(n.clone(), ScopeItem::Local(lid));
-                    Some(lid)
+                    if self.types.dealias(t) == TypeId::NULL {
+                        return self.err(c.loc, "null is not a valid type for a binding");
+                    }
+                    Some((n.as_str(), t))
                 }
                 _ => None,
             };
-            let mut body_stmts = Vec::with_capacity(c.body.len());
-            for s in &c.body {
-                let hs = self.check_expr(s, None)?;
-                if self.type_contains_error(hs.ty) {
-                    return self.err(s.loc, "unhandled error expression");
-                }
-                body_stmts.push(hs);
-            }
-            let csc = self.pop_scope();
-            let bty = if csc.has_yield_or_break_val {
-                self.merge_result_types(&csc.result_types, hint, c.loc)?
-            } else if body_stmts.last().is_some_and(|e| e.ty == TypeId::NEVER) {
-                TypeId::NEVER
-            } else {
-                TypeId::VOID
-            };
-            case_tys.push(bty);
+            let next_lid = super::super::hir::LocalId(self.cur_locals.len() as u32);
+            let local = local_bind.map(|_| next_lid);
+            let body = self.check_case_body(c.loc, &c.body, local_bind, hint)?;
+            case_tys.push(body.ty);
             hcases.push(HirMatchCase {
                 local,
                 ty: cty,
-                body: HirExpr {
-                    loc: c.loc,
-                    ty: bty,
-                    kind: HirExprKind::Compound {
-                        scope: cscope,
-                        stmts: body_stmts,
-                    },
-                },
+                body,
             });
         }
         let sc = self.pop_scope();
         let mut all_tys = sc.result_types;
-        if all_tys.is_empty() {
-            all_tys = case_tys;
-        }
+        all_tys.extend(case_tys);
         let ty = self.merge_result_types(&all_tys, hint, loc)?;
         Ok(HirExpr {
             loc,
@@ -991,13 +968,14 @@ impl Checker {
         })
     }
 
-    pub(crate) fn check_break(
+    pub(crate) fn check_break_or_yield(
         &mut self,
         loc: super::super::error::Loc,
         label: Option<&str>,
         value: Option<&ast::Expr>,
+        is_break: bool,
     ) -> HareResult<HirExpr> {
-        let idx = self.find_control_scope(label, true, loc)?;
+        let idx = self.find_control_scope(label, is_break, loc)?;
         let target = self.scopes[idx].id;
         let scope_hint = self.scopes[idx].hint;
         let hval = match value {
@@ -1018,16 +996,27 @@ impl Checker {
             }
             None => {
                 self.scopes[idx].result_types.push(TypeId::VOID);
+                if !is_break {
+                    self.scopes[idx].has_yield_or_break_val = true;
+                }
                 None
+            }
+        };
+        let kind = if is_break {
+            HirExprKind::Break {
+                target,
+                value: hval,
+            }
+        } else {
+            HirExprKind::Yield {
+                target,
+                value: hval,
             }
         };
         Ok(HirExpr {
             loc,
             ty: TypeId::NEVER,
-            kind: HirExprKind::Break {
-                target,
-                value: hval,
-            },
+            kind,
         })
     }
 
@@ -1042,47 +1031,6 @@ impl Checker {
             loc,
             ty: TypeId::NEVER,
             kind: HirExprKind::Continue { target },
-        })
-    }
-
-    pub(crate) fn check_yield(
-        &mut self,
-        loc: super::super::error::Loc,
-        label: Option<&str>,
-        value: Option<&ast::Expr>,
-    ) -> HareResult<HirExpr> {
-        let idx = self.find_control_scope(label, false, loc)?;
-        let target = self.scopes[idx].id;
-        let scope_hint = self.scopes[idx].hint;
-        let hval = match value {
-            Some(v) => {
-                let mut hv = self.check_expr(v, scope_hint)?;
-                if let Some(h) = scope_hint {
-                    if self.types.is_assignable(h, hv.ty) {
-                        self.coerce_in_place(&mut hv, h)?;
-                    } else {
-                        self.lower_flexible_expr(&mut hv);
-                    }
-                } else {
-                    self.lower_flexible_expr(&mut hv);
-                }
-                self.scopes[idx].result_types.push(hv.ty);
-                self.scopes[idx].has_yield_or_break_val = true;
-                Some(Box::new(hv))
-            }
-            None => {
-                self.scopes[idx].result_types.push(TypeId::VOID);
-                self.scopes[idx].has_yield_or_break_val = true;
-                None
-            }
-        };
-        Ok(HirExpr {
-            loc,
-            ty: TypeId::NEVER,
-            kind: HirExprKind::Yield {
-                target,
-                value: hval,
-            },
         })
     }
 
@@ -1135,7 +1083,6 @@ impl Checker {
         loc: super::super::error::Loc,
         inner: &ast::Expr,
     ) -> HareResult<HirExpr> {
-        let scope = self.scopes.last().map(|s| s.id).unwrap_or(ScopeId(0));
         self.push_scope(ControlScopeKind::Defer, None);
         let hinner = self.check_expr(inner, None);
         self.pop_scope();
@@ -1146,10 +1093,7 @@ impl Checker {
         Ok(HirExpr {
             loc,
             ty: TypeId::VOID,
-            kind: HirExprKind::Defer {
-                scope,
-                expr: Box::new(hinner),
-            },
+            kind: HirExprKind::Defer(Box::new(hinner)),
         })
     }
 
@@ -1161,28 +1105,12 @@ impl Checker {
         is_static: bool,
     ) -> HareResult<HirExpr> {
         if is_static {
-            let msg = self.eval_assert_msg(message)?;
-            if let Some(c) = cond {
-                let hc = self.check_expr(c, Some(TypeId::BOOL))?;
-                if self.types.dealias(hc.ty) != TypeId::BOOL {
-                    return self.err(loc, "static assert condition must be bool");
-                }
-                match self.eval_const(&hc)? {
-                    ConstVal::Bool(true) => {
-                        return Ok(HirExpr {
-                            loc,
-                            ty: TypeId::VOID,
-                            kind: HirExprKind::Const(ConstVal::Void),
-                        });
-                    }
-                    ConstVal::Bool(false) => {
-                        return self.err(loc, format!("static assertion failed: {msg}"));
-                    }
-                    _ => return self.err(loc, "static assert condition is not constant"),
-                }
-            } else {
-                return self.err(loc, format!("static abort: {msg}"));
-            }
+            self.check_static_assert(loc, cond, message)?;
+            return Ok(HirExpr {
+                loc,
+                ty: TypeId::VOID,
+                kind: HirExprKind::Const(ConstVal::Void),
+            });
         }
 
         let hcond = match cond {
@@ -1246,7 +1174,7 @@ impl Checker {
                 if sc.kind == ControlScopeKind::Loop {
                     return Ok(i);
                 }
-            } else if sc.kind != ControlScopeKind::Loop {
+            } else if !matches!(sc.kind, ControlScopeKind::Loop | ControlScopeKind::Lexical) {
                 return Ok(i);
             }
         }

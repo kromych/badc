@@ -31,11 +31,14 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn loc(&self) -> Loc {
-        Loc {
-            file: self.file,
-            line: self.line,
-            col: self.col,
-        }
+        self.peeked.as_ref().map_or(
+            Loc {
+                file: self.file,
+                line: self.line,
+                col: self.col,
+            },
+            |t| t.loc,
+        )
     }
 
     pub fn unlex(&mut self, tok: Token) {
@@ -159,22 +162,25 @@ impl<'a> Lexer<'a> {
     }
 
     fn discard_balanced(&mut self, closing: TokenKind) -> HareResult<()> {
-        loop {
+        let mut stack = alloc::vec![closing];
+        while let Some(expected) = stack.last() {
             let tok = self.next_token()?;
-            if tok.kind == closing {
-                return Ok(());
+            if &tok.kind == expected {
+                stack.pop();
+                continue;
             }
             match tok.kind {
                 TokenKind::Eof => return self.err(tok.loc, "unterminated annotation"),
-                TokenKind::Lparen => self.discard_balanced(TokenKind::Rparen)?,
-                TokenKind::Lbracket => self.discard_balanced(TokenKind::Rbracket)?,
-                TokenKind::Lbrace => self.discard_balanced(TokenKind::Rbrace)?,
+                TokenKind::Lparen => stack.push(TokenKind::Rparen),
+                TokenKind::Lbracket => stack.push(TokenKind::Rbracket),
+                TokenKind::Lbrace => stack.push(TokenKind::Rbrace),
                 TokenKind::Rparen | TokenKind::Rbracket | TokenKind::Rbrace => {
                     return self.err(tok.loc, "mismatched bracket");
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     pub fn next_token(&mut self) -> HareResult<Token> {
@@ -372,13 +378,13 @@ impl<'a> Lexer<'a> {
         let Some(b) = self.peek_byte() else {
             return Ok(NumSuffix::None);
         };
-        if !matches!(b, b'i' | b'u' | b'z' | b'f') {
+        if !(b.is_ascii_alphabetic() || b == b'_') {
             return Ok(NumSuffix::None);
         }
         let start = self.pos;
         self.bump_byte();
         while let Some(c) = self.peek_byte() {
-            if c.is_ascii_digit() {
+            if c.is_ascii_alphanumeric() || c == b'_' {
                 self.bump_byte();
             } else {
                 break;
@@ -505,15 +511,9 @@ impl<'a> Lexer<'a> {
                 let v = self.read_hex_exact(2, loc)?;
                 out.push(v as u8);
             }
-            b'u' => {
-                let v = self.read_hex_exact(4, loc)?;
-                let ch = char::from_u32(v)
-                    .ok_or_else(|| HareError::new(ErrorKind::Lex, loc, "invalid unicode escape"))?;
-                let mut tmp = [0u8; 4];
-                out.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
-            }
-            b'U' => {
-                let v = self.read_hex_exact(8, loc)?;
+            b'u' | b'U' => {
+                let n = if b == b'u' { 4 } else { 8 };
+                let v = self.read_hex_exact(n, loc)?;
                 let ch = char::from_u32(v)
                     .ok_or_else(|| HareError::new(ErrorKind::Lex, loc, "invalid unicode escape"))?;
                 let mut tmp = [0u8; 4];
@@ -735,11 +735,17 @@ fn ldexp_f64(mut x: f64, mut exp: i32) -> f64 {
     if x == 0.0 || !x.is_finite() {
         return x;
     }
-    while exp > 1023 {
+    if exp > 2099 {
+        return x * f64::INFINITY;
+    }
+    if exp < -2099 {
+        return x * 0.0;
+    }
+    while exp > 1023 && x.is_finite() {
         x *= f64::from_bits(0x7fe0_0000_0000_0000); // 2^1023
         exp -= 1023;
     }
-    while exp < -1022 {
+    while exp < -1022 && x != 0.0 {
         x *= f64::from_bits(0x0010_0000_0000_0000); // 2^-1022
         exp += 1022;
     }

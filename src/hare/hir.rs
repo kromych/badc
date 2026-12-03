@@ -151,7 +151,6 @@ pub struct LocalVar {
     pub name: String,
     pub ty: TypeId,
     pub is_const: bool,
-    pub is_param: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -277,10 +276,7 @@ pub enum HirExprKind {
     Return {
         value: Option<Box<HirExpr>>,
     },
-    Defer {
-        scope: ScopeId,
-        expr: Box<HirExpr>,
-    },
+    Defer(Box<HirExpr>),
 
     Assert {
         cond: Option<Box<HirExpr>>,
@@ -358,12 +354,9 @@ pub struct HirMatchCase {
 #[derive(Debug, Clone)]
 pub struct HirFunc {
     pub sym: SymId,
-    pub ty: TypeId,
-    pub flags: FuncFlags,
     pub params: Vec<LocalId>,
     pub locals: Vec<LocalVar>,
     pub body: HirExpr,
-    pub root_scope: ScopeId,
 }
 
 pub struct HirUnit {

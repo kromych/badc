@@ -4,9 +4,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ast::{PrimType, Variadism};
+use super::ast::Variadism;
 use super::hir::{ConstVal, HirUnit, SliceBase, SymKind};
-use super::types::{ArrayKind, TyKind, TypeId, TypeStore};
+use super::types::{ArrayKind, FieldLayout, FuncSig, TyKind, TypeId, TypeStore};
 
 pub fn emit_typedefs(unit: &HirUnit) -> String {
     let mut out = String::new();
@@ -29,7 +29,7 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                     ));
                     for (vname, val) in variants {
                         if *storage == TypeId::RUNE {
-                            out.push_str(&format!("\t{vname} = '\\U{:08x}',\n", *val as u32));
+                            out.push_str(&format!("\t{vname} = {},\n", emit_rune(*val as u32)));
                         } else if *storage == TypeId::UINTPTR {
                             out.push_str(&format!("\t{vname} = {}u64: uintptr,\n", *val as u64));
                         } else {
@@ -71,8 +71,8 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                 let kw = if *is_const { "const" } else { "let" };
                 let tl = if *threadlocal { "@threadlocal " } else { "" };
                 out.push_str(&format!(
-                    "export @symbol(\"{}\") {tl}{kw} {name}: {};\n",
-                    sym.link_name,
+                    "export @symbol({}) {tl}{kw} {name}: {};\n",
+                    escape_str_literal(sym.link_name.as_bytes()),
                     emit_type(&unit.types, *ty)
                 ));
             }
@@ -81,35 +81,11 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
                     TyKind::Func(s) => s,
                     _ => continue,
                 };
-                out.push_str(&format!("export @symbol(\"{}\") fn {name}(", sym.link_name));
-                for (i, p) in sig.params.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    let is_hare_var = sig.variadism == Variadism::Hare && i + 1 == sig.params.len();
-                    let pty = if is_hare_var {
-                        match unit.types.get(unit.types.dealias(p.ty)).kind {
-                            TyKind::Slice(e) => e,
-                            _ => p.ty,
-                        }
-                    } else {
-                        p.ty
-                    };
-                    let pname = if p.name.is_empty() { "_" } else { &p.name };
-                    out.push_str(&format!("{pname}: {}", emit_type(&unit.types, pty)));
-                    if let Some(def) = &p.default_val {
-                        out.push_str(&format!(" = {}", emit_const(&unit.types, def, pty)));
-                    }
-                    if is_hare_var {
-                        out.push_str("...");
-                    }
-                }
-                if sig.variadism == Variadism::C {
-                    if !sig.params.is_empty() {
-                        out.push_str(", ");
-                    }
-                    out.push_str("...");
-                }
+                out.push_str(&format!(
+                    "export @symbol({}) fn {name}(",
+                    escape_str_literal(sym.link_name.as_bytes())
+                ));
+                emit_func_params(&unit.types, sig, true, &mut out);
                 out.push_str(&format!(") {};\n", emit_type(&unit.types, sig.result)));
             }
         }
@@ -117,34 +93,86 @@ pub fn emit_typedefs(unit: &HirUnit) -> String {
     out
 }
 
+fn emit_rune(r: u32) -> String {
+    if char::from_u32(r).is_some() {
+        format!("'\\U{r:08x}'")
+    } else {
+        format!("{r}u32: rune")
+    }
+}
+
+fn escape_str_literal(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() + 2);
+    s.push('"');
+    for &b in bytes {
+        match b {
+            b'\\' => s.push_str("\\\\"),
+            b'"' => s.push_str("\\\""),
+            b'\n' => s.push_str("\\n"),
+            b'\r' => s.push_str("\\r"),
+            b'\t' => s.push_str("\\t"),
+            0x20..=0x7E => s.push(b as char),
+            _ => s.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    s.push('"');
+    s
+}
+
+fn emit_func_params(ts: &TypeStore, sig: &FuncSig, named: bool, out: &mut String) {
+    for (i, p) in sig.params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let is_hare_var = sig.variadism == Variadism::Hare && i + 1 == sig.params.len();
+        let pty = if is_hare_var {
+            match ts.get(ts.dealias(p.ty)).kind {
+                TyKind::Slice(e) => e,
+                _ => p.ty,
+            }
+        } else {
+            p.ty
+        };
+        let pname = if named && !p.name.is_empty() {
+            p.name.as_str()
+        } else {
+            "_"
+        };
+        out.push_str(&format!("{pname}: {}", emit_type(ts, pty)));
+        if let Some(def) = &p.default_val {
+            out.push_str(&format!(" = {}", emit_const(ts, def, pty)));
+        }
+        if is_hare_var {
+            out.push_str("...");
+        }
+    }
+    if sig.variadism == Variadism::C {
+        if !sig.params.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str("...");
+    }
+}
+
+fn emit_record_fields(ts: &TypeStore, prefix: &str, fields: &[FieldLayout]) -> String {
+    let mut s = String::from(prefix);
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            s.push_str(", ");
+        }
+        if let Some(n) = &f.name {
+            s.push_str(&format!("{n}: {}", emit_type(ts, f.ty)));
+        } else {
+            s.push_str(&emit_type(ts, f.ty));
+        }
+    }
+    s.push_str(" }");
+    s
+}
+
 fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
     match &ts.get(ty).kind {
-        TyKind::Prim(p) => String::from(match p {
-            PrimType::Bool => "bool",
-            PrimType::Done => "done",
-            PrimType::F32 => "f32",
-            PrimType::F64 => "f64",
-            PrimType::I8 => "i8",
-            PrimType::I16 => "i16",
-            PrimType::I32 => "i32",
-            PrimType::I64 => "i64",
-            PrimType::Int => "int",
-            PrimType::Never => "never",
-            PrimType::Nomem => "nomem",
-            PrimType::Null => "null",
-            PrimType::Opaque => "opaque",
-            PrimType::Rune => "rune",
-            PrimType::Size => "size",
-            PrimType::Str => "str",
-            PrimType::U8 => "u8",
-            PrimType::U16 => "u16",
-            PrimType::U32 => "u32",
-            PrimType::U64 => "u64",
-            PrimType::Uint => "uint",
-            PrimType::Uintptr => "uintptr",
-            PrimType::Valist => "valist",
-            PrimType::Void => "void",
-        }),
+        TyKind::Prim(p) => String::from(p.as_str()),
         TyKind::Alias {
             ident,
             exported,
@@ -174,40 +202,16 @@ fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
             }
             ArrayKind::Unbounded => format!("[*]{}", emit_type(ts, *elem)),
         },
-        TyKind::Struct { packed, fields } => {
-            let mut s = String::from(if *packed {
+        TyKind::Struct { packed, fields } => emit_record_fields(
+            ts,
+            if *packed {
                 "struct @packed { "
             } else {
                 "struct { "
-            });
-            for (i, f) in fields.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                if let Some(n) = &f.name {
-                    s.push_str(&format!("{n}: {}", emit_type(ts, f.ty)));
-                } else {
-                    s.push_str(&emit_type(ts, f.ty));
-                }
-            }
-            s.push_str(" }");
-            s
-        }
-        TyKind::Union { fields } => {
-            let mut s = String::from("union { ");
-            for (i, f) in fields.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                if let Some(n) = &f.name {
-                    s.push_str(&format!("{n}: {}", emit_type(ts, f.ty)));
-                } else {
-                    s.push_str(&emit_type(ts, f.ty));
-                }
-            }
-            s.push_str(" }");
-            s
-        }
+            },
+            fields,
+        ),
+        TyKind::Union { fields } => emit_record_fields(ts, "union { ", fields),
         TyKind::Tuple(elems) => {
             let parts: Vec<String> = elems.iter().map(|e| emit_type(ts, e.ty)).collect();
             format!("({})", parts.join(", "))
@@ -218,33 +222,7 @@ fn emit_type(ts: &TypeStore, ty: TypeId) -> String {
         }
         TyKind::Func(sig) => {
             let mut s = String::from("fn(");
-            for (i, p) in sig.params.iter().enumerate() {
-                if i > 0 {
-                    s.push_str(", ");
-                }
-                let is_hare_var = sig.variadism == Variadism::Hare && i + 1 == sig.params.len();
-                let pty = if is_hare_var {
-                    match ts.get(ts.dealias(p.ty)).kind {
-                        TyKind::Slice(e) => e,
-                        _ => p.ty,
-                    }
-                } else {
-                    p.ty
-                };
-                s.push_str(&format!("_: {}", emit_type(ts, pty)));
-                if let Some(def) = &p.default_val {
-                    s.push_str(&format!(" = {}", emit_const(ts, def, pty)));
-                }
-                if is_hare_var {
-                    s.push_str("...");
-                }
-            }
-            if sig.variadism == Variadism::C {
-                if !sig.params.is_empty() {
-                    s.push_str(", ");
-                }
-                s.push_str("...");
-            }
+            emit_func_params(ts, sig, false, &mut s);
             s.push_str(&format!(") {}", emit_type(ts, sig.result)));
             s
         }
@@ -269,6 +247,8 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                 }
             } else if d == TypeId::UINTPTR {
                 format!("{n}u64: uintptr")
+            } else if ts.is_enum(d) && *n > i64::MAX as u64 {
+                format!("{n}u64: {}", emit_type(ts, ty))
             } else {
                 format!("{n}")
             }
@@ -288,26 +268,21 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
                 let sign = if f.is_sign_negative() { "-" } else { "" };
                 format!("{sign}1.0{suffix} / 0.0{suffix}")
             } else {
-                format!("{f:?}{suffix}")
-            }
-        }
-        ConstVal::Rune(r) => format!("'\\U{:08x}'", r),
-        ConstVal::Str(bytes) => {
-            let mut s = String::from("\"");
-            for &b in bytes {
-                match b {
-                    b'\\' => s.push_str("\\\\"),
-                    b'"' => s.push_str("\\\""),
-                    b'\n' => s.push_str("\\n"),
-                    b'\r' => s.push_str("\\r"),
-                    b'\t' => s.push_str("\\t"),
-                    0x20..=0x7E => s.push(b as char),
-                    _ => s.push_str(&format!("\\x{:02x}", b)),
+                let mut repr = format!("{f:?}");
+                // Rust `f64::Debug` omits `.0` for `|f| >= 1e16` (`1e16`), which
+                // re-parses as an integer literal when `suffix` is empty.
+                if !repr.contains('.') {
+                    if let Some(ep) = repr.find(['e', 'E']) {
+                        repr.insert_str(ep, ".0");
+                    } else {
+                        repr.push_str(".0");
+                    }
                 }
+                format!("{repr}{suffix}")
             }
-            s.push('"');
-            s
         }
+        ConstVal::Rune(r) => emit_rune(*r),
+        ConstVal::Str(bytes) => escape_str_literal(bytes),
         ConstVal::Null => {
             let d = ts.dealias(ty);
             if matches!(ts.get(d).kind, TyKind::Pointer { .. }) {
@@ -330,13 +305,20 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
         }
         ConstVal::Slice {
             base: SliceBase::Inline(elems),
+            start,
+            len,
             ..
         } => {
             let ety = match ts.get(ts.dealias(ty)).kind {
                 TyKind::Slice(e) => e,
                 _ => TypeId::INT,
             };
-            let parts: Vec<String> = elems.iter().map(|e| emit_const(ts, e, ety)).collect();
+            let s = (*start as usize).min(elems.len());
+            let e = s.saturating_add(*len as usize).min(elems.len());
+            let parts: Vec<String> = elems[s..e]
+                .iter()
+                .map(|el| emit_const(ts, el, ety))
+                .collect();
             format!("[{}]", parts.join(", "))
         }
         ConstVal::Tuple(items) => {
@@ -351,51 +333,87 @@ fn emit_const(ts: &TypeStore, val: &ConstVal, ty: TypeId) -> String {
         }
         ConstVal::Struct(items) => {
             let d = ts.dealias(ty);
-            if let TyKind::Struct { fields, .. } = &ts.get(d).kind {
-                let is_alias = matches!(ts.get(ty).kind, TyKind::Alias { exported: true, .. });
-                let mut s = if is_alias {
-                    format!("{} {{ ", emit_type(ts, ty))
-                } else {
-                    String::from("struct { ")
-                };
-                let mut first = true;
-                for f in fields {
-                    let Some(val) = items
-                        .iter()
-                        .find(|(off, _, _)| *off == f.offset)
-                        .map(|(_, _, v)| v)
-                    else {
-                        continue;
+            match &ts.get(d).kind {
+                TyKind::Struct { fields, .. } => {
+                    let is_alias = matches!(ts.get(ty).kind, TyKind::Alias { exported: true, .. });
+                    let mut s = if is_alias {
+                        format!("{} {{ ", emit_type(ts, ty))
+                    } else {
+                        String::from("struct { ")
                     };
-                    if !first {
-                        s.push_str(", ");
-                    }
-                    first = false;
-                    if let Some(name) = &f.name {
-                        if is_alias {
-                            s.push_str(&format!("{name} = {}", emit_const(ts, val, f.ty)));
+                    let mut first = true;
+                    let mut omitted_named = false;
+                    for f in fields {
+                        let matched = items
+                            .iter()
+                            .find(|(off, ity, _)| {
+                                *off == f.offset && ts.dealias(*ity) == ts.dealias(f.ty)
+                            })
+                            .or_else(|| {
+                                (ts.size_of(f.ty) > 0)
+                                    .then(|| items.iter().find(|(off, _, _)| *off == f.offset))
+                                    .flatten()
+                            })
+                            .map(|(_, _, v)| v);
+                        let Some(val) = matched else {
+                            if f.name.as_deref().is_some_and(|n| n != "_") {
+                                omitted_named = true;
+                            }
+                            continue;
+                        };
+                        if !first {
+                            s.push_str(", ");
+                        }
+                        first = false;
+                        if let Some(name) = &f.name {
+                            if is_alias {
+                                s.push_str(&format!("{name} = {}", emit_const(ts, val, f.ty)));
+                            } else {
+                                s.push_str(&format!(
+                                    "{name}: {} = {}",
+                                    emit_type(ts, f.ty),
+                                    emit_const(ts, val, f.ty)
+                                ));
+                            }
                         } else {
-                            s.push_str(&format!(
-                                "{name}: {} = {}",
+                            s.push_str(&emit_const(ts, val, f.ty));
+                        }
+                    }
+                    if is_alias && omitted_named {
+                        if !first {
+                            s.push_str(", ");
+                        }
+                        s.push_str("... }");
+                    } else {
+                        s.push_str(" }");
+                    }
+                    s
+                }
+                TyKind::Union { fields } => {
+                    let is_alias = matches!(ts.get(ty).kind, TyKind::Alias { exported: true, .. });
+                    if let Some((_, ity, val)) = items.first()
+                        && let Some(f) =
+                            fields.iter().find(|f| ts.dealias(f.ty) == ts.dealias(*ity))
+                        && let Some(name) = &f.name
+                    {
+                        if is_alias {
+                            format!(
+                                "{} {{ {name} = {} }}",
+                                emit_type(ts, ty),
+                                emit_const(ts, val, f.ty)
+                            )
+                        } else {
+                            format!(
+                                "union {{ {name}: {} = {} }}",
                                 emit_type(ts, f.ty),
                                 emit_const(ts, val, f.ty)
-                            ));
+                            )
                         }
                     } else {
-                        s.push_str(&emit_const(ts, val, f.ty));
+                        String::from("@undefined")
                     }
                 }
-                if is_alias {
-                    if !first {
-                        s.push_str(", ");
-                    }
-                    s.push_str("... }");
-                } else {
-                    s.push_str(" }");
-                }
-                s
-            } else {
-                String::from("@undefined")
+                _ => String::from("@undefined"),
             }
         }
         ConstVal::Slice { .. } | ConstVal::Addr { .. } => String::from("@undefined"),

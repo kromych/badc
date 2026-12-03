@@ -8,6 +8,8 @@ use super::super::hir::{ConstVal, HirExpr, HirExprKind, SliceBase, SymId, SymKin
 use super::super::types::{ArrayKind, TyKind, TypeId};
 use super::Checker;
 
+const MAX_CONST_ARRAY_ELEMS: u64 = 1_048_576;
+
 impl Checker {
     pub(crate) fn eval_const(&mut self, expr: &HirExpr) -> HareResult<ConstVal> {
         match &expr.kind {
@@ -49,6 +51,9 @@ impl Checker {
                     } = self.types.get(self.types.dealias(expr.ty)).kind
                     && let Some(last) = vals.last().cloned()
                 {
+                    if n > MAX_CONST_ARRAY_ELEMS {
+                        return self.err(expr.loc, "constant array exceeds maximum size");
+                    }
                     while (vals.len() as u64) < n {
                         vals.push(last.clone());
                     }
@@ -62,19 +67,13 @@ impl Checker {
                 }
                 Ok(ConstVal::Tuple(out))
             }
-            HirExprKind::StructLit {
-                fields,
-                autofill_zero,
-            } => self.eval_struct_lit(expr.ty, fields, *autofill_zero),
+            HirExprKind::StructLit { fields, .. } => self.eval_struct_lit(fields),
             HirExprKind::Field {
                 obj,
                 offset,
                 auto_deref: false,
-            } => {
-                let v = self.eval_const(obj)?;
-                self.extract_const_field(&v, *offset, expr.ty, expr.loc)
             }
-            HirExprKind::TupleIndex {
+            | HirExprKind::TupleIndex {
                 obj,
                 offset,
                 auto_deref: false,
@@ -94,10 +93,10 @@ impl Checker {
                 })?;
                 match arr {
                     ConstVal::Array(elems) => {
-                        if i < 0 || (i as usize) >= elems.len() {
+                        let Some(el) = usize::try_from(i).ok().and_then(|u| elems.get(u)) else {
                             return self.err(expr.loc, "constant array index out of bounds");
-                        }
-                        Ok(elems[i as usize].clone())
+                        };
+                        Ok(el.clone())
                     }
                     _ => self.err(expr.loc, "cannot index non-array constant"),
                 }
@@ -122,7 +121,12 @@ impl Checker {
             },
             UnOp::Neg => match v {
                 ConstVal::Float(f) => Ok(ConstVal::Float(-f)),
-                ConstVal::Int(n) => Ok(self.wrap_int(-n, expr.ty)),
+                ConstVal::Int(n) => {
+                    let Some(neg) = n.checked_neg() else {
+                        return self.err(expr.loc, "integer negation overflow in constant");
+                    };
+                    Ok(self.wrap_int(neg, expr.ty))
+                }
                 ConstVal::Uint(n) => Ok(self.wrap_int(-(n as i128), expr.ty)),
                 _ => self.err(expr.loc, "invalid operand for unary '-'"),
             },
@@ -137,7 +141,25 @@ impl Checker {
 
     fn eval_addr_of(&mut self, operand: &HirExpr) -> HareResult<ConstVal> {
         match &operand.kind {
-            HirExprKind::GlobalRef(sym) | HirExprKind::FuncRef(sym) => Ok(ConstVal::Addr {
+            HirExprKind::GlobalRef(sym) => {
+                if matches!(
+                    self.symbols[sym.0 as usize].kind,
+                    SymKind::Global {
+                        threadlocal: true,
+                        ..
+                    }
+                ) {
+                    return self.err(
+                        operand.loc,
+                        "cannot take compile-time address of @threadlocal variable",
+                    );
+                }
+                Ok(ConstVal::Addr {
+                    sym: *sym,
+                    offset: 0,
+                })
+            }
+            HirExprKind::FuncRef(sym) => Ok(ConstVal::Addr {
                 sym: *sym,
                 offset: 0,
             }),
@@ -151,21 +173,39 @@ impl Checker {
                 offset,
                 auto_deref: false,
             } => match self.eval_addr_of(obj)? {
-                ConstVal::Addr { sym, offset: base } => Ok(ConstVal::Addr {
-                    sym,
-                    offset: base + (*offset as i64),
-                }),
+                ConstVal::Addr { sym, offset: base } => {
+                    let Some(delta) = i64::try_from(*offset).ok() else {
+                        return self.err(operand.loc, "constant address offset overflow");
+                    };
+                    let Some(total) = base.checked_add(delta) else {
+                        return self.err(operand.loc, "constant address offset overflow");
+                    };
+                    Ok(ConstVal::Addr { sym, offset: total })
+                }
                 _ => self.err(operand.loc, "not a constant address"),
             },
             HirExprKind::Index { obj, index, .. } => {
                 let base = self.eval_addr_of(obj)?;
-                let idx = super::const_to_i128(&self.eval_const(index)?).unwrap_or(0);
-                let esz = self.types.size_of(operand.ty) as i64;
+                let idx_val = self.eval_const(index)?;
+                let Some(idx) = super::const_to_i128(&idx_val) else {
+                    return self.err(index.loc, "constant index must be an integer");
+                };
+                let Some(idx64) = i64::try_from(idx).ok() else {
+                    return self.err(operand.loc, "constant address offset overflow");
+                };
+                let Some(esz) = i64::try_from(self.types.size_of(operand.ty)).ok() else {
+                    return self.err(operand.loc, "constant address offset overflow");
+                };
+                let Some(delta) = idx64.checked_mul(esz) else {
+                    return self.err(operand.loc, "constant address offset overflow");
+                };
                 match base {
-                    ConstVal::Addr { sym, offset } => Ok(ConstVal::Addr {
-                        sym,
-                        offset: offset + (idx as i64) * esz,
-                    }),
+                    ConstVal::Addr { sym, offset } => {
+                        let Some(total) = offset.checked_add(delta) else {
+                            return self.err(operand.loc, "constant address offset overflow");
+                        };
+                        Ok(ConstVal::Addr { sym, offset: total })
+                    }
                     _ => self.err(operand.loc, "not a constant address"),
                 }
             }
@@ -305,35 +345,52 @@ impl Checker {
             BinOp::Add => Ok(self.wrap_int(a.wrapping_add(b), expr.ty)),
             BinOp::Sub => Ok(self.wrap_int(a.wrapping_sub(b), expr.ty)),
             BinOp::Mul => Ok(self.wrap_int(a.wrapping_mul(b), expr.ty)),
-            BinOp::Div => {
+            BinOp::Div | BinOp::Mod => {
+                let is_div = op == BinOp::Div;
                 if b == 0 {
-                    return self.err(expr.loc, "division by zero in constant expression");
+                    return self.err(
+                        expr.loc,
+                        if is_div {
+                            "division by zero in constant expression"
+                        } else {
+                            "modulo by zero in constant expression"
+                        },
+                    );
                 }
                 if signed && b == -1 && self.types.int_bounds(lhs.ty).is_some_and(|(lo, _)| a == lo)
                 {
-                    return self.err(expr.loc, "signed division overflow in constant expression");
+                    return self.err(
+                        expr.loc,
+                        if is_div {
+                            "signed division overflow in constant expression"
+                        } else {
+                            "signed modulo overflow in constant expression"
+                        },
+                    );
                 }
-                let q = if signed {
-                    a.wrapping_div(b)
+                let is_iconst = matches!(
+                    self.types.get(self.types.dealias(lhs.ty)).kind,
+                    TyKind::IconConst { .. }
+                );
+                let res = if signed || is_iconst {
+                    let opt = if is_div {
+                        a.checked_div(b)
+                    } else {
+                        a.checked_rem(b)
+                    };
+                    let Some(v) = opt else {
+                        return self.err(expr.loc, "integer division overflow in constant");
+                    };
+                    v
                 } else {
-                    ((a as u64) / (b as u64)) as i128
+                    let bu = b as u64;
+                    if bu == 0 {
+                        return self.err(expr.loc, "division by zero in constant expression");
+                    }
+                    let au = a as u64;
+                    (if is_div { au / bu } else { au % bu }) as i128
                 };
-                Ok(self.wrap_int(q, expr.ty))
-            }
-            BinOp::Mod => {
-                if b == 0 {
-                    return self.err(expr.loc, "modulo by zero in constant expression");
-                }
-                if signed && b == -1 && self.types.int_bounds(lhs.ty).is_some_and(|(lo, _)| a == lo)
-                {
-                    return self.err(expr.loc, "signed modulo overflow in constant expression");
-                }
-                let r = if signed {
-                    a.wrapping_rem(b)
-                } else {
-                    ((a as u64) % (b as u64)) as i128
-                };
-                Ok(self.wrap_int(r, expr.ty))
+                Ok(self.wrap_int(res, expr.ty))
             }
             BinOp::Band => Ok(self.wrap_int(a & b, expr.ty)),
             BinOp::Bor => Ok(self.wrap_int(a | b, expr.ty)),
@@ -365,8 +422,7 @@ impl Checker {
         let td = self.types.dealias(target);
         if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
             if let ConstVal::Tagged { .. } = &v {
-                if self.types.tagged_direct_member(target, value.ty).is_some() {
-                    let tag = self.types.tagged_direct_member(target, value.ty).unwrap();
+                if let Some(tag) = self.types.tagged_direct_member(target, value.ty) {
                     return Ok(ConstVal::Tagged {
                         tag,
                         val: Box::new(v),
@@ -434,6 +490,9 @@ impl Checker {
             if (elems.len() as u64) < tn
                 && let Some(last) = elems.last().cloned()
             {
+                if tn > MAX_CONST_ARRAY_ELEMS {
+                    return self.err(loc, "constant array exceeds maximum size");
+                }
                 while (elems.len() as u64) < tn {
                     elems.push(last.clone());
                 }
@@ -539,6 +598,19 @@ impl Checker {
         Ok(v)
     }
 
+    fn const_tag_matches(&self, tag: TypeId, target: TypeId) -> bool {
+        if tag == target {
+            return true;
+        }
+        if matches!(
+            self.types.get(self.types.dealias(target)).kind,
+            TyKind::Tagged(_)
+        ) {
+            return self.types.tagged_matches_target(target, tag);
+        }
+        false
+    }
+
     fn eval_type_test(
         &mut self,
         expr: &HirExpr,
@@ -546,11 +618,22 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
+        let td = self.types.dealias(target);
+        let is_plain_nullable_ptr = matches!(
+            self.types.get(self.types.dealias(value.ty)).kind,
+            TyKind::Pointer {
+                nullable: true,
+                referent,
+            } if !matches!(
+                self.types.get(self.types.dealias(referent)).kind,
+                TyKind::Tagged(_)
+            )
+        );
         match v {
-            ConstVal::Tagged { tag, .. } => {
-                let matched = tag == target
-                    || self.types.dealias_keep_error(tag) == self.types.dealias_keep_error(target);
-                Ok(ConstVal::Bool(matched))
+            ConstVal::Tagged { tag, .. } => Ok(ConstVal::Bool(self.const_tag_matches(tag, target))),
+            ConstVal::Null if is_plain_nullable_ptr => Ok(ConstVal::Bool(td == TypeId::NULL)),
+            ConstVal::Addr { .. } if is_plain_nullable_ptr => {
+                Ok(ConstVal::Bool(td != TypeId::NULL))
             }
             _ => self.err(expr.loc, "cannot evaluate 'is' at compile time"),
         }
@@ -563,12 +646,39 @@ impl Checker {
         target: TypeId,
     ) -> HareResult<ConstVal> {
         let v = self.eval_const(value)?;
+        let td = self.types.dealias(target);
+        let is_plain_nullable_ptr = matches!(
+            self.types.get(self.types.dealias(value.ty)).kind,
+            TyKind::Pointer {
+                nullable: true,
+                referent,
+            } if !matches!(
+                self.types.get(self.types.dealias(referent)).kind,
+                TyKind::Tagged(_)
+            )
+        );
         match v {
             ConstVal::Tagged { tag, val } => {
-                if tag == target
-                    || self.types.dealias_keep_error(tag) == self.types.dealias_keep_error(target)
-                {
-                    Ok(*val)
+                if self.const_tag_matches(tag, target) {
+                    if matches!(self.types.get(td).kind, TyKind::Tagged(_)) {
+                        Ok(ConstVal::Tagged { tag, val })
+                    } else {
+                        Ok(*val)
+                    }
+                } else {
+                    self.err(expr.loc, "constant type assertion failed")
+                }
+            }
+            ConstVal::Null if is_plain_nullable_ptr => {
+                if td == TypeId::NULL {
+                    Ok(ConstVal::Null)
+                } else {
+                    self.err(expr.loc, "constant type assertion failed")
+                }
+            }
+            ConstVal::Addr { .. } if is_plain_nullable_ptr => {
+                if td != TypeId::NULL {
+                    Ok(v)
                 } else {
                     self.err(expr.loc, "constant type assertion failed")
                 }
@@ -577,17 +687,11 @@ impl Checker {
         }
     }
 
-    fn eval_struct_lit(
-        &mut self,
-        ty: TypeId,
-        fields: &[(u64, HirExpr)],
-        autofill_zero: bool,
-    ) -> HareResult<ConstVal> {
+    fn eval_struct_lit(&mut self, fields: &[(u64, HirExpr)]) -> HareResult<ConstVal> {
         let mut out = Vec::with_capacity(fields.len());
         for (off, e) in fields {
             out.push((*off, e.ty, self.eval_const(e)?));
         }
-        let _ = (ty, autofill_zero);
         out.sort_by_key(|(off, _, _)| *off);
         Ok(ConstVal::Struct(out))
     }
@@ -599,27 +703,41 @@ impl Checker {
         field_ty: TypeId,
         loc: super::super::error::Loc,
     ) -> HareResult<ConstVal> {
-        let fields = match val {
-            ConstVal::Struct(f) | ConstVal::Tuple(f) => f,
-            _ => return self.err(loc, "cannot read field of non-aggregate constant"),
-        };
-        for (off, _, fv) in fields {
-            if *off == offset {
-                return Ok(fv.clone());
-            }
-            if *off < offset
-                && let Ok(inner) = self.extract_const_field(fv, offset - *off, field_ty, loc)
-            {
-                return Ok(inner);
-            }
+        if !matches!(val, ConstVal::Struct(_) | ConstVal::Tuple(_)) {
+            return self.err(loc, "cannot read field of non-aggregate constant");
         }
-        Ok(self.default_const_val(field_ty))
+        if let Some(found) = self.find_const_field(val, offset, field_ty) {
+            return Ok(found);
+        }
+        self.default_const_val(field_ty, loc)
     }
 
-    fn default_const_val(&self, ty: TypeId) -> ConstVal {
+    fn find_const_field(&self, val: &ConstVal, offset: u64, field_ty: TypeId) -> Option<ConstVal> {
+        let fields = match val {
+            ConstVal::Struct(f) | ConstVal::Tuple(f) => f,
+            _ => return None,
+        };
+        let want_d = self.types.dealias(field_ty);
+        for (off, fty, fv) in fields {
+            if *off == offset && self.types.dealias(*fty) == want_d {
+                return Some(fv.clone());
+            }
+            let fsz = self.types.size_of(*fty);
+            if *off <= offset
+                && fsz != super::super::types::SIZE_UNDEFINED
+                && offset < off.saturating_add(fsz)
+                && let Some(inner) = self.find_const_field(fv, offset - *off, field_ty)
+            {
+                return Some(inner);
+            }
+        }
+        None
+    }
+
+    fn default_const_val(&self, ty: TypeId, loc: super::super::error::Loc) -> HareResult<ConstVal> {
         let d = self.types.dealias(ty);
-        match self.types.get(d).kind.clone() {
-            TyKind::Prim(p) => match p {
+        match &self.types.get(d).kind {
+            TyKind::Prim(p) => Ok(match p {
                 super::super::ast::PrimType::Bool => ConstVal::Bool(false),
                 super::super::ast::PrimType::F32 | super::super::ast::PrimType::F64 => {
                     ConstVal::Float(0.0)
@@ -632,35 +750,62 @@ impl Checker {
                 super::super::ast::PrimType::Null => ConstVal::Null,
                 _ if self.types.is_signed(d) => ConstVal::Int(0),
                 _ => ConstVal::Uint(0),
-            },
-            TyKind::Enum { storage, .. } => self.default_const_val(storage),
-            TyKind::Pointer { .. } => ConstVal::Null,
-            TyKind::Slice(_) => ConstVal::Slice {
+            }),
+            TyKind::Enum { storage, .. } => self.default_const_val(*storage, loc),
+            TyKind::Pointer { .. } => Ok(ConstVal::Null),
+            TyKind::Slice(_) => Ok(ConstVal::Slice {
                 base: SliceBase::Inline(Vec::new()),
                 start: 0,
                 len: 0,
                 cap: 0,
-            },
+            }),
             TyKind::Array {
                 elem,
                 kind: ArrayKind::Bounded(n),
             } => {
-                let mut elems = Vec::with_capacity(n as usize);
-                let def_el = self.default_const_val(elem);
-                for _ in 0..n {
+                if *n > MAX_CONST_ARRAY_ELEMS {
+                    return self.err(loc, "constant array exceeds maximum size");
+                }
+                let mut elems = Vec::with_capacity(*n as usize);
+                let def_el = self.default_const_val(*elem, loc)?;
+                for _ in 0..*n {
                     elems.push(def_el.clone());
                 }
-                ConstVal::Array(elems)
+                Ok(ConstVal::Array(elems))
             }
-            TyKind::Tuple(elems) => ConstVal::Tuple(
-                elems
-                    .into_iter()
-                    .map(|e| (e.offset, e.ty, self.default_const_val(e.ty)))
-                    .collect(),
-            ),
-            TyKind::Struct { .. } | TyKind::Union { .. } => ConstVal::Struct(Vec::new()),
-            _ => ConstVal::Int(0),
+            TyKind::Tuple(elems) => {
+                let mut out = Vec::with_capacity(elems.len());
+                for e in elems {
+                    out.push((e.offset, e.ty, self.default_const_val(e.ty, loc)?));
+                }
+                Ok(ConstVal::Tuple(out))
+            }
+            TyKind::Struct { .. } | TyKind::Union { .. } => Ok(ConstVal::Struct(Vec::new())),
+            _ => Ok(ConstVal::Int(0)),
         }
+    }
+
+    fn eval_const_slice_end(
+        &mut self,
+        s: u64,
+        end: Option<&HirExpr>,
+        limit: u64,
+        loc: super::super::error::Loc,
+    ) -> HareResult<u64> {
+        let e = match end {
+            Some(ee) => {
+                let cv = self.eval_const(ee)?;
+                let Some(n) = super::const_to_i128(&cv).and_then(|v| u64::try_from(v).ok()) else {
+                    return self.err(loc, "constant slice out of bounds");
+                };
+                n
+            }
+            None => limit,
+        };
+        if s > e || e > limit {
+            return self.err(loc, "constant slice out of bounds");
+        }
+        Ok(e)
     }
 
     fn eval_const_slice(
@@ -671,7 +816,13 @@ impl Checker {
         end: Option<&HirExpr>,
     ) -> HareResult<ConstVal> {
         let s = match start {
-            Some(e) => super::const_to_i128(&self.eval_const(e)?).unwrap_or(0) as u64,
+            Some(e) => {
+                let cv = self.eval_const(e)?;
+                let Some(n) = super::const_to_i128(&cv).and_then(|v| u64::try_from(v).ok()) else {
+                    return self.err(expr.loc, "constant slice out of bounds");
+                };
+                n
+            }
             None => 0,
         };
         let obj_ty = self.types.dealias(obj.ty);
@@ -681,15 +832,7 @@ impl Checker {
         } = self.types.get(obj_ty).kind
             && let Some(base_addr) = self.try_eval_static_lvalue_addr(obj)
         {
-            let e = match end {
-                Some(ee) => {
-                    super::const_to_i128(&self.eval_const(ee)?).unwrap_or(alen as i128) as u64
-                }
-                None => alen,
-            };
-            if s > e || e > alen {
-                return self.err(expr.loc, "constant slice out of bounds");
-            }
+            let e = self.eval_const_slice_end(s, end, alen, expr.loc)?;
             return Ok(ConstVal::Slice {
                 base: SliceBase::Global {
                     sym: base_addr.0,
@@ -704,15 +847,7 @@ impl Checker {
         match v {
             ConstVal::Array(elems) => {
                 let alen = elems.len() as u64;
-                let e = match end {
-                    Some(ee) => {
-                        super::const_to_i128(&self.eval_const(ee)?).unwrap_or(alen as i128) as u64
-                    }
-                    None => alen,
-                };
-                if s > e || e > alen {
-                    return self.err(expr.loc, "constant slice out of bounds");
-                }
+                let e = self.eval_const_slice_end(s, end, alen, expr.loc)?;
                 Ok(ConstVal::Slice {
                     base: SliceBase::Inline(elems),
                     start: s,
@@ -726,14 +861,7 @@ impl Checker {
                 len: prev_len,
                 cap: prev_cap,
             } => {
-                let e = match end {
-                    Some(ee) => super::const_to_i128(&self.eval_const(ee)?)
-                        .unwrap_or(prev_len as i128) as u64,
-                    None => prev_len,
-                };
-                if s > e || e > prev_len {
-                    return self.err(expr.loc, "constant slice out of bounds");
-                }
+                let e = self.eval_const_slice_end(s, end, prev_len, expr.loc)?;
                 Ok(ConstVal::Slice {
                     base,
                     start: prev_start + s,
@@ -747,7 +875,18 @@ impl Checker {
 
     fn try_eval_static_lvalue_addr(&mut self, operand: &HirExpr) -> Option<(SymId, u64)> {
         match &operand.kind {
-            HirExprKind::GlobalRef(sym) => Some((*sym, 0)),
+            HirExprKind::GlobalRef(sym) => {
+                if matches!(
+                    self.symbols[sym.0 as usize].kind,
+                    SymKind::Global {
+                        threadlocal: true,
+                        ..
+                    }
+                ) {
+                    return None;
+                }
+                Some((*sym, 0))
+            }
             HirExprKind::Field {
                 obj,
                 offset,
@@ -759,13 +898,18 @@ impl Checker {
                 auto_deref: false,
             } => {
                 let (sym, base) = self.try_eval_static_lvalue_addr(obj)?;
-                Some((sym, base + *offset))
+                Some((sym, base.checked_add(*offset)?))
             }
             HirExprKind::Index { obj, index, .. } => {
                 let (sym, base) = self.try_eval_static_lvalue_addr(obj)?;
-                let idx = super::const_to_i128(&self.eval_const(index).ok()?)?;
+                let idx =
+                    u64::try_from(super::const_to_i128(&self.eval_const(index).ok()?)?).ok()?;
                 let esz = self.types.size_of(operand.ty);
-                Some((sym, base + (idx as u64) * esz))
+                if esz == super::super::types::SIZE_UNDEFINED {
+                    return None;
+                }
+                let delta = idx.checked_mul(esz)?;
+                Some((sym, base.checked_add(delta)?))
             }
             _ => None,
         }

@@ -17,7 +17,7 @@ use crate::c5::ir::{FunctionSsa, Inst, NO_VALUE, ValueId};
 /// agree on which materializations lower.
 pub(crate) fn compute_use_counts(func: &FunctionSsa) -> Vec<u32> {
     let key = use_counts_key(func);
-    if let Some(held) = func.use_counts.held(key) {
+    if let Some(held) = func.use_counts.held(&key) {
         debug_assert!(
             held == count_uses(func),
             "use counts held past a write to the body"
@@ -36,7 +36,7 @@ fn use_counts_key(func: &FunctionSsa) -> (u64, u64, bool) {
 /// Under the SSA checks: the use counts `func` holds for its body as it
 /// stands are the ones it counts afresh.
 pub(crate) fn check_held_use_counts(func: &FunctionSsa) -> Result<(), alloc::string::String> {
-    match func.use_counts.held(use_counts_key(func)) {
+    match func.use_counts.held(&use_counts_key(func)) {
         Some(held) if held != count_uses(func) => Err(alloc::string::String::from(
             "use counts held past a write to the body",
         )),
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(compute_use_counts(&f), [1, 1, 1]);
         assert!(
             f.use_counts
-                .held((f.insts.stamp(), f.blocks.stamp(), false))
+                .held(&(f.insts.stamp(), f.blocks.stamp(), false))
                 .is_some()
         );
         f.insts[2] = Inst::Binop {

@@ -111,11 +111,11 @@ impl<'a, T> IntoIterator for &'a mut Stamped<T> {
 #[derive(Clone)]
 pub(crate) struct Derived<K, T>(RefCell<Option<(K, T)>>);
 
-impl<K: Copy + PartialEq, T: Clone> Derived<K, T> {
+impl<K: PartialEq, T: Clone> Derived<K, T> {
     /// The held table, if it was derived at `key`.
-    pub(crate) fn held(&self, key: K) -> Option<T> {
+    pub(crate) fn held(&self, key: &K) -> Option<T> {
         match &*self.0.borrow() {
-            Some((k, t)) if *k == key => Some(t.clone()),
+            Some((k, t)) if k == key => Some(t.clone()),
             _ => None,
         }
     }

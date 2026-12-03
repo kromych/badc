@@ -401,7 +401,7 @@ mod tests {
         let len = insts.len() as u32;
         let mut f = FunctionSsa {
             inst_src: vec![Default::default(); len as usize],
-            f32_values: vec![false; len as usize],
+            f32_values: vec![false; len as usize].into(),
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,

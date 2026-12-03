@@ -801,7 +801,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             inst_src: alloc::vec![InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
+            f32_values: alloc::vec![false; n].into(),
             insts: insts.into(),
             blocks: alloc::vec![
                 block(

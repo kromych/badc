@@ -2722,6 +2722,13 @@ impl Arm {
     }
 }
 
+/// See [`FunctionSsa::body_key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BodyKey {
+    stamps: [u64; 5],
+    fenv_access: bool,
+}
+
 /// Per-function SSA program. Consumed by the allocator and the
 /// per-arch lowering.
 #[derive(Debug, Clone, Default)]
@@ -2836,6 +2843,10 @@ pub(crate) struct FunctionSsa {
     /// The use counts of the body, held with the state of `insts`,
     /// `blocks` and `fenv_access` they were counted at.
     pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
+    /// The state of the body and the parameter ranges at which the range
+    /// fold (`value_range::run_one`) last found nothing to change.
+    pub range_fold_settled:
+        Derived<(BodyKey, Vec<crate::c5::codegen::passes::value_range::Range>), ()>,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -2867,17 +2878,17 @@ pub(crate) struct FunctionSsa {
     /// binops, `Fneg`, and FP comparisons, and to reinterpret an
     /// f32-typed `Imm` constant through a 32-bit `fmov` / `movd`.
     /// Empty (treated as all-false) for SSA built outside the walker.
-    pub f32_values: Vec<bool>,
+    pub f32_values: Stamped<bool>,
     /// Per-value table, parallel to `insts`: the instruction is an
     /// integer comparison whose operands are read at 32 bits
     /// (`super::codegen::passes::narrow`), or a select that tests the low
     /// 32 bits of its condition. Set once, after every pass
     /// that adds, removes or rewrites instructions; a shorter table is
     /// read as all-false, which is the 64-bit form.
-    pub cmp32: Vec<bool>,
+    pub cmp32: Stamped<bool>,
     /// `cmp32`'s counterpart for divisions and remainders issued in the
     /// 32-bit form, whose result is zero-extended.
-    pub div32: Vec<bool>,
+    pub div32: Stamped<bool>,
     /// Per-block table: the block's `Bz` / `Bnz` reads only the low 32
     /// bits of its condition, which `constfold_branch::strip_zero_test_conds`
     /// took from a compare `narrow` marked 32-bit. Set immediately before
@@ -3151,6 +3162,21 @@ impl FunctionSsa {
 
     pub(crate) fn has_seh(&self) -> bool {
         !self.seh_scopes.is_empty()
+    }
+
+    /// The stamps of the body and of its per-value marks: equal keys name
+    /// equal instructions, blocks, marks and `fenv_access`.
+    pub(crate) fn body_key(&self) -> BodyKey {
+        BodyKey {
+            stamps: [
+                self.insts.stamp(),
+                self.blocks.stamp(),
+                self.f32_values.stamp(),
+                self.cmp32.stamp(),
+                self.div32.stamp(),
+            ],
+            fenv_access: self.fenv_access,
+        }
     }
 
     /// Rewrite each operand `v` of the instructions and terminators to
@@ -3474,6 +3500,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             inst_src: _,
             blocks: _,
             use_counts: _,
+            range_fold_settled: _,
             extern_call_refs: _,
             extern_imm_code_refs: _,
             extern_imm_data_refs: _,

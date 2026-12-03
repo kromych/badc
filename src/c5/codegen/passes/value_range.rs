@@ -1961,8 +1961,27 @@ fn held(facts: &Facts, def: &[Range], key: Key, v: ValueId) -> Range {
 /// Rewrite every comparison the dominating conditions settle. `params`
 /// is the entry range of each declared parameter, empty when none is
 /// known. Returns whether the function changed, so the caller's fixed
-/// point can re-run the branch fold and the prune on the result.
+/// point can re-run the branch fold and the prune on the result. A body
+/// the fold left unchanged under the same `params` is not walked again.
 pub(crate) fn run_one(func: &mut FunctionSsa, params: &[Range]) -> bool {
+    if (func.range_fold_settled)
+        .held(&(func.body_key(), params.to_vec()))
+        .is_some()
+    {
+        debug_assert!(
+            !fold(&mut func.clone(), params),
+            "the range fold settled on a body it changes"
+        );
+        return false;
+    }
+    let changed = fold(func, params);
+    if !changed {
+        (func.range_fold_settled).hold((func.body_key(), params.to_vec()), ());
+    }
+    changed
+}
+
+fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
     let n = func.blocks.len();
     if n == 0 {
         return false;
@@ -2237,7 +2256,7 @@ mod tests {
         ];
         let f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: vec![false; 3],
+            f32_values: vec![false; 3].into(),
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
@@ -2280,7 +2299,7 @@ mod tests {
         FunctionSsa {
             n_params,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
+            f32_values: vec![false; n].into(),
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,
@@ -2290,6 +2309,28 @@ mod tests {
             .into(),
             ..FunctionSsa::default()
         }
+    }
+
+    /// A fold that changes nothing is held as settled for the body, its
+    /// marks and the parameter ranges it read; a change to any of them
+    /// walks the body again.
+    #[test]
+    fn a_settled_body_is_walked_again_only_once_it_changes() {
+        let mut f = fresh(vec![Inst::Imm(1), Inst::Imm(2)], 0);
+        let settled = |f: &FunctionSsa, params: &[Range]| {
+            (f.range_fold_settled)
+                .held(&(f.body_key(), params.to_vec()))
+                .is_some()
+        };
+        assert!(!run_one(&mut f, &[]));
+        assert!(settled(&f, &[]));
+        assert!(!run_one(&mut f, &[]));
+        assert!(!settled(&f, &[Range::exact(0)]));
+        f.cmp32 = vec![false, true].into();
+        assert!(!settled(&f, &[]));
+        assert!(!run_one(&mut f, &[]));
+        f.insts[1] = Inst::Imm(3);
+        assert!(!settled(&f, &[]));
     }
 
     /// `p >= 0` for a parameter read at a narrower width than the
@@ -2395,7 +2436,7 @@ mod tests {
             };
             FunctionSsa {
                 inst_src: vec![crate::c5::ir::InstSrc::default(); n as usize],
-                f32_values: vec![false; n as usize],
+                f32_values: vec![false; n as usize].into(),
                 insts: insts.into(),
                 blocks: vec![
                     block(
@@ -2547,7 +2588,7 @@ mod tests {
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: vec![false; n as usize],
+            f32_values: vec![false; n as usize].into(),
             insts: insts.into(),
             blocks: vec![
                 block(
@@ -2628,7 +2669,7 @@ mod tests {
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
+            f32_values: vec![false; 5].into(),
             insts: insts.into(),
             blocks: vec![
                 block(0..1, Terminator::Jmp(1)),
@@ -2695,7 +2736,7 @@ mod tests {
         };
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
+            f32_values: vec![false; 5].into(),
             insts: insts.into(),
             blocks: vec![
                 block(0..1, Terminator::Jmp(1)),
@@ -2745,7 +2786,7 @@ mod tests {
         };
         let f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); 4],
-            f32_values: vec![false; 4],
+            f32_values: vec![false; 4].into(),
             insts: insts.into(),
             blocks: vec![block(0..1), block(1..4)].into(),
             ..FunctionSsa::default()
@@ -2806,7 +2847,7 @@ mod tests {
         let f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: vec![false; 5],
+            f32_values: vec![false; 5].into(),
             insts: insts.into(),
             blocks: vec![block(0..1), block(1..5)].into(),
             ..FunctionSsa::default()
@@ -2860,7 +2901,7 @@ mod tests {
         let mut f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 7],
-            f32_values: vec![false; 7],
+            f32_values: vec![false; 7].into(),
             insts: insts.into(),
             blocks: vec![
                 block(
@@ -3025,9 +3066,9 @@ mod tests {
         FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
-            cmp32,
-            div32: Vec::new(),
+            f32_values: vec![false; insts.len()].into(),
+            cmp32: cmp32.into(),
+            div32: Vec::new().into(),
             insts: insts.into(),
             blocks: vec![
                 block(0..2, Terminator::Jmp(1)),
@@ -3146,7 +3187,7 @@ mod tests {
         assert!(r.def(3) == INT, "the instance ahead of the branch");
         // Read at 64 bits the same comparison bounds the value.
         let mut f = counted(wide, Inst::Imm(1000), BinOp::Lt, step_by(1), true);
-        f.cmp32 = Vec::new();
+        f.cmp32 = Vec::new().into();
         assert!(Ranges::compute(&f, &[]).at(2, 2).hi == 999);
     }
 
@@ -3183,7 +3224,7 @@ mod tests {
         let f = FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 6],
-            f32_values: vec![false; 6],
+            f32_values: vec![false; 6].into(),
             insts: insts.into(),
             blocks: vec![
                 block(
@@ -3259,7 +3300,7 @@ mod tests {
             FunctionSsa {
                 n_params: 2,
                 inst_src: vec![crate::c5::ir::InstSrc::default(); 8],
-                f32_values: vec![false; 8],
+                f32_values: vec![false; 8].into(),
                 insts: insts.into(),
                 blocks: vec![
                     block(0..3, Terminator::Jmp(1)),
@@ -3519,7 +3560,7 @@ mod tests {
             FunctionSsa {
                 n_params: 1,
                 inst_src: vec![crate::c5::ir::InstSrc::default(); 5],
-                f32_values: vec![false; 5],
+                f32_values: vec![false; 5].into(),
                 insts: insts.into(),
                 blocks: vec![
                     block(
@@ -3586,7 +3627,7 @@ mod tests {
         let mut f = FunctionSsa {
             n_params: 1,
             inst_src: vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: vec![false; 3],
+            f32_values: vec![false; 3].into(),
             insts: insts.into(),
             blocks: vec![
                 block(
@@ -3831,7 +3872,7 @@ mod tests {
                 ],
                 2,
             );
-            f.div32 = vec![false; f.insts.len()];
+            f.div32 = vec![false; f.insts.len()].into();
             f.div32[5] = div32;
             def_ranges(&f, &[])[7]
         };
@@ -3929,7 +3970,7 @@ mod tests {
             ],
             2,
         );
-        f.div32 = vec![false, false, false, false, false, true];
+        f.div32 = vec![false, false, false, false, false, true].into();
         // 0xffffffff / 1 for v0 = 0xffffffff << 31, v2 = 1.
         let q = def_ranges(&f, &[])[5];
         assert!(

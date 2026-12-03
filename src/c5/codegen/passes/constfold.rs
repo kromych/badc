@@ -1886,6 +1886,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             use_counts: Default::default(),
+            range_fold_settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1921,9 +1922,9 @@ mod tests {
             const_params: 0,
             restrict_params: 0,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -2183,7 +2184,7 @@ mod tests {
     fn negated_constant_flips_its_sign_bit() {
         let run = |bits: i64, f32_src: bool, f32_neg: bool| {
             let mut f = fresh(vec![Inst::Imm(bits), Inst::Fneg(0)]);
-            f.f32_values = vec![f32_src, f32_neg];
+            f.f32_values = vec![f32_src, f32_neg].into();
             run_one(&mut f);
             f.insts[1].clone()
         };
@@ -2776,7 +2777,7 @@ mod tests {
                     rhs_imm: 0xFEFE_FEFE,
                 },
             ]);
-            f.cmp32 = vec![false, marked];
+            f.cmp32 = vec![false, marked].into();
             run_one(&mut f);
             assert!(
                 matches!(f.insts[1], Inst::Imm(k) if k == want),

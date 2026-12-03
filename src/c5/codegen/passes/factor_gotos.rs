@@ -80,7 +80,7 @@ mod tests {
         ];
         let mut f = FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
+            f32_values: vec![false; insts.len()].into(),
             insts: insts.into(),
             blocks: vec![
                 block(0..3, Terminator::GotoIndirect { target: 2 }),

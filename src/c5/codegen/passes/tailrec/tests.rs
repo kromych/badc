@@ -6,7 +6,7 @@ use crate::c5::ir::{BinOp, StoreKind};
 fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
     FunctionSsa {
         inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-        f32_values: vec![false; insts.len()],
+        f32_values: vec![false; insts.len()].into(),
         insts: insts.into(),
         blocks: blocks.into(),
         n_params: 1,
@@ -186,7 +186,7 @@ fn accum_add_long() -> FunctionSsa {
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f
 }
 
@@ -314,7 +314,7 @@ fn accum_narrowed_call(param: LoadKind, call: Narrow, sum: Narrow) -> FunctionSs
     });
     f.insts.push(sum.inst(5));
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f.blocks[2].inst_range = 2..7;
     f.blocks[2].terminator = Terminator::Return(Some(6));
     f
@@ -387,7 +387,7 @@ fn a_base_return_the_narrowing_would_change_keeps_the_recursion() {
     });
     f.insts.push(Inst::Imm(1 << 40));
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f.blocks[1].inst_range = 6..7;
     f.blocks[1].terminator = Terminator::Return(Some(6));
     f.blocks[2].inst_range = 2..6;
@@ -444,7 +444,7 @@ fn const_void_tail() -> FunctionSsa {
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     f
 }
 
@@ -643,7 +643,7 @@ fn pure_value_tail_is_left_to_emit_conversion() {
         ],
     );
     f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-    f.f32_values = vec![false; f.insts.len()];
+    f.f32_values = vec![false; f.insts.len()].into();
     assert!(unchanged(&f));
 }
 

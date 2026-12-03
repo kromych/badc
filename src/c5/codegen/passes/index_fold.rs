@@ -942,7 +942,7 @@ mod tests {
         let n = insts.len() as u32;
         let mut funcs = vec![FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
+            f32_values: vec![false; insts.len()].into(),
             insts: insts.into(),
             blocks: vec![Block {
                 start_pc: 0,

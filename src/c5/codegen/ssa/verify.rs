@@ -365,7 +365,7 @@ mod tests {
         FunctionSsa {
             name: "f".into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
+            f32_values: alloc::vec![false; n].into(),
             insts: insts.into(),
             blocks: blocks.into(),
             ..Default::default()

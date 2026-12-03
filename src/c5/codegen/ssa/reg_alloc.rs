@@ -3443,12 +3443,12 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             implicit_live,
             #[cfg(test)]
             hints: hints.clone(),
-            f32_values: func.f32_values.clone(),
+            f32_values: func.f32_values.to_vec(),
             emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
             merge_at: core::cell::OnceCell::new(),
-            cmp32: func.cmp32.clone(),
-            div32: func.div32.clone(),
+            cmp32: func.cmp32.to_vec(),
+            div32: func.div32.to_vec(),
             wide,
             asm_preserve,
             call_saves: saves_at,
@@ -7868,7 +7868,7 @@ mod tests {
                 name: "f".into(),
                 n_params: 2,
                 inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-                f32_values: vec![false; n],
+                f32_values: vec![false; n].into(),
                 blocks: vec![crate::c5::ir::Block {
                     start_pc: 0,
                     inst_range: 0..n as u32,
@@ -8712,7 +8712,7 @@ int main(void) { return 0; }
         let f = FunctionSsa {
             n_params: 2,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
+            f32_values: vec![false; n].into(),
             insts: vec![
                 Inst::ParamRef {
                     idx: 0,
@@ -9647,6 +9647,7 @@ int main(void) { return 0; }
         ];
         let func = FunctionSsa {
             use_counts: Default::default(),
+            range_fold_settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9676,9 +9677,9 @@ int main(void) { return 0; }
             const_params: 0,
             restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; insts.len()].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),
@@ -9811,9 +9812,9 @@ int main(void) { return 0; }
         let n = insts.len();
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             insts: insts.into(),
             blocks: alloc::vec![crate::c5::ir::Block {
@@ -9905,6 +9906,7 @@ int main(void) { return 0; }
         let n = insts.len();
         FunctionSsa {
             use_counts: Default::default(),
+            range_fold_settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9934,9 +9936,9 @@ int main(void) { return 0; }
             const_params: 0,
             restrict_params: 0,
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),

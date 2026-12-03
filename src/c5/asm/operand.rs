@@ -691,7 +691,7 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,

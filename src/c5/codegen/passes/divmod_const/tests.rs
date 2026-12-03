@@ -12,7 +12,7 @@ fn func(insts: Vec<Inst>) -> FunctionSsa {
     FunctionSsa {
         n_params: 1,
         inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-        f32_values: alloc::vec![false; n],
+        f32_values: alloc::vec![false; n].into(),
         insts: insts.into(),
         blocks: alloc::vec![Block {
             start_pc: 0,

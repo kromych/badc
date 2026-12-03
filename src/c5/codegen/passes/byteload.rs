@@ -771,6 +771,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             use_counts: Default::default(),
+            range_fold_settled: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -800,9 +801,9 @@ mod tests {
             const_params: 0,
             restrict_params: 0,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
-            cmp32: Vec::new(),
-            div32: Vec::new(),
+            f32_values: alloc::vec![false; n].into(),
+            cmp32: Vec::new().into(),
+            div32: Vec::new().into(),
             low_word_tests: Vec::new(),
             param_fp_mask: crate::c5::ir::FpMask::EMPTY,
             param_widths: crate::c5::ir::ArgWidths::default(),

@@ -1664,7 +1664,7 @@ mod tests {
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: vec![false; insts.len()],
+            f32_values: vec![false; insts.len()].into(),
             insts: insts.into(),
             blocks: blocks.into(),
             ..FunctionSsa::default()
@@ -1978,7 +1978,7 @@ mod tests {
             }
         }
         f.inst_src = vec![crate::c5::ir::InstSrc::default(); f.insts.len()];
-        f.f32_values = vec![false; f.insts.len()];
+        f.f32_values = vec![false; f.insts.len()].into();
         f
     }
 

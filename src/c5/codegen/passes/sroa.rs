@@ -2187,7 +2187,7 @@ mod tests {
         let n = insts.len() as u32;
         FunctionSsa {
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
@@ -4025,7 +4025,7 @@ mod tests {
             ent_pc,
             n_params: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             insts: insts.into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,

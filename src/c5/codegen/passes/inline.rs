@@ -3655,14 +3655,15 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         inst_src: out.src,
         blocks: new_blocks.into(),
         use_counts: Default::default(),
+        range_fold_settled: Default::default(),
         extern_call_refs: call_refs,
         extern_imm_code_refs: code_refs,
         extern_imm_data_refs: data_refs,
         extern_tls_refs: tls_refs,
-        f32_values: out.f32,
+        f32_values: out.f32.into(),
         // Rebuilt by `passes::narrow` after the pipeline settles.
-        cmp32: Vec::new(),
-        div32: Vec::new(),
+        cmp32: Default::default(),
+        div32: Default::default(),
         low_word_tests: Vec::new(),
         param_fp_mask: original.param_fp_mask,
         param_widths: original.param_widths,
@@ -5210,7 +5211,7 @@ mod tests {
             ent_pc,
             locals,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
@@ -5248,7 +5249,7 @@ mod tests {
             ent_pc,
             locals,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
@@ -5282,7 +5283,7 @@ mod tests {
             ent_pc,
             locals,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
@@ -5311,7 +5312,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-            f32_values: alloc::vec![false; n as usize],
+            f32_values: alloc::vec![false; n as usize].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
@@ -5352,7 +5353,7 @@ mod tests {
         let callee = FunctionSsa {
             ent_pc: 100,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
-            f32_values: alloc::vec![false],
+            f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,
@@ -5365,7 +5366,7 @@ mod tests {
         let caller = |next: Inst| FunctionSsa {
             ent_pc: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -5497,7 +5498,7 @@ mod tests {
             ent_pc: 200,
             locals: 3,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: alloc::vec![false; 5],
+            f32_values: alloc::vec![false; 5].into(),
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
@@ -5540,7 +5541,7 @@ mod tests {
             is_variadic: true,
             insts: alloc::vec![call_to(300), Inst::Imm(0)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -5570,7 +5571,7 @@ mod tests {
             locals,
             insts: alloc::vec![Inst::Imm(7)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
-            f32_values: alloc::vec![false],
+            f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,
@@ -5769,7 +5770,7 @@ mod tests {
         caller.insts = insts.into();
         let total = caller.insts.len() as u32;
         caller.inst_src = alloc::vec![crate::c5::ir::InstSrc::default(); total as usize];
-        caller.f32_values = alloc::vec![false; total as usize];
+        caller.f32_values = alloc::vec![false; total as usize].into();
         caller.blocks[0].inst_range = 0..total;
         caller.blocks[0].terminator = Terminator::Return(Some(total - 1));
         assert!(emitted_inst_count(&caller) > CALLER_INST_BUDGET);
@@ -5917,7 +5918,7 @@ mod tests {
                 ent_pc: 600,
                 insts: alloc::vec![Inst::Imm(7)].into(),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
-                f32_values: alloc::vec![false],
+                f32_values: alloc::vec![false].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..1,
@@ -6055,7 +6056,7 @@ mod tests {
             ent_pc: 5,
             insts: alloc::vec![call_self, Inst::Imm(0)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -6125,7 +6126,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
@@ -6220,7 +6221,7 @@ mod tests {
                     ent_pc: 1,
                     insts: alloc::vec![call_to(100)].into(),
                     inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 1],
-                    f32_values: alloc::vec![false; 1],
+                    f32_values: alloc::vec![false; 1].into(),
                     blocks: alloc::vec![Block {
                         start_pc: 0,
                         inst_range: 0..1,
@@ -6261,7 +6262,7 @@ mod tests {
             ent_pc: 2,
             insts: alloc::vec![call_to(1), call_to(1)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -6296,7 +6297,7 @@ mod tests {
             ent_pc,
             insts: alloc::vec![Inst::Imm(0), call_to(target)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -6339,7 +6340,7 @@ mod tests {
                 ent_pc: 5,
                 n_params: 1,
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-                f32_values: alloc::vec![false; n],
+                f32_values: alloc::vec![false; n].into(),
                 blocks: (0..n as u32)
                     .map(|i| Block {
                         start_pc: 0,
@@ -6379,7 +6380,7 @@ mod tests {
             ent_pc: 1,
             insts: alloc::vec![arg, call].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -6445,7 +6446,7 @@ mod tests {
             ent_pc: 1,
             insts: alloc::vec![Inst::Imm(0), call].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -6496,7 +6497,7 @@ mod tests {
             ret_type_tag,
             insts: alloc::vec![Inst::Imm(0), Inst::Imm(1), Inst::Imm(2)].into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: alloc::vec![false; 3],
+            f32_values: alloc::vec![false; 3].into(),
             blocks: alloc::vec![
                 Block {
                     start_pc: 0,
@@ -6623,7 +6624,7 @@ mod tests {
             let f = FunctionSsa {
                 n_params: 1,
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-                f32_values: alloc::vec![false; insts.len()],
+                f32_values: alloc::vec![false; insts.len()].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..insts.len() as u32,
@@ -6643,7 +6644,7 @@ mod tests {
         let single = |insts: Vec<Inst>, ret: ValueId| FunctionSsa {
             n_params: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,
@@ -6778,7 +6779,7 @@ mod tests {
                 locals: if slot < 0 { -slot } else { 0 },
                 n_params: usize::from(spill),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-                f32_values: alloc::vec![false; n as usize],
+                f32_values: alloc::vec![false; n as usize].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..n,
@@ -6836,7 +6837,7 @@ mod tests {
             ]
             .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: alloc::vec![false; 3],
+            f32_values: alloc::vec![false; 3].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..3,
@@ -6887,7 +6888,7 @@ mod tests {
             ]
             .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 4],
-            f32_values: alloc::vec![false; 4],
+            f32_values: alloc::vec![false; 4].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..4,
@@ -6932,7 +6933,7 @@ mod tests {
             ]
             .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: alloc::vec![false; 5],
+            f32_values: alloc::vec![false; 5].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..5,
@@ -6989,7 +6990,7 @@ mod tests {
             ]
             .into(),
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 2],
-            f32_values: alloc::vec![false; 2],
+            f32_values: alloc::vec![false; 2].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..2,
@@ -7021,7 +7022,7 @@ mod tests {
                 ret_type_tag: Some(crate::c5::compiler::types::void_ty()),
                 insts: alloc::vec![Inst::Imm(0)].into(),
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
-                f32_values: alloc::vec![false],
+                f32_values: alloc::vec![false].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..1,
@@ -7262,7 +7263,7 @@ mod tests {
             FunctionSsa {
                 n_params: 2,
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n as usize],
-                f32_values: alloc::vec![false; n as usize],
+                f32_values: alloc::vec![false; n as usize].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..n,
@@ -7432,7 +7433,7 @@ mod tests {
             ent_pc: 100,
             n_params: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 4],
-            f32_values: alloc::vec![false; 4],
+            f32_values: alloc::vec![false; 4].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..4,
@@ -7480,7 +7481,7 @@ mod tests {
         let caller = FunctionSsa {
             ent_pc: 1,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 5],
-            f32_values: alloc::vec![false; 5],
+            f32_values: alloc::vec![false; 5].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..5,
@@ -7537,7 +7538,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 1],
-            f32_values: alloc::vec![false; 1],
+            f32_values: alloc::vec![false; 1].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,
@@ -7556,7 +7557,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); insts.len()],
-            f32_values: alloc::vec![false; insts.len()],
+            f32_values: alloc::vec![false; insts.len()].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n,
@@ -7707,7 +7708,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); 3],
-            f32_values: alloc::vec![false; 3],
+            f32_values: alloc::vec![false; 3].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..3,
@@ -7759,7 +7760,7 @@ mod tests {
             let n = insts.len();
             FunctionSsa {
                 inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-                f32_values: alloc::vec![false; n],
+                f32_values: alloc::vec![false; n].into(),
                 blocks: alloc::vec![Block {
                     start_pc: 0,
                     inst_range: 0..n as u32,
@@ -7777,7 +7778,8 @@ mod tests {
         };
         let mut caller = one(alloc::vec![call_to(600), Inst::Imm(5), lt], 2);
         caller.ent_pc = 1;
-        (caller.cmp32, caller.div32) = (alloc::vec![false, false, true], alloc::vec![false, true]);
+        caller.cmp32 = alloc::vec![false, false, true].into();
+        caller.div32 = alloc::vec![false, true].into();
         let add = Inst::BinopI {
             op: BinOp::Add,
             lhs: 0,
@@ -7824,7 +7826,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: alloc::vec![false; n],
+            f32_values: alloc::vec![false; n].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..n as u32,
@@ -7875,7 +7877,7 @@ mod tests {
         FunctionSsa {
             ent_pc,
             inst_src: alloc::vec![crate::c5::ir::InstSrc::default()],
-            f32_values: alloc::vec![false],
+            f32_values: alloc::vec![false].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..1,

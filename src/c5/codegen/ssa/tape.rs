@@ -61,6 +61,7 @@ fn keyed(func: &mut FunctionSsa) -> Keyed<'_> {
         inst_src,
         blocks,
         use_counts: _,
+        range_fold_settled: _,
         extern_call_refs,
         extern_imm_code_refs,
         extern_imm_data_refs,
@@ -323,9 +324,9 @@ impl Undo {
     pub(crate) fn restore(self, func: &mut FunctionSsa) {
         func.insts = self.insts.into();
         func.inst_src = self.inst_src;
-        func.f32_values = self.f32_values;
-        func.cmp32 = self.cmp32;
-        func.div32 = self.div32;
+        func.f32_values = self.f32_values.into();
+        func.cmp32 = self.cmp32.into();
+        func.div32 = self.div32.into();
         func.blocks = self.blocks.into();
         func.extern_call_refs = self.extern_call_refs;
         func.extern_imm_code_refs = self.extern_imm_code_refs;
@@ -709,7 +710,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
+            f32_values: vec![false; n].into(),
             insts: insts.into(),
             blocks: blocks.into(),
             ..Default::default()
@@ -742,7 +743,7 @@ mod tests {
             ],
             alloc::vec![block(0..2, Terminator::Return(Some(1)))],
         );
-        f.f32_values = alloc::vec![false, false];
+        f.f32_values = alloc::vec![false, false].into();
         f.extern_imm_data_refs = alloc::vec![(0, 7)];
         let rw = insert(
             &mut f,
@@ -757,7 +758,7 @@ mod tests {
         assert_eq!(rw.remap, alloc::vec![1, 2]);
         assert_eq!(f.blocks[0].inst_range, 0..3);
         assert!(matches!(f.insts[0], Inst::Imm(5)));
-        assert_eq!(f.f32_values, alloc::vec![true, false, false]);
+        assert_eq!(*f.f32_values, alloc::vec![true, false, false]);
         assert!(matches!(f.insts[2], Inst::Load { addr: 1, .. }));
         assert!(matches!(
             f.blocks[0].terminator,
@@ -776,9 +777,9 @@ mod tests {
             alloc::vec![Inst::ImmData(0x10), Inst::Imm(1), Inst::ImmData(0x20)],
             alloc::vec![block(0..3, Terminator::Return(Some(2)))],
         );
-        f.f32_values = alloc::vec![false, true, false];
-        f.cmp32 = alloc::vec![false, true, true];
-        f.div32 = alloc::vec![true, false, true];
+        f.f32_values = alloc::vec![false, true, false].into();
+        f.cmp32 = alloc::vec![false, true, true].into();
+        f.div32 = alloc::vec![true, false, true].into();
         f.extern_imm_data_refs = alloc::vec![(0, 7), (2, 9)];
         let mut tape = Rebuild::with_capacity(4);
         assert_eq!(tape.add(Inst::Imm(5), Default::default(), true), 0);
@@ -797,9 +798,9 @@ mod tests {
             ]
         ));
         assert_eq!(f.inst_src.len(), 4);
-        assert_eq!(f.f32_values, alloc::vec![true, false, true, false]);
-        assert_eq!(f.cmp32, alloc::vec![false, true, true, true]);
-        assert_eq!(f.div32, alloc::vec![false, true, false, true]);
+        assert_eq!(*f.f32_values, alloc::vec![true, false, true, false]);
+        assert_eq!(*f.cmp32, alloc::vec![false, true, true, true]);
+        assert_eq!(*f.div32, alloc::vec![false, true, false, true]);
         assert_eq!(f.extern_imm_data_refs, alloc::vec![(1, 9), (3, 9)]);
     }
 
@@ -1026,8 +1027,8 @@ mod tests {
             ..Default::default()
         };
         f.inst_src = alloc::vec![at(10), at(11), at(12), at(13), at(14)];
-        f.f32_values = alloc::vec![false, true, false, false, false];
-        f.cmp32 = alloc::vec![false, false, false, false, true];
+        f.f32_values = alloc::vec![false, true, false, false, false].into();
+        f.cmp32 = alloc::vec![false, false, false, false, true].into();
         f.extern_imm_data_refs = alloc::vec![(3, 9)];
         concat(&mut f, &[alloc::vec![0, 2]]);
         // New order: v0, v3, v4, v1, v2.
@@ -1049,8 +1050,8 @@ mod tests {
             f.inst_src,
             alloc::vec![at(10), at(13), at(14), at(11), at(12)]
         );
-        assert_eq!(f.f32_values, alloc::vec![false, false, false, true, false]);
-        assert_eq!(f.cmp32, alloc::vec![false, false, true, false, false]);
+        assert_eq!(*f.f32_values, alloc::vec![false, false, false, true, false]);
+        assert_eq!(*f.cmp32, alloc::vec![false, false, true, false, false]);
         assert_eq!(f.extern_imm_data_refs, alloc::vec![(1, 9)]);
     }
 

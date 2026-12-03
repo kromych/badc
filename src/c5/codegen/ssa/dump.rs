@@ -698,9 +698,9 @@ mod tests {
         let op = |op| Inst::Binop { op, lhs: 0, rhs: 0 };
         let insts = alloc::vec![Inst::Imm(1), op(BinOp::Lt), op(BinOp::Lt), op(BinOp::Divu)];
         let f = FunctionSsa {
-            f32_values: alloc::vec![true, false, false, false],
-            cmp32: alloc::vec![false, false, true, false],
-            div32: alloc::vec![false, false, false, true],
+            f32_values: alloc::vec![true, false, false, false].into(),
+            cmp32: alloc::vec![false, false, true, false].into(),
+            div32: alloc::vec![false, false, false, true].into(),
             blocks: alloc::vec![Block {
                 start_pc: 0,
                 inst_range: 0..insts.len() as u32,

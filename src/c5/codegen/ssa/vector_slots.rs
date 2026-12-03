@@ -1984,7 +1984,7 @@ mod tests {
             ..Default::default()
         };
         assert!(same_value(&f, 1, 2, 3));
-        f.cmp32 = alloc::vec![false, true, false];
+        f.cmp32 = alloc::vec![false, true, false].into();
         assert!(!same_value(&f, 1, 2, 3));
     }
 }

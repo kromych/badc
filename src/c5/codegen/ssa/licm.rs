@@ -1594,7 +1594,7 @@ mod tests {
         let n = insts.len();
         FunctionSsa {
             inst_src: vec![crate::c5::ir::InstSrc::default(); n],
-            f32_values: vec![false; n],
+            f32_values: vec![false; n].into(),
             insts: insts.into(),
             blocks: blocks.into(),
             ..Default::default()

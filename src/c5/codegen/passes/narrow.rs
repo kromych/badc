@@ -180,7 +180,9 @@ pub(crate) fn mark_compares(func: &mut FunctionSsa, with_ranges: bool) {
             narrow_ok(op, a, b)
         })
         .collect();
-    func.cmp32 = out;
+    if *func.cmp32 != out {
+        func.cmp32 = out.into();
+    }
 }
 
 /// [`crate::c5::vm::eval::fold_binop`] on the low words, under the operator's sign, when `narrow`.
@@ -316,7 +318,9 @@ fn int_divisions(func: &FunctionSsa) -> Vec<bool> {
 pub(crate) fn mark_narrow_divs(func: &mut FunctionSsa) {
     let divides = |i: &Inst| matches!(i, Inst::Binop { op, .. } if is_divmod_op(*op));
     if !func.insts.iter().any(divides) {
-        func.div32 = Vec::new();
+        if !func.div32.is_empty() {
+            func.div32 = Default::default();
+        }
         return;
     }
     let read: &FunctionSsa = func;
@@ -352,7 +356,9 @@ pub(crate) fn mark_narrow_divs(func: &mut FunctionSsa) {
             }
         })
         .collect();
-    func.div32 = out;
+    if *func.div32 != out {
+        func.div32 = out.into();
+    }
 }
 
 /// What an operand's register holds above bit 31 by its shape, else, with
@@ -417,13 +423,13 @@ mod tests {
     fn marked(insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<bool> {
         let mut f = fresh(insts);
         mark_compares(&mut f, true);
-        f.cmp32
+        f.cmp32.to_vec()
     }
 
     fn marked_divs(insts: alloc::vec::Vec<Inst>) -> alloc::vec::Vec<bool> {
         let mut f = fresh(insts);
         mark_narrow_divs(&mut f);
-        f.div32
+        f.div32.to_vec()
     }
 
     fn store(value: ValueId, kind: StoreKind) -> Inst {
@@ -459,10 +465,8 @@ mod tests {
             binop(BinOp::Add, 0, 1),
         ];
         let mut f = fresh(insts);
-        (f.cmp32, f.div32) = (
-            alloc::vec![false, false, true],
-            alloc::vec![false, false, false, true],
-        );
+        f.cmp32 = alloc::vec![false, false, true].into();
+        f.div32 = alloc::vec![false, false, false, true].into();
         assert_eq!(check_marks(&f), Ok(()));
         f.insts[2] = Inst::Imm(1);
         let e = check_marks(&f).unwrap_err();

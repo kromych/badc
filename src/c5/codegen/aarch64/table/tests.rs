@@ -1403,8 +1403,7 @@ fn simd_vector() {
     assert_eq!(enc("mov", &[v(5, 0, false), v(9, 0, false)]), 0x0EA9_1D25);
     assert_eq!(enc("mov", &[v(31, 0, true), v(30, 0, true)]), 0x4EBE_1FDF);
     assert!(encode("mov", &[v(0, 1, true), v(1, 1, true)]).is_err());
-    // Polynomial multiply (byte arrangement only; reference words from the
-    // reference assembler).
+    // Polynomial multiply (byte arrangement only).
     assert_eq!(
         enc("pmul", &[v(0, 0, true), v(1, 0, true), v(2, 0, true)]),
         0x6E22_9C20

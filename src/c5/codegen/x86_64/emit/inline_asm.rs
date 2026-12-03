@@ -1832,16 +1832,16 @@ fn prepare_template(
             }
         }
     };
-    let gas = match crate::c5::asm::expand_asm_macros(text, 4, &|tok| {
+    let expansion = match crate::c5::asm::expand_asm_macros(text, 4, &|tok| {
         macro_operand_subst(stmt, &op_reg, tok)
     }) {
         Ok(e) => e,
         Err(m) => return fail(m),
     };
-    let mut warnings: alloc::vec::Vec<_> = (gas.warnings.into_iter())
+    let mut warnings: alloc::vec::Vec<_> = (expansion.warnings.into_iter())
         .map(|w| (crate::c5::diag::Code::ASM_WARNING, w))
         .collect();
-    let text = gas.text.as_deref().unwrap_or(text);
+    let text = expansion.text.as_deref().unwrap_or(text);
     let multidef = crate::c5::asm::rewrite_multidef_local_labels(text);
     let text = multidef.as_deref().unwrap_or(text);
     let mut extracted = match crate::c5::asm::extract_asm_sections(text, false) {

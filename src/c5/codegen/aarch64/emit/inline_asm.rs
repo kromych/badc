@@ -2494,13 +2494,14 @@ fn lower_inline_asm(
         },
         outs,
     };
-    let gas = crate::c5::asm::expand_asm_macros(&text, 4, &|tok| ops.macro_subst(tok))?;
+    let expansion = crate::c5::asm::expand_asm_macros(&text, 4, &|tok| ops.macro_subst(tok))?;
     (out.asm_warnings).extend(
-        gas.warnings
+        expansion
+            .warnings
             .into_iter()
             .map(|w| (site, crate::c5::diag::Code::ASM_WARNING, w)),
     );
-    let text = gas.text.as_deref().unwrap_or(&text);
+    let text = expansion.text.as_deref().unwrap_or(&text);
     // The section blocks and the deferred region look a numeric label up by
     // number, so a label defined twice (two chained replacement sequences)
     // is numbered apart by position first.

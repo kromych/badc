@@ -1872,8 +1872,8 @@ pub(crate) fn parse_template(tmpl: &[u8]) -> Result<Vec<AsmInsnA64>, String> {
         }
         // `cinc`/`cinv`/`cneg Xd, Xn, cond` are aliases of `csinc`/`csinv`/
         // `csneg Xd, Xn, Xn, invert(cond)` -- the same source twice, the
-        // condition inverted. al/nv have no inverse and are rejected, as in the
-        // reference assembler.
+        // condition inverted. al/nv have no inverse and are rejected: the Arm
+        // ARM defines the aliases for every condition but those two.
         if let "cinc" | "cinv" | "cneg" = mnem {
             let toks = split_operands(rest);
             if toks.len() == 3
@@ -3466,8 +3466,8 @@ mod tests {
 
     #[test]
     fn parse_msr_pstate_immediate() {
-        // `msr <pstate>, #imm` is a constant instruction; each word matches the
-        // reference assembler. A trailing `msr nzcv, %0` stays a register move.
+        // `msr <pstate>, #imm` is a constant instruction. A trailing `msr nzcv,
+        // %0` stays a register move.
         let insns =
             parse_template(b"msr daifset, #15; msr daifclr, #2; msr spsel, #1; msr nzcv, %0")
                 .unwrap();
@@ -3559,7 +3559,7 @@ mod tests {
     #[test]
     fn sysreg_and_sysop_tables_cover_the_architecture() {
         // Rows the generated tables add over the earlier hand-written set,
-        // each verified byte-identical to the reference assembler
+        // each at its encoding
         // (`mrs x0, NAME` = 0xD5200000 | field<<5, and a `sys` alias word =
         // 0xD5080000 | op1<<16 | CRn<<12 | CRm<<8 | op2<<5).
         for (name, field) in [
@@ -3654,7 +3654,7 @@ mod tests {
     #[test]
     fn parse_at_and_sys_operands() {
         // `at <op>, Xt` and the generic `sys #op1, cN, cM, #op2{, Xt}` build the
-        // same base word the reference assembler emits (Rt folded by the encoder).
+        // same base word (Rt folded by the encoder).
         // `at s1e1r, x0` -> 0xD5087800; `sys #3, c7, c10, #1, x0` -> 0xD50B7A20.
         let insns = parse_template(
             b"at s1e1r, %0; at s1e3r, x1; sys #3, c7, c10, #1, %0; sys 0, c7, c6, 1",

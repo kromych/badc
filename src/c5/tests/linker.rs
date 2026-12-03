@@ -13442,8 +13442,8 @@ fn aarch64_file_scope_section_assembles_instructions() {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
-    // mov x10, x30 / mov x30, x9 / ret x10, as the reference assembler encodes
-    // them (orr Xd, xzr, Xm; ret Xn).
+    // mov x10, x30 / mov x30, x9 / ret x10, which encode as `orr Xd, xzr, Xm`
+    // and `ret Xn`.
     assert_eq!(&words[..3], &[0xaa1e_03ea, 0xaa09_03fe, 0xd65f_0140]);
 }
 
@@ -18468,19 +18468,19 @@ fn aarch64_mapping_symbols_open_on_the_class_not_the_frag() {
             &[(".text", 0, "$x"), (".text", 8, "$d")],
         ),
     ];
-    for (what, src, want, gas) in shapes {
+    for (what, src, want, frag_placement) in shapes {
         let want: alloc::vec::Vec<(String, u64, String)> = want
             .iter()
             .map(|&(s, o, n)| (String::from(s), o, String::from(n)))
             .collect();
-        let gas: alloc::vec::Vec<(String, u64, String)> = gas
+        let frag_placement: alloc::vec::Vec<(String, u64, String)> = frag_placement
             .iter()
             .map(|&(s, o, n)| (String::from(s), o, String::from(n)))
             .collect();
         let got = mapping_symbols(&asm_reloc_tu(src, Target::LinuxAarch64));
         assert_eq!(got, want, "aarch64 mapping symbols for {what}");
         assert_ne!(
-            got, gas,
+            got, frag_placement,
             "the divergence from the frag placement for {what} is deliberate"
         );
     }

@@ -5511,7 +5511,7 @@ mod tests {
     /// mode, ahead of the operand-size prefix and REX.
     #[test]
     fn address_size_prefix_follows_the_base_register_width() {
-        let gas: &[(&[u8], &[u8])] = &[
+        let forms: &[(&[u8], &[u8])] = &[
             (b"movl 2(%eax), %ebx", &[0x67, 0x8B, 0x58, 0x02]),
             (b"movl (%eax), %ebx", &[0x67, 0x8B, 0x18]),
             (b"movl (%eax,%ecx,4), %ebx", &[0x67, 0x8B, 0x1C, 0x88]),
@@ -5534,7 +5534,7 @@ mod tests {
             (b"movl 2(%rax), %ebx", &[0x8B, 0x58, 0x02]),
             (b"movl (%rax,%rcx,4), %ebx", &[0x8B, 0x1C, 0x88]),
         ];
-        for (text, want) in gas {
+        for (text, want) in forms {
             assert_eq!(
                 asm_bytes(text),
                 *want,

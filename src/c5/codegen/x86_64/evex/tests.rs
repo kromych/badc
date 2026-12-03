@@ -1810,7 +1810,7 @@ fn permutes_and_broadcasts_across_code_modes() {
 }
 
 // ------------------------------------------------------------------
-// Differential sweep against the system assembler.
+// The VEX integer forms.
 // ------------------------------------------------------------------
 
 /// The VEX forms of the SSE integer instructions -- saturating, averaging,

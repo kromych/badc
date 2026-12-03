@@ -455,7 +455,7 @@ impl<'a> ParamEntry<'a> {
                 if self.aggs.get(self.shift + i).copied().flatten().is_some() {
                     continue;
                 }
-                let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
+                let id = struct_id_of(pty);
                 if id >= self.structs.len() {
                     continue;
                 }

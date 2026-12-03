@@ -13,11 +13,10 @@ impl<'a> Walker<'a> {
             self.sve_kind(ty).is_none(),
             "an SVE value has no static size"
         );
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE {
+        if !is_struct_ty(ty) {
             return 0;
         }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
+        let id = struct_id_of(ty);
         if id < self.structs.len() {
             self.structs[id].size as i64
         } else {
@@ -43,12 +42,10 @@ impl<'a> Walker<'a> {
     /// names no struct or its layout is unfinished. Resolves a pointer
     /// to a struct to the same id, so `p->f` and `s.f` agree.
     pub(super) fn struct_align_opt(&self, ty: i64) -> Option<u32> {
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE {
+        if !is_struct_ty(ty) {
             return None;
         }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-        match self.structs.get(id) {
+        match self.structs.get(struct_id_of(ty)) {
             Some(s) if s.align > 0 => Some(s.align as u32),
             _ => None,
         }
@@ -59,12 +56,8 @@ impl<'a> Walker<'a> {
     /// from a scalar converts the value rather than passing an
     /// address.
     pub(super) fn is_int128_value_ty(&self, ty: i64) -> bool {
-        let stripped = strip_unsigned(ty);
-        if stripped < STRUCT_BASE || struct_ptr_depth(ty) != 0 {
-            return false;
-        }
-        let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-        self.structs.get(id).is_some_and(|s| s.name == "__int128")
+        is_struct_value_ty(ty)
+            && (self.structs.get(struct_id_of(ty))).is_some_and(|s| s.name == "__int128")
     }
 }
 
@@ -363,12 +356,10 @@ pub(super) fn sve_kind_of(
     ty: i64,
 ) -> Option<crate::c5::ir::LoadKind> {
     use crate::c5::compiler::SveType;
-    let stripped = strip_unsigned(ty);
-    if stripped < STRUCT_BASE || struct_ptr_depth(ty) != 0 {
+    if !is_struct_value_ty(ty) {
         return None;
     }
-    let id = ((stripped - STRUCT_BASE) / STRUCT_STRIDE) as usize;
-    match structs.get(id)?.sve? {
+    match structs.get(struct_id_of(ty))?.sve? {
         SveType::Predicate => Some(crate::c5::ir::LoadKind::SvePredicate),
         SveType::Vector { .. } => Some(crate::c5::ir::LoadKind::SveVector),
     }

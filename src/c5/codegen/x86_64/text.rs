@@ -513,6 +513,9 @@ fn no_suffix(name: &str) -> bool {
             | "cpuid"
             | "hlt"
             | "invlpga"
+            | "invept"
+            | "invpcid"
+            | "invvpid"
     ) || name.starts_with('j')
         || name.starts_with("set")
 }

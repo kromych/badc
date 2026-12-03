@@ -1,0 +1,1831 @@
+//! Canonical C3 `$$` compile-time constants and compiler builtin intrinsics.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::c5::codegen::Target;
+
+use super::Analyzer;
+use crate::c3c::ast::{BinaryOp, Expr};
+use crate::c3c::hir::{C3Builtin, TypedExpr, TypedExprKind, TypedStmt, TypedStmtKind};
+use crate::c3c::span::Span;
+use crate::c3c::types::{ConstVal, TypeId, fnv1a_64_nonzero};
+
+impl Analyzer {
+    /// Evaluate a `$$` constant or compile-time `$$` builtin to a `ConstVal`.
+    pub(crate) fn eval_builtin_const(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<ConstVal> {
+        // 1. Canonical 0.8.7 `$$` compile-time constants
+        match name {
+            "OS_TYPE" => {
+                let ord = match self.target {
+                    Target::MacOSAarch64 => 11,
+                    Target::LinuxAarch64 | Target::LinuxX64 => 9,
+                    Target::WindowsX64 | Target::WindowsAarch64 => 15,
+                };
+                return Some(ConstVal::Int(ord));
+            }
+            "ARCH_TYPE" => {
+                let ord = match self.target {
+                    Target::LinuxX64 | Target::WindowsX64 => 32,
+                    Target::MacOSAarch64 | Target::LinuxAarch64 | Target::WindowsAarch64 => 3,
+                };
+                return Some(ConstVal::Int(ord));
+            }
+            "C_SHORT_SIZE" => return Some(ConstVal::Int(16)),
+            "C_INT_SIZE" => return Some(ConstVal::Int(32)),
+            "C_LONG_SIZE" => {
+                let bits = match self.target {
+                    Target::WindowsX64 | Target::WindowsAarch64 => 32,
+                    _ => 64,
+                };
+                return Some(ConstVal::Int(bits));
+            }
+            "C_LONG_LONG_SIZE" => return Some(ConstVal::Int(64)),
+            "C_CHAR_IS_SIGNED" => {
+                let signed = !matches!(self.target, Target::LinuxAarch64 | Target::WindowsAarch64);
+                return Some(ConstVal::Bool(signed));
+            }
+            "REGISTER_SIZE" => return Some(ConstVal::Int(64)),
+            "MAX_VECTOR_SIZE" => return Some(ConstVal::Int(512)),
+            "COMPILER_OPT_LEVEL" => return Some(ConstVal::Int(0)),
+            "MEMORY_ENVIRONMENT" => return Some(ConstVal::Int(0)),
+            "LLVM_VERSION" => return Some(ConstVal::Int(19)),
+            "LANGUAGE_DEV_VERSION" => return Some(ConstVal::Int(8)),
+            "JMP_BUF_SIZE" => return Some(ConstVal::Int(64)),
+            "LINE" => return Some(ConstVal::Int(i128::from(span.start.max(1)))),
+            "FILE" => {
+                let f = self
+                    .unit_files
+                    .get(self.cur_unit_idx)
+                    .cloned()
+                    .unwrap_or_else(|| String::from("<input>"));
+                return Some(ConstVal::String(f.into_bytes()));
+            }
+            "MODULE" => return Some(ConstVal::String(self.cur_mod.as_bytes().to_vec())),
+            "FUNC" => return Some(ConstVal::String(self.cur_fn_name.as_bytes().to_vec())),
+            "TIME" => return Some(ConstVal::String(b"00:00:00".to_vec())),
+            "BUILD_DATE" => return Some(ConstVal::String(b"2026-01-01".to_vec())),
+            "BUILD_HASH" => return Some(ConstVal::String(b"badc".to_vec())),
+            "PROJECT_VERSION" => return Some(ConstVal::String(b"0.8.7".to_vec())),
+            "PROJECT_PATH" => return Some(ConstVal::String(Vec::new())),
+            "PANIC_FN" => return Some(ConstVal::Null),
+            "rnd" => {
+                // Deterministic pseudo-random float in [0.0, 1.0) from span hash.
+                let h = fnv1a_64_nonzero(&span.start.to_le_bytes());
+                let frac = ((h & 0x001F_FFFF_FFFF_FFFF) as f64) / ((1u64 << 53) as f64);
+                return Some(ConstVal::Float(frac));
+            }
+            _ => {}
+        }
+
+        // 2. Compile-time string utilities
+        match name {
+            "str_upper" | "str_lower" | "str_pascalcase" | "str_snakecase" => {
+                let s = self.eval_const_string(args.first()?)?;
+                let out = match name {
+                    "str_upper" => s.to_ascii_uppercase(),
+                    "str_lower" => s.to_ascii_lowercase(),
+                    "str_pascalcase" => to_pascal_case(&s),
+                    _ => to_snake_case(&s),
+                };
+                return Some(ConstVal::String(out.into_bytes()));
+            }
+            "str_hash" => {
+                let s = self.eval_const_string(args.first()?)?;
+                let h = fnv1a_64_nonzero(s.as_bytes()) as u32;
+                return Some(ConstVal::Uint(u128::from(h)));
+            }
+            "str_find" => {
+                let hay = self.eval_const_string(args.first()?)?;
+                let needle = self.eval_const_string(args.get(1)?)?;
+                let pos = hay.find(&needle).map(|i| i as i128).unwrap_or(-1);
+                return Some(ConstVal::Int(pos));
+            }
+            "str_replace" => {
+                let hay = self.eval_const_string(args.first()?)?;
+                let from = self.eval_const_string(args.get(1)?)?;
+                let to = self.eval_const_string(args.get(2)?)?;
+                return Some(ConstVal::String(hay.replace(&from, &to).into_bytes()));
+            }
+            "sprintf" => {
+                let fmt = self.eval_const_string(args.first()?)?;
+                let mut vals = Vec::new();
+                for a in args.iter().skip(1) {
+                    if let Some(cv) = self.eval_const_expr(a) {
+                        vals.push(cv);
+                    }
+                }
+                let formatted = ct_sprintf(&fmt, &vals);
+                return Some(ConstVal::String(formatted.into_bytes()));
+            }
+            "min" | "max" if args.len() == 2 => {
+                let a = self.eval_const_expr(&args[0])?;
+                let b = self.eval_const_expr(&args[1])?;
+                return eval_const_minmax(name == "min", a, b);
+            }
+            "abs" if args.len() == 1 => match self.eval_const_expr(&args[0])? {
+                ConstVal::Int(n) => return Some(ConstVal::Int(n.wrapping_abs())),
+                ConstVal::Uint(n) => return Some(ConstVal::Uint(n)),
+                ConstVal::Float(f) => return Some(ConstVal::Float(if f < 0.0 { -f } else { f })),
+                _ => return None,
+            },
+            _ => {}
+        }
+        None
+    }
+
+    fn eval_const_string(&mut self, expr: &Expr) -> Option<String> {
+        match self.eval_const_expr(expr)? {
+            ConstVal::String(b) | ConstVal::Bytes(b) => String::from_utf8(b).ok(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
+        // 1. Slice constants (`$$AUTHORS`, `$$AUTHOR_EMAILS`, `$$TEST_*`, `$$BENCHMARK_*`)
+        if matches!(
+            name,
+            "AUTHORS" | "AUTHOR_EMAILS" | "TEST_NAMES" | "BENCHMARK_NAMES"
+        ) {
+            let ty = self.types.make_slice(TypeId::STRING);
+            return self.empty_slice_expr(TypeId::STRING, ty, span);
+        }
+        if matches!(name, "TEST_FNS" | "BENCHMARK_FNS") {
+            let fn_ty = self.types.make_fn_ptr(TypeId::VOID, Vec::new(), false);
+            let ty = self.types.make_slice(fn_ty);
+            return self.empty_slice_expr(fn_ty, ty, span);
+        }
+        if name == "PANIC_FN" {
+            let fn_ty = self.types.make_fn_ptr(
+                TypeId::VOID,
+                alloc::vec![
+                    TypeId::CHAR_PTR,
+                    TypeId::CHAR_PTR,
+                    TypeId::CHAR_PTR,
+                    TypeId::UINT,
+                ],
+                false,
+            );
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: fn_ty,
+                span,
+            };
+        }
+
+        // 2. Wide string literals (`$$wstr16`, `$$wstr32`)
+        if name == "wstr16" {
+            let s = args
+                .first()
+                .and_then(|e| self.eval_const_string(e))
+                .unwrap_or_default();
+            let units: Vec<TypedExpr> = s
+                .encode_utf16()
+                .map(|u| TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(u128::from(u))),
+                    ty: TypeId::USHORT,
+                    span,
+                })
+                .collect();
+            let ty = self.types.make_array(TypeId::USHORT, units.len() as u64);
+            return TypedExpr {
+                kind: TypedExprKind::ArrayLit(units),
+                ty,
+                span,
+            };
+        }
+        if name == "wstr32" {
+            let s = args
+                .first()
+                .and_then(|e| self.eval_const_string(e))
+                .unwrap_or_default();
+            let units: Vec<TypedExpr> = s
+                .chars()
+                .map(|c| TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(u128::from(c as u32))),
+                    ty: TypeId::UINT,
+                    span,
+                })
+                .collect();
+            let ty = self.types.make_array(TypeId::UINT, units.len() as u64);
+            return TypedExpr {
+                kind: TypedExprKind::ArrayLit(units),
+                ty,
+                span,
+            };
+        }
+
+        // 3. Compile-time `$$` constants & string utilities
+        if let Some(cv) = self.eval_builtin_const(name, args, span) {
+            if let ConstVal::String(bytes) = cv {
+                return TypedExpr {
+                    kind: TypedExprKind::StringLit(bytes),
+                    ty: TypeId::STRING,
+                    span,
+                };
+            }
+            let ty = self.const_default_type(&cv);
+            return TypedExpr {
+                kind: TypedExprKind::Const(cv),
+                ty,
+                span,
+            };
+        }
+
+        // 4. Special-form builtins that do not want generic arg coercion first
+        if let Some(res) = self.check_special_builtin(name, args, span) {
+            return res;
+        }
+
+        // 5. Vector-specific builtins (`$$veccomp*`, `$$reduce_*`, `$$swizzle*`, `$$select`, etc.)
+        if let Some(res) = self.check_vector_builtin(name, args, span) {
+            return res;
+        }
+
+        // 6. Standard scalar (and vector elementwise-lifted!) builtins
+        self.check_standard_builtin(name, args, span)
+    }
+
+    fn empty_slice_expr(&mut self, elem_ty: TypeId, slice_ty: TypeId, span: Span) -> TypedExpr {
+        let pty = self.types.make_ptr(elem_ty);
+        TypedExpr {
+            kind: TypedExprKind::SliceMake {
+                ptr: Box::new(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Null),
+                    ty: pty,
+                    span,
+                }),
+                len: Box::new(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                    ty: TypeId::USZ,
+                    span,
+                }),
+            },
+            ty: slice_ty,
+            span,
+        }
+    }
+
+    fn check_special_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<TypedExpr> {
+        match name {
+            "any_make" if args.len() >= 2 => {
+                let ptr = self.check_expr(&args[0], Some(TypeId::VOID_PTR));
+                let ptr = self.coerce_expr(ptr, TypeId::VOID_PTR);
+                let tid = self.check_expr(&args[1], Some(TypeId::TYPEID));
+                let tid = self.coerce_expr(tid, TypeId::TYPEID);
+                Some(TypedExpr {
+                    kind: TypedExprKind::AnyMake {
+                        ptr: Box::new(ptr),
+                        typeid: Box::new(tid),
+                    },
+                    ty: TypeId::ANY,
+                    span,
+                })
+            }
+            "expect" | "expect_with_probability" if !args.is_empty() => {
+                Some(self.check_expr(&args[0], None))
+            }
+            "prefetch" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: TypeId::VOID,
+                    span,
+                })
+            }
+            "volatile_load" | "unaligned_load" if !args.is_empty() => {
+                let p = self.check_expr(&args[0], None);
+                let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Deref(Box::new(p)),
+                    ty: elem,
+                    span,
+                })
+            }
+            "volatile_store" | "unaligned_store" if args.len() >= 2 => {
+                let p = self.check_expr(&args[0], None);
+                let elem = self.types.ptr_elem(p.ty).unwrap_or(TypeId::INT);
+                let v = self.check_expr(&args[1], Some(elem));
+                let v = self.coerce_expr(v, elem);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Assign {
+                        lhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Deref(Box::new(p)),
+                            ty: elem,
+                            span,
+                        }),
+                        rhs: Box::new(v),
+                    },
+                    ty: elem,
+                    span,
+                })
+            }
+            "frameaddress" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::FrameAddress,
+                        args: Vec::new(),
+                    },
+                    ty: TypeId::VOID_PTR,
+                    span,
+                })
+            }
+            "returnaddress" | "sponentry" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Null),
+                    ty: TypeId::VOID_PTR,
+                    span,
+                })
+            }
+            "sysclock" => Some(TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                ty: TypeId::ULONG,
+                span,
+            }),
+            "syscall" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                    ty: TypeId::UPTR,
+                    span,
+                })
+            }
+            "wasm_memory_size" | "wasm_memory_grow" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                    ty: TypeId::USZ,
+                    span,
+                })
+            }
+            "fence" => {
+                for a in args {
+                    let _ = self.check_expr(a, None);
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::AtomicFence,
+                        args: Vec::new(),
+                    },
+                    ty: TypeId::VOID,
+                    span,
+                })
+            }
+            "get_rounding_mode" => Some(TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::GetRoundingMode,
+                    args: Vec::new(),
+                },
+                ty: TypeId::INT,
+                span,
+            }),
+            "set_rounding_mode" if !args.is_empty() => {
+                let m = self.check_expr(&args[0], Some(TypeId::INT));
+                let m = self.coerce_expr(m, TypeId::INT);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::SetRoundingMode,
+                        args: alloc::vec![m],
+                    },
+                    ty: TypeId::VOID,
+                    span,
+                })
+            }
+            "atomic_fetch_max"
+            | "atomic_fetch_min"
+            | "atomic_fetch_inc_wrap"
+            | "atomic_fetch_dec_wrap"
+                if args.len() >= 2 =>
+            {
+                Some(self.lower_atomic_cas_loop_builtin(name, args, span))
+            }
+            "pow_int" if args.len() >= 2 => {
+                let base = self.check_expr(&args[0], None);
+                let exp = self.check_expr(&args[1], Some(TypeId::INT));
+                let rty = base.ty;
+                let exp_f = self.coerce_expr(exp, rty);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::Pow,
+                        args: alloc::vec![base, exp_f],
+                    },
+                    ty: rty,
+                    span,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_atomic_cas_loop_builtin(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> TypedExpr {
+        let ptr = self.check_expr(&args[0], None);
+        let elem = self.types.ptr_elem(ptr.ty).unwrap_or(TypeId::INT);
+        let val = self.check_expr(&args[1], Some(elem));
+        let val = self.coerce_expr(val, elem);
+        let ptr_ty = ptr.ty;
+        let ptr_lid = self.alloc_local(String::from("__at_p"), ptr_ty, false);
+        let val_lid = self.alloc_local(String::from("__at_v"), elem, false);
+        let old_lid = self.alloc_local(String::from("__at_old"), elem, false);
+        let new_lid = self.alloc_local(String::from("__at_new"), elem, false);
+        let ptr_ref = TypedExpr {
+            kind: TypedExprKind::Local(ptr_lid),
+            ty: ptr_ty,
+            span,
+        };
+        let val_ref = TypedExpr {
+            kind: TypedExprKind::Local(val_lid),
+            ty: elem,
+            span,
+        };
+        let old_ref = TypedExpr {
+            kind: TypedExprKind::Local(old_lid),
+            ty: elem,
+            span,
+        };
+        let new_ref = TypedExpr {
+            kind: TypedExprKind::Local(new_lid),
+            ty: elem,
+            span,
+        };
+        let next_expr = match name {
+            "atomic_fetch_max" => TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::Max,
+                    args: alloc::vec![old_ref.clone(), val_ref.clone()],
+                },
+                ty: elem,
+                span,
+            },
+            "atomic_fetch_min" => TypedExpr {
+                kind: TypedExprKind::Builtin {
+                    kind: C3Builtin::Min,
+                    args: alloc::vec![old_ref.clone(), val_ref.clone()],
+                },
+                ty: elem,
+                span,
+            },
+            "atomic_fetch_inc_wrap" => {
+                // `old >= val ? 0 : old + 1`
+                TypedExpr {
+                    kind: TypedExprKind::Ternary {
+                        cond: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Ge,
+                                lhs: Box::new(old_ref.clone()),
+                                rhs: Box::new(val_ref.clone()),
+                            },
+                            ty: TypeId::BOOL,
+                            span,
+                        }),
+                        then_expr: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: elem,
+                            span,
+                        }),
+                        else_expr: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Add,
+                                lhs: Box::new(old_ref.clone()),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Const(ConstVal::Int(1)),
+                                    ty: elem,
+                                    span,
+                                }),
+                            },
+                            ty: elem,
+                            span,
+                        }),
+                    },
+                    ty: elem,
+                    span,
+                }
+            }
+            _ => {
+                // `atomic_fetch_dec_wrap`: `(old == 0 || old > val) ? val : old - 1`
+                TypedExpr {
+                    kind: TypedExprKind::Ternary {
+                        cond: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::LogOr,
+                                lhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Binary {
+                                        op: BinaryOp::Eq,
+                                        lhs: Box::new(old_ref.clone()),
+                                        rhs: Box::new(TypedExpr {
+                                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                                            ty: elem,
+                                            span,
+                                        }),
+                                    },
+                                    ty: TypeId::BOOL,
+                                    span,
+                                }),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Binary {
+                                        op: BinaryOp::Gt,
+                                        lhs: Box::new(old_ref.clone()),
+                                        rhs: Box::new(val_ref.clone()),
+                                    },
+                                    ty: TypeId::BOOL,
+                                    span,
+                                }),
+                            },
+                            ty: TypeId::BOOL,
+                            span,
+                        }),
+                        then_expr: Box::new(val_ref.clone()),
+                        else_expr: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Sub,
+                                lhs: Box::new(old_ref.clone()),
+                                rhs: Box::new(TypedExpr {
+                                    kind: TypedExprKind::Const(ConstVal::Int(1)),
+                                    ty: elem,
+                                    span,
+                                }),
+                            },
+                            ty: elem,
+                            span,
+                        }),
+                    },
+                    ty: elem,
+                    span,
+                }
+            }
+        };
+        let loop_lbl = self.alloc_label();
+        let cas_lid = self.alloc_local(String::from("__at_wit"), elem, false);
+        let cas_ref = TypedExpr {
+            kind: TypedExprKind::Local(cas_lid),
+            ty: elem,
+            span,
+        };
+        let stmts = alloc::vec![
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: ptr_lid,
+                    init: Some(ptr),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: val_lid,
+                    init: Some(val),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: old_lid,
+                    init: Some(TypedExpr {
+                        kind: TypedExprKind::Builtin {
+                            kind: C3Builtin::AtomicLoad,
+                            args: alloc::vec![ptr_ref.clone()],
+                        },
+                        ty: elem,
+                        span,
+                    }),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::Loop {
+                    label_id: loop_lbl,
+                    cond: None,
+                    step: None,
+                    body: Box::new(TypedStmt {
+                        kind: TypedStmtKind::Block(alloc::vec![
+                            TypedStmt {
+                                kind: TypedStmtKind::VarInit {
+                                    local: new_lid,
+                                    init: Some(next_expr),
+                                    zero_init: false,
+                                },
+                                span,
+                            },
+                            TypedStmt {
+                                kind: TypedStmtKind::VarInit {
+                                    local: cas_lid,
+                                    init: Some(TypedExpr {
+                                        kind: TypedExprKind::Builtin {
+                                            kind: C3Builtin::AtomicCas,
+                                            args: alloc::vec![
+                                                ptr_ref.clone(),
+                                                old_ref.clone(),
+                                                new_ref,
+                                            ],
+                                        },
+                                        ty: elem,
+                                        span,
+                                    }),
+                                    zero_init: false,
+                                },
+                                span,
+                            },
+                            TypedStmt {
+                                kind: TypedStmtKind::If {
+                                    label_id: None,
+                                    cond: TypedExpr {
+                                        kind: TypedExprKind::Binary {
+                                            op: BinaryOp::Eq,
+                                            lhs: Box::new(cas_ref.clone()),
+                                            rhs: Box::new(old_ref.clone()),
+                                        },
+                                        ty: TypeId::BOOL,
+                                        span,
+                                    },
+                                    then_br: Box::new(TypedStmt {
+                                        kind: TypedStmtKind::Break(loop_lbl),
+                                        span,
+                                    }),
+                                    else_br: None,
+                                },
+                                span,
+                            },
+                            TypedStmt {
+                                kind: TypedStmtKind::Expr(TypedExpr {
+                                    kind: TypedExprKind::Assign {
+                                        lhs: Box::new(old_ref.clone()),
+                                        rhs: Box::new(cas_ref),
+                                    },
+                                    ty: elem,
+                                    span,
+                                }),
+                                span,
+                            },
+                        ]),
+                        span,
+                    }),
+                },
+                span,
+            },
+        ];
+        TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(old_ref)),
+            },
+            ty: elem,
+            span,
+        }
+    }
+
+    fn check_vector_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        match name {
+            "veccomplt" | "veccomple" | "veccompeq" | "veccompgt" | "veccompge" | "veccompne"
+                if args.len() == 2 =>
+            {
+                let a = self.check_expr(&args[0], None);
+                let b = self.check_expr(&args[1], Some(a.ty));
+                let (elem, len) = self.types.vector_info(a.ty)?;
+                let b = self.coerce_expr(b, a.ty);
+                let bop = match name {
+                    "veccomplt" => BinaryOp::Lt,
+                    "veccomple" => BinaryOp::Le,
+                    "veccompeq" => BinaryOp::Eq,
+                    "veccompgt" => BinaryOp::Gt,
+                    "veccompge" => BinaryOp::Ge,
+                    _ => BinaryOp::Ne,
+                };
+                let (stmts, al, bl) = self.materialize_vec_pair(a, b, span);
+                let mut lanes = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let ai = self.vec_lane_expr(al, elem, len, i, span);
+                    let bi = self.vec_lane_expr(bl, elem, len, i, span);
+                    lanes.push(TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: bop,
+                            lhs: Box::new(ai),
+                            rhs: Box::new(bi),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    });
+                }
+                let out_ty = self.types.make_vector(TypeId::BOOL, len);
+                Some(TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                })
+            }
+            "select" if args.len() == 3 => {
+                let m = self.check_expr(&args[0], None);
+                let a = self.check_expr(&args[1], None);
+                let b = self.check_expr(&args[2], Some(a.ty));
+                let (elem, len) = self.types.vector_info(a.ty)?;
+                let b = self.coerce_expr(b, a.ty);
+                let mty = m.ty;
+                let mlid = self.alloc_local(String::from("__sel_m"), mty, false);
+                let (mut stmts, al, bl) = self.materialize_vec_pair(a, b, span);
+                stmts.insert(
+                    0,
+                    TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: mlid,
+                            init: Some(m),
+                            zero_init: false,
+                        },
+                        span,
+                    },
+                );
+                let mut lanes = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    let mi = self.vec_lane_expr((mlid, mty), TypeId::BOOL, len, i, span);
+                    let ai = self.vec_lane_expr(al, elem, len, i, span);
+                    let bi = self.vec_lane_expr(bl, elem, len, i, span);
+                    lanes.push(TypedExpr {
+                        kind: TypedExprKind::Ternary {
+                            cond: Box::new(mi),
+                            then_expr: Box::new(ai),
+                            else_expr: Box::new(bi),
+                        },
+                        ty: elem,
+                        span,
+                    });
+                }
+                let out_ty = al.1;
+                Some(TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                })
+            }
+            "reverse" if args.len() == 1 => {
+                let v = self.check_expr(&args[0], None);
+                let (elem, len) = self.types.vector_info(v.ty)?;
+                let vty = v.ty;
+                let vlid = self.alloc_local(String::from("__rev_v"), vty, false);
+                let mut lanes = Vec::with_capacity(len as usize);
+                for i in 0..len {
+                    lanes.push(self.vec_lane_expr((vlid, vty), elem, len, len - 1 - i, span));
+                }
+                Some(TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: vlid,
+                                init: Some(v),
+                                zero_init: false,
+                            },
+                            span,
+                        }],
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: vty,
+                            span,
+                        })),
+                    },
+                    ty: vty,
+                    span,
+                })
+            }
+            "swizzle" if args.len() >= 2 => {
+                let v = self.check_expr(&args[0], None);
+                let (elem, len) = self.types.vector_info(v.ty)?;
+                let vty = v.ty;
+                let vlid = self.alloc_local(String::from("__swz_v"), vty, false);
+                let mut lanes = Vec::new();
+                for idx_e in args.iter().skip(1) {
+                    let idx = self.eval_const_int(idx_e).unwrap_or(0);
+                    if idx >= 0 && (idx as u64) < len {
+                        lanes.push(self.vec_lane_expr((vlid, vty), elem, len, idx as u64, span));
+                    } else {
+                        lanes.push(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: elem,
+                            span,
+                        });
+                    }
+                }
+                let out_ty = self.types.make_vector(elem, lanes.len().max(1) as u64);
+                Some(TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: vlid,
+                                init: Some(v),
+                                zero_init: false,
+                            },
+                            span,
+                        }],
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                })
+            }
+            "swizzle2" if args.len() >= 3 => {
+                let v1 = self.check_expr(&args[0], None);
+                let v2 = self.check_expr(&args[1], Some(v1.ty));
+                let (elem, len) = self.types.vector_info(v1.ty)?;
+                let v2 = self.coerce_expr(v2, v1.ty);
+                let (stmts, l1, l2) = self.materialize_vec_pair(v1, v2, span);
+                let mut lanes = Vec::new();
+                for idx_e in args.iter().skip(2) {
+                    let idx = self.eval_const_int(idx_e).unwrap_or(0);
+                    if idx >= 0 && (idx as u64) < len {
+                        lanes.push(self.vec_lane_expr(l1, elem, len, idx as u64, span));
+                    } else if idx >= 0 && (idx as u64) < len * 2 {
+                        lanes.push(self.vec_lane_expr(l2, elem, len, (idx as u64) - len, span));
+                    } else {
+                        lanes.push(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(0)),
+                            ty: elem,
+                            span,
+                        });
+                    }
+                }
+                let out_ty = self.types.make_vector(elem, lanes.len().max(1) as u64);
+                Some(TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::ArrayLit(lanes),
+                            ty: out_ty,
+                            span,
+                        })),
+                    },
+                    ty: out_ty,
+                    span,
+                })
+            }
+            "reduce_add" | "reduce_mul" | "reduce_and" | "reduce_or" | "reduce_xor"
+            | "reduce_min" | "reduce_max" | "reduce_fadd" | "reduce_fmul"
+                if !args.is_empty() =>
+            {
+                self.lower_vec_reduce(name, args, span)
+            }
+            "mask_to_int" | "int_to_mask" => self.lower_vec_mask_conv(name, args, span),
+            "masked_load" | "gather" | "masked_store" | "scatter" if args.len() >= 3 => {
+                self.lower_vec_masked_mem(name, args, span)
+            }
+            "matrix_mul" if args.len() >= 5 => self.lower_vec_matrix_mul(args, span),
+            _ => None,
+        }
+    }
+
+    fn lower_vec_reduce(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        let v = self.check_expr(&args[0], None);
+        let (elem, len) = self.types.vector_info(v.ty)?;
+        let vty = v.ty;
+        let vlid = self.alloc_local(String::from("__red_v"), vty, false);
+        let mut stmts = alloc::vec![TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: vlid,
+                init: Some(v),
+                zero_init: false,
+            },
+            span,
+        }];
+        let mut acc = if matches!(name, "reduce_fadd" | "reduce_fmul") && args.len() >= 2 {
+            let s = self.check_expr(&args[1], Some(elem));
+            self.coerce_expr(s, elem)
+        } else {
+            self.vec_lane_expr((vlid, vty), elem, len, 0, span)
+        };
+        let start_i = if matches!(name, "reduce_fadd" | "reduce_fmul") && args.len() >= 2 {
+            0
+        } else {
+            1
+        };
+        let acc_lid = self.alloc_local(String::from("__red_acc"), elem, false);
+        stmts.push(TypedStmt {
+            kind: TypedStmtKind::VarInit {
+                local: acc_lid,
+                init: Some(acc),
+                zero_init: false,
+            },
+            span,
+        });
+        acc = TypedExpr {
+            kind: TypedExprKind::Local(acc_lid),
+            ty: elem,
+            span,
+        };
+        for i in start_i..len {
+            let lane = self.vec_lane_expr((vlid, vty), elem, len, i, span);
+            let combined = match name {
+                "reduce_add" | "reduce_fadd" => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Add,
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(lane),
+                    },
+                    ty: elem,
+                    span,
+                },
+                "reduce_mul" | "reduce_fmul" => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Mul,
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(lane),
+                    },
+                    ty: elem,
+                    span,
+                },
+                "reduce_and" => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::BitAnd,
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(lane),
+                    },
+                    ty: elem,
+                    span,
+                },
+                "reduce_or" => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::BitOr,
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(lane),
+                    },
+                    ty: elem,
+                    span,
+                },
+                "reduce_xor" => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::BitXor,
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(lane),
+                    },
+                    ty: elem,
+                    span,
+                },
+                "reduce_min" => TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::Min,
+                        args: alloc::vec![acc.clone(), lane],
+                    },
+                    ty: elem,
+                    span,
+                },
+                _ => TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind: C3Builtin::Max,
+                        args: alloc::vec![acc.clone(), lane],
+                    },
+                    ty: elem,
+                    span,
+                },
+            };
+            stmts.push(TypedStmt {
+                kind: TypedStmtKind::Expr(TypedExpr {
+                    kind: TypedExprKind::Assign {
+                        lhs: Box::new(acc.clone()),
+                        rhs: Box::new(combined),
+                    },
+                    ty: elem,
+                    span,
+                }),
+                span,
+            });
+        }
+        Some(TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts,
+                value: Some(Box::new(acc)),
+            },
+            ty: elem,
+            span,
+        })
+    }
+
+    fn lower_vec_mask_conv(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        if name == "mask_to_int" && args.len() == 1 {
+            let m = self.check_expr(&args[0], None);
+            let (_, len) = self.types.vector_info(m.ty)?;
+            let mty = m.ty;
+            let mlid = self.alloc_local(String::from("__m2i"), mty, false);
+            let out_ty = if len <= 8 {
+                TypeId::CHAR
+            } else if len <= 16 {
+                TypeId::USHORT
+            } else if len <= 32 {
+                TypeId::UINT
+            } else {
+                TypeId::ULONG
+            };
+            let mut acc = TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                ty: out_ty,
+                span,
+            };
+            for i in 0..len.min(64) {
+                let bit = self.vec_lane_expr((mlid, mty), TypeId::BOOL, len, i, span);
+                let bit_u = self.coerce_expr(bit, out_ty);
+                let shifted = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Shl,
+                        lhs: Box::new(bit_u),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(i))),
+                            ty: out_ty,
+                            span,
+                        }),
+                    },
+                    ty: out_ty,
+                    span,
+                };
+                acc = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::BitOr,
+                        lhs: Box::new(acc),
+                        rhs: Box::new(shifted),
+                    },
+                    ty: out_ty,
+                    span,
+                };
+            }
+            return Some(TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: alloc::vec![TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: mlid,
+                            init: Some(m),
+                            zero_init: false,
+                        },
+                        span,
+                    }],
+                    value: Some(Box::new(acc)),
+                },
+                ty: out_ty,
+                span,
+            });
+        }
+        if name == "int_to_mask" && args.len() == 2 {
+            let val = self.check_expr(&args[0], None);
+            let len = self.eval_const_int(&args[1]).unwrap_or(1).max(1) as u64;
+            let vty = val.ty;
+            let vlid = self.alloc_local(String::from("__i2m"), vty, false);
+            let vref = TypedExpr {
+                kind: TypedExprKind::Local(vlid),
+                ty: vty,
+                span,
+            };
+            let mut lanes = Vec::with_capacity(len as usize);
+            for i in 0..len {
+                let shifted = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Shr,
+                        lhs: Box::new(vref.clone()),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(i))),
+                            ty: vty,
+                            span,
+                        }),
+                    },
+                    ty: vty,
+                    span,
+                };
+                let bit = TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::BitAnd,
+                        lhs: Box::new(shifted),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(1)),
+                            ty: vty,
+                            span,
+                        }),
+                    },
+                    ty: vty,
+                    span,
+                };
+                lanes.push(self.coerce_expr(bit, TypeId::BOOL));
+            }
+            let out_ty = self.types.make_vector(TypeId::BOOL, len);
+            return Some(TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: alloc::vec![TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: vlid,
+                            init: Some(val),
+                            zero_init: false,
+                        },
+                        span,
+                    }],
+                    value: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::ArrayLit(lanes),
+                        ty: out_ty,
+                        span,
+                    })),
+                },
+                ty: out_ty,
+                span,
+            });
+        }
+        None
+    }
+
+    fn lower_vec_masked_mem(&mut self, name: &str, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        let is_load = matches!(name, "masked_load" | "gather");
+        let is_indexed = matches!(name, "gather" | "scatter");
+        let ptrs = self.check_expr(&args[0], None);
+        let (mask, vec_arg) = if is_load {
+            (
+                self.check_expr(&args[1], None),
+                self.check_expr(&args[2], None),
+            )
+        } else {
+            (
+                self.check_expr(&args[2], None),
+                self.check_expr(&args[1], None),
+            )
+        };
+        let (elem, len) = self.types.vector_info(vec_arg.ty)?;
+        let pty = ptrs.ty;
+        let mty = mask.ty;
+        let vty = vec_arg.ty;
+        let plid = self.alloc_local(String::from("__mm_p"), pty, false);
+        let mlid = self.alloc_local(String::from("__mm_m"), mty, false);
+        let vlid = self.alloc_local(String::from("__mm_v"), vty, false);
+        let mut stmts = alloc::vec![
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: plid,
+                    init: Some(ptrs),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: mlid,
+                    init: Some(mask),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: vlid,
+                    init: Some(vec_arg),
+                    zero_init: false,
+                },
+                span,
+            },
+        ];
+        let elem_ptr_ty = self.types.make_ptr(elem);
+        let esz = self.types.size_of(elem);
+        let mut lanes = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            let mi = self.vec_lane_expr((mlid, mty), TypeId::BOOL, len, i, span);
+            let vi = self.vec_lane_expr((vlid, vty), elem, len, i, span);
+            let mem_i = if is_indexed {
+                let ptr_lane = self.vec_lane_expr((plid, pty), elem_ptr_ty, len, i, span);
+                TypedExpr {
+                    kind: TypedExprKind::Deref(Box::new(ptr_lane)),
+                    ty: elem,
+                    span,
+                }
+            } else {
+                let base_p = TypedExpr {
+                    kind: TypedExprKind::Cast {
+                        expr: Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(plid),
+                            ty: pty,
+                            span,
+                        }),
+                        from: pty,
+                        to: elem_ptr_ty,
+                    },
+                    ty: elem_ptr_ty,
+                    span,
+                };
+                TypedExpr {
+                    kind: TypedExprKind::Index {
+                        base: Box::new(base_p),
+                        index: Box::new(TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Int(i128::from(i))),
+                            ty: TypeId::ISZ,
+                            span,
+                        }),
+                        elem_size: esz,
+                        bound: None,
+                    },
+                    ty: elem,
+                    span,
+                }
+            };
+            if is_load {
+                lanes.push(TypedExpr {
+                    kind: TypedExprKind::Ternary {
+                        cond: Box::new(mi),
+                        then_expr: Box::new(mem_i),
+                        else_expr: Box::new(vi),
+                    },
+                    ty: elem,
+                    span,
+                });
+            } else {
+                stmts.push(TypedStmt {
+                    kind: TypedStmtKind::If {
+                        label_id: None,
+                        cond: mi,
+                        then_br: Box::new(TypedStmt {
+                            kind: TypedStmtKind::Expr(TypedExpr {
+                                kind: TypedExprKind::Assign {
+                                    lhs: Box::new(mem_i),
+                                    rhs: Box::new(vi),
+                                },
+                                ty: elem,
+                                span,
+                            }),
+                            span,
+                        }),
+                        else_br: None,
+                    },
+                    span,
+                });
+            }
+        }
+        if is_load {
+            Some(TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts,
+                    value: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::ArrayLit(lanes),
+                        ty: vty,
+                        span,
+                    })),
+                },
+                ty: vty,
+                span,
+            })
+        } else {
+            Some(TypedExpr {
+                kind: TypedExprKind::BlockExpr { stmts, value: None },
+                ty: TypeId::VOID,
+                span,
+            })
+        }
+    }
+
+    fn lower_vec_matrix_mul(&mut self, args: &[Expr], span: Span) -> Option<TypedExpr> {
+        let a = self.check_expr(&args[0], None);
+        let b = self.check_expr(&args[1], None);
+        let (elem, alen) = self.types.vector_info(a.ty)?;
+        let (_, blen) = self.types.vector_info(b.ty)?;
+        let m = self.eval_const_int(&args[2]).unwrap_or(1).max(1) as u64;
+        let k = self.eval_const_int(&args[3]).unwrap_or(1).max(1) as u64;
+        let n = self.eval_const_int(&args[4]).unwrap_or(1).max(1) as u64;
+        let aty = a.ty;
+        let bty = b.ty;
+        let alid = self.alloc_local(String::from("__mm_a"), aty, false);
+        let blid = self.alloc_local(String::from("__mm_b"), bty, false);
+        let mut lanes = Vec::with_capacity((m * n) as usize);
+        for col in 0..n {
+            for row in 0..m {
+                let mut sum: Option<TypedExpr> = None;
+                for t in 0..k {
+                    let ai = self.vec_lane_expr(
+                        (alid, aty),
+                        elem,
+                        alen,
+                        (t * m + row).min(alen - 1),
+                        span,
+                    );
+                    let bi = self.vec_lane_expr(
+                        (blid, bty),
+                        elem,
+                        blen,
+                        (col * k + t).min(blen - 1),
+                        span,
+                    );
+                    let prod = TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Mul,
+                            lhs: Box::new(ai),
+                            rhs: Box::new(bi),
+                        },
+                        ty: elem,
+                        span,
+                    };
+                    sum = Some(match sum {
+                        None => prod,
+                        Some(prev) => TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Add,
+                                lhs: Box::new(prev),
+                                rhs: Box::new(prod),
+                            },
+                            ty: elem,
+                            span,
+                        },
+                    });
+                }
+                lanes.push(sum.unwrap_or(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: elem,
+                    span,
+                }));
+            }
+        }
+        let out_ty = self.types.make_vector(elem, m * n);
+        Some(TypedExpr {
+            kind: TypedExprKind::BlockExpr {
+                stmts: alloc::vec![
+                    TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: alid,
+                            init: Some(a),
+                            zero_init: false,
+                        },
+                        span,
+                    },
+                    TypedStmt {
+                        kind: TypedStmtKind::VarInit {
+                            local: blid,
+                            init: Some(b),
+                            zero_init: false,
+                        },
+                        span,
+                    },
+                ],
+                value: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::ArrayLit(lanes),
+                    ty: out_ty,
+                    span,
+                })),
+            },
+            ty: out_ty,
+            span,
+        })
+    }
+
+    fn materialize_vec_pair(
+        &mut self,
+        a: TypedExpr,
+        b: TypedExpr,
+        span: Span,
+    ) -> (
+        Vec<TypedStmt>,
+        (crate::c3c::hir::LocalId, TypeId),
+        (crate::c3c::hir::LocalId, TypeId),
+    ) {
+        let aty = a.ty;
+        let bty = b.ty;
+        let alid = self.alloc_local(String::from("__va"), aty, false);
+        let blid = self.alloc_local(String::from("__vb"), bty, false);
+        let stmts = alloc::vec![
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: alid,
+                    init: Some(a),
+                    zero_init: false,
+                },
+                span,
+            },
+            TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: blid,
+                    init: Some(b),
+                    zero_init: false,
+                },
+                span,
+            },
+        ];
+        (stmts, (alid, aty), (blid, bty))
+    }
+
+    fn vec_lane_expr(
+        &mut self,
+        (lid, vty): (crate::c3c::hir::LocalId, TypeId),
+        elem: TypeId,
+        len: u64,
+        idx: u64,
+        span: Span,
+    ) -> TypedExpr {
+        let pty = self.types.make_ptr(elem);
+        let esz = self.types.size_of(elem);
+        TypedExpr {
+            kind: TypedExprKind::Index {
+                base: Box::new(TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(lid),
+                        ty: vty,
+                        span,
+                    })),
+                    ty: pty,
+                    span,
+                }),
+                index: Box::new(TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(i128::from(idx))),
+                    ty: TypeId::ISZ,
+                    span,
+                }),
+                elem_size: esz,
+                bound: Some(len),
+            },
+            ty: elem,
+            span,
+        }
+    }
+
+    fn check_standard_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
+        let mut targs: Vec<TypedExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
+
+        // Lift scalar math / bitwise / saturating / funnel-shift builtins across SIMD vectors!
+        if let Some((elem, len)) = targs.first().and_then(|a| self.types.vector_info(a.ty))
+            && let Some(kind) = elementwise_builtin_kind(name)
+        {
+            let vty = targs[0].ty;
+            let mut stmts = Vec::with_capacity(targs.len());
+            let mut arg_locals = Vec::with_capacity(targs.len());
+            for (ai, ta) in targs.into_iter().enumerate() {
+                let ta = if self.types.is_vector(ta.ty) {
+                    self.coerce_expr(ta, vty)
+                } else {
+                    self.coerce_expr(ta, elem)
+                };
+                let aty = ta.ty;
+                let lid = self.alloc_local(format!("__vb_{ai}"), aty, false);
+                stmts.push(TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: lid,
+                        init: Some(ta),
+                        zero_init: false,
+                    },
+                    span,
+                });
+                arg_locals.push((lid, aty));
+            }
+            let mut lanes = Vec::with_capacity(len as usize);
+            for lane in 0..len {
+                let mut lane_args = Vec::with_capacity(arg_locals.len());
+                for &(lid, aty) in &arg_locals {
+                    if self.types.is_vector(aty) {
+                        lane_args.push(self.vec_lane_expr((lid, aty), elem, len, lane, span));
+                    } else {
+                        lane_args.push(TypedExpr {
+                            kind: TypedExprKind::Local(lid),
+                            ty: aty,
+                            span,
+                        });
+                    }
+                }
+                lanes.push(TypedExpr {
+                    kind: TypedExprKind::Builtin {
+                        kind,
+                        args: lane_args,
+                    },
+                    ty: elem,
+                    span,
+                });
+            }
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts,
+                    value: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::ArrayLit(lanes),
+                        ty: vty,
+                        span,
+                    })),
+                },
+                ty: vty,
+                span,
+            };
+        }
+
+        let (kind, ret_ty) = match name {
+            "trap" | "unreachable" | "breakpoint" => (C3Builtin::Trap, TypeId::VOID),
+            "memcpy" | "memcpy_inline" => (C3Builtin::Memcpy, TypeId::VOID),
+            "memset" | "memset_inline" => (C3Builtin::Memset, TypeId::VOID),
+            "memmove" => (C3Builtin::Memmove, TypeId::VOID),
+            "abs" => (
+                C3Builtin::Abs,
+                targs.first().map(|a| a.ty).unwrap_or(TypeId::INT),
+            ),
+            "min" | "max" => {
+                let ty = if targs.len() >= 2 {
+                    self.common_arith_type(targs[0].ty, targs[1].ty)
+                } else {
+                    TypeId::INT
+                };
+                for a in &mut targs {
+                    *a = self.coerce_expr(a.clone(), ty);
+                }
+                (
+                    if name == "min" {
+                        C3Builtin::Min
+                    } else {
+                        C3Builtin::Max
+                    },
+                    ty,
+                )
+            }
+            "fshl" | "fshr" | "sat_add" | "sat_sub" | "sat_mul" | "sat_shl" => {
+                let ty = targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT);
+                for a in &mut targs {
+                    *a = self.coerce_expr(a.clone(), ty);
+                }
+                let k = match name {
+                    "fshl" => C3Builtin::Fshl,
+                    "fshr" => C3Builtin::Fshr,
+                    "sat_add" => C3Builtin::SatAdd,
+                    "sat_sub" => C3Builtin::SatSub,
+                    "sat_mul" => C3Builtin::SatMul,
+                    _ => C3Builtin::SatShl,
+                };
+                (k, ty)
+            }
+            "overflow_add" | "overflow_sub" | "overflow_mul" => {
+                let elem_ty = targs
+                    .get(2)
+                    .and_then(|p| self.types.ptr_elem(p.ty))
+                    .or_else(|| targs.first().map(|a| a.ty))
+                    .unwrap_or(TypeId::INT);
+                if let Some(a0) = targs.get_mut(0) {
+                    *a0 = self.coerce_expr(a0.clone(), elem_ty);
+                }
+                if let Some(a1) = targs.get_mut(1) {
+                    *a1 = self.coerce_expr(a1.clone(), elem_ty);
+                }
+                let k = match name {
+                    "overflow_add" => C3Builtin::OverflowAdd,
+                    "overflow_sub" => C3Builtin::OverflowSub,
+                    _ => C3Builtin::OverflowMul,
+                };
+                (k, TypeId::BOOL)
+            }
+            "sqrt" | "floor" | "ceil" | "trunc" | "round" | "roundeven" | "rint" | "nearbyint"
+            | "fma" | "fmuladd" | "copysign" | "mod" | "sin" | "cos" | "tan" | "asin" | "acos"
+            | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "exp2" | "exp10" | "log" | "log2"
+            | "log10" | "pow" => {
+                let ty = targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE);
+                for a in &mut targs {
+                    *a = self.coerce_expr(a.clone(), ty);
+                }
+                (elementwise_builtin_kind(name).unwrap(), ty)
+            }
+            "clz" | "ctz" | "popcount" | "bswap" | "bitreverse" => {
+                let ty = targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT);
+                (elementwise_builtin_kind(name).unwrap(), ty)
+            }
+            "atomic_load" => {
+                let elem = targs
+                    .first()
+                    .and_then(|a| self.types.ptr_elem(a.ty))
+                    .unwrap_or(TypeId::INT);
+                (C3Builtin::AtomicLoad, elem)
+            }
+            "atomic_store" => {
+                let elem = targs
+                    .first()
+                    .and_then(|a| self.types.ptr_elem(a.ty))
+                    .unwrap_or(TypeId::INT);
+                if let Some(a1) = targs.get_mut(1) {
+                    *a1 = self.coerce_expr(a1.clone(), elem);
+                }
+                (C3Builtin::AtomicStore, TypeId::VOID)
+            }
+            "atomic_fetch_add"
+            | "atomic_fetch_sub"
+            | "atomic_fetch_and"
+            | "atomic_fetch_or"
+            | "atomic_fetch_xor"
+            | "atomic_fetch_exchange" => {
+                let elem = targs
+                    .first()
+                    .and_then(|a| self.types.ptr_elem(a.ty))
+                    .unwrap_or(TypeId::INT);
+                if let Some(a1) = targs.get_mut(1) {
+                    *a1 = self.coerce_expr(a1.clone(), elem);
+                }
+                let k = match name {
+                    "atomic_fetch_add" => C3Builtin::AtomicFetchAdd,
+                    "atomic_fetch_sub" => C3Builtin::AtomicFetchSub,
+                    "atomic_fetch_and" => C3Builtin::AtomicFetchAnd,
+                    "atomic_fetch_or" => C3Builtin::AtomicFetchOr,
+                    "atomic_fetch_xor" => C3Builtin::AtomicFetchXor,
+                    _ => C3Builtin::AtomicFetchXchg,
+                };
+                (k, elem)
+            }
+            "compare_exchange" => {
+                let elem = targs
+                    .first()
+                    .and_then(|a| self.types.ptr_elem(a.ty))
+                    .unwrap_or(TypeId::INT);
+                if let Some(a1) = targs.get_mut(1) {
+                    *a1 = self.coerce_expr(a1.clone(), elem);
+                }
+                if let Some(a2) = targs.get_mut(2) {
+                    *a2 = self.coerce_expr(a2.clone(), elem);
+                }
+                (C3Builtin::AtomicCas, elem)
+            }
+            _ => {
+                self.err(span, format!("unsupported builtin `$${name}`"));
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: TypeId::INT,
+                    span,
+                };
+            }
+        };
+        TypedExpr {
+            kind: TypedExprKind::Builtin { kind, args: targs },
+            ty: ret_ty,
+            span,
+        }
+    }
+}
+
+fn elementwise_builtin_kind(name: &str) -> Option<C3Builtin> {
+    Some(match name {
+        "abs" => C3Builtin::Abs,
+        "min" => C3Builtin::Min,
+        "max" => C3Builtin::Max,
+        "sqrt" => C3Builtin::Sqrt,
+        "floor" => C3Builtin::Floor,
+        "ceil" => C3Builtin::Ceil,
+        "trunc" => C3Builtin::Trunc,
+        "round" => C3Builtin::Round,
+        "roundeven" => C3Builtin::Roundeven,
+        "rint" | "nearbyint" => C3Builtin::Rint,
+        "fma" | "fmuladd" => C3Builtin::Fma,
+        "copysign" => C3Builtin::Copysign,
+        "mod" => C3Builtin::Mod,
+        "sin" => C3Builtin::Sin,
+        "cos" => C3Builtin::Cos,
+        "tan" => C3Builtin::Tan,
+        "asin" => C3Builtin::Asin,
+        "acos" => C3Builtin::Acos,
+        "atan" => C3Builtin::Atan,
+        "sinh" => C3Builtin::Sinh,
+        "cosh" => C3Builtin::Cosh,
+        "tanh" => C3Builtin::Tanh,
+        "exp" => C3Builtin::Exp,
+        "exp2" => C3Builtin::Exp2,
+        "exp10" => C3Builtin::Exp10,
+        "log" => C3Builtin::Log,
+        "log2" => C3Builtin::Log2,
+        "log10" => C3Builtin::Log10,
+        "pow" => C3Builtin::Pow,
+        "clz" => C3Builtin::Clz,
+        "ctz" => C3Builtin::Ctz,
+        "popcount" => C3Builtin::Popcount,
+        "bswap" => C3Builtin::Bswap,
+        "bitreverse" => C3Builtin::Bitreverse,
+        "fshl" => C3Builtin::Fshl,
+        "fshr" => C3Builtin::Fshr,
+        "sat_add" => C3Builtin::SatAdd,
+        "sat_sub" => C3Builtin::SatSub,
+        "sat_mul" => C3Builtin::SatMul,
+        "sat_shl" => C3Builtin::SatShl,
+        _ => return None,
+    })
+}
+
+fn eval_const_minmax(is_min: bool, a: ConstVal, b: ConstVal) -> Option<ConstVal> {
+    match (a, b) {
+        (ConstVal::Int(x), ConstVal::Int(y)) => {
+            Some(ConstVal::Int(if is_min { x.min(y) } else { x.max(y) }))
+        }
+        (ConstVal::Uint(x), ConstVal::Uint(y)) => {
+            Some(ConstVal::Uint(if is_min { x.min(y) } else { x.max(y) }))
+        }
+        (ConstVal::Float(x), ConstVal::Float(y)) => {
+            Some(ConstVal::Float(if is_min { x.min(y) } else { x.max(y) }))
+        }
+        _ => None,
+    }
+}
+
+fn to_pascal_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut cap = true;
+    for ch in s.chars() {
+        if ch == '_' || ch == '-' || ch == ' ' {
+            cap = true;
+        } else if cap {
+            out.push(ch.to_ascii_uppercase());
+            cap = false;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+        }
+    }
+    out
+}
+
+fn to_snake_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for (i, ch) in s.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == '-' || ch == ' ' {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
+    let mut out = String::new();
+    let bytes = fmt.as_bytes();
+    let mut i = 0usize;
+    let mut ai = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            i += 1;
+            if bytes[i] == b'%' {
+                out.push('%');
+                i += 1;
+                continue;
+            }
+            while i < bytes.len()
+                && matches!(bytes[i], b'-' | b'+' | b' ' | b'#' | b'0'..=b'9' | b'.')
+            {
+                i += 1;
+            }
+            let spec = if i < bytes.len() {
+                let c = bytes[i];
+                i += 1;
+                c
+            } else {
+                b's'
+            };
+            if let Some(v) = vals.get(ai) {
+                ai += 1;
+                match (spec, v) {
+                    (b'x', ConstVal::Int(n)) => out.push_str(&format!("{n:x}")),
+                    (b'X', ConstVal::Int(n)) => out.push_str(&format!("{n:X}")),
+                    (b'x', ConstVal::Uint(n)) => out.push_str(&format!("{n:x}")),
+                    (b'X', ConstVal::Uint(n)) => out.push_str(&format!("{n:X}")),
+                    (_, ConstVal::Int(n)) => out.push_str(&format!("{n}")),
+                    (_, ConstVal::Uint(n)) => out.push_str(&format!("{n}")),
+                    (_, ConstVal::Float(f)) => out.push_str(&format!("{f}")),
+                    (_, ConstVal::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+                    (_, ConstVal::String(b)) | (_, ConstVal::Bytes(b)) => {
+                        out.push_str(&String::from_utf8_lossy(b));
+                    }
+                    (_, ConstVal::Null) => out.push_str("null"),
+                    (_, ConstVal::Fault(f)) => out.push_str(&format!("fault({f})")),
+                    (_, ConstVal::Typeid(t)) => out.push_str(&format!("typeid({t:#x})")),
+                }
+            }
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}

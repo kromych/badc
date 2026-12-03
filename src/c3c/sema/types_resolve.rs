@@ -173,7 +173,7 @@ impl Analyzer {
         }
     }
 
-    fn find_type_by_stable_id(&self, raw_id: u64) -> Option<TypeId> {
+    pub(crate) fn find_type_by_stable_id(&self, raw_id: u64) -> Option<TypeId> {
         for idx in 0..self.types.len() {
             let tid = TypeId(idx as u32);
             if self.types.stable_typeid(tid) == raw_id {

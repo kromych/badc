@@ -153,6 +153,16 @@ impl Analyzer {
                 if let Some(fid) = self.lookup_fault_in_scope(name) {
                     return Some(ConstVal::Fault(fid.0));
                 }
+                if let Some(&tid) = self
+                    .ct_type_env
+                    .get(name)
+                    .or_else(|| self.generic_type_env.get(name))
+                {
+                    return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                }
+                if let Some(tid) = self.lookup_type_in_scope(name) {
+                    return Some(ConstVal::Typeid(self.types.stable_typeid(tid)));
+                }
                 None
             }
             ExprKind::Path { segments, .. } => {
@@ -279,6 +289,7 @@ impl Analyzer {
                 let v = self.eval_const_expr(sub)?;
                 self.cast_const_val(v, target)
             }
+            ExprKind::BuiltinCall { name, args } => self.eval_builtin_const(name, args, expr.span),
             ExprKind::Call { callee, args, .. } => {
                 if let ExprKind::Ident(ref name) = callee.kind
                     && name == "bitcast"
@@ -297,10 +308,222 @@ impl Analyzer {
                 {
                     return Some(ConstVal::Int(v.value));
                 }
+                if self.macro_depth < 32
+                    && let Some((mmod, mdecl)) = self.resolve_macro_callee(callee, expr.span)
+                {
+                    return self.eval_ct_macro_call(&mmod, &mdecl, args);
+                }
                 None
             }
             _ => None,
         }
+    }
+
+    fn eval_ct_macro_call(
+        &mut self,
+        mmod: &str,
+        mdecl: &crate::c3c::ast::MacroDecl,
+        args: &[crate::c3c::ast::CallArg],
+    ) -> Option<ConstVal> {
+        use crate::c3c::ast::{FnBody, MacroParamKind};
+        let mut new_vars = Vec::new();
+        let mut new_types = Vec::new();
+        let mut arg_i = 0usize;
+        for mp in &mdecl.params {
+            match mp.kind {
+                MacroParamKind::CtType => {
+                    let a = args.get(arg_i)?;
+                    arg_i += 1;
+                    let tid = self.resolve_type_or_expr_type(&a.value);
+                    new_types.push((mp.name.clone(), tid));
+                }
+                MacroParamKind::CtValue | MacroParamKind::Normal | MacroParamKind::Expr => {
+                    let val = if let Some(a) = args.get(arg_i) {
+                        arg_i += 1;
+                        self.eval_const_expr(&a.value)?
+                    } else {
+                        let def = mp.default.as_ref()?;
+                        self.eval_const_expr(def)?
+                    };
+                    new_vars.push((mp.name.clone(), val));
+                }
+                MacroParamKind::Ref => return None,
+            }
+        }
+        let saved_mod = core::mem::replace(&mut self.cur_mod, String::from(mmod));
+        let saved_vars = self.ct_var_env.clone();
+        let saved_types = self.ct_type_env.clone();
+        self.macro_depth += 1;
+        for (k, v) in new_vars {
+            self.ct_var_env.insert(k, v);
+        }
+        for (k, t) in new_types {
+            self.ct_type_env.insert(k, t);
+        }
+        let pushed_va = if mdecl.is_variadic || arg_i < args.len() {
+            let va_exprs: Vec<Expr> = args[arg_i..].iter().map(|a| a.value.clone()).collect();
+            self.macro_va_frames.push((va_exprs, self.scopes.len()));
+            true
+        } else {
+            false
+        };
+        let res = match &mdecl.body {
+            FnBody::Expr(e) => self.eval_const_expr(e),
+            FnBody::Block(stmts, _) => self.eval_ct_stmts(stmts),
+        };
+        if pushed_va {
+            self.macro_va_frames.pop();
+        }
+        self.macro_depth -= 1;
+        self.ct_var_env = saved_vars;
+        self.ct_type_env = saved_types;
+        self.cur_mod = saved_mod;
+        res
+    }
+
+    fn eval_ct_stmts(&mut self, stmts: &[crate::c3c::ast::Stmt]) -> Option<ConstVal> {
+        use crate::c3c::ast::StmtKind;
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Return(Some(e)) => return self.eval_const_expr(e),
+                StmtKind::Block(inner) => {
+                    if let Some(v) = self.eval_ct_stmts(inner) {
+                        return Some(v);
+                    }
+                }
+                StmtKind::VarDecl(vd) => {
+                    if let Some(ref init) = vd.init
+                        && let Some(cv) = self.eval_const_expr(init)
+                    {
+                        self.ct_var_env.insert(vd.name.clone(), cv);
+                    }
+                }
+                StmtKind::CtIf {
+                    cond,
+                    then_stmts,
+                    else_stmts,
+                } => {
+                    let take_then = self
+                        .eval_const_expr(cond)
+                        .is_some_and(|v| super::const_is_truthy(&v));
+                    let branch = if take_then {
+                        then_stmts.as_slice()
+                    } else {
+                        else_stmts.as_slice()
+                    };
+                    if let Some(v) = self.eval_ct_stmts(branch) {
+                        return Some(v);
+                    }
+                }
+                StmtKind::CtSwitch {
+                    expr,
+                    cases,
+                    default,
+                } => {
+                    let mut chosen: Option<&[crate::c3c::ast::Stmt]> = None;
+                    if let Some(scrut) = expr {
+                        if let Some(sv) = self.eval_const_expr(scrut) {
+                            for (pats, body) in cases {
+                                if pats.iter().any(|p| {
+                                    self.eval_const_expr(p)
+                                        .is_some_and(|pv| super::const_val_eq(&pv, &sv))
+                                }) {
+                                    chosen = Some(body);
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        for (pats, body) in cases {
+                            if pats.iter().any(|p| {
+                                self.eval_const_expr(p)
+                                    .is_some_and(|v| super::const_is_truthy(&v))
+                            }) {
+                                chosen = Some(body);
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(v) = self.eval_ct_stmts(chosen.unwrap_or(default.as_slice())) {
+                        return Some(v);
+                    }
+                }
+                StmtKind::CtFor {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    if let Some(init_s) = init {
+                        match &init_s.kind {
+                            StmtKind::VarDecl(vd) => {
+                                if let Some(ref ie) = vd.init
+                                    && let Some(cv) = self.eval_const_expr(ie)
+                                {
+                                    self.ct_var_env.insert(vd.name.clone(), cv);
+                                }
+                            }
+                            StmtKind::Expr(e) => self.exec_ct_step(e),
+                            _ => {}
+                        }
+                    }
+                    for _ in 0..1024 {
+                        if let Some(c) = cond
+                            && !self
+                                .eval_const_expr(c)
+                                .is_some_and(|v| super::const_is_truthy(&v))
+                        {
+                            break;
+                        }
+                        if let Some(v) = self.eval_ct_stmts(body) {
+                            return Some(v);
+                        }
+                        if let Some(st) = step {
+                            self.exec_ct_step(st);
+                        }
+                    }
+                }
+                StmtKind::CtForeach {
+                    idx_var,
+                    val_var,
+                    iterable,
+                    body,
+                } => {
+                    let items = self.eval_ct_iterable(iterable);
+                    for (i, item) in items.into_iter().enumerate() {
+                        if let Some(iv) = idx_var {
+                            self.ct_var_env.insert(iv.clone(), ConstVal::Int(i as i128));
+                        }
+                        self.ct_var_env.insert(val_var.clone(), item);
+                        if let Some(v) = self.eval_ct_stmts(body) {
+                            return Some(v);
+                        }
+                    }
+                }
+                StmtKind::If {
+                    cond,
+                    then_br,
+                    else_br,
+                    ..
+                } => {
+                    if let crate::c3c::ast::IfCond::Expr(ce) = cond
+                        && let Some(cv) = self.eval_const_expr(ce)
+                    {
+                        if super::const_is_truthy(&cv) {
+                            if let Some(v) = self.eval_ct_stmts(core::slice::from_ref(then_br)) {
+                                return Some(v);
+                            }
+                        } else if let Some(eb) = else_br
+                            && let Some(v) = self.eval_ct_stmts(core::slice::from_ref(eb))
+                        {
+                            return Some(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn eval_const_bitcast(&self, val: ConstVal, target: TypeId) -> Option<ConstVal> {

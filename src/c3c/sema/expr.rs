@@ -4485,128 +4485,6 @@ impl Analyzer {
         }
     }
 
-    fn check_builtin(&mut self, name: &str, args: &[Expr], span: Span) -> TypedExpr {
-        let mut targs: Vec<TypedExpr> = args.iter().map(|a| self.check_expr(a, None)).collect();
-        let (kind, ret_ty) = match name {
-            "trap" | "unreachable" => (C3Builtin::Trap, TypeId::VOID),
-            "memcpy" | "memcpy_inline" => (C3Builtin::Memcpy, TypeId::VOID),
-            "memset" | "memset_inline" => (C3Builtin::Memset, TypeId::VOID),
-            "memmove" => (C3Builtin::Memmove, TypeId::VOID),
-            "abs" => (
-                C3Builtin::Abs,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::INT),
-            ),
-            "min" => {
-                let ty = if targs.len() >= 2 {
-                    self.common_arith_type(targs[0].ty, targs[1].ty)
-                } else {
-                    TypeId::INT
-                };
-                for a in &mut targs {
-                    *a = self.coerce_expr(a.clone(), ty);
-                }
-                (C3Builtin::Min, ty)
-            }
-            "max" => {
-                let ty = if targs.len() >= 2 {
-                    self.common_arith_type(targs[0].ty, targs[1].ty)
-                } else {
-                    TypeId::INT
-                };
-                for a in &mut targs {
-                    *a = self.coerce_expr(a.clone(), ty);
-                }
-                (C3Builtin::Max, ty)
-            }
-            "sqrt" => (
-                C3Builtin::Sqrt,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "floor" => (
-                C3Builtin::Floor,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "ceil" => (
-                C3Builtin::Ceil,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "trunc" => (
-                C3Builtin::Trunc,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "round" | "nearbyint" => (
-                C3Builtin::Round,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "fma" => (
-                C3Builtin::Fma,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::DOUBLE),
-            ),
-            "clz" => (
-                C3Builtin::Clz,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT),
-            ),
-            "ctz" => (
-                C3Builtin::Ctz,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT),
-            ),
-            "popcount" => (
-                C3Builtin::Popcount,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT),
-            ),
-            "bswap" => (
-                C3Builtin::Bswap,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT),
-            ),
-            "bitreverse" => (
-                C3Builtin::Bitreverse,
-                targs.first().map(|a| a.ty).unwrap_or(TypeId::UINT),
-            ),
-            "atomic_load" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
-                (C3Builtin::AtomicLoad, elem)
-            }
-            "atomic_store" => (C3Builtin::AtomicStore, TypeId::VOID),
-            "atomic_fetch_add" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
-                (C3Builtin::AtomicFetchAdd, elem)
-            }
-            "atomic_fetch_sub" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
-                (C3Builtin::AtomicFetchSub, elem)
-            }
-            "compare_exchange" => {
-                let elem = targs
-                    .first()
-                    .and_then(|a| self.types.ptr_elem(a.ty))
-                    .unwrap_or(TypeId::INT);
-                (C3Builtin::AtomicCas, elem)
-            }
-            _ => {
-                self.err(span, format!("unsupported builtin `$${name}`"));
-                return TypedExpr {
-                    kind: TypedExprKind::Const(ConstVal::Int(0)),
-                    ty: TypeId::INT,
-                    span,
-                };
-            }
-        };
-        TypedExpr {
-            kind: TypedExprKind::Builtin { kind, args: targs },
-            ty: ret_ty,
-            span,
-        }
-    }
-
     pub(crate) fn find_operator(&self, ty: TypeId, kind: OperatorKind) -> Option<FnId> {
         self.find_operator_matching(ty, kind, None, false)
     }
@@ -4930,7 +4808,11 @@ impl Analyzer {
         None
     }
 
-    fn resolve_macro_callee(&mut self, callee: &Expr, span: Span) -> Option<(String, MacroDecl)> {
+    pub(crate) fn resolve_macro_callee(
+        &mut self,
+        callee: &Expr,
+        span: Span,
+    ) -> Option<(String, MacroDecl)> {
         match &callee.kind {
             ExprKind::Ident(name) => {
                 if let Some(m) = self.modules.get(&self.cur_mod) {

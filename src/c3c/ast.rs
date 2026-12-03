@@ -259,6 +259,7 @@ pub enum AliasTarget {
         then_ty: TypeExpr,
         else_ty: TypeExpr,
     },
+    ConstType(Expr),
 }
 
 #[derive(Debug, Clone)]

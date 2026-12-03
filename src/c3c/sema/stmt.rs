@@ -55,6 +55,7 @@ impl Analyzer {
     pub(crate) fn check_fn_body(&mut self, mname: &str, fid: FnId, decl: &FnDecl) {
         self.cur_mod = String::from(mname);
         let sig = self.fn_sigs[fid.0 as usize].clone();
+        self.cur_fn_name = decl.name.clone();
         self.cur_fn_ret = sig.ret;
         self.cur_fn_ensures = decl
             .contracts

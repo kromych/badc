@@ -999,7 +999,7 @@ impl Parser {
                         else_ty,
                     }
                 } else {
-                    AliasTarget::Path { path, generic_args }
+                    AliasTarget::ConstType(cond)
                 }
             }
         };
@@ -1209,12 +1209,10 @@ impl Parser {
 
     fn parse_ct_switch_top(&mut self) -> TopDecl {
         let start = self.expect(&TokenKind::CtSwitch, "`$switch`");
-        let expr = if self.eat(&TokenKind::LParen) {
-            let e = self.parse_expr();
-            self.expect(&TokenKind::RParen, "`)`");
-            Some(e)
-        } else {
+        let expr = if *self.peek_kind() == TokenKind::Colon {
             None
+        } else {
+            Some(self.parse_expr())
         };
         self.eat(&TokenKind::Colon);
         let mut cases = Vec::new();

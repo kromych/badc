@@ -1,5 +1,6 @@
 //! Multi-module semantic analysis, generic instantiation, and macro expansion for C3.
 
+mod builtins;
 mod eval;
 mod expr;
 mod stmt;
@@ -186,6 +187,7 @@ pub fn analyze_units_with_config(
 }
 
 pub(crate) struct Analyzer {
+    pub(crate) target: Target,
     pub(crate) types: TypeTable,
     pub(crate) modules: BTreeMap<String, ModuleScope>,
     pub(crate) generic_templates: BTreeMap<String, GenericModuleTemplate>,
@@ -232,6 +234,7 @@ pub(crate) struct Analyzer {
     pub(crate) cur_mod: String,
     pub(crate) cur_unit_idx: usize,
     /// Function-local checking state.
+    pub(crate) cur_fn_name: String,
     pub(crate) cur_fn_ret: TypeId,
     pub(crate) cur_fn_ensures: Vec<ContractClause>,
     pub(crate) cur_locals: Vec<LocalInfo>,
@@ -285,6 +288,7 @@ pub(crate) struct LoopTarget {
 impl Analyzer {
     fn new(target: Target, cfg: &SemaConfig) -> Self {
         let mut a = Self {
+            target,
             types: TypeTable::new(target),
             modules: BTreeMap::new(),
             generic_templates: BTreeMap::new(),
@@ -328,6 +332,7 @@ impl Analyzer {
             unit_external_only: Vec::new(),
             cur_mod: String::new(),
             cur_unit_idx: 0,
+            cur_fn_name: String::new(),
             cur_fn_ret: TypeId::VOID,
             cur_fn_ensures: Vec::new(),
             cur_locals: Vec::new(),
@@ -1014,6 +1019,26 @@ impl Analyzer {
                         &else_ty
                     };
                     let tid = self.resolve_type(chosen);
+                    if is_builtin {
+                        self.modules
+                            .get_mut("__prelude__")
+                            .unwrap()
+                            .types
+                            .insert(al.name.clone(), tid);
+                    }
+                    self.modules
+                        .get_mut(&mname)
+                        .unwrap()
+                        .types
+                        .insert(al.name, tid);
+                }
+                super::ast::AliasTarget::ConstType(expr) => {
+                    let tid = match self.eval_const_expr(&expr) {
+                        Some(ConstVal::Typeid(raw)) => {
+                            self.find_type_by_stable_id(raw).unwrap_or(TypeId::INT)
+                        }
+                        _ => TypeId::INT,
+                    };
                     if is_builtin {
                         self.modules
                             .get_mut("__prelude__")

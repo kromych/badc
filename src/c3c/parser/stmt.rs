@@ -1315,12 +1315,10 @@ impl Parser {
 
     fn parse_ct_switch_stmt(&mut self, start: Span) -> Stmt {
         self.bump(); // `$switch`
-        let expr = if self.eat(&TokenKind::LParen) {
-            let e = self.parse_expr();
-            self.expect(&TokenKind::RParen, "`)`");
-            Some(e)
-        } else {
+        let expr = if *self.peek_kind() == TokenKind::Colon {
             None
+        } else {
+            Some(self.parse_expr())
         };
         self.eat(&TokenKind::Colon);
         let mut cases = Vec::new();

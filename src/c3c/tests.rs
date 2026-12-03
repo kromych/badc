@@ -2464,3 +2464,152 @@ fn item_level_generics_multi_section_and_generic_aliases() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+fn canonical_double_dollar_builtins_constants_and_ct_macros() {
+    let src = r#"
+    module builtin_test;
+
+    macro typeid signed_int_from_bits(sz $bits) @const {
+        $switch $bits:
+            $case 64: return long;
+            $case 32: return int;
+            $case 16: return short;
+            $default: return ichar;
+        $endswitch
+    }
+    alias CInt32 = signed_int_from_bits($$C_INT_SIZE);
+    alias CShort16 = signed_int_from_bits($$C_SHORT_SIZE);
+
+    const String UP = $$str_upper("hello");
+    const String LO = $$str_lower("WORLD");
+    const String PASCAL = $$str_pascalcase("foo_bar_baz");
+    const String SNAKE = $$str_snakecase("FooBar");
+    const String REPL = $$str_replace("a-b-c", "-", ":");
+    const isz FOUND = $$str_find("abcdef", "cd");
+    const isz NOTFOUND = $$str_find("abcdef", "zz");
+    const String FMT = $$sprintf("x=%d,hex=%x,s=%s", 42, 255, "ok");
+
+    fn int main() {
+        // CT constants & type-returning CT macro alias
+        if (CInt32::size != 4 || CShort16::size != 2) return 1;
+        if ($$OS_TYPE <= 0 || $$ARCH_TYPE <= 0 || $$REGISTER_SIZE != 64) return 2;
+        if ($$MAX_VECTOR_SIZE < 64 || $$MODULE != "builtin_test" || $$FUNC != "main") return 3;
+
+        // CT string & wide-string builtins
+        if (UP != "HELLO" || LO != "world") return 4;
+        if (PASCAL != "FooBarBaz" || SNAKE != "foo_bar" || REPL != "a:b:c") return 5;
+        if (FOUND != 2 || NOTFOUND != -1 || FMT != "x=42,hex=ff,s=ok") return 6;
+        ushort[2] w16 = $$wstr16("AB");
+        uint[2] w32 = $$wstr32("AB");
+        if (w16[0] != 65 || w16[1] != 66 || w32[0] != 65 || w32[1] != 66) return 7;
+        double r = $$rnd();
+        if (r < 0.0 || r >= 1.0) return 8;
+
+        // Funnel shift (rotl / rotr via fshl / fshr)
+        uint x = 0x1234_5678;
+        if ($$fshl(x, x, (uint)8) != 0x3456_7812) return 9;
+        if ($$fshr(x, x, (uint)8) != 0x7812_3456) return 10;
+
+        // Saturating arithmetic (unsigned & signed)
+        char u8_max = $$sat_add((char)200, (char)100);
+        char u8_min = $$sat_sub((char)10, (char)50);
+        if (u8_max != 255 || u8_min != 0) return 11;
+        int s32_max = $$sat_add(2_000_000_000, 2_000_000_000);
+        int s32_min = $$sat_sub(-2_000_000_000, 2_000_000_000);
+        if (s32_max != int::max || s32_min != int::min) return 12;
+
+        // Overflow arithmetic
+        int ov_out = 0;
+        bool ov1 = $$overflow_add(int::max, 1, &ov_out);
+        bool ov2 = $$overflow_add(10, 20, &ov_out);
+        if (!ov1 || ov2 || ov_out != 30) return 13;
+
+        // Vector builtins: veccomp, select, reverse, swizzle, swizzle2, reduce_*, mask<->int, elementwise abs/fshl
+        int[<4>] va = { -1, 2, -3, 4 };
+        int[<4>] vb = { 1, 1, 5, 4 };
+        bool[<4>] lt = $$veccomplt(va, vb); // { true, false, true, false } -> bits 0b0101 = 5
+        char m = $$mask_to_int(lt);
+        if (m != 5) return 14;
+        bool[<4>] m2 = $$int_to_mask(m, 4);
+        int[<4>] sel = $$select(m2, va, vb); // { -1, 1, -3, 4 }
+        if (sel[0] != -1 || sel[1] != 1 || sel[2] != -3 || sel[3] != 4) return 15;
+        int[<4>] rev = $$reverse(va);
+        if (rev[0] != 4 || rev[3] != -1) return 16;
+        int[<4>] sw = $$swizzle(va, 3, 2, 1, 0);
+        int[<4>] sw2 = $$swizzle2(va, vb, 0, 5, 2, 7);
+        if (sw[0] != 4 || sw2[0] != -1 || sw2[1] != 1 || sw2[3] != 4) return 17;
+        int[<4>] absv = $$abs(va); // { 1, 2, 3, 4 }
+        if ($$reduce_add(absv) != 10 || $$reduce_mul(absv) != 24 || $$reduce_min(va) != -3 || $$reduce_max(va) != 4) return 18;
+        float[<2>] fv = { 1.5f, 2.5f };
+        if ($$reduce_fadd(fv, 1.0f) != 5.0f) return 19;
+
+        // Column-major 2x2 matrix multiply: I * M == M
+        int[<4>] id2 = { 1, 0, 0, 1 };
+        int[<4>] m2x2 = { 2, 3, 4, 5 };
+        int[<4>] prod = $$matrix_mul(id2, m2x2, 2, 2, 2);
+        if (prod[0] != 2 || prod[1] != 3 || prod[2] != 4 || prod[3] != 5) return 20;
+
+        // Atomics (4-arg canonical load/store, fetch_or/and/xor/xchg/max/min/inc_wrap/dec_wrap, fence)
+        int at = 10;
+        $$atomic_store(&at, 12, false, 5, 4);
+        if ($$atomic_load(&at, false, 5, 4) != 12) return 21;
+        if ($$atomic_fetch_or(&at, 3) != 12 || at != 15) return 22;
+        if ($$atomic_fetch_and(&at, 6) != 15 || at != 6) return 23;
+        if ($$atomic_fetch_xor(&at, 5) != 6 || at != 3) return 24;
+        if ($$atomic_fetch_max(&at, 9) != 3 || at != 9) return 25;
+        if ($$atomic_fetch_min(&at, 4) != 9 || at != 4) return 26;
+        if ($$atomic_fetch_inc_wrap(&at, 4) != 4 || at != 0) return 27;
+        if ($$atomic_fetch_dec_wrap(&at, 7) != 0 || at != 7) return 28;
+        if ($$atomic_fetch_exchange(&at, 99) != 7 || at != 99) return 29;
+        $$fence(5);
+
+        // any_make, expect, volatile/unaligned load/store, math builtins
+        any a = $$any_make(&at, int.typeid);
+        if (a.type != int || *(int*)a.ptr != 99) return 30;
+        if (!$$expect(true, true)) return 31;
+        $$volatile_store(&at, 77);
+        if ($$volatile_load(&at) != 77) return 32;
+        if ($$copysign(3.0, -1.0) != -3.0 || $$copysign(-3.0f, 1.0f) != 3.0f) return 33;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+
+    #[cfg(all(feature = "std", feature = "optimizer"))]
+    {
+        let libm_src = r#"
+        module libm_test;
+        fn int main() {
+            if ($$mod(7.5, 2.0) != 1.5) return 1;
+            double e10 = $$exp10(2.0);
+            if (e10 < 99.9 || e10 > 100.1) return 2;
+            if ($$cos(0.0) != 1.0 || $$sin(0.0) != 0.0) return 3;
+            if ($$log2(8.0) != 3.0 || $$exp2(4.0) != 16.0) return 4;
+            if ($$pow(3.0, 4.0) != 81.0 || $$pow_int(2.0, 5) != 32.0) return 5;
+            return 42;
+        }
+        "#;
+        let prog = compile_source(libm_src).expect("libm compile ok");
+        let mut ignore_diag = |_: &crate::diag::Diagnostic| {};
+        let o0 = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new().with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .expect("JIT -O0 ok");
+        let opt = crate::jit_run_with_options(
+            &prog,
+            &[String::from("test")],
+            crate::NativeOptions::new()
+                .with_optimize()
+                .with_verify_ssa(),
+            &mut ignore_diag,
+        )
+        .expect("JIT -O ok");
+        assert_eq!(o0, 42);
+        assert_eq!(opt, 42);
+    }
+}

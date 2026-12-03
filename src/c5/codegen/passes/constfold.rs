@@ -88,6 +88,18 @@ pub(crate) fn run_one(func: &mut FunctionSsa) {
 /// but in the sign of a zero, which a comparison does not see, and the
 /// truncation takes no integer round trip.
 fn compared_truncations(func: &mut FunctionSsa) {
+    let to_fp = |i: &Inst| {
+        matches!(
+            i,
+            Inst::FpCast {
+                kind: FpCastKind::IntToFp,
+                ..
+            }
+        )
+    };
+    if !func.insts.iter().any(to_fp) {
+        return;
+    }
     let n = func.insts.len();
     let (mut read, mut compared) = (vec![false; n], vec![true; n]);
     for inst in &func.insts {

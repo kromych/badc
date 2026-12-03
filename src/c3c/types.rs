@@ -36,6 +36,8 @@ impl TypeId {
     pub const VOID_PTR: TypeId = TypeId(21); // void*
     pub const CHAR_PTR: TypeId = TypeId(22); // char* (ZString)
     pub const STRING: TypeId = TypeId(23); // char[] (String)
+    pub const FLOAT16: TypeId = TypeId(24); // IEEE-754 binary16 (2 bytes)
+    pub const BFLOAT: TypeId = TypeId(25); // bfloat16 (2 bytes)
 
     pub fn index(self) -> usize {
         self.0 as usize
@@ -136,6 +138,7 @@ pub enum TypeKind {
     },
     Float {
         bits: u8,
+        bfloat: bool,
     },
     Fault,
     Typeid,
@@ -312,8 +315,22 @@ impl TypeTable {
             8,
             8,
         ); // 15 UPTR
-        t.push_raw(TypeKind::Float { bits: 32 }, 4, 4); // 16 FLOAT
-        t.push_raw(TypeKind::Float { bits: 64 }, 8, 8); // 17 DOUBLE
+        t.push_raw(
+            TypeKind::Float {
+                bits: 32,
+                bfloat: false,
+            },
+            4,
+            4,
+        ); // 16 FLOAT
+        t.push_raw(
+            TypeKind::Float {
+                bits: 64,
+                bfloat: false,
+            },
+            8,
+            8,
+        ); // 17 DOUBLE
         t.push_raw(TypeKind::Fault, 8, 8); // 18 FAULT
         t.push_raw(TypeKind::Typeid, 8, 8); // 19 TYPEID
         t.push_raw(TypeKind::Any, 16, 8); // 20 ANY
@@ -323,9 +340,27 @@ impl TypeTable {
         t.ptr_cache.insert(TypeId::CHAR, cp);
         let st = t.push_raw(TypeKind::Slice(TypeId::CHAR), 16, 8); // 23 STRING
         t.slice_cache.insert(TypeId::CHAR, st);
+        let f16 = t.push_raw(
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            },
+            2,
+            2,
+        ); // 24 FLOAT16
+        let bf16 = t.push_raw(
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            },
+            2,
+            2,
+        ); // 25 BFLOAT
         debug_assert_eq!(vp, TypeId::VOID_PTR);
         debug_assert_eq!(cp, TypeId::CHAR_PTR);
         debug_assert_eq!(st, TypeId::STRING);
+        debug_assert_eq!(f16, TypeId::FLOAT16);
+        debug_assert_eq!(bf16, TypeId::BFLOAT);
         t
     }
 
@@ -864,9 +899,30 @@ impl TypeTable {
 
     pub fn float_bits(&self, id: TypeId) -> Option<u8> {
         match self.get(self.underlying_repr(id)).kind {
-            TypeKind::Float { bits } => Some(bits),
+            TypeKind::Float { bits, .. } => Some(bits),
             _ => None,
         }
+    }
+
+    pub fn float_kind(&self, id: TypeId) -> Option<super::float16::FloatKind> {
+        use super::float16::FloatKind;
+        match self.get(self.underlying_repr(id)).kind {
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => Some(FloatKind::F16),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => Some(FloatKind::Bf16),
+            TypeKind::Float { bits: 32, .. } => Some(FloatKind::F32),
+            TypeKind::Float { bits: 64, .. } => Some(FloatKind::F64),
+            _ => None,
+        }
+    }
+
+    pub fn is_half_float(&self, id: TypeId) -> bool {
+        self.float_kind(id).is_some_and(|k| k.is_half())
     }
 
     pub fn is_bool(&self, id: TypeId) -> bool {
@@ -1046,9 +1102,17 @@ impl TypeTable {
                 signed: false,
             } => String::from("uint128"),
             TypeKind::Int { bits, signed } => format!("{}{bits}", if *signed { "i" } else { "u" }),
-            TypeKind::Float { bits: 32 } => String::from("float"),
-            TypeKind::Float { bits: 64 } => String::from("double"),
-            TypeKind::Float { bits } => format!("f{bits}"),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => String::from("float16"),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => String::from("bfloat"),
+            TypeKind::Float { bits: 32, .. } => String::from("float"),
+            TypeKind::Float { bits: 64, .. } => String::from("double"),
+            TypeKind::Float { bits, .. } => format!("f{bits}"),
             TypeKind::Fault => String::from("fault"),
             TypeKind::Typeid => String::from("typeid"),
             TypeKind::Any => String::from("any"),

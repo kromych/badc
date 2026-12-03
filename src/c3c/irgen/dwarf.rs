@@ -378,8 +378,9 @@ fn scalar_tag_for(types: &TypeTable, tid: TypeId) -> i64 {
             };
             if signed { base } else { base | UNSIGNED_BIT }
         }
-        TypeKind::Float { bits: 32 } => Ty::Float as i64,
-        TypeKind::Float { bits: 64 } => Ty::Double as i64,
+        TypeKind::Float { bits: 16, .. } => (Ty::Short as i64) | UNSIGNED_BIT,
+        TypeKind::Float { bits: 32, .. } => Ty::Float as i64,
+        TypeKind::Float { bits: 64, .. } => Ty::Double as i64,
         TypeKind::Fault | TypeKind::Typeid => (Ty::LongLong as i64) | UNSIGNED_BIT,
         TypeKind::Optional(_) => (Ty::LongLong as i64) | UNSIGNED_BIT,
         _ => Ty::LongLong as i64,

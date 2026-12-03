@@ -52,14 +52,6 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.fp_cast(FpCastKind::BitsFp, raw)
     }
 
-    fn emit_u128_pair_to_f64(&mut self, lo: ValueId, hi: ValueId) -> ValueId {
-        let hi_d = self.b.fp_cast(FpCastKind::UIntToFp, hi);
-        let lo_d = self.b.fp_cast(FpCastKind::UIntToFp, lo);
-        let two64 = self.emit_f64_const(TWO64_BITS);
-        let scaled = self.b.binop(BinOp::Fmul, hi_d, two64);
-        self.b.binop(BinOp::Fadd, scaled, lo_d)
-    }
-
     pub(crate) fn emit_cast_from_i128_to_fp(
         &mut self,
         sub: &TypedExpr,
@@ -68,36 +60,39 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     ) -> ValueId {
         let (lo, hi) = self.load_i128(sub);
         let unsigned = self.m.typed.types.int_info(from).is_some_and(|(_, s)| !s);
-        let d = if unsigned {
-            self.emit_u128_pair_to_f64(lo, hi)
-        } else {
-            let slot = self.b.alloc_synthetic_local();
-            let is_neg = self.b.binop_imm(BinOp::Lt, hi, 0);
-            let neg_bb = self.b.new_block();
-            let pos_bb = self.b.new_block();
-            let done_bb = self.b.new_block();
-            self.b.branch_nonzero(is_neg, neg_bb, pos_bb);
-
-            self.b.switch_to(neg_bb);
-            let (nlo, nhi) = self.emit_i128_neg_pair(lo, hi);
-            let mag = self.emit_u128_pair_to_f64(nlo, nhi);
-            let neg_d = self.b.fneg(mag);
-            self.b.store_local(slot, neg_d, StoreKind::F64);
-            self.b.jmp(done_bb);
-
-            self.b.switch_to(pos_bb);
-            let pos_d = self.emit_u128_pair_to_f64(lo, hi);
-            self.b.store_local(slot, pos_d, StoreKind::F64);
-            self.b.jmp(done_bb);
-
-            self.b.switch_to(done_bb);
-            self.b.load_local(slot, LoadKind::F64)
-        };
-        if self.m.typed.types.float_bits(to) == Some(32) {
-            self.b.fp_narrow_to_f32(d)
-        } else {
-            d
+        let dst_fk = self
+            .m
+            .typed
+            .types
+            .float_kind(to)
+            .unwrap_or(crate::c3c::float16::FloatKind::F64);
+        if unsigned {
+            let z = self.b.imm(0);
+            return self.emit_u128_mag_to_fp_exact(lo, hi, z, dst_fk);
         }
+        let lo_slot = self.b.alloc_synthetic_local();
+        let hi_slot = self.b.alloc_synthetic_local();
+        let is_neg = self.b.binop_imm(BinOp::Lt, hi, 0);
+        let neg_bb = self.b.new_block();
+        let pos_bb = self.b.new_block();
+        let done_bb = self.b.new_block();
+        self.b.branch_nonzero(is_neg, neg_bb, pos_bb);
+
+        self.b.switch_to(neg_bb);
+        let (nlo, nhi) = self.emit_i128_neg_pair(lo, hi);
+        self.b.store_local(lo_slot, nlo, StoreKind::I64);
+        self.b.store_local(hi_slot, nhi, StoreKind::I64);
+        self.b.jmp(done_bb);
+
+        self.b.switch_to(pos_bb);
+        self.b.store_local(lo_slot, lo, StoreKind::I64);
+        self.b.store_local(hi_slot, hi, StoreKind::I64);
+        self.b.jmp(done_bb);
+
+        self.b.switch_to(done_bb);
+        let mlo = self.b.load_local(lo_slot, LoadKind::I64);
+        let mhi = self.b.load_local(hi_slot, LoadKind::I64);
+        self.emit_u128_mag_to_fp_exact(mlo, mhi, is_neg, dst_fk)
     }
 
     pub(crate) fn emit_cast_to_i128(
@@ -112,9 +107,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             self.store_i128(dst, lo, hi);
             return;
         }
-        if let Some(fb) = self.m.typed.types.float_bits(from) {
+        if let Some(fk) = self.m.typed.types.float_kind(from) {
             let mut v = self.emit_scalar_expr(sub);
-            if fb == 32 {
+            if fk.is_half() {
+                let f32_v = self.emit_half_to_f32(v, fk.is_bfloat());
+                v = self.b.fp_widen_to_f64(f32_v);
+            } else if fk == crate::c3c::float16::FloatKind::F32 {
                 v = self.b.fp_widen_to_f64(v);
             }
             let target_signed = self.m.typed.types.int_info(to).is_some_and(|(_, s)| s);

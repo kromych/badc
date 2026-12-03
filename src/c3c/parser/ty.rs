@@ -27,6 +27,8 @@ impl Parser {
             TokenKind::Usz => PrimType::Usz,
             TokenKind::Iptr => PrimType::Iptr,
             TokenKind::Uptr => PrimType::Uptr,
+            TokenKind::Float16 => PrimType::Float16,
+            TokenKind::BFloat => PrimType::BFloat,
             TokenKind::Float => PrimType::Float,
             TokenKind::Double => PrimType::Double,
             TokenKind::Any => PrimType::Any,

@@ -200,8 +200,8 @@ fn member_align_of(types: &TypeTable, ty: TypeId) -> u32 {
 fn scalar_kind_of(types: &TypeTable, ty: TypeId) -> ScalarKind {
     let ut = types.underlying_repr(ty);
     match types.get(ut).kind {
-        TypeKind::Float { bits: 32 } => ScalarKind::F32,
-        TypeKind::Float { bits: 64 } => ScalarKind::F64,
+        TypeKind::Float { bits: 32, .. } => ScalarKind::F32,
+        TypeKind::Float { bits: 64, .. } => ScalarKind::F64,
         _ => ScalarKind::Int,
     }
 }
@@ -408,8 +408,8 @@ fn homogeneous_elements(
             let width = kind.map_or(0, |(_, w)| w);
             (types.size_of(ut) == u64::from(count) * u64::from(width)).then_some((kind, count))
         }
-        TypeKind::Float { bits: 32 } => Some((Some((ScalarKind::F32, 4)), 1)),
-        TypeKind::Float { bits: 64 } => Some((Some((ScalarKind::F64, 8)), 1)),
+        TypeKind::Float { bits: 32, .. } => Some((Some((ScalarKind::F32, 4)), 1)),
+        TypeKind::Float { bits: 64, .. } => Some((Some((ScalarKind::F64, 8)), 1)),
         _ => None,
     }
 }

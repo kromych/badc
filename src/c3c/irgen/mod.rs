@@ -4,6 +4,7 @@ mod abi;
 mod builtins;
 mod dwarf;
 mod expr;
+mod float16;
 mod int128;
 mod stmt;
 mod vec;
@@ -1591,7 +1592,9 @@ pub(crate) fn compute_abi_sig(
         if types.is_aggregate(pty) {
             let desc = c3_param_agg_desc(types, target, pty);
             push(false, false, LoadKind::I64, StoreKind::I64, 8, desc);
-        } else if let Some(fb) = types.float_bits(pty) {
+        } else if let Some(fb) = types.float_bits(pty)
+            && fb >= 32
+        {
             let is_f32 = fb == 32;
             let load = if is_f32 { LoadKind::F32 } else { LoadKind::F64 };
             let store = if is_f32 {
@@ -1610,7 +1613,9 @@ pub(crate) fn compute_abi_sig(
     let (ret_is_fp, ret_c5_tag) =
         if ret_ty == TypeId::VOID || !matches!(ret_abi, C3ReturnAbi::Scalar) {
             (false, None)
-        } else if let Some(fb) = types.float_bits(ret_ty) {
+        } else if let Some(fb) = types.float_bits(ret_ty)
+            && fb >= 32
+        {
             if fb == 32 {
                 (true, Some(Ty::Float as i64))
             } else {
@@ -1659,8 +1664,9 @@ pub(crate) fn load_kind_for(types: &TypeTable, ty: TypeId) -> LoadKind {
             bits: 32,
             signed: false,
         } => LoadKind::U32,
-        TypeKind::Float { bits: 32 } => LoadKind::F32,
-        TypeKind::Float { bits: 64 } => LoadKind::F64,
+        TypeKind::Float { bits: 16, .. } => LoadKind::U16,
+        TypeKind::Float { bits: 32, .. } => LoadKind::F32,
+        TypeKind::Float { bits: 64, .. } => LoadKind::F64,
         _ => LoadKind::I64,
     }
 }
@@ -1669,10 +1675,10 @@ pub(crate) fn store_kind_for(types: &TypeTable, ty: TypeId) -> StoreKind {
     let ut = types.underlying_repr(ty);
     match types.get(ut).kind {
         TypeKind::Bool | TypeKind::Int { bits: 8, .. } => StoreKind::I8,
-        TypeKind::Int { bits: 16, .. } => StoreKind::I16,
+        TypeKind::Int { bits: 16, .. } | TypeKind::Float { bits: 16, .. } => StoreKind::I16,
         TypeKind::Int { bits: 32, .. } => StoreKind::I32,
-        TypeKind::Float { bits: 32 } => StoreKind::F32,
-        TypeKind::Float { bits: 64 } => StoreKind::F64,
+        TypeKind::Float { bits: 32, .. } => StoreKind::F32,
+        TypeKind::Float { bits: 64, .. } => StoreKind::F64,
         _ => StoreKind::I64,
     }
 }
@@ -1714,8 +1720,9 @@ pub(crate) fn c5_type_tag(types: &TypeTable, ty: TypeId) -> Option<i64> {
             bits: 64,
             signed: false,
         } => Some((Ty::LongLong as i64) | UNSIGNED_BIT),
-        TypeKind::Float { bits: 32 } => Some(Ty::Float as i64),
-        TypeKind::Float { bits: 64 } => Some(Ty::Double as i64),
+        TypeKind::Float { bits: 16, .. } => Some((Ty::Short as i64) | UNSIGNED_BIT),
+        TypeKind::Float { bits: 32, .. } => Some(Ty::Float as i64),
+        TypeKind::Float { bits: 64, .. } => Some(Ty::Double as i64),
         TypeKind::Ptr(_) | TypeKind::FnPtr { .. } | TypeKind::Fault | TypeKind::Typeid => {
             Some((Ty::LongLong as i64) | UNSIGNED_BIT)
         }

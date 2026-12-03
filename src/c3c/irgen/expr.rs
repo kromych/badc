@@ -17,7 +17,9 @@ use crate::c3c::types::{BitFieldInfo, ConstVal, TypeId, TypeKind};
 impl<'a, 'b> FuncIrGen<'a, 'b> {
     pub(crate) fn emit_zero_scalar(&mut self, ty: TypeId) -> ValueId {
         if let Some(fb) = self.m.typed.types.float_bits(ty) {
-            if fb == 32 {
+            if fb == 16 {
+                self.b.imm(0)
+            } else if fb == 32 {
                 self.b.imm_f32(0)
             } else {
                 let z = self.b.imm(0);
@@ -1127,11 +1129,15 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             ConstVal::Float(f) => {
-                if self.m.typed.types.float_bits(ty) == Some(32) {
-                    self.b.imm_f32((*f as f32).to_bits())
-                } else {
-                    let bits = self.b.imm(f.to_bits() as i64);
-                    self.b.fp_cast(FpCastKind::BitsFp, bits)
+                use crate::c3c::float16::{FloatKind, f64_to_bf16_bits, f64_to_f16_bits};
+                match self.m.typed.types.float_kind(ty) {
+                    Some(FloatKind::F16) => self.b.imm(i64::from(f64_to_f16_bits(*f))),
+                    Some(FloatKind::Bf16) => self.b.imm(i64::from(f64_to_bf16_bits(*f))),
+                    Some(FloatKind::F32) => self.b.imm_f32((*f as f32).to_bits()),
+                    _ => {
+                        let bits = self.b.imm(f.to_bits() as i64);
+                        self.b.fp_cast(FpCastKind::BitsFp, bits)
+                    }
                 }
             }
             ConstVal::String(b) => {
@@ -1474,8 +1480,12 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         match op {
             TypedUnaryOp::Neg => {
                 if let Some(fb) = self.m.typed.types.float_bits(ty) {
-                    let r = self.b.fneg(v);
-                    if fb == 32 { self.b.mark_f32(r) } else { r }
+                    if fb == 16 {
+                        self.b.binop_imm(BinOp::Xor, v, 0x8000)
+                    } else {
+                        let r = self.b.fneg(v);
+                        if fb == 32 { self.b.mark_f32(r) } else { r }
+                    }
                 } else {
                     let r = self.b.neg(v);
                     self.truncate_to_type(r, ty)
@@ -1485,7 +1495,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let r = self.b.binop_imm(BinOp::Xor, v, -1);
                 self.truncate_to_type(r, ty)
             }
-            TypedUnaryOp::LogNot => self.b.binop_imm(BinOp::Eq, v, 0),
+            TypedUnaryOp::LogNot => {
+                if self.m.typed.types.is_half_float(sub.ty) {
+                    let mag = self.b.binop_imm(BinOp::And, v, 0x7fff);
+                    self.b.binop_imm(BinOp::Eq, mag, 0)
+                } else {
+                    self.b.binop_imm(BinOp::Eq, v, 0)
+                }
+            }
         }
     }
 
@@ -1584,7 +1601,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 TypeKind::Float { .. } => {
                     let av = self.emit_load_scalar(a_addr, ty);
                     let bv = self.emit_load_scalar(b_addr, ty);
-                    self.b.binop(BinOp::Feq, av, bv)
+                    self.emit_scalar_binop_vals(BinaryOp::Eq, av, bv, ty, TypeId::BOOL)
                 }
                 TypeKind::Int { bits: 128, .. } => {
                     self.emit_i128_cmp_addrs(BinaryOp::Eq, a_addr, b_addr, ty)
@@ -1787,7 +1804,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 call_args.push(addr);
             } else {
                 let sv = self.emit_load_scalar(addr, pty);
-                if let Some(fb) = self.m.typed.types.float_bits(pty) {
+                if let Some(fb) = self.m.typed.types.float_bits(pty)
+                    && fb >= 32
+                {
                     fp_mask.set(i);
                     widths.set(i, u32::from(fb / 8));
                 } else {
@@ -1940,7 +1959,26 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         op_ty: TypeId,
         res_ty: TypeId,
     ) -> ValueId {
-        if let Some(fb) = self.m.typed.types.float_bits(op_ty) {
+        if let Some(fk) = self.m.typed.types.float_kind(op_ty) {
+            if fk.is_half() {
+                let lf = self.emit_half_to_f32(lv, fk.is_bfloat());
+                let rf = self.emit_half_to_f32(rv, fk.is_bfloat());
+                let res_fk = self.m.typed.types.float_kind(res_ty);
+                let out_ty = if res_fk.is_some() {
+                    TypeId::FLOAT
+                } else {
+                    res_ty
+                };
+                let r = self.emit_scalar_binop_vals(op, lf, rf, TypeId::FLOAT, out_ty);
+                return if let Some(rfk) = res_fk
+                    && rfk.is_half()
+                {
+                    self.emit_f32_to_half(r, rfk.is_bfloat())
+                } else {
+                    r
+                };
+            }
+            let fb = fk.bits();
             if op == BinaryOp::Mod {
                 let is_f32 = fb == 32;
                 let q = self.b.binop(BinOp::Fdiv, lv, rv);
@@ -2194,20 +2232,46 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return v;
         }
         if self.m.typed.types.is_bool(ut) {
-            if self.m.typed.types.is_float(uf) {
+            if let Some(fk) = self.m.typed.types.float_kind(uf) {
+                if fk.is_half() {
+                    let mag = self.b.binop_imm(BinOp::And, v, 0x7fff);
+                    return self.b.binop_imm(BinOp::Ne, mag, 0);
+                }
                 let z = self.emit_zero_scalar(uf);
                 return self.b.binop(BinOp::Fne, v, z);
             }
             return self.b.binop_imm(BinOp::Ne, v, 0);
         }
+        use crate::c3c::float16::FloatKind;
         match (
-            self.m.typed.types.float_bits(uf),
-            self.m.typed.types.float_bits(ut),
+            self.m.typed.types.float_kind(uf),
+            self.m.typed.types.float_kind(ut),
         ) {
-            (Some(32), Some(64)) => return self.b.fp_widen_to_f64(v),
-            (Some(64), Some(32)) => return self.b.fp_narrow_to_f32(v),
-            (Some(fb), None) => {
-                let v64 = if fb == 32 {
+            (Some(sf), Some(tf)) if sf == tf => return v,
+            (Some(FloatKind::F32), Some(FloatKind::F64)) => return self.b.fp_widen_to_f64(v),
+            (Some(FloatKind::F64), Some(FloatKind::F32)) => return self.b.fp_narrow_to_f32(v),
+            (Some(sf), Some(FloatKind::F32)) if sf.is_half() => {
+                return self.emit_half_to_f32(v, sf.is_bfloat());
+            }
+            (Some(sf), Some(FloatKind::F64)) if sf.is_half() => {
+                let f32_v = self.emit_half_to_f32(v, sf.is_bfloat());
+                return self.b.fp_widen_to_f64(f32_v);
+            }
+            (Some(FloatKind::F32), Some(tf)) if tf.is_half() => {
+                return self.emit_f32_to_half(v, tf.is_bfloat());
+            }
+            (Some(FloatKind::F64), Some(tf)) if tf.is_half() => {
+                return self.emit_f64_to_half(v, tf.is_bfloat());
+            }
+            (Some(sf), Some(tf)) if sf.is_half() && tf.is_half() => {
+                let f32_v = self.emit_half_to_f32(v, sf.is_bfloat());
+                return self.emit_f32_to_half(f32_v, tf.is_bfloat());
+            }
+            (Some(sf), None) => {
+                let v64 = if sf.is_half() {
+                    let f32_v = self.emit_half_to_f32(v, sf.is_bfloat());
+                    self.b.fp_widen_to_f64(f32_v)
+                } else if sf == FloatKind::F32 {
                     self.b.fp_widen_to_f64(v)
                 } else {
                     v
@@ -2221,17 +2285,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 let iv = self.b.fp_cast(kind, v64);
                 return self.truncate_to_type(iv, ut);
             }
-            (None, Some(tb)) => {
+            (None, Some(tf)) => {
                 let unsigned = self.m.typed.types.int_info(uf).is_some_and(|(_, s)| !s)
                     || self.m.typed.types.is_bool(uf);
+                if tf != FloatKind::F64 {
+                    let v_ext = self.truncate_to_type(v, uf);
+                    return self.emit_int64_to_fp_exact(v_ext, !unsigned, tf);
+                }
                 let kind = if unsigned {
                     FpCastKind::UIntToFp
                 } else {
                     FpCastKind::IntToFp
                 };
-                if tb == 32 {
-                    return self.b.fp_cast_to_f32(kind, v);
-                }
                 return self.b.fp_cast(kind, v);
             }
             _ => {}
@@ -2321,7 +2386,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             };
             return new_masked;
         }
-        let fbits = self.m.typed.types.float_bits(ty);
+        let fkind = self.m.typed.types.float_kind(ty);
         let step = if let Some(elem) = self.m.typed.types.ptr_elem(ty) {
             delta * (self.m.typed.types.size_of(elem).max(1) as i64)
         } else {
@@ -2332,13 +2397,22 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             let slot = self.local_slots[lid.0 as usize];
             let lk = load_kind_for(&self.m.typed.types, ty);
             let mut old = self.b.load_local(slot, lk);
-            let new = if let Some(fb) = fbits {
-                if fb == 32 {
-                    old = self.b.mark_f32(old);
+            let new = if let Some(fk) = fkind {
+                if fk.is_half() {
+                    let of = self.emit_half_to_f32(old, fk.is_bfloat());
+                    let fd = self.emit_float_imm(delta as f64, 32);
+                    let s = self.b.binop(BinOp::Fadd, of, fd);
+                    let s = self.b.mark_f32(s);
+                    self.emit_f32_to_half(s, fk.is_bfloat())
+                } else {
+                    let fb = fk.bits();
+                    if fb == 32 {
+                        old = self.b.mark_f32(old);
+                    }
+                    let fd = self.emit_float_imm(delta as f64, fb);
+                    let s = self.b.binop(BinOp::Fadd, old, fd);
+                    if fb == 32 { self.b.mark_f32(s) } else { s }
                 }
-                let fd = self.emit_float_imm(delta as f64, fb);
-                let s = self.b.binop(BinOp::Fadd, old, fd);
-                if fb == 32 { self.b.mark_f32(s) } else { s }
             } else {
                 let added = self.b.binop_imm(BinOp::Add, old, step);
                 self.truncate_to_type(added, ty)
@@ -2351,10 +2425,19 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             return 0;
         }
         let old = self.emit_load_scalar(addr, ty);
-        let new = if let Some(fb) = fbits {
-            let fd = self.emit_float_imm(delta as f64, fb);
-            let s = self.b.binop(BinOp::Fadd, old, fd);
-            if fb == 32 { self.b.mark_f32(s) } else { s }
+        let new = if let Some(fk) = fkind {
+            if fk.is_half() {
+                let of = self.emit_half_to_f32(old, fk.is_bfloat());
+                let fd = self.emit_float_imm(delta as f64, 32);
+                let s = self.b.binop(BinOp::Fadd, of, fd);
+                let s = self.b.mark_f32(s);
+                self.emit_f32_to_half(s, fk.is_bfloat())
+            } else {
+                let fb = fk.bits();
+                let fd = self.emit_float_imm(delta as f64, fb);
+                let s = self.b.binop(BinOp::Fadd, old, fd);
+                if fb == 32 { self.b.mark_f32(s) } else { s }
+            }
         } else {
             let added = self.b.binop_imm(BinOp::Add, old, step);
             self.truncate_to_type(added, ty)
@@ -2476,8 +2559,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         };
 
         let ret_abi = c3_return_abi(&self.m.typed.types, self.m.target, ret_ty);
-        let ret_is_fp =
-            matches!(ret_abi, C3ReturnAbi::Scalar) && self.m.typed.types.is_float(ret_ty);
+        let ret_is_fp = matches!(ret_abi, C3ReturnAbi::Scalar)
+            && self
+                .m
+                .typed
+                .types
+                .float_bits(ret_ty)
+                .is_some_and(|b| b >= 32);
         let ret_is_f32 = matches!(ret_abi, C3ReturnAbi::Scalar)
             && self.m.typed.types.float_bits(ret_ty) == Some(32);
 
@@ -2551,11 +2639,18 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 if self.terminated {
                     return 0;
                 }
-                if is_vararg && self.m.typed.types.float_bits(a.ty) == Some(32) {
-                    sv = self.b.fp_widen_to_f64(sv);
+                if is_vararg && let Some(fk) = self.m.typed.types.float_kind(a.ty) {
+                    if fk.is_half() {
+                        let f32_v = self.emit_half_to_f32(sv, fk.is_bfloat());
+                        sv = self.b.fp_widen_to_f64(f32_v);
+                    } else if fk == crate::c3c::float16::FloatKind::F32 {
+                        sv = self.b.fp_widen_to_f64(sv);
+                    }
                     fp_mask.set(arg_pos);
                     widths.set(arg_pos, 8);
-                } else if let Some(fb) = self.m.typed.types.float_bits(expected_ty) {
+                } else if let Some(fb) = self.m.typed.types.float_bits(expected_ty)
+                    && fb >= 32
+                {
                     fp_mask.set(arg_pos);
                     widths.set(arg_pos, u32::from(fb / 8));
                 } else {
@@ -2873,8 +2968,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         out_dst: Option<ValueId>,
     ) -> ValueId {
         let ret_abi = c3_return_abi(&self.m.typed.types, self.m.target, ret_ty);
-        let ret_is_fp =
-            matches!(ret_abi, C3ReturnAbi::Scalar) && self.m.typed.types.is_float(ret_ty);
+        let ret_is_fp = matches!(ret_abi, C3ReturnAbi::Scalar)
+            && self
+                .m
+                .typed
+                .types
+                .float_bits(ret_ty)
+                .is_some_and(|b| b >= 32);
         let ret_is_f32 = matches!(ret_abi, C3ReturnAbi::Scalar)
             && self.m.typed.types.float_bits(ret_ty) == Some(32);
 
@@ -2937,7 +3037,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 call_args.push(self_ptr);
             } else {
                 let sv = self.emit_load_scalar(self_ptr, p0_ty);
-                if let Some(fb) = self.m.typed.types.float_bits(p0_ty) {
+                if let Some(fb) = self.m.typed.types.float_bits(p0_ty)
+                    && fb >= 32
+                {
                     fp_mask.set(arg_pos);
                     widths.set(arg_pos, u32::from(fb / 8));
                 } else {
@@ -2985,7 +3087,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             } else {
                 let lk = load_kind_for(&self.m.typed.types, expected_ty);
                 let mut sv = self.b.load_local(slot, lk);
-                if let Some(fb) = self.m.typed.types.float_bits(expected_ty) {
+                if let Some(fb) = self.m.typed.types.float_bits(expected_ty)
+                    && fb >= 32
+                {
                     if fb == 32 {
                         sv = self.b.mark_f32(sv);
                     }

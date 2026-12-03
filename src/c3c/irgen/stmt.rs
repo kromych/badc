@@ -787,7 +787,13 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         } else if self.m.typed.types.unwrap_distinct(sty) == TypeId::TYPEID {
                             self.emit_typeid_is_subtype_of(sv, pv)
                         } else if self.m.typed.types.is_float(sty) {
-                            self.b.binop(BinOp::Feq, sv, pv)
+                            self.emit_scalar_binop_vals(
+                                crate::c3c::ast::BinaryOp::Eq,
+                                sv,
+                                pv,
+                                sty,
+                                TypeId::BOOL,
+                            )
                         } else {
                             self.b.binop(BinOp::Eq, sv, pv)
                         }
@@ -798,16 +804,34 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         if self.terminated {
                             break;
                         }
-                        let (ge_op, le_op) = if self.m.typed.types.is_float(sty) {
-                            (BinOp::Fge, BinOp::Fle)
-                        } else if self.m.typed.types.int_info(sty).is_some_and(|(_, s)| !s) {
-                            (BinOp::Uge, BinOp::Ule)
+                        if self.m.typed.types.is_half_float(sty) {
+                            let g = self.emit_scalar_binop_vals(
+                                crate::c3c::ast::BinaryOp::Ge,
+                                sv,
+                                lv,
+                                sty,
+                                TypeId::BOOL,
+                            );
+                            let l = self.emit_scalar_binop_vals(
+                                crate::c3c::ast::BinaryOp::Le,
+                                sv,
+                                hv,
+                                sty,
+                                TypeId::BOOL,
+                            );
+                            self.b.binop(BinOp::And, g, l)
                         } else {
-                            (BinOp::Ge, BinOp::Le)
-                        };
-                        let g = self.b.binop(ge_op, sv, lv);
-                        let l = self.b.binop(le_op, sv, hv);
-                        self.b.binop(BinOp::And, g, l)
+                            let (ge_op, le_op) = if self.m.typed.types.is_float(sty) {
+                                (BinOp::Fge, BinOp::Fle)
+                            } else if self.m.typed.types.int_info(sty).is_some_and(|(_, s)| !s) {
+                                (BinOp::Uge, BinOp::Ule)
+                            } else {
+                                (BinOp::Ge, BinOp::Le)
+                            };
+                            let g = self.b.binop(ge_op, sv, lv);
+                            let l = self.b.binop(le_op, sv, hv);
+                            self.b.binop(BinOp::And, g, l)
+                        }
                     }
                     (None, TypedCasePattern::Value(pe)) => self.emit_scalar_expr(pe),
                     (None, TypedCasePattern::Range(lo, _)) => self.emit_scalar_expr(lo),

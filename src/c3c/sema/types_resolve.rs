@@ -36,6 +36,8 @@ impl Analyzer {
                 PrimType::Usz => TypeId::USZ,
                 PrimType::Iptr => TypeId::IPTR,
                 PrimType::Uptr => TypeId::UPTR,
+                PrimType::Float16 => TypeId::FLOAT16,
+                PrimType::BFloat => TypeId::BFLOAT,
                 PrimType::Float => TypeId::FLOAT,
                 PrimType::Double => TypeId::DOUBLE,
                 PrimType::Any => TypeId::ANY,
@@ -834,12 +836,15 @@ impl Analyzer {
             return a;
         }
         if self.types.is_float(ua) || self.types.is_float(ub) {
-            let ba = self.types.float_bits(ua).unwrap_or(0);
-            let bb = self.types.float_bits(ub).unwrap_or(0);
-            return if ba.max(bb) >= 64 {
-                TypeId::DOUBLE
-            } else {
-                TypeId::FLOAT
+            use crate::c3c::float16::FloatKind;
+            return match (self.types.float_kind(ua), self.types.float_kind(ub)) {
+                (Some(FloatKind::F64), _) | (_, Some(FloatKind::F64)) => TypeId::DOUBLE,
+                (Some(FloatKind::F32), _) | (_, Some(FloatKind::F32)) => TypeId::FLOAT,
+                (Some(FloatKind::F16), Some(FloatKind::Bf16))
+                | (Some(FloatKind::Bf16), Some(FloatKind::F16)) => TypeId::FLOAT,
+                (Some(FloatKind::F16), _) | (_, Some(FloatKind::F16)) => TypeId::FLOAT16,
+                (Some(FloatKind::Bf16), _) | (_, Some(FloatKind::Bf16)) => TypeId::BFLOAT,
+                _ => TypeId::FLOAT,
             };
         }
         if let (Some((ba, sa)), Some((bb, sb))) = (self.types.int_info(ua), self.types.int_info(ub))

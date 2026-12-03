@@ -461,9 +461,9 @@ impl Analyzer {
                     && name == "bitcast"
                     && args.len() == 2
                 {
-                    let val = self.eval_const_expr(&args[0].value)?;
+                    let (src_ty, val) = self.eval_const_typed(&args[0].value)?;
                     let target = self.resolve_type_or_expr_type(&args[1].value);
-                    return self.eval_const_bitcast(val, target);
+                    return self.eval_const_bitcast(Some(src_ty), val, target);
                 }
                 if args.len() == 1
                     && let Some(enum_ty) = self.resolve_enum_from_ordinal_callee(callee)
@@ -692,10 +692,44 @@ impl Analyzer {
         None
     }
 
-    fn eval_const_bitcast(&self, val: ConstVal, target: TypeId) -> Option<ConstVal> {
+    fn eval_const_bitcast(
+        &self,
+        src_ty: Option<TypeId>,
+        val: ConstVal,
+        target: TypeId,
+    ) -> Option<ConstVal> {
+        use crate::c3c::float16::{
+            FloatKind, bf16_bits_to_f64, f16_bits_to_f64, f64_to_bf16_bits, f64_to_f16_bits,
+        };
         let ut = self.types.underlying_repr(target);
         match self.types.get(ut).kind {
-            TypeKind::Float { bits: 32 } => {
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => {
+                let bits = match val {
+                    ConstVal::Int(n) => n as u16,
+                    ConstVal::Uint(n) => n as u16,
+                    ConstVal::Float(f) => f64_to_f16_bits(f),
+                    ConstVal::Bytes(ref b) if b.len() >= 2 => u16::from_le_bytes([b[0], b[1]]),
+                    _ => return None,
+                };
+                Some(ConstVal::Float(f16_bits_to_f64(bits)))
+            }
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => {
+                let bits = match val {
+                    ConstVal::Int(n) => n as u16,
+                    ConstVal::Uint(n) => n as u16,
+                    ConstVal::Float(f) => f64_to_bf16_bits(f),
+                    ConstVal::Bytes(ref b) if b.len() >= 2 => u16::from_le_bytes([b[0], b[1]]),
+                    _ => return None,
+                };
+                Some(ConstVal::Float(bf16_bits_to_f64(bits)))
+            }
+            TypeKind::Float { bits: 32, .. } => {
                 let bits = match val {
                     ConstVal::Int(n) => n as u32,
                     ConstVal::Uint(n) => n as u32,
@@ -707,7 +741,7 @@ impl Analyzer {
                 };
                 Some(ConstVal::Float(f64::from(f32::from_bits(bits))))
             }
-            TypeKind::Float { bits: 64 } => {
+            TypeKind::Float { bits: 64, .. } => {
                 let bits = match val {
                     ConstVal::Int(n) => n as u64,
                     ConstVal::Uint(n) => n as u64,
@@ -724,13 +758,21 @@ impl Analyzer {
                     ConstVal::Int(n) => n as u128,
                     ConstVal::Uint(n) => n,
                     ConstVal::Bool(b) => u128::from(b),
-                    ConstVal::Float(f) => {
-                        if bits <= 32 {
-                            u128::from((f as f32).to_bits())
-                        } else {
-                            u128::from(f.to_bits())
+                    ConstVal::Float(f) => match src_ty.and_then(|st| self.types.float_kind(st)) {
+                        Some(FloatKind::F16) => u128::from(f64_to_f16_bits(f)),
+                        Some(FloatKind::Bf16) => u128::from(f64_to_bf16_bits(f)),
+                        Some(FloatKind::F32) => u128::from((f as f32).to_bits()),
+                        Some(FloatKind::F64) => u128::from(f.to_bits()),
+                        None => {
+                            if bits <= 16 {
+                                u128::from(f64_to_f16_bits(f))
+                            } else if bits <= 32 {
+                                u128::from((f as f32).to_bits())
+                            } else {
+                                u128::from(f.to_bits())
+                            }
                         }
-                    }
+                    },
                     ConstVal::Bytes(ref b) => {
                         let mut acc = 0u128;
                         for (i, &byte) in b.iter().take(16).enumerate() {
@@ -1079,8 +1121,16 @@ impl Analyzer {
                 };
                 Some(ConstVal::Int(min))
             }
-            TypeKind::Float { bits: 32 } => Some(ConstVal::Float(f64::from(f32::MIN))),
-            TypeKind::Float { bits: 64 } => Some(ConstVal::Float(f64::MIN)),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => Some(ConstVal::Float(-65504.0)),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => Some(ConstVal::Float(f64::from(f32::from_bits(0xff7f_0000)))),
+            TypeKind::Float { bits: 32, .. } => Some(ConstVal::Float(f64::from(f32::MIN))),
+            TypeKind::Float { bits: 64, .. } => Some(ConstVal::Float(f64::MIN)),
             _ => None,
         }
     }
@@ -1106,8 +1156,16 @@ impl Analyzer {
                 };
                 Some(ConstVal::Int(max))
             }
-            TypeKind::Float { bits: 32 } => Some(ConstVal::Float(f64::from(f32::MAX))),
-            TypeKind::Float { bits: 64 } => Some(ConstVal::Float(f64::MAX)),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => Some(ConstVal::Float(65504.0)),
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => Some(ConstVal::Float(f64::from(f32::from_bits(0x7f7f_0000)))),
+            TypeKind::Float { bits: 32, .. } => Some(ConstVal::Float(f64::from(f32::MAX))),
+            TypeKind::Float { bits: 64, .. } => Some(ConstVal::Float(f64::MAX)),
             _ => None,
         }
     }
@@ -1591,11 +1649,29 @@ impl Analyzer {
                     Some(ConstVal::Uint(raw))
                 }
             }
-            TypeKind::Float { bits: 32 } => {
+            TypeKind::Float {
+                bits: 16,
+                bfloat: false,
+            } => {
+                let arr: [u8; 2] = slice.try_into().ok()?;
+                Some(ConstVal::Float(crate::c3c::float16::f16_bits_to_f64(
+                    u16::from_le_bytes(arr),
+                )))
+            }
+            TypeKind::Float {
+                bits: 16,
+                bfloat: true,
+            } => {
+                let arr: [u8; 2] = slice.try_into().ok()?;
+                Some(ConstVal::Float(crate::c3c::float16::bf16_bits_to_f64(
+                    u16::from_le_bytes(arr),
+                )))
+            }
+            TypeKind::Float { bits: 32, .. } => {
                 let arr: [u8; 4] = slice.try_into().ok()?;
                 Some(ConstVal::Float(f64::from(f32::from_le_bytes(arr))))
             }
-            TypeKind::Float { bits: 64 } => {
+            TypeKind::Float { bits: 64, .. } => {
                 let arr: [u8; 8] = slice.try_into().ok()?;
                 Some(ConstVal::Float(f64::from_le_bytes(arr)))
             }
@@ -1715,12 +1791,36 @@ impl Analyzer {
                     Some(ConstVal::Uint(masked))
                 }
             }
-            TypeKind::Float { .. } => {
-                let f = match v {
-                    ConstVal::Int(n) => n as f64,
-                    ConstVal::Uint(n) => n as f64,
-                    ConstVal::Float(f) => f,
-                    ConstVal::Bool(b) => {
+            TypeKind::Float { bits, bfloat } => {
+                use crate::c3c::float16::{
+                    bf16_bits_to_f64, f16_bits_to_f64, f64_to_bf16_bits, f64_to_f16_bits,
+                    u128_to_bf16_bits_exact, u128_to_f16_bits_exact, u128_to_f32_exact,
+                    u128_to_f64_exact,
+                };
+                let f = match (bits, bfloat, v) {
+                    (16, false, ConstVal::Int(n)) => {
+                        f16_bits_to_f64(u128_to_f16_bits_exact(n.unsigned_abs(), n < 0))
+                    }
+                    (16, false, ConstVal::Uint(n)) => {
+                        f16_bits_to_f64(u128_to_f16_bits_exact(n, false))
+                    }
+                    (16, false, ConstVal::Float(f)) => f16_bits_to_f64(f64_to_f16_bits(f)),
+                    (16, true, ConstVal::Int(n)) => {
+                        bf16_bits_to_f64(u128_to_bf16_bits_exact(n.unsigned_abs(), n < 0))
+                    }
+                    (16, true, ConstVal::Uint(n)) => {
+                        bf16_bits_to_f64(u128_to_bf16_bits_exact(n, false))
+                    }
+                    (16, true, ConstVal::Float(f)) => bf16_bits_to_f64(f64_to_bf16_bits(f)),
+                    (32, _, ConstVal::Int(n)) => {
+                        f64::from(u128_to_f32_exact(n.unsigned_abs(), n < 0))
+                    }
+                    (32, _, ConstVal::Uint(n)) => f64::from(u128_to_f32_exact(n, false)),
+                    (32, _, ConstVal::Float(f)) => f64::from(f as f32),
+                    (_, _, ConstVal::Int(n)) => u128_to_f64_exact(n.unsigned_abs(), n < 0),
+                    (_, _, ConstVal::Uint(n)) => u128_to_f64_exact(n, false),
+                    (_, _, ConstVal::Float(f)) => f,
+                    (_, _, ConstVal::Bool(b)) => {
                         if b {
                             1.0
                         } else {
@@ -1811,10 +1911,98 @@ impl Analyzer {
                 let le = n.to_le_bytes();
                 Some(le[..sz.min(16)].to_vec())
             }
-            (TypeKind::Float { bits: 32 }, ConstVal::Float(f)) => {
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: false,
+                },
+                ConstVal::Float(f),
+            ) => Some(
+                crate::c3c::float16::f64_to_f16_bits(*f)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: false,
+                },
+                ConstVal::Int(n),
+            ) => Some(
+                crate::c3c::float16::u128_to_f16_bits_exact(n.unsigned_abs(), *n < 0)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: false,
+                },
+                ConstVal::Uint(n),
+            ) => Some(
+                crate::c3c::float16::u128_to_f16_bits_exact(*n, false)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: true,
+                },
+                ConstVal::Float(f),
+            ) => Some(
+                crate::c3c::float16::f64_to_bf16_bits(*f)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: true,
+                },
+                ConstVal::Int(n),
+            ) => Some(
+                crate::c3c::float16::u128_to_bf16_bits_exact(n.unsigned_abs(), *n < 0)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (
+                TypeKind::Float {
+                    bits: 16,
+                    bfloat: true,
+                },
+                ConstVal::Uint(n),
+            ) => Some(
+                crate::c3c::float16::u128_to_bf16_bits_exact(*n, false)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (TypeKind::Float { bits: 32, .. }, ConstVal::Float(f)) => {
                 Some((*f as f32).to_le_bytes().to_vec())
             }
-            (TypeKind::Float { bits: 64 }, ConstVal::Float(f)) => Some(f.to_le_bytes().to_vec()),
+            (TypeKind::Float { bits: 32, .. }, ConstVal::Int(n)) => Some(
+                crate::c3c::float16::u128_to_f32_exact(n.unsigned_abs(), *n < 0)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (TypeKind::Float { bits: 32, .. }, ConstVal::Uint(n)) => Some(
+                crate::c3c::float16::u128_to_f32_exact(*n, false)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (TypeKind::Float { bits: 64, .. }, ConstVal::Float(f)) => {
+                Some(f.to_le_bytes().to_vec())
+            }
+            (TypeKind::Float { bits: 64, .. }, ConstVal::Int(n)) => Some(
+                crate::c3c::float16::u128_to_f64_exact(n.unsigned_abs(), *n < 0)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
+            (TypeKind::Float { bits: 64, .. }, ConstVal::Uint(n)) => Some(
+                crate::c3c::float16::u128_to_f64_exact(*n, false)
+                    .to_le_bytes()
+                    .to_vec(),
+            ),
             (TypeKind::Ptr(_), ConstVal::Null) => Some(alloc::vec![0u8; 8]),
             (_, ConstVal::Bytes(b)) => {
                 let mut out = alloc::vec![0u8; sz];

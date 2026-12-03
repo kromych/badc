@@ -887,7 +887,9 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "usz" => TokenKind::Usz,
         "iptr" => TokenKind::Iptr,
         "uptr" => TokenKind::Uptr,
-        "float" | "float16" | "bfloat" => TokenKind::Float,
+        "float16" => TokenKind::Float16,
+        "bfloat" => TokenKind::BFloat,
+        "float" => TokenKind::Float,
         "double" | "float128" => TokenKind::Double,
         _ => return None,
     })

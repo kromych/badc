@@ -121,6 +121,8 @@ pub enum TokenKind {
     Usz,
     Iptr,
     Uptr,
+    Float16,
+    BFloat,
     Float,
     Double,
 
@@ -248,6 +250,8 @@ impl TokenKind {
                 | TokenKind::Usz
                 | TokenKind::Iptr
                 | TokenKind::Uptr
+                | TokenKind::Float16
+                | TokenKind::BFloat
                 | TokenKind::Float
                 | TokenKind::Double
                 | TokenKind::Typeid

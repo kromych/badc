@@ -326,6 +326,8 @@ pub enum PrimType {
     Usz,
     Iptr,
     Uptr,
+    Float16,
+    BFloat,
     Float,
     Double,
     Any,

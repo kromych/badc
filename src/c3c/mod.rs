@@ -8,6 +8,7 @@
 pub mod ast;
 pub mod diag;
 pub mod dump;
+pub mod float16;
 pub mod hir;
 pub mod irgen;
 pub mod lexer;

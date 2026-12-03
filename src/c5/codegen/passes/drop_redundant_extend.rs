@@ -63,6 +63,8 @@ use crate::c5::ir::{
 };
 use alloc::vec::Vec;
 
+use super::value_range::Ranges;
+
 pub(crate) fn run(funcs: &mut [FunctionSsa]) {
     for func in funcs.iter_mut() {
         // Decide the comparison operand widths first: a comparison
@@ -73,8 +75,8 @@ pub(crate) fn run(funcs: &mut [FunctionSsa]) {
         super::narrow::mark_narrow_divs(func);
         let mut assumed = super::value_range::iv::assumptions(func);
         run_one(func);
-        normalize_loop_entries(func, &mut assumed);
-        drop_fitting(func, &assumed);
+        let ranges = normalize_loop_entries(func, &mut assumed);
+        drop_fitting(func, &assumed, ranges);
     }
     drop_call_arg_reextends(funcs);
 }
@@ -1052,8 +1054,9 @@ pub(crate) fn compute_high_clear(func: &FunctionSsa) -> Vec<bool> {
 /// kept alive by a range that would rest on it.
 /// Then, under the `assumed` induction facts, an `I32` extension whose upper
 /// half only addresses and comparisons read; any other reader keeps it and
-/// sees the value wrapped in every execution.
-fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
+/// sees the value wrapped in every execution. `ranges`, when given, are
+/// those of the body as it stands.
+fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>], ranges: Option<Ranges>) {
     let narrows = |i: &Inst| {
         matches!(
             i,
@@ -1065,7 +1068,11 @@ fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
     if !func.insts.iter().any(narrows) {
         return;
     }
-    let ranges = super::value_range::Ranges::compute(func, &[]);
+    debug_assert!(
+        ranges.as_ref().is_none_or(|r| r.describe(func)),
+        "ranges of another body"
+    );
+    let ranges = ranges.unwrap_or_else(|| Ranges::compute(func, &[]));
     let imm = |v: ValueId| match func.insts.get(v as usize) {
         Some(Inst::Imm(k)) if !func.f32_values.get(v as usize).copied().unwrap_or(false) => {
             Some(*k)
@@ -1110,7 +1117,7 @@ fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>]) {
     if !assumed.iter().any(Option::is_some) {
         return;
     }
-    let ranges = super::value_range::Ranges::compute_assuming(func, &[], assumed);
+    let ranges = Ranges::compute_assuming(func, &[], assumed);
     let escaping = compute_high_observed_through(func, &[], true);
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];
     for (b, block) in func.blocks.iter().enumerate() {
@@ -1190,8 +1197,12 @@ struct EntryPlan {
 /// half only its normalizations read. Every consumer then sees the bits
 /// it read before, and when the back edges carry normalized values the
 /// phi holds one, so `drop_fitting` drops the normalizations in the loop.
-/// A phi the ranges do not then bound keeps its entering values.
-fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadKind>>) {
+/// A phi the ranges do not then bound keeps its entering values. Returns
+/// the ranges of the body as it leaves it, when it took them.
+fn normalize_loop_entries(
+    func: &mut FunctionSsa,
+    assumed: &mut Vec<Option<LoadKind>>,
+) -> Option<Ranges> {
     use crate::c5::codegen::passes::layout::{natural_loops, rpo_numbers};
     use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators_of};
     use crate::c5::codegen::ssa::tape::{At, Insertion};
@@ -1218,13 +1229,13 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
         }
     }
     if norm_of.iter().all(Option::is_none) {
-        return;
+        return None;
     }
     let graph = SuccGraph::new(func);
     let idom = dominators_of(&graph);
     let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
     let high = compute_high_observed(func);
-    let ranges = super::value_range::Ranges::compute(func, &[]);
+    let ranges = Ranges::compute(func, &[]);
     let mut plans: Vec<EntryPlan> = Vec::new();
     for l in &loops {
         for p in func.blocks[l.header as usize].inst_range.clone() {
@@ -1269,7 +1280,7 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
     plans.retain(|p| (p.entering.iter()).all(|&(pred, x)| end_of(func, pred, x).is_some()));
     for _ in 0..3 {
         if plans.is_empty() {
-            return;
+            return Some(ranges);
         }
         let mut ins: Vec<Insertion> = Vec::new();
         let mut keys: Vec<(BlockId, ValueId, Norm)> = Vec::new();
@@ -1306,8 +1317,8 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
                 }
             }
         }
-        let ranges = super::value_range::Ranges::compute(func, &[]);
-        let fits = |p: &EntryPlan| p.norm.holds(ranges.def(rewrite.remap[p.phi as usize]));
+        let after = Ranges::compute(func, &[]);
+        let fits = |p: &EntryPlan| p.norm.holds(after.def(rewrite.remap[p.phi as usize]));
         if plans.iter().all(fits) {
             if !assumed.is_empty() {
                 let mut moved = alloc::vec![None; func.insts.len()];
@@ -1316,13 +1327,14 @@ fn normalize_loop_entries(func: &mut FunctionSsa, assumed: &mut Vec<Option<LoadK
                 }
                 *assumed = moved;
             }
-            return;
+            return Some(after);
         }
         let keep: Vec<bool> = plans.iter().map(fits).collect();
         undo.restore(func);
         let mut k = keep.into_iter();
         plans.retain(|_| k.next().unwrap_or(false));
     }
+    Some(ranges)
 }
 
 #[cfg(test)]
@@ -2811,7 +2823,7 @@ mod tests {
                 },
             ],
         );
-        drop_fitting(&mut f, &[]);
+        drop_fitting(&mut f, &[], None);
         assert!(
             matches!(f.insts[7], Inst::Binop { lhs: 3, rhs: 3, .. })
                 && matches!(f.insts[8], Inst::Binop { lhs: 7, rhs: 6, .. }),
@@ -2830,7 +2842,7 @@ mod tests {
             },
             vec![and(3, 0xff)],
         );
-        drop_fitting(&mut f, &[]);
+        drop_fitting(&mut f, &[], None);
         assert!(matches!(
             f.blocks[2].terminator,
             Terminator::Return(Some(4))
@@ -2846,7 +2858,7 @@ mod tests {
                 nsw: false,
             }];
             let mut f = join(Inst::Imm(-3), v2, tail);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             f.blocks[2].terminator
         };
         let sext = Inst::Extend {
@@ -2937,7 +2949,7 @@ mod tests {
         };
         for narrow_compare in [false, true] {
             let mut f = decrement_on_both_sides(n.clone(), narrow_compare);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             assert!(
                 matches!(
                     f.insts[4],
@@ -2979,7 +2991,7 @@ mod tests {
         };
         for narrow_compare in [true, false] {
             let mut f = decrement_on_both_sides(wide.clone(), narrow_compare);
-            drop_fitting(&mut f, &[]);
+            drop_fitting(&mut f, &[], None);
             assert!(matches!(
                 f.insts[4],
                 Inst::StoreLocal {
@@ -3049,7 +3061,7 @@ mod tests {
                 block(7..8, Terminator::Return(Some(7))),
             ],
         );
-        drop_fitting(&mut f, &[]);
+        drop_fitting(&mut f, &[], None);
         assert!(
             matches!(f.insts[5], Inst::BinopI { lhs: 3, .. })
                 && matches!(f.insts[6], Inst::Binop { lhs: 5, rhs: 0, .. })

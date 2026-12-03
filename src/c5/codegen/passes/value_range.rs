@@ -1331,6 +1331,12 @@ impl Ranges {
         Self::compute_assuming(func, params, &[])
     }
 
+    /// Whether these are the definition ranges `func` has as it stands,
+    /// for the debug checks of a pass that carries ranges across a step.
+    pub(crate) fn describe(&self, func: &FunctionSsa) -> bool {
+        self.def == Self::compute(func, &[]).def
+    }
+
     /// [`Self::compute`] with each value `assumed` names fitting its kind
     /// over operands that fit it: bounds of a defined execution only.
     pub(crate) fn compute_assuming(

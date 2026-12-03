@@ -315,12 +315,15 @@ pub(crate) fn drop_unreachable_statics(
     reachable_owners: &alloc::collections::BTreeSet<usize>,
     force: bool,
 ) -> Option<LiveSets> {
-    let live = compute_live_sets(
+    // The prune removes bodies and changes none, so both solves share
+    // the use counts.
+    let mut counts = Default::default();
+    let live = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
-        true,
-        Some(reachable_owners),
+        (true, Some(reachable_owners)),
+        &mut counts,
     )
     .func_pcs;
     funcs.retain(|f| {
@@ -335,12 +338,12 @@ pub(crate) fn drop_unreachable_statics(
         }
         keep
     });
-    let sets = compute_live_sets(
+    let sets = compute_live_sets_counted(
         funcs,
         &Default::default(),
         graph,
-        false,
-        Some(reachable_owners),
+        (false, Some(reachable_owners)),
+        &mut counts,
     );
     (force || sets.data_live.iter().any(|&l| !l)).then_some(sets)
 }
@@ -856,6 +859,20 @@ pub(crate) fn compute_live_sets(
     assume_data_live: bool,
     reachable_owners: Option<&alloc::collections::BTreeSet<usize>>,
 ) -> LiveSets {
+    let solve = (assume_data_live, reachable_owners);
+    compute_live_sets_counted(funcs, unwalked, graph, solve, &mut Default::default())
+}
+
+/// [`compute_live_sets`] reading each body's use counts from `counts`, by
+/// entry pc, and filling it with those it computes; every body it holds
+/// must be unchanged since.
+fn compute_live_sets_counted(
+    funcs: &[FunctionSsa],
+    unwalked: &alloc::collections::BTreeSet<usize>,
+    graph: &ReachGraph,
+    (assume_data_live, reachable_owners): (bool, Option<&alloc::collections::BTreeSet<usize>>),
+    counts: &mut alloc::collections::BTreeMap<usize, Vec<u32>>,
+) -> LiveSets {
     use crate::c5::ir::Inst;
     let by_ent: alloc::collections::BTreeMap<usize, &FunctionSsa> =
         funcs.iter().map(|f| (f.ent_pc, f)).collect();
@@ -869,7 +886,8 @@ pub(crate) fn compute_live_sets(
             }
             // An address keeps its referent only if emitted: the use counts
             // behind the emitters' dead-code skip.
-            let counts = super::operands::compute_use_counts(f);
+            let counts =
+                (counts.entry(pc)).or_insert_with(|| super::operands::compute_use_counts(f));
             for blk in &f.blocks {
                 for i in blk.inst_range.clone() {
                     match &f.insts[i as usize] {

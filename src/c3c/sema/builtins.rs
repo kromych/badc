@@ -22,6 +22,32 @@ impl Analyzer {
         args: &[Expr],
         span: Span,
     ) -> Option<ConstVal> {
+        let expanded_buf: Vec<Expr>;
+        let args: &[Expr] = if args
+            .iter()
+            .any(|a| matches!(a.kind, ExprKind::CtVasplat(_)))
+        {
+            let mut out = Vec::new();
+            for a in args {
+                if let ExprKind::CtVasplat(ref range) = a.kind {
+                    for idx in self.vasplat_range_indices(range.as_ref(), a.span) {
+                        out.push(Expr {
+                            kind: ExprKind::CtVaarg(Box::new(Expr {
+                                kind: ExprKind::IntLit(idx as u128, IntSuffix::None),
+                                span: a.span,
+                            })),
+                            span: a.span,
+                        });
+                    }
+                } else {
+                    out.push(a.clone());
+                }
+            }
+            expanded_buf = out;
+            &expanded_buf
+        } else {
+            args
+        };
         // 1. Canonical 0.8.7 `$$` compile-time constants
         match name {
             "OS_TYPE" => {

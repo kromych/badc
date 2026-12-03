@@ -1374,13 +1374,13 @@ impl<'a> ModuleIrGen<'a> {
         b.set_ret_type_tag(Ty::Int as i64, self.target);
         let _alloca = b.alloca_init(0);
 
-        // If `std::core::runtime::test_context` is linked, point it to a zeroed `TestContext`
+        // If `std::core::runtime::test_context` is linked, point it to a `TestContext`
         // so `std::core::test` macros (`test::eq`, `test::@check`, `test::@setup`, etc.) work.
-        if let Some(tc_g) = self
+        let test_ctx = if let Some(tc_g) = self
             .typed
             .globals
             .iter()
-            .find(|g| g.link_name == "std__core__runtime__test_context")
+            .find(|g| g.link_name == "__c3_std_core_runtime_test_context")
             && let Some(tc_ptr_off) = self
                 .global_offsets
                 .get(tc_g.id.0 as usize)
@@ -1398,7 +1398,25 @@ impl<'a> ModuleIrGen<'a> {
             let ctx_addr = b.imm_data(ctx_off);
             let tc_global_addr = b.imm_data(tc_ptr_off);
             b.store(tc_global_addr, ctx_addr, StoreKind::I64);
-        }
+            let bt_off = self
+                .typed
+                .types
+                .lookup_field(ctx_ty, "assert_print_backtrace")
+                .map(|(o, _, _)| o as i64);
+            let setup_off = self
+                .typed
+                .types
+                .lookup_field(ctx_ty, "setup_fn")
+                .map(|(o, _, _)| o as i64);
+            let td_off = self
+                .typed
+                .types
+                .lookup_field(ctx_ty, "teardown_fn")
+                .map(|(o, _, _)| o as i64);
+            Some((ctx_off, bt_off, setup_off, td_off))
+        } else {
+            None
+        };
 
         // Run every `@test` function (`@init` / `@finalizer` / global inits run via `Program::init_funcs`).
         let passed_slot = b.alloc_synthetic_local();
@@ -1417,6 +1435,23 @@ impl<'a> ModuleIrGen<'a> {
             .collect();
 
         for (fid, name, ret_ty) in tests {
+            if let Some((ctx_off, bt_off, setup_off, td_off)) = test_ctx {
+                let ctx_addr = b.imm_data(ctx_off);
+                if let Some(off) = bt_off {
+                    let faddr = b.binop_imm(BinOp::Add, ctx_addr, off);
+                    let one = b.imm(1);
+                    b.store(faddr, one, StoreKind::I8);
+                }
+                let zero = b.imm(0);
+                if let Some(off) = setup_off {
+                    let faddr = b.binop_imm(BinOp::Add, ctx_addr, off);
+                    b.store(faddr, zero, StoreKind::I64);
+                }
+                if let Some(off) = td_off {
+                    let faddr = b.binop_imm(BinOp::Add, ctx_addr, off);
+                    b.store(faddr, zero, StoreKind::I64);
+                }
+            }
             let pc = self.fn_ent_pcs[&fid];
             let ret_abi = c3_return_abi(&self.typed.types, self.target, ret_ty);
             let fault_val = if self.typed.types.is_optional(ret_ty) {
@@ -1474,6 +1509,27 @@ impl<'a> ModuleIrGen<'a> {
                 b.call(pc, Vec::new(), 0, false, FpMask::EMPTY, CallConv::Target);
                 None
             };
+
+            if let Some((ctx_off, _, _, Some(td_off))) = test_ctx {
+                let ctx_addr = b.imm_data(ctx_off);
+                let faddr = b.binop_imm(BinOp::Add, ctx_addr, td_off);
+                let td_fn = b.load(faddr, LoadKind::I64);
+                let run_td_bb = b.new_block();
+                let after_td_bb = b.new_block();
+                b.branch_nonzero(td_fn, run_td_bb, after_td_bb);
+                b.switch_to(run_td_bb);
+                b.call_indirect(
+                    td_fn,
+                    Vec::new(),
+                    false,
+                    0,
+                    false,
+                    FpMask::EMPTY,
+                    CallConv::Target,
+                );
+                b.jmp(after_td_bb);
+                b.switch_to(after_td_bb);
+            }
 
             let pass_msg = format!("PASS {name}\n");
             let pass_off = self.intern_bytes(pass_msg.as_bytes(), true);

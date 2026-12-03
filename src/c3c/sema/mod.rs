@@ -107,6 +107,7 @@ pub(crate) enum OperatorKind {
     Shr,
     Eq,
     Ne,
+    Lt,
     Neg,
     BitNot,
     Index,
@@ -255,6 +256,7 @@ pub(crate) struct Analyzer {
     pub(crate) attr_defs: BTreeMap<String, super::ast::AttrDefDecl>,
     pub(crate) operators: BTreeMap<(TypeId, OperatorKind), Vec<FnId>>,
     pub(crate) symmetric_ops: BTreeMap<(TypeId, OperatorKind), Vec<FnId>>,
+    #[allow(clippy::type_complexity)]
     pub(crate) macro_operators:
         BTreeMap<(TypeId, OperatorKind, bool), Vec<(String, usize, MacroDecl)>>,
     pub(crate) globals: Vec<GlobalInfo>,
@@ -267,6 +269,13 @@ pub(crate) struct Analyzer {
     pub(crate) layout_dependent_consts: Vec<ResolvedConstRecord>,
     pub(crate) structs_need_fixpoint: bool,
     pub(crate) pending_interfaces: Vec<(String, usize, TypeId, InterfaceDecl)>,
+    pub(crate) pending_ct_asserts: Vec<(
+        String,
+        usize,
+        super::ast::Expr,
+        Option<super::ast::Expr>,
+        Span,
+    )>,
     pub(crate) struct_interfaces: Vec<(String, TypeId, Vec<TypeExpr>, Span)>,
     pub(crate) used_iface_impls: BTreeSet<(TypeId, TypeId)>,
     pub(crate) pending_aliases: Vec<(String, usize, AliasDecl)>,
@@ -450,6 +459,7 @@ impl Analyzer {
             layout_dependent_consts: Vec::new(),
             structs_need_fixpoint: false,
             pending_interfaces: Vec::new(),
+            pending_ct_asserts: Vec::new(),
             struct_interfaces: Vec::new(),
             used_iface_impls: BTreeSet::new(),
             pending_aliases: Vec::new(),
@@ -597,6 +607,97 @@ impl Analyzer {
             }
         }
         true
+    }
+
+    /// Evaluate `@if(...)` attributes returning `Some(true)` if all hold, `Some(false)` if any
+    /// definitely fails, or `None` if a condition cannot yet be evaluated.
+    pub(crate) fn eval_if_attrs_status(&mut self, attrs: &[Attribute]) -> Option<bool> {
+        let expanded = self.expand_attrs(attrs);
+        let mut unknown = false;
+        for a in &expanded {
+            if a.name == "feat" && !a.args.is_empty() {
+                let any_ok = a.args.iter().any(|arg| self.eval_feature_expr(arg));
+                if !any_ok {
+                    return Some(false);
+                }
+            }
+            if a.name == "if"
+                && let Some(cond) = a.args.first()
+            {
+                let err_mark = self.errors.len();
+                let res = self.eval_const_expr(cond);
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    unknown = true;
+                } else if let Some(cv) = res {
+                    if !const_is_truthy(&cv) {
+                        return Some(false);
+                    }
+                } else {
+                    unknown = true;
+                }
+            }
+        }
+        if unknown { None } else { Some(true) }
+    }
+
+    fn register_free_macro(
+        &mut self,
+        mname: &str,
+        m: super::ast::MacroDecl,
+        sec_attrs: &[Attribute],
+    ) {
+        let vis = visibility_of(&m.attrs, sec_attrs);
+        self.record_vis(mname, &m.name, &m.attrs, sec_attrs);
+        self.macro_units
+            .insert((String::from(mname), m.name.clone()), self.cur_unit_idx);
+        if has_attr(&m.attrs, "builtin") {
+            self.prelude_macro_origin
+                .insert(m.name.clone(), String::from(mname));
+            self.macro_units.insert(
+                (String::from("__prelude__"), m.name.clone()),
+                self.cur_unit_idx,
+            );
+            self.modules
+                .get_mut("__prelude__")
+                .unwrap()
+                .macros
+                .insert(m.name.clone(), m.clone());
+        }
+        let scope = self.modules.get_mut(mname).unwrap();
+        if vis == Visibility::Local {
+            scope
+                .local_macros
+                .insert((self.cur_unit_idx, m.name.clone()), m.clone());
+            scope.macros.entry(m.name.clone()).or_insert(m);
+        } else {
+            scope.macros.insert(m.name.clone(), m);
+        }
+    }
+
+    fn check_pending_ct_asserts(&mut self) {
+        let asserts = core::mem::take(&mut self.pending_ct_asserts);
+        let saved_mod = self.cur_mod.clone();
+        let saved_unit = self.cur_unit_idx;
+        for (mname, uidx, cond, msg, span) in asserts {
+            self.cur_mod = mname;
+            self.cur_unit_idx = uidx;
+            if let Some(v) = self.eval_const_expr(&cond)
+                && !const_is_truthy(&v)
+            {
+                let m = msg
+                    .as_ref()
+                    .and_then(|e| self.eval_const_expr(e))
+                    .and_then(|cv| match cv {
+                        ConstVal::String(b) => String::from_utf8(b).ok(),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| String::from("$assert failed"));
+                self.err(span, m);
+            }
+        }
+        self.cur_mod = saved_mod;
+        self.cur_unit_idx = saved_unit;
     }
 
     fn seed_builtin_aliases(&mut self) {
@@ -1123,6 +1224,7 @@ impl Analyzer {
 
         // Verify explicitly declared struct interfaces after all methods are registered.
         self.verify_declared_interfaces();
+        self.check_pending_ct_asserts();
 
         // Pass 5: resolve global initializers and check function bodies.
         // Loop because generic instantiations may queue more functions/types.
@@ -1623,52 +1725,21 @@ impl Analyzer {
                         .push((String::from(mname), self.cur_unit_idx, c));
                 }
                 TopDecl::Macro(m) => {
-                    if m.receiver_type.is_none() {
-                        let vis = visibility_of(&m.attrs, &sec.attrs);
-                        self.record_vis(mname, &m.name, &m.attrs, &sec.attrs);
-                        self.macro_units
-                            .insert((String::from(mname), m.name.clone()), self.cur_unit_idx);
-                        if has_attr(&m.attrs, "builtin") {
-                            self.prelude_macro_origin
-                                .insert(m.name.clone(), String::from(mname));
-                            self.macro_units.insert(
-                                (String::from("__prelude__"), m.name.clone()),
-                                self.cur_unit_idx,
-                            );
-                            self.modules
-                                .get_mut("__prelude__")
-                                .unwrap()
-                                .macros
-                                .insert(m.name.clone(), m.clone());
-                        }
-                        let scope = self.modules.get_mut(mname).unwrap();
-                        if vis == Visibility::Local {
-                            scope
-                                .local_macros
-                                .insert((self.cur_unit_idx, m.name.clone()), m.clone());
-                            scope.macros.entry(m.name.clone()).or_insert(m);
-                        } else {
-                            scope.macros.insert(m.name.clone(), m);
-                        }
+                    if m.receiver_type.is_none() && !has_attr(&m.attrs, "if") {
+                        self.register_free_macro(mname, m, &sec.attrs);
                     }
                 }
                 TopDecl::AttrDef(ad) => {
                     self.attr_defs.insert(ad.name.clone(), ad);
                 }
                 TopDecl::CtAssert { cond, msg, span } => {
-                    if let Some(v) = self.eval_const_expr(&cond)
-                        && !const_is_truthy(&v)
-                    {
-                        let m = msg
-                            .as_ref()
-                            .and_then(|e| self.eval_const_expr(e))
-                            .and_then(|cv| match cv {
-                                ConstVal::String(b) => String::from_utf8(b).ok(),
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| String::from("$assert failed"));
-                        self.err(span, m);
-                    }
+                    self.pending_ct_asserts.push((
+                        String::from(mname),
+                        self.cur_unit_idx,
+                        cond,
+                        msg,
+                        span,
+                    ));
                 }
                 TopDecl::CtError { msg, span } => {
                     let m = self
@@ -1825,11 +1896,21 @@ impl Analyzer {
             for (mname, uidx, al) in rem_aliases {
                 self.cur_mod = mname.clone();
                 self.cur_unit_idx = uidx;
+                let if_status = self.eval_if_attrs_status(&al.attrs);
+                if if_status == Some(false) {
+                    continue;
+                }
+                if if_status.is_none() {
+                    next_aliases.push((mname, uidx, al));
+                    continue;
+                }
                 let is_builtin = has_attr(&al.attrs, "builtin");
                 let err_mark = self.errors.len();
                 let resolved = match &al.target {
                     super::ast::AliasTarget::Type(ty_expr) => {
-                        if self.can_resolve_type_silently(ty_expr) {
+                        if matches!(ty_expr.kind, super::ast::TypeExprKind::Typeof(_))
+                            || self.can_resolve_type_silently(ty_expr)
+                        {
                             Some(self.resolve_type(ty_expr))
                         } else {
                             None
@@ -1883,6 +1964,11 @@ impl Analyzer {
         // (e.g. `alias WriteFn = $Typeof(OutStream.write);`) and finalize all other aliases now.
         let mut typeof_aliases = Vec::new();
         for (mname, uidx, al) in rem_aliases {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            if !self.attrs_enabled(&al.attrs) {
+                continue;
+            }
             if matches!(
                 al.target,
                 super::ast::AliasTarget::Type(super::ast::TypeExpr {
@@ -1893,8 +1979,6 @@ impl Analyzer {
                 typeof_aliases.push((mname, uidx, al));
                 continue;
             }
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
             let is_builtin = has_attr(&al.attrs, "builtin");
             let tid = match al.target {
                 super::ast::AliasTarget::Type(ty_expr) => self.resolve_type(&ty_expr),
@@ -1924,62 +2008,7 @@ impl Analyzer {
             self.install_type_alias(&mname, al.name, tid, is_builtin);
         }
 
-        // Resolve distinct typedefs before interfaces & structs; refresh layouts after structs.
-        let typedefs = core::mem::take(&mut self.pending_typedefs);
-        let mut resolved_typedefs: Vec<(TypeId, Span, String, bool, bool, Option<u64>)> =
-            Vec::new();
-        for (mname, uidx, tid, td) in typedefs {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            let inner = self.resolve_type(&td.target);
-            let explicit_align = self.eval_align_attr(&td.attrs, td.span);
-            let is_constinit = has_attr(&td.attrs, "constinit");
-            self.types
-                .finish_distinct(tid, inner, td.is_inline, is_constinit, explicit_align);
-            resolved_typedefs.push((
-                tid,
-                td.span,
-                td.name.clone(),
-                td.is_inline,
-                is_constinit,
-                explicit_align,
-            ));
-            if !td.interfaces.is_empty() {
-                self.struct_interfaces
-                    .push((mname.clone(), tid, td.interfaces, td.span));
-            }
-        }
-        // Detect and break cyclic `typedef` definitions (`typedef A = B; typedef B = A;`).
-        for (tid, span, name, is_inline, is_constinit, explicit_align) in resolved_typedefs {
-            let mut cur = tid;
-            let mut cyclic = false;
-            for _ in 0..64 {
-                if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
-                    if inner == tid {
-                        cyclic = true;
-                        break;
-                    }
-                    cur = inner;
-                } else {
-                    break;
-                }
-            }
-            if cyclic
-                || matches!(
-                    self.types.get(cur).kind,
-                    super::types::TypeKind::Distinct { .. }
-                )
-            {
-                self.err(span, format!("cyclic typedef `{name}`"));
-                self.types.finish_distinct(
-                    tid,
-                    TypeId::INT,
-                    is_inline,
-                    is_constinit,
-                    explicit_align,
-                );
-            }
-        }
+        self.resolve_pending_typedefs();
 
         // Final scalar const pass (now that all aliases & typedefs exist); defer aggregate consts.
         let mut deferred_consts = Vec::new();
@@ -2223,6 +2252,65 @@ impl Analyzer {
         }
     }
 
+    fn resolve_pending_typedefs(&mut self) {
+        // Resolve distinct typedefs before interfaces & structs; refresh layouts after structs.
+        let typedefs = core::mem::take(&mut self.pending_typedefs);
+        let mut resolved_typedefs: Vec<(TypeId, Span, String, bool, bool, Option<u64>)> =
+            Vec::new();
+        for (mname, uidx, tid, td) in typedefs {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            let inner = self.resolve_type(&td.target);
+            let explicit_align = self.eval_align_attr(&td.attrs, td.span);
+            let is_constinit = has_attr(&td.attrs, "constinit");
+            self.types
+                .finish_distinct(tid, inner, td.is_inline, is_constinit, explicit_align);
+            resolved_typedefs.push((
+                tid,
+                td.span,
+                td.name.clone(),
+                td.is_inline,
+                is_constinit,
+                explicit_align,
+            ));
+            if !td.interfaces.is_empty() {
+                self.struct_interfaces
+                    .push((mname.clone(), tid, td.interfaces, td.span));
+            }
+        }
+        // Detect and break cyclic `typedef` definitions (`typedef A = B; typedef B = A;`).
+        for (tid, span, name, is_inline, is_constinit, explicit_align) in resolved_typedefs {
+            let mut cur = tid;
+            let mut cyclic = false;
+            for _ in 0..64 {
+                if let super::types::TypeKind::Distinct { inner, .. } = self.types.get(cur).kind {
+                    if inner == tid {
+                        cyclic = true;
+                        break;
+                    }
+                    cur = inner;
+                } else {
+                    break;
+                }
+            }
+            if cyclic
+                || matches!(
+                    self.types.get(cur).kind,
+                    super::types::TypeKind::Distinct { .. }
+                )
+            {
+                self.err(span, format!("cyclic typedef `{name}`"));
+                self.types.finish_distinct(
+                    tid,
+                    TypeId::INT,
+                    is_inline,
+                    is_constinit,
+                    explicit_align,
+                );
+            }
+        }
+    }
+
     fn resolve_pending_structs_fixpoint(&mut self) {
         if self.generic_limit_exceeded
             || (self.pending_structs.is_empty()
@@ -2385,7 +2473,7 @@ impl Analyzer {
                 TopDecl::Macro(m) => {
                     if let Some(ref recv_ty) = m.receiver_type {
                         let rtid = self.resolve_type(recv_ty);
-                        let vis = visibility_of(&m.attrs, &sec.attrs);
+                        let vis = visibility_of(&m.attrs, &[]);
                         if vis != Visibility::Public {
                             self.method_vis.insert(
                                 (rtid, m.name.clone()),
@@ -2414,6 +2502,8 @@ impl Analyzer {
                             (rtid, m.name.clone()),
                             (String::from(mname), self.cur_unit_idx, m),
                         );
+                    } else if has_attr(&m.attrs, "if") {
+                        self.register_free_macro(mname, m, &sec.attrs);
                     }
                 }
                 TopDecl::GlobalVar(gv) => {
@@ -2441,9 +2531,10 @@ impl Analyzer {
                         .copied()
                         .unwrap_or(false);
                     let is_extern = gv.is_extern || (ext_only && (is_exported || is_tu_public));
-                    let link_name = attr_string(&gv_attrs, "cname")
-                        .or_else(|| attr_string(&gv_attrs, "extern"))
-                        .or_else(|| attr_string(&gv_attrs, "export"))
+                    let link_name = self
+                        .eval_attr_string(&gv_attrs, "cname")
+                        .or_else(|| self.eval_attr_string(&gv_attrs, "extern"))
+                        .or_else(|| self.eval_attr_string(&gv_attrs, "export"))
                         .unwrap_or_else(|| {
                             if gv.is_extern || is_exported {
                                 gv.name.clone()
@@ -2644,9 +2735,10 @@ impl Analyzer {
         let is_finalizer = has_attr(&f_attrs, "finalizer") && !ext_only;
         let is_main = receiver.is_none() && f.name == "main" && !is_extern_effective && !ext_only;
 
-        let link_name = attr_string(&f_attrs, "cname")
-            .or_else(|| attr_string(&f_attrs, "extern"))
-            .or_else(|| attr_string(&f_attrs, "export"))
+        let link_name = self
+            .eval_attr_string(&f_attrs, "cname")
+            .or_else(|| self.eval_attr_string(&f_attrs, "extern"))
+            .or_else(|| self.eval_attr_string(&f_attrs, "export"))
             .unwrap_or_else(|| {
                 if f.is_extern || f.body.is_none() || is_exported {
                     f.name.clone()
@@ -2694,7 +2786,7 @@ impl Analyzer {
                     order.push(f.name.clone());
                 }
             }
-            let vis = visibility_of(&f_attrs, sec_attrs);
+            let vis = visibility_of(&f_attrs, &[]);
             if vis != Visibility::Public {
                 self.method_vis.insert(
                     (recv, f.name.clone()),
@@ -3030,15 +3122,30 @@ impl Analyzer {
         self.pending_interfaces = saved.interfaces;
     }
 
-    /// Instantiate a generic module template `base_mod{args}` on demand.
-    pub(crate) fn instantiate_generic_module(
+    pub(crate) fn eval_attr_string(&mut self, attrs: &[Attribute], name: &str) -> Option<String> {
+        if let Some(s) = attr_string(attrs, name) {
+            return Some(s);
+        }
+        let a = attrs.iter().find(|a| a.name == name)?;
+        let arg = a.args.first()?;
+        match self.eval_const_expr(arg)? {
+            ConstVal::String(bytes) => String::from_utf8(bytes).ok(),
+            _ => None,
+        }
+    }
+
+    /// Instantiate a generic module template `base_mod{args}`, scoping to the
+    /// parameter-name group defining `sym` when a module has distinct generic sections
+    /// (e.g. `std::collections::set <Value>` vs `std::collections::set <TreeValue>`).
+    pub(crate) fn instantiate_generic_module_for_symbol(
         &mut self,
         base_mod: &str,
+        sym: Option<&str>,
         args: &[super::ast::GenericArg],
         span: Span,
     ) -> Option<String> {
         let tmpl = self.generic_templates.get(base_mod)?.clone();
-        let matching: Vec<(usize, ModuleSection)> = tmpl
+        let mut matching: Vec<(usize, ModuleSection)> = tmpl
             .sections
             .into_iter()
             .filter(|(_, s)| s.generic_params.len() == args.len())
@@ -3059,9 +3166,38 @@ impl Analyzer {
             );
             return None;
         }
+        let param_sig = |s: &ModuleSection| -> Vec<(String, bool)> {
+            s.generic_params
+                .iter()
+                .map(|p| (p.name.clone(), p.is_type))
+                .collect()
+        };
+        let first_sig = param_sig(&matching[0].1);
+        let has_multi_groups = matching.iter().any(|(_, s)| param_sig(s) != first_sig);
+        let group_tag = if has_multi_groups
+            && let Some(target_sym) = sym
+            && let Some((_, chosen)) = matching
+                .iter()
+                .find(|(_, s)| section_defines_symbol(s, target_sym))
+        {
+            let chosen_sig = param_sig(chosen);
+            let tag = chosen
+                .generic_params
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join("_");
+            matching.retain(|(_, s)| param_sig(s) == chosen_sig);
+            Some(tag)
+        } else {
+            None
+        };
         let bound_first =
             self.bind_generic_args(base_mod, &matching[0].1.generic_params, args, span)?;
-        let inst_key = format!("{base_mod}<{}>", bound_first.key_parts.join(","));
+        let inst_key = match &group_tag {
+            Some(g) => format!("{base_mod}::{g}<{}>", bound_first.key_parts.join(",")),
+            None => format!("{base_mod}<{}>", bound_first.key_parts.join(",")),
+        };
         if let Some(existing) = self.generic_instances.get(&inst_key) {
             return Some(existing.clone());
         }
@@ -3076,7 +3212,10 @@ impl Analyzer {
             return None;
         }
         self.generic_depth += 1;
-        let inst_mod = format!("{base_mod}__{}", bound_first.key_parts.join("_"));
+        let inst_mod = match &group_tag {
+            Some(g) => format!("{base_mod}__{g}__{}", bound_first.key_parts.join("_")),
+            None => format!("{base_mod}__{}", bound_first.key_parts.join("_")),
+        };
         self.generic_instances.insert(inst_key, inst_mod.clone());
         self.generic_inst_mods.insert(inst_mod.clone());
         self.generic_inst_origin
@@ -3104,12 +3243,16 @@ impl Analyzer {
         if !inst_scope.imports.contains(&base_s) {
             inst_scope.imports.push(base_s);
         }
-        if let Some((_, _, first_t, first_c, first_ct)) = bound_sections.first() {
-            for (name, &tid) in first_t {
-                inst_scope.types.insert(name.clone(), tid);
+        for (_, _, sec_t, sec_c, sec_ct) in &bound_sections {
+            for (name, &tid) in sec_t {
+                self.modules
+                    .get_mut(&inst_mod)
+                    .unwrap()
+                    .types
+                    .insert(name.clone(), tid);
             }
-            for (name, val) in first_c {
-                let cty = first_ct
+            for (name, val) in sec_c {
+                let cty = sec_ct
                     .get(name)
                     .copied()
                     .unwrap_or_else(|| self.const_default_type(val));
@@ -3143,11 +3286,23 @@ impl Analyzer {
             ));
         }
         self.expand_imports_for_module(&inst_mod);
-        if let Some((_, _, tenv, cenv, ctenv)) = enabled_sections.first() {
-            self.generic_type_env = tenv.clone();
-            self.generic_const_env = cenv.clone();
-            self.generic_const_types = ctenv.clone();
+        let mut merged_tenv = BTreeMap::new();
+        let mut merged_cenv = BTreeMap::new();
+        let mut merged_ctenv = BTreeMap::new();
+        for (_, _, tenv, cenv, ctenv) in &enabled_sections {
+            for (k, &v) in tenv {
+                merged_tenv.insert(k.clone(), v);
+            }
+            for (k, v) in cenv {
+                merged_cenv.insert(k.clone(), v.clone());
+            }
+            for (k, &v) in ctenv {
+                merged_ctenv.insert(k.clone(), v);
+            }
         }
+        self.generic_type_env = merged_tenv;
+        self.generic_const_env = merged_cenv;
+        self.generic_const_types = merged_ctenv;
         self.resolve_pending_types_and_consts();
         for (uidx, sec, tenv, cenv, ctenv) in enabled_sections {
             self.cur_unit_idx = uidx;
@@ -3674,6 +3829,7 @@ pub(crate) fn parse_operator_kind(s: &str, param_count: usize) -> Option<Operato
         ">>" => OperatorKind::Shr,
         "==" => OperatorKind::Eq,
         "!=" => OperatorKind::Ne,
+        "<" => OperatorKind::Lt,
         "~" => OperatorKind::BitNot,
         "[]" => OperatorKind::Index,
         "[]=" => OperatorKind::IndexAssign,
@@ -3738,6 +3894,40 @@ fn subst_attr_expr(
         },
         _ => expr.clone(),
     }
+}
+
+pub(crate) fn section_defines_symbol(sec: &ModuleSection, sym: &str) -> bool {
+    fn decls_define(decls: &[TopDecl], sym: &str) -> bool {
+        for d in decls {
+            match d {
+                TopDecl::Struct(s) if s.name == sym => return true,
+                TopDecl::Enum(e) if e.name == sym => return true,
+                TopDecl::Bitstruct(b) if b.name == sym => return true,
+                TopDecl::Typedef(t) if t.name == sym => return true,
+                TopDecl::Alias(a) if a.name == sym => return true,
+                TopDecl::Interface(i) if i.name == sym => return true,
+                TopDecl::Fn(f) if f.receiver_type.is_none() && f.name == sym => return true,
+                TopDecl::Macro(m) if m.receiver_type.is_none() && m.name == sym => return true,
+                TopDecl::Const(c) if c.name == sym => return true,
+                TopDecl::GlobalVar(g) if g.name == sym => return true,
+                TopDecl::FaultDef(fd) if fd.names.iter().any(|(n, _)| n == sym) => return true,
+                TopDecl::CtIf(ci) => {
+                    if decls_define(&ci.then_decls, sym) || decls_define(&ci.else_decls, sym) {
+                        return true;
+                    }
+                }
+                TopDecl::CtSwitch { cases, default, .. }
+                    if cases.iter().any(|(_, ds)| decls_define(ds, sym))
+                        || decls_define(default, sym) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    decls_define(&sec.decls, sym)
 }
 
 pub(crate) fn attr_string(attrs: &[Attribute], name: &str) -> Option<String> {

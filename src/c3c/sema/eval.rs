@@ -101,8 +101,12 @@ impl Analyzer {
                             return tid;
                         }
                         if let Some(tmpl) = self.find_generic_template(&prefix)
-                            && let Some(inst) =
-                                self.instantiate_generic_module(&tmpl, generic_args, expr.span)
+                            && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                                &tmpl,
+                                Some(leaf),
+                                generic_args,
+                                expr.span,
+                            )
                             && let Some(tid) = self
                                 .modules
                                 .get(&inst)
@@ -1161,35 +1165,8 @@ impl Analyzer {
             }
             "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
             "is_generic" => Some(ConstVal::Bool(false)),
-            "is_ordered" => {
-                let ut = self.types.underlying_repr(tid);
-                let ordered = matches!(
-                    self.types.get(ut).kind,
-                    TypeKind::Int { .. }
-                        | TypeKind::Float { .. }
-                        | TypeKind::Bool
-                        | TypeKind::Ptr(_)
-                ) || matches!(self.types.get(unw).kind, TypeKind::Enum(_));
-                Some(ConstVal::Bool(ordered))
-            }
-            "has_equals" => {
-                let eq = matches!(
-                    self.types.get(unw).kind,
-                    TypeKind::Int { .. }
-                        | TypeKind::Float { .. }
-                        | TypeKind::Bool
-                        | TypeKind::Ptr(_)
-                        | TypeKind::Enum(_)
-                        | TypeKind::Slice(_)
-                        | TypeKind::Array { .. }
-                        | TypeKind::Vector { .. }
-                        | TypeKind::Fault
-                        | TypeKind::Typeid
-                        | TypeKind::Any
-                        | TypeKind::FnPtr { .. }
-                );
-                Some(ConstVal::Bool(eq))
-            }
+            "is_ordered" => Some(ConstVal::Bool(self.type_is_ordered(tid))),
+            "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
             "min" => self.type_min_val(unw),
             "max" => self.type_max_val(unw),
             _ => {
@@ -1203,6 +1180,94 @@ impl Analyzer {
                 None
             }
         }
+    }
+
+    pub(crate) fn type_is_ordered(&self, mut tid: TypeId) -> bool {
+        for _ in 0..32 {
+            match self.types.get(tid).kind {
+                TypeKind::Int { .. }
+                | TypeKind::Float { .. }
+                | TypeKind::Bool
+                | TypeKind::Ptr(_)
+                | TypeKind::Enum(_)
+                | TypeKind::Bitstruct(_)
+                | TypeKind::Fault
+                | TypeKind::Typeid
+                | TypeKind::Any
+                | TypeKind::Interface(_)
+                | TypeKind::FnPtr { .. }
+                | TypeKind::Vector { .. } => return true,
+                TypeKind::Struct(_) => {
+                    return self
+                        .find_operator_matching(tid, super::OperatorKind::Lt, Some(tid), false)
+                        .is_some();
+                }
+                TypeKind::Distinct {
+                    inner, is_inline, ..
+                } => {
+                    if self
+                        .find_operator_matching(tid, super::OperatorKind::Lt, Some(tid), false)
+                        .is_some()
+                    {
+                        return true;
+                    }
+                    if is_inline {
+                        tid = inner;
+                    } else {
+                        return false;
+                    }
+                }
+                TypeKind::Slice(elem) | TypeKind::Array { elem, .. } => {
+                    tid = elem;
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    pub(crate) fn type_has_equals(&self, mut tid: TypeId) -> bool {
+        for _ in 0..32 {
+            match self.types.get(tid).kind {
+                TypeKind::Int { .. }
+                | TypeKind::Float { .. }
+                | TypeKind::Bool
+                | TypeKind::Ptr(_)
+                | TypeKind::Enum(_)
+                | TypeKind::Bitstruct(_)
+                | TypeKind::Fault
+                | TypeKind::Typeid
+                | TypeKind::Any
+                | TypeKind::Interface(_)
+                | TypeKind::FnPtr { .. }
+                | TypeKind::Vector { .. } => return true,
+                TypeKind::Struct(_) => {
+                    return self
+                        .find_operator_matching(tid, super::OperatorKind::Eq, Some(tid), false)
+                        .is_some();
+                }
+                TypeKind::Distinct {
+                    inner, is_inline, ..
+                } => {
+                    if self
+                        .find_operator_matching(tid, super::OperatorKind::Eq, Some(tid), false)
+                        .is_some()
+                    {
+                        return true;
+                    }
+                    if is_inline {
+                        tid = inner;
+                    } else {
+                        return false;
+                    }
+                }
+                TypeKind::Slice(elem) | TypeKind::Array { elem, .. } => {
+                    tid = elem;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     pub(crate) fn canonical_type_kind(&self, tid: TypeId) -> i128 {
@@ -1572,6 +1637,11 @@ impl Analyzer {
     pub(crate) fn exec_ct_step(&mut self, expr: &Expr) {
         use crate::c3c::ast::AssignOp;
         match &expr.kind {
+            ExprKind::Comma(exprs) => {
+                for e in exprs {
+                    self.exec_ct_step(e);
+                }
+            }
             ExprKind::Unary { op, expr: sub } => {
                 if let ExprKind::Ident(name) = &sub.kind
                     && let Some(cur) = self.ct_var_env.get(name).cloned()
@@ -2334,6 +2404,40 @@ impl Analyzer {
                 self.eval_const_agg_to_global(elems, ut, expr.span)
             }
             ExprKind::Unary {
+                op: UnaryOp::AddrOf,
+                expr: sub,
+            } => {
+                match &sub.kind {
+                    ExprKind::Ident(name) => {
+                        if let Some(gid) = self.lookup_global_in_scope(name) {
+                            return Some(ConstVal::GlobalAddr {
+                                gid: gid.0,
+                                offset: 0,
+                            });
+                        }
+                    }
+                    ExprKind::Path { segments, .. } if segments.len() >= 2 => {
+                        let prefix = segments[..segments.len() - 1].join("::");
+                        let leaf = segments.last().unwrap();
+                        if let Some((_, gid)) = self.lookup_global_qualified_with_mod(&prefix, leaf)
+                        {
+                            return Some(ConstVal::GlobalAddr {
+                                gid: gid.0,
+                                offset: 0,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                let pointee = self.types.ptr_elem(ut)?;
+                let sub_cv = self.eval_const_for_type(sub, pointee)?;
+                let gid = self.alloc_const_val_global(sub_cv, pointee, expr.span)?;
+                Some(ConstVal::GlobalAddr {
+                    gid: gid.0,
+                    offset: 0,
+                })
+            }
+            ExprKind::Unary {
                 op: UnaryOp::TempAddrOf,
                 expr: sub,
             } => {
@@ -2950,6 +3054,11 @@ impl Analyzer {
                     }
                 }
             }
+        }
+        if let Some(ref gmod) = self.generic_infer_mod
+            && let Some(v) = self.modules.get(gmod).and_then(|m| m.consts.get(name))
+        {
+            return Some((gmod.clone(), v.clone()));
         }
         fallback
     }

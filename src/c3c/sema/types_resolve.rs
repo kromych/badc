@@ -244,8 +244,12 @@ impl Analyzer {
                     return tid;
                 }
                 if let Some(tmpl_mod) = self.find_generic_template(&mod_prefix)
-                    && let Some(inst) =
-                        self.instantiate_generic_module(&tmpl_mod, generic_args, span)
+                    && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                        &tmpl_mod,
+                        Some(tname),
+                        generic_args,
+                        span,
+                    )
                     && let Some(tid) = self
                         .modules
                         .get(&inst)
@@ -353,7 +357,8 @@ impl Analyzer {
             .map(|(k, _)| k.clone())
             .collect();
         let tmpl_mod = candidates.into_iter().next()?;
-        let inst = self.instantiate_generic_module(&tmpl_mod, generic_args, span)?;
+        let inst =
+            self.instantiate_generic_module_for_symbol(&tmpl_mod, Some(tname), generic_args, span)?;
         self.modules
             .get(&inst)
             .and_then(|m| m.types.get(tname))
@@ -398,6 +403,11 @@ impl Analyzer {
                     }
                 }
             }
+        }
+        if let Some(ref gmod) = self.generic_infer_mod
+            && let Some(&tid) = self.modules.get(gmod).and_then(|m| m.types.get(name))
+        {
+            return Some((gmod.clone(), tid));
         }
         if let Some(&tid) = self
             .modules

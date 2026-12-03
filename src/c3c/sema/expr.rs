@@ -1168,6 +1168,14 @@ impl Analyzer {
             self.check_visibility(&owner, name, span);
             return self.fn_ref_expr(fid, span);
         }
+        if let Some((alias_mod, alias_path, alias_gargs)) = self.lookup_fn_alias_in_scope(name)
+            && !alias_gargs.is_empty()
+        {
+            let saved_mod = core::mem::replace(&mut self.cur_mod, alias_mod);
+            let res = self.check_path_expr(&alias_path, &alias_gargs, span);
+            self.cur_mod = saved_mod;
+            return res;
+        }
         // Check enum variant when expected type is an enum.
         if let Some(et) = expected
             && let TypeKind::Enum(ref el) = self.types.get(et).kind
@@ -1274,8 +1282,12 @@ impl Analyzer {
                     }
                 }
                 if let Some(tmpl_mod) = self.find_generic_template(&prefix)
-                    && let Some(inst) =
-                        self.instantiate_generic_module(&tmpl_mod, generic_args, span)
+                    && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                        &tmpl_mod,
+                        Some(leaf),
+                        generic_args,
+                        span,
+                    )
                 {
                     if let Some(fid) = self
                         .modules
@@ -1329,6 +1341,15 @@ impl Analyzer {
             if let Some((owner, (ty, cv))) = self.lookup_const_qualified_with_mod(&prefix, leaf) {
                 self.check_visibility(&owner, leaf, span);
                 return self.materialize_named_const(&owner, leaf, ty, cv, span);
+            }
+            if let Some((alias_mod, alias_path, alias_gargs)) =
+                self.lookup_fn_alias_qualified(&prefix, leaf)
+                && !alias_gargs.is_empty()
+            {
+                let saved_mod = core::mem::replace(&mut self.cur_mod, alias_mod);
+                let res = self.check_path_expr(&alias_path, &alias_gargs, span);
+                self.cur_mod = saved_mod;
+                return res;
             }
             if let Some(fid) = self.lookup_fault_qualified(&prefix, leaf) {
                 return TypedExpr {
@@ -4214,7 +4235,9 @@ impl Analyzer {
                     None
                 };
                 let saved_scopes = core::mem::take(&mut self.scopes);
+                let saved_mos = core::mem::take(&mut self.macro_owner_stack);
                 let ce = self.check_expr(def_expr, Some(param_sigs[i].ty));
+                self.macro_owner_stack = saved_mos;
                 self.scopes = saved_scopes;
                 if let Some(pm) = prev_mod {
                     self.cur_mod = pm;
@@ -4417,7 +4440,9 @@ impl Analyzer {
                     None
                 };
                 let saved_scopes = core::mem::take(&mut self.scopes);
+                let saved_mos = core::mem::take(&mut self.macro_owner_stack);
                 let ce = self.check_expr(def_expr, Some(sig.params[i].ty));
+                self.macro_owner_stack = saved_mos;
                 self.scopes = saved_scopes;
                 if let Some(pm) = prev_mod {
                     self.cur_mod = pm;
@@ -5404,13 +5429,13 @@ impl Analyzer {
                 } else {
                     ce
                 };
-                let vty = if mp.kind == MacroParamKind::Ref && !self.types.is_ptr(val_expr.ty) {
+                let is_raw_ptr = matches!(self.types.get(val_expr.ty).kind, TypeKind::Ptr(_));
+                let vty = if mp.kind == MacroParamKind::Ref && !is_raw_ptr {
                     self.types.make_ptr(val_expr.ty)
                 } else {
                     val_expr.ty
                 };
-                let bind_val = if mp.kind == MacroParamKind::Ref && !self.types.is_ptr(val_expr.ty)
-                {
+                let bind_val = if mp.kind == MacroParamKind::Ref && !is_raw_ptr {
                     TypedExpr {
                         kind: TypedExprKind::AddrOf(Box::new(val_expr)),
                         ty: vty,
@@ -5609,7 +5634,7 @@ impl Analyzer {
             {
                 recv = self.coerce_expr(recv, mp0_ty);
             }
-            let recv_was_ptr = self.types.is_ptr(recv.ty);
+            let recv_was_ptr = matches!(self.types.get(recv.ty).kind, TypeKind::Ptr(_));
             let vty = if mp0.kind == MacroParamKind::Ref && !recv_was_ptr {
                 self.types.make_ptr(recv.ty)
             } else {
@@ -5850,7 +5875,9 @@ impl Analyzer {
                     let val_expr = if let Some(ref def) = mp.default {
                         let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
                         let saved_scopes = core::mem::take(&mut self.scopes);
+                        let saved_mos = core::mem::take(&mut self.macro_owner_stack);
                         let de = self.check_expr(def, pty);
+                        self.macro_owner_stack = saved_mos;
                         self.scopes = saved_scopes;
                         self.cur_mod = prev;
                         if let Some(pt) = pty {
@@ -5865,21 +5892,21 @@ impl Analyzer {
                             span,
                         }
                     };
-                    let vty = if mp.kind == MacroParamKind::Ref && !self.types.is_ptr(val_expr.ty) {
+                    let is_raw_ptr = matches!(self.types.get(val_expr.ty).kind, TypeKind::Ptr(_));
+                    let vty = if mp.kind == MacroParamKind::Ref && !is_raw_ptr {
                         self.types.make_ptr(val_expr.ty)
                     } else {
                         val_expr.ty
                     };
-                    let bind_val =
-                        if mp.kind == MacroParamKind::Ref && !self.types.is_ptr(val_expr.ty) {
-                            TypedExpr {
-                                kind: TypedExprKind::AddrOf(Box::new(val_expr)),
-                                ty: vty,
-                                span,
-                            }
-                        } else {
-                            val_expr
-                        };
+                    let bind_val = if mp.kind == MacroParamKind::Ref && !is_raw_ptr {
+                        TypedExpr {
+                            kind: TypedExprKind::AddrOf(Box::new(val_expr)),
+                            ty: vty,
+                            span,
+                        }
+                    } else {
+                        val_expr
+                    };
                     let lid = self.alloc_local(mp.name.clone(), vty, false);
                     arg_steps.push(MacroArgStep::Stmt(TypedStmt {
                         kind: TypedStmtKind::VarInit {
@@ -5909,7 +5936,7 @@ impl Analyzer {
         for (name, lid) in pending_locals {
             let lty = self.cur_locals[lid.0 as usize].ty;
             if mdecl.ref_params.contains(&name)
-                && self.types.is_ptr(lty)
+                && matches!(self.types.get(lty).kind, TypeKind::Ptr(_))
                 && self.safe_mode_panic_enabled()
             {
                 arg_steps.push(MacroArgStep::Stmt(
@@ -7158,6 +7185,164 @@ impl Analyzer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn compute_slice_len(
+        &mut self,
+        lo: &TypedExpr,
+        end: Option<&Expr>,
+        is_len: bool,
+        end_from_end: bool,
+        total_len: TypedExpr,
+        has_known_len: bool,
+        opt_bounds: &mut Vec<(crate::c3c::hir::LocalId, TypeId, TypedExpr)>,
+        bound_setup: &mut Vec<TypedStmt>,
+        span: Span,
+    ) -> TypedExpr {
+        if is_len {
+            end.map(|ee| {
+                let mut e = self.check_expr(ee, Some(TypeId::ISZ));
+                if self.types.is_optional(e.ty) {
+                    let oty = e.ty;
+                    let ity = self.types.unwrap_optional(oty);
+                    let olid = self.alloc_local(String::from("__sl_len_opt"), oty, false);
+                    opt_bounds.push((olid, oty, e));
+                    e = TypedExpr {
+                        kind: TypedExprKind::OptionalVal(Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(olid),
+                            ty: oty,
+                            span: ee.span,
+                        })),
+                        ty: ity,
+                        span: ee.span,
+                    };
+                }
+                if self.safe_mode_panic_enabled() {
+                    let (chk, len_usz) = self.build_slice_end_checks(
+                        lo,
+                        e,
+                        end_from_end,
+                        true,
+                        &total_len,
+                        has_known_len,
+                        span,
+                    );
+                    bound_setup.extend(chk);
+                    len_usz
+                } else if end_from_end {
+                    let e_usz = self.coerce_expr(e, TypeId::USZ);
+                    TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Sub,
+                            lhs: Box::new(total_len.clone()),
+                            rhs: Box::new(e_usz),
+                        },
+                        ty: TypeId::USZ,
+                        span,
+                    }
+                } else {
+                    self.coerce_expr(e, TypeId::USZ)
+                }
+            })
+            .unwrap_or_else(|| TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                ty: TypeId::USZ,
+                span,
+            })
+        } else {
+            // C3 `arr[lo..hi]` is inclusive on `hi` (`arr[0..2]` => 3 elems; `arr[0..^1]` => `len`).
+            match end {
+                None => TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op: BinaryOp::Sub,
+                        lhs: Box::new(total_len),
+                        rhs: Box::new(lo.clone()),
+                    },
+                    ty: TypeId::USZ,
+                    span,
+                },
+                Some(ee) => {
+                    let mut e = self.check_expr(ee, Some(TypeId::ISZ));
+                    if self.types.is_optional(e.ty) {
+                        let oty = e.ty;
+                        let ity = self.types.unwrap_optional(oty);
+                        let olid = self.alloc_local(String::from("__sl_hi_opt"), oty, false);
+                        opt_bounds.push((olid, oty, e));
+                        e = TypedExpr {
+                            kind: TypedExprKind::OptionalVal(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(olid),
+                                ty: oty,
+                                span: ee.span,
+                            })),
+                            ty: ity,
+                            span: ee.span,
+                        };
+                    }
+                    if has_known_len && self.safe_mode_panic_enabled() {
+                        let (chk, len_usz) = self.build_slice_end_checks(
+                            lo,
+                            e,
+                            end_from_end,
+                            false,
+                            &total_len,
+                            has_known_len,
+                            span,
+                        );
+                        bound_setup.extend(chk);
+                        len_usz
+                    } else {
+                        let e = self.coerce_expr(e, TypeId::USZ);
+                        let hi_excl = if end_from_end {
+                            TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: BinaryOp::Add,
+                                    lhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Binary {
+                                            op: BinaryOp::Sub,
+                                            lhs: Box::new(total_len),
+                                            rhs: Box::new(e),
+                                        },
+                                        ty: TypeId::USZ,
+                                        span,
+                                    }),
+                                    rhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Const(ConstVal::Uint(1)),
+                                        ty: TypeId::USZ,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::USZ,
+                                span,
+                            }
+                        } else {
+                            TypedExpr {
+                                kind: TypedExprKind::Binary {
+                                    op: BinaryOp::Add,
+                                    lhs: Box::new(e),
+                                    rhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Const(ConstVal::Uint(1)),
+                                        ty: TypeId::USZ,
+                                        span,
+                                    }),
+                                },
+                                ty: TypeId::USZ,
+                                span,
+                            }
+                        };
+                        TypedExpr {
+                            kind: TypedExprKind::Binary {
+                                op: BinaryOp::Sub,
+                                lhs: Box::new(hi_excl),
+                                rhs: Box::new(lo.clone()),
+                            },
+                            ty: TypeId::USZ,
+                            span,
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn check_slice_on_obj(
         &mut self,
         obj: TypedExpr,
@@ -7327,138 +7512,17 @@ impl Analyzer {
                 span,
             }
         };
-        let slice_len = if is_len {
-            end.map(|ee| {
-                let mut e = self.check_expr(ee, Some(TypeId::ISZ));
-                if self.types.is_optional(e.ty) {
-                    let oty = e.ty;
-                    let ity = self.types.unwrap_optional(oty);
-                    let olid = self.alloc_local(String::from("__sl_len_opt"), oty, false);
-                    opt_bounds.push((olid, oty, e));
-                    e = TypedExpr {
-                        kind: TypedExprKind::OptionalVal(Box::new(TypedExpr {
-                            kind: TypedExprKind::Local(olid),
-                            ty: oty,
-                            span: ee.span,
-                        })),
-                        ty: ity,
-                        span: ee.span,
-                    };
-                }
-                if self.safe_mode_panic_enabled() {
-                    let (chk, len_usz) = self.build_slice_end_checks(
-                        &lo,
-                        e,
-                        false,
-                        true,
-                        &total_len,
-                        has_known_len,
-                        span,
-                    );
-                    bound_setup.extend(chk);
-                    len_usz
-                } else {
-                    self.coerce_expr(e, TypeId::USZ)
-                }
-            })
-            .unwrap_or_else(|| TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Uint(0)),
-                ty: TypeId::USZ,
-                span,
-            })
-        } else {
-            // C3 `arr[lo..hi]` is inclusive on `hi` (`arr[0..2]` => 3 elems; `arr[0..^1]` => `len`).
-            match end {
-                None => TypedExpr {
-                    kind: TypedExprKind::Binary {
-                        op: BinaryOp::Sub,
-                        lhs: Box::new(total_len),
-                        rhs: Box::new(lo.clone()),
-                    },
-                    ty: TypeId::USZ,
-                    span,
-                },
-                Some(ee) => {
-                    let mut e = self.check_expr(ee, Some(TypeId::ISZ));
-                    if self.types.is_optional(e.ty) {
-                        let oty = e.ty;
-                        let ity = self.types.unwrap_optional(oty);
-                        let olid = self.alloc_local(String::from("__sl_hi_opt"), oty, false);
-                        opt_bounds.push((olid, oty, e));
-                        e = TypedExpr {
-                            kind: TypedExprKind::OptionalVal(Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(olid),
-                                ty: oty,
-                                span: ee.span,
-                            })),
-                            ty: ity,
-                            span: ee.span,
-                        };
-                    }
-                    if has_known_len && self.safe_mode_panic_enabled() {
-                        let (chk, len_usz) = self.build_slice_end_checks(
-                            &lo,
-                            e,
-                            end_from_end,
-                            false,
-                            &total_len,
-                            has_known_len,
-                            span,
-                        );
-                        bound_setup.extend(chk);
-                        len_usz
-                    } else {
-                        let e = self.coerce_expr(e, TypeId::USZ);
-                        let hi_excl = if end_from_end {
-                            TypedExpr {
-                                kind: TypedExprKind::Binary {
-                                    op: BinaryOp::Add,
-                                    lhs: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Binary {
-                                            op: BinaryOp::Sub,
-                                            lhs: Box::new(total_len),
-                                            rhs: Box::new(e),
-                                        },
-                                        ty: TypeId::USZ,
-                                        span,
-                                    }),
-                                    rhs: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Const(ConstVal::Uint(1)),
-                                        ty: TypeId::USZ,
-                                        span,
-                                    }),
-                                },
-                                ty: TypeId::USZ,
-                                span,
-                            }
-                        } else {
-                            TypedExpr {
-                                kind: TypedExprKind::Binary {
-                                    op: BinaryOp::Add,
-                                    lhs: Box::new(e),
-                                    rhs: Box::new(TypedExpr {
-                                        kind: TypedExprKind::Const(ConstVal::Uint(1)),
-                                        ty: TypeId::USZ,
-                                        span,
-                                    }),
-                                },
-                                ty: TypeId::USZ,
-                                span,
-                            }
-                        };
-                        TypedExpr {
-                            kind: TypedExprKind::Binary {
-                                op: BinaryOp::Sub,
-                                lhs: Box::new(hi_excl),
-                                rhs: Box::new(lo.clone()),
-                            },
-                            ty: TypeId::USZ,
-                            span,
-                        }
-                    }
-                }
-            }
-        };
+        let slice_len = self.compute_slice_len(
+            &lo,
+            end,
+            is_len,
+            end_from_end,
+            total_len,
+            has_known_len,
+            &mut opt_bounds,
+            &mut bound_setup,
+            span,
+        );
 
         let esz = self.types.size_of(elem).max(1) as u128;
         let byte_off = TypedExpr {
@@ -7775,16 +7839,15 @@ impl Analyzer {
         target_ty: TypeId,
         span: Span,
     ) -> TypedExpr {
-        let (elem_ty, expected_len, is_vec, is_slice) =
-            if let Some((e, l)) = self.types.vector_info(base) {
-                (e, Some(l), true, false)
-            } else if let Some((e, l)) = self.types.array_info(base) {
-                (e, Some(l), false, false)
-            } else if let Some(e) = self.types.slice_elem(base) {
-                (e, None, false, true)
-            } else {
-                (TypeId::INT, None, false, false)
-            };
+        let (elem_ty, expected_len, is_slice) = if let Some((e, l)) = self.types.vector_info(base) {
+            (e, Some(l), false)
+        } else if let Some((e, l)) = self.types.array_info(base) {
+            (e, Some(l), false)
+        } else if let Some(e) = self.types.slice_elem(base) {
+            (e, None, true)
+        } else {
+            (TypeId::INT, None, false)
+        };
         let mut stmts = Vec::new();
         let mut out_vals: Vec<TypedExpr> = Vec::new();
         for el in elems {
@@ -7869,8 +7932,6 @@ impl Analyzer {
         }
         let lit_ty = if is_slice {
             self.types.make_array(elem_ty, out_vals.len() as u64)
-        } else if is_vec {
-            target_ty
         } else {
             target_ty
         };
@@ -8315,6 +8376,25 @@ impl Analyzer {
                 }
             }
             TypeKind::Slice(elem) => {
+                if elems.is_empty() {
+                    let pty = self.types.make_ptr(elem);
+                    return TypedExpr {
+                        kind: TypedExprKind::SliceMake {
+                            ptr: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Null),
+                                ty: pty,
+                                span,
+                            }),
+                            len: Box::new(TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Uint(0)),
+                                ty: TypeId::USZ,
+                                span,
+                            }),
+                        },
+                        ty: target_ty,
+                        span,
+                    };
+                }
                 let len = self.infer_init_elems_len(elems);
                 let arr_ty = self.types.make_array(elem, len);
                 let arr_lit = self.check_init_list(elems, arr_ty, span);
@@ -8848,7 +8928,7 @@ impl Analyzer {
         self.find_operator_matching(ty, kind, None, false)
     }
 
-    fn find_operator_matching(
+    pub(crate) fn find_operator_matching(
         &self,
         ty: TypeId,
         kind: OperatorKind,
@@ -8985,6 +9065,35 @@ impl Analyzer {
             BinaryOp::Shr => OperatorKind::Shr,
             BinaryOp::Eq => OperatorKind::Eq,
             BinaryOp::Ne => OperatorKind::Ne,
+            BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => {
+                // Canonical C3 derives `<`, `>`, `<=`, `>=` from `@operator(<)`.
+                let (a, b, negate) = match op {
+                    BinaryOp::Lt => (lhs, rhs, false),
+                    BinaryOp::Gt => (rhs, lhs, false),
+                    BinaryOp::Le => (rhs, lhs, true),
+                    BinaryOp::Ge => (lhs, rhs, true),
+                    _ => unreachable!(),
+                };
+                if let Some(fid) =
+                    self.find_operator_matching(a.ty, OperatorKind::Lt, Some(b.ty), false)
+                {
+                    let lt = self.build_operator_call(fid, a.clone(), alloc::vec![b.clone()], span);
+                    let lt_bool = self.coerce_expr(lt, TypeId::BOOL);
+                    return Some(if negate {
+                        TypedExpr {
+                            kind: TypedExprKind::Unary {
+                                op: TypedUnaryOp::LogNot,
+                                expr: Box::new(lt_bool),
+                            },
+                            ty: TypeId::BOOL,
+                            span,
+                        }
+                    } else {
+                        lt_bool
+                    });
+                }
+                return None;
+            }
             _ => return None,
         };
         if let Some(fid) = self.find_operator_matching(lhs.ty, kind, Some(rhs.ty), false) {
@@ -9118,9 +9227,12 @@ impl Analyzer {
                         t.sections
                             .iter()
                             .any(|(_, s)| s.generic_params.len() == generic_args.len())
-                    }) && let Some(inst) =
-                        self.instantiate_generic_module(&cur_base, generic_args, span)
-                        && let Some(&fid) = self.modules.get(&inst).and_then(|m| m.fns.get(name))
+                    }) && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                        &cur_base,
+                        Some(name),
+                        generic_args,
+                        span,
+                    ) && let Some(&fid) = self.modules.get(&inst).and_then(|m| m.fns.get(name))
                     {
                         return Some(fid);
                     }
@@ -9147,8 +9259,12 @@ impl Analyzer {
                             return Some(fid);
                         }
                         if let Some(tmpl) = self.find_generic_template(&prefix)
-                            && let Some(inst) =
-                                self.instantiate_generic_module(&tmpl, generic_args, span)
+                            && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                                &tmpl,
+                                Some(leaf),
+                                generic_args,
+                                span,
+                            )
                         {
                             return self
                                 .modules
@@ -9386,13 +9502,16 @@ impl Analyzer {
                         t.sections
                             .iter()
                             .any(|(_, s)| s.generic_params.len() == generic_args.len())
-                    }) && let Some(inst) =
-                        self.instantiate_generic_module(&cur_base, generic_args, span)
-                        && let Some(mac) = self
-                            .modules
-                            .get(&inst)
-                            .and_then(|m| m.macros.get(name))
-                            .cloned()
+                    }) && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                        &cur_base,
+                        Some(name),
+                        generic_args,
+                        span,
+                    ) && let Some(mac) = self
+                        .modules
+                        .get(&inst)
+                        .and_then(|m| m.macros.get(name))
+                        .cloned()
                     {
                         return Some((inst, mac));
                     }
@@ -9419,8 +9538,12 @@ impl Analyzer {
                             return Some((inst, mac));
                         }
                         if let Some(tmpl) = self.find_generic_template(&prefix)
-                            && let Some(inst) =
-                                self.instantiate_generic_module(&tmpl, generic_args, span)
+                            && let Some(inst) = self.instantiate_generic_module_for_symbol(
+                                &tmpl,
+                                Some(leaf),
+                                generic_args,
+                                span,
+                            )
                             && let Some(mac) = self
                                 .modules
                                 .get(&inst)
@@ -9575,6 +9698,11 @@ impl Analyzer {
                     }
                 }
             }
+        }
+        if let Some(ref gmod) = self.generic_infer_mod
+            && let Some(&fid) = self.modules.get(gmod).and_then(|m| m.fns.get(name))
+        {
+            return Some((gmod.clone(), fid));
         }
         fallback
     }
@@ -11309,7 +11437,7 @@ impl Analyzer {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
     fn check_index_assign_target(
         &mut self,
         op: AssignOp,
@@ -11535,6 +11663,7 @@ fn binary_op_to_kind(op: BinaryOp) -> Option<OperatorKind> {
         BinaryOp::Shr => OperatorKind::Shr,
         BinaryOp::Eq => OperatorKind::Eq,
         BinaryOp::Ne => OperatorKind::Ne,
+        BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge => OperatorKind::Lt,
         _ => return None,
     })
 }

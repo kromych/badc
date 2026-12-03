@@ -1125,6 +1125,7 @@ impl Analyzer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn wrap_scalar_shift_safety(
         &mut self,
         op: BinaryOp,
@@ -1208,6 +1209,7 @@ impl Analyzer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn wrap_vector_shift_safety(
         &mut self,
         op: BinaryOp,
@@ -1719,29 +1721,48 @@ impl Analyzer {
         let rty = raw_end.ty;
         let is_signed = self.types.int_info(rty).is_some_and(|(_, s)| s);
         if is_len {
-            let len_lid = self.alloc_local(String::from("__sl_len_v"), rty, false);
+            let (eff_end, eff_ty, eff_signed) = if end_from_end {
+                let t_isz = self.coerce_expr(total_len.clone(), TypeId::ISZ);
+                let e_isz = self.coerce_expr(raw_end, TypeId::ISZ);
+                (
+                    TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op: BinaryOp::Sub,
+                            lhs: Box::new(t_isz),
+                            rhs: Box::new(e_isz),
+                        },
+                        ty: TypeId::ISZ,
+                        span,
+                    },
+                    TypeId::ISZ,
+                    true,
+                )
+            } else {
+                (raw_end, rty, is_signed)
+            };
+            let len_lid = self.alloc_local(String::from("__sl_len_v"), eff_ty, false);
             let len_ref = TypedExpr {
                 kind: TypedExprKind::Local(len_lid),
-                ty: rty,
+                ty: eff_ty,
                 span,
             };
             stmts.push(TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: len_lid,
-                    init: Some(raw_end),
+                    init: Some(eff_end),
                     zero_init: false,
                 },
                 span,
             });
             if self.safe_mode_panic_enabled() {
-                if is_signed {
+                if eff_signed {
                     let is_neg = TypedExpr {
                         kind: TypedExprKind::Binary {
                             op: BinaryOp::Lt,
                             lhs: Box::new(len_ref.clone()),
                             rhs: Box::new(TypedExpr {
                                 kind: TypedExprKind::Const(ConstVal::Int(0)),
-                                ty: rty,
+                                ty: eff_ty,
                                 span,
                             }),
                         },

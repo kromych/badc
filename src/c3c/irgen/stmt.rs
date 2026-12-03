@@ -614,7 +614,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
         self.b.switch_to(step_bb);
         self.terminated = false;
         if let Some(s) = step {
-            let _ = self.emit_scalar_expr(s);
+            if self.m.typed.types.is_aggregate(s.ty) {
+                let _ = self.emit_aggregate_to_temp(s);
+            } else {
+                let _ = self.emit_scalar_expr(s);
+            }
         }
         if !self.terminated {
             self.b.jmp(cond_bb);

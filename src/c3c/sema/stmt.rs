@@ -584,21 +584,34 @@ impl Analyzer {
                 step,
                 body,
             } => {
-                let saved_ct = self.ct_var_env.clone();
-                let saved_ct_tys = self.ct_var_types.clone();
+                let mut loop_vars: Vec<(String, Option<ConstVal>, Option<TypeId>)> = Vec::new();
                 if let Some(init_stmt) = init {
+                    let mut init_list: Vec<&Stmt> = Vec::new();
                     match &init_stmt.kind {
-                        StmtKind::VarDecl(vd) => {
-                            let val = vd
-                                .init
-                                .as_ref()
-                                .and_then(|e| self.eval_const_expr(e))
-                                .unwrap_or(ConstVal::Int(0));
-                            self.ct_var_env.insert(vd.name.clone(), val);
-                            self.ct_var_types.remove(&vd.name);
+                        StmtKind::Block(stmts) => {
+                            for s in stmts {
+                                init_list.push(s);
+                            }
                         }
-                        StmtKind::Expr(e) => self.exec_ct_step(e),
-                        _ => {}
+                        _ => init_list.push(init_stmt),
+                    }
+                    for s in init_list {
+                        match &s.kind {
+                            StmtKind::VarDecl(vd) => {
+                                let prev_v = self.ct_var_env.get(&vd.name).cloned();
+                                let prev_t = self.ct_var_types.get(&vd.name).copied();
+                                loop_vars.push((vd.name.clone(), prev_v, prev_t));
+                                let val = vd
+                                    .init
+                                    .as_ref()
+                                    .and_then(|e| self.eval_const_expr(e))
+                                    .unwrap_or(ConstVal::Int(0));
+                                self.ct_var_env.insert(vd.name.clone(), val);
+                                self.ct_var_types.remove(&vd.name);
+                            }
+                            StmtKind::Expr(e) => self.exec_ct_step(e),
+                            _ => {}
+                        }
                     }
                 }
                 let mut out = Vec::new();
@@ -619,8 +632,18 @@ impl Analyzer {
                         self.exec_ct_step(st);
                     }
                 }
-                self.ct_var_env = saved_ct;
-                self.ct_var_types = saved_ct_tys;
+                for (name, prev_v, prev_t) in loop_vars.into_iter().rev() {
+                    if let Some(v) = prev_v {
+                        self.ct_var_env.insert(name.clone(), v);
+                    } else {
+                        self.ct_var_env.remove(&name);
+                    }
+                    if let Some(t) = prev_t {
+                        self.ct_var_types.insert(name, t);
+                    } else {
+                        self.ct_var_types.remove(&name);
+                    }
+                }
                 TypedStmt {
                     kind: TypedStmtKind::Block(out),
                     span,
@@ -633,8 +656,14 @@ impl Analyzer {
                 body,
             } => {
                 let items = self.eval_ct_iterable(iterable);
-                let saved_ct = self.ct_var_env.clone();
-                let saved_ct_tys = self.ct_var_types.clone();
+                let prev_idx_v = idx_var
+                    .as_ref()
+                    .and_then(|k| self.ct_var_env.get(k).cloned());
+                let prev_idx_t = idx_var
+                    .as_ref()
+                    .and_then(|k| self.ct_var_types.get(k).copied());
+                let prev_val_v = self.ct_var_env.get(val_var).cloned();
+                let prev_val_t = self.ct_var_types.get(val_var).copied();
                 let mut out = Vec::new();
                 for (i, item) in items.into_iter().enumerate() {
                     if let Some(iv) = idx_var {
@@ -647,8 +676,28 @@ impl Analyzer {
                         out.push(self.check_stmt(s));
                     }
                 }
-                self.ct_var_env = saved_ct;
-                self.ct_var_types = saved_ct_tys;
+                if let Some(v) = prev_val_v {
+                    self.ct_var_env.insert(val_var.clone(), v);
+                } else {
+                    self.ct_var_env.remove(val_var);
+                }
+                if let Some(t) = prev_val_t {
+                    self.ct_var_types.insert(val_var.clone(), t);
+                } else {
+                    self.ct_var_types.remove(val_var);
+                }
+                if let Some(iv) = idx_var {
+                    if let Some(v) = prev_idx_v {
+                        self.ct_var_env.insert(iv.clone(), v);
+                    } else {
+                        self.ct_var_env.remove(iv);
+                    }
+                    if let Some(t) = prev_idx_t {
+                        self.ct_var_types.insert(iv.clone(), t);
+                    } else {
+                        self.ct_var_types.remove(iv);
+                    }
+                }
                 TypedStmt {
                     kind: TypedStmtKind::Block(out),
                     span,

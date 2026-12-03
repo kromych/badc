@@ -647,6 +647,16 @@ impl Analyzer {
         m: super::ast::MacroDecl,
         sec_attrs: &[Attribute],
     ) {
+        let is_weak = has_attr(&m.attrs, "weak") || has_attr(sec_attrs, "weak");
+        if is_weak
+            && self
+                .modules
+                .get(mname)
+                .and_then(|s| s.macros.get(&m.name))
+                .is_some_and(|existing| !has_attr(&existing.attrs, "weak"))
+        {
+            return;
+        }
         let vis = visibility_of(&m.attrs, sec_attrs);
         self.record_vis(mname, &m.name, &m.attrs, sec_attrs);
         self.macro_units
@@ -1871,7 +1881,17 @@ impl Analyzer {
                         .is_none_or(|t| self.can_resolve_type_silently(t));
                 let err_mark = self.errors.len();
                 let eval_res = if ty_ready {
-                    self.eval_const_typed(&c.value)
+                    let typed_enum = c.ty.as_ref().and_then(|t| {
+                        let resolved = self.resolve_type(t);
+                        let unw = self.types.unwrap_distinct(resolved);
+                        matches!(self.types.get(unw).kind, super::types::TypeKind::Enum(_))
+                            .then_some(resolved)
+                    });
+                    if let Some(ety) = typed_enum {
+                        self.eval_const_for_type(&c.value, ety).map(|v| (ety, v))
+                    } else {
+                        self.eval_const_typed(&c.value)
+                    }
                 } else {
                     None
                 };
@@ -2022,7 +2042,22 @@ impl Analyzer {
                         | super::ast::ExprKind::TypedInit { .. }
                         | super::ast::ExprKind::VectorLit(_)
                 );
-            if !is_agg_init && let Some((eval_ty, val)) = self.eval_const_typed(&c.value) {
+            let eval_res = if !is_agg_init {
+                let typed_enum = c.ty.as_ref().and_then(|t| {
+                    let resolved = self.resolve_type(t);
+                    let unw = self.types.unwrap_distinct(resolved);
+                    matches!(self.types.get(unw).kind, super::types::TypeKind::Enum(_))
+                        .then_some(resolved)
+                });
+                if let Some(ety) = typed_enum {
+                    self.eval_const_for_type(&c.value, ety).map(|v| (ety, v))
+                } else {
+                    self.eval_const_typed(&c.value)
+                }
+            } else {
+                None
+            };
+            if let Some((eval_ty, val)) = eval_res {
                 let ty =
                     c.ty.as_ref()
                         .map(|t| self.resolve_const_type(t, &c.value, Some(&val)))
@@ -3998,6 +4033,7 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
 
 pub(crate) struct MacroBodyFrame {
     pub params: Vec<String>,
+    pub param_types: Vec<Option<TypeId>>,
     pub stmts: Vec<super::ast::Stmt>,
     pub caller_depth: usize,
     pub caller_ret_depth: usize,

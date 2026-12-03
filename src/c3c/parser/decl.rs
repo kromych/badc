@@ -487,6 +487,7 @@ impl Parser {
         let mut params = Vec::new();
         let mut is_variadic = false;
         let mut body_param = None;
+        let mut body_param_types = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Ellipsis) {
                 is_variadic = true;
@@ -525,18 +526,20 @@ impl Parser {
                     let mut bparams = Vec::new();
                     if self.eat(&TokenKind::LParen) {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                            let bp = if matches!(self.peek_kind(), TokenKind::Ident(_))
+                            let (bty, bp) = if matches!(self.peek_kind(), TokenKind::Ident(_))
                                 && matches!(self.peek_at(1), TokenKind::Comma | TokenKind::RParen)
                             {
-                                self.expect_any_ident("body parameter").0
+                                (None, self.expect_any_ident("body parameter").0)
                             } else {
-                                let _ty = self.parse_type();
-                                if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                                let bty = self.parse_type();
+                                let bn = if matches!(self.peek_kind(), TokenKind::Ident(_)) {
                                     self.expect_any_ident("body parameter").0
                                 } else {
                                     String::new()
-                                }
+                                };
+                                (Some(bty), bn)
                             };
+                            body_param_types.push(bty);
                             bparams.push(bp);
                             if !self.eat(&TokenKind::Comma) {
                                 break;
@@ -611,6 +614,7 @@ impl Parser {
             params,
             is_variadic,
             body_param,
+            body_param_types,
             attrs,
             ref_params,
             body,

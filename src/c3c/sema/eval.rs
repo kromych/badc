@@ -505,6 +505,27 @@ impl Analyzer {
                     return self.eval_const_bitcast(Some(src_ty), val, target);
                 }
                 if args.len() == 1
+                    && let ExprKind::TypeProp { ty, prop } = &callee.kind
+                    && prop == "is_generic"
+                {
+                    let tid = self.resolve_type(ty);
+                    let target_name = match &args[0].value.kind {
+                        ExprKind::Ident(n) => Some(n.as_str()),
+                        ExprKind::Path { segments, .. } => segments.last().map(String::as_str),
+                        ExprKind::TypeProp {
+                            ty: arg_ty,
+                            prop: arg_prop,
+                        } if arg_prop == "typeid" => match &arg_ty.kind {
+                            crate::c3c::ast::TypeExprKind::Named { path, .. } => {
+                                path.last().map(String::as_str)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    return Some(ConstVal::Bool(self.type_is_generic_of(tid, target_name)));
+                }
+                if args.len() == 1
                     && let Some(enum_ty) =
                         self.resolve_enum_type_prop_callee(callee, "from_ordinal")
                     && let Some(ord) = self.eval_const_int(&args[0].value)
@@ -1164,7 +1185,7 @@ impl Analyzer {
                 Some(ConstVal::String(short.as_bytes().to_vec()))
             }
             "kind" => Some(ConstVal::Int(self.canonical_type_kind(tid))),
-            "is_generic" => Some(ConstVal::Bool(false)),
+            "is_generic" => Some(ConstVal::Bool(self.type_is_generic_of(tid, None))),
             "is_ordered" => Some(ConstVal::Bool(self.type_is_ordered(tid))),
             "has_equals" => Some(ConstVal::Bool(self.type_has_equals(tid))),
             "min" => self.type_min_val(unw),
@@ -1179,6 +1200,20 @@ impl Analyzer {
                 }
                 None
             }
+        }
+    }
+
+    pub(crate) fn type_is_generic_of(&self, tid: TypeId, template_name: Option<&str>) -> bool {
+        let full = self.types.type_name(tid);
+        let Some((mod_part, short)) = full.rsplit_once("::") else {
+            return false;
+        };
+        if !self.generic_inst_mods.contains(mod_part) {
+            return false;
+        }
+        match template_name {
+            None => true,
+            Some(want) => short == want,
         }
     }
 
@@ -1453,6 +1488,22 @@ impl Analyzer {
     }
 
     fn eval_is_defined(&mut self, expr: &Expr) -> bool {
+        if let ExprKind::TypeProp { ty, prop } = &expr.kind
+            && prop == "members"
+        {
+            let err_mark = self.errors.len();
+            let tid = self.resolve_type(ty);
+            let ok = self.errors.len() == err_mark;
+            self.errors.truncate(err_mark);
+            if !ok {
+                return false;
+            }
+            let unw = self.types.unwrap_distinct(tid);
+            return matches!(
+                self.types.get(unw).kind,
+                TypeKind::Struct(_) | TypeKind::Bitstruct(_)
+            );
+        }
         if let ExprKind::Ident(n) = &expr.kind {
             if n.starts_with('$') {
                 return self.ct_var_env.contains_key(n) || self.ct_type_env.contains_key(n);
@@ -2350,6 +2401,24 @@ impl Analyzer {
     fn eval_const_for_type_inner(&mut self, expr: &Expr, ty: TypeId) -> Option<ConstVal> {
         let ut = self.types.unwrap_distinct(ty);
         match &expr.kind {
+            ExprKind::Ident(name) if matches!(self.types.get(ut).kind, TypeKind::Enum(_)) => {
+                if let Some(ev) = self.lookup_enum_variant_const(ut, name) {
+                    return Some(ev);
+                }
+                self.eval_const_expr(expr)
+            }
+            ExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cv = self.eval_const_expr(cond)?;
+                if super::const_is_truthy(&cv) {
+                    self.eval_const_for_type_inner(then_expr, ty)
+                } else {
+                    self.eval_const_for_type_inner(else_expr, ty)
+                }
+            }
             ExprKind::TypedInit { elems, .. } | ExprKind::InitList(elems) => {
                 if let TypeKind::Slice(elem_ty) = self.types.get(ut).kind {
                     let len_u64 = self.infer_init_elems_len(elems);
@@ -2547,7 +2616,7 @@ impl Analyzer {
         TypedExpr { kind, ty, span }
     }
 
-    fn alloc_const_val_global(
+    pub(crate) fn alloc_const_val_global(
         &mut self,
         cv: ConstVal,
         ty: TypeId,
@@ -3244,6 +3313,22 @@ fn eval_const_binop(op: BinaryOp, lv: ConstVal, rv: ConstVal) -> Option<ConstVal
             (ConstVal::String(mut a), ConstVal::String(b)) => {
                 a.extend_from_slice(&b);
                 return Some(ConstVal::String(a));
+            }
+            (ConstVal::String(mut a), ConstVal::Int(c)) => {
+                a.push(c as u8);
+                return Some(ConstVal::String(a));
+            }
+            (ConstVal::String(mut a), ConstVal::Uint(c)) => {
+                a.push(c as u8);
+                return Some(ConstVal::String(a));
+            }
+            (ConstVal::Int(c), ConstVal::String(mut b)) => {
+                b.insert(0, c as u8);
+                return Some(ConstVal::String(b));
+            }
+            (ConstVal::Uint(c), ConstVal::String(mut b)) => {
+                b.insert(0, c as u8);
+                return Some(ConstVal::String(b));
             }
             (ConstVal::Bytes(mut a), ConstVal::Bytes(b)) => {
                 a.extend_from_slice(&b);

@@ -601,14 +601,20 @@ impl Analyzer {
                     backing,
                     fields: bfields,
                     attrs,
-                    ..
+                    span: bspan,
                 } => {
                     if !self.attrs_enabled(attrs) {
                         continue;
                     }
                     let bty = self.resolve_type(backing);
                     let bsz = self.types.size_of(bty);
-                    let bal = if packed { 1 } else { self.types.align_of(bty) };
+                    let explicit_align = self.eval_align_attr(attrs, *bspan);
+                    let is_be = has_attr(attrs, "bigendian");
+                    let bal = if packed {
+                        1
+                    } else {
+                        explicit_align.unwrap_or_else(|| self.types.align_of(bty))
+                    };
                     max_align = max_align.max(bal);
                     let base_off = if is_union {
                         0
@@ -620,12 +626,15 @@ impl Analyzer {
                     max_size = max_size.max(base_off + bsz);
                     if let Some(bname) = name {
                         let bfl = self.resolve_bitstruct_fields(bfields, bty);
-                        let btid = self.types.add_bitstruct(BitstructLayout {
-                            name: bname.clone(),
-                            backing: bty,
-                            fields: bfl,
-                            is_bigendian: false,
-                        });
+                        let btid = self.types.add_bitstruct(
+                            BitstructLayout {
+                                name: bname.clone(),
+                                backing: bty,
+                                fields: bfl,
+                                is_bigendian: is_be,
+                            },
+                            explicit_align,
+                        );
                         fields.push(FieldLayout {
                             name: bname.clone(),
                             ty: btid,
@@ -645,7 +654,7 @@ impl Analyzer {
                                     backing: bty,
                                     bit_lo: lo,
                                     bit_width: width,
-                                    is_bigendian: false,
+                                    is_bigendian: is_be,
                                 }),
                             });
                         }
@@ -851,6 +860,7 @@ impl Analyzer {
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         let backing = self.resolve_type(&bs.backing);
         let fields = self.resolve_bitstruct_fields(&bs.fields, backing);
+        let explicit_align = self.eval_align_attr(&bs.attrs, bs.span);
         self.types.finish_bitstruct(
             tid,
             BitstructLayout {
@@ -859,6 +869,7 @@ impl Analyzer {
                 is_bigendian: has_attr(&bs.attrs, "bigendian"),
                 fields,
             },
+            explicit_align,
         );
     }
 
@@ -1163,10 +1174,11 @@ impl Analyzer {
         if self.types.is_constinit_distinct(target_ty) && is_const_typed_expr(&expr) {
             let inner = self.types.unwrap_distinct(target_ty);
             if expr.ty == inner || self.can_implicitly_convert(expr.ty, inner) {
-                let from = expr.ty;
+                let inner_expr = self.coerce_expr(expr, inner);
+                let from = inner_expr.ty;
                 return TypedExpr {
                     kind: TypedExprKind::Cast {
-                        expr: Box::new(expr),
+                        expr: Box::new(inner_expr),
                         from,
                         to: target_ty,
                     },

@@ -516,9 +516,13 @@ impl TypeTable {
         self.push_raw(TypeKind::Enum(layout), size, align)
     }
 
-    pub fn add_bitstruct(&mut self, layout: BitstructLayout) -> TypeId {
+    pub fn add_bitstruct(
+        &mut self,
+        layout: BitstructLayout,
+        explicit_align: Option<u64>,
+    ) -> TypeId {
         let size = self.size_of(layout.backing);
-        let align = self.align_of(layout.backing);
+        let align = explicit_align.unwrap_or_else(|| self.align_of(layout.backing));
         self.push_raw(TypeKind::Bitstruct(layout), size, align)
     }
 
@@ -535,9 +539,14 @@ impl TypeTable {
         )
     }
 
-    pub fn finish_bitstruct(&mut self, id: TypeId, layout: BitstructLayout) {
+    pub fn finish_bitstruct(
+        &mut self,
+        id: TypeId,
+        layout: BitstructLayout,
+        explicit_align: Option<u64>,
+    ) {
         let size = self.size_of(layout.backing);
-        let align = self.align_of(layout.backing);
+        let align = explicit_align.unwrap_or_else(|| self.align_of(layout.backing));
         self.entries[id.index()] = TypeEntry {
             kind: TypeKind::Bitstruct(layout),
             size,

@@ -1817,6 +1817,38 @@ impl Analyzer {
                             span,
                         };
                     }
+                    (ConstVal::String(mut a), ConstVal::Int(c)) => {
+                        a.push(c as u8);
+                        return TypedExpr {
+                            kind: TypedExprKind::StringLit(a),
+                            ty: TypeId::STRING,
+                            span,
+                        };
+                    }
+                    (ConstVal::String(mut a), ConstVal::Uint(c)) => {
+                        a.push(c as u8);
+                        return TypedExpr {
+                            kind: TypedExprKind::StringLit(a),
+                            ty: TypeId::STRING,
+                            span,
+                        };
+                    }
+                    (ConstVal::Int(c), ConstVal::String(mut b)) => {
+                        b.insert(0, c as u8);
+                        return TypedExpr {
+                            kind: TypedExprKind::StringLit(b),
+                            ty: TypeId::STRING,
+                            span,
+                        };
+                    }
+                    (ConstVal::Uint(c), ConstVal::String(mut b)) => {
+                        b.insert(0, c as u8);
+                        return TypedExpr {
+                            kind: TypedExprKind::StringLit(b),
+                            ty: TypeId::STRING,
+                            span,
+                        };
+                    }
                     _ => {}
                 }
             }
@@ -1877,20 +1909,46 @@ impl Analyzer {
         }
         let l = self.check_expr(lhs, enum_hint);
         let l_unwrapped = self.types.unwrap_optional(l.ty);
-        let has_custom_op = matches!(
+        let custom_op_rhs_ty = if matches!(
             self.types.get(l_unwrapped).kind,
             TypeKind::Distinct { .. } | TypeKind::Struct(_)
-        ) && binary_op_to_kind(op).is_some_and(|ok| {
-            self.operators.contains_key(&(l_unwrapped, ok))
-                || (ok == OperatorKind::Ne
-                    && self
-                        .operators
-                        .contains_key(&(l_unwrapped, OperatorKind::Eq)))
-        });
+        ) && let Some(ok) = binary_op_to_kind(op)
+        {
+            let lookup_k = |k: OperatorKind| {
+                self.operators
+                    .get(&(l_unwrapped, k))
+                    .or_else(|| self.symmetric_ops.get(&(l_unwrapped, k)))
+                    .and_then(|v| v.first().copied())
+            };
+            let fid_opt = lookup_k(ok).or_else(|| {
+                if ok == OperatorKind::Ne {
+                    lookup_k(OperatorKind::Eq)
+                } else {
+                    None
+                }
+            });
+            fid_opt.map(|fid| {
+                self.fn_sigs
+                    .get(fid.0 as usize)
+                    .and_then(|s| s.params.get(1))
+                    .map(|p| p.ty)
+            })
+        } else {
+            None
+        };
+        let has_custom_op = custom_op_rhs_ty.is_some();
         let rhs_infer_from_l = matches!(rhs.kind, ExprKind::InitList(_))
             || (matches!(rhs.kind, ExprKind::StringLit(_))
                 && (self.types.is_ptr(l_unwrapped) || self.types.is_slice(l_unwrapped)));
-        let r_expected = if has_custom_op && !rhs_infer_from_l {
+        let r_expected = if let Some(op_pty) = custom_op_rhs_ty {
+            if matches!(rhs.kind, ExprKind::InitList(_)) {
+                op_pty.or(enum_hint).or(Some(l_unwrapped))
+            } else if rhs_infer_from_l {
+                enum_hint.or(Some(l_unwrapped))
+            } else {
+                None
+            }
+        } else if has_custom_op && !rhs_infer_from_l {
             None
         } else {
             enum_hint.or(Some(l_unwrapped))
@@ -2549,185 +2607,7 @@ impl Analyzer {
             op,
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
         ) {
-            let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
-            let l_is_agg = self.types.is_aggregate(l.ty)
-                && !self.types.is_int128(l.ty)
-                && !self.types.is_vector(l.ty);
-            let r_is_agg = self.types.is_aggregate(r.ty)
-                && !self.types.is_int128(r.ty)
-                && !self.types.is_vector(r.ty);
-            if l_is_agg || r_is_agg {
-                let both_slice = if let (Some(le), Some(re)) =
-                    (self.types.slice_elem(l.ty), self.types.slice_elem(r.ty))
-                {
-                    self.types.underlying_repr(le) == self.types.underlying_repr(re)
-                        || le == TypeId::VOID
-                        || re == TypeId::VOID
-                } else {
-                    false
-                };
-                let arr_vs_slice = if let (Some((ae, _)), Some(se)) =
-                    (self.types.array_info(l.ty), self.types.slice_elem(r.ty))
-                {
-                    self.types.underlying_repr(ae) == self.types.underlying_repr(se)
-                        || se == TypeId::VOID
-                } else if let (Some(se), Some((ae, _))) =
-                    (self.types.slice_elem(l.ty), self.types.array_info(r.ty))
-                {
-                    self.types.underlying_repr(ae) == self.types.underlying_repr(se)
-                        || se == TypeId::VOID
-                } else {
-                    false
-                };
-                let both_arr = if let (Some((le, ll)), Some((re, rl))) =
-                    (self.types.array_info(l.ty), self.types.array_info(r.ty))
-                {
-                    ll == rl
-                        && (self.types.underlying_repr(le) == self.types.underlying_repr(re)
-                            || self.can_implicitly_convert(re, le)
-                            || self.can_implicitly_convert(le, re))
-                } else {
-                    false
-                };
-                let l_is_any = l.ty == TypeId::ANY || self.types.is_interface(l.ty);
-                let r_is_any = r.ty == TypeId::ANY || self.types.is_interface(r.ty);
-                if is_eq && l_is_any && matches!(r.kind, TypedExprKind::Const(ConstVal::Null)) {
-                    return TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op,
-                            lhs: Box::new(TypedExpr {
-                                kind: TypedExprKind::AnyPtr(Box::new(l)),
-                                ty: TypeId::VOID_PTR,
-                                span,
-                            }),
-                            rhs: Box::new(r),
-                        },
-                        ty: TypeId::BOOL,
-                        span,
-                    };
-                }
-                if is_eq && r_is_any && matches!(l.kind, TypedExprKind::Const(ConstVal::Null)) {
-                    return TypedExpr {
-                        kind: TypedExprKind::Binary {
-                            op,
-                            lhs: Box::new(l),
-                            rhs: Box::new(TypedExpr {
-                                kind: TypedExprKind::AnyPtr(Box::new(r)),
-                                ty: TypeId::VOID_PTR,
-                                span,
-                            }),
-                        },
-                        ty: TypeId::BOOL,
-                        span,
-                    };
-                }
-                let both_any = l_is_any && r_is_any;
-                let both_same_bitstruct = self.types.unwrap_distinct(l.ty)
-                    == self.types.unwrap_distinct(r.ty)
-                    && matches!(
-                        self.types.get(self.types.unwrap_distinct(l.ty)).kind,
-                        TypeKind::Bitstruct(_)
-                    );
-                if !is_eq
-                    || !(both_slice || arr_vs_slice || both_arr || both_any || both_same_bitstruct)
-                {
-                    self.err(
-                        span,
-                        format!(
-                            "cannot compare `{}` and `{}` with `{op:?}`",
-                            self.types.type_name(l.ty),
-                            self.types.type_name(r.ty)
-                        ),
-                    );
-                    return TypedExpr {
-                        kind: TypedExprKind::Const(ConstVal::Bool(false)),
-                        ty: TypeId::BOOL,
-                        span,
-                    };
-                }
-            }
-            let common = if self.types.is_ptr(l.ty) || self.types.is_ptr(r.ty) {
-                if self.types.is_ptr(l.ty) && self.types.is_ptr(r.ty) && l.ty != r.ty {
-                    TypeId::VOID_PTR
-                } else if self.types.is_ptr(l.ty) {
-                    l.ty
-                } else {
-                    r.ty
-                }
-            } else if self.types.is_slice(l.ty) && self.types.array_info(r.ty).is_some() {
-                l.ty
-            } else if self.types.is_slice(r.ty) && self.types.array_info(l.ty).is_some() {
-                r.ty
-            } else if l.ty == TypeId::FAULT || r.ty == TypeId::FAULT {
-                TypeId::FAULT
-            } else if l.ty == TypeId::TYPEID || r.ty == TypeId::TYPEID {
-                TypeId::TYPEID
-            } else if matches!(self.types.get(l.ty).kind, TypeKind::Distinct { .. })
-                && self.types.is_int(l.ty)
-                && matches!(
-                    r.kind,
-                    TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-                )
-                && self.types.is_int(r.ty)
-            {
-                let r_coerced = TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        from: r.ty,
-                        to: l.ty,
-                        expr: Box::new(r),
-                    },
-                    ty: l.ty,
-                    span,
-                };
-                return TypedExpr {
-                    kind: TypedExprKind::Binary {
-                        op,
-                        lhs: Box::new(l),
-                        rhs: Box::new(r_coerced),
-                    },
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            } else if matches!(self.types.get(r.ty).kind, TypeKind::Distinct { .. })
-                && self.types.is_int(r.ty)
-                && matches!(
-                    l.kind,
-                    TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
-                )
-                && self.types.is_int(l.ty)
-            {
-                let l_coerced = TypedExpr {
-                    kind: TypedExprKind::Cast {
-                        from: l.ty,
-                        to: r.ty,
-                        expr: Box::new(l),
-                    },
-                    ty: r.ty,
-                    span,
-                };
-                return TypedExpr {
-                    kind: TypedExprKind::Binary {
-                        op,
-                        lhs: Box::new(l_coerced),
-                        rhs: Box::new(r),
-                    },
-                    ty: TypeId::BOOL,
-                    span,
-                };
-            } else {
-                self.common_arith_type(l.ty, r.ty)
-            };
-            let l = self.coerce_expr(l, common);
-            let r = self.coerce_expr(r, common);
-            return TypedExpr {
-                kind: TypedExprKind::Binary {
-                    op,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                },
-                ty: TypeId::BOOL,
-                span,
-            };
+            return self.check_comparison_typed(op, l, r, span);
         }
 
         // Shifts on a distinct or enum/constset integer type (`AsciiCharset << c`, `NSEventMask << type`)
@@ -2853,6 +2733,289 @@ impl Analyzer {
                 rhs: Box::new(r),
             },
             ty: common,
+            span,
+        }
+    }
+
+    fn check_comparison_typed(
+        &mut self,
+        op: BinaryOp,
+        l: TypedExpr,
+        r: TypedExpr,
+        span: Span,
+    ) -> TypedExpr {
+        let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+        let l_is_agg = self.types.is_aggregate(l.ty)
+            && !self.types.is_int128(l.ty)
+            && !self.types.is_vector(l.ty);
+        let r_is_agg = self.types.is_aggregate(r.ty)
+            && !self.types.is_int128(r.ty)
+            && !self.types.is_vector(r.ty);
+        if l_is_agg || r_is_agg {
+            // Canonical C3: `T[N]*` / `T[<N>]*` compared with `T[]` decays pointer to slice `T[]`.
+            if is_eq {
+                if let Some(se) = self.types.slice_elem(r.ty)
+                    && let Some(pe) = self.types.ptr_elem(l.ty)
+                    && let Some((ae, _)) = self
+                        .types
+                        .array_info(pe)
+                        .or_else(|| self.types.vector_info(pe))
+                    && (self.types.underlying_repr(ae) == self.types.underlying_repr(se)
+                        || se == TypeId::VOID)
+                {
+                    let sl_ty = self.types.make_slice(se);
+                    let sl_l = self.coerce_expr(l, sl_ty);
+                    let sl_r = self.coerce_expr(r, sl_ty);
+                    return TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op,
+                            lhs: Box::new(sl_l),
+                            rhs: Box::new(sl_r),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                }
+                if let Some(se) = self.types.slice_elem(l.ty)
+                    && let Some(pe) = self.types.ptr_elem(r.ty)
+                    && let Some((ae, _)) = self
+                        .types
+                        .array_info(pe)
+                        .or_else(|| self.types.vector_info(pe))
+                    && (self.types.underlying_repr(ae) == self.types.underlying_repr(se)
+                        || se == TypeId::VOID)
+                {
+                    let sl_ty = self.types.make_slice(se);
+                    let sl_l = self.coerce_expr(l, sl_ty);
+                    let sl_r = self.coerce_expr(r, sl_ty);
+                    return TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op,
+                            lhs: Box::new(sl_l),
+                            rhs: Box::new(sl_r),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                }
+                // Canonical C3: `T[]` (e.g. `String`) compared with `T*` (e.g. `ZString`, `void*`)
+                // compares the slice pointer against the pointer.
+                if let Some(se) = self.types.slice_elem(l.ty)
+                    && let Some(pe) = self.types.ptr_elem(r.ty)
+                    && (self.types.underlying_repr(se) == self.types.underlying_repr(pe)
+                        || pe == TypeId::VOID
+                        || se == TypeId::VOID)
+                {
+                    let pty = self.types.make_ptr(se);
+                    let lp = TypedExpr {
+                        kind: TypedExprKind::SlicePtr(Box::new(l)),
+                        ty: pty,
+                        span,
+                    };
+                    let rp = self.coerce_expr(r, pty);
+                    return TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op,
+                            lhs: Box::new(lp),
+                            rhs: Box::new(rp),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                }
+                if let Some(se) = self.types.slice_elem(r.ty)
+                    && let Some(pe) = self.types.ptr_elem(l.ty)
+                    && (self.types.underlying_repr(se) == self.types.underlying_repr(pe)
+                        || pe == TypeId::VOID
+                        || se == TypeId::VOID)
+                {
+                    let pty = self.types.make_ptr(se);
+                    let rp = TypedExpr {
+                        kind: TypedExprKind::SlicePtr(Box::new(r)),
+                        ty: pty,
+                        span,
+                    };
+                    let lp = self.coerce_expr(l, pty);
+                    return TypedExpr {
+                        kind: TypedExprKind::Binary {
+                            op,
+                            lhs: Box::new(lp),
+                            rhs: Box::new(rp),
+                        },
+                        ty: TypeId::BOOL,
+                        span,
+                    };
+                }
+            }
+            let both_slice = if let (Some(le), Some(re)) =
+                (self.types.slice_elem(l.ty), self.types.slice_elem(r.ty))
+            {
+                self.types.underlying_repr(le) == self.types.underlying_repr(re)
+                    || le == TypeId::VOID
+                    || re == TypeId::VOID
+            } else {
+                false
+            };
+            let arr_vs_slice = if let (Some((ae, _)), Some(se)) =
+                (self.types.array_info(l.ty), self.types.slice_elem(r.ty))
+            {
+                self.types.underlying_repr(ae) == self.types.underlying_repr(se)
+                    || se == TypeId::VOID
+            } else if let (Some(se), Some((ae, _))) =
+                (self.types.slice_elem(l.ty), self.types.array_info(r.ty))
+            {
+                self.types.underlying_repr(ae) == self.types.underlying_repr(se)
+                    || se == TypeId::VOID
+            } else {
+                false
+            };
+            let both_arr = if let (Some((le, ll)), Some((re, rl))) =
+                (self.types.array_info(l.ty), self.types.array_info(r.ty))
+            {
+                ll == rl
+                    && (self.types.underlying_repr(le) == self.types.underlying_repr(re)
+                        || self.can_implicitly_convert(re, le)
+                        || self.can_implicitly_convert(le, re))
+            } else {
+                false
+            };
+            let l_is_any = l.ty == TypeId::ANY || self.types.is_interface(l.ty);
+            let r_is_any = r.ty == TypeId::ANY || self.types.is_interface(r.ty);
+            if is_eq && l_is_any && matches!(r.kind, TypedExprKind::Const(ConstVal::Null)) {
+                return TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op,
+                        lhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::AnyPtr(Box::new(l)),
+                            ty: TypeId::VOID_PTR,
+                            span,
+                        }),
+                        rhs: Box::new(r),
+                    },
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            if is_eq && r_is_any && matches!(l.kind, TypedExprKind::Const(ConstVal::Null)) {
+                return TypedExpr {
+                    kind: TypedExprKind::Binary {
+                        op,
+                        lhs: Box::new(l),
+                        rhs: Box::new(TypedExpr {
+                            kind: TypedExprKind::AnyPtr(Box::new(r)),
+                            ty: TypeId::VOID_PTR,
+                            span,
+                        }),
+                    },
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+            let both_any = l_is_any && r_is_any;
+            let both_same_bitstruct = self.types.unwrap_distinct(l.ty)
+                == self.types.unwrap_distinct(r.ty)
+                && matches!(
+                    self.types.get(self.types.unwrap_distinct(l.ty)).kind,
+                    TypeKind::Bitstruct(_)
+                );
+            if !is_eq
+                || !(both_slice || arr_vs_slice || both_arr || both_any || both_same_bitstruct)
+            {
+                self.err(
+                    span,
+                    format!(
+                        "cannot compare `{}` and `{}` with `{op:?}`",
+                        self.types.type_name(l.ty),
+                        self.types.type_name(r.ty)
+                    ),
+                );
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Bool(false)),
+                    ty: TypeId::BOOL,
+                    span,
+                };
+            }
+        }
+        let common = if self.types.is_ptr(l.ty) || self.types.is_ptr(r.ty) {
+            if self.types.is_ptr(l.ty) && self.types.is_ptr(r.ty) && l.ty != r.ty {
+                TypeId::VOID_PTR
+            } else if self.types.is_ptr(l.ty) {
+                l.ty
+            } else {
+                r.ty
+            }
+        } else if self.types.is_slice(l.ty) && self.types.array_info(r.ty).is_some() {
+            self.types.unwrap_distinct(l.ty)
+        } else if self.types.is_slice(r.ty) && self.types.array_info(l.ty).is_some() {
+            self.types.unwrap_distinct(r.ty)
+        } else if l.ty == TypeId::FAULT || r.ty == TypeId::FAULT {
+            TypeId::FAULT
+        } else if l.ty == TypeId::TYPEID || r.ty == TypeId::TYPEID {
+            TypeId::TYPEID
+        } else if matches!(self.types.get(l.ty).kind, TypeKind::Distinct { .. })
+            && self.types.is_int(l.ty)
+            && matches!(
+                r.kind,
+                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
+            )
+            && self.types.is_int(r.ty)
+        {
+            let r_coerced = TypedExpr {
+                kind: TypedExprKind::Cast {
+                    from: r.ty,
+                    to: l.ty,
+                    expr: Box::new(r),
+                },
+                ty: l.ty,
+                span,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op,
+                    lhs: Box::new(l),
+                    rhs: Box::new(r_coerced),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+        } else if matches!(self.types.get(r.ty).kind, TypeKind::Distinct { .. })
+            && self.types.is_int(r.ty)
+            && matches!(
+                l.kind,
+                TypedExprKind::Const(ConstVal::Int(_) | ConstVal::Uint(_))
+            )
+            && self.types.is_int(l.ty)
+        {
+            let l_coerced = TypedExpr {
+                kind: TypedExprKind::Cast {
+                    from: l.ty,
+                    to: r.ty,
+                    expr: Box::new(l),
+                },
+                ty: r.ty,
+                span,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::Binary {
+                    op,
+                    lhs: Box::new(l_coerced),
+                    rhs: Box::new(r),
+                },
+                ty: TypeId::BOOL,
+                span,
+            };
+        } else {
+            self.common_arith_type(l.ty, r.ty)
+        };
+        let l = self.coerce_expr(l, common);
+        let r = self.coerce_expr(r, common);
+        TypedExpr {
+            kind: TypedExprKind::Binary {
+                op,
+                lhs: Box::new(l),
+                rhs: Box::new(r),
+            },
+            ty: TypeId::BOOL,
             span,
         }
     }
@@ -3180,6 +3343,35 @@ impl Analyzer {
     ) -> TypedExpr {
         let expanded_args = self.expand_vasplat_args(args);
         let args = expanded_args.as_slice();
+
+        // `Type::is_generic(Template)` compile-time predicate in runtime/contract expressions.
+        if args.len() == 1
+            && let ExprKind::TypeProp { ty, prop } = &callee.kind
+            && prop == "is_generic"
+        {
+            let tid = self.resolve_type(ty);
+            let target_name = match &args[0].value.kind {
+                ExprKind::Ident(n) => Some(n.as_str()),
+                ExprKind::Path { segments, .. } => segments.last().map(String::as_str),
+                ExprKind::TypeProp {
+                    ty: arg_ty,
+                    prop: arg_prop,
+                } if arg_prop == "typeid" => match &arg_ty.kind {
+                    crate::c3c::ast::TypeExprKind::Named { path, .. } => {
+                        path.last().map(String::as_str)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Bool(
+                    self.type_is_generic_of(tid, target_name),
+                )),
+                ty: TypeId::BOOL,
+                span,
+            };
+        }
 
         // `@body(args...)` invocation inside a trailing-block macro
         if let ExprKind::Ident(s) = &callee.kind
@@ -5096,8 +5288,15 @@ impl Analyzer {
         };
         // Evaluate arguments passed to `@body(...)` in the macro's scope first.
         let mut arg_vals = Vec::with_capacity(args.len());
-        for a in args {
-            arg_vals.push(self.check_expr(&a.value, None));
+        for (i, a) in args.iter().enumerate() {
+            let exp = frame.param_types.get(i).copied().flatten();
+            let v = self.check_expr(&a.value, exp);
+            let v = if let Some(et) = exp {
+                self.coerce_expr(v, et)
+            } else {
+                v
+            };
+            arg_vals.push(v);
         }
 
         // Switch to caller's lexical scope, macro-return depth, module, and visibility owner stack
@@ -5744,22 +5943,44 @@ impl Analyzer {
                 if let Some((pi, mp)) = mdecl.params.iter().enumerate().find(|(_, p)| {
                     p.name == *aname || p.name.strip_prefix(['#', '$', '&']) == Some(aname.as_str())
                 }) {
-                    self.bind_macro_single_arg(
-                        owner.0,
-                        mp,
-                        a,
-                        &caller_mod,
-                        caller_scope_depth,
-                        caller_macro_ret_depth,
-                        caller_owner_depth,
-                        &mut expr_frame,
-                        &mut new_ct_types,
-                        &mut new_ct_vars,
-                        &mut pending_locals,
-                        &mut arg_steps,
-                        a.span,
-                    );
-                    bound[pi] = true;
+                    if a.is_splat {
+                        let expanded = self.expand_macro_splat_arg(a, &mut arg_steps);
+                        if let Some(first) = expanded.first() {
+                            self.bind_macro_single_arg(
+                                owner.0,
+                                mp,
+                                first,
+                                &caller_mod,
+                                caller_scope_depth,
+                                caller_macro_ret_depth,
+                                caller_owner_depth,
+                                &mut expr_frame,
+                                &mut new_ct_types,
+                                &mut new_ct_vars,
+                                &mut pending_locals,
+                                &mut arg_steps,
+                                first.span,
+                            );
+                            bound[pi] = true;
+                        }
+                    } else {
+                        self.bind_macro_single_arg(
+                            owner.0,
+                            mp,
+                            a,
+                            &caller_mod,
+                            caller_scope_depth,
+                            caller_macro_ret_depth,
+                            caller_owner_depth,
+                            &mut expr_frame,
+                            &mut new_ct_types,
+                            &mut new_ct_vars,
+                            &mut pending_locals,
+                            &mut arg_steps,
+                            a.span,
+                        );
+                        bound[pi] = true;
+                    }
                 } else {
                     self.err(a.span, format!("unknown named argument `{aname}`"));
                 }
@@ -5965,8 +6186,16 @@ impl Analyzer {
             } else {
                 bparams.clone()
             };
+            let prev_mod = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+            let param_types: Vec<Option<TypeId>> = mdecl
+                .body_param_types
+                .iter()
+                .map(|opt_te| opt_te.as_ref().map(|te| self.resolve_type(te)))
+                .collect();
+            self.cur_mod = prev_mod;
             self.macro_body_frames.push(super::MacroBodyFrame {
                 params: names,
+                param_types,
                 stmts: bstmts.clone(),
                 caller_depth: caller_scope_depth,
                 caller_ret_depth: caller_macro_ret_depth,
@@ -6974,12 +7203,23 @@ impl Analyzer {
                     self.prepare_operator_index(obj, idx, from_end, span);
                 let ptr_call =
                     self.build_operator_call(fid, obj_once, alloc::vec![final_idx], span);
-                let elem = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
-                let deref = TypedExpr {
-                    kind: TypedExprKind::Deref(Box::new(ptr_call)),
-                    ty: elem,
-                    span,
+                let deref = if self.types.is_optional(ptr_call.ty) {
+                    let inner_ptr_ty = self.types.unwrap_optional(ptr_call.ty);
+                    let elem = self.types.ptr_elem(inner_ptr_ty).unwrap_or(TypeId::INT);
+                    self.lift_one_opt(ptr_call, span, |_this, inner_p| TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(inner_p)),
+                        ty: elem,
+                        span,
+                    })
+                } else {
+                    let elem = self.types.ptr_elem(ptr_call.ty).unwrap_or(TypeId::INT);
+                    TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(ptr_call)),
+                        ty: elem,
+                        span,
+                    }
                 };
+                let dty = deref.ty;
                 return if setup.is_empty() {
                     deref
                 } else {
@@ -6988,7 +7228,7 @@ impl Analyzer {
                             stmts: setup,
                             value: Some(Box::new(deref)),
                         },
-                        ty: elem,
+                        ty: dty,
                         span,
                     }
                 };
@@ -7852,6 +8092,19 @@ impl Analyzer {
         let mut out_vals: Vec<TypedExpr> = Vec::new();
         for el in elems {
             if el.is_splat {
+                if let Some(ConstVal::String(bytes) | ConstVal::Bytes(bytes)) =
+                    self.eval_const_expr(&el.value)
+                {
+                    for b in bytes {
+                        let ch = TypedExpr {
+                            kind: TypedExprKind::Const(ConstVal::Uint(u128::from(b))),
+                            ty: TypeId::CHAR,
+                            span: el.span,
+                        };
+                        out_vals.push(self.coerce_expr(ch, elem_ty));
+                    }
+                    continue;
+                }
                 let sv = self.check_expr(&el.value, None);
                 if let Some((se, slen)) = self
                     .types
@@ -10202,6 +10455,7 @@ impl Analyzer {
         // Canonical C3 evaluates the RHS value/slice BEFORE evaluating the LHS slice expression.
         let mut stmts: Vec<TypedStmt> = Vec::new();
         let rhs_hint = match &rhs.kind {
+            ExprKind::InitList(elems) if elems.is_empty() => Some(elem_ty),
             ExprKind::InitList(_) | ExprKind::Slice { .. } => Some(dst_ty),
             _ => None,
         };
@@ -10979,6 +11233,86 @@ impl Analyzer {
             && self.base_expr_can_addr(base)
         {
             let bp = self.check_addr_of(base, base.span);
+            let bp_inner_ty = self.types.unwrap_optional(bp.ty);
+            let deref_oty = self.types.ptr_elem(bp_inner_ty);
+            if let Some(oty) = deref_oty
+                && !matches!(self.types.get(oty).kind, TypeKind::Ptr(_))
+                && self.has_inline_operator(oty, OperatorKind::IndexRef)
+            {
+                let idx_ty_hint = self
+                    .find_operator(oty, OperatorKind::IndexRef)
+                    .and_then(|fid| self.fn_sigs.get(fid.0 as usize))
+                    .and_then(|s| s.params.get(1))
+                    .map(|p| p.ty);
+                let idx = self.check_expr(index, idx_ty_hint);
+                let call_ref = |this: &mut Self, target: TypedExpr, ix: TypedExpr| -> TypedExpr {
+                    let (t_obj, ref_fid) = this
+                        .unwrap_inline_for_operator(target, OperatorKind::IndexRef, span)
+                        .unwrap();
+                    let (setup, obj_once, final_idx) =
+                        this.prepare_operator_index(t_obj, ix, *from_end, span);
+                    let ptr_call =
+                        this.build_operator_call(ref_fid, obj_once, alloc::vec![final_idx], span);
+                    let rty = ptr_call.ty;
+                    if setup.is_empty() {
+                        ptr_call
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: setup,
+                                value: Some(Box::new(ptr_call)),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    }
+                };
+                if self.types.is_optional(bp.ty) {
+                    return self.lift_one_opt(bp, span, |this, ptr_val| {
+                        let deref = TypedExpr {
+                            kind: TypedExprKind::Deref(Box::new(ptr_val)),
+                            ty: oty,
+                            span,
+                        };
+                        if this.types.is_optional(idx.ty) {
+                            this.lift_one_opt(idx, span, |this2, inner_idx| {
+                                call_ref(this2, deref, inner_idx)
+                            })
+                        } else {
+                            call_ref(this, deref, idx)
+                        }
+                    });
+                }
+                let target = match bp.kind {
+                    TypedExprKind::AddrOf(inner_base) => *inner_base,
+                    _ => TypedExpr {
+                        kind: TypedExprKind::Deref(Box::new(bp)),
+                        ty: oty,
+                        span,
+                    },
+                };
+                return if self.types.is_optional(idx.ty) {
+                    let (setup, obj_once) = self.stabilize_lvalue(target, span);
+                    let lifted = self.lift_one_opt(idx, span, |this, inner_idx| {
+                        call_ref(this, obj_once, inner_idx)
+                    });
+                    let rty = lifted.ty;
+                    if setup.is_empty() {
+                        lifted
+                    } else {
+                        TypedExpr {
+                            kind: TypedExprKind::BlockExpr {
+                                stmts: setup,
+                                value: Some(Box::new(lifted)),
+                            },
+                            ty: rty,
+                            span,
+                        }
+                    }
+                } else {
+                    call_ref(self, target, idx)
+                };
+            }
             let idx = self.check_expr(index, Some(TypeId::ISZ));
             if self.types.is_optional(bp.ty) {
                 return self.lift_one_opt(bp, span, |this, ptr_val| {
@@ -11125,6 +11459,21 @@ impl Analyzer {
             };
         }
         if !self.is_addrable_lvalue(&e) {
+            if let TypedExprKind::Const(cv) = &e.kind
+                && matches!(sub.kind, ExprKind::Ident(_) | ExprKind::Path { .. })
+                && let Some(gid) = self.alloc_const_val_global(cv.clone(), e.ty, span)
+            {
+                let pty = self.types.make_ptr(e.ty);
+                return TypedExpr {
+                    kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                        kind: TypedExprKind::Global(gid),
+                        ty: e.ty,
+                        span,
+                    })),
+                    ty: pty,
+                    span,
+                };
+            }
             self.err(span, "cannot take address of non-lvalue expression");
         }
         let pty = self.types.make_ptr(e.ty);
@@ -11452,6 +11801,8 @@ impl Analyzer {
         let inner_ty = self.types.unwrap_optional(obj.ty);
         if !matches!(self.types.get(inner_ty).kind, TypeKind::Ptr(_))
             && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
+            && !(op == AssignOp::Assign
+                && self.has_inline_operator(inner_ty, OperatorKind::IndexAssign))
         {
             let idx = self.check_expr(index, None);
             if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {

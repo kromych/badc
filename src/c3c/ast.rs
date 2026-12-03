@@ -135,6 +135,7 @@ pub struct MacroDecl {
     pub params: Vec<MacroParam>,
     pub is_variadic: bool,
     pub body_param: Option<Vec<String>>,
+    pub body_param_types: Vec<Option<TypeExpr>>,
     pub attrs: Vec<Attribute>,
     pub ref_params: Vec<String>,
     pub body: FnBody,

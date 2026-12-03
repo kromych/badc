@@ -81,6 +81,7 @@ pub(crate) enum Mnem {
     Cmovz,
     Cmp,
     Cmpxchg,
+    Cmpxchg16b,
     Cmpxchg8b,
     Cpuid,
     Cqo,
@@ -112,9 +113,12 @@ pub(crate) enum Mnem {
     Int,
     Int3,
     Invd,
+    Invept,
     Invlpg,
     Invlpga,
     Invlpgb,
+    Invpcid,
+    Invvpid,
     Iretd,
     Iretq,
     Iretw,
@@ -480,6 +484,7 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Cmp, mnemonic: "cmp", ops: &[Rm(W::V), Imm(ImmC::Iv)], pp: &[], map: Map::Legacy, opcode: &[0x81], plus_r: false, rexw: ByWidth, reg: Ext(7), rm: 0, imm: Some(ImmC::Iv), imm_op: 1 },  // cmp rv/mv immv
     Form { mnem: Cmpxchg, mnemonic: "cmpxchg", ops: &[Rm(W::B), Reg(W::B)], pp: &[], map: Map::Op0F, opcode: &[0xB0], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // cmpxchg r8/m8 r8 al
     Form { mnem: Cmpxchg, mnemonic: "cmpxchg", ops: &[Rm(W::V), Reg(W::V)], pp: &[], map: Map::Op0F, opcode: &[0xB1], plus_r: false, rexw: ByWidth, reg: FromOp(1), rm: 0, imm: None, imm_op: 255 },  // cmpxchg rv/mv rv axv
+    Form { mnem: Cmpxchg16b, mnemonic: "cmpxchg16b", ops: &[MemAny], pp: &[], map: Map::Op0F, opcode: &[0xC7], plus_r: false, rexw: W1, reg: Ext(1), rm: 0, imm: None, imm_op: 255 },  // cmpxchg16b m128 rdx rax rcx rbx
     Form { mnem: Cmpxchg8b, mnemonic: "cmpxchg8b", ops: &[Mem(W::Q)], pp: &[], map: Map::Op0F, opcode: &[0xC7], plus_r: false, rexw: W0, reg: Ext(1), rm: 0, imm: None, imm_op: 255 },  // cmpxchg8b m64 edx eax ecx ebx
     Form { mnem: Cpuid, mnemonic: "cpuid", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0xA2], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cpuid eax ebx ecx edx
     Form { mnem: Cqo, mnemonic: "cqo", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0x99], plus_r: false, rexw: W1, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // cqo rdx rax
@@ -528,9 +533,12 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Int, mnemonic: "int", ops: &[Imm(ImmC::Ib)], pp: &[], map: Map::Legacy, opcode: &[0xCD], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Ib), imm_op: 0 },  // int imm8
     Form { mnem: Int3, mnemonic: "int3", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xCC], plus_r: false, rexw: Default64, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // int3
     Form { mnem: Invd, mnemonic: "invd", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x08], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // invd
+    Form { mnem: Invept, mnemonic: "invept", ops: &[Reg(W::Q), MemAny], pp: &[0x66], map: Map::Op0F38, opcode: &[0x80], plus_r: false, rexw: Default64, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // invept r64 m128
     Form { mnem: Invlpg, mnemonic: "invlpg", ops: &[MemAny], pp: &[], map: Map::Op0F, opcode: &[0x01], plus_r: false, rexw: W0, reg: Ext(7), rm: 0, imm: None, imm_op: 255 },  // invlpg mem
     Form { mnem: Invlpga, mnemonic: "invlpga", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xDF], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // invlpga rax ecx
     Form { mnem: Invlpgb, mnemonic: "invlpgb", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xFE], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // invlpgb rax edx ecx
+    Form { mnem: Invpcid, mnemonic: "invpcid", ops: &[Reg(W::Q), MemAny], pp: &[0x66], map: Map::Op0F38, opcode: &[0x82], plus_r: false, rexw: Default64, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // invpcid r64 m128
+    Form { mnem: Invvpid, mnemonic: "invvpid", ops: &[Reg(W::Q), MemAny], pp: &[0x66], map: Map::Op0F38, opcode: &[0x81], plus_r: false, rexw: Default64, reg: FromOp(0), rm: 1, imm: None, imm_op: 255 },  // invvpid r64 m128
     Form { mnem: Iretd, mnemonic: "iretd", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xCF], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // iretd
     Form { mnem: Iretq, mnemonic: "iretq", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xCF], plus_r: false, rexw: W1, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // iretq
     Form { mnem: Iretw, mnemonic: "iretw", ops: &[], pp: &[0x66], map: Map::Legacy, opcode: &[0xCF], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255 },  // iretw

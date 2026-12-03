@@ -65,7 +65,8 @@ ACCESS = re.compile(r'^[a-zA-Z]:')
 # forms the database spells with `r64` operands and no `REX.W`.
 DEFAULT64 = {'push', 'pop', 'call', 'jmp', 'leave', 'ret', 'retf', 'enter',
              'pushf', 'popf', 'pushfq', 'popfq', 'int3',
-             'rdpid', 'senduipi', 'urdmsr', 'uwrmsr', 'vmread', 'vmwrite'}
+             'invept', 'invpcid', 'invvpid', 'rdpid', 'senduipi', 'urdmsr',
+             'uwrmsr', 'vmread', 'vmwrite'}
 
 
 def parse_opnd(tok):
@@ -180,7 +181,9 @@ def op_pattern(raw):
     if raw.startswith('rel'):
         sz = {'rel8': 1, 'rel16': 2, 'rel32': 4}.get(raw)
         return (f'Rel({sz})', 'imm') if sz else (None, None)
-    if raw == 'mem':
+    # A 16-byte descriptor or compare-exchange operand: its width selects no
+    # prefix and no suffix names it.
+    if raw in ('mem', 'm128'):
         return 'MemAny', 'rm'
     # reg / mem / reg-or-mem width classes
     def cls(s):

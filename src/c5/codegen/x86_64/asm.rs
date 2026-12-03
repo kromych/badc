@@ -134,22 +134,6 @@ pub(crate) enum Mnemonic {
         far: u8,
         opw: Option<u8>,
     },
-    /// A single-memory-operand instruction on the 0F map, the ModR/M reg field
-    /// carrying the opcode extension: `cmpxchg16b` (REX.W 0F C7 /1), which the
-    /// catalog's database omits. REX.W comes from `rex_w`, REX.B from the base
-    /// register.
-    MemExt0F {
-        opcode: u8,
-        ext: u8,
-        rex_w: bool,
-    },
-    /// A 0F38-map instruction reading a 128-bit memory operand into a general
-    /// register held in ModR/M.reg: `invpcid` / `invvpid` (66 0F 38 82 / 81
-    /// /r). The 0x66 prefix is mandatory and the operand size fixed, so there
-    /// is no REX.W; REX.R extends the register, REX.B the base.
-    InvMem {
-        opcode: u8,
-    },
     /// An instruction whose one register operand holds an address, in
     /// ModR/M.rm under a mandatory prefix and an opcode extension: `umonitor`
     /// (F3 0F AE /6). The register's width is the address size, so the width
@@ -959,11 +943,6 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         "sti" => Mnemonic::Sti,
         "invd" => Mnemonic::Invd,
         "wbinvd" => Mnemonic::Wbinvd,
-        // TLB / PCID / VPID invalidation reading a 128-bit descriptor in memory
-        // into a register (66 0F 38 82 / 81 /r).
-        "invpcid" => Mnemonic::InvMem { opcode: 0x82 },
-        "invvpid" => Mnemonic::InvMem { opcode: 0x81 },
-        "invept" => Mnemonic::InvMem { opcode: 0x80 },
         "rdmsr" => Mnemonic::Rdmsr,
         "wrmsr" => Mnemonic::Wrmsr,
         "rdpmc" => Mnemonic::Rdpmc,
@@ -1011,12 +990,6 @@ pub(crate) fn mnemonic_by_name(name: &str) -> Option<Mnemonic> {
         }
         "xadd" => Mnemonic::Xadd,
         "cmpxchg" => Mnemonic::Cmpxchg,
-        // 128-bit compare-and-exchange against rDX:rAX (REX.W 0F C7 /1).
-        "cmpxchg16b" => Mnemonic::MemExt0F {
-            opcode: 0xC7,
-            ext: 1,
-            rex_w: true,
-        },
         "inc" => Mnemonic::Inc,
         "dec" => Mnemonic::Dec,
         _ => {
@@ -3186,44 +3159,6 @@ fn encode_bespoke(
             }
             code.push(0xFF);
             mr.emit(code, mode, addr, ext)?;
-            Ok(())
-        }
-        Mnemonic::MemExt0F { opcode, ext, rex_w } => {
-            let Some(mr) = ops.first().and_then(MemRm::of) else {
-                return Err(String::from(
-                    "inline asm: this instruction takes a memory operand",
-                ));
-            };
-            if rex_w || mr.rex_x() || mr.rex_b() {
-                code.push(rex(rex_w, false, mr.rex_x(), mr.rex_b()));
-            }
-            code.push(0x0F);
-            code.push(opcode);
-            mr.emit(code, mode, addr, ext)?;
-            Ok(())
-        }
-        Mnemonic::InvMem { opcode } => {
-            // AT&T `<op> m128, r64`: the register in ModR/M.reg, the 128-bit
-            // descriptor in memory the r/m. 66-prefixed with the operand size
-            // fixed, so no REX.W.
-            let [mem, reg] = two(ops)?;
-            let (gpr, _) = as_reg(reg)?;
-            if gpr >= MMX_BASE {
-                return Err(String::from(
-                    "inline asm: general register expected for this instruction",
-                ));
-            }
-            let Some(mr) = MemRm::of(&mem) else {
-                return Err(String::from(
-                    "inline asm: this instruction takes a memory operand",
-                ));
-            };
-            code.push(0x66);
-            if gpr >= 8 || mr.rex_x() || mr.rex_b() {
-                code.push(rex(false, gpr >= 8, mr.rex_x(), mr.rex_b()));
-            }
-            code.extend_from_slice(&[0x0F, 0x38, opcode]);
-            mr.emit(code, mode, addr, gpr & 7)?;
             Ok(())
         }
         Mnemonic::AddrReg { pp, opcode, ext } => {

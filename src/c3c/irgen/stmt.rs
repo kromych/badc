@@ -112,8 +112,10 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                         self.emit_store_expr_to_addr(expr, dst, ty);
                     } else {
                         let v = self.emit_scalar_expr(expr);
-                        let sk = store_kind_for(&self.m.typed.types, ty);
-                        self.b.store_local(slot, v, sk);
+                        if !self.terminated {
+                            let sk = store_kind_for(&self.m.typed.types, ty);
+                            self.b.store_local(slot, v, sk);
+                        }
                     }
                 } else if *zero_init {
                     if self.m.typed.types.is_aggregate(ty) {

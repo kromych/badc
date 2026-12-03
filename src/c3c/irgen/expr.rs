@@ -29,6 +29,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_scalar_expr(&mut self, expr: &TypedExpr) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
         let ty = expr.ty;
         match &expr.kind {
             TypedExprKind::Const(cv) => self.emit_const(cv, ty),
@@ -224,9 +227,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
             TypedExprKind::BlockExpr { stmts, value } => {
                 self.defer_scopes.push(Vec::new());
                 self.emit_stmt_list(stmts);
-                let res = if !self.terminated
-                    && let Some(v) = value
-                {
+                let res = if self.terminated {
+                    0
+                } else if let Some(v) = value {
                     self.emit_scalar_expr(v)
                 } else {
                     self.b.imm(0)
@@ -279,6 +282,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_aggregate_to_temp(&mut self, expr: &TypedExpr) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
         let ty = expr.ty;
         let sz = self.m.typed.types.size_of(ty).max(1) as i64;
         let al = self.m.typed.types.align_of(ty).max(1) as i64;
@@ -289,6 +295,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_aggregate_addr(&mut self, expr: &TypedExpr) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
         match &expr.kind {
             TypedExprKind::Local(_)
             | TypedExprKind::Global(_)
@@ -300,8 +309,14 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_store_expr_to_addr(&mut self, expr: &TypedExpr, dst: ValueId, ty: TypeId) {
+        if self.terminated {
+            return;
+        }
         if !self.m.typed.types.is_aggregate(ty) {
             let v = self.emit_scalar_expr(expr);
+            if self.terminated {
+                return;
+            }
             let sk = store_kind_for(&self.m.typed.types, ty);
             self.b.store(dst, v, sk);
             return;
@@ -592,6 +607,9 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     pub(crate) fn emit_lvalue_addr(&mut self, expr: &TypedExpr) -> ValueId {
+        if self.terminated {
+            return 0;
+        }
         match &expr.kind {
             TypedExprKind::Local(lid) => self.b.local_addr(self.local_slots[lid.0 as usize]),
             TypedExprKind::Global(gid) => self.emit_global_addr(*gid),

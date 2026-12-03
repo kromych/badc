@@ -2097,3 +2097,58 @@ fn adversarial_review_regressions() {
         "String < String must be rejected"
     );
 }
+
+#[test]
+#[cfg(all(feature = "std", feature = "optimizer"))]
+fn macro_returns_trap_and_parser_termination() {
+    let src = r#"
+    macro int factorial($n)
+    {
+        $if $n == 0:
+            return 1;
+        $else
+            return $n * factorial($n - 1);
+        $endif
+    }
+
+    macro int clamp_pos(int x)
+    {
+        if (x < 0) return 0;
+        return x;
+    }
+
+    macro void @run_once(; @body())
+    {
+        @body();
+    }
+
+    fn int early_via_body(int x)
+    {
+        @run_once() {
+            if (x > 5) return x * 10;
+        };
+        return 7;
+    }
+
+    fn void die_trap() @noreturn
+    {
+        $$trap();
+    }
+
+    fn int main()
+    {
+        int f5 = factorial(5); // 120
+        int c0 = clamp_pos(-4); // 0
+        int c9 = clamp_pos(9); // 9
+        int b1 = early_via_body(6); // 60
+        int b2 = early_via_body(2); // 7
+        if (f5 == 0) die_trap();
+        return f5 + c0 + c9 + b1 + b2; // 196
+    }
+    "#;
+    assert_eq!(run_all(src), 196);
+    // Malformed member blocks must terminate promptly without looping.
+    assert!(parse("struct Bad ??? { int x; }").is_err());
+    assert!(parse("bitstruct Bad : uint @unknown ???").is_err());
+    assert!(parse("interface Bad ???").is_err());
+}

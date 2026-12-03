@@ -860,6 +860,76 @@ impl Analyzer {
         opt_e: Option<&crate::c3c::ast::Expr>,
         span: Span,
     ) -> TypedStmt {
+        if let Some(target) = self.macro_ret_stack.last() {
+            let exit_label = target.exit_label;
+            let want_ty = target.expected_ty.or(target.result_ty);
+            return match opt_e {
+                None => {
+                    if let Some(t) = self.macro_ret_stack.last_mut() {
+                        t.used_return = true;
+                    }
+                    TypedStmt {
+                        kind: TypedStmtKind::Break(exit_label),
+                        span,
+                    }
+                }
+                Some(e) => {
+                    let checked = self.check_expr(e, want_ty);
+                    let rty = self
+                        .macro_ret_stack
+                        .last()
+                        .and_then(|t| t.expected_ty.or(t.result_ty))
+                        .unwrap_or(checked.ty);
+                    let coerced = self.coerce_expr(checked, rty);
+                    let existing_lid = self.macro_ret_stack.last().and_then(|t| t.result_local);
+                    let lid = if rty == TypeId::VOID {
+                        None
+                    } else if let Some(l) = existing_lid {
+                        Some(l)
+                    } else {
+                        Some(self.alloc_local(String::from("__c3_macro_ret"), rty, false))
+                    };
+                    if let Some(t) = self.macro_ret_stack.last_mut() {
+                        t.result_ty = Some(rty);
+                        if lid.is_some() {
+                            t.result_local = lid;
+                        }
+                        t.used_return = true;
+                    }
+                    let mut stmts = Vec::with_capacity(2);
+                    if let Some(res_lid) = lid {
+                        stmts.push(TypedStmt {
+                            kind: TypedStmtKind::Expr(TypedExpr {
+                                kind: TypedExprKind::Assign {
+                                    lhs: Box::new(TypedExpr {
+                                        kind: TypedExprKind::Local(res_lid),
+                                        ty: rty,
+                                        span,
+                                    }),
+                                    rhs: Box::new(coerced),
+                                },
+                                ty: rty,
+                                span,
+                            }),
+                            span,
+                        });
+                    } else {
+                        stmts.push(TypedStmt {
+                            kind: TypedStmtKind::Expr(coerced),
+                            span,
+                        });
+                    }
+                    stmts.push(TypedStmt {
+                        kind: TypedStmtKind::Break(exit_label),
+                        span,
+                    });
+                    TypedStmt {
+                        kind: TypedStmtKind::Block(stmts),
+                        span,
+                    }
+                }
+            };
+        }
         let ret_ty = self.cur_fn_ret;
         let ensures = self.cur_fn_ensures.clone();
         match opt_e {

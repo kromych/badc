@@ -2732,7 +2732,8 @@ impl Analyzer {
     }
 
     fn expand_macro_body_call(&mut self, args: &[CallArg], span: Span) -> TypedExpr {
-        let Some((bparams, bstmts, caller_depth)) = self.macro_body_frames.pop() else {
+        let Some((bparams, bstmts, caller_depth, caller_ret_depth)) = self.macro_body_frames.pop()
+        else {
             self.err(span, "`@body` used outside a trailing-body macro");
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -2746,10 +2747,15 @@ impl Analyzer {
             arg_vals.push(self.check_expr(&a.value, None));
         }
 
-        // Switch to caller's lexical scope so body statements see caller locals
-        // without being shadowed by macro-local variables.
+        // Switch to caller's lexical scope and macro-return depth so body statements
+        // see caller locals and `return` exits the caller rather than this macro.
         let popped_scopes: Vec<_> = if self.scopes.len() > caller_depth {
             self.scopes.split_off(caller_depth)
+        } else {
+            Vec::new()
+        };
+        let popped_macro_rets: Vec<_> = if self.macro_ret_stack.len() > caller_ret_depth {
+            self.macro_ret_stack.split_off(caller_ret_depth)
         } else {
             Vec::new()
         };
@@ -2785,8 +2791,10 @@ impl Analyzer {
         if let Some(ef) = top_expr_frame {
             self.macro_expr_frames.push(ef);
         }
+        self.macro_ret_stack.extend(popped_macro_rets);
         self.scopes.extend(popped_scopes);
-        self.macro_body_frames.push((bparams, bstmts, caller_depth));
+        self.macro_body_frames
+            .push((bparams, bstmts, caller_depth, caller_ret_depth));
 
         TypedExpr {
             kind: TypedExprKind::BlockExpr {
@@ -2807,7 +2815,7 @@ impl Analyzer {
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
-        if self.macro_depth > 16 {
+        if self.macro_depth > 128 {
             self.err(span, "macro expansion depth exceeded");
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
@@ -2817,6 +2825,7 @@ impl Analyzer {
         }
         self.macro_depth += 1;
         let caller_scope_depth = self.scopes.len();
+        let caller_macro_ret_depth = self.macro_ret_stack.len();
         let saved_ct_vars = self.ct_var_env.clone();
         let saved_ct_types = self.ct_type_env.clone();
         let mut expr_frame: BTreeMap<String, (Expr, usize)> = BTreeMap::new();
@@ -2931,8 +2940,12 @@ impl Analyzer {
             } else {
                 bparams.clone()
             };
-            self.macro_body_frames
-                .push((names, bstmts.clone(), caller_scope_depth));
+            self.macro_body_frames.push((
+                names,
+                bstmts.clone(),
+                caller_scope_depth,
+                caller_macro_ret_depth,
+            ));
             true
         } else {
             false
@@ -2957,22 +2970,77 @@ impl Analyzer {
                 }
             }
             FnBody::Block(stmts, _) => {
-                let mut body = init_stmts;
-                let mut value = None;
-                let mut ty = ret_ty.unwrap_or(TypeId::VOID);
+                let exit_label = self.alloc_label();
+                self.macro_ret_stack.push(super::MacroReturnTarget {
+                    exit_label,
+                    expected_ty: ret_ty,
+                    result_local: None,
+                    result_ty: None,
+                    used_return: false,
+                });
+                let mut macro_body = Vec::new();
                 for s in stmts {
-                    if let crate::c3c::ast::StmtKind::Return(Some(re)) = &s.kind {
-                        let ce = self.check_expr(re, ret_ty);
-                        ty = ret_ty.unwrap_or(ce.ty);
-                        value = Some(Box::new(self.coerce_expr(ce, ty)));
-                    } else {
-                        body.push(self.check_stmt(s));
-                    }
+                    macro_body.push(self.check_stmt(s));
                 }
-                TypedExpr {
-                    kind: TypedExprKind::BlockExpr { stmts: body, value },
-                    ty,
-                    span,
+                let target = self
+                    .macro_ret_stack
+                    .pop()
+                    .expect("macro return target balanced");
+                let ty = target.result_ty.or(ret_ty).unwrap_or(TypeId::VOID);
+                if target.used_return {
+                    let mut out_stmts = init_stmts;
+                    if let Some(res_lid) = target.result_local {
+                        out_stmts.push(TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: res_lid,
+                                init: None,
+                                zero_init: true,
+                            },
+                            span,
+                        });
+                    }
+                    out_stmts.push(TypedStmt {
+                        kind: TypedStmtKind::If {
+                            label_id: Some(exit_label),
+                            cond: TypedExpr {
+                                kind: TypedExprKind::Const(ConstVal::Bool(true)),
+                                ty: TypeId::BOOL,
+                                span,
+                            },
+                            then_br: Box::new(TypedStmt {
+                                kind: TypedStmtKind::Block(macro_body),
+                                span,
+                            }),
+                            else_br: None,
+                        },
+                        span,
+                    });
+                    let value = target.result_local.map(|lid| {
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(lid),
+                            ty,
+                            span,
+                        })
+                    });
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: out_stmts,
+                            value,
+                        },
+                        ty,
+                        span,
+                    }
+                } else {
+                    let mut out_stmts = init_stmts;
+                    out_stmts.extend(macro_body);
+                    TypedExpr {
+                        kind: TypedExprKind::BlockExpr {
+                            stmts: out_stmts,
+                            value: None,
+                        },
+                        ty,
+                        span,
+                    }
                 }
             }
         };

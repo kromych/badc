@@ -21,7 +21,7 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 self.b.intrinsic(Intrinsic::Trap as i64, Vec::new());
                 self.b.unreachable();
                 self.terminated = true;
-                self.b.imm(0)
+                0
             }
             C3Builtin::Memcpy | C3Builtin::Memmove => {
                 let dst = self.emit_scalar_expr(&args[0]);

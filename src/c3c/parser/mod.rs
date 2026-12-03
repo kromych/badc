@@ -317,7 +317,11 @@ impl Parser {
     fn parse_file(&mut self) -> ModuleFile {
         let mut sections = Vec::new();
         while !self.at_eof() {
+            let before = self.pos;
             sections.push(self.parse_section());
+            if self.pos == before {
+                self.bump();
+            }
         }
         ModuleFile { sections }
     }

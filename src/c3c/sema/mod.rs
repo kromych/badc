@@ -227,16 +227,27 @@ pub(crate) struct Analyzer {
     pub(crate) macro_depth: u32,
     /// Hygienic `#expr` macro parameter frames: each frame maps `param_name -> (arg_expr, caller_scope_depth)`.
     pub(crate) macro_expr_frames: Vec<BTreeMap<String, (super::ast::Expr, usize)>>,
-    /// Trailing `@body` macro blocks: `(param_names, body_stmts, caller_scope_depth)`.
-    pub(crate) macro_body_frames: Vec<(Vec<String>, Vec<super::ast::Stmt>, usize)>,
+    /// Trailing `@body` macro blocks: `(param_names, body_stmts, caller_scope_depth, caller_macro_ret_depth)`.
+    pub(crate) macro_body_frames: Vec<(Vec<String>, Vec<super::ast::Stmt>, usize, usize)>,
     /// Variadic macro extra arguments (`$vacount`, `$vaarg`, `$vasplat`).
     pub(crate) macro_va_frames: Vec<(Vec<super::ast::Expr>, usize)>,
+    /// Active macro return targets so `return` anywhere inside a macro returns from the macro.
+    pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
     /// Active compile-time `$var` and `$Type` bindings (for `$for`/`$foreach` and macro `$` params).
     pub(crate) ct_var_env: BTreeMap<String, ConstVal>,
     pub(crate) ct_type_env: BTreeMap<String, TypeId>,
     /// Enabled `$feature(...)` flags and preloaded `$embed(...)` byte blobs.
     pub(crate) features: BTreeSet<String>,
     pub(crate) embedded_files: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct MacroReturnTarget {
+    pub exit_label: u32,
+    pub expected_ty: Option<TypeId>,
+    pub result_local: Option<LocalId>,
+    pub result_ty: Option<TypeId>,
+    pub used_return: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,6 +316,7 @@ impl Analyzer {
             macro_expr_frames: Vec::new(),
             macro_body_frames: Vec::new(),
             macro_va_frames: Vec::new(),
+            macro_ret_stack: Vec::new(),
             ct_var_env: BTreeMap::new(),
             ct_type_env: BTreeMap::new(),
             features: cfg.features.clone(),

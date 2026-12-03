@@ -496,9 +496,14 @@ impl Parser {
     }
 
     fn parse_struct_members(&mut self) -> Vec<StructMember> {
-        self.expect(&TokenKind::LBrace, "`{`");
+        if *self.peek_kind() != TokenKind::LBrace {
+            self.expect(&TokenKind::LBrace, "`{`");
+            return Vec::new();
+        }
+        self.bump();
         let mut members = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            let before = self.pos;
             let mstart = self.peek().span;
             if *self.peek_kind() == TokenKind::Struct || *self.peek_kind() == TokenKind::Union {
                 let sub_union = *self.peek_kind() == TokenKind::Union;
@@ -555,6 +560,9 @@ impl Parser {
                 attrs,
                 span: mstart.merge(end),
             });
+            if self.pos == before {
+                self.bump();
+            }
         }
         self.expect(&TokenKind::RBrace, "`}`");
         members
@@ -696,9 +704,14 @@ impl Parser {
     }
 
     fn parse_bitstruct_fields(&mut self) -> Vec<BitstructField> {
-        self.expect(&TokenKind::LBrace, "`{`");
+        if *self.peek_kind() != TokenKind::LBrace {
+            self.expect(&TokenKind::LBrace, "`{`");
+            return Vec::new();
+        }
+        self.bump();
         let mut fields = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            let before = self.pos;
             let fstart = self.peek().span;
             let ty = self.parse_type();
             let (fname, _) = self.expect_any_ident("bitstruct field");
@@ -717,6 +730,9 @@ impl Parser {
                 bit_hi,
                 span: fstart.merge(fend),
             });
+            if self.pos == before {
+                self.bump();
+            }
         }
         self.expect(&TokenKind::RBrace, "`}`");
         fields
@@ -787,20 +803,27 @@ impl Parser {
         let start = self.expect(&TokenKind::Interface, "`interface`");
         let (name, _) = self.expect_any_ident("interface name");
         let attrs = self.parse_attributes();
-        self.expect(&TokenKind::LBrace, "`{`");
         let mut methods = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            let mut contracts = Vec::new();
-            while let TokenKind::DocComment(body) = self.peek_kind().clone() {
-                let sp = self.bump().span;
-                self.parse_doc_contracts(&body, sp, &mut contracts);
+        let end = if self.eat(&TokenKind::LBrace) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+                let before = self.pos;
+                let mut contracts = Vec::new();
+                while let TokenKind::DocComment(body) = self.peek_kind().clone() {
+                    let sp = self.bump().span;
+                    self.parse_doc_contracts(&body, sp, &mut contracts);
+                }
+                if *self.peek_kind() == TokenKind::RBrace {
+                    break;
+                }
+                methods.push(self.parse_fn_decl(false, contracts));
+                if self.pos == before {
+                    self.bump();
+                }
             }
-            if *self.peek_kind() == TokenKind::RBrace {
-                break;
-            }
-            methods.push(self.parse_fn_decl(false, contracts));
-        }
-        let end = self.expect(&TokenKind::RBrace, "`}`");
+            self.expect(&TokenKind::RBrace, "`}`")
+        } else {
+            self.expect(&TokenKind::LBrace, "`{`")
+        };
         InterfaceDecl {
             name,
             methods,

@@ -121,6 +121,9 @@ pub(crate) struct Allocation {
     /// skip pure-with-no-uses insts (dead-code elimination). A value
     /// with zero uses and no side effects produces no machine code.
     pub use_counts: Vec<u32>,
+    /// [`block_weights`] of the function allocated, which prices a
+    /// placement's traffic per block.
+    pub block_weights: Vec<u64>,
     /// Highest PC index that names each value as an operand, raised
     /// across back edges by `extend_last_use_across_blocks`. A value
     /// defined at PC `i` is live throughout `[i, last_use[i]]`. The
@@ -2275,6 +2278,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let mut use_counts = compute_use_counts(func);
     drop_unread_incomes(func, &mut use_counts);
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    let weights = block_weights_at(func, &depths);
     // Unread, an argument its call sets is unemitted, and the liveness
     // reading only emitted values keeps it out of the coloring.
     let call_set = call_set_arguments(func, target, &use_counts, &depths);
@@ -2347,6 +2351,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             fp_used: Vec::new(),
             fp_scratch: banks.fp_scratch,
             use_counts: Vec::new(),
+            block_weights: weights,
             last_use: Vec::new(),
             sxtw_source: Vec::new(),
             sxtw_k: Vec::new(),
@@ -2552,7 +2557,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     }
     // Every cost the coloring weighs is in these units: an instruction's
     // executions and its size.
-    let freqs = cost_weights(func, &depths);
+    let freqs = cost_weights(func, &depths, &weights);
     let save_costs = call_save_costs(func, &crossings, &node_of, &freqs);
     let spill_weights = use_weights(func, &node_of, &liveness, &freqs);
     let level_weights = level_use_weights(func, &node_of, &liveness, &freqs, &depths);
@@ -3422,6 +3427,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             gpr_used: gpr_used_callee,
             fp_used: fp_used_callee,
             use_counts,
+            block_weights: weights.clone(),
             last_use,
             sxtw_source,
             sxtw_k,
@@ -4983,10 +4989,17 @@ pub(crate) const FREQ_ONE: u64 = 1 << 8;
 /// often still lengthens the function.
 const STATIC_COST: u64 = FREQ_ONE / 4;
 
+/// [`block_frequencies`] of `func` as it stands.
+#[cfg(test)]
+pub(crate) fn frequencies_of(func: &FunctionSsa) -> Vec<u64> {
+    let depths = crate::c5::codegen::passes::layout::loop_depths(func);
+    block_frequencies(func, &depths, &block_weights_at(func, &depths))
+}
+
 /// Per block, what an instruction placed there costs: its frequency and
 /// its size ([`STATIC_COST`]).
-pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
-    block_frequencies(func, depths)
+pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
+    block_frequencies(func, depths, weights)
         .into_iter()
         .map(|f| f + STATIC_COST)
         .collect()
@@ -4999,10 +5012,9 @@ pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
 /// arm of a branch runs on part of the paths through the branch. A block
 /// that reaches no exit is not halved, nor one in the loop of a dominator
 /// that leaves it: the loop's iterations take that arm.
-pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32]) -> Vec<u64> {
+pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
     use super::mem2reg::{dominators, post_dominators, successors};
     use crate::c5::ir::BlockId;
-    let weights = block_weights_at(func, depths);
     let leaves_loop: Vec<bool> = (func.blocks.iter().enumerate())
         .map(|(b, block)| {
             successors(
@@ -5102,7 +5114,13 @@ fn compute_spill_weights(
     liveness: &super::liveness::Liveness,
 ) -> Vec<u64> {
     let depths = crate::c5::codegen::passes::layout::loop_depths(func);
-    use_weights(func, node_of, liveness, &cost_weights(func, &depths))
+    let weights = block_weights_at(func, &depths);
+    use_weights(
+        func,
+        node_of,
+        liveness,
+        &cost_weights(func, &depths, &weights),
+    )
 }
 
 /// What spilling each interference node costs its uses, by the per-block
@@ -9005,7 +9023,7 @@ int main(void) { return 0; }
         for path in ["tests/fixtures/c/c4.c", "tests/fixtures/c/quicksort.c"] {
             for f in lift(path) {
                 assert_eq!(
-                    block_frequencies(&f, &crate::c5::codegen::passes::layout::loop_depths(&f)),
+                    frequencies_of(&f),
                     frequencies_by_walking(&f),
                     "{path}: {}",
                     f.name

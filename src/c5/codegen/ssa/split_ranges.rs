@@ -421,7 +421,12 @@ pub(super) fn spill_traffic(func: &FunctionSsa, alloc: &Allocation) -> u64 {
 
 /// [`spill_traffic`] per block.
 pub(super) fn spill_traffic_by_block(func: &FunctionSsa, alloc: &Allocation) -> Vec<u64> {
-    let weights = super::reg_alloc::block_weights(func);
+    let weights = &alloc.block_weights;
+    debug_assert_eq!(
+        weights.len(),
+        func.blocks.len(),
+        "an allocation of other blocks"
+    );
     let spilled = |v: ValueId| -> bool {
         v != NO_VALUE && matches!(alloc.places.get(v as usize), Some(Place::Spill(_)))
     };
@@ -610,6 +615,7 @@ mod tests {
             fp_used: Vec::new(),
             fp_scratch: RegBanks::for_target(Target::host()).fp_scratch,
             use_counts: vec![1; n],
+            block_weights: Vec::new(),
             last_use: vec![0; n],
             cmp32: vec![false; n],
             div32: vec![false; n],
@@ -906,13 +912,15 @@ mod tests {
             vec![load(), store_of(0), store_of(0)],
             vec![block(0..3, Terminator::Return(None))],
         );
-        let base = alloc_spilling_v0(3);
+        let mut base = alloc_spilling_v0(3);
+        base.block_weights = super::super::reg_alloc::block_weights(&f);
         assert_eq!(spill_traffic(&f, &base), 3, "def plus two reloads");
         let runs = plan(&f, &base);
         apply(&mut f, &runs);
         let mut alt = alloc_spilling_v0(4);
         alt.places[0] = Place::Spill(0);
         alt.places[1] = Place::IntReg(1);
+        alt.block_weights = super::super::reg_alloc::block_weights(&f);
         assert_eq!(spill_traffic(&f, &alt), 2, "def plus the copy");
     }
     /// A copy between a comparison and the branch it feeds writes no

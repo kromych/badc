@@ -670,6 +670,7 @@ mod tests {
             fp_used: Vec::new(),
             fp_scratch: RegBanks::for_target(Target::host()).fp_scratch,
             use_counts: alloc::vec![1; n],
+            block_weights: Vec::new(),
             last_use: alloc::vec![0; n],
             cmp32: alloc::vec![false; n],
             div32: alloc::vec![false; n],

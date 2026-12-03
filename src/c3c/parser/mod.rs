@@ -239,6 +239,22 @@ impl Parser {
                 self.bump();
                 "!="
             }
+            TokenKind::Lt => {
+                self.bump();
+                "<"
+            }
+            TokenKind::LtEq => {
+                self.bump();
+                "<="
+            }
+            TokenKind::Gt => {
+                self.bump();
+                ">"
+            }
+            TokenKind::GtEq => {
+                self.bump();
+                ">="
+            }
             TokenKind::PlusEq => {
                 self.bump();
                 "+="
@@ -340,21 +356,7 @@ impl Parser {
         if self.eat(&TokenKind::Module) {
             let (segs, _) = self.parse_path();
             name = segs;
-            if self.eat(&TokenKind::LBrace) {
-                while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-                    let is_type = matches!(self.peek_kind(), TokenKind::TypeIdent(_));
-                    let (pname, pspan) = self.expect_any_ident("generic parameter");
-                    generic_params.push(GenericParam {
-                        name: pname,
-                        is_type,
-                        span: pspan,
-                    });
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
-                    }
-                }
-                self.expect(&TokenKind::RBrace, "`}`");
-            }
+            generic_params = self.parse_optional_generic_params();
             attrs = self.parse_attributes();
             self.expect(&TokenKind::Semi, "`;`");
         }
@@ -390,6 +392,36 @@ impl Parser {
         }
     }
 
+    pub(crate) fn parse_optional_generic_params(&mut self) -> Vec<GenericParam> {
+        let close = if self.eat(&TokenKind::Lt) {
+            TokenKind::Gt
+        } else if self.eat(&TokenKind::LBrace) {
+            TokenKind::RBrace
+        } else {
+            return Vec::new();
+        };
+        let mut generic_params = Vec::new();
+        while !self.at_eof() && *self.peek_kind() != close {
+            let before = self.pos;
+            let is_type = matches!(self.peek_kind(), TokenKind::TypeIdent(_));
+            let (pname, pspan) = self.expect_any_ident("generic parameter");
+            generic_params.push(GenericParam {
+                name: pname,
+                is_type,
+                span: pspan,
+            });
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        let label = if close == TokenKind::Gt { "`>`" } else { "`}`" };
+        self.expect(&close, label);
+        generic_params
+    }
+
     fn parse_import_list(&mut self, out: &mut Vec<ImportDecl>) {
         let mut pending = Vec::new();
         loop {
@@ -404,18 +436,20 @@ impl Parser {
                     span = span.merge(sp);
                 }
             }
-            pending.push((path, is_recursive, span));
+            let item_attrs = self.parse_attributes();
+            let item_public = item_attrs.iter().any(|a| a.name == "public");
+            pending.push((path, is_recursive, item_public, span));
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
         }
         let attrs = self.parse_attributes();
-        let is_public = attrs.iter().any(|a| a.name == "public");
+        let trailing_public = attrs.iter().any(|a| a.name == "public");
         self.expect(&TokenKind::Semi, "`;`");
-        for (path, is_recursive, span) in pending {
+        for (path, is_recursive, item_public, span) in pending {
             out.push(ImportDecl {
                 path,
-                is_public,
+                is_public: item_public || trailing_public,
                 is_recursive,
                 span,
             });

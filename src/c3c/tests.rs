@@ -2152,3 +2152,85 @@ fn macro_returns_trap_and_parser_termination() {
     assert!(parse("bitstruct Bad : uint @unknown ???").is_err());
     assert!(parse("interface Bad ???").is_err());
 }
+
+#[test]
+#[cfg(all(feature = "std", feature = "optimizer"))]
+fn canonical_c3_08_syntax_and_semantics() {
+    let src = r#"
+    excuse
+    {
+        BAD_INPUT,
+        OVERFLOW
+    }
+
+    constset Mode : inline int
+    {
+        FAST = 1,
+        SAFE = 2,
+    }
+
+    bitstruct Flags : ushort
+    {
+        bool a;
+        bool b;
+        bool c;
+    }
+
+    struct Inner { int val; }
+    struct Outer { Inner a; int[3] data; }
+
+    fn int? may_fail(int x)
+    {
+        if (x < 0) return BAD_INPUT~;
+        return x * 2;
+    }
+
+    fn int use_ptr(int* p) => *p + 1;
+
+    fn int main()
+    {
+        // Trailing-dot float, inferred local const, `&&` temporary address-of
+        const LIMIT = 2. * 3.;
+        int tmp = use_ptr(&&((int)LIMIT)); // 7
+
+        // Sequential bitstruct with boolean shorthand `.a` and splat `{ ...base, .c }`
+        Flags f0 = { .a, .b = false };
+        Flags f1 = { ...f0, .c };
+        int bits = (f1.a ? 1 : 0) + (f1.b ? 2 : 0) + (f1.c ? 4 : 0); // 5
+
+        // Nested designators `.a.val` and `.data[1]`
+        Outer o = { .a.val = 10, .data[1] = 20 };
+        int nested = o.a.val + o.data[1]; // 30
+
+        // Slice-from-zero `[:n]`, comma `for` step, double logical not `!!`
+        int[4] arr = { 1, 2, 3, 4 };
+        int[] head = arr[:3];
+        int sum = 0;
+        for (int i = 0, int mult = 1; i < (int)head.len; i++, mult += 1) {
+            sum += head[i] * mult; // 1*1 + 2*2 + 3*3 = 14
+        }
+        int dbl_not = !!sum ? 1 : 0; // 1
+
+        // `if (var x = ..., cond)` and `foreach (i, T* &el : coll)`
+        int cond_add = 0;
+        if (var v = sum + 1, v == 15) cond_add = v; // 15
+        foreach (i, int* &el : head) {
+            *el += (int)i;
+        }
+        int after_fe = arr[0] + arr[1] + arr[2]; // 1 + 3 + 5 = 9
+
+        // Postfix `~` fault return + `constset`
+        int? bad = may_fail(-1);
+        int ok = (may_fail(4) ?? 0) + (catch(bad) == BAD_INPUT ? 1 : 0); // 9
+
+        // `$Typeof(...)::inner` and `int::max` / `int::sizeof`
+        int* ip = &tmp;
+        $Typeof(ip)::inner deref_copy = *ip; // 7
+        int tprop = (int::sizeof == 4 && !!int::max) ? 1 : 0; // 1
+
+        return tmp + bits + nested + sum + dbl_not + cond_add + after_fe + ok + deref_copy + tprop + (int)Mode.SAFE;
+        // 7 + 5 + 30 + 14 + 1 + 15 + 9 + 9 + 7 + 1 + 2 = 100
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

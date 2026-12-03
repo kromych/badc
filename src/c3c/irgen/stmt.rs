@@ -779,15 +779,28 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
     }
 
     fn run_defers_down_to(&mut self, target_depth: usize, mode: DeferMode) {
-        let scopes: Vec<Vec<DeferItem>> = self
-            .defer_scopes
-            .iter()
-            .skip(target_depth)
-            .cloned()
-            .collect();
-        for scope in scopes.into_iter().rev() {
-            self.run_defer_list(&scope, mode);
+        let saved = self.defer_scopes.split_off(target_depth);
+        let mut remaining = saved.clone();
+        while let Some(mut scope) = remaining.pop() {
+            while let Some(item) = scope.pop() {
+                let run = matches!(
+                    (item.kind, mode),
+                    (DeferKind::Always, _)
+                        | (DeferKind::Try, DeferMode::ReturnOk)
+                        | (DeferKind::Catch, DeferMode::ReturnErr)
+                );
+                if run && !self.terminated {
+                    let snap = self.defer_scopes.len();
+                    self.defer_scopes.extend(remaining.iter().cloned());
+                    if !scope.is_empty() {
+                        self.defer_scopes.push(scope.clone());
+                    }
+                    self.emit_stmt(&item.body);
+                    self.defer_scopes.truncate(snap);
+                }
+            }
         }
+        self.defer_scopes.extend(saved);
     }
 
     fn run_defers_for_fault_val(&mut self, fault: ValueId) {

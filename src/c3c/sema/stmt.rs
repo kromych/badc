@@ -587,6 +587,20 @@ impl Analyzer {
                 kind: TypedStmtKind::Nop,
                 span,
             },
+            StmtKind::CtError(msg) => {
+                let text = self
+                    .eval_const_expr(msg)
+                    .and_then(|v| match v {
+                        ConstVal::String(b) => String::from_utf8(b).ok(),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| String::from("$error"));
+                self.err(span, text);
+                TypedStmt {
+                    kind: TypedStmtKind::Nop,
+                    span,
+                }
+            }
             StmtKind::InlineAsm {
                 template,
                 outputs,
@@ -1070,6 +1084,48 @@ impl Analyzer {
                 let ce = self.check_expr(e, Some(TypeId::BOOL));
                 self.coerce_expr(ce, TypeId::BOOL)
             }
+            IfCond::VarBind {
+                ty,
+                name,
+                expr,
+                extra,
+            } => {
+                let want = ty.as_ref().map(|t| self.resolve_type(t));
+                let ce = self.check_expr(expr, want);
+                let vty = want.unwrap_or(ce.ty);
+                let coerced = self.coerce_expr(ce, vty);
+                let lid = self.alloc_local(name.clone(), vty, false);
+                self.bind_local(name.clone(), lid);
+                let init_s = TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: lid,
+                        init: Some(coerced),
+                        zero_init: false,
+                    },
+                    span: expr.span,
+                };
+                let cond_val = if let Some(ex) = extra {
+                    let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
+                    self.coerce_expr(ex_ce, TypeId::BOOL)
+                } else {
+                    self.coerce_expr(
+                        TypedExpr {
+                            kind: TypedExprKind::Local(lid),
+                            ty: vty,
+                            span: expr.span,
+                        },
+                        TypeId::BOOL,
+                    )
+                };
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![init_s],
+                        value: Some(Box::new(cond_val)),
+                    },
+                    ty: TypeId::BOOL,
+                    span: expr.span,
+                }
+            }
             IfCond::TryBind { ty, name, expr } => {
                 let oe = self.check_expr(expr, None);
                 let inner_ty = ty
@@ -1166,6 +1222,48 @@ impl Analyzer {
             IfCond::Expr(e) => {
                 let ce = self.check_expr(e, Some(TypeId::BOOL));
                 self.coerce_expr(ce, TypeId::BOOL)
+            }
+            IfCond::VarBind {
+                ty,
+                name,
+                expr,
+                extra,
+            } => {
+                let want = ty.as_ref().map(|t| self.resolve_type(t));
+                let ce = self.check_expr(expr, want);
+                let vty = want.unwrap_or(ce.ty);
+                let coerced = self.coerce_expr(ce, vty);
+                let lid = self.alloc_local(name.clone(), vty, false);
+                self.bind_local(name.clone(), lid);
+                let init_s = TypedStmt {
+                    kind: TypedStmtKind::VarInit {
+                        local: lid,
+                        init: Some(coerced),
+                        zero_init: false,
+                    },
+                    span: expr.span,
+                };
+                let cond_val = if let Some(ex) = extra {
+                    let ex_ce = self.check_expr(ex, Some(TypeId::BOOL));
+                    self.coerce_expr(ex_ce, TypeId::BOOL)
+                } else {
+                    self.coerce_expr(
+                        TypedExpr {
+                            kind: TypedExprKind::Local(lid),
+                            ty: vty,
+                            span: expr.span,
+                        },
+                        TypeId::BOOL,
+                    )
+                };
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![init_s],
+                        value: Some(Box::new(cond_val)),
+                    },
+                    ty: TypeId::BOOL,
+                    span: expr.span,
+                }
             }
             IfCond::TryBind { ty, name, expr } => {
                 let oe = self.check_expr(expr, None);
@@ -1296,11 +1394,9 @@ impl Analyzer {
             span,
         };
 
-        let (elem_ty, len_expr, base_ptr_expr) =
+        let (coll_elem_ty, len_expr, base_ptr_expr) =
             self.foreach_collection_info(coll_local, coll_ty, span);
-        let elem_ty = elem_ty_expr
-            .map(|te| self.resolve_type(te))
-            .unwrap_or(elem_ty);
+        let declared_elem_ty = elem_ty_expr.map(|te| self.resolve_type(te));
 
         let len_local = self.alloc_local(String::from("__fe_len"), TypeId::USZ, false);
         let init_len = TypedStmt {
@@ -1417,7 +1513,7 @@ impl Analyzer {
             });
         }
 
-        let elem_sz = self.types.size_of(elem_ty);
+        let elem_sz = self.types.size_of(coll_elem_ty);
         let elem_lval = TypedExpr {
             kind: TypedExprKind::Index {
                 base: Box::new(base_ptr_expr),
@@ -1429,21 +1525,25 @@ impl Analyzer {
                 elem_size: elem_sz,
                 bound: None,
             },
-            ty: elem_ty,
+            ty: coll_elem_ty,
             span,
         };
         let (bind_ty, bind_init) = if elem_by_ref {
-            let pty = self.types.make_ptr(elem_ty);
-            (
-                pty,
-                TypedExpr {
-                    kind: TypedExprKind::AddrOf(Box::new(elem_lval)),
-                    ty: pty,
-                    span,
-                },
-            )
+            let raw_pty = self.types.make_ptr(coll_elem_ty);
+            let target_pty = match declared_elem_ty {
+                Some(dt) if self.types.is_ptr(dt) => dt,
+                Some(dt) => self.types.make_ptr(dt),
+                None => raw_pty,
+            };
+            let addr = TypedExpr {
+                kind: TypedExprKind::AddrOf(Box::new(elem_lval)),
+                ty: raw_pty,
+                span,
+            };
+            (target_pty, self.coerce_expr(addr, target_pty))
         } else {
-            (elem_ty, elem_lval)
+            let target_ty = declared_elem_ty.unwrap_or(coll_elem_ty);
+            (target_ty, self.coerce_expr(elem_lval, target_ty))
         };
         let elem_local = self.alloc_local(String::from(elem_name), bind_ty, false);
         self.bind_local(String::from(elem_name), elem_local);

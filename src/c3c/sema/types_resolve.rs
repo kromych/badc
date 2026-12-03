@@ -73,6 +73,10 @@ impl Analyzer {
                     .unwrap_or(1);
                 self.types.make_vector(e, len)
             }
+            TypeExprKind::InferredVector(inner) => {
+                let e = self.resolve_type(inner);
+                self.types.make_vector(e, 1)
+            }
             TypeExprKind::Optional(inner) => {
                 let e = self.resolve_type(inner);
                 self.types.make_optional(e)
@@ -112,6 +116,29 @@ impl Analyzer {
             }
             TypeExprKind::Named { path, generic_args } => {
                 self.resolve_named_type(path, generic_args, te.span)
+            }
+            TypeExprKind::TypeAssoc { ty, prop } => {
+                let tid = self.resolve_type(ty);
+                let base = self.types.unwrap_distinct(tid);
+                match prop.as_str() {
+                    "inner" => match self.types.get(base).kind {
+                        TypeKind::Ptr(e)
+                        | TypeKind::Slice(e)
+                        | TypeKind::Array { elem: e, .. }
+                        | TypeKind::Vector { elem: e, .. }
+                        | TypeKind::Optional(e) => e,
+                        TypeKind::Distinct { inner, .. } => inner,
+                        TypeKind::Enum(ref el) => el.backing,
+                        TypeKind::Bitstruct(ref bl) => bl.backing,
+                        _ => base,
+                    },
+                    "returns" => match self.types.get(base).kind {
+                        TypeKind::FnPtr { ret, .. } => ret,
+                        _ => TypeId::VOID,
+                    },
+                    "base" => self.types.underlying_repr(tid),
+                    _ => tid,
+                }
             }
         }
     }
@@ -422,18 +449,7 @@ impl Analyzer {
                     };
                     max_size = max_size.max(base_off + bsz);
                     if let Some(bname) = name {
-                        let mut bfl = Vec::new();
-                        for bf in bfields {
-                            let fty = self.resolve_type(&bf.ty);
-                            let lo = self.eval_const_int(&bf.bit_lo).unwrap_or(0) as u32;
-                            let hi = bf
-                                .bit_hi
-                                .as_ref()
-                                .and_then(|e| self.eval_const_int(e))
-                                .map(|n| n as u32)
-                                .unwrap_or(lo);
-                            bfl.push((bf.name.clone(), fty, lo, hi.saturating_sub(lo) + 1));
-                        }
+                        let bfl = self.resolve_bitstruct_fields(bfields);
                         let btid = self.types.add_bitstruct(BitstructLayout {
                             name: bname.clone(),
                             backing: bty,
@@ -448,24 +464,17 @@ impl Analyzer {
                             bitfield: None,
                         });
                     } else {
-                        for bf in bfields {
-                            let fty = self.resolve_type(&bf.ty);
-                            let lo = self.eval_const_int(&bf.bit_lo).unwrap_or(0) as u32;
-                            let hi = bf
-                                .bit_hi
-                                .as_ref()
-                                .and_then(|e| self.eval_const_int(e))
-                                .map(|n| n as u32)
-                                .unwrap_or(lo);
+                        let bfl = self.resolve_bitstruct_fields(bfields);
+                        for (fname, fty, lo, width) in bfl {
                             fields.push(FieldLayout {
-                                name: bf.name.clone(),
+                                name: fname,
                                 ty: fty,
                                 offset: base_off,
                                 is_inline: false,
                                 bitfield: Some(BitFieldInfo {
                                     backing: bty,
                                     bit_lo: lo,
-                                    bit_width: hi.saturating_sub(lo) + 1,
+                                    bit_width: width,
                                     is_bigendian: false,
                                 }),
                             });
@@ -551,20 +560,43 @@ impl Analyzer {
         };
     }
 
+    fn resolve_bitstruct_fields(
+        &mut self,
+        raw: &[crate::c3c::ast::BitstructField],
+    ) -> Vec<(String, TypeId, u32, u32)> {
+        let mut fields = Vec::new();
+        let mut next_bit: u32 = 0;
+        for f in raw {
+            let fty = self.resolve_type(&f.ty);
+            let (lo, width) = if let Some(ref lo_expr) = f.bit_lo {
+                let lo = self.eval_const_int(lo_expr).unwrap_or(0) as u32;
+                let hi = f
+                    .bit_hi
+                    .as_ref()
+                    .and_then(|e| self.eval_const_int(e))
+                    .map(|n| n as u32)
+                    .unwrap_or(lo);
+                let w = hi.saturating_sub(lo) + 1;
+                next_bit = (lo + w).max(next_bit);
+                (lo, w)
+            } else {
+                let w = if self.types.underlying_repr(fty) == TypeId::BOOL {
+                    1
+                } else {
+                    (self.types.size_of(fty) as u32 * 8).max(1)
+                };
+                let lo = next_bit;
+                next_bit += w;
+                (lo, w)
+            };
+            fields.push((f.name.clone(), fty, lo, width));
+        }
+        fields
+    }
+
     pub(crate) fn finish_bitstruct_layout(&mut self, mname: &str, tid: TypeId, bs: &BitstructDecl) {
         let backing = self.resolve_type(&bs.backing);
-        let mut fields = Vec::new();
-        for f in &bs.fields {
-            let fty = self.resolve_type(&f.ty);
-            let lo = self.eval_const_int(&f.bit_lo).unwrap_or(0) as u32;
-            let hi = f
-                .bit_hi
-                .as_ref()
-                .and_then(|e| self.eval_const_int(e))
-                .map(|n| n as u32)
-                .unwrap_or(lo);
-            fields.push((f.name.clone(), fty, lo, hi.saturating_sub(lo) + 1));
-        }
+        let fields = self.resolve_bitstruct_fields(&bs.fields);
         self.types.finish_bitstruct(
             tid,
             BitstructLayout {

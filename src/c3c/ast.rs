@@ -71,6 +71,10 @@ pub enum TopDecl {
         msg: Option<Expr>,
         span: Span,
     },
+    CtError {
+        msg: Expr,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +100,7 @@ pub struct FnDecl {
     /// Optional receiver type for methods: `fn int Point.len(&self)`.
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub is_variadic: bool,
     pub attrs: Vec<Attribute>,
@@ -115,6 +120,7 @@ pub struct MacroDecl {
     pub ret: Option<TypeExpr>,
     pub receiver_type: Option<TypeExpr>,
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub params: Vec<MacroParam>,
     pub is_variadic: bool,
     pub body_param: Option<Vec<String>>,
@@ -155,6 +161,7 @@ pub struct Param {
 pub struct StructDecl {
     pub name: String,
     pub is_union: bool,
+    pub generic_params: Vec<GenericParam>,
     pub interfaces: Vec<TypeExpr>,
     pub attrs: Vec<Attribute>,
     pub members: Vec<StructMember>,
@@ -187,6 +194,9 @@ pub enum StructMember {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub is_constset: bool,
+    pub is_inline_backing: bool,
+    pub interfaces: Vec<TypeExpr>,
     pub backing: Option<TypeExpr>,
     pub assoc_params: Vec<(TypeExpr, String)>,
     pub attrs: Vec<Attribute>,
@@ -215,7 +225,7 @@ pub struct BitstructDecl {
 pub struct BitstructField {
     pub ty: TypeExpr,
     pub name: String,
-    pub bit_lo: Expr,
+    pub bit_lo: Option<Expr>,
     pub bit_hi: Option<Expr>,
     pub span: Span,
 }
@@ -230,6 +240,7 @@ pub struct FaultDefDecl {
 #[derive(Debug, Clone)]
 pub struct AliasDecl {
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
     pub target: AliasTarget,
     pub attrs: Vec<Attribute>,
     pub span: Span,
@@ -238,12 +249,22 @@ pub struct AliasDecl {
 #[derive(Debug, Clone)]
 pub enum AliasTarget {
     Type(TypeExpr),
-    Path(Vec<String>),
+    Path {
+        path: Vec<String>,
+        generic_args: Vec<GenericArg>,
+    },
+    CondType {
+        cond: Expr,
+        then_ty: TypeExpr,
+        else_ty: TypeExpr,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct TypedefDecl {
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
+    pub interfaces: Vec<TypeExpr>,
     pub is_inline: bool,
     pub target: TypeExpr,
     pub attrs: Vec<Attribute>,
@@ -253,6 +274,8 @@ pub struct TypedefDecl {
 #[derive(Debug, Clone)]
 pub struct InterfaceDecl {
     pub name: String,
+    pub generic_params: Vec<GenericParam>,
+    pub parents: Vec<TypeExpr>,
     pub methods: Vec<FnDecl>,
     pub attrs: Vec<Attribute>,
     pub span: Span,
@@ -331,6 +354,7 @@ pub enum TypeExprKind {
     InferredArray(Box<TypeExpr>),
     Slice(Box<TypeExpr>),
     Vector(Box<TypeExpr>, Box<Expr>),
+    InferredVector(Box<TypeExpr>),
     Optional(Box<TypeExpr>),
     FnPtr {
         ret: Box<TypeExpr>,
@@ -340,6 +364,10 @@ pub enum TypeExprKind {
     Typeof(Box<Expr>),
     EvalType(Box<Expr>),
     CtTypefrom(Box<Expr>),
+    TypeAssoc {
+        ty: Box<TypeExpr>,
+        prop: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -435,6 +463,7 @@ pub enum StmtKind {
         cond: Expr,
         msg: Option<Expr>,
     },
+    CtError(Expr),
     CtEcho(Expr),
     InlineAsm {
         template: Vec<u8>,
@@ -447,6 +476,13 @@ pub enum StmtKind {
 #[derive(Debug, Clone)]
 pub enum IfCond {
     Expr(Expr),
+    /// `if (int x = expr)`, `if (var x = expr, x < 5)`, or `while (sz n = read()!)`
+    VarBind {
+        ty: Option<TypeExpr>,
+        name: String,
+        expr: Expr,
+        extra: Option<Box<Expr>>,
+    },
     /// `if (try x = opt)` or `if (try int x = opt)`
     TryBind {
         ty: Option<TypeExpr>,
@@ -489,6 +525,7 @@ pub enum UnaryOp {
     BitNot,
     Deref,
     AddrOf,
+    TempAddrOf,
     PreInc,
     PreDec,
     PostInc,
@@ -547,6 +584,7 @@ pub struct CallArg {
 #[derive(Debug, Clone)]
 pub struct InitElem {
     pub designator: Option<Designator>,
+    pub is_splat: bool,
     pub value: Expr,
     pub span: Span,
 }
@@ -556,6 +594,7 @@ pub enum Designator {
     Field(String),
     Index(Expr),
     IndexRange(Expr, Expr),
+    Nested(Vec<Designator>),
 }
 
 #[derive(Debug, Clone)]
@@ -671,16 +710,18 @@ pub enum ExprKind {
     },
     CtSizeof(Box<Expr>),
     CtAlignof(Box<Expr>),
-    CtDefined(Box<Expr>),
+    CtDefined(Vec<Expr>),
     CtStringify(Box<Expr>),
     CtNameof(Box<Expr>),
     CtExtNameof(Box<Expr>),
     CtEval(Box<Expr>),
-    CtFeature(String),
+    CtFeature(Box<Expr>),
     CtEmbed(Box<Expr>),
     CtVacount,
     CtVaarg(Box<Expr>),
     CtVasplat(Option<VasplatRange>),
+    /// Comma-separated expression sequence (e.g., `for` step `a++, b--`).
+    Comma(Vec<Expr>),
     /// Inline statement expression / macro block value: `{| ... |}`.
     StmtExpr(Vec<Stmt>),
 }

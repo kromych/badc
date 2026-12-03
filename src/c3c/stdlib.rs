@@ -768,7 +768,9 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
                 }
             }
         }
-        StmtKind::Expr(e) | StmtKind::CtEcho(e) => collect_expr_embeds(e, out),
+        StmtKind::Expr(e) | StmtKind::CtEcho(e) | StmtKind::CtError(e) => {
+            collect_expr_embeds(e, out)
+        }
         StmtKind::Return(Some(e)) => collect_expr_embeds(e, out),
         StmtKind::If {
             cond,
@@ -778,6 +780,7 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
         } => {
             match cond {
                 IfCond::Expr(e)
+                | IfCond::VarBind { expr: e, .. }
                 | IfCond::TryBind { expr: e, .. }
                 | IfCond::CatchBind { expr: e, .. } => {
                     collect_expr_embeds(e, out);
@@ -790,6 +793,7 @@ fn collect_stmt_embeds(stmt: &super::ast::Stmt, out: &mut Vec<String>) {
         }
         StmtKind::While { cond, body, .. } => {
             let (IfCond::Expr(e)
+            | IfCond::VarBind { expr: e, .. }
             | IfCond::TryBind { expr: e, .. }
             | IfCond::CatchBind { expr: e, .. }) = cond;
             collect_expr_embeds(e, out);

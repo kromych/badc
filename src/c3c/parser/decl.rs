@@ -27,23 +27,38 @@ impl Parser {
             TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl())),
             TokenKind::Struct => Some(TopDecl::Struct(self.parse_struct_decl(false))),
             TokenKind::Union => Some(TopDecl::Struct(self.parse_struct_decl(true))),
-            TokenKind::Enum => Some(TopDecl::Enum(self.parse_enum_decl())),
+            TokenKind::Enum => Some(TopDecl::Enum(self.parse_enum_decl(false))),
             TokenKind::Bitstruct => Some(TopDecl::Bitstruct(self.parse_bitstruct_decl())),
             TokenKind::Faultdef => Some(TopDecl::FaultDef(self.parse_faultdef_decl())),
+            TokenKind::Ident(s) if s == "excuse" => {
+                Some(TopDecl::FaultDef(self.parse_faultdef_decl()))
+            }
             TokenKind::Alias => Some(TopDecl::Alias(self.parse_alias_decl())),
             TokenKind::Typedef => Some(TopDecl::Typedef(self.parse_typedef_decl())),
             TokenKind::Interface => Some(TopDecl::Interface(self.parse_interface_decl())),
             TokenKind::Const => Some(TopDecl::Const(self.parse_const_decl())),
-            TokenKind::Constdef => {
-                // `constdef Foo : int = { ... }` -- treat as enum-like constants.
-                Some(TopDecl::Enum(self.parse_constdef_as_enum()))
+            TokenKind::Constdef | TokenKind::Constset => {
+                Some(TopDecl::Enum(self.parse_enum_decl(true)))
             }
             TokenKind::Attrdef => {
                 self.skip_attrdef();
                 None
             }
+            TokenKind::Ident(s) if s == "attrmacro" => {
+                self.skip_attrdef();
+                None
+            }
             TokenKind::CtIf => Some(TopDecl::CtIf(self.parse_ct_if_top())),
             TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
+            TokenKind::CtError => {
+                let start = self.bump().span;
+                let msg = self.parse_expr();
+                let end = self.expect(&TokenKind::Semi, "`;`");
+                Some(TopDecl::CtError {
+                    msg,
+                    span: start.merge(end),
+                })
+            }
             TokenKind::CtAssert => {
                 let start = self.bump().span;
                 let cond = self.parse_expr();
@@ -82,6 +97,17 @@ impl Parser {
             if rest.is_empty() {
                 continue;
             }
+            // Optional leading `[param]` scope prefix on `@require [value] cond : "msg"`.
+            let rest = if let Some(after_lb) = rest.strip_prefix('[')
+                && let Some(rb) = after_lb.find(']')
+            {
+                after_lb[rb + 1..].trim()
+            } else {
+                rest
+            };
+            if rest.is_empty() {
+                continue;
+            }
             // Split optional trailing `: "message"` outside parens/quotes.
             let (cond_raw, msg) = split_contract_msg(rest);
             // Allow C3 `@ensure return >= 0` by rewriting standalone `return` -> `__c3_ret_val`.
@@ -95,14 +121,22 @@ impl Parser {
                 continue;
             };
             let mut sub = Parser::new(toks);
-            let cond = sub.parse_expr();
-            if sub.errors.is_empty() && sub.at_eof() {
-                out.push(ContractClause {
-                    is_ensure,
-                    cond,
-                    msg,
-                    span,
-                });
+            let mut exprs = Vec::new();
+            while !sub.at_eof() {
+                exprs.push(sub.parse_expr());
+                if !sub.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            if sub.errors.is_empty() && sub.at_eof() && !exprs.is_empty() {
+                for cond in exprs {
+                    out.push(ContractClause {
+                        is_ensure,
+                        cond,
+                        msg: msg.clone(),
+                        span,
+                    });
+                }
             } else {
                 self.err(span, format!("invalid expression in contract `{cond_raw}`"));
             }
@@ -126,13 +160,31 @@ impl Parser {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
         let (receiver_type, name) = self.parse_fn_name_and_receiver();
+        let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
         let (params, is_variadic) = self.parse_param_list();
+        if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
+            generic_params = self.parse_optional_generic_params();
+        }
         let attrs = self.parse_attributes();
         let body = if self.eat(&TokenKind::Semi) {
             None
         } else if self.eat(&TokenKind::Implies) {
             let e = self.parse_expr();
-            self.expect(&TokenKind::Semi, "`;`");
+            if matches!(
+                e.kind,
+                crate::c3c::ast::ExprKind::Call {
+                    trailing_body: Some(_),
+                    ..
+                }
+            ) {
+                self.eat(&TokenKind::Semi);
+            } else {
+                self.expect(&TokenKind::Semi, "`;`");
+            }
             Some(FnBody::Expr(e))
         } else {
             let (stmts, bspan) = self.parse_block_stmts();
@@ -144,6 +196,7 @@ impl Parser {
             ret,
             receiver_type,
             name,
+            generic_params,
             params,
             is_variadic,
             attrs,
@@ -224,6 +277,15 @@ impl Parser {
                             TokenKind::RBracket => depth -= 1,
                             _ => {}
                         }
+                        idx += 1;
+                    }
+                }
+                Some(TokenKind::LVec) => {
+                    idx += 1;
+                    while idx < self.tokens.len() && self.tokens[idx].kind != TokenKind::RVec {
+                        idx += 1;
+                    }
+                    if idx < self.tokens.len() {
                         idx += 1;
                     }
                 }
@@ -327,6 +389,11 @@ impl Parser {
             let (n, _) = self.expect_any_ident("macro name");
             (None, n)
         };
+        let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
         self.expect(&TokenKind::LParen, "`(`");
         let mut params = Vec::new();
         let mut is_variadic = false;
@@ -334,13 +401,34 @@ impl Parser {
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Ellipsis) {
                 is_variadic = true;
-                if *self.peek_kind() == TokenKind::Semi {
+                if self.eat(&TokenKind::Comma) || *self.peek_kind() == TokenKind::Semi {
                     continue;
                 }
                 break;
             }
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Ident(_) | TokenKind::CtIdent(_) | TokenKind::HashIdent(_)
+            ) && *self.peek_at(1) == TokenKind::Ellipsis
+            {
+                let pstart = self.peek().span;
+                let (pname, _) = self.expect_any_ident("variadic macro parameter");
+                let pend = self.bump().span; // `...`
+                is_variadic = true;
+                params.push(MacroParam {
+                    ty: None,
+                    name: pname,
+                    kind: MacroParamKind::Normal,
+                    default: None,
+                    span: pstart.merge(pend),
+                });
+                if !self.eat(&TokenKind::Comma) && *self.peek_kind() != TokenKind::Semi {
+                    break;
+                }
+                continue;
+            }
             if self.eat(&TokenKind::Semi) {
-                if matches!(self.peek_kind(), TokenKind::AtIdent(s) if s == "body") {
+                if matches!(self.peek_kind(), TokenKind::AtIdent(_)) {
                     self.bump();
                     let mut bparams = Vec::new();
                     if self.eat(&TokenKind::LParen) {
@@ -370,8 +458,16 @@ impl Parser {
             }
             let pstart = self.peek().span;
             let (ty, kind, pname) = self.parse_macro_param();
+            let _vararg_typed = self.eat(&TokenKind::Ellipsis);
+            if _vararg_typed {
+                is_variadic = true;
+            }
             let default = if self.eat(&TokenKind::Eq) {
-                Some(self.parse_expr())
+                if self.eat(&TokenKind::Ellipsis) {
+                    None
+                } else {
+                    Some(self.parse_expr())
+                }
             } else {
                 None
             };
@@ -388,10 +484,23 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::RParen, "`)`");
+        if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
+            generic_params = self.parse_optional_generic_params();
+        }
         let attrs = self.parse_attributes();
         let body = if self.eat(&TokenKind::Implies) {
             let e = self.parse_expr();
-            self.expect(&TokenKind::Semi, "`;`");
+            if matches!(
+                e.kind,
+                crate::c3c::ast::ExprKind::Call {
+                    trailing_body: Some(_),
+                    ..
+                }
+            ) {
+                self.eat(&TokenKind::Semi);
+            } else {
+                self.expect(&TokenKind::Semi, "`;`");
+            }
             FnBody::Expr(e)
         } else {
             let (stmts, bspan) = self.parse_block_stmts();
@@ -402,6 +511,7 @@ impl Parser {
             ret,
             receiver_type,
             name,
+            generic_params,
             params,
             is_variadic,
             body_param,
@@ -415,7 +525,7 @@ impl Parser {
         matches!(
             self.peek_kind(),
             TokenKind::AtIdent(_) | TokenKind::Ident(_)
-        ) && matches!(self.peek_at(1), TokenKind::LParen)
+        ) && matches!(self.peek_at(1), TokenKind::LParen | TokenKind::Lt)
     }
 
     fn parse_macro_param(&mut self) -> (Option<TypeExpr>, MacroParamKind, String) {
@@ -448,7 +558,14 @@ impl Parser {
                     let (n, _) = self.expect_any_ident("macro parameter");
                     return (None, MacroParamKind::Normal, n);
                 }
-                let ty = self.parse_type();
+                let mut ty = self.parse_type();
+                if self.eat(&TokenKind::Ellipsis) {
+                    let sp = ty.span.merge(self.prev_span());
+                    ty = TypeExpr {
+                        kind: TypeExprKind::Slice(Box::new(ty)),
+                        span: sp,
+                    };
+                }
                 let kind = match self.peek_kind() {
                     TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) => MacroParamKind::CtValue,
                     TokenKind::HashIdent(_) => MacroParamKind::Expr,
@@ -458,7 +575,14 @@ impl Parser {
                     }
                     _ => MacroParamKind::Normal,
                 };
-                let (n, _) = self.expect_any_ident("macro parameter name");
+                let (n, _) = if matches!(
+                    self.peek_kind(),
+                    TokenKind::Comma | TokenKind::RParen | TokenKind::Semi | TokenKind::Eq
+                ) {
+                    (String::new(), self.prev_span())
+                } else {
+                    self.expect_any_ident("macro parameter name")
+                };
                 let n = if kind == MacroParamKind::CtValue {
                     format!("${n}")
                 } else {
@@ -472,6 +596,11 @@ impl Parser {
     fn parse_struct_decl(&mut self, is_union: bool) -> StructDecl {
         let start = self.bump().span;
         let (name, _) = self.expect_any_ident("struct name");
+        let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
         let mut interfaces = Vec::new();
         if self.eat(&TokenKind::LParen) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -482,12 +611,16 @@ impl Parser {
             }
             self.expect(&TokenKind::RParen, "`)`");
         }
+        if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
+            generic_params = self.parse_optional_generic_params();
+        }
         let attrs = self.parse_attributes();
         let members = self.parse_struct_members();
         let end = self.prev_span();
         StructDecl {
             name,
             is_union,
+            generic_params,
             interfaces,
             attrs,
             members,
@@ -503,6 +636,12 @@ impl Parser {
         self.bump();
         let mut members = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+                self.bump();
+            }
+            if *self.peek_kind() == TokenKind::RBrace {
+                break;
+            }
             let before = self.pos;
             let mstart = self.peek().span;
             if *self.peek_kind() == TokenKind::Struct || *self.peek_kind() == TokenKind::Union {
@@ -513,6 +652,7 @@ impl Parser {
                 } else {
                     None
                 };
+                let _sub_attrs = self.parse_attributes();
                 let sub_members = self.parse_struct_members();
                 let end = self.prev_span();
                 members.push(StructMember::AnonSub {
@@ -531,6 +671,7 @@ impl Parser {
                 };
                 self.expect(&TokenKind::Colon, "`:`");
                 let backing = self.parse_type();
+                let _battrs = self.parse_attributes();
                 let fields = self.parse_bitstruct_fields();
                 let end = self.prev_span();
                 members.push(StructMember::BitstructInline {
@@ -568,16 +709,30 @@ impl Parser {
         members
     }
 
-    fn parse_enum_decl(&mut self) -> EnumDecl {
-        let start = self.expect(&TokenKind::Enum, "`enum`");
+    fn parse_enum_decl(&mut self, is_constset: bool) -> EnumDecl {
+        let start = self.bump().span; // `enum`, `constdef`, or `constset`
         let (name, _) = self.expect_any_ident("enum name");
+        let mut interfaces = Vec::new();
+        if self.eat(&TokenKind::LParen) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                interfaces.push(self.parse_type());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen, "`)`");
+        }
         let mut backing = None;
+        let mut is_inline_backing = false;
         let mut assoc_params = Vec::new();
         if self.eat(&TokenKind::Colon) {
+            if self.eat(&TokenKind::Inline) {
+                is_inline_backing = true;
+            }
             if self.eat(&TokenKind::Const) {
                 // `enum Foo : const int`
             }
-            if *self.peek_kind() != TokenKind::LParen {
+            if *self.peek_kind() != TokenKind::LParen && *self.peek_kind() != TokenKind::LBrace {
                 backing = Some(self.parse_type());
             }
             if self.eat(&TokenKind::LParen) {
@@ -593,15 +748,35 @@ impl Parser {
             }
         }
         let attrs = self.parse_attributes();
-        self.expect(&TokenKind::LBrace, "`{`");
         let mut variants = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            let vstart = self.peek().span;
-            let (vname, _) = self.expect_any_ident("enum variant");
-            let mut value = None;
-            let mut assoc_values = Vec::new();
-            if self.eat(&TokenKind::Eq) {
-                if self.eat(&TokenKind::LBrace) {
+        let end = if self.eat(&TokenKind::LBrace) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+                while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+                    self.bump();
+                }
+                if *self.peek_kind() == TokenKind::RBrace {
+                    break;
+                }
+                let vstart = self.peek().span;
+                let (vname, _) = self.expect_any_ident("enum variant");
+                let _vattrs = self.parse_attributes();
+                let mut value = None;
+                let mut assoc_values = Vec::new();
+                if self.eat(&TokenKind::Eq) {
+                    if self.eat(&TokenKind::LBrace) {
+                        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+                            assoc_values.push(self.parse_expr());
+                            if !self.eat(&TokenKind::Comma) {
+                                break;
+                            }
+                        }
+                        self.expect(&TokenKind::RBrace, "`}`");
+                    } else if !assoc_params.is_empty() {
+                        assoc_values.push(self.parse_expr());
+                    } else {
+                        value = Some(self.parse_expr());
+                    }
+                } else if self.eat(&TokenKind::LBrace) {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
                         assoc_values.push(self.parse_expr());
                         if !self.eat(&TokenKind::Comma) {
@@ -609,77 +784,37 @@ impl Parser {
                         }
                     }
                     self.expect(&TokenKind::RBrace, "`}`");
-                } else if !assoc_params.is_empty() {
-                    assoc_values.push(self.parse_expr());
-                } else {
-                    value = Some(self.parse_expr());
-                }
-            } else if self.eat(&TokenKind::LParen) {
-                while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                    assoc_values.push(self.parse_expr());
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                } else if self.eat(&TokenKind::LParen) {
+                    while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                        assoc_values.push(self.parse_expr());
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
                     }
+                    self.expect(&TokenKind::RParen, "`)`");
                 }
-                self.expect(&TokenKind::RParen, "`)`");
+                let vend = self.prev_span();
+                variants.push(EnumVariant {
+                    name: vname,
+                    value,
+                    assoc_values,
+                    span: vstart.merge(vend),
+                });
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
             }
-            let vend = self.prev_span();
-            variants.push(EnumVariant {
-                name: vname,
-                value,
-                assoc_values,
-                span: vstart.merge(vend),
-            });
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        let end = self.expect(&TokenKind::RBrace, "`}`");
+            self.expect(&TokenKind::RBrace, "`}`")
+        } else {
+            self.expect(&TokenKind::LBrace, "`{`")
+        };
         EnumDecl {
             name,
+            is_constset,
+            is_inline_backing,
+            interfaces,
             backing,
             assoc_params,
-            attrs,
-            variants,
-            span: start.merge(end),
-        }
-    }
-
-    fn parse_constdef_as_enum(&mut self) -> EnumDecl {
-        let start = self.expect(&TokenKind::Constdef, "`constdef`");
-        let (name, _) = self.expect_any_ident("constdef name");
-        let backing = if self.eat(&TokenKind::Colon) {
-            Some(self.parse_type())
-        } else {
-            None
-        };
-        let attrs = self.parse_attributes();
-        self.expect(&TokenKind::LBrace, "`{`");
-        let mut variants = Vec::new();
-        while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            let vstart = self.peek().span;
-            let (vname, _) = self.expect_any_ident("constdef member");
-            let value = if self.eat(&TokenKind::Eq) {
-                Some(self.parse_expr())
-            } else {
-                None
-            };
-            let vend = self.prev_span();
-            variants.push(EnumVariant {
-                name: vname,
-                value,
-                assoc_values: Vec::new(),
-                span: vstart.merge(vend),
-            });
-            if !self.eat(&TokenKind::Comma) {
-                break;
-            }
-        }
-        let end = self.expect(&TokenKind::RBrace, "`}`");
-        EnumDecl {
-            name,
-            backing,
-            assoc_params: Vec::new(),
             attrs,
             variants,
             span: start.merge(end),
@@ -711,17 +846,28 @@ impl Parser {
         self.bump();
         let mut fields = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+            while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+                self.bump();
+            }
+            if *self.peek_kind() == TokenKind::RBrace {
+                break;
+            }
             let before = self.pos;
             let fstart = self.peek().span;
             let ty = self.parse_type();
             let (fname, _) = self.expect_any_ident("bitstruct field");
-            self.expect(&TokenKind::Colon, "`:`");
-            let bit_lo = self.parse_expr();
-            let bit_hi = if self.eat(&TokenKind::DotDot) {
-                Some(self.parse_expr())
+            let (bit_lo, bit_hi) = if self.eat(&TokenKind::Colon) {
+                let lo = self.parse_expr();
+                let hi = if self.eat(&TokenKind::DotDot) {
+                    Some(self.parse_expr())
+                } else {
+                    None
+                };
+                (Some(lo), hi)
             } else {
-                None
+                (None, None)
             };
+            let _fattrs = self.parse_attributes();
             let fend = self.expect(&TokenKind::Semi, "`;`");
             fields.push(BitstructField {
                 ty,
@@ -739,17 +885,41 @@ impl Parser {
     }
 
     fn parse_faultdef_decl(&mut self) -> FaultDefDecl {
-        let start = self.expect(&TokenKind::Faultdef, "`faultdef`");
+        let start = self.bump().span; // `faultdef` or `excuse`
         let mut names = Vec::new();
-        loop {
-            let (name, sp) = self.expect_any_ident("fault name");
-            names.push((name, sp));
-            if !self.eat(&TokenKind::Comma) {
-                break;
+        let mut attrs = Vec::new();
+        let end = if self.eat(&TokenKind::LBrace) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
+                while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+                    self.bump();
+                }
+                if *self.peek_kind() == TokenKind::RBrace {
+                    break;
+                }
+                let (name, sp) = self.expect_any_ident("fault name");
+                let _fattrs = self.parse_attributes();
+                names.push((name, sp));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
             }
-        }
-        let attrs = self.parse_attributes();
-        let end = self.expect(&TokenKind::Semi, "`;`");
+            let rb = self.expect(&TokenKind::RBrace, "`}`");
+            attrs = self.parse_attributes();
+            self.eat(&TokenKind::Semi);
+            rb
+        } else {
+            loop {
+                let (name, sp) = self.expect_any_ident("fault name");
+                let item_attrs = self.parse_attributes();
+                attrs.extend(item_attrs);
+                names.push((name, sp));
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            attrs.extend(self.parse_attributes());
+            self.expect(&TokenKind::Semi, "`;`")
+        };
         FaultDefDecl {
             names,
             attrs,
@@ -760,21 +930,57 @@ impl Parser {
     fn parse_alias_decl(&mut self) -> AliasDecl {
         let start = self.expect(&TokenKind::Alias, "`alias`");
         let (name, _) = self.expect_any_ident("alias name");
+        let generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
         let mut attrs = self.parse_attributes();
         self.expect(&TokenKind::Eq, "`=`");
         let target = if self.eat(&TokenKind::Module) {
             let (path, _) = self.parse_path();
-            AliasTarget::Path(path)
+            AliasTarget::Path {
+                path,
+                generic_args: Vec::new(),
+            }
         } else if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
             AliasTarget::Type(self.parse_type())
         } else {
+            // Could be `alias Path = cond ? TypeA : TypeB;` or `alias foo = mod::bar{Args};`
+            let saved = self.pos;
             let (path, _) = self.parse_path();
-            AliasTarget::Path(path)
+            let mut generic_args = Vec::new();
+            if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
+                generic_args = self.parse_generic_args().0;
+            }
+            if matches!(
+                self.peek_kind(),
+                TokenKind::Semi | TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_)
+            ) {
+                AliasTarget::Path { path, generic_args }
+            } else {
+                // Rewind and parse conditional type expression `cond ? TypeA : TypeB`.
+                self.pos = saved;
+                let cond = self.parse_log_or();
+                if self.eat(&TokenKind::Question) || self.eat(&TokenKind::CtTernary) {
+                    let then_ty = self.parse_type();
+                    self.expect(&TokenKind::Colon, "`:`");
+                    let else_ty = self.parse_type();
+                    AliasTarget::CondType {
+                        cond,
+                        then_ty,
+                        else_ty,
+                    }
+                } else {
+                    AliasTarget::Path { path, generic_args }
+                }
+            }
         };
         attrs.extend(self.parse_attributes());
         let end = self.expect(&TokenKind::Semi, "`;`");
         AliasDecl {
             name,
+            generic_params,
             target,
             attrs,
             span: start.merge(end),
@@ -784,6 +990,24 @@ impl Parser {
     fn parse_typedef_decl(&mut self) -> TypedefDecl {
         let start = self.expect(&TokenKind::Typedef, "`typedef`");
         let (name, _) = self.expect_any_ident("typedef name");
+        let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
+        let mut interfaces = Vec::new();
+        if self.eat(&TokenKind::LParen) {
+            while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                interfaces.push(self.parse_type());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(&TokenKind::RParen, "`)`");
+        }
+        if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
+            generic_params = self.parse_optional_generic_params();
+        }
         let mut attrs = self.parse_attributes();
         self.expect(&TokenKind::Eq, "`=`");
         let is_inline = self.eat(&TokenKind::Inline);
@@ -792,6 +1016,8 @@ impl Parser {
         let end = self.expect(&TokenKind::Semi, "`;`");
         TypedefDecl {
             name,
+            generic_params,
+            interfaces,
             is_inline,
             target,
             attrs,
@@ -802,6 +1028,20 @@ impl Parser {
     fn parse_interface_decl(&mut self) -> InterfaceDecl {
         let start = self.expect(&TokenKind::Interface, "`interface`");
         let (name, _) = self.expect_any_ident("interface name");
+        let generic_params = if *self.peek_kind() == TokenKind::Lt {
+            self.parse_optional_generic_params()
+        } else {
+            Vec::new()
+        };
+        let mut parents = Vec::new();
+        if self.eat(&TokenKind::Colon) {
+            loop {
+                parents.push(self.parse_type());
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+        }
         let attrs = self.parse_attributes();
         let mut methods = Vec::new();
         let end = if self.eat(&TokenKind::LBrace) {
@@ -826,6 +1066,8 @@ impl Parser {
         };
         InterfaceDecl {
             name,
+            generic_params,
+            parents,
             methods,
             attrs,
             span: start.merge(end),
@@ -862,11 +1104,14 @@ impl Parser {
         let start = self.peek().span;
         let mut is_static = false;
         let mut is_tlocal = false;
+        let mut is_const = false;
         loop {
             if self.eat(&TokenKind::Static) {
                 is_static = true;
             } else if self.eat(&TokenKind::Tlocal) {
                 is_tlocal = true;
+            } else if self.eat(&TokenKind::Const) {
+                is_const = true;
             } else {
                 break;
             }
@@ -888,7 +1133,7 @@ impl Parser {
             is_static,
             is_tlocal,
             is_extern,
-            is_const: false,
+            is_const,
             no_init,
             attrs,
             init,
@@ -912,15 +1157,6 @@ impl Parser {
         }
         let mut else_decls = Vec::new();
         if self.eat(&TokenKind::CtElse) {
-            if *self.peek_kind() == TokenKind::CtIf {
-                else_decls.push(TopDecl::CtIf(self.parse_ct_if_top()));
-                return CtIfTop {
-                    cond,
-                    then_decls,
-                    else_decls,
-                    span: start.merge(self.prev_span()),
-                };
-            }
             self.eat(&TokenKind::Colon);
             while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndif {
                 let before = self.pos;
@@ -960,7 +1196,11 @@ impl Parser {
             if self.eat(&TokenKind::CtCase) {
                 let mut pats = Vec::new();
                 loop {
-                    pats.push(self.parse_expr());
+                    let e1 = self.parse_expr();
+                    if self.eat(&TokenKind::DotDot) {
+                        let _e2 = self.parse_expr();
+                    }
+                    pats.push(e1);
                     if !self.eat(&TokenKind::Comma) {
                         break;
                     }

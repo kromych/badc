@@ -16,6 +16,26 @@ impl Analyzer {
         }
     }
 
+    pub(crate) fn eval_feature_expr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.features.contains(name),
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                expr: sub,
+            } => !self.eval_feature_expr(sub),
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::BitAnd | BinaryOp::LogAnd | BinaryOp::CtAnd => {
+                    self.eval_feature_expr(lhs) && self.eval_feature_expr(rhs)
+                }
+                BinaryOp::BitOr | BinaryOp::LogOr | BinaryOp::CtOr => {
+                    self.eval_feature_expr(lhs) || self.eval_feature_expr(rhs)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     pub(crate) fn eval_const_int(&mut self, expr: &Expr) -> Option<i128> {
         match self.eval_const_expr(expr)? {
             ConstVal::Int(n) => Some(n),
@@ -88,7 +108,9 @@ impl Analyzer {
                 let tid = self.resolve_type_or_expr_type(inner);
                 Some(ConstVal::Uint(u128::from(self.types.align_of(tid))))
             }
-            ExprKind::CtDefined(inner) => Some(ConstVal::Bool(self.eval_is_defined(inner))),
+            ExprKind::CtDefined(inner) => Some(ConstVal::Bool(
+                inner.iter().all(|e| self.eval_is_defined(e)),
+            )),
             ExprKind::CtStringify(inner) => {
                 let text = format!("{:?}", inner.kind);
                 Some(ConstVal::String(text.into_bytes()))
@@ -101,7 +123,7 @@ impl Analyzer {
                 };
                 Some(ConstVal::String(text.into_bytes()))
             }
-            ExprKind::CtFeature(name) => Some(ConstVal::Bool(self.features.contains(name))),
+            ExprKind::CtFeature(feat_e) => Some(ConstVal::Bool(self.eval_feature_expr(feat_e))),
             ExprKind::CtEmbed(path_e) => {
                 if let Some(ConstVal::String(bytes)) = self.eval_const_expr(path_e)
                     && let Ok(path) = core::str::from_utf8(&bytes)
@@ -494,6 +516,7 @@ impl Analyzer {
                     .iter()
                     .map(|e| crate::c3c::ast::InitElem {
                         designator: None,
+                        is_splat: false,
                         value: e.clone(),
                         span: e.span,
                     })
@@ -516,16 +539,20 @@ impl Analyzer {
             TypeKind::Struct(s) => {
                 let mut pos = 0usize;
                 for elem in elems {
-                    let (off, fty, bf_opt) = match &elem.designator {
-                        Some(crate::c3c::ast::Designator::Field(name)) => {
-                            let (o, ft, bf) = self.types.lookup_field(ty, name)?;
-                            (o as usize, ft, bf)
-                        }
-                        _ => {
-                            let f = s.fields.get(pos)?;
-                            pos += 1;
-                            (f.offset as usize, f.ty, f.bitfield)
-                        }
+                    if elem.is_splat {
+                        let cv = self.eval_const_for_type(&elem.value, ty)?;
+                        let bytes = self.serialize_const_bytes(&cv, ty)?;
+                        let end = bytes.len().min(buf.len());
+                        buf[..end].copy_from_slice(&bytes[..end]);
+                        continue;
+                    }
+                    let (off, fty, bf_opt) = if let Some(ref des) = elem.designator {
+                        let (o, ft, bf) = self.resolve_designator_path(ty, des)?;
+                        (o as usize, ft, bf)
+                    } else {
+                        let f = s.fields.get(pos)?;
+                        pos += 1;
+                        (f.offset as usize, f.ty, f.bitfield)
                     };
                     let cv = self.eval_const_for_type(&elem.value, fty)?;
                     if let Some(bf) = bf_opt {
@@ -544,6 +571,13 @@ impl Analyzer {
                 let bsz = self.types.size_of(b.backing) as usize;
                 let mut pos = 0usize;
                 for elem in elems {
+                    if elem.is_splat {
+                        let cv = self.eval_const_for_type(&elem.value, ty)?;
+                        let bytes = self.serialize_const_bytes(&cv, ty)?;
+                        let end = bytes.len().min(buf.len());
+                        buf[..end].copy_from_slice(&bytes[..end]);
+                        continue;
+                    }
                     let (fty, lo, width) = match &elem.designator {
                         Some(crate::c3c::ast::Designator::Field(name)) => {
                             let (_, ft, lo, w) = b.fields.iter().find(|f| &f.0 == name)?;
@@ -588,6 +622,59 @@ impl Analyzer {
             }
             _ => None,
         }
+    }
+
+    /// Resolve a simple or nested initializer designator (`.a.b`, `.data[0]`, bitstruct field)
+    /// to `(byte_offset, field_type, optional_bitfield_info)`.
+    pub(crate) fn resolve_designator_path(
+        &mut self,
+        root_ty: TypeId,
+        des: &crate::c3c::ast::Designator,
+    ) -> Option<(u64, TypeId, Option<crate::c3c::types::BitFieldInfo>)> {
+        use crate::c3c::ast::Designator;
+        let parts: &[Designator] = match des {
+            Designator::Nested(ps) => ps.as_slice(),
+            single => core::slice::from_ref(single),
+        };
+        let mut cur_ty = self.types.unwrap_distinct(root_ty);
+        let mut cur_off: u64 = 0;
+        let mut cur_bf: Option<crate::c3c::types::BitFieldInfo> = None;
+        for part in parts {
+            cur_ty = self.types.unwrap_distinct(cur_ty);
+            match part {
+                Designator::Field(name) => {
+                    if let TypeKind::Bitstruct(ref b) = self.types.get(cur_ty).kind {
+                        let (_, fty, lo, w) = b.fields.iter().find(|f| &f.0 == name)?;
+                        cur_bf = Some(crate::c3c::types::BitFieldInfo {
+                            backing: b.backing,
+                            bit_lo: *lo,
+                            bit_width: *w,
+                            is_bigendian: b.is_bigendian,
+                        });
+                        cur_ty = *fty;
+                    } else if let Some((off, fty, bf)) = self.types.lookup_field(cur_ty, name) {
+                        cur_off += off;
+                        cur_ty = fty;
+                        cur_bf = bf;
+                    } else {
+                        return None;
+                    }
+                }
+                Designator::Index(ie) => {
+                    let idx = self.eval_const_int(ie)? as u64;
+                    let elem = match self.types.get(cur_ty).kind {
+                        TypeKind::Array { elem, .. } | TypeKind::Vector { elem, .. } => elem,
+                        _ => return None,
+                    };
+                    let esz = self.types.size_of(elem);
+                    cur_off += idx * esz;
+                    cur_ty = elem;
+                    cur_bf = None;
+                }
+                _ => return None,
+            }
+        }
+        Some((cur_off, cur_ty, cur_bf))
     }
 
     pub(crate) fn lookup_const_in_scope(&self, name: &str) -> Option<(TypeId, ConstVal)> {

@@ -101,6 +101,9 @@ fn dump_top_decl(decl: &TopDecl, out: &mut String, indent: usize) {
         TopDecl::CtAssert { .. } => {
             let _ = writeln!(out, "{pad}($assert ...)");
         }
+        TopDecl::CtError { .. } => {
+            let _ = writeln!(out, "{pad}($error ...)");
+        }
     }
 }
 
@@ -177,6 +180,9 @@ fn dump_stmt(stmt: &Stmt, out: &mut String, indent: usize) {
         StmtKind::CtAssert { .. } => {
             let _ = writeln!(out, "{pad}($assert)");
         }
+        StmtKind::CtError(_) => {
+            let _ = writeln!(out, "{pad}($error)");
+        }
         StmtKind::CtEcho(_) => {
             let _ = writeln!(out, "{pad}($echo)");
         }
@@ -195,10 +201,12 @@ fn fmt_type(ty: &TypeExpr) -> String {
         TypeExprKind::InferredArray(inner) => format!("{}[*]", fmt_type(inner)),
         TypeExprKind::Slice(inner) => format!("{}[]", fmt_type(inner)),
         TypeExprKind::Vector(inner, _) => format!("{}[<N>]", fmt_type(inner)),
+        TypeExprKind::InferredVector(inner) => format!("{}[<*>]", fmt_type(inner)),
         TypeExprKind::Optional(inner) => format!("{}?", fmt_type(inner)),
         TypeExprKind::FnPtr { ret, .. } => format!("fn {}(...)", fmt_type(ret)),
         TypeExprKind::Typeof(_) => String::from("$typeof(...)"),
         TypeExprKind::EvalType(_) => String::from("$evaltype(...)"),
         TypeExprKind::CtTypefrom(_) => String::from("$typefrom(...)"),
+        TypeExprKind::TypeAssoc { ty, prop } => format!("{}::{prop}", fmt_type(ty)),
     }
 }

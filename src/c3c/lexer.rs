@@ -290,7 +290,16 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let mut is_float = false;
-        if self.peek() == b'.' && self.peek_at(1).is_ascii_digit() {
+        let next1 = self.peek_at(1);
+        let next2 = self.peek_at(2);
+        let dot_starts_float = self.peek() == b'.'
+            && next1 != b'.'
+            && (next1.is_ascii_digit()
+                || !is_ident_start(next1)
+                || (matches!(next1, b'e' | b'E')
+                    && (next2.is_ascii_digit() || matches!(next2, b'+' | b'-')))
+                || (matches!(next1, b'f' | b'F' | b'd' | b'D') && !is_ident_continue(next2)));
+        if dot_starts_float {
             is_float = true;
             self.pos += 1;
             while !self.eof() && (self.peek().is_ascii_digit() || self.peek() == b'_') {
@@ -352,7 +361,11 @@ impl<'a> Lexer<'a> {
         while !self.eof() && (self.peek().is_ascii_hexdigit() || self.peek() == b'_') {
             self.pos += 1;
         }
-        if (self.peek() == b'.' && self.peek_at(1).is_ascii_hexdigit())
+        if (self.peek() == b'.'
+            && self.peek_at(1) != b'.'
+            && (self.peek_at(1).is_ascii_hexdigit()
+                || matches!(self.peek_at(1), b'p' | b'P')
+                || !is_ident_start(self.peek_at(1))))
             || matches!(self.peek(), b'p' | b'P')
         {
             if self.peek() == b'.' {
@@ -819,6 +832,7 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "catch" => TokenKind::Catch,
         "const" => TokenKind::Const,
         "constdef" => TokenKind::Constdef,
+        "constset" => TokenKind::Constset,
         "continue" => TokenKind::Continue,
         "default" => TokenKind::Default,
         "defer" => TokenKind::Defer,
@@ -871,8 +885,8 @@ fn keyword_of(s: &str) -> Option<TokenKind> {
         "usz" => TokenKind::Usz,
         "iptr" => TokenKind::Iptr,
         "uptr" => TokenKind::Uptr,
-        "float" => TokenKind::Float,
-        "double" => TokenKind::Double,
+        "float" | "float16" | "bfloat" => TokenKind::Float,
+        "double" | "float128" => TokenKind::Double,
         _ => return None,
     })
 }
@@ -895,7 +909,7 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "eval" => TokenKind::CtEval,
         "evaltype" => TokenKind::CtEvalType,
         "extnameof" => TokenKind::CtExtNameof,
-        "feature" => TokenKind::CtFeature,
+        "feature" | "feat" => TokenKind::CtFeature,
         "for" => TokenKind::CtFor,
         "foreach" => TokenKind::CtForeach,
         "if" => TokenKind::CtIf,

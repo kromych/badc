@@ -66,6 +66,7 @@ pub enum TokenKind {
     Catch,
     Const,
     Constdef,
+    Constset,
     Continue,
     Default,
     Defer,

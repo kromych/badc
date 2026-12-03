@@ -336,6 +336,30 @@ impl Analyzer {
             | ExprKind::CtVacount
             | ExprKind::CtVaarg(_)
             | ExprKind::CtVasplat(_) => self.check_ct_expr(expr, expected, span),
+            ExprKind::Comma(exprs) => {
+                let mut stmts = Vec::new();
+                let mut last = None;
+                for (i, e) in exprs.iter().enumerate() {
+                    if i + 1 == exprs.len() {
+                        last = Some(self.check_expr(e, expected));
+                    } else {
+                        let te = self.check_expr(e, None);
+                        stmts.push(TypedStmt {
+                            kind: TypedStmtKind::Expr(te),
+                            span: e.span,
+                        });
+                    }
+                }
+                let ty = last.as_ref().map(|e| e.ty).unwrap_or(TypeId::VOID);
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts,
+                        value: last.map(Box::new),
+                    },
+                    ty,
+                    span,
+                }
+            }
             ExprKind::StmtExpr(stmts) => {
                 self.scopes.push(BTreeMap::new());
                 let mut tstmts = self.check_stmt_list(stmts);
@@ -626,8 +650,8 @@ impl Analyzer {
                     self.check_expr(else_expr, expected)
                 }
             }
-            ExprKind::CtFeature(name) => TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Bool(self.features.contains(name))),
+            ExprKind::CtFeature(feat_e) => TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Bool(self.eval_feature_expr(feat_e))),
                 ty: TypeId::BOOL,
                 span,
             },
@@ -1013,6 +1037,35 @@ impl Analyzer {
                 let pty = self.types.make_ptr(e.ty);
                 TypedExpr {
                     kind: TypedExprKind::AddrOf(Box::new(e)),
+                    ty: pty,
+                    span,
+                }
+            }
+            UnaryOp::TempAddrOf => {
+                let e = self.check_expr(sub, None);
+                let ety = e.ty;
+                let lid = self.alloc_local(String::from("__c3_tmp"), ety, false);
+                let pty = self.types.make_ptr(ety);
+                TypedExpr {
+                    kind: TypedExprKind::BlockExpr {
+                        stmts: alloc::vec![TypedStmt {
+                            kind: TypedStmtKind::VarInit {
+                                local: lid,
+                                init: Some(e),
+                                zero_init: false,
+                            },
+                            span,
+                        }],
+                        value: Some(Box::new(TypedExpr {
+                            kind: TypedExprKind::AddrOf(Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(lid),
+                                ty: ety,
+                                span,
+                            })),
+                            ty: pty,
+                            span,
+                        })),
+                    },
                     ty: pty,
                     span,
                 }
@@ -3684,6 +3737,7 @@ impl Analyzer {
                 for idx in self.vasplat_range_indices(range.as_ref(), el.span) {
                     out.push(InitElem {
                         designator: None,
+                        is_splat: false,
                         value: Expr {
                             kind: ExprKind::CtVaarg(Box::new(Expr {
                                 kind: ExprKind::IntLit(idx as u128, IntSuffix::None),
@@ -3705,17 +3759,83 @@ impl Analyzer {
         let expanded = self.expand_vasplat_init_elems(elems);
         let elems = expanded.as_slice();
         let base = self.types.unwrap_distinct(target_ty);
+        if elems.iter().any(|e| e.is_splat) {
+            let lid = self.alloc_local(String::from("__c3_splat_init"), target_ty, false);
+            let mut stmts = alloc::vec![TypedStmt {
+                kind: TypedStmtKind::VarInit {
+                    local: lid,
+                    init: None,
+                    zero_init: true,
+                },
+                span,
+            }];
+            let base_lval = TypedExpr {
+                kind: TypedExprKind::Local(lid),
+                ty: target_ty,
+                span,
+            };
+            for el in elems {
+                if el.is_splat {
+                    let sv = self.check_expr(&el.value, Some(target_ty));
+                    let sv = self.coerce_expr(sv, target_ty);
+                    stmts.push(TypedStmt {
+                        kind: TypedStmtKind::Expr(TypedExpr {
+                            kind: TypedExprKind::Assign {
+                                lhs: Box::new(base_lval.clone()),
+                                rhs: Box::new(sv),
+                            },
+                            ty: target_ty,
+                            span: el.span,
+                        }),
+                        span: el.span,
+                    });
+                } else if let Some(ref des) = el.designator
+                    && let Some((off, fty, bf)) = self.resolve_designator_path(base, des)
+                {
+                    let ce = self.check_expr(&el.value, Some(fty));
+                    let coerced = self.coerce_expr(ce, fty);
+                    let lhs = TypedExpr {
+                        kind: TypedExprKind::Field {
+                            base: Box::new(base_lval.clone()),
+                            offset: off,
+                            bitfield: bf,
+                        },
+                        ty: fty,
+                        span: el.span,
+                    };
+                    stmts.push(TypedStmt {
+                        kind: TypedStmtKind::Expr(TypedExpr {
+                            kind: TypedExprKind::Assign {
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(coerced),
+                            },
+                            ty: fty,
+                            span: el.span,
+                        }),
+                        span: el.span,
+                    });
+                }
+            }
+            return TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts,
+                    value: Some(Box::new(base_lval)),
+                },
+                ty: target_ty,
+                span,
+            };
+        }
         match self.types.get(base).kind.clone() {
             TypeKind::Struct(s) => {
                 let mut fields = Vec::new();
                 let mut next_idx = 0usize;
                 for el in elems {
                     let fl = match &el.designator {
-                        Some(Designator::Field(fname)) => {
-                            if let Some((off, fty, bf)) = self.types.lookup_field(base, fname) {
+                        Some(des) => {
+                            if let Some((off, fty, bf)) = self.resolve_designator_path(base, des) {
                                 Some((off, fty, bf))
                             } else {
-                                self.err(el.span, format!("unknown field `{fname}`"));
+                                self.err(el.span, "invalid field designator");
                                 None
                             }
                         }
@@ -3724,7 +3844,6 @@ impl Analyzer {
                             next_idx += 1;
                             f.map(|f| (f.offset, f.ty, f.bitfield))
                         }
-                        _ => None,
                     };
                     if let Some((off, fty, bf)) = fl {
                         let ce = self.check_expr(&el.value, Some(fty));
@@ -3928,6 +4047,7 @@ impl Analyzer {
             },
             receiver_type: None,
             name,
+            generic_params: Vec::new(),
             params: params.to_vec(),
             is_variadic: false,
             attrs: Vec::new(),

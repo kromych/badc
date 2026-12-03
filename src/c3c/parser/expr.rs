@@ -125,7 +125,7 @@ impl Parser {
         lhs
     }
 
-    fn parse_log_or(&mut self) -> Expr {
+    pub(crate) fn parse_log_or(&mut self) -> Expr {
         let mut lhs = self.parse_log_and();
         loop {
             let op = match self.peek_kind() {
@@ -363,6 +363,25 @@ impl Parser {
         if *self.peek_kind() == TokenKind::LParen && self.looks_like_cast_or_typed_init() {
             return self.parse_cast_or_typed_init(start);
         }
+        if *self.peek_kind() == TokenKind::BangBang {
+            self.bump();
+            let e = self.parse_unary();
+            let span = start.merge(e.span);
+            let inner = Expr {
+                kind: ExprKind::Unary {
+                    op: UnaryOp::LogNot,
+                    expr: Box::new(e),
+                },
+                span,
+            };
+            return Expr {
+                kind: ExprKind::Unary {
+                    op: UnaryOp::LogNot,
+                    expr: Box::new(inner),
+                },
+                span,
+            };
+        }
         let op = match self.peek_kind() {
             TokenKind::Minus => Some(UnaryOp::Neg),
             TokenKind::Plus => Some(UnaryOp::Pos),
@@ -370,6 +389,7 @@ impl Parser {
             TokenKind::Tilde => Some(UnaryOp::BitNot),
             TokenKind::Star => Some(UnaryOp::Deref),
             TokenKind::Amp => Some(UnaryOp::AddrOf),
+            TokenKind::AmpAmp => Some(UnaryOp::TempAddrOf),
             TokenKind::PlusPlus => Some(UnaryOp::PreInc),
             TokenKind::MinusMinus => Some(UnaryOp::PreDec),
             _ => None,
@@ -397,6 +417,24 @@ impl Parser {
         let mut idx = self.pos + 1;
         match self.tokens.get(idx).map(|t| &t.kind) {
             Some(k) if k.is_primitive_type() => idx += 1,
+            Some(TokenKind::CtTypeof | TokenKind::CtTypefrom | TokenKind::CtEvalType) => {
+                idx += 1;
+                if matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::LParen)
+                ) {
+                    let mut d = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && d > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LParen => d += 1,
+                            TokenKind::RParen => d -= 1,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
+            }
             Some(TokenKind::TypeIdent(_)) | Some(TokenKind::CtTypeIdent(_)) => {
                 idx += 1;
                 if matches!(
@@ -436,6 +474,21 @@ impl Parser {
                     return false;
                 }
                 idx += 1;
+                if matches!(
+                    self.tokens.get(idx).map(|t| &t.kind),
+                    Some(TokenKind::LBrace)
+                ) {
+                    let mut d = 1usize;
+                    idx += 1;
+                    while idx < self.tokens.len() && d > 0 {
+                        match self.tokens[idx].kind {
+                            TokenKind::LBrace => d += 1,
+                            TokenKind::RBrace => d -= 1,
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                }
             }
             _ => return false,
         }
@@ -475,6 +528,9 @@ impl Parser {
         }
         // Must be followed by `{` (compound literal) or a unary/primary start (not `;`, `)`, `,`, binary-only op).
         let after = self.tokens.get(idx + 1).map(|t| &t.kind);
+        if after.is_some_and(|k| k.is_primitive_type()) {
+            return true;
+        }
         matches!(
             after,
             Some(
@@ -485,6 +541,9 @@ impl Parser {
                     | TokenKind::TypeIdent(_)
                     | TokenKind::ConstIdent(_)
                     | TokenKind::CtIdent(_)
+                    | TokenKind::CtConstIdent(_)
+                    | TokenKind::CtTypeIdent(_)
+                    | TokenKind::HashIdent(_)
                     | TokenKind::AtIdent(_)
                     | TokenKind::BuiltinIdent(_)
                     | TokenKind::IntLit(_, _)
@@ -501,11 +560,17 @@ impl Parser {
                     | TokenKind::Tilde
                     | TokenKind::Star
                     | TokenKind::Amp
+                    | TokenKind::AmpAmp
                     | TokenKind::PlusPlus
                     | TokenKind::MinusMinus
                     | TokenKind::Lengthof
                     | TokenKind::CtSizeof
                     | TokenKind::CtAlignof
+                    | TokenKind::CtVaarg
+                    | TokenKind::CtVacount
+                    | TokenKind::CtVasplat
+                    | TokenKind::CtEval
+                    | TokenKind::CtFeature
                     | TokenKind::Try
                     | TokenKind::Catch
             )
@@ -562,6 +627,16 @@ impl Parser {
                     } else {
                         None
                     };
+                    if trailing_body.is_none()
+                        && matches!(
+                            self.peek_kind(),
+                            TokenKind::AtIdent(s)
+                                if matches!(s.as_str(), "inline" | "noinline" | "pure")
+                        )
+                    {
+                        let _call_attrs = self.parse_attributes();
+                        end = self.prev_span();
+                    }
                     let span = expr.span.merge(end);
                     expr = Expr {
                         kind: ExprKind::Call {
@@ -574,6 +649,32 @@ impl Parser {
                 }
                 TokenKind::Dot => {
                     self.bump();
+                    if *self.peek_kind() == TokenKind::LBracket {
+                        let dspan = expr.span;
+                        let deref = Expr {
+                            kind: ExprKind::Unary {
+                                op: UnaryOp::Deref,
+                                expr: Box::new(expr),
+                            },
+                            span: dspan,
+                        };
+                        expr = self.parse_index_or_slice(deref);
+                        continue;
+                    }
+                    if self.eat(&TokenKind::CtEval) {
+                        self.expect(&TokenKind::LParen, "`(`");
+                        let _e = self.parse_expr();
+                        let end = self.expect(&TokenKind::RParen, "`)`");
+                        let span = expr.span.merge(end);
+                        expr = Expr {
+                            kind: ExprKind::Field {
+                                base: Box::new(expr),
+                                name: String::from("$eval"),
+                            },
+                            span,
+                        };
+                        continue;
+                    }
                     let is_at = matches!(self.peek_kind(), TokenKind::AtIdent(_));
                     let (name, nspan) = self.expect_any_ident("field or method name");
                     let name = if is_at { format!("@{name}") } else { name };
@@ -635,6 +736,14 @@ impl Parser {
                         span,
                     };
                 }
+                TokenKind::Tilde => {
+                    let sp = self.bump().span;
+                    let span = expr.span.merge(sp);
+                    expr = Expr {
+                        kind: ExprKind::OptionalFault(Box::new(expr)),
+                        span,
+                    };
+                }
                 _ => break,
             }
         }
@@ -670,6 +779,23 @@ impl Parser {
                     end: Some(Box::new(hi)),
                     end_from_end,
                     is_len: false,
+                },
+                span,
+            };
+        }
+        if self.eat(&TokenKind::Colon) {
+            let end_from_end = self.eat(&TokenKind::Caret);
+            let hi = self.parse_expr();
+            let end_sp = self.expect(&TokenKind::RBracket, "`]`");
+            let span = base.span.merge(end_sp);
+            return Expr {
+                kind: ExprKind::Slice {
+                    base: Box::new(base),
+                    start: None,
+                    start_from_end: false,
+                    end: Some(Box::new(hi)),
+                    end_from_end,
+                    is_len: true,
                 },
                 span,
             };
@@ -743,12 +869,22 @@ impl Parser {
                 break;
             }
             let astart = self.peek().span;
-            let name = if matches!(self.peek_kind(), TokenKind::Ident(_))
-                && *self.peek_at(1) == TokenKind::Colon
+            let name = if matches!(
+                self.peek_kind(),
+                TokenKind::Ident(_)
+                    | TokenKind::CtIdent(_)
+                    | TokenKind::CtConstIdent(_)
+                    | TokenKind::CtTypeIdent(_)
+                    | TokenKind::HashIdent(_)
+            ) && *self.peek_at(1) == TokenKind::Colon
             {
+                let is_ct = matches!(
+                    self.peek_kind(),
+                    TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
+                );
                 let (n, _) = self.expect_any_ident("argument name");
                 self.bump(); // `:`
-                Some(n)
+                Some(if is_ct { format!("${n}") } else { n })
             } else {
                 None
             };
@@ -828,11 +964,17 @@ impl Parser {
                     span,
                 }
             }
-            TokenKind::BytesLit(bytes) => {
+            TokenKind::BytesLit(mut bytes) => {
                 self.bump();
+                let mut span = tok.span;
+                while let TokenKind::BytesLit(more) = self.peek_kind().clone() {
+                    let s2 = self.bump().span;
+                    bytes.extend_from_slice(&more);
+                    span = span.merge(s2);
+                }
                 Expr {
                     kind: ExprKind::BytesLit(bytes),
-                    span: tok.span,
+                    span,
                 }
             }
             TokenKind::LParen => {
@@ -901,10 +1043,29 @@ impl Parser {
             TokenKind::CtDefined => {
                 self.bump();
                 self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
+                let mut exprs = Vec::new();
+                while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                    if self.looks_like_typed_var_bind() {
+                        let _ty = self.parse_type();
+                        let (vname, vsp) = self.expect_any_ident("variable name");
+                        if self.eat(&TokenKind::Eq) {
+                            exprs.push(self.parse_expr());
+                        } else {
+                            exprs.push(Expr {
+                                kind: ExprKind::Ident(vname),
+                                span: vsp,
+                            });
+                        }
+                    } else {
+                        exprs.push(self.parse_expr());
+                    }
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
                 let end = self.expect(&TokenKind::RParen, "`)`");
                 Expr {
-                    kind: ExprKind::CtDefined(Box::new(e)),
+                    kind: ExprKind::CtDefined(exprs),
                     span: tok.span.merge(end),
                 }
             }
@@ -951,10 +1112,10 @@ impl Parser {
             TokenKind::CtFeature => {
                 self.bump();
                 self.expect(&TokenKind::LParen, "`(`");
-                let (fname, _) = self.expect_any_ident("feature name");
+                let feat_e = self.parse_expr();
                 let end = self.expect(&TokenKind::RParen, "`)`");
                 Expr {
-                    kind: ExprKind::CtFeature(fname),
+                    kind: ExprKind::CtFeature(Box::new(feat_e)),
                     span: tok.span.merge(end),
                 }
             }
@@ -977,12 +1138,134 @@ impl Parser {
             }
             TokenKind::CtVaarg => {
                 self.bump();
-                self.expect(&TokenKind::LParen, "`(`");
-                let e = self.parse_expr();
-                let end = self.expect(&TokenKind::RParen, "`)`");
-                Expr {
-                    kind: ExprKind::CtVaarg(Box::new(e)),
-                    span: tok.span.merge(end),
+                if self.eat(&TokenKind::LParen) {
+                    let e = self.parse_expr();
+                    let end = self.expect(&TokenKind::RParen, "`)`");
+                    Expr {
+                        kind: ExprKind::CtVaarg(Box::new(e)),
+                        span: tok.span.merge(end),
+                    }
+                } else if self.eat(&TokenKind::LBracket) {
+                    if self.eat(&TokenKind::DotDot) || self.eat(&TokenKind::Colon) {
+                        let is_len = self.tokens[self.pos - 1].kind == TokenKind::Colon;
+                        let hi = if *self.peek_kind() == TokenKind::RBracket {
+                            None
+                        } else {
+                            let _from_end = self.eat(&TokenKind::Caret);
+                            let h = self.parse_expr();
+                            Some(Box::new(if is_len {
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinaryOp::Sub,
+                                        lhs: Box::new(h),
+                                        rhs: Box::new(Expr {
+                                            kind: ExprKind::IntLit(
+                                                1,
+                                                crate::c3c::token::IntSuffix::None,
+                                            ),
+                                            span: tok.span,
+                                        }),
+                                    },
+                                    span: tok.span,
+                                }
+                            } else {
+                                h
+                            }))
+                        };
+                        let end = self.expect(&TokenKind::RBracket, "`]`");
+                        return Expr {
+                            kind: ExprKind::CtVasplat(Some(crate::c3c::ast::VasplatRange {
+                                lo: None,
+                                hi,
+                                single: false,
+                            })),
+                            span: tok.span.merge(end),
+                        };
+                    }
+                    let lo_from_end = self.eat(&TokenKind::Caret);
+                    let lo = self.parse_expr();
+                    let lo = if lo_from_end {
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinaryOp::Sub,
+                                lhs: Box::new(Expr {
+                                    kind: ExprKind::CtVacount,
+                                    span: lo.span,
+                                }),
+                                rhs: Box::new(lo),
+                            },
+                            span: tok.span,
+                        }
+                    } else {
+                        lo
+                    };
+                    if self.eat(&TokenKind::DotDot) || self.eat(&TokenKind::Colon) {
+                        let is_len = self.tokens[self.pos - 1].kind == TokenKind::Colon;
+                        let hi = if *self.peek_kind() == TokenKind::RBracket {
+                            None
+                        } else {
+                            let hi_from_end = self.eat(&TokenKind::Caret);
+                            let h = self.parse_expr();
+                            let h = if hi_from_end {
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinaryOp::Sub,
+                                        lhs: Box::new(Expr {
+                                            kind: ExprKind::CtVacount,
+                                            span: h.span,
+                                        }),
+                                        rhs: Box::new(h),
+                                    },
+                                    span: tok.span,
+                                }
+                            } else if is_len {
+                                Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinaryOp::Sub,
+                                        lhs: Box::new(Expr {
+                                            kind: ExprKind::Binary {
+                                                op: BinaryOp::Add,
+                                                lhs: Box::new(lo.clone()),
+                                                rhs: Box::new(h),
+                                            },
+                                            span: tok.span,
+                                        }),
+                                        rhs: Box::new(Expr {
+                                            kind: ExprKind::IntLit(
+                                                1,
+                                                crate::c3c::token::IntSuffix::None,
+                                            ),
+                                            span: tok.span,
+                                        }),
+                                    },
+                                    span: tok.span,
+                                }
+                            } else {
+                                h
+                            };
+                            Some(Box::new(h))
+                        };
+                        let end = self.expect(&TokenKind::RBracket, "`]`");
+                        Expr {
+                            kind: ExprKind::CtVasplat(Some(crate::c3c::ast::VasplatRange {
+                                lo: Some(Box::new(lo)),
+                                hi,
+                                single: false,
+                            })),
+                            span: tok.span.merge(end),
+                        }
+                    } else {
+                        let end = self.expect(&TokenKind::RBracket, "`]`");
+                        Expr {
+                            kind: ExprKind::CtVaarg(Box::new(lo)),
+                            span: tok.span.merge(end),
+                        }
+                    }
+                } else {
+                    Expr {
+                        kind: ExprKind::CtVasplat(None),
+                        span: tok.span,
+                    }
                 }
             }
             TokenKind::CtVasplat => {
@@ -1024,6 +1307,7 @@ impl Parser {
                 let mut end = tok.span;
                 if self.eat(&TokenKind::LParen) {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                        let _is_splat = self.eat(&TokenKind::Ellipsis);
                         args.push(self.parse_expr());
                         if !self.eat(&TokenKind::Comma) {
                             break;
@@ -1036,12 +1320,16 @@ impl Parser {
                     span: tok.span.merge(end),
                 }
             }
-            // Primitive type properties: `int.sizeof`, `int.max`, `double.min`, `int.typeid`
+            // Primitive and compile-time type properties: `int::max`, `int.sizeof`, `$Typeof(x)::kind`
             ref k if k.is_primitive_type() => {
                 let ty = self.parse_type();
                 self.parse_type_prop_or_typed_init(ty)
             }
-            TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_) => {
+            TokenKind::TypeIdent(_)
+            | TokenKind::CtTypeIdent(_)
+            | TokenKind::CtTypeof
+            | TokenKind::CtTypefrom
+            | TokenKind::CtEvalType => {
                 let ty = self.parse_type();
                 self.parse_type_prop_or_typed_init(ty)
             }
@@ -1066,8 +1354,20 @@ impl Parser {
     }
 
     fn parse_type_prop_or_typed_init(&mut self, ty: TypeExpr) -> Expr {
-        if *self.peek_kind() == TokenKind::Dot {
+        if matches!(self.peek_kind(), TokenKind::Dot | TokenKind::Scope) {
             self.bump();
+            if self.eat(&TokenKind::CtEval) {
+                self.expect(&TokenKind::LParen, "`(`");
+                let _e = self.parse_expr();
+                let end = self.expect(&TokenKind::RParen, "`)`");
+                return Expr {
+                    kind: ExprKind::TypeProp {
+                        ty,
+                        prop: String::from("$eval"),
+                    },
+                    span: end,
+                };
+            }
             let (prop, pspan) = if self.eat(&TokenKind::Typeid) {
                 (String::from("typeid"), self.prev_span())
             } else {
@@ -1116,7 +1416,7 @@ impl Parser {
         let mut generic_args = Vec::new();
         while self.eat(&TokenKind::Scope) {
             if matches!(self.peek_kind(), TokenKind::TypeIdent(_))
-                && *self.peek_at(1) == TokenKind::Dot
+                && matches!(self.peek_at(1), TokenKind::Dot | TokenKind::Scope)
             {
                 let (tname, tspan) = self.expect_any_ident("type name");
                 segments.push(tname);
@@ -1172,6 +1472,7 @@ impl Parser {
             None
         };
         let (params, _) = self.parse_param_list();
+        let _lattrs = self.parse_attributes();
         let body = if self.eat(&TokenKind::Implies) {
             FnBody::Expr(self.parse_expr())
         } else {
@@ -1215,28 +1516,50 @@ impl Parser {
         let mut elems = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
             let estart = self.peek().span;
-            let designator = if self.eat(&TokenKind::Dot) {
-                let (fname, _) = self.expect_any_ident("field name");
-                self.expect(&TokenKind::Eq, "`=`");
-                Some(Designator::Field(fname))
-            } else if self.eat(&TokenKind::LBracket) {
-                let idx = self.parse_expr();
-                let des = if self.eat(&TokenKind::DotDot) {
-                    let hi = self.parse_expr();
-                    Designator::IndexRange(idx, hi)
+            let is_splat = self.eat(&TokenKind::Ellipsis);
+            let (designator, value) =
+                if !is_splat && matches!(self.peek_kind(), TokenKind::Dot | TokenKind::LBracket) {
+                    let mut parts = Vec::new();
+                    while matches!(self.peek_kind(), TokenKind::Dot | TokenKind::LBracket) {
+                        if self.eat(&TokenKind::Dot) {
+                            let (fname, _) = self.expect_any_ident("field name");
+                            parts.push(Designator::Field(fname));
+                        } else if self.eat(&TokenKind::LBracket) {
+                            let idx = self.parse_expr();
+                            let des = if self.eat(&TokenKind::DotDot) {
+                                let hi = self.parse_expr();
+                                Designator::IndexRange(idx, hi)
+                            } else {
+                                Designator::Index(idx)
+                            };
+                            self.expect(&TokenKind::RBracket, "`]`");
+                            parts.push(des);
+                        }
+                    }
+                    let des = if parts.len() == 1 {
+                        Some(parts.pop().unwrap())
+                    } else {
+                        Some(Designator::Nested(parts))
+                    };
+                    if self.eat(&TokenKind::Eq) {
+                        (des, self.parse_expr())
+                    } else {
+                        // C3 boolean shorthand `{ .flag }` means `{ .flag = true }`.
+                        (
+                            des,
+                            Expr {
+                                kind: ExprKind::BoolLit(true),
+                                span: self.prev_span(),
+                            },
+                        )
+                    }
                 } else {
-                    Designator::Index(idx)
+                    (None, self.parse_expr())
                 };
-                self.expect(&TokenKind::RBracket, "`]`");
-                self.expect(&TokenKind::Eq, "`=`");
-                Some(des)
-            } else {
-                None
-            };
-            let value = self.parse_expr();
             let eend = value.span;
             elems.push(InitElem {
                 designator,
+                is_splat,
                 value,
                 span: estart.merge(eend),
             });

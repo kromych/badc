@@ -737,6 +737,16 @@ impl Analyzer {
                         self.err(span, m);
                     }
                 }
+                TopDecl::CtError { msg, span } => {
+                    let m = self
+                        .eval_const_expr(&msg)
+                        .and_then(|cv| match cv {
+                            ConstVal::String(b) => String::from_utf8(b).ok(),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| String::from("$error"));
+                    self.err(span, m);
+                }
                 _ => {}
             }
         }
@@ -756,12 +766,32 @@ impl Analyzer {
                         .types
                         .insert(al.name, tid);
                 }
-                super::ast::AliasTarget::Path(path) => {
+                super::ast::AliasTarget::Path { path, .. } => {
                     self.modules
                         .get_mut(&mname)
                         .unwrap()
                         .fn_aliases
                         .insert(al.name, path);
+                }
+                super::ast::AliasTarget::CondType {
+                    cond,
+                    then_ty,
+                    else_ty,
+                } => {
+                    let chosen = if self
+                        .eval_const_expr(&cond)
+                        .is_some_and(|cv| const_is_truthy(&cv))
+                    {
+                        &then_ty
+                    } else {
+                        &else_ty
+                    };
+                    let tid = self.resolve_type(chosen);
+                    self.modules
+                        .get_mut(&mname)
+                        .unwrap()
+                        .types
+                        .insert(al.name, tid);
                 }
             }
         }
@@ -775,6 +805,10 @@ impl Analyzer {
             let tid = self
                 .types
                 .add_distinct(format!("{mname}::{}", td.name), inner, td.is_inline);
+            if !td.interfaces.is_empty() {
+                self.struct_interfaces
+                    .push((mname.clone(), tid, td.interfaces, td.span));
+            }
             self.modules
                 .get_mut(&mname)
                 .unwrap()

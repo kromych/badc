@@ -111,7 +111,19 @@ impl Parser {
             self.peek_kind(),
             TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_) | TokenKind::Ident(_)
         ) {
-            let (path, mut span) = self.parse_path();
+            let mut path = Vec::new();
+            let mut span = self.peek().span;
+            while matches!(self.peek_kind(), TokenKind::Ident(_))
+                && *self.peek_at(1) == TokenKind::Scope
+            {
+                let (seg, seg_sp) = self.expect_any_ident("module segment");
+                self.bump(); // `::`
+                path.push(seg);
+                span = span.merge(seg_sp);
+            }
+            let (tname, tsp) = self.expect_any_ident("type name");
+            path.push(tname);
+            span = span.merge(tsp);
             let mut generic_args = Vec::new();
             if *self.peek_kind() == TokenKind::LBrace && self.looks_like_generic_args() {
                 let (args, end) = self.parse_generic_args();
@@ -149,9 +161,12 @@ impl Parser {
                     span: sp,
                 };
             }
-            // Optional parameter name in function-pointer types
+            // Optional parameter name and default value in function-pointer types
             if matches!(self.peek_kind(), TokenKind::Ident(_)) {
                 self.bump();
+            }
+            if self.eat(&TokenKind::Eq) {
+                let _def = self.parse_expr();
             }
             params.push(pty);
             if !self.eat(&TokenKind::Comma) {
@@ -207,19 +222,46 @@ impl Parser {
                 }
                 TokenKind::LVec => {
                     self.bump();
-                    let len = self.parse_expr();
-                    let end = self.expect(&TokenKind::RVec, "`>]`");
-                    let span = ty.span.merge(end);
-                    ty = TypeExpr {
-                        kind: TypeExprKind::Vector(Box::new(ty), Box::new(len)),
-                        span,
-                    };
+                    if self.eat(&TokenKind::Star) {
+                        let end = self.expect(&TokenKind::RVec, "`>]`");
+                        let span = ty.span.merge(end);
+                        ty = TypeExpr {
+                            kind: TypeExprKind::InferredVector(Box::new(ty)),
+                            span,
+                        };
+                    } else {
+                        let len = self.parse_expr();
+                        let end = self.expect(&TokenKind::RVec, "`>]`");
+                        let span = ty.span.merge(end);
+                        ty = TypeExpr {
+                            kind: TypeExprKind::Vector(Box::new(ty), Box::new(len)),
+                            span,
+                        };
+                    }
                 }
                 TokenKind::Question => {
                     let sp = self.bump().span;
                     let span = ty.span.merge(sp);
                     ty = TypeExpr {
                         kind: TypeExprKind::Optional(Box::new(ty)),
+                        span,
+                    };
+                }
+                TokenKind::Scope
+                    if matches!(
+                        self.peek_at(1),
+                        TokenKind::Ident(s)
+                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
+                    ) =>
+                {
+                    self.bump(); // `::`
+                    let (prop, psp) = self.expect_any_ident("associated type");
+                    let span = ty.span.merge(psp);
+                    ty = TypeExpr {
+                        kind: TypeExprKind::TypeAssoc {
+                            ty: Box::new(ty),
+                            prop,
+                        },
                         span,
                     };
                 }
@@ -259,19 +301,39 @@ impl Parser {
                             self.peek_at(i + 1),
                             TokenKind::Star
                                 | TokenKind::LBracket
+                                | TokenKind::RBracket
                                 | TokenKind::LVec
+                                | TokenKind::RVec
                                 | TokenKind::Question
                                 | TokenKind::Ident(_)
+                                | TokenKind::TypeIdent(_)
                                 | TokenKind::ConstIdent(_)
+                                | TokenKind::AtIdent(_)
                                 | TokenKind::Scope
                                 | TokenKind::Dot
+                                | TokenKind::Colon
                                 | TokenKind::LParen
                                 | TokenKind::RParen
                                 | TokenKind::Comma
                                 | TokenKind::Semi
                                 | TokenKind::RBrace
                                 | TokenKind::Eq
+                                | TokenKind::EqEq
+                                | TokenKind::BangEq
+                                | TokenKind::Lt
+                                | TokenKind::LtEq
+                                | TokenKind::Gt
+                                | TokenKind::GtEq
+                                | TokenKind::Plus
+                                | TokenKind::Minus
+                                | TokenKind::Slash
+                                | TokenKind::Percent
+                                | TokenKind::AmpAmp
+                                | TokenKind::PipePipe
                                 | TokenKind::LBrace
+                                | TokenKind::Bang
+                                | TokenKind::BangBang
+                                | TokenKind::Tilde
                         );
                     }
                 }
@@ -302,8 +364,14 @@ impl Parser {
     }
 
     fn is_const_expr_after_type(&self) -> bool {
-        // Distinguish `MyType` (type) from `MY_CONST + 1` (const expr).
-        matches!(self.peek_kind(), TokenKind::ConstIdent(_))
+        // Distinguish `MyType` (type) from `MY_CONST + 1`, `Type::alignment`, `Enum.VAL` (const expr).
+        if matches!(self.peek_kind(), TokenKind::ConstIdent(_)) {
+            return true;
+        }
+        matches!(
+            self.peek_kind(),
+            TokenKind::TypeIdent(_) | TokenKind::CtTypeIdent(_)
+        ) && matches!(self.peek_at(1), TokenKind::Scope | TokenKind::Dot)
     }
 
     /// True if the upcoming tokens form a local/global declaration `Type name ...`
@@ -431,6 +499,15 @@ impl Parser {
                     if idx < self.tokens.len() {
                         idx += 1;
                     }
+                }
+                Some(TokenKind::Scope)
+                    if matches!(
+                        self.tokens.get(idx + 1).map(|t| &t.kind),
+                        Some(TokenKind::Ident(s))
+                            if matches!(s.as_str(), "inner" | "returns" | "base" | "type")
+                    ) =>
+                {
+                    idx += 2;
                 }
                 _ => break,
             }

@@ -83,3 +83,26 @@ fn parser_and_ast_dump() {
     assert!(dumped.contains("struct Vec2"));
     assert!(dumped.contains("fn"));
 }
+
+#[test]
+fn type_table_layouts_follow_the_c3_type_sizes() {
+    use crate::c5::codegen::Target;
+    use types::{TypeId, TypeTable};
+    // C3 fixes `int` at 32 bits, `long` at 64 and `int128` at 128; `usz` is
+    // pointer sized; a slice is a pointer and a length, and `any` a pointer
+    // and a `typeid`.
+    for target in [Target::LinuxX64, Target::LinuxAarch64, Target::WindowsX64] {
+        let mut t = TypeTable::new(target);
+        assert_eq!((t.size_of(TypeId::INT), t.align_of(TypeId::INT)), (4, 4));
+        assert_eq!(t.size_of(TypeId::LONG), 8);
+        assert_eq!(t.size_of(TypeId::INT128), 16);
+        assert_eq!(t.size_of(TypeId::USZ), t.size_of(TypeId::VOID_PTR));
+        assert_eq!(t.size_of(TypeId::STRING), 2 * t.size_of(TypeId::VOID_PTR));
+        assert_eq!(t.size_of(TypeId::ANY), 2 * t.size_of(TypeId::VOID_PTR));
+        let arr = t.make_array(TypeId::SHORT, 5);
+        assert_eq!((t.size_of(arr), t.align_of(arr)), (10, 2));
+        let slice = t.make_slice(TypeId::DOUBLE);
+        assert_eq!(t.size_of(slice), t.size_of(TypeId::STRING));
+        assert_eq!(t.make_slice(TypeId::DOUBLE), slice);
+    }
+}

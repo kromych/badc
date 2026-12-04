@@ -5,10 +5,13 @@
 pub mod ast;
 pub mod diag;
 pub mod dump;
+pub mod float16;
+pub mod hir;
 pub mod lexer;
 pub mod parser;
 pub mod span;
 pub mod token;
+pub mod types;
 
 pub use diag::{C3Error, Phase};
 pub use dump::dump_file;

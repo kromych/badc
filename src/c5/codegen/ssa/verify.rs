@@ -25,7 +25,10 @@ const NO_BLOCK: BlockId = BlockId::MAX;
 /// and the first violation.
 pub(crate) fn after_pass(funcs: &[FunctionSsa], pass: &str) {
     for f in funcs {
-        if let Err(e) = check(f).and_then(|()| super::operands::check_held_use_counts(f)) {
+        if let Err(e) = check(f)
+            .and_then(|()| super::operands::check_held_use_counts(f))
+            .and_then(|()| super::mem2reg::check_held_cfg(f))
+        {
             panic!("ICE: SSA check after `{pass}`: `{}`: {e}", f.name);
         }
     }

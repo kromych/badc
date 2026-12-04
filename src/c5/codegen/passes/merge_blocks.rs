@@ -355,7 +355,7 @@ mod tests {
                 block(2..3, Terminator::Return(Some(2))),
             ],
         );
-        f.jump_tables = vec![vec![2, 3, 2]];
+        f.jump_tables = vec![vec![2, 3, 2]].into();
         assert!(run_one(&mut f));
         assert_eq!(f.blocks.len(), 3);
         assert_eq!(
@@ -459,7 +459,7 @@ mod tests {
 
         // A row no dispatch names any more still lists the block.
         let mut f = line();
-        f.jump_tables = vec![vec![1]];
+        f.jump_tables = vec![vec![1]].into();
         assert!(!run_one(&mut f), "jump-table row");
     }
 
@@ -472,7 +472,7 @@ mod tests {
                 block(1..2, Terminator::Return(Some(1))),
             ],
         );
-        f.computed_goto_targets = vec![1];
+        f.computed_goto_targets = vec![1].into();
         assert!(!run_one(&mut f));
     }
 
@@ -489,7 +489,7 @@ mod tests {
                 block(3..4, Terminator::Return(Some(3))),
             ],
         );
-        f.jump_tables = vec![vec![1, 2]];
+        f.jump_tables = vec![vec![1, 2]].into();
         assert!(run_one(&mut f));
         assert_eq!(f.blocks.len(), 3);
         assert_eq!(f.blocks[1].inst_range, 1..3);

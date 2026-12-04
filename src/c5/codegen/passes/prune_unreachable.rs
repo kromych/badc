@@ -322,7 +322,7 @@ mod tests {
                 block(4..5, Terminator::Return(Some(4))),
             ],
         );
-        f.jump_tables = vec![vec![3, 4]];
+        f.jump_tables = vec![vec![3, 4]].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 2, "the dead dispatch and its targets go");
         assert!(
@@ -368,7 +368,7 @@ mod tests {
                 block(3..4, Terminator::Return(Some(3))),
             ],
         );
-        f.jump_tables = vec![vec![1, 3]];
+        f.jump_tables = vec![vec![1, 3]].into();
         f.extern_call_refs = vec![(2, 7)];
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 3, "the orphaned block is removed");
@@ -400,10 +400,10 @@ mod tests {
                 block(3..4, Terminator::Return(Some(3))),
             ],
         );
-        f.computed_goto_targets = vec![1, 2];
+        f.computed_goto_targets = vec![1, 2].into();
         assert!(run_one(&mut f));
         assert_eq!(f.blocks.len(), 2, "b1 is removed, b2 kept");
-        assert_eq!(f.computed_goto_targets, vec![1], "b2, renumbered");
+        assert_eq!(*f.computed_goto_targets, vec![1], "b2, renumbered");
         assert!(matches!(f.insts[0], Inst::BlockAddr(1)));
         assert!(matches!(f.insts[2], Inst::Imm(0)), "b1's value is inert");
     }

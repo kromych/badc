@@ -435,7 +435,7 @@ fn slot_stays_put(f: &FunctionSsa, d: i64) -> bool {
 /// of an address formed from it. Computed per slot on demand.
 struct Escapes {
     block_of: Vec<BlockId>,
-    succ: crate::c5::codegen::ssa::mem2reg::SuccGraph,
+    succ: alloc::sync::Arc<crate::c5::codegen::ssa::mem2reg::SuccGraph>,
     done: BTreeMap<i64, Escape>,
 }
 
@@ -456,7 +456,7 @@ impl Escapes {
         }
         Self {
             block_of,
-            succ: crate::c5::codegen::ssa::mem2reg::SuccGraph::new(f),
+            succ: crate::c5::codegen::ssa::mem2reg::SuccGraph::current(f),
             done: BTreeMap::new(),
         }
     }

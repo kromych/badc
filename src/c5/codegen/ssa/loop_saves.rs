@@ -319,7 +319,7 @@ fn regions<'a>(
         return None;
     }
     let rpo = rpo_numbers(func);
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let loops = natural_loops(func, &idom, &preds, &rpo);

@@ -321,7 +321,7 @@ fn find_partial_unrollable(
     if func.blocks.len() < 2 {
         return None;
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
@@ -616,7 +616,7 @@ fn find_unrollable(func: &FunctionSsa) -> Found {
     if func.blocks.len() < 3 {
         return Found::None;
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
@@ -2040,7 +2040,7 @@ mod tests {
     fn a_loop_holding_a_label_stays_rolled() {
         for label in [1, 2, 3] {
             let mut f = two_phi_loop(0, 3);
-            f.computed_goto_targets = vec![label];
+            f.computed_goto_targets = vec![label].into();
             run_one(&mut f);
             assert_eq!(f.blocks.len(), 5, "label b{label}");
         }
@@ -2053,7 +2053,7 @@ mod tests {
     fn a_label_past_the_loop_follows_the_expansion() {
         let mut f = two_phi_loop(0, 3);
         f.insts[7] = Inst::BlockAddr(4);
-        f.computed_goto_targets = vec![4];
+        f.computed_goto_targets = vec![4].into();
         f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
             data_offset: 0,
             block: 4,
@@ -2062,7 +2062,7 @@ mod tests {
         assert_eq!(f.blocks.len(), 3, "header + chain collapse to one block");
         assert_well_formed(&f);
         assert!(matches!(f.blocks[2].terminator, Terminator::Return(_)));
-        assert_eq!(f.computed_goto_targets, vec![2]);
+        assert_eq!(*f.computed_goto_targets, vec![2]);
         assert_eq!(f.label_data_relocs[0].block, 2);
         let mut exit = f.blocks[2].inst_range.clone();
         assert!(exit.any(|v| matches!(f.insts[v as usize], Inst::BlockAddr(2))));

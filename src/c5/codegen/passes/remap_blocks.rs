@@ -155,7 +155,7 @@ mod tests {
                 block(1..1, Terminator::Return(None)),
             ],
         );
-        f.jump_tables = vec![vec![1, 2, 1]];
+        f.jump_tables = vec![vec![1, 2, 1]].into();
         permute_blocks(&mut f, &[0, 2, 1]);
         assert_eq!(f.jump_tables[0], vec![2, 1, 2]);
         assert!(matches!(
@@ -189,7 +189,7 @@ mod tests {
                 block(3..3, Terminator::Return(None)),
             ],
         );
-        f.computed_goto_targets = vec![2];
+        f.computed_goto_targets = vec![2].into();
         // New order: [0, 2, 1] -- old b2 becomes b1, old b1 becomes b2.
         permute_blocks(&mut f, &[0, 2, 1]);
         assert!(matches!(f.blocks[0].terminator, Terminator::Jmp(2)));
@@ -207,7 +207,7 @@ mod tests {
         };
         assert_eq!(incoming[0].0, 0);
         assert!(matches!(f.insts[2], Inst::BlockAddr(1)));
-        assert_eq!(f.computed_goto_targets, vec![1]);
+        assert_eq!(*f.computed_goto_targets, vec![1]);
         // Instructions did not move: block ranges follow their blocks.
         assert_eq!(f.blocks[2].inst_range, 1..3);
     }

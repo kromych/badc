@@ -1344,7 +1344,7 @@ impl Ranges {
         params: &[Range],
         assumed: &[Option<LoadKind>],
     ) -> Self {
-        let graph = SuccGraph::new(func);
+        let graph = SuccGraph::current(func);
         let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
         Self::compute_over(func, (&graph, &idom), params, assumed)
     }
@@ -1974,7 +1974,7 @@ fn fold(func: &mut FunctionSsa, params: &[Range]) -> bool {
     if n == 0 {
         return false;
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
     let ranges = Ranges::compute_over(func, (&graph, &idom), params, &[]);
     let (numbers, def) = (ranges.numbers, ranges.def);

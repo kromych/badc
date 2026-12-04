@@ -268,6 +268,7 @@ mod tests {
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -311,9 +312,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -491,7 +492,7 @@ mod tests {
                 },
             ],
         );
-        f.computed_goto_targets = alloc::vec![1];
+        f.computed_goto_targets = alloc::vec![1].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 4);
         assert!(matches!(
@@ -505,7 +506,7 @@ mod tests {
         assert!(matches!(f.blocks[3].terminator, Terminator::Jmp(2)));
         // The label's block id is what `Inst::BlockAddr` and the target
         // list name, so the split must leave it alone.
-        assert_eq!(f.computed_goto_targets, alloc::vec![1]);
+        assert_eq!(*f.computed_goto_targets, alloc::vec![1]);
         let Inst::Phi { incoming, .. } = &f.insts[2] else {
             panic!("expected phi");
         };
@@ -654,7 +655,7 @@ mod tests {
                 terminator: Terminator::GotoIndirect { target: 3 },
             });
         }
-        f.computed_goto_targets = alloc::vec![1, 2];
+        f.computed_goto_targets = alloc::vec![1, 2].into();
         f.label_data_relocs = alloc::vec![crate::c5::ir::LabelDataReloc {
             data_offset: 0,
             block: 1,
@@ -672,7 +673,7 @@ mod tests {
         assert_eq!(f.blocks.len(), 5);
         assert_eq!(f.blocks[4].terminator, Terminator::Jmp(1));
         assert!(f.blocks[4].inst_range.is_empty());
-        assert_eq!(f.computed_goto_targets, alloc::vec![4, 2]);
+        assert_eq!(*f.computed_goto_targets, alloc::vec![4, 2]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(4)));
         assert_eq!(f.label_data_relocs[0].block, 4);
         let Inst::Phi { incoming, .. } = &f.insts[1] else {
@@ -691,7 +692,7 @@ mod tests {
         let n_before = f.blocks.len();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), n_before);
-        assert_eq!(f.computed_goto_targets, alloc::vec![1, 2]);
+        assert_eq!(*f.computed_goto_targets, alloc::vec![1, 2]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(1)));
     }
 
@@ -736,7 +737,7 @@ mod tests {
                 },
             ],
         );
-        f.jump_tables = alloc::vec![alloc::vec![1, 2, 1]];
+        f.jump_tables = alloc::vec![alloc::vec![1, 2, 1]].into();
         run_one(&mut f);
         assert_eq!(f.blocks.len(), 5);
         assert!(matches!(

@@ -324,7 +324,7 @@ fn flags_reader_start(func: &FunctionSsa, layout: &Layout, block: BlockId, at: u
 /// The runs of `uses` reached across a call; a value with such a run in a loop keeps every use.
 fn plan(func: &FunctionSsa, layout: &Layout, uses: &[Use]) -> Vec<Run> {
     let weights = block_weights(func);
-    let succ = SuccGraph::new(func);
+    let succ = SuccGraph::current(func);
     let mut reach = Reach::new(func.blocks.len());
     let mut runs: Vec<Run> = Vec::new();
     let mut g0 = 0;

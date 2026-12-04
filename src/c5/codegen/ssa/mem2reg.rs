@@ -179,7 +179,7 @@ pub(crate) fn successors_into(
 /// Predecessor block ids for every block, indexed by `BlockId`.
 /// Built by inverting each block's terminator successors.
 pub(crate) fn predecessors(func: &FunctionSsa) -> Preds {
-    SuccGraph::new(func).into_preds()
+    SuccGraph::current(func).preds()
 }
 
 /// Each block's predecessors, read as one slice per block: ascending, with
@@ -278,6 +278,7 @@ pub(crate) fn income(
 /// successors, in branch order, are `targets[offsets[b]..offsets[b+1]]`.
 /// Built once per walk so a CFG traversal does not re-derive -- and
 /// re-allocate -- a successor list at every visit.
+#[derive(Debug, PartialEq)]
 pub(crate) struct SuccGraph {
     offsets: Vec<u32>,
     targets: Vec<BlockId>,
@@ -292,7 +293,37 @@ std::thread_local! {
     pub(crate) static EDGE_LIST_READS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
+/// The state of the arrays a successor graph is built from.
+fn cfg_key(func: &FunctionSsa) -> (u64, u64, u64) {
+    let (b, j, c) = (&func.blocks, &func.jump_tables, &func.computed_goto_targets);
+    (b.stamp(), j.stamp(), c.stamp())
+}
+
+/// Whether the successor graph `func` holds, if any, is the one its body
+/// gives.
+pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
+    match func.cfg.held(&cfg_key(func)) {
+        Some(held) if *held != SuccGraph::new(func) => Err(alloc::format!(
+            "{}: the held successor graph is not the body's",
+            func.name
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl SuccGraph {
+    /// The graph of `func` as it stands, built once per state of its block
+    /// list and jump tables.
+    pub(crate) fn current(func: &FunctionSsa) -> alloc::sync::Arc<Self> {
+        let key = cfg_key(func);
+        if let Some(held) = func.cfg.held(&key) {
+            return held;
+        }
+        let graph = alloc::sync::Arc::new(Self::new(func));
+        func.cfg.hold(key, graph.clone());
+        graph
+    }
+
     pub(crate) fn new(func: &FunctionSsa) -> Self {
         let n = func.blocks.len();
         let mut offsets: Vec<u32> = Vec::with_capacity(n + 1);
@@ -363,14 +394,6 @@ impl SuccGraph {
         Preds {
             offsets: self.pred_offsets.clone(),
             preds: self.preds.clone(),
-        }
-    }
-
-    /// [`Self::preds`], taking the graph's own arrays.
-    pub(crate) fn into_preds(self) -> Preds {
-        Preds {
-            offsets: self.pred_offsets,
-            preds: self.preds,
         }
     }
 
@@ -526,7 +549,7 @@ const NO_BLOCK: BlockId = BlockId::MAX;
 /// Depth-first postorder of the blocks reachable from the entry
 /// (block 0). Blocks unreachable from the entry do not appear.
 pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
-    SuccGraph::new(func).postorder()
+    SuccGraph::current(func).postorder()
 }
 
 /// Immediate dominator of every block, indexed by `BlockId`
@@ -534,7 +557,7 @@ pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
 /// irreducible control flow from `goto`). `idom[entry] == entry`;
 /// blocks unreachable from the entry get [`NO_BLOCK`].
 pub(crate) fn dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    dominators_of(&SuccGraph::new(func))
+    dominators_of(&SuccGraph::current(func))
 }
 
 /// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.
@@ -543,7 +566,7 @@ pub(crate) const EXIT: BlockId = BlockId::MAX - 1;
 /// [`post_dominators_of`] `func`'s successor graph.
 #[cfg(test)]
 pub(crate) fn post_dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    post_dominators_of(&SuccGraph::new(func))
+    post_dominators_of(&SuccGraph::current(func))
 }
 
 /// Immediate post-dominator of every block of `graph`: the dominators of
@@ -913,7 +936,7 @@ impl SlotEscape {
         }
         // Reverse postorder off a worklist that re-queues a block's
         // successors when its entry state grows.
-        let graph = SuccGraph::new(func);
+        let graph = SuccGraph::current(func);
         let mut worklist: Vec<BlockId> = graph.postorder();
         let mut queued: Vec<bool> = alloc::vec![false; nblocks];
         for &b in &worklist {
@@ -1066,7 +1089,7 @@ fn slot_live_in_sets_within(
             }
         }
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let rows = nblocks.saturating_mul(words);
     if rows > rows_max
         && let Some((lists, _)) = slot_live_lists(&graph, nblocks, &exposed, &stores, rows, false)
@@ -3173,6 +3196,31 @@ mod tests {
         }
     }
 
+    /// The successor graph is held for the block list and jump tables it
+    /// was built from: a read keeps it, and a write to a jump table or to a
+    /// terminator builds it afresh.
+    #[test]
+    fn the_held_successor_graph_follows_the_blocks_and_tables() {
+        let mut f = FunctionSsa {
+            blocks: alloc::vec![
+                empty_block(Terminator::AsmGoto { table: 0 }),
+                empty_block(Terminator::Jmp(2)),
+                empty_block(Terminator::Return(None)),
+            ]
+            .into(),
+            jump_tables: alloc::vec![alloc::vec![1]].into(),
+            ..Default::default()
+        };
+        let first = SuccGraph::current(&f);
+        assert!(alloc::sync::Arc::ptr_eq(&first, &SuccGraph::current(&f)));
+        assert_eq!(first.of(0), [1]);
+        f.jump_tables[0].push(2);
+        assert_eq!(SuccGraph::current(&f).of(0), [1, 2]);
+        f.blocks[1].terminator = Terminator::Return(None);
+        assert!(SuccGraph::current(&f).of(1).is_empty());
+        assert_eq!(check_held_cfg(&f), Ok(()));
+    }
+
     /// Give every `LocalAddr` a reader, a store through it at the end of
     /// the last block, so its slot escapes.
     fn with_read_addresses(
@@ -3206,6 +3254,7 @@ mod tests {
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -3249,9 +3298,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -5981,7 +6030,7 @@ mod tests {
             blocks.push(block(8..9, Terminator::GotoIndirect { target: 8 }));
         }
         let mut f = func_with(insts, blocks);
-        f.computed_goto_targets = alloc::vec![1, 2];
+        f.computed_goto_targets = alloc::vec![1, 2].into();
         f
     }
 

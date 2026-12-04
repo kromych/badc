@@ -1237,7 +1237,7 @@ fn coalesce(f: &mut FunctionSsa, compact: bool, protected: bool) -> Moves<Option
 
     let slots: Vec<i64> = candidates.iter().copied().collect();
     let slot_bit: BTreeMap<i64, usize> = slots.iter().enumerate().map(|(i, &o)| (o, i)).collect();
-    let graph = SuccGraph::new(f);
+    let graph = SuccGraph::current(f);
     let (color, ncolors) = color_slots(f, &graph, &slot_bit);
 
     let GroupInterference {

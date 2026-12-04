@@ -554,7 +554,7 @@ fn plan_loads(
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
@@ -883,7 +883,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
     if func.has_returns_twice_call || func.blocks.len() < 2 {
         return Vec::new();
     }
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
@@ -1253,7 +1253,7 @@ fn losing_loads(
 
 /// The natural loops of `func`.
 fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);

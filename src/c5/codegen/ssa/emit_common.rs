@@ -1283,7 +1283,7 @@ pub(crate) fn emit_phi_predecessor_moves<B: EmitBackend>(
                         }
                     }
                 }
-                targets.clone()
+                targets.to_vec()
             }
             Terminator::JumpTable { table, .. } => {
                 // Distinct targets only: entries repeat (holes point at

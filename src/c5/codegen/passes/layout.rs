@@ -58,7 +58,7 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     // layout below and to the liveness bitsets, sized blocks x values.
     super::prune_unreachable::run_one(func);
     let rpo = rpo_numbers(func);
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     // A multiple-entry loop has no header to lay its body out from: the
     // function is placed without loop units.
@@ -453,7 +453,7 @@ pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
         return depth;
     }
     let rpo = rpo_numbers(func);
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     if is_irreducible(func, &idom, &rpo) {
         return cycle_depths(func, &rpo);
@@ -1031,7 +1031,7 @@ mod tests {
     /// loop's header.
     fn max_backedge_uncond_branches(func: &FunctionSsa) -> usize {
         let rpo = rpo_numbers(func);
-        let graph = SuccGraph::new(func);
+        let graph = SuccGraph::current(func);
         let idom = dominators_of(&graph);
         let preds = graph.preds();
         let loops = natural_loops(func, &idom, &preds, &rpo);
@@ -1259,7 +1259,7 @@ mod tests {
     fn labeled_for_loop() -> FunctionSsa {
         let mut f = for_loop_shape();
         f.insts[0] = Inst::BlockAddr(1);
-        f.computed_goto_targets = vec![1];
+        f.computed_goto_targets = vec![1].into();
         f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
             data_offset: 0,
             block: 1,
@@ -1273,7 +1273,7 @@ mod tests {
         run_one(&mut f, &mut JumpChains::default());
         // Rotated as the unlabelled shape is: old ids 0 3 2 1 4.
         assert!(matches!(f.blocks[3].terminator, Terminator::Bz { .. }));
-        assert_eq!(f.computed_goto_targets, vec![3]);
+        assert_eq!(*f.computed_goto_targets, vec![3]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(3)));
         assert_eq!(f.label_data_relocs[0].block, 3);
     }
@@ -1292,7 +1292,7 @@ mod tests {
                 block(3..4, Terminator::GotoIndirect { target: 3 }),
             ],
         );
-        f.computed_goto_targets = vec![3, 1, 2];
+        f.computed_goto_targets = vec![3, 1, 2].into();
         f.label_data_relocs = (f.computed_goto_targets.iter().enumerate())
             .map(|(i, &block)| crate::c5::ir::LabelDataReloc {
                 data_offset: 8 * i as u64,
@@ -1321,7 +1321,7 @@ mod tests {
         );
         assert_eq!(f.blocks[2].inst_range, 1..2);
         assert_eq!(f.blocks[3].inst_range, 2..3);
-        assert_eq!(f.computed_goto_targets, vec![3, 2, 4]);
+        assert_eq!(*f.computed_goto_targets, vec![3, 2, 4]);
     }
 
     #[test]
@@ -1341,7 +1341,7 @@ mod tests {
                 block(2..2, Terminator::Return(None)),
             ],
         );
-        f.computed_goto_targets = vec![1, 2];
+        f.computed_goto_targets = vec![1, 2].into();
         assert_eq!(loop_depths(&f), vec![0, 1, 0]);
     }
 
@@ -1365,7 +1365,7 @@ mod tests {
                 block(1..2, Terminator::GotoIndirect { target: 1 }),
             ],
         );
-        f.computed_goto_targets = vec![1];
+        f.computed_goto_targets = vec![1].into();
         let (rpo, idom) = (rpo_numbers(&f), dominators(&f));
         assert!(is_irreducible(&f, &idom, &rpo));
         assert_eq!(loop_depths(&f), vec![0, 1, 1]);

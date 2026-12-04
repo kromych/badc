@@ -526,7 +526,7 @@ fn variadic_is_rejected() {
 #[test]
 fn a_label_at_the_entry_keeps_the_recursion() {
     let mut f = accum_add_long();
-    f.computed_goto_targets = vec![0];
+    f.computed_goto_targets = vec![0].into();
     assert!(unchanged(&f));
     let mut f = accum_add_long();
     f.label_data_relocs = vec![crate::c5::ir::LabelDataReloc {
@@ -540,10 +540,10 @@ fn a_label_at_the_entry_keeps_the_recursion() {
 #[test]
 fn a_label_past_the_entry_keeps_its_block() {
     let mut f = accum_add_long();
-    f.computed_goto_targets = vec![1];
+    f.computed_goto_targets = vec![1].into();
     assert!(!unchanged(&f));
     run(core::slice::from_mut(&mut f));
-    assert_eq!(f.computed_goto_targets, vec![1]);
+    assert_eq!(*f.computed_goto_targets, vec![1]);
     assert!(matches!(f.blocks[1].terminator, Terminator::Return(_)));
 }
 

@@ -91,7 +91,7 @@ mod tests {
             .into(),
             ..FunctionSsa::default()
         };
-        f.computed_goto_targets = vec![1, 3];
+        f.computed_goto_targets = vec![1, 3].into();
         f.label_data_relocs = vec![LabelDataReloc {
             data_offset: 0,
             block: 3,
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(incoming, &vec![(0, 2), (2, 3), (3, 4)]);
         assert_eq!(f.blocks[1].inst_range, target..target + 1);
         // The labels follow the renumbering.
-        assert_eq!(f.computed_goto_targets, vec![2, 4]);
+        assert_eq!(*f.computed_goto_targets, vec![2, 4]);
         assert!(matches!(f.insts[0], Inst::BlockAddr(2)));
         assert!(matches!(f.insts[1], Inst::BlockAddr(4)));
         assert_eq!(f.label_data_relocs[0].block, 4);

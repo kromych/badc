@@ -1118,10 +1118,10 @@ pub(crate) fn fold_template_loads(func: &mut FunctionSsa, cd: &ConstData<'_>) ->
     }
     // Reverse post-order from the entry; an unreachable block stays out
     // of the walk and keeps its loads.
-    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::new(func);
+    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(func);
     let mut order = graph.postorder();
     order.reverse();
-    let preds = graph.into_preds();
+    let preds = graph.preds();
     let ext = extern_imm_data(func);
     let mut in_states: Vec<Option<State>> = vec![None; nblocks];
     let mut exit_states: Vec<Option<State>> = vec![None; nblocks];

@@ -341,7 +341,7 @@ impl BlockLiveness {
             }
         }
         let words = universe.len().div_ceil(64).max(1);
-        let graph = super::mem2reg::SuccGraph::new(func);
+        let graph = super::mem2reg::SuccGraph::current(func);
         // The bit rows cost their whole area whatever is live, so they
         // stay only while that area is within the budget.
         let live = if nblocks.saturating_mul(words) <= DENSE_WORD_BUDGET {
@@ -1591,6 +1591,7 @@ mod tests {
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -1634,9 +1635,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),

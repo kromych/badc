@@ -2845,6 +2845,10 @@ pub(crate) struct FunctionSsa {
     pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
     /// The states at which passes found nothing to change.
     pub settled: crate::c5::codegen::ssa::settled::Settled,
+    /// The successor graph, held with the state of `blocks`, `jump_tables`
+    /// and `computed_goto_targets` it was built at.
+    pub cfg:
+        Derived<(u64, u64, u64), alloc::sync::Arc<crate::c5::codegen::ssa::mem2reg::SuccGraph>>,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`
@@ -2963,7 +2967,7 @@ pub(crate) struct FunctionSsa {
     /// (GNU C computed goto). The CFG, liveness, and the allocator
     /// treat an indirect branch as a branch to all of these. Empty
     /// for functions with no computed goto.
-    pub computed_goto_targets: Vec<BlockId>,
+    pub computed_goto_targets: Stamped<BlockId>,
     /// Static-initializer data slots holding a `&&label` address: the
     /// slot at `data_offset` in the program's data image receives the
     /// runtime code address of `block` plus `addend`. Native emit
@@ -2977,7 +2981,7 @@ pub(crate) struct FunctionSsa {
     /// `i` is the successor for a runtime index of `i`; blocks may
     /// repeat (case-value holes point at the default block). Empty
     /// for functions with no jump table.
-    pub jump_tables: Vec<Vec<BlockId>>,
+    pub jump_tables: Stamped<Vec<BlockId>>,
     /// Boundary between the parser's declared local slots and the SSA
     /// builder's synthetic slots. `set_locals` records the declared-
     /// plus-alloca count here; every slot reserved afterward by
@@ -3499,6 +3503,7 @@ impl crate::c5::layout::DataOffsets for FunctionSsa {
             blocks: _,
             use_counts: _,
             settled: _,
+            cfg: _,
             extern_call_refs: _,
             extern_imm_code_refs: _,
             extern_imm_data_refs: _,

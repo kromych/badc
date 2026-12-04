@@ -297,7 +297,7 @@ fn planned_loops(
     first: bool,
 ) -> Vec<LoopPlan> {
     let mut out = Vec::new();
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let idom = dominators_of(&graph);
     let preds = graph.preds();
     let dom = DomOrder::build(&idom);

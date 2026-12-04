@@ -749,7 +749,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
     if n == 0 || nb == 0 {
         return;
     }
-    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::new(func);
+    let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(func);
     let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
     let preds = graph.preds();
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); nb];
@@ -873,6 +873,7 @@ mod tests {
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -916,9 +917,9 @@ mod tests {
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),

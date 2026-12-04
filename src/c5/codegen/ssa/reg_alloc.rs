@@ -5015,7 +5015,7 @@ pub(crate) fn cost_weights(func: &FunctionSsa, depths: &[u32], weights: &[u64]) 
 pub(crate) fn block_frequencies(func: &FunctionSsa, depths: &[u32], weights: &[u64]) -> Vec<u64> {
     use super::mem2reg::{SuccGraph, dominators_of, post_dominators_of};
     use crate::c5::ir::BlockId;
-    let graph = SuccGraph::new(func);
+    let graph = SuccGraph::current(func);
     let leaves_loop: Vec<bool> = (0..func.blocks.len())
         .map(|b| (graph.of(b as BlockId).iter()).any(|&s| depths[s as usize] < depths[b]))
         .collect();
@@ -9648,6 +9648,7 @@ int main(void) { return 0; }
         let func = FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9691,9 +9692,9 @@ int main(void) { return 0; }
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),
@@ -9907,6 +9908,7 @@ int main(void) { return 0; }
         FunctionSsa {
             use_counts: Default::default(),
             settled: Default::default(),
+            cfg: Default::default(),
             seh_scopes: Vec::new(),
             block_seh: Vec::new(),
             predicted: Vec::new(),
@@ -9950,9 +9952,9 @@ int main(void) { return 0; }
             ret_is_fp: false,
             ret_type_tag: None,
             indirect_result_slot: 0,
-            computed_goto_targets: Vec::new(),
+            computed_goto_targets: Default::default(),
             label_data_relocs: Vec::new(),
-            jump_tables: Vec::new(),
+            jump_tables: Default::default(),
             synthetic_base: 0,
             multi_cell_slots: Vec::new(),
             array_slots: Vec::new(),

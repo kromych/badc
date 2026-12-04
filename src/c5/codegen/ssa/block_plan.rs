@@ -186,7 +186,7 @@ impl BlockPlan {
         let indirect: Vec<bool> = (0..n as BlockId)
             .map(|b| repeatable_indirect(func, alloc, b))
             .collect();
-        let idom = dominators_of(&SuccGraph::new(func));
+        let idom = dominators_of(&SuccGraph::current(func));
         let dom = DomOrder::build(&idom);
         let closes_loop = |p: usize, h: BlockId| dom.dominates(h, p as BlockId, &idom);
         for p in 0..n {
@@ -861,12 +861,12 @@ mod tests {
         assert_eq!(skipped(&plan), [1, 2, 3, 4, 5]);
 
         let mut f = addressed();
-        f.computed_goto_targets = alloc::vec![1];
+        f.computed_goto_targets = alloc::vec![1].into();
         f.label_data_relocs = alloc::vec![LabelDataReloc {
             data_offset: 0,
             block: 2,
         }];
-        f.jump_tables = alloc::vec![alloc::vec![3, 6], alloc::vec![5, 4]];
+        f.jump_tables = alloc::vec![alloc::vec![3, 6], alloc::vec![5, 4]].into();
         f.blocks[0].terminator = Terminator::JumpTable { idx: 0, table: 0 };
         f.blocks[6].terminator = Terminator::AsmGoto { table: 1 };
         let plan = BlockPlan::build(&f, &a, false, None);
@@ -1012,7 +1012,7 @@ mod tests {
             ],
             blocks,
         );
-        f.computed_goto_targets = alloc::vec![label, ret];
+        f.computed_goto_targets = alloc::vec![label, ret].into();
         (f, alloc_with(alloc::vec![Place::IntReg(0); 3]))
     }
 

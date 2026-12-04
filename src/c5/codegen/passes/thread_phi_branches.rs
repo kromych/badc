@@ -295,7 +295,7 @@ impl Reach {
                 stack.extend(&succs[b as usize]);
             }
         }
-        let (comp, count) = SuccGraph::new(func).scc();
+        let (comp, count) = SuccGraph::current(func).scc();
         let (offsets, members) = SuccGraph::blocks_by_comp(&comp, count);
         Self {
             live,

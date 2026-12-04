@@ -3557,6 +3557,10 @@ fn dispatch_callext<H: Host>(
                     "vm_ssa: read: negative buf addr 0x{buf_addr:x}",
                 )));
             }
+            // POSIX: a read of zero bytes returns 0 and has no other result.
+            if n == 0 {
+                return Ok(0);
+            }
             // No more can arrive than the memory past `buf` holds.
             let n = n.min(mem.bytes.len().saturating_sub(buf_addr as usize));
             let mut buf = alloc::vec![0u8; n];

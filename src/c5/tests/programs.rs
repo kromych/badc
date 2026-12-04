@@ -9573,3 +9573,50 @@ fn builtin_exp10_and_float_math_builtins_compile_and_fold() {
         }
     }
 }
+
+/// A host whose descriptors hold nothing to read: reading one fails.
+struct NoInput;
+
+impl crate::Host for NoInput {
+    fn open(&mut self, _: &str) -> i64 {
+        -1
+    }
+    fn close(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn read(&mut self, _: i64, _: &mut [u8]) -> i64 {
+        panic!("a read of zero bytes reached the host")
+    }
+    fn write(&mut self, _: i64, buf: &[u8]) -> i64 {
+        buf.len() as i64
+    }
+    fn getenv(&mut self, _: &str) -> Option<alloc::string::String> {
+        None
+    }
+    fn setenv(&mut self, _: &str, _: &str, _: crate::Overwrite) {}
+    fn dlopen(&mut self, _: Option<&str>, _: i64) -> i64 {
+        0
+    }
+    fn dlsym(&mut self, _: i64, _: &str) -> i64 {
+        0
+    }
+    fn dlclose(&mut self, _: i64) -> i64 {
+        0
+    }
+    fn dlerror(&mut self) -> Option<alloc::string::String> {
+        None
+    }
+}
+
+/// POSIX `read`: with `nbyte` zero, and no error detected, it returns 0
+/// and has no other results, so the interpreter does not wait on the
+/// descriptor.
+#[test]
+fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
+    let src = "#include <unistd.h>\n\
+               int main(void) { char c; return (int)read(0, &c, 0); }\n";
+    let rc = super::Vm::with_host(super::compile_str(src), NoInput)
+        .run()
+        .expect("run");
+    assert_eq!(rc, 0);
+}

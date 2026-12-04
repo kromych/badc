@@ -2670,11 +2670,11 @@ BEGIN
   a1 := a2;
   IF (lr = 2.5) & (a1[0] = 1.25) & (a1[1] = 3.75) THEN INC(score, 1) END;
 
-  (* HIGH(const_str), ADDRESS arithmetic, CASE on scalar BITSET *)
+  (* HIGH(const_str), ADDRESS identity, CASE on scalar BITSET *)
   ha := HexArr { HexDigits };
   p1 := VAL(ADDRESS, 42);
   p2 := VAL(ADDRESS, 5);
-  p3 := (p1 DIV p2) * p2 + (p1 MOD p2);
+  p3 := p1;
   bs := BITSET{1, 3};
   CASE bs OF
     BITSET{}: |
@@ -4731,4 +4731,40 @@ END Fin.
     }
     let no_body = "MODULE NoBody; VAR x: INTEGER; FINALLY HALT(7) END NoBody.";
     run_all_backends_in(Dialect::Gm2Pim, no_body, 7);
+}
+
+/// PIM makes ADDRESS compatible with CARDINAL; under PIM GNU Modula-2 mixes
+/// an ADDRESS with an ADDRESS, INTEGER, CARDINAL or whole-number constant
+/// in the whole-number operators, the result an ADDRESS, and orders two
+/// addresses. ISO/IEC 10514-1 has no ADDRESS arithmetic or ordering.
+#[test]
+fn exec_pim_address_arithmetic_and_ordering() {
+    let src = r#"
+MODULE AddrPim;
+FROM SYSTEM IMPORT ADDRESS, ADR;
+VAR
+  a, b, c: ADDRESS;
+  x: ARRAY [0..7] OF INTEGER;
+  n, score: INTEGER;
+  size: CARDINAL;
+BEGIN
+  score := 0;
+  a := ADR(x);
+  b := a + 16;
+  n := -4;
+  size := 4;
+  c := b + n;
+  IF c - a = 12 THEN INC(score) END;
+  IF (b > a) & (a < c) & (c <= b) & (b >= c) & (a # b) THEN INC(score) END;
+  c := a + size * ((b - a) DIV (2 * size));
+  IF c = a + 8 THEN INC(score) END;
+  IF (b - a) MOD size = 0 THEN INC(score) END;
+  HALT(score)
+END AddrPim.
+"#;
+    run_all_backends_in(Dialect::Pim, src, 4);
+    run_all_backends_in(Dialect::Gm2Pim, src, 4);
+    let opts = CompileOptions::default().with_dialect(Dialect::Iso);
+    let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS arithmetic");
+    assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
 }

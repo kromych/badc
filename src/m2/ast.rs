@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::span::{LineMap, Span};
-use super::token::{IntRadix, Pragma, QuoteKind};
+use super::token::{Dialect, IntRadix, Pragma, QuoteKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
@@ -89,6 +89,8 @@ pub struct QualIdent {
 #[derive(Debug, Clone)]
 pub struct CompilationUnit {
     pub kind: UnitKind,
+    /// The dialect the unit was parsed in.
+    pub dialect: Dialect,
     pub arena: AstArena,
     pub pragmas: Vec<Pragma>,
     pub line_map: LineMap,

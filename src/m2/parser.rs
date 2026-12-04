@@ -142,6 +142,7 @@ pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
         };
         CompilationUnit {
             kind,
+            dialect: parser.options.dialect,
             arena: parser.arena,
             pragmas: lexed.pragmas,
             line_map: line_map.clone(),

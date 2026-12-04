@@ -18,6 +18,8 @@ use super::hir::{
     TypedProc, TypedProgram, TypedSetElem, TypedStmt, TypedStmtKind, TypedUnaryOp, UpvalueTarget,
 };
 use super::span::{LineMap, Span};
+use super::stdlib::STDLIB_UNIT;
+use super::token::Dialect;
 use super::types::{
     IntWidth, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, RecordField, TypeTable,
 };
@@ -237,6 +239,10 @@ pub fn analyze_modules_with_external(
     external_m2_mods: &BTreeSet<String>,
 ) -> Result<TypedProgram, Vec<ParseError>> {
     let mut sema = Sema::new();
+    sema.dialect = (main.into_iter().chain(impls.iter().copied()))
+        .chain(defs.iter().copied())
+        .find(|u| u.span.unit != STDLIB_UNIT)
+        .map_or(Dialect::default(), |u| u.dialect);
     sema.register_system_module();
     sema.register_runtime_module();
 
@@ -369,6 +375,9 @@ struct Sema {
     defer_inline_pointers: bool,
     deferred_ptr_targets: Vec<(M2TypeId, TypeId, Span)>,
     layout_done: BTreeSet<M2TypeId>,
+    /// The compilation's dialect: that of the units given, whose rules
+    /// apply to the bundled library modules a program imports too.
+    dialect: Dialect,
 }
 
 impl Sema {
@@ -473,6 +482,7 @@ impl Sema {
             defer_inline_pointers: false,
             deferred_ptr_targets: Vec::new(),
             layout_done: BTreeSet::new(),
+            dialect: Dialect::default(),
         }
     }
 
@@ -8522,6 +8532,9 @@ impl Sema {
             };
             return self.binary(top, lhs, rhs, self.types.ty_boolean, span, line);
         }
+        if self.is_address(lhs.ty) || self.is_address(rhs.ty) {
+            return self.check_address_binary(op, lhs, rhs, span, line);
+        }
         if is_relation(op)
             && !self.types.is_integer(lhs.ty)
             && self.types.is_ordinal(lhs.ty)
@@ -8779,6 +8792,95 @@ impl Sema {
         let raw_compat = (lr == self.types.ty_byte && rr == self.types.ty_byte)
             || (lr == self.types.ty_word && rr == self.types.ty_word);
         ptr_compat || proc_compat || raw_compat
+    }
+
+    fn is_address(&self, ty: M2TypeId) -> bool {
+        self.types.base_type(ty) == self.types.ty_address
+    }
+
+    /// An operator with an ADDRESS operand, `=` and `#` with a pointer or
+    /// NIL having been taken as identity relations. ISO/IEC 10514-1 makes
+    /// ADDRESS a pointer type, with no arithmetic and no ordering (its
+    /// SYSTEM has ADDADR, SUBADR and DIFADR). PIM makes ADDRESS
+    /// compatible with CARDINAL; under PIM GNU Modula-2 mixes an ADDRESS
+    /// with an ADDRESS, an INTEGER, a CARDINAL or a whole-number constant
+    /// in every whole-number operator, the result an ADDRESS, and orders
+    /// two addresses by their values.
+    fn check_address_binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: TypedExpr,
+        rhs: TypedExpr,
+        span: Span,
+        line: u32,
+    ) -> TypedExpr {
+        if self.dialect.iso() {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "ISO Modula-2 has no ADDRESS arithmetic or ordering: use SYSTEM.ADDADR, \
+                 SUBADR or DIFADR, or compare with = or #",
+            );
+            return self.error_expr(span, line);
+        }
+        let mixes = |t: &Self, e: &TypedExpr| {
+            let base = t.types.base_type(e.ty);
+            base == t.types.ty_address
+                || base == t.types.ty_integer
+                || base == t.types.ty_cardinal
+                || base == t.types.ty_int_lit
+        };
+        if !mixes(self, &lhs) || !mixes(self, &rhs) {
+            self.error(
+                ErrorKind::Type,
+                span,
+                "an ADDRESS mixes with an ADDRESS, INTEGER, CARDINAL or whole-number constant",
+            );
+            return self.error_expr(span, line);
+        }
+        let lhs = self.as_address(lhs);
+        let rhs = self.as_address(rhs);
+        let (top, ty) = match op {
+            BinaryOp::Add => (TypedBinaryOp::IntAdd, self.types.ty_address),
+            BinaryOp::Sub => (TypedBinaryOp::IntSub, self.types.ty_address),
+            BinaryOp::Mul => (TypedBinaryOp::IntMul, self.types.ty_address),
+            BinaryOp::IntDiv => (TypedBinaryOp::UIntDiv, self.types.ty_address),
+            BinaryOp::Mod => (TypedBinaryOp::UIntMod, self.types.ty_address),
+            BinaryOp::Eq => (TypedBinaryOp::IntEq, self.types.ty_boolean),
+            BinaryOp::Ne => (TypedBinaryOp::IntNe, self.types.ty_boolean),
+            BinaryOp::Lt => (TypedBinaryOp::UIntLt, self.types.ty_boolean),
+            BinaryOp::Le => (TypedBinaryOp::UIntLe, self.types.ty_boolean),
+            BinaryOp::Gt => (TypedBinaryOp::UIntGt, self.types.ty_boolean),
+            BinaryOp::Ge => (TypedBinaryOp::UIntGe, self.types.ty_boolean),
+            _ => {
+                self.error(
+                    ErrorKind::Type,
+                    span,
+                    "invalid operator on ADDRESS operands",
+                );
+                return self.error_expr(span, line);
+            }
+        };
+        self.binary(top, lhs, rhs, ty, span, line)
+    }
+
+    /// `e`, an ADDRESS, INTEGER, CARDINAL or whole-number constant, as an
+    /// ADDRESS: a whole number is extended to 64 bits by its signedness.
+    fn as_address(&mut self, e: TypedExpr) -> TypedExpr {
+        let address = self.types.ty_address;
+        if self.is_address(e.ty) || matches!(e.kind, TypedExprKind::Int(_)) {
+            return TypedExpr { ty: address, ..e };
+        }
+        let wide = if self.types.is_signed_int(e.ty) {
+            self.types.ty_longint
+        } else {
+            self.types.ty_longcard
+        };
+        let wide = self.coerce(e, wide);
+        TypedExpr {
+            ty: address,
+            ..wide
+        }
     }
 
     /// A relation of two values of one ordinal type other than a whole

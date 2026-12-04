@@ -5,6 +5,7 @@ pub mod check;
 pub mod error;
 pub mod hir;
 pub mod lex;
+pub mod lower;
 pub mod parse;
 pub mod token;
 pub mod typedef;
@@ -19,9 +20,17 @@ pub use error::{ErrorKind, HareError, HareResult, Loc};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::{Program, Target};
 use ast::Unit;
 use hir::HirUnit;
 use parse::Parser;
+
+/// Output of compiling a Hare module: a `badc` SSA [`Program`] plus `.td` typedefs.
+#[derive(Debug, Clone)]
+pub struct HareOutput {
+    pub program: Program,
+    pub typedefs: String,
+}
 
 /// A separator of the host's file paths: `/`, and on Windows `\` as well.
 fn is_path_separator(c: char) -> bool {
@@ -73,4 +82,21 @@ pub fn parse_and_check(
     hir.full_source_files = full_file_names;
     let td = typedef::emit_typedefs(&hir);
     Ok((hir, td))
+}
+
+/// Compile one Hare module (one or more `(path, source)` subunits) to a `badc` SSA [`Program`]
+/// and `.td` typedefs ready for optimization, native codegen, JIT, or VM execution.
+pub fn compile(sources: &[(&str, &str)], opts: CheckOptions) -> HareResult<HareOutput> {
+    let target = opts.target;
+    let (hir, typedefs) = parse_and_check(sources, opts)?;
+    let program = lower::lower_unit(&hir, target);
+    Ok(HareOutput { program, typedefs })
+}
+
+/// The program one Hare source compiles to for `target`.
+pub fn compile_source(source: &str, target: Target) -> HareResult<Program> {
+    let mut opts = CheckOptions::new(target);
+    opts.read_env_tds = false;
+    opts.emit_native_init_funcs = true;
+    Ok(compile(&[("<hare>", source)], opts)?.program)
 }

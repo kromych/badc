@@ -619,11 +619,7 @@ mod tests {
             last_use: vec![0; n],
             cmp32: vec![false; n],
             div32: vec![false; n],
-            sxtw_source: vec![NO_VALUE; n],
-            sxtw_k: vec![0; n],
-            branch_fused: vec![false; n],
-            mask_tests: vec![false; n],
-            select_inc: vec![false; n],
+            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
             imm_store: vec![false; n],
             call_set: alloc::collections::BTreeMap::new(),
             select_set: alloc::collections::BTreeSet::new(),
@@ -958,7 +954,7 @@ mod tests {
             ],
         );
         let alloc = super::super::reg_alloc::allocate(&f, Target::host(), FixedRegs::NONE);
-        assert!(alloc.branch_fused[2], "the compare still fuses");
+        assert!(alloc.selection.branch_fused[2], "the compare still fuses");
     }
 
     /// Six values live across one call, so none may hold a caller-saved

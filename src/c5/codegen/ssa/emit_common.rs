@@ -2505,7 +2505,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         if !block.inst_range.contains(&cond) {
             continue;
         }
-        let (y, answer, w32) = if alloc.branch_fused.get(cond as usize) == Some(&true) {
+        let (y, answer, w32) = if alloc.selection.branch_fused.get(cond as usize) == Some(&true) {
             let Inst::BinopI {
                 op: op @ (BinOp::Eq | BinOp::Ne),
                 lhs: y,

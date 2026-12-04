@@ -1253,7 +1253,7 @@ pub(super) fn emit_abs_indexed(
     };
     let marked = |set: &[bool]| set.get(v as usize).copied().unwrap_or(false);
     let width = width as u8;
-    let field = if marked(&alloc.branch_fused) {
+    let field = if marked(&alloc.selection.branch_fused) {
         super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Index(ri, scale), 0)
     } else if marked(&alloc.imm_store) {
         let (_, imm) = store_imm_operand(inst, func)?;
@@ -1330,7 +1330,7 @@ pub(super) fn emit_pc_rel(
         code.name_last(|| t::Operand::Data(*off + i64::from(*disp)));
     };
     let marked = |set: &[bool]| set.get(v as usize).copied().unwrap_or(false);
-    if marked(&alloc.branch_fused) {
+    if marked(&alloc.selection.branch_fused) {
         let Inst::Load { kind, .. } = inst else {
             return fail("zero test: not a load");
         };

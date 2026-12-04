@@ -491,7 +491,7 @@ fn test_only(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> Vec<ValueId>
             }
         };
         // A folded shift pair reads its source alone; the counts omit the rest.
-        match alloc.sxtw_source.get(v as usize) {
+        match alloc.selection.sxtw_source.get(v as usize) {
             Some(&src) if src != NO_VALUE => drop_read(src),
             _ => for_each_operand(inst, drop_read),
         }
@@ -636,9 +636,7 @@ mod tests {
     use super::super::reg_alloc::{Place, RegBanks};
     use super::*;
     use crate::c5::codegen::Target;
-    use crate::c5::ir::{
-        BinOp, Block, Inst, LabelDataReloc, LoadKind, NO_VALUE, StoreKind, ValueId,
-    };
+    use crate::c5::ir::{BinOp, Block, Inst, LabelDataReloc, LoadKind, StoreKind, ValueId};
 
     fn func_with(insts: Vec<Inst>, blocks: Vec<Block>) -> FunctionSsa {
         let n = insts.len();
@@ -674,11 +672,7 @@ mod tests {
             last_use: alloc::vec![0; n],
             cmp32: alloc::vec![false; n],
             div32: alloc::vec![false; n],
-            sxtw_source: alloc::vec![NO_VALUE; n],
-            sxtw_k: alloc::vec![0; n],
-            branch_fused: alloc::vec![false; n],
-            mask_tests: alloc::vec![false; n],
-            select_inc: alloc::vec![false; n],
+            selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
             imm_store: alloc::vec![false; n],
             call_set: alloc::collections::BTreeMap::new(),
             select_set: alloc::collections::BTreeSet::new(),
@@ -1324,8 +1318,8 @@ mod tests {
         );
         f.blocks[3].terminator = Terminator::Return(Some(6));
         a.use_counts[4] = 0;
-        a.sxtw_source[5] = 2;
-        a.sxtw_k[5] = 32;
+        a.selection.sxtw_source[5] = 2;
+        a.selection.sxtw_k[5] = 32;
         let plan = BlockPlan::build(&f, &a, true, None);
         assert_eq!(plan.decided_at(0), Some(1));
         let only: Vec<ValueId> = (3..8).filter(|&v| plan.is_test_only(v)).collect();

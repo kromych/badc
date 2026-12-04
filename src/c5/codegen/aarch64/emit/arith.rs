@@ -177,8 +177,8 @@ pub(super) fn emit_select(
     let fused = |t: &[bool]| t.get(cond as usize).copied().unwrap_or(false);
     let cc = match super::function::fused_branch_cond(func, alloc, cond, false) {
         Some(cc) => cc,
-        None if fused(&alloc.mask_tests) => Cond::Ne,
-        None if fused(&alloc.branch_fused) => {
+        None if fused(&alloc.selection.mask_tests) => Cond::Ne,
+        None if fused(&alloc.selection.branch_fused) => {
             return fail("Select: fused condition has no condition code");
         }
         None => {
@@ -231,7 +231,13 @@ pub(super) fn emit_select(
         }
         _ => materialize_int(code, place_of(alloc, x), into, frame),
     };
-    if alloc.select_inc.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .select_inc
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         use super::encode::enc_csinc;
         // `cinc`: the arm that is not the increment, plus one when the
         // increment is chosen.
@@ -615,7 +621,13 @@ pub(super) fn emit_binop(
         };
         emit(code, word);
         // A fused branch consumes the flags; the value is dead.
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         match fp_compare_cond(op) {
@@ -637,6 +649,7 @@ pub(super) fn emit_binop(
     // The allocator marked this Shr as the sign-narrow pair `Shl K; Shr K`
     // with K in 32 / 48 / 56: one sign-extend.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -647,7 +660,7 @@ pub(super) fn emit_binop(
             Some(r) => r,
             None => return fail("Binop sxtw: src not int reg / spill"),
         };
-        let k = alloc.sxtw_k.get(v as usize).copied().unwrap_or(0);
+        let k = alloc.selection.sxtw_k.get(v as usize).copied().unwrap_or(0);
         let word = match k {
             32 => super::encode::enc_sxtw(rd, rn),
             48 => super::encode::enc_sxth(rd, rn),
@@ -682,7 +695,13 @@ pub(super) fn emit_binop(
     }
     if let Some(cond) = compare_cond(op) {
         emit(code, cmp_reg_word(alloc, v, rn, rm));
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         emit(code, enc_cset(rd, cond));
@@ -1013,8 +1032,21 @@ pub(super) fn emit_binop_imm(
 ) -> Emit {
     // A one-bit mask the branch alone reads is the branch's `tbz` / `tbnz`;
     // one selects read sets the flags with `tst`.
-    if op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
-        if alloc.mask_tests.get(v as usize).copied().unwrap_or(false) {
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
+        if alloc
+            .selection
+            .mask_tests
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             use super::encode::{LogicalOp, enc_logical_imm};
             let Some(rn) = materialize_int(code, place_of(alloc, lhs), scratch.primary, frame)
             else {
@@ -1036,6 +1068,7 @@ pub(super) fn emit_binop_imm(
     // a sign-narrow pair whose Shl was DCE'd: one sign-extend of the Shl's
     // lhs.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -1083,7 +1116,13 @@ pub(super) fn emit_binop_imm(
         && let Some(word) = imm_compare
     {
         emit(code, word);
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();
@@ -1096,7 +1135,13 @@ pub(super) fn emit_binop_imm(
     if compare_cond(op).is_some() {
         emit(code, cmp_reg_word(alloc, v, rn, rm));
         // A fused branch consumes the flags; the value is dead.
-        if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             return Ok(());
         }
         let cond = compare_cond(op).unwrap();

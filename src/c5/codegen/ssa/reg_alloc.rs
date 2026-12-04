@@ -130,40 +130,9 @@ pub(crate) struct Allocation {
     /// coalescing hints read it to avoid sending a value that outlives
     /// a call into a caller-saved register the call would clobber.
     pub last_use: Vec<u32>,
-    /// For `BinopI(Shr, X, K)` insts the allocator recognized as
-    /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
-    /// {32, 48, 56}), the original pre-narrow value (the Shl's
-    /// lhs). NO_VALUE for any other inst. The emit pass collapses
-    /// the pair into a single sxtw / sxth / sxtb (aarch64) or
-    /// movsxd / movsx (x86_64); the upstream Shl loses its only
-    /// consumer through the matching use_count decrement, so DCE
-    /// kills it.
-    pub sxtw_source: Vec<ValueId>,
-    /// Parallel to `sxtw_source`. When `sxtw_source[i] != NO_VALUE`
-    /// this holds the matching K (32 / 48 / 56) so the emit pass
-    /// can pick the right sign-extend width without re-walking the
-    /// inst's operands.
-    pub sxtw_k: Vec<i64>,
-    /// True for `Binop` / `BinopI` comparison insts (integer and FP),
-    /// and on x86-64 for integer loads ([`zero_testable_load`]),
-    /// that the allocator recognized as the source of a `Bz` / `Bnz`
-    /// terminator's cond, with cond consumed only by that terminator
-    /// and every instruction between the compare and the block's end
-    /// leaving the host flags untouched; also a comparison only selects
-    /// after it in its block read, under the same window. The emit pass
-    /// skips the `cset` / `setcc` materialization and the terminator
-    /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
-    /// `cmov`, directly off the flags the compare set. The compare's
-    /// value keeps its place: on x86_64 the destination register doubles
-    /// as the operand-staging scratch, so its color stays in the used sets.
-    pub branch_fused: Vec<bool>,
-    /// Per value: a mask in `branch_fused` that selects read, which sets
-    /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
-    pub mask_tests: Vec<bool>,
-    /// Per value: an aarch64 select one of whose arms is the other plus
-    /// one, which its `csinc` forms; that increment, read by nothing else,
-    /// is never materialized.
-    pub select_inc: Vec<bool>,
+    /// What the emitter selects from the coloring rather than reads
+    /// off it.
+    pub selection: SelectionPlan,
     /// True for a store, or an x86-64 locked read-modify-write, that takes
     /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
     /// Every reader of that `Imm` is such an instruction, so its use count
@@ -2353,11 +2322,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             use_counts: Vec::new(),
             block_weights: weights,
             last_use: Vec::new(),
-            sxtw_source: Vec::new(),
-            sxtw_k: Vec::new(),
-            branch_fused: Vec::new(),
-            mask_tests: Vec::new(),
-            select_inc: Vec::new(),
+            selection: SelectionPlan::unfolded(0),
             imm_store: Vec::new(),
             call_set: alloc::collections::BTreeMap::new(),
             select_set: alloc::collections::BTreeSet::new(),
@@ -2931,13 +2896,7 @@ impl RoundInput<'_> {
                     & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        let SelectionPlan {
-            sxtw_source,
-            sxtw_k,
-            select_inc,
-            branch_fused,
-            mask_tests,
-        } = plan_selection(func, target, &mut use_counts, &mut places);
+        let selection = plan_selection(func, target, &mut use_counts, &mut places);
         // The used-register sets are collected per value from the final
         // places and use counts, skipping the values the emit skips
         // (`is_dead_pure`): a skipped value writes no register, so its
@@ -3047,8 +3006,8 @@ impl RoundInput<'_> {
         verify_allocation(
             func,
             &places,
-            (target, &banks),
-            &liveness,
+            (target, banks),
+            liveness,
             &fp_const,
             &use_counts,
             (
@@ -3122,11 +3081,7 @@ impl RoundInput<'_> {
             use_counts,
             block_weights: weights.clone(),
             last_use,
-            sxtw_source,
-            sxtw_k,
-            branch_fused,
-            mask_tests,
-            select_inc,
+            selection,
             imm_store,
             call_set,
             select_set,
@@ -3155,12 +3110,55 @@ impl RoundInput<'_> {
 /// What the emitter selects from a coloring rather than reads off it: the
 /// sign-narrowing shifts it folds, the increments an aarch64 select alone
 /// reads, the comparisons fused into their branch, and the mask tests.
-struct SelectionPlan {
-    sxtw_source: Vec<ValueId>,
-    sxtw_k: Vec<i64>,
-    select_inc: Vec<bool>,
-    branch_fused: Vec<bool>,
-    mask_tests: Vec<bool>,
+#[derive(Debug, Clone)]
+pub(crate) struct SelectionPlan {
+    /// For `BinopI(Shr, X, K)` insts the allocator recognized as
+    /// the upper half of a sign-narrow `Shl K; Shr K` pair (K in
+    /// {32, 48, 56}), the original pre-narrow value (the Shl's
+    /// lhs). NO_VALUE for any other inst. The emit pass collapses
+    /// the pair into a single sxtw / sxth / sxtb (aarch64) or
+    /// movsxd / movsx (x86_64); the upstream Shl loses its only
+    /// consumer through the matching use_count decrement, so DCE
+    /// kills it.
+    pub sxtw_source: Vec<ValueId>,
+    /// Parallel to `sxtw_source`. When `sxtw_source[i] != NO_VALUE`
+    /// this holds the matching K (32 / 48 / 56) so the emit pass
+    /// can pick the right sign-extend width without re-walking the
+    /// inst's operands.
+    pub sxtw_k: Vec<i64>,
+    /// True for `Binop` / `BinopI` comparison insts (integer and FP),
+    /// and on x86-64 for integer loads ([`zero_testable_load`]),
+    /// that the allocator recognized as the source of a `Bz` / `Bnz`
+    /// terminator's cond, with cond consumed only by that terminator
+    /// and every instruction between the compare and the block's end
+    /// leaving the host flags untouched; also a comparison only selects
+    /// after it in its block read, under the same window. The emit pass
+    /// skips the `cset` / `setcc` materialization and the terminator
+    /// emits `b.cond` (aarch64) or `j.cond` (x86_64), a select `csel` or
+    /// `cmov`, directly off the flags the compare set. The compare's
+    /// value keeps its place: on x86_64 the destination register doubles
+    /// as the operand-staging scratch, so its color stays in the used sets.
+    pub branch_fused: Vec<bool>,
+    /// Per value: a mask in `branch_fused` that selects read, which sets
+    /// the flags with aarch64 `tst` where a branch's mask is its `tbz`.
+    pub mask_tests: Vec<bool>,
+    /// Per value: an aarch64 select one of whose arms is the other plus
+    /// one, which its `csinc` forms; that increment, read by nothing else,
+    /// is never materialized.
+    pub select_inc: Vec<bool>,
+}
+
+impl SelectionPlan {
+    /// Nothing folded or fused, for `n` values.
+    pub(crate) fn unfolded(n: usize) -> Self {
+        SelectionPlan {
+            sxtw_source: alloc::vec![NO_VALUE; n],
+            sxtw_k: alloc::vec![0; n],
+            branch_fused: alloc::vec![false; n],
+            mask_tests: alloc::vec![false; n],
+            select_inc: alloc::vec![false; n],
+        }
+    }
 }
 
 /// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
@@ -8901,7 +8899,10 @@ int main(void) { return 0; }
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
             let alloc = allocate(&f, target);
             assert_eq!(alloc.use_counts[3], 0, "{target:?}: the Shr is unread");
-            assert_eq!(alloc.sxtw_source[3], NO_VALUE, "{target:?}: no fold");
+            assert_eq!(
+                alloc.selection.sxtw_source[3], NO_VALUE,
+                "{target:?}: no fold"
+            );
             assert_eq!(alloc.use_counts[2], 1, "{target:?}: the add reads the Shl");
         }
     }
@@ -10300,9 +10301,9 @@ int main(void) { return 0; }
             )
         };
         let a64 = allocate(&build(), Target::LinuxAarch64);
-        assert!(a64.branch_fused[1]);
+        assert!(a64.selection.branch_fused[1]);
         let x64 = allocate(&build(), Target::LinuxX64);
-        assert!(!x64.branch_fused[1]);
+        assert!(!x64.selection.branch_fused[1]);
     }
 
     /// A zero that only a store reads is written from the store's
@@ -10324,7 +10325,7 @@ int main(void) { return 0; }
         );
         let x64 = allocate(&func, Target::LinuxX64);
         assert!(x64.imm_store[3] && x64.is_unread(2));
-        assert!(x64.branch_fused[1]);
+        assert!(x64.selection.branch_fused[1]);
     }
 
     /// One block storing `insts`' values and returning `ret`.
@@ -11153,8 +11154,12 @@ int main(void) { return 0; }
                 1,
             )
         };
-        assert!(allocate(&build(), Target::LinuxAarch64).branch_fused[1]);
-        assert!(!allocate(&build(), Target::LinuxX64).branch_fused[1]);
+        assert!(
+            allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[1]
+        );
+        assert!(!allocate(&build(), Target::LinuxX64).selection.branch_fused[1]);
     }
 
     /// A mask the branch alone reads fuses into it: x86-64 tests it in
@@ -11182,7 +11187,7 @@ int main(void) { return 0; }
             }
             branch_func(insts, 1)
         };
-        let fused = |t, imm, between| allocate(&build(imm, between), t).branch_fused[1];
+        let fused = |t, imm, between| allocate(&build(imm, between), t).selection.branch_fused[1];
         assert!(fused(Target::LinuxAarch64, 4, false));
         assert!(!fused(Target::LinuxAarch64, 4, true));
         assert!(!fused(Target::LinuxAarch64, 6, false));
@@ -11206,7 +11211,7 @@ int main(void) { return 0; }
                 0,
             );
             f.low_word_tests = vec![low_word, false, false];
-            allocate(&f, Target::LinuxX64).branch_fused[0]
+            allocate(&f, Target::LinuxX64).selection.branch_fused[0]
         };
         assert!(build(LoadKind::I64, false));
         assert!(!build(LoadKind::I64, true));
@@ -11259,8 +11264,12 @@ int main(void) { return 0; }
                 1,
             )
         };
-        assert!(!allocate(&build(), Target::LinuxAarch64).branch_fused[1]);
-        assert!(!allocate(&build(), Target::LinuxX64).branch_fused[1]);
+        assert!(
+            !allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[1]
+        );
+        assert!(!allocate(&build(), Target::LinuxX64).selection.branch_fused[1]);
     }
 
     /// FP comparisons fuse like the integer ones; the per-arch
@@ -11291,8 +11300,12 @@ int main(void) { return 0; }
                 2,
             )
         };
-        assert!(allocate(&build(), Target::LinuxAarch64).branch_fused[2]);
-        assert!(allocate(&build(), Target::LinuxX64).branch_fused[2]);
+        assert!(
+            allocate(&build(), Target::LinuxAarch64)
+                .selection
+                .branch_fused[2]
+        );
+        assert!(allocate(&build(), Target::LinuxX64).selection.branch_fused[2]);
     }
 
     /// A lifetime marker between the compare and its branch emits no code.
@@ -11311,7 +11324,7 @@ int main(void) { return 0; }
             1,
         );
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
-            assert!(allocate(&f, target).branch_fused[1], "{target:?}");
+            assert!(allocate(&f, target).selection.branch_fused[1], "{target:?}");
         }
     }
 
@@ -11340,7 +11353,7 @@ int main(void) { return 0; }
         );
         for target in [Target::LinuxAarch64, Target::LinuxX64] {
             let alloc = allocate(&f, target);
-            assert!(alloc.branch_fused[1]);
+            assert!(alloc.selection.branch_fused[1]);
             assert_eq!(alloc.use_counts[1], 1);
             assert!(matches!(alloc.places[1], Place::IntReg(_)));
         }

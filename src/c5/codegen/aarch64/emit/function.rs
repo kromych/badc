@@ -2339,6 +2339,7 @@ pub(super) fn fused_branch_cond(
     negate: bool,
 ) -> Option<super::encode::Cond> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -2363,6 +2364,7 @@ fn fused_branch_cond_pair(
     negate: bool,
 ) -> Option<(super::encode::Cond, super::encode::Cond)> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -2385,6 +2387,7 @@ fn fused_bit_test(
     cond: super::super::ir::ValueId,
 ) -> Option<(super::super::ir::ValueId, u8)> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()

@@ -174,6 +174,7 @@ pub(super) fn fused_branch_cc(
     negate: bool,
 ) -> Option<FusedBranch> {
     if !alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -682,7 +683,13 @@ fn emit_mem_inst(
         abi,
         ..
     } = *fcx;
-    if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return emit_zero_test_of_load(code, inst, fcx);
     }
     if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {

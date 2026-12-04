@@ -94,6 +94,7 @@ pub(super) fn emit_select(
     use super::encode::{emit_cmovcc_rr, emit_movq_r_xmm, emit_movq_xmm_r};
     use super::inst::{FusedBranch, fused_branch_cc, invert_cc};
     let fused = alloc
+        .selection
         .branch_fused
         .get(cond as usize)
         .copied()
@@ -212,7 +213,13 @@ fn finish_int_cmp(
     rd: Reg,
     alloc: &Allocation,
 ) -> bool {
-    if alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return true;
     }
     emit_setcc_r8(code, cc, rd);
@@ -1049,6 +1056,7 @@ pub(super) fn emit_binop(
     // Imm(K))`: the allocator marked this Shr and stashed K (32 / 48 / 56),
     // so one movsxd / movsx replaces the two shifts.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -1058,7 +1066,7 @@ pub(super) fn emit_binop(
         let Some(src_reg) = int_operand_into_rd(code, src_place, rd, frame) else {
             return fail("Binop sxtw: src not int reg / spill");
         };
-        let k = alloc.sxtw_k.get(v as usize).copied().unwrap_or(0);
+        let k = alloc.selection.sxtw_k.get(v as usize).copied().unwrap_or(0);
         match k {
             32 => super::encode::emit_movsxd_r_r(code, rd, src_reg),
             48 => super::encode::emit_movsx_r_r16(code, rd, src_reg),
@@ -1203,7 +1211,12 @@ fn emit_fp_compare(
     ) else {
         return fail("Fcmp: first operand not fp reg / spill / int reg");
     };
-    let fused = alloc.branch_fused.get(v as usize).copied().unwrap_or(false);
+    let fused = alloc
+        .selection
+        .branch_fused
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false);
     // The compare width follows the operands' precision (C99 6.3.1.8); a
     // relational operator signals on any NaN: `comisd` (C99 F.3).
     let f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
@@ -1794,7 +1807,13 @@ pub(super) fn emit_binop_imm(
             op,
             BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor
         )
-        && !(op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false))
+        && !(op == BinOp::And
+            && alloc
+                .selection
+                .branch_fused
+                .get(v as usize)
+                .copied()
+                .unwrap_or(false))
     {
         super::encode::emit_mi(code, alu_mnem(op).unwrap(), 8, base, disp, imm);
         return Ok(());
@@ -1805,7 +1824,14 @@ pub(super) fn emit_binop_imm(
     // A mask the branch alone reads sets its flags with the narrowest
     // `test` that holds it, or `bt` for a bit above them
     // (`branch_mask_fuses`).
-    if op == BinOp::And && alloc.branch_fused.get(v as usize).copied().unwrap_or(false) {
+    if op == BinOp::And
+        && alloc
+            .selection
+            .branch_fused
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+    {
         let (mnem, width, imm) = match rhs_imm {
             _ if crate::c5::codegen::ssa::reg_alloc::x86_mask_takes_bt(rhs_imm) => {
                 (Mnem::Bt, 8, (rhs_imm as u64).trailing_zeros() as i32)
@@ -1819,6 +1845,7 @@ pub(super) fn emit_binop_imm(
     }
     // The sign-narrow pair folds to one movsxd / movsx, as in `emit_binop`.
     let sxtw_source = alloc
+        .selection
         .sxtw_source
         .get(v as usize)
         .copied()
@@ -2167,7 +2194,7 @@ pub(super) fn memory_destinations(
         _ => None,
     };
     let sets_flags = |u: ValueId| {
-        alloc.branch_fused.get(u as usize) == Some(&true)
+        alloc.selection.branch_fused.get(u as usize) == Some(&true)
             || steps.get(u as usize).copied().flatten().is_some()
     };
     for block in &func.blocks {

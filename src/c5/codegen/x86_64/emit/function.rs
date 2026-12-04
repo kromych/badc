@@ -1184,7 +1184,7 @@ impl FnEmit<'_, '_> {
         let branch_reads = matches!(block.terminator,
             Terminator::Bz { cond, .. } | Terminator::Bnz { cond, .. } if cond == v);
         if self.out.cx.code.windows.on
-            && ((branch_reads && alloc.branch_fused.get(v as usize) == Some(&true))
+            && ((branch_reads && alloc.selection.branch_fused.get(v as usize) == Some(&true))
                 || matches!(
                     self.flag_steps.get(v as usize),
                     Some(Some(FlagStep::Sets { .. }))

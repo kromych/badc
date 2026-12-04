@@ -1,0 +1,191 @@
+# Hare Frontend (`badc::hare`)
+
+`badc::hare` is a Hare 0.26.3 frontend that compiles Hare modules directly
+through `badc`'s SSA middle end, optimizer, interpreter (`Vm`), host JIT, and
+native backends (ELF64, Mach-O, and PE/COFF), without invoking `harec` or QBE.
+Together with `badc`'s built-in assembler and linker (`badc --ld`), it forms a
+single-binary Hare toolchain capable of compiling, assembling, and linking
+multi-module Hare programs and cross-compiling from any host.
+
+Hare support is behind the `hare` Cargo feature and is **not** included in
+`default` or `full`. With it, `badc::hare` works in `--no-default-features` /
+`no_std + alloc` builds too, where parsing, type checking, `.td` emission, SSA
+lowering, and `Vm` execution work without `std`. Without it, a `.ha` input is an
+unrecognized input file and `--hare` an unknown option, as a `.mod` input is
+without `modula2`.
+
+```sh
+cargo build --features full,hare --bin badc
+cargo test --features full,hare --lib hare::
+cargo test --features full,hare --test cli_hare_smoke
+```
+
+## CLI Usage
+
+The `badc` driver selects the Hare frontend automatically when:
+
+- invoked with `--hare` (`badc --hare ...`),
+- invoked via a `harec` (or `harec.exe`) symlink or binary name, or
+- given `.ha` input files directly (`badc hello.ha --jit`,
+  `badc -c mod.ha -o mod.o`).
+
+### Built-in Multi-Module Driver (`build` / `run` / `test`)
+
+`badc --hare build`, `badc --hare run`, and `badc --hare test` provide a
+built-in dependency-resolving driver comparable to `hare build` / `run` /
+`test`:
+
+```sh
+# Build a multi-module Hare program for Linux x86-64 or AArch64 from any host
+badc --hare build -O --target=linux-aarch64 -L /path/to/hare -o app ./cmd/app
+badc --hare build -O --target=linux-x64 -L /path/to/hare -o app ./cmd/app
+
+# Build and run a single file or module directory on the host
+badc --hare run -O hello.ha -- arg1 arg2
+
+# Build and run @test functions (or pass -o to emit a standalone test binary)
+badc --hare test -O -L /path/to/hare ./my/mod
+badc --hare test -O --target=linux-aarch64 -L /path/to/hare -o mod_test ./my/mod
+```
+
+Driver options (`build` / `run` / `test`):
+
+- `-o <path>`: output executable path (for `test`, emits the test binary
+  without running it).
+- `-L <dir>`: prepend `<dir>` to the module search path (`HAREPATH`).
+- `-T <^|+tag|-tag>`: modify Hare build tags (`^` clears defaults, e.g.
+  `-T +debug-libc`).
+- `-D <ident=expr>`: override a `def` constant declaration in the root module.
+- `-t`, `--target=<t>`: select target (`linux-x64`, `linux-aarch64`,
+  `macos-aarch64`, `windows-x64`, `windows-aarch64`).
+- `-a <arch>`: select target architecture (`x86_64`, `aarch64`).
+- `-O` / `-O0`: enable or disable SSA optimization.
+- `-g` / `-g0`: emit or disable DWARF debug info.
+- `--verify-ssa`: verify SSA invariants before and after optimization.
+- `--strict-const`: reject mutations to `const` bindings and `const` slices.
+- `-v`: print resolved modules, build tags, and link steps.
+
+### Single-Module (`harec`-Compatible) Mode
+
+For direct single-module compilation, typedef emission, JIT/VM execution, or
+custom build pipelines:
+
+```sh
+# Emit a relocatable object and module typedefs (.td)
+badc --hare -N foo::bar -a x86_64 -O -c -t bar.td -o bar.o bar/*.ha
+
+# Run a standalone Hare file in the host JIT or SSA interpreter
+badc --hare --jit -O hello.ha
+badc --hare --interp hello.ha
+
+# Check syntax and types only (also accepts '-' for stdin)
+badc --hare -fsyntax-only mod.ha
+printf 'export fn main() void = void;\n' | badc --hare -fsyntax-only -
+
+# Emit an assembly listing or inspect lowered SSA
+badc --hare -S -O -o - hello.ha
+badc --hare --dump-ssa -fsyntax-only hello.ha
+```
+
+Single-module options:
+
+- `-N <ns>`: module namespace (e.g. `-N encoding::json`).
+- `-t <file.td>`: write exported module typedefs (`.td`) to `<file.td>`.
+- `-T`: include `@test` functions in the compiled module.
+- `-D <ident=expr>`: override a constant declaration.
+- `-m <sym>`: entry symbol name (default: `main`).
+- `-M <path>`: module path prefix stripped from abort strings and diagnostics.
+- `-c`, `-S`, `-fsyntax-only`, `--jit`, `--interp` / `--vm`: select output or
+  execution mode.
+- `-a <arch>`, `--target=<t>`, `-o <path>`, `-O`/`-O0`, `-g`/`-g0`,
+  `--verify-ssa`, `--dump-ssa`, `--strict-const`.
+- Uses `harec`-compatible diagnostic exit codes (`2` lex, `3` parse, `4`
+  type-check).
+
+## Rust Library Usage
+
+```rust
+use badc::hare::{CheckOptions, compile, compile_source};
+use badc::{NativeOptions, OutputKind, Target, Vm, emit_native_with_options, jit_run};
+
+let src = r#"
+export fn main() int = {
+    let sum = 0;
+    for (let i = 1; i <= 10; i += 1) {
+        sum += i;
+    };
+    return sum;
+};
+"#;
+
+// Compile a single source string for the host target and execute via VM or JIT
+let prog = compile_source(src, Target::host()).expect("compile");
+assert_eq!(Vm::new(prog.clone()).run().expect("vm"), 55);
+assert_eq!(jit_run(&prog, &[]).expect("jit"), 55);
+
+// Multi-subunit module compilation with typedef (.td) output
+let mut opts = CheckOptions::new(Target::LinuxAarch64);
+opts.ns = vec![String::from("demo")];
+opts.read_env_tds = false;
+let out = compile(&[("demo.ha", src)], opts).expect("compile");
+assert!(out.typedefs.contains("export fn demo::main"));
+
+// Emit a native relocatable object
+let nopts = NativeOptions {
+    output_kind: OutputKind::Relocatable,
+    ..NativeOptions::default()
+};
+let obj = emit_native_with_options(&out.program, Target::LinuxAarch64, nopts).expect("emit");
+assert!(!obj.is_empty());
+```
+
+## Architecture and Feature Coverage
+
+- **Frontend (`src/hare/`)**:
+  - Hare 0.26.3 lexer, recursive-descent parser with depth guard, and
+    multi-error recovery with source-excerpt caret diagnostics.
+  - Type system and checker: primitives, nullable/non-nullable pointers, slices,
+    bounded/unbounded/contextual/expandable arrays, tuples, structs (`@packed`
+    and embedded fields), unions, tagged unions (auto-flattening, subset/superset
+    casts, `is`/`as`, `match`), error types (`!T`, `?`, `!`), enums, recursive
+    indirect types, compile-time evaluation (CTFE), `static assert`, `@defined`,
+    and `-D` overrides.
+  - Typedef (`.td`) emitter and cross-module importer with cyclic import checks.
+- **Lowering and Runtime (`src/hare/lower/`)**:
+  - Lowers HIR directly through `SsaBuilder` into `badc::Program`.
+  - The calling conventions of SysV AMD64, AAPCS64, Darwin ARM64, Windows x64,
+    and Windows ARM64, including aggregate `vaarg` (HFA, register-pair, and
+    by-reference), `@packed` unaligned accesses, and `defer` / labeled `break` /
+    `continue` / `yield` unwinding.
+  - `@threadlocal` storage split across `.tdata` and `.tbss` with `PT_TLS` and
+    local-exec TLS relocations in `badc --ld`.
+  - `@init`, `@fini`, and `@test` linker-array sections matching `rt/hare.sc`.
+  - DWARF debug information (`-g`) with multi-file source line mapping.
+
+## The Hare Toolchain
+
+The results below are from `demos/hare/smoke.py` on macOS arm64 and from
+`demos/hare/frontend.py` on macOS arm64 and Linux x86_64.
+
+| What | Result |
+|---|---|
+| `harec` 0.26.3 (20 C units) and QBE 1.3 (32 C units) built by badc at `-O0` and `-O` | output identical to the host compiler's build over QBE's 76 tests for 4 targets and harec's 39 tests for 2 architectures |
+| harec's 39 tests and the `hare` 0.26.3 driver, from harec's output | assembled and linked by badc for `x86_64` and `aarch64` |
+| harec's 39 tests, compiled by `badc --hare --verify-ssa -O` | 39 built for each Linux target; 39 pass on macOS arm64 and on Linux x86_64 |
+| `cmd/hare` (48 modules), compiled by `badc --hare` | built module by module and by `badc --hare build`, for `x86_64` and `aarch64` |
+| the 90 standard library modules with `@test` functions, through `badc --hare test` | on Linux x86_64 all 90 pass, 631 tests; on macOS arm64 all 90 test binaries build for `linux-x64` and `linux-aarch64` |
+
+## Limitations and Notes
+
+- **Language target**: `badc::hare` tracks Hare 0.26.3 (`harec` 0.26.3). Older
+  codebases written for Hare 0.24/0.25 that use removed syntax (`@offset`,
+  `let @symbol(...)`) or omit `nomem` error handling require upstream updates to
+  compile with Hare 0.26.
+- **Host/target runtime**: `badc --hare` emits objects, listings, and binaries
+  for all five `badc` targets (`linux-x64`, `linux-aarch64`, `macos-aarch64`,
+  `windows-x64`, `windows-aarch64`) and executes standalone Hare via `--jit` /
+  `--interp`. Upstream Hare's own standard library (`rt`, `sys`, `os`) targets
+  POSIX/Linux, so full stdlib programs target Linux (native or cross-compiled).
+- **Toolchain self-hosting demo**: see [`demos/hare/README.md`](../../demos/hare/README.md)
+  for the C-based `harec` + QBE + `hare` self-hosting smoke test alongside the
+  `badc --hare` builds it makes.

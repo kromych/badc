@@ -58,10 +58,11 @@ exercises.
 * _Language interpreters_: [Python](./demos/python/) 3.15 on all five
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
-* _Language frontends_: badc's [Modula-2](./demos/modula2/) frontend (ISO,
-  PIM, gm2), behind the opt-in feature `modula2`, runs gcc 14.2.0's gm2
-  testsuite and libraries and the Amsterdam Compiler Kit's Modula-2 library
-  and programs.
+* _Language frontends_: badc's [Modula-2](./demos/modula2/) (ISO, PIM, gm2)
+  and [Hare](./demos/hare/) frontends, behind the opt-in features `modula2`
+  and `hare`, run gcc 14.2.0's gm2 testsuite and libraries, the Amsterdam
+  Compiler Kit's Modula-2 library and programs, harec 0.26.3's tests, and
+  the Hare standard library's tests.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
@@ -159,6 +160,9 @@ exit(0) cycle = 11152710
 * [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
   PIM Modula-2 front end (`--features modula2`), its bundled library, and
   calls between Modula-2 and C.
+* [Hare frontend](./src/hare/README.md): the opt-in Hare 0.26.3 frontend
+  (`--features hare`, `badc --hare`), its `build`/`run`/`test` driver for
+  programs of many modules, and the Hare toolchain it builds.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

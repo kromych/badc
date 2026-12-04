@@ -25,6 +25,10 @@ mod deps;
 mod diag;
 mod driver;
 mod dump;
+#[cfg(feature = "hare")]
+mod hare;
+#[cfg(feature = "hare")]
+mod hare_build;
 mod inputs;
 mod jit_link;
 #[cfg(feature = "modula2")]

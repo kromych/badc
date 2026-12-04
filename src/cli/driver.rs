@@ -44,6 +44,12 @@ pub(crate) fn run() {
         std::process::exit(super::ar::run(ranlib, &raw[skip..]));
     }
 
+    // Hare frontend dispatch: as `harec` (argv[0]), `--hare`, or direct `.ha` inputs.
+    #[cfg(feature = "hare")]
+    if let Some(skip) = super::hare::detect(&raw) {
+        std::process::exit(super::hare::run(&raw[skip..]));
+    }
+
     let mut cli = match parse_args(raw) {
         Ok(Parsed::Run(cli)) => cli,
         Ok(Parsed::Print(text)) => {

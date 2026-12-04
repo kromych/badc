@@ -1,4 +1,6 @@
-pub(crate) const USAGE: &str = "\
+macro_rules! base_usage {
+    () => {
+        "\
 usage: badc [options] <input...> [program-args...]
        badc [options] -    [program-args...]   (read source from stdin)
        cat foo.c | badc [options]              (same -- stdin auto-detected
@@ -758,4 +760,36 @@ Mutually exclusive: --interp / --jit / --shared /
 --list-symbols / --dump-headers / --install all pick the output
 mode; only one applies. --track-pointers and --trace require
 --interp. -o has no effect under --interp / --list-symbols /
---dump-headers / --install.";
+--dump-headers / --install."
+    };
+}
+
+#[cfg(feature = "modula2")]
+macro_rules! m2_usage {
+    () => {
+        "
+
+Modula-2 options (the `modula2` feature):
+  .mod / .MOD / .m2 / .mi  A Modula-2 program or implementation module.
+  .def / .DEF / .md        A Modula-2 definition module, when the file starts
+                           with DEFINITION MODULE or FOREIGN MODULE; another
+                           `.def` is a module-definition file for the linker.
+  -x modula2 | m2 | modula2-iso | modula2-pim
+                           Take the inputs after it as Modula-2 sources, in
+                           the dialect named.
+  --m2-dialect=iso|pim     The dialect: ISO/IEC 10514-1 (the default) or PIM.
+  --m2-no-stdlib           Load no bundled library module.
+  --m2-checks              The runtime checks (the default).
+  --m2-no-checks           No index, range, NIL or division checks.
+  -I <dir>                 Search <dir> for imported .def / .mod / .md / .mi."
+    };
+}
+
+#[cfg(not(feature = "modula2"))]
+macro_rules! m2_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!());

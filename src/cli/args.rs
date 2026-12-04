@@ -163,6 +163,12 @@ pub(crate) struct FrontEnd {
     /// report, resolved by the driver from `SOURCE_DATE_EPOCH` or the
     /// clock once per invocation.
     pub(crate) translation_time: Option<i64>,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_dialect: badc::m2::Dialect,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_stdlib: bool,
+    #[cfg(feature = "modula2")]
+    pub(crate) m2_no_checks: bool,
 }
 
 /// Code-generation options for the native emitters.
@@ -847,6 +853,137 @@ fn names_link_input(arg: &str) -> bool {
 
 pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
     let mut p = Parser::default();
+    #[cfg(feature = "modula2")]
+    let is_m2_arg = |a: &str| !a.starts_with('-') && super::m2::is_modula2_path(a);
+    #[cfg(feature = "modula2")]
+    let is_m2_lang = |s: &str| {
+        matches!(
+            s,
+            "modula2" | "m2" | "modula2-iso" | "modula2-pim" | "m2-pim"
+        )
+    };
+    #[cfg(feature = "modula2")]
+    let is_non_m2_input_ext = |a: &str| {
+        matches!(
+            std::path::Path::new(a).extension().and_then(|s| s.to_str()),
+            Some(
+                "c" | "i"
+                    | "s"
+                    | "S"
+                    | "sx"
+                    | "o"
+                    | "obj"
+                    | "a"
+                    | "lib"
+                    | "so"
+                    | "dylib"
+                    | "tbd"
+                    | "dll"
+            )
+        )
+    };
+    #[cfg(feature = "modula2")]
+    let has_m2_input = {
+        let before_dd: Vec<&str> = argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .take_while(|&a| a != "--")
+            .collect();
+        let mut x_is_m2: Option<bool> = None;
+        let mut saw_positional = false;
+        let mut found = false;
+        let mut idx = 0usize;
+        while idx < before_dd.len() {
+            let a = before_dd[idx];
+            if a == "-x" {
+                if saw_positional {
+                    break;
+                }
+                if let Some(&lang) = before_dd.get(idx + 1) {
+                    x_is_m2 = if lang == "none" {
+                        None
+                    } else {
+                        Some(is_m2_lang(lang))
+                    };
+                    idx += 2;
+                    continue;
+                }
+                break;
+            }
+            if let Some(lang) = a.strip_prefix("-x") {
+                if saw_positional {
+                    break;
+                }
+                x_is_m2 = if lang == "none" {
+                    None
+                } else {
+                    Some(is_m2_lang(lang))
+                };
+                idx += 1;
+                continue;
+            }
+            if a.starts_with('-') && a != "-" {
+                let is_link = linker_group(a) || a.starts_with("-l") || a.starts_with("-L");
+                if saw_positional && !is_link {
+                    break;
+                }
+                if matches!(
+                    a,
+                    "-o" | "-I"
+                        | "-isystem"
+                        | "-idirafter"
+                        | "-iquote"
+                        | "-include"
+                        | "-imacros"
+                        | "-D"
+                        | "-U"
+                        | "-L"
+                        | "-l"
+                        | "-u"
+                        | "-T"
+                        | "-e"
+                        | "-MF"
+                        | "-MT"
+                        | "-MQ"
+                        | "--target"
+                        | "--sysroot"
+                        | "-Xlinker"
+                ) {
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+                continue;
+            }
+            match x_is_m2 {
+                Some(true) => {
+                    found = true;
+                    break;
+                }
+                Some(false) => {
+                    saw_positional = true;
+                }
+                None => {
+                    let is_m2 = if saw_positional {
+                        is_m2_arg(a) && super::m2::is_modula2_source_file(a)
+                    } else {
+                        is_m2_arg(a)
+                    };
+                    if is_m2 {
+                        found = true;
+                        break;
+                    }
+                    if !is_non_m2_input_ext(a) && a != "-" {
+                        break;
+                    }
+                    saw_positional = true;
+                }
+            }
+            idx += 1;
+        }
+        found
+    };
     let mut iter = argv.into_iter().peekable();
     p.positional.push(iter.next().unwrap_or_default());
     while let Some(arg) = iter.next() {
@@ -856,7 +993,20 @@ pub(crate) fn parse_args(argv: Vec<String>) -> Result<Parsed, ParseError> {
         // the input link with it, and the program's arguments follow them.
         let runs = matches!(p.mode, Some((Mode::Jit | Mode::Interp, _)));
         let links = matches!(p.mode, Some((Mode::Jit, _))) && names_link_input(&arg);
-        if arg == "--" || (runs && p.positional.len() > 1 && !links) {
+        #[cfg(feature = "modula2")]
+        let more_m2_input = has_m2_input && {
+            let is_link_flag = matches!(p.mode, Some((Mode::Jit, _)))
+                && (linker_group(&arg)
+                    || (arg.starts_with("-l") && (arg.len() > 2 || iter.peek().is_some()))
+                    || (arg.starts_with("-L") && (arg.len() > 2 || iter.peek().is_some())));
+            let is_input_file = !arg.starts_with('-')
+                && ((p.language.is_none_or(|k| k.is_modula2()) && is_m2_arg(&arg))
+                    || is_non_m2_input_ext(&arg));
+            is_link_flag || is_input_file
+        };
+        #[cfg(not(feature = "modula2"))]
+        let more_m2_input = false;
+        if arg == "--" || (runs && p.positional.len() > 1 && !links && !more_m2_input) {
             if arg != "--" {
                 p.program_args_from = Some(p.positional.len());
                 p.positional.push(arg);
@@ -1022,6 +1172,14 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "cpp-output" => SourceKind::C { preprocessed: true },
         "assembler" => SourceKind::Asm { preprocess: false },
         "assembler-with-cpp" => SourceKind::Asm { preprocess: true },
+        #[cfg(feature = "modula2")]
+        "modula2" | "m2" | "modula2-iso" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Iso),
+        },
+        #[cfg(feature = "modula2")]
+        "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        },
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1881,6 +2039,23 @@ impl Parser {
             s if s.starts_with("--target=") => {
                 self.target_spec = Some(s["--target=".len()..].to_string());
             }
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=iso" => self.front.m2_dialect = badc::m2::Dialect::Iso,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
+            #[cfg(feature = "modula2")]
+            s if s.starts_with("--m2-dialect=") => {
+                return Err(ParseError::diag(format!(
+                    "badc: error: unknown Modula-2 dialect `{}` (expected `iso` or `pim`)",
+                    &s["--m2-dialect=".len()..]
+                )));
+            }
+            #[cfg(feature = "modula2")]
+            "--m2-no-stdlib" => self.front.m2_no_stdlib = true,
+            #[cfg(feature = "modula2")]
+            "--m2-checks" => self.front.m2_no_checks = false,
+            #[cfg(feature = "modula2")]
+            "--m2-no-checks" => self.front.m2_no_checks = true,
             // The x86 code-mode selectors. `-m16` and `-m32` both put
             // the object out as ELFCLASS32 / EM_386; the encoding mode
             // itself comes from `.code16` / `.code32` in the source.
@@ -5958,5 +6133,47 @@ mod tests {
                 .contains("unknown target")
         );
         assert!(reject(&["a.c", "-target"]).0.contains("-target"));
+    }
+
+    #[cfg(feature = "modula2")]
+    #[test]
+    fn modula2_extensions_select_the_frontend() {
+        use SourceKind::{Asm, C, Modula2};
+        let cli = parse(&[
+            "-c",
+            "a.c",
+            "b.s",
+            "c.mod",
+            "D.MOD",
+            "e.m2",
+            "f.mi",
+            "g.def",
+            "H.DEF",
+            "i.md",
+            "-xc",
+            "j.mod",
+            "-x",
+            "modula2-pim",
+            "k.txt",
+            "-x",
+            "none",
+            "l.c",
+        ]);
+        let c = C {
+            preprocessed: false,
+        };
+        let asm = Asm { preprocess: false };
+        let m2 = Modula2 { dialect: None };
+        let m2_pim = Modula2 {
+            dialect: Some(badc::m2::Dialect::Pim),
+        };
+        assert!(cli.front.source_kind("a.c") == c);
+        assert!(cli.front.source_kind("b.s") == asm);
+        for p in ["c.mod", "D.MOD", "e.m2", "f.mi", "g.def", "H.DEF", "i.md"] {
+            assert!(cli.front.source_kind(p) == m2, "{p}");
+        }
+        assert!(cli.front.source_kind("j.mod") == c);
+        assert!(cli.front.source_kind("k.txt") == m2_pim);
+        assert!(cli.front.source_kind("l.c") == c);
     }
 }

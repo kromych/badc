@@ -19145,6 +19145,9 @@ fn a_script_link_lays_out_thread_local_storage() {
     use crate::c5::linker::lds::parse_linker_script;
     use crate::c5::linker::lds_link::{LdsOptions, link_with_script, parse_lds_object};
     use crate::c5::object::elf_abi::PT_TLS;
+    use crate::c5::object::elf_reloc_types::{
+        R_AARCH64_TLSLE_ADD_TPREL_HI12, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, R_X86_64_TPOFF32,
+    };
     let src = "_Thread_local int counter = 5;\n\
                _Thread_local long zeroed[4];\n\
                long data_word = 3;\n\
@@ -19153,7 +19156,7 @@ fn a_script_link_lays_out_thread_local_storage() {
     let script = parse_linker_script(&default_script(false)).expect("parses");
     for target in [Target::LinuxX64, Target::LinuxAarch64] {
         let obj = reloc_tu(src, target, false);
-        let objs = alloc::vec![parse_lds_object("a.o", obj).expect("parses")];
+        let objs = alloc::vec![parse_lds_object("a.o", obj.clone()).expect("parses")];
         let res = link_with_script(&script, objs, &LdsOptions::default()).expect("links");
         let img = &res.image;
         let u64le = |o: usize| u64::from_le_bytes(img[o..o + 8].try_into().unwrap());
@@ -19204,34 +19207,50 @@ fn a_script_link_lays_out_thread_local_storage() {
             .expect(".text")
             .3;
         let misalign = vaddr % align;
-        let mut got: alloc::vec::Vec<i64> = alloc::vec::Vec::new();
         let base = match target {
-            Target::LinuxX64 => {
-                // `add $tpoff, %reg` other than %rsp: REX.W 81 /0 id.
-                for w in text.windows(7) {
-                    if w[..2] == [0x48, 0x81] && w[2] & 0xf8 == 0xc0 && w[2] != 0xc4 {
-                        got.push(i32::from_le_bytes(w[3..7].try_into().unwrap()).into());
-                    }
-                }
-                -(((memsz + misalign).next_multiple_of(align) - misalign) as i64)
-            }
-            _ => {
-                // `add xd, xn, #hi, lsl #12` then `add xd, xd, #lo`.
-                let words: alloc::vec::Vec<u32> = (text.as_chunks::<4>().0.iter())
-                    .map(|c| u32::from_le_bytes(*c))
-                    .collect();
-                for w in words.windows(2) {
-                    if w[0] & 0xffc0_0000 == 0x9140_0000 && w[1] & 0xffc0_0000 == 0x9100_0000 {
-                        let imm = |x: u32| i64::from((x >> 10) & 0xfff);
-                        got.push((imm(w[0]) << 12) + imm(w[1]));
-                    }
-                }
-                (16 + (vaddr.wrapping_sub(16) & (align - 1))) as i64
-            }
+            Target::LinuxX64 => -(((memsz + misalign).next_multiple_of(align) - misalign) as i64),
+            _ => (16 + (vaddr.wrapping_sub(16) & (align - 1))) as i64,
         };
-        got.sort_unstable();
-        got.dedup();
-        assert_eq!(got, [base, base + zeroed as i64], "{target:?}");
+        // Each local-exec site, found by its relocation in the object, holds
+        // its target's offset from the thread pointer: the target section's
+        // place in the block plus the symbol's value and the addend.
+        let (obj_secs, obj_syms) = (elf_sections(&obj), elf_symbols(&obj));
+        let bump =
+            |syms: &[(String, u8, u16, u64, u64)]| syms.iter().find(|s| s.0 == "bump").unwrap().3;
+        let start = (bump(&syms) - section_header(img, ".text").0 - bump(&obj_syms)) as usize;
+        let rela = &obj_secs
+            .iter()
+            .find(|s| s.0 == ".rela.text")
+            .expect(".rela.text")
+            .3;
+        let mut seen = alloc::collections::BTreeSet::new();
+        for e in rela.as_chunks::<24>().0 {
+            let word = |k: usize| u64::from_le_bytes(e[k * 8..k * 8 + 8].try_into().unwrap());
+            let (offset, sym, rtype, addend) =
+                (word(0), word(1) >> 32, word(1) as u32, word(2) as i64);
+            let (_, _, shndx, value, _) = &obj_syms[sym as usize];
+            let section = obj_secs[*shndx as usize].0.as_str();
+            let at = start + offset as usize;
+            let field = u32::from_le_bytes(text[at..at + 4].try_into().unwrap());
+            let block = section_header(img, section).0 - vaddr + value;
+            let want = base + block as i64 + addend;
+            let (got, want) = match rtype {
+                R_X86_64_TPOFF32 => (i64::from(field as i32), want),
+                R_AARCH64_TLSLE_ADD_TPREL_HI12 => (i64::from(field >> 10 & 0xfff), want >> 12),
+                R_AARCH64_TLSLE_ADD_TPREL_LO12_NC => (i64::from(field >> 10 & 0xfff), want & 0xfff),
+                _ => continue,
+            };
+            assert_eq!(
+                got, want,
+                "{target:?}: the site at {offset:#x} in `{section}`"
+            );
+            seen.insert(section);
+        }
+        assert_eq!(
+            seen.into_iter().collect::<alloc::vec::Vec<_>>(),
+            [".tbss", ".tdata"],
+            "{target:?}"
+        );
     }
 }
 

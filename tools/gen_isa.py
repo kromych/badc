@@ -282,12 +282,15 @@ def build_form(mnem, sig_operands, enc):
         rm_idx = (nonfixed or regmem)[0] if regmem else None
         regfield = 'NoReg'
     elif enc['ext'] is not None:
-        # A /digit form needs a register / memory operand for ModRM.rm; a row
-        # with none (xbegin's fixed-ModRM tail) is outside the model.
-        if not regmem:
-            return None
-        rm_idx = regmem[0]
-        regfield = f'Ext({enc["ext"]})'
+        if regmem:
+            rm_idx = regmem[0]
+            regfield = f'Ext({enc["ext"]})'
+        else:
+            # A /digit row with no register or memory operand has a fixed
+            # ModRM byte, register-direct with r/m 0 (SDM: XABORT C6 F8 ib,
+            # XBEGIN C7 F8 cd), which the opcode bytes carry.
+            enc = dict(enc, opbytes=enc['opbytes'] + [0xC0 | enc['ext'] << 3])
+            regfield = 'NoReg'
     elif enc['modrm_r']:
         if tag == 'RM':
             reg_idx, rm_idx = regmem[0], regmem[1]

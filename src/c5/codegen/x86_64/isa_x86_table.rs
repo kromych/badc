@@ -113,6 +113,7 @@ pub(crate) enum Mnem {
     Fxsave64,
     Getsec,
     Hlt,
+    Hreset,
     Idiv,
     Imul,
     In,
@@ -364,7 +365,9 @@ pub(crate) enum Mnem {
     Wrssq,
     Wrussd,
     Wrussq,
+    Xabort,
     Xadd,
+    Xbegin,
     Xchg,
     Xend,
     Xgetbv,
@@ -544,6 +547,7 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Fxsave64, mnemonic: "fxsave64", ops: &[MemAny], pp: &[], map: Map::Op0F, opcode: &[0xAE], plus_r: false, rexw: W1, reg: Ext(0), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // fxsave64 mem
     Form { mnem: Getsec, mnemonic: "getsec", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x37], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // getsec eax ebx
     Form { mnem: Hlt, mnemonic: "hlt", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xF4], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // hlt
+    Form { mnem: Hreset, mnemonic: "hreset", ops: &[Imm(ImmC::Ib)], pp: &[0xF3], map: Map::Op0F3A, opcode: &[0xF0, 0xC0], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Ib), imm_op: 0, imm2: None, legacy: false, width: 0 },  // hreset imm8 eax
     Form { mnem: Idiv, mnemonic: "idiv", ops: &[Rm(W::B)], pp: &[], map: Map::Legacy, opcode: &[0xF6], plus_r: false, rexw: W0, reg: Ext(7), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // idiv ax r8/m8
     Form { mnem: Idiv, mnemonic: "idiv", ops: &[Rm(W::V)], pp: &[], map: Map::Legacy, opcode: &[0xF7], plus_r: false, rexw: ByWidth, reg: Ext(7), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // idiv dxv axv rv/mv
     Form { mnem: Imul, mnemonic: "imul", ops: &[Rm(W::B)], pp: &[], map: Map::Legacy, opcode: &[0xF6], plus_r: false, rexw: W0, reg: Ext(5), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // imul ax r8/m8
@@ -961,8 +965,11 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Wrssq, mnemonic: "wrssq", ops: &[Mem(W::Q), Reg(W::Q)], pp: &[], map: Map::Op0F38, opcode: &[0xF6], plus_r: false, rexw: W1, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // wrssq m64 r64
     Form { mnem: Wrussd, mnemonic: "wrussd", ops: &[Mem(W::L), Reg(W::L)], pp: &[0x66], map: Map::Op0F38, opcode: &[0xF5], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // wrussd m32 r32
     Form { mnem: Wrussq, mnemonic: "wrussq", ops: &[Mem(W::Q), Reg(W::Q)], pp: &[0x66], map: Map::Op0F38, opcode: &[0xF5], plus_r: false, rexw: W1, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // wrussq m64 r64
+    Form { mnem: Xabort, mnemonic: "xabort", ops: &[Imm(ImmC::Ib)], pp: &[], map: Map::Legacy, opcode: &[0xC6, 0xF8], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Ib), imm_op: 0, imm2: None, legacy: false, width: 0 },  // xabort imm8
     Form { mnem: Xadd, mnemonic: "xadd", ops: &[Rm(W::B), Reg(W::B)], pp: &[], map: Map::Op0F, opcode: &[0xC0], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xadd r8/m8 r8
     Form { mnem: Xadd, mnemonic: "xadd", ops: &[Rm(W::V), Reg(W::V)], pp: &[], map: Map::Op0F, opcode: &[0xC1], plus_r: false, rexw: ByWidth, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xadd rv/mv rv
+    Form { mnem: Xbegin, mnemonic: "xbegin", ops: &[Rel(2)], pp: &[0x66], map: Map::Legacy, opcode: &[0xC7, 0xF8], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Iw), imm_op: 0, imm2: None, legacy: false, width: 0 },  // xbegin rel16
+    Form { mnem: Xbegin, mnemonic: "xbegin", ops: &[Rel(4)], pp: &[], map: Map::Legacy, opcode: &[0xC7, 0xF8], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Id), imm_op: 0, imm2: None, legacy: false, width: 0 },  // xbegin rel32
     Form { mnem: Xchg, mnemonic: "xchg", ops: &[Fixed(0, W::Wd), Reg(W::Wd)], pp: &[0x66], map: Map::Legacy, opcode: &[0x90], plus_r: true, rexw: W0, reg: NoReg, rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xchg ax r16
     Form { mnem: Xchg, mnemonic: "xchg", ops: &[Fixed(0, W::L), Reg(W::L)], pp: &[], map: Map::Legacy, opcode: &[0x90], plus_r: true, rexw: W0, reg: NoReg, rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xchg eax r32
     Form { mnem: Xchg, mnemonic: "xchg", ops: &[Fixed(0, W::Q), Reg(W::Q)], pp: &[], map: Map::Legacy, opcode: &[0x90], plus_r: true, rexw: W1, reg: NoReg, rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xchg rax r64

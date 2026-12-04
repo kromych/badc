@@ -784,8 +784,10 @@ impl SectionInsn<'_> {
         let insn = self.insn;
         let is_call = self.mnem.starts_with("call");
         let is_jmp = matches!(self.mnem, "jmp" | "jmpq");
+        // XBEGIN's operand is the abort handler, a relative target too.
+        let is_xbegin = self.mnem == "xbegin";
         let cc = jcc_cond(self.mnem);
-        if !is_call && !is_jmp && cc.is_none() {
+        if !is_call && !is_jmp && !is_xbegin && cc.is_none() {
             return Ok(None);
         }
         // A bare-symbol target carries no operands; `@PLT` names the PLT
@@ -828,6 +830,9 @@ impl SectionInsn<'_> {
                 target,
             ),
             None if is_call => self.rel_branch(&[0xE8], AsmRelocKind::Data, None, target),
+            None if is_xbegin => {
+                self.rel_branch(&[0xC7, 0xF8], AsmRelocKind::JumpRel, None, target)
+            }
             None => self.rel_branch(&[0xE9], AsmRelocKind::JumpRel, Some(0xEB), target),
         };
         if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, short, .. } = &mut item
@@ -837,6 +842,14 @@ impl SectionInsn<'_> {
             if let Some(s) = short {
                 s.reloc.branch = true;
             }
+        }
+        // An abort handler is code the displacement reaches, not a function
+        // entry a PLT slot stands in for.
+        if let crate::c5::asm::AsmSectionItem::CodeBytes { relocs, .. } = &mut item
+            && is_xbegin
+            && !plt
+        {
+            relocs.iter_mut().for_each(|r| r.branch = false);
         }
         Ok(Some(item))
     }
@@ -3000,9 +3013,12 @@ impl AsmPass<'_> {
         // it; a target outside the stream keeps rel32 for the section pass.
         if let Some(&AsmOpnd::Label { num, forward }) = insn.operands.first() {
             // A `call` to a local label is the rel32 near call, which has no
-            // shorter form.
-            if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq")) {
-                push_rel32(code, true);
+            // shorter form, and so is `xbegin` naming its abort handler.
+            if matches!(insn.mnemonic, Mnemonic::Table("call" | "callq" | "xbegin")) {
+                match insn.mnemonic {
+                    Mnemonic::Table("xbegin") => push_rel32_form(code, &[0xC7, 0xF8], "xbegin "),
+                    _ => push_rel32(code, true),
+                }
                 match self.weak_target_name(num) {
                     Some(n) => out.cx.asm_sym_fixups.push(super::AsmSymFixup {
                         instr_offset: code.len() - 4,
@@ -4166,12 +4182,20 @@ struct GotoExits {
 /// A template's `call` (E8) or `jmp` (E9) with a zero rel32 a fixup or a
 /// relocation fills; the template's own branches are not the lowering's.
 fn push_rel32(code: &mut CodeBuf, is_call: bool) {
+    match is_call {
+        true => push_rel32_form(code, &[0xE8], "callq "),
+        false => push_rel32_form(code, &[0xE9], "jmp "),
+    }
+}
+
+/// `opcode` and a zero rel32 a fixup or a relocation fills.
+fn push_rel32_form(code: &mut CodeBuf, opcode: &[u8], name: &'static str) {
     let at = code.len();
-    code.push(if is_call { 0xE8 } else { 0xE9 });
+    code.extend_from_slice(opcode);
     code.extend_from_slice(&[0u8; 4]);
+    let field = opcode.len() as u8;
     code.describe(at, || {
-        let name = if is_call { "callq " } else { "jmp " };
-        t::Text::with(name, t::Operand::PcRel { field: 1, width: 4 }, "")
+        t::Text::with(name, t::Operand::PcRel { field, width: 4 }, "")
     });
 }
 

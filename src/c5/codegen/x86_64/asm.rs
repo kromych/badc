@@ -1426,11 +1426,12 @@ fn split_asm_operands(rest: &str) -> Vec<&str> {
     out
 }
 
-/// The branches: a bare (non-`$`) operand is the address transferred to.
+/// The branches: a bare (non-`$`) operand is the address transferred to,
+/// `xbegin`'s being the one an abort transfers to.
 fn is_branch(mnem: &str) -> bool {
     matches!(
         mnem,
-        "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq"
+        "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq" | "xbegin"
     ) || super::emit::jcc_cond(mnem).is_some()
         || super::emit::short_branch_opcode(mnem).is_some()
 }
@@ -2051,13 +2052,7 @@ fn parse_template_in(tmpl: &[u8], file_scope: bool) -> Result<Vec<AsmInsn>, Stri
             && (crate::c5::asm::is_asm_symbol_template(&bare)
                 || crate::c5::asm::is_asm_branch_expr(&bare))
             && !names.contains(&bare.as_str());
-        if (matches!(
-            mnem_tok,
-            "call" | "callw" | "calll" | "callq" | "jmp" | "jmpw" | "jmpl" | "jmpq"
-        ) || super::emit::jcc_cond(mnem_tok).is_some()
-            || super::emit::short_branch_opcode(mnem_tok).is_some())
-            && is_symbol_target
-        {
+        if is_branch(mnem_tok) && is_symbol_target {
             insns.push(AsmInsn {
                 name: String::from(mnem_tok),
                 mnemonic,

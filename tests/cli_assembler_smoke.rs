@@ -2580,6 +2580,34 @@ fn an_implicit_xmm0_may_be_written_out() {
     assert_eq!(errors.len(), 1, "{errors:?}");
 }
 
+/// `xbegin` names its abort handler as a relative target (`C7 F8` and a
+/// rel32, or rel16 in 16-bit mode), and `xabort` / `hreset` are `/digit`
+/// rows with a fixed ModRM byte; a C function's `xbegin` reaches a label in
+/// its own asm statement.
+#[test]
+fn transaction_and_history_reset_forms_assemble() {
+    for (insn, want) in [
+        ("xbegin 1f\nnop\n1: xend", "c7 f8 01 00 00 00 90 0f 01 d5"),
+        ("xabort $5", "c6 f8 05"),
+        ("hreset $1", "f3 0f 3a f0 c0 01"),
+        (".code16\nxbegin 1f\n1:\n.code64", "c7 f8 00 00"),
+    ] {
+        let hex: Vec<String> = text_of("rtm-forms", &format!("{insn}\n"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex.join(" "), want, "{insn}");
+    }
+    let obj = object_of_c(
+        "rtm-c",
+        "int f(void) { int r = 0; __asm__ volatile(\"xbegin 1f\\n\\tmovl $1, %0\\n\\txend\\n1:\" : \"+a\"(r)); return r; }\n",
+    );
+    let text = section64(&obj, ".text");
+    let at = (text.windows(2).position(|w| w == [0xC7, 0xF8])).expect("xbegin in f");
+    // The handler follows `movl $1, %eax` (5 bytes) and `xend` (3).
+    assert_eq!(text[at + 2..at + 6], 8i32.to_le_bytes());
+}
+
 /// Assemble `src` for x86_64 and return its `.text`.
 fn text_of(name: &str, src: &str) -> Vec<u8> {
     section64(&object_of(name, src), ".text")

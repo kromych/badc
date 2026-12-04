@@ -2601,7 +2601,135 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let (max_gpr, max_fpr) = pool_size_limits();
     let loops = (!func.has_returns_twice_call)
         .then(|| super::loop_saves::analyze(func, &liveness, &node_of, &freqs));
-    let keeping = |pair_off: &[bool]| -> Allocation {
+    let input = RoundInput {
+        func,
+        target,
+        conv_target,
+        fixed,
+        region_base,
+        pair_mask,
+        max_gpr,
+        max_fpr,
+        #[cfg(test)]
+        hints: &hints,
+        use_counts: &use_counts,
+        weights: &weights,
+        call_set: &call_set,
+        stack_load: &stack_load,
+        fp_literals: &fp_literals,
+        select_set: &select_set,
+        imm_store: &imm_store,
+        fp_const: &fp_const,
+        banks: &banks,
+        liveness: &liveness,
+        last_use: &last_use,
+        crowded: &crowded,
+        value_interference: &value_interference,
+        calls_after_def: &calls_after_def,
+        classes: &classes,
+        node_of: &node_of,
+        apart: &apart,
+        asm_live: &asm_live,
+        crossings: &crossings,
+        wide: &wide,
+        node_cons: &node_cons,
+        colored: &colored,
+        freqs: &freqs,
+        spill_weights: &spill_weights,
+        loops: &loops,
+    };
+    let rounds = core::cell::Cell::new(0usize);
+    let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
+        rounds.set(rounds.get() + 1);
+        input.keeping(off)
+    });
+    use core::sync::atomic::Ordering::Relaxed;
+    ALLOCATIONS.fetch_add(1, Relaxed);
+    ROUNDS.fetch_add(rounds.get(), Relaxed);
+    MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
+    alloc
+}
+
+/// What a round of [`allocate_rounds`] reads: the function's analysis,
+/// found once, from liveness to each node's constraints and costs.
+struct RoundInput<'a> {
+    func: &'a FunctionSsa,
+    target: Target,
+    conv_target: Target,
+    fixed: FixedRegs,
+    region_base: Option<u8>,
+    pair_mask: u64,
+    max_gpr: usize,
+    max_fpr: usize,
+    #[cfg(test)]
+    hints: &'a Vec<Option<u8>>,
+    use_counts: &'a Vec<u32>,
+    weights: &'a Vec<u64>,
+    call_set: &'a alloc::collections::BTreeMap<u32, ArgSet>,
+    stack_load: &'a alloc::collections::BTreeMap<u32, (i64, i32, LoadKind)>,
+    fp_literals: &'a alloc::collections::BTreeSet<u32>,
+    select_set: &'a alloc::collections::BTreeSet<u32>,
+    imm_store: &'a Vec<bool>,
+    fp_const: &'a Vec<bool>,
+    banks: &'a RegBanks,
+    liveness: &'a super::liveness::Liveness,
+    last_use: &'a Vec<u32>,
+    crowded: &'a Vec<bool>,
+    value_interference: &'a super::liveness::Interference,
+    calls_after_def: &'a Vec<bool>,
+    classes: &'a super::phi_class::PhiClasses,
+    node_of: &'a Vec<u32>,
+    apart: &'a Vec<Vec<u32>>,
+    asm_live: &'a Vec<AsmSite>,
+    crossings: &'a Vec<(u32, Vec<u32>)>,
+    wide: &'a Vec<VecWidth>,
+    node_cons: &'a Vec<Option<NodeConstraints>>,
+    colored: &'a Vec<bool>,
+    freqs: &'a Vec<u64>,
+    spill_weights: &'a Vec<u64>,
+    loops: &'a Option<super::loop_saves::LoopSaves<'a>>,
+}
+
+impl RoundInput<'_> {
+    /// One round: the values `pair_off` marks kept off the scratch pair,
+    /// the graph colored, and the allocation built from the coloring.
+    fn keeping(&self, pair_off: &[bool]) -> Allocation {
+        let RoundInput {
+            func,
+            target,
+            conv_target,
+            fixed,
+            region_base,
+            pair_mask,
+            max_gpr,
+            max_fpr,
+            use_counts,
+            weights,
+            call_set,
+            stack_load,
+            fp_literals,
+            select_set,
+            imm_store,
+            fp_const,
+            banks,
+            liveness,
+            last_use,
+            crowded,
+            value_interference,
+            calls_after_def,
+            classes,
+            node_of,
+            apart,
+            asm_live,
+            crossings,
+            wide,
+            node_cons,
+            colored,
+            freqs,
+            spill_weights,
+            loops,
+            ..
+        } = *self;
         #[cfg(test)]
         ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let mut asm_live = asm_live.clone();
@@ -2627,15 +2755,15 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         }
         let color = |node_cons: &[Option<NodeConstraints>]| {
             color_graph(
-                &value_interference,
-                &node_of,
+                value_interference,
+                node_of,
                 node_cons,
-                &banks,
+                banks,
                 max_gpr,
                 max_fpr,
                 func.has_returns_twice_call,
-                &spill_weights,
-                &apart,
+                spill_weights,
+                apart,
                 loops.as_ref(),
             )
         };
@@ -2716,7 +2844,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             if !widened {
                 break;
             }
-            for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, &node_of)
+            for (root, &(gpr, fpr)) in asm_forbid_masks(func, &asm_live, node_of)
                 .iter()
                 .enumerate()
             {
@@ -2733,15 +2861,15 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         let mut spill_count = coloring.spill_count;
         place_crowded(
             func,
-            &liveness,
-            &crowded,
+            liveness,
+            crowded,
             &wide,
             &mut places,
             &mut spill_count,
         );
-        let store_in = save_store_blocks(func, (&crossings, &node_of), &coloring.saved, &freqs);
+        let store_in = save_store_blocks(func, (crossings, node_of), &coloring.saved, freqs);
         let (saves_at, def_stores) = call_save_lists(
-            (&crossings, &node_of),
+            (crossings, node_of),
             (&coloring.saved, &node_cons, &places),
             (&store_in, &|b, v| liveness.block_liveness().live_out(b, v)),
             &mut spill_count,
@@ -3386,9 +3514,9 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
                 spill_count: &mut spill_count,
             },
             super::sve_alloc::Facts {
-                interference: &value_interference,
+                interference: value_interference,
                 classes: &mut classes,
-                crosses_call: &calls_after_def,
+                crosses_call: calls_after_def,
                 width: &|v| {
                     node_cons[node_of[v as usize] as usize].map_or(VecWidth::Scalar, |c| c.wide)
                 },
@@ -3414,7 +3542,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             };
             let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
             ScratchSites {
-                masks: scratch_site_masks(func, &liveness, (&use_counts, &fp_literals), &reg),
+                masks: scratch_site_masks(func, liveness, (&use_counts, &fp_literals), &reg),
                 borrow_slot: spill_count,
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
@@ -3442,7 +3570,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             fp_const,
             implicit_live,
             #[cfg(test)]
-            hints: hints.clone(),
+            hints: self.hints.clone(),
             f32_values: func.f32_values.to_vec(),
             emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
@@ -3456,17 +3584,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             sve,
             scratch_sites,
         }
-    };
-    let rounds = core::cell::Cell::new(0usize);
-    let alloc = scratch_rounds(func, target, &depths, |off: &[bool]| {
-        rounds.set(rounds.get() + 1);
-        keeping(off)
-    });
-    use core::sync::atomic::Ordering::Relaxed;
-    ALLOCATIONS.fetch_add(1, Relaxed);
-    ROUNDS.fetch_add(rounds.get(), Relaxed);
-    MOST_ROUNDS.fetch_max(rounds.get(), Relaxed);
-    alloc
+    }
 }
 
 /// The block whose end stores each node the coloring saved around calls,

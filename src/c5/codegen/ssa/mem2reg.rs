@@ -294,20 +294,38 @@ std::thread_local! {
 }
 
 /// The state of the arrays a successor graph is built from.
-fn cfg_key(func: &FunctionSsa) -> (u64, u64, u64) {
+type CfgKey = (u64, u64, u64);
+
+fn cfg_key(func: &FunctionSsa) -> CfgKey {
     let (b, j, c) = (&func.blocks, &func.jump_tables, &func.computed_goto_targets);
     (b.stamp(), j.stamp(), c.stamp())
 }
 
-/// Whether the successor graph `func` holds, if any, is the one its body
-/// gives.
+/// A body's successor graph and dominator tree, each held with the state
+/// of the arrays it was derived from.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HeldCfg {
+    graph: crate::c5::ir::Derived<CfgKey, alloc::sync::Arc<SuccGraph>>,
+    idom: crate::c5::ir::Derived<CfgKey, alloc::sync::Arc<Vec<BlockId>>>,
+}
+
+/// Whether the successor graph and the dominator tree `func` holds, if
+/// any, are the ones its body gives.
 pub(crate) fn check_held_cfg(func: &FunctionSsa) -> Result<(), alloc::string::String> {
-    match func.cfg.held(&cfg_key(func)) {
-        Some(held) if *held != SuccGraph::new(func) => Err(alloc::format!(
+    let key = cfg_key(func);
+    let fresh = SuccGraph::new(func);
+    let graph = func.cfg.graph.held(&key).is_some_and(|g| *g != fresh);
+    let idom = (func.cfg.idom.held(&key)).is_some_and(|d| *d != dominators_of(&fresh));
+    match (graph, idom) {
+        (false, false) => Ok(()),
+        (true, _) => Err(alloc::format!(
             "{}: the held successor graph is not the body's",
             func.name
         )),
-        _ => Ok(()),
+        (_, true) => Err(alloc::format!(
+            "{}: the held dominator tree is not the body's",
+            func.name
+        )),
     }
 }
 
@@ -316,11 +334,11 @@ impl SuccGraph {
     /// list and jump tables.
     pub(crate) fn current(func: &FunctionSsa) -> alloc::sync::Arc<Self> {
         let key = cfg_key(func);
-        if let Some(held) = func.cfg.held(&key) {
+        if let Some(held) = func.cfg.graph.held(&key) {
             return held;
         }
         let graph = alloc::sync::Arc::new(Self::new(func));
-        func.cfg.hold(key, graph.clone());
+        func.cfg.graph.hold(key, graph.clone());
         graph
     }
 
@@ -556,8 +574,16 @@ pub(crate) fn postorder(func: &FunctionSsa) -> Vec<BlockId> {
 /// (Cooper-Harvey-Kennedy iterative dominators, which handle
 /// irreducible control flow from `goto`). `idom[entry] == entry`;
 /// blocks unreachable from the entry get [`NO_BLOCK`].
-pub(crate) fn dominators(func: &FunctionSsa) -> Vec<BlockId> {
-    dominators_of(&SuccGraph::current(func))
+/// Held with the successor graph's key, so a body unchanged since the last
+/// call shares its tree.
+pub(crate) fn dominators(func: &FunctionSsa) -> alloc::sync::Arc<Vec<BlockId>> {
+    let key = cfg_key(func);
+    if let Some(held) = func.cfg.idom.held(&key) {
+        return held;
+    }
+    let idom = alloc::sync::Arc::new(dominators_of(&SuccGraph::current(func)));
+    func.cfg.idom.hold(key, idom.clone());
+    idom
 }
 
 /// [`post_dominators_of`]' entry for a block post-dominated by the exit alone.
@@ -3221,6 +3247,27 @@ mod tests {
         assert_eq!(check_held_cfg(&f), Ok(()));
     }
 
+    /// The dominator tree is held under the successor graph's key: a read
+    /// shares it, and a write to a terminator derives it afresh.
+    #[test]
+    fn the_held_dominator_tree_follows_the_blocks() {
+        let mut f = FunctionSsa {
+            blocks: alloc::vec![
+                empty_block(Terminator::Jmp(1)),
+                empty_block(Terminator::Jmp(2)),
+                empty_block(Terminator::Return(None)),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let first = dominators(&f);
+        assert!(alloc::sync::Arc::ptr_eq(&first, &dominators(&f)));
+        assert_eq!(*first, [0, 0, 1]);
+        f.blocks[0].terminator = Terminator::Jmp(2);
+        assert_eq!(*dominators(&f), [0, NO_BLOCK, 0]);
+        assert_eq!(check_held_cfg(&f), Ok(()));
+    }
+
     /// Give every `LocalAddr` a reader, a store through it at the end of
     /// the last block, so its slot escapes.
     fn with_read_addresses(
@@ -3559,7 +3606,7 @@ mod tests {
         let f = func_with(Vec::new(), blocks);
         let idom = dominators(&f);
         // Every block is dominated directly by the entry.
-        assert_eq!(idom, alloc::vec![0, 0, 0, 0]);
+        assert_eq!(*idom, alloc::vec![0, 0, 0, 0]);
         let df = dominance_frontiers(&f, &idom);
         assert_eq!(df[0], BTreeSet::new());
         assert_eq!(df[1], BTreeSet::from([3]));

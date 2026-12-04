@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use super::early_exit::EarlyExit;
 use super::emit_common::edge_moves;
-use super::mem2reg::{DomOrder, SuccGraph, dominators_of, successors};
+use super::mem2reg::{DomOrder, dominators, successors};
 use super::operands::for_each_operand;
 use super::reg_alloc::Allocation;
 use crate::c5::codegen::passes::layout::JumpChains;
@@ -186,7 +186,7 @@ impl BlockPlan {
         let indirect: Vec<bool> = (0..n as BlockId)
             .map(|b| repeatable_indirect(func, alloc, b))
             .collect();
-        let idom = dominators_of(&SuccGraph::current(func));
+        let idom = dominators(func);
         let dom = DomOrder::build(&idom);
         let closes_loop = |p: usize, h: BlockId| dom.dominates(h, p as BlockId, &idom);
         for p in 0..n {

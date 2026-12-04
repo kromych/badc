@@ -32,7 +32,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use super::super::ssa::mem2reg::{
-    DomOrder, Preds, SuccGraph, dominators_of, postorder, predecessors, successors,
+    DomOrder, Preds, SuccGraph, dominators, postorder, predecessors, successors,
 };
 use crate::c5::ir::{Arm, BlockId, FunctionSsa, Inst, Terminator};
 
@@ -59,7 +59,7 @@ fn run_one(func: &mut FunctionSsa, chains: &mut JumpChains) {
     super::prune_unreachable::run_one(func);
     let rpo = rpo_numbers(func);
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     // A multiple-entry loop has no header to lay its body out from: the
     // function is placed without loop units.
     let loops = if is_irreducible(func, &idom, &rpo) {
@@ -454,7 +454,7 @@ pub(crate) fn loop_depths(func: &FunctionSsa) -> Vec<u32> {
     }
     let rpo = rpo_numbers(func);
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     if is_irreducible(func, &idom, &rpo) {
         return cycle_depths(func, &rpo);
     }
@@ -1032,7 +1032,7 @@ mod tests {
     fn max_backedge_uncond_branches(func: &FunctionSsa) -> usize {
         let rpo = rpo_numbers(func);
         let graph = SuccGraph::current(func);
-        let idom = dominators_of(&graph);
+        let idom = dominators(func);
         let preds = graph.preds();
         let loops = natural_loops(func, &idom, &preds, &rpo);
         let mut worst = 0;

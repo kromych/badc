@@ -10,7 +10,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::super::super::ssa::alias::{Alias, SweepRel};
-use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators, dominators_of};
+use super::super::super::ssa::mem2reg::{DomOrder, Preds, SuccGraph, dominators};
 use super::super::layout::{natural_loops, rpo_numbers};
 use super::super::narrow::is_cmp32;
 use super::Options;
@@ -298,7 +298,7 @@ fn planned_loops(
 ) -> Vec<LoopPlan> {
     let mut out = Vec::new();
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     let preds = graph.preds();
     let dom = DomOrder::build(&idom);
     let rpo = rpo_numbers(func);
@@ -3235,7 +3235,7 @@ impl<'a> Builder<'a> {
 
 struct EmitCtx<'a> {
     pre: BlockId,
-    idom: Vec<BlockId>,
+    idom: alloc::sync::Arc<Vec<BlockId>>,
     dom: DomOrder,
     holder: Vec<BlockId>,
     body_op_set: BTreeSet<ValueId>,

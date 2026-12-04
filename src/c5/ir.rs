@@ -2845,10 +2845,9 @@ pub(crate) struct FunctionSsa {
     pub use_counts: Derived<(u64, u64, bool), Vec<u32>>,
     /// The states at which passes found nothing to change.
     pub settled: crate::c5::codegen::ssa::settled::Settled,
-    /// The successor graph, held with the state of `blocks`, `jump_tables`
-    /// and `computed_goto_targets` it was built at.
-    pub cfg:
-        Derived<(u64, u64, u64), alloc::sync::Arc<crate::c5::codegen::ssa::mem2reg::SuccGraph>>,
+    /// The successor graph and dominator tree, held with the state of
+    /// `blocks`, `jump_tables` and `computed_goto_targets` they were derived at.
+    pub cfg: crate::c5::codegen::ssa::mem2reg::HeldCfg,
     /// Per-Inst extern symbol references: `(inst_idx, sym_idx)`
     /// pairs where `sym_idx` indexes the unit's
     /// [`super::program::Program::symbols`] for an `Inst::Call::target_pc`

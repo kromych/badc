@@ -69,7 +69,7 @@ use super::super::ir::{
     BinOp, BlockId, FpCastKind, FunctionSsa, Inst, LoadKind, NO_VALUE, ValueId,
 };
 use super::alias::{Access, Alias, Effect};
-use super::mem2reg::{Preds, SuccGraph, dominators, dominators_of};
+use super::mem2reg::{Preds, SuccGraph, dominators};
 use super::reg_alloc::{Allocation, Place};
 use super::tape::{At, Insertion, Undo};
 use super::{FixedRegs, Target};
@@ -555,7 +555,7 @@ fn plan_loads(
         return Vec::new();
     }
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
@@ -884,7 +884,7 @@ fn plan_pure(func: &FunctionSsa, weights: &Weights) -> Vec<PureHoist> {
         return Vec::new();
     }
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
     let loops = natural_loops(func, &idom, &preds, &rpo);
@@ -1254,7 +1254,7 @@ fn losing_loads(
 /// The natural loops of `func`.
 fn loop_bodies(func: &FunctionSsa) -> Vec<crate::c5::codegen::passes::layout::NaturalLoop> {
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     let preds = graph.preds();
     let rpo = rpo_numbers(func);
     natural_loops(func, &idom, &preds, &rpo)

@@ -750,7 +750,7 @@ fn run_one(func: &mut FunctionSsa, caps: BankCapacity) {
         return;
     }
     let graph = crate::c5::codegen::ssa::mem2reg::SuccGraph::current(func);
-    let idom = crate::c5::codegen::ssa::mem2reg::dominators_of(&graph);
+    let idom = crate::c5::codegen::ssa::mem2reg::dominators(func);
     let preds = graph.preds();
     let mut children: Vec<Vec<BlockId>> = alloc::vec![Vec::new(); nb];
     for (b, &id) in idom.iter().enumerate().skip(1) {

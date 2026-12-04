@@ -1204,7 +1204,7 @@ fn normalize_loop_entries(
     assumed: &mut Vec<Option<LoadKind>>,
 ) -> Option<Ranges> {
     use crate::c5::codegen::passes::layout::{natural_loops, rpo_numbers};
-    use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators_of};
+    use crate::c5::codegen::ssa::mem2reg::{SuccGraph, dominators};
     use crate::c5::codegen::ssa::tape::{At, Insertion};
     let n = func.insts.len();
     let mut block_of = alloc::vec![BlockId::MAX; n];
@@ -1232,7 +1232,7 @@ fn normalize_loop_entries(
         return None;
     }
     let graph = SuccGraph::current(func);
-    let idom = dominators_of(&graph);
+    let idom = dominators(func);
     let loops = natural_loops(func, &idom, &graph.preds(), &rpo_numbers(func));
     let high = compute_high_observed(func);
     let ranges = Ranges::compute(func, &[]);

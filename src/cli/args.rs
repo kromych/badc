@@ -169,6 +169,30 @@ pub(crate) struct FrontEnd {
     pub(crate) m2_no_stdlib: bool,
     #[cfg(feature = "modula2")]
     pub(crate) m2_no_checks: bool,
+    /// `--c3-no-stdlib`: disable bundled C3 stdlib auto-loading.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_no_stdlib: bool,
+    /// `--c3-stdlib=<dir>`: load an on-disk C3 standard library directory in place of the bundled stdlib.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_stdlib: Option<String>,
+    /// `--c3-lib=<path>`: attach a C3 library directory (`.c3l` with optional `manifest.json`).
+    #[cfg(feature = "c3")]
+    pub(crate) c3_libs: Vec<String>,
+    /// `--c3-project=<path>`: build/run a C3 project described by `project.json`.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_project: Option<String>,
+    /// `--c3-target=<name>`: target entry inside `project.json` to select.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_target: Option<String>,
+    /// `--c3-no-checks`: disable C3 runtime bounds/unwrap checks.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_no_checks: bool,
+    /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_test: bool,
+    /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
+    #[cfg(feature = "c3")]
+    pub(crate) c3_compiler_rt_module: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -1180,6 +1204,8 @@ fn source_language(name: &str) -> Result<Option<SourceKind>, ParseError> {
         "modula2-pim" | "m2-pim" => SourceKind::Modula2 {
             dialect: Some(badc::m2::Dialect::Pim),
         },
+        #[cfg(feature = "c3")]
+        "c3" | "c3i" => SourceKind::C3,
         _ => {
             return Err(ParseError::diag(format!(
                 "badc: error: language `{name}` not recognized"
@@ -1794,6 +1820,69 @@ impl Parser {
             // The MSVC identity: `_MSC_VER` and the rest, `__STDC__` left
             // undefined as cl leaves it.
             "--msvc" => front.msvc = true,
+            #[cfg(feature = "c3")]
+            "--c3-no-stdlib" => front.c3_no_stdlib = true,
+            #[cfg(feature = "c3")]
+            "--c3-stdlib" => {
+                front.c3_stdlib = Some(operand(
+                    iter,
+                    "badc: error: --c3-stdlib requires a directory path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-stdlib=") => {
+                front.c3_stdlib = Some(s["--c3-stdlib=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-lib" => {
+                front.c3_libs.push(operand(
+                    iter,
+                    "badc: error: --c3-lib requires a library path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-lib=") => {
+                front.c3_libs.push(s["--c3-lib=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-project" => {
+                front.c3_project = Some(operand(
+                    iter,
+                    "badc: error: --c3-project requires a directory or project.json path",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-project=") => {
+                front.c3_project = Some(s["--c3-project=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-target" => {
+                front.c3_target = Some(operand(
+                    iter,
+                    "badc: error: --c3-target requires a target name",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--c3-target=") => {
+                front.c3_target = Some(s["--c3-target=".len()..].to_string());
+            }
+            #[cfg(feature = "c3")]
+            "--c3-checks" => front.c3_no_checks = false,
+            #[cfg(feature = "c3")]
+            "--c3-no-checks" => front.c3_no_checks = true,
+            #[cfg(feature = "c3")]
+            "--c3-test" => front.c3_test = true,
+            #[cfg(feature = "c3")]
+            "--compiler-rt-module" => {
+                front.c3_compiler_rt_module = Some(operand(
+                    iter,
+                    "badc: error: --compiler-rt-module requires a module name",
+                )?);
+            }
+            #[cfg(feature = "c3")]
+            s if s.starts_with("--compiler-rt-module=") => {
+                front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
+            }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),

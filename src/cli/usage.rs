@@ -794,4 +794,36 @@ macro_rules! m2_usage {
     };
 }
 
-pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!());
+#[cfg(feature = "c3")]
+macro_rules! c3_usage {
+    () => {
+        "
+
+C3 options (the `c3` feature; `.c3` and `.c3i` inputs are C3 sources):
+  -x c3 | c3i              Take the inputs after it as C3 sources.
+  --c3-no-stdlib           Load no bundled C3 standard library module.
+  --c3-stdlib=<dir>        Load the C3 standard library from <dir> instead
+                           of the bundled modules.
+  --c3-lib=<path>          Attach a `.c3l` library directory (with an
+                           optional `manifest.json`).
+  --c3-project=<path>      Build or run the C3 project a `project.json`
+                           directory or manifest describes.
+  --c3-target=<name>       The target entry of `project.json` to build.
+  --c3-checks              Runtime bounds and unwrap checks (default).
+  --c3-no-checks           No runtime bounds or unwrap checks.
+  --c3-test                Synthesize a `main` that runs every `@test`
+                           function.
+  --compiler-rt-module=<name>
+                           The compiler runtime module, which c3c
+                           restricts (thread locals, initializers)."
+    };
+}
+
+#[cfg(not(feature = "c3"))]
+macro_rules! c3_usage {
+    () => {
+        ""
+    };
+}
+
+pub(crate) const USAGE: &str = concat!(base_usage!(), m2_usage!(), c3_usage!());

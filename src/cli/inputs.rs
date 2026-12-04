@@ -532,6 +532,8 @@ impl Inputs {
                 "c" | "i" | "" | "s" | "S" | "sx" => InputKind::Source,
                 #[cfg(feature = "modula2")]
                 _ if super::m2::is_modula2_path(a) => InputKind::Source,
+                #[cfg(feature = "c3")]
+                "c3" | "c3i" => InputKind::Source,
                 // link.exe takes rc.exe's compiled resources and module-definition
                 // files among the objects.
                 "o" | "obj" | "res" | "def" => InputKind::Object,
@@ -719,6 +721,13 @@ impl Inputs {
         self.target_libc =
             (hosted && !cli.freestanding).then(|| badc::TargetCLibrary::new(cli.target));
     }
+    /// Append a library name (as from a C3 manifest's `linked-libraries`) to be
+    /// resolved on the next [`Self::resolve_libraries`] pass.
+    #[cfg(feature = "c3")]
+    pub(crate) fn push_linked_library(&mut self, name: String) {
+        self.named.push(Named::Lib { name, whole: false });
+    }
+
     /// Fall back to stdin when no positional source was given
     /// and stdin isn't a terminal -- the `cat foo.c | badc`
     /// pipeline.

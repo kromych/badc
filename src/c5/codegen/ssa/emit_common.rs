@@ -2465,8 +2465,6 @@ pub(crate) trait FlagStepTarget {
     fn takes_reg(place: Place) -> bool;
     /// Whether the step's add or subtract encodes `k`.
     fn encodes(k: i64) -> bool;
-    /// Whether the comparison at `v` tests the low words.
-    fn narrow_cmp(alloc: &Allocation, v: ValueId) -> bool;
 }
 
 /// Steps `y = x + k` whose flags answer the branch ending their block: a
@@ -2525,7 +2523,11 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
                 (-1, _) if decrement => T::NO_BORROW,
                 _ => continue,
             };
-            (y, Some(cc), T::narrow_cmp(alloc, cond))
+            (
+                y,
+                Some(cc),
+                crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, cond),
+            )
         } else {
             let keeps = |u: ValueId| {
                 silent(u) || super::reg_alloc::flags_survive(&func.insts[u as usize], T::X86)

@@ -337,7 +337,7 @@ pub(super) fn emit_inst(
         | Inst::LoadIndexed { .. }
         | Inst::StoreIndexed { .. } => emit_memory_inst(cx, inst, v, dst, fcx, binary128_calls),
         Inst::Binop { op, lhs, rhs } => {
-            emit_binop(code, *op, v, dst, *lhs, *rhs, alloc, frame, scratch)
+            emit_binop(code, *op, v, dst, *lhs, *rhs, func, alloc, frame, scratch)
         }
         Inst::MulAdd {
             a,
@@ -1124,9 +1124,6 @@ impl super::ssa::emit_common::FlagStepTarget for A64Steps {
     }
     fn encodes(k: i64) -> bool {
         k.unsigned_abs() < 4096
-    }
-    fn narrow_cmp(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
-        super::arith::narrow_cmp(alloc, v)
     }
 }
 

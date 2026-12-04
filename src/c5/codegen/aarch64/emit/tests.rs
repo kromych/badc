@@ -2375,6 +2375,7 @@ fn emit_forced_modulo(places: [Place; 3]) -> (bool, Vec<u32>) {
         places[0],
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),
@@ -2395,7 +2396,7 @@ fn sdiv_rd(words: &[u32]) -> u32 {
 /// The words `src`'s first division emits, its mark set by the test.
 fn div_words(src: &str, narrow: bool) -> Vec<u32> {
     let target = Target::LinuxAarch64;
-    let (func, mut alloc, v) = func_with(src, target, |i| {
+    let (mut func, alloc, v) = func_with(src, target, |i| {
         matches!(
             i,
             Inst::Binop {
@@ -2407,8 +2408,8 @@ fn div_words(src: &str, narrow: bool) -> Vec<u32> {
     let Inst::Binop { op, lhs, rhs, .. } = func.insts[v as usize] else {
         unreachable!()
     };
-    alloc.div32.resize(v as usize + 1, false);
-    alloc.div32[v as usize] = narrow;
+    func.div32.resize(v as usize + 1, false);
+    func.div32[v as usize] = narrow;
     let frame = compute_frame(&func, &alloc, target.abi(), target, 0);
     let mut code = CodeBuf::default();
     emit_binop(
@@ -2418,6 +2419,7 @@ fn div_words(src: &str, narrow: bool) -> Vec<u32> {
         place_of(&alloc, v),
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),
@@ -2509,6 +2511,7 @@ fn x19_taken_without_its_save_is_refused() {
         Place::Spill(2),
         lhs,
         rhs,
+        &func,
         &alloc,
         frame,
         &ScratchPool::new(),

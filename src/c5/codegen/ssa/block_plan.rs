@@ -371,7 +371,7 @@ impl BlockPlan {
             } => (cond, fall_through, target),
             _ => return None,
         };
-        let c = eval_value(func, cond, &state, &mut BTreeMap::new(), 0, &alloc.cmp32)?;
+        let c = eval_value(func, cond, &state, &mut BTreeMap::new(), 0, &func.cmp32)?;
         let low_word = func
             .low_word_tests
             .get(h as usize)
@@ -670,8 +670,6 @@ mod tests {
             use_counts: alloc::vec![1; n],
             block_weights: Vec::new(),
             last_use: alloc::vec![0; n],
-            cmp32: alloc::vec![false; n],
-            div32: alloc::vec![false; n],
             selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
             folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
                 imm_store: alloc::vec![false; n],
@@ -1204,21 +1202,27 @@ mod tests {
         assert_eq!(decided(&f, &a), None);
     }
 
+    /// Marks comparison `v` as read at 32 bits, as `passes::narrow` does.
+    fn mark_cmp32(f: &mut FunctionSsa, v: usize) {
+        f.cmp32.resize(f.insts.len(), false);
+        f.cmp32[v] = true;
+    }
+
     #[test]
     fn a_decided_test_reads_the_widths_the_emit_issues() {
         let wide = 1i64 << 32;
         let lt = |op| alloc::vec![op_imm(op, 2, 16)];
         // `cmp x` sees 2^32; `cmp w` sees its low word, 0.
-        let (f, mut a) = counted(Inst::Imm(wide), lt(BinOp::Lt));
+        let (mut f, a) = counted(Inst::Imm(wide), lt(BinOp::Lt));
         assert_eq!(decided(&f, &a), Some(3));
-        a.cmp32[3] = true;
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(1));
         // The low word of 2^31 is below 16 signed, not unsigned.
-        let (f, mut a) = counted(Inst::Imm(1 << 31), lt(BinOp::Lt));
-        a.cmp32[3] = true;
+        let (mut f, a) = counted(Inst::Imm(1 << 31), lt(BinOp::Lt));
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(1));
-        let (f, mut a) = counted(Inst::Imm(1 << 31), lt(BinOp::Ult));
-        a.cmp32[3] = true;
+        let (mut f, a) = counted(Inst::Imm(1 << 31), lt(BinOp::Ult));
+        mark_cmp32(&mut f, 3);
         assert_eq!(decided(&f, &a), Some(3));
         // `cbnz x` / `test r64` see 2^32; `cbnz w` / `test r32` see 0.
         let (mut f, a) = counted(Inst::Imm(wide), Vec::new());
@@ -1242,9 +1246,9 @@ mod tests {
         };
         let (f, a) = counted(Inst::Imm(i64::MAX), wraps());
         assert_eq!(decided(&f, &a), Some(1));
-        let (f, mut a) = counted(Inst::Imm(i64::from(i32::MAX)), wraps());
+        let (mut f, a) = counted(Inst::Imm(i64::from(i32::MAX)), wraps());
         assert_eq!(decided(&f, &a), Some(3));
-        a.cmp32[4] = true;
+        mark_cmp32(&mut f, 4);
         assert_eq!(decided(&f, &a), Some(1));
     }
 

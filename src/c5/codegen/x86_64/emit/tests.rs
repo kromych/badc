@@ -991,7 +991,8 @@ mod two_address_tests {
             let frame = compute_frame(&func, &alloc, target.abi(), target);
             let mut code = CodeBuf::default();
             let dst = Place::Spill(dst_at);
-            emit_binop_imm(&mut code, BinOp::Add, v, dst, lhs, 3, &alloc, frame).expect("emit");
+            emit_binop_imm(&mut code, BinOp::Add, v, dst, lhs, 3, &func, &alloc, frame)
+                .expect("emit");
             code.into_bytes()
         };
         let same = emit(0, 0);
@@ -1026,7 +1027,18 @@ mod two_address_tests {
             let frame = compute_frame(&func, &alloc, target.abi(), target);
             let mut code = CodeBuf::default();
             let dst = reg(Reg::RAX);
-            emit_binop(&mut code, BinOp::Sub, v, dst, lhs, rhs, &alloc, frame).expect("emit_binop");
+            emit_binop(
+                &mut code,
+                BinOp::Sub,
+                v,
+                dst,
+                lhs,
+                rhs,
+                &func,
+                &alloc,
+                frame,
+            )
+            .expect("emit_binop");
             code.into_bytes()
         };
         let two = "long f(long a, long b){ return a - b; }";
@@ -1064,8 +1076,18 @@ mod two_address_tests {
         let emit = |alloc: &Allocation, dst: Reg| {
             let frame = compute_frame(&func, alloc, target.abi(), target);
             let mut code = CodeBuf::default();
-            emit_binop(&mut code, BinOp::Shl, v, reg(dst), lhs, rhs, alloc, frame)
-                .expect("emit_binop");
+            emit_binop(
+                &mut code,
+                BinOp::Shl,
+                v,
+                reg(dst),
+                lhs,
+                rhs,
+                &func,
+                alloc,
+                frame,
+            )
+            .expect("emit_binop");
             code.into_bytes()
         };
         // shlx rax, rdi, rsi: the count rides rsi, so nothing stages
@@ -1115,6 +1137,7 @@ mod two_address_tests {
                 reg(Reg::RAX),
                 lhs,
                 rhs,
+                &func,
                 alloc,
                 frame,
             )
@@ -1372,7 +1395,8 @@ mod two_address_tests {
             };
             let frame = compute_frame(func, alloc, target.abi(), target);
             let mut code = CodeBuf::default();
-            emit_binop(&mut code, op, v, reg(dst), lhs, rhs, alloc, frame).expect("emit_binop");
+            emit_binop(&mut code, op, v, reg(dst), lhs, rhs, func, alloc, frame)
+                .expect("emit_binop");
             code.into_bytes()
         };
         let (rax, rdx) = (1u32 << Reg::RAX.0, 1u32 << Reg::RDX.0);

@@ -51,8 +51,8 @@ fn fp_compare_cc(op: BinOp) -> Option<(Cc, FpCmpNanFix)> {
 /// Operand size in bytes for comparison `v`: 4 when the narrowing
 /// analysis proved the answer is decided by the low words
 /// (`passes::narrow`), 8 otherwise.
-fn cmp_width(alloc: &Allocation, v: super::super::ir::ValueId) -> u8 {
-    if crate::c5::codegen::passes::narrow::is_cmp32(&alloc.cmp32, v) {
+fn cmp_width(func: &super::super::ir::FunctionSsa, v: super::super::ir::ValueId) -> u8 {
+    if crate::c5::codegen::passes::narrow::is_cmp32(&func.cmp32, v) {
         4
     } else {
         8
@@ -1030,6 +1030,7 @@ pub(super) fn emit_binop(
     dst: Place,
     lhs: u32,
     rhs: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1077,12 +1078,15 @@ pub(super) fn emit_binop(
         return Ok(());
     }
     if let Place::Spill(rhs_slot) = rhs_place
-        && let Some(done) =
-            emit_binop_spilled_rhs(code, op, v, dst, rd, lhs_place, rhs_slot, alloc, frame)
+        && let Some(done) = emit_binop_spilled_rhs(
+            code, op, v, dst, rd, lhs_place, rhs_slot, func, alloc, frame,
+        )
     {
         return done;
     }
-    emit_int_binop(code, op, v, dst, rd, lhs_place, rhs_place, alloc, frame)
+    emit_int_binop(
+        code, op, v, dst, rd, lhs_place, rhs_place, func, alloc, frame,
+    )
 }
 
 /// Scalar FP arithmetic in xmm: the VEX row, or in place the SSE row where no longer.
@@ -1284,6 +1288,7 @@ fn emit_binop_spilled_rhs(
     rd: Reg,
     lhs_place: Place,
     rhs_slot: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Option<Emit> {
@@ -1300,7 +1305,7 @@ fn emit_binop_spilled_rhs(
         return Some(fail("Binop: lhs not int reg / spill"));
     };
     if let Some(cc) = cmp_cc {
-        emit_rm(code, Mnem::Cmp, cmp_width(alloc, v), rn, rhs_base, rhs_off);
+        emit_rm(code, Mnem::Cmp, cmp_width(func, v), rn, rhs_base, rhs_off);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Some(Ok(()));
         }
@@ -1332,6 +1337,7 @@ fn emit_int_binop(
     rd: Reg,
     lhs_place: Place,
     rhs_place: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1373,7 +1379,7 @@ fn emit_int_binop(
         } else {
             rhs_place
         };
-        return emit_binop_rdx_rax(code, op, v, dst, rd, rn, rhs_place, alloc, frame);
+        return emit_binop_rdx_rax(code, op, v, dst, rd, rn, rhs_place, func, alloc, frame);
     }
     // `OP rd, rm` mutates rd. When rhs already sits in rd, a commutative op
     // takes `OP rd, rn` as it stands; a non-commutative one stages rhs into
@@ -1452,7 +1458,7 @@ fn emit_int_binop(
     } else if let Some(cc) = int_cmp_cc(op) {
         // Write setcc into rd's own low byte rather than cl, so a live SSA
         // value parked in rcx survives.
-        emit_rr(code, Mnem::Cmp, cmp_width(alloc, v), rn, rm);
+        emit_rr(code, Mnem::Cmp, cmp_width(func, v), rn, rm);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Ok(());
         }
@@ -1505,6 +1511,7 @@ fn emit_binop_rdx_rax(
     rd: Reg,
     rn: Reg,
     rhs_place: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1512,7 +1519,7 @@ fn emit_binop_rdx_rax(
     // The high half of the product lands in rdx, as the remainder does.
     let want_rdx = is_mulh || matches!(op, BinOp::Mod | BinOp::Modu);
     let is_unsigned = matches!(op, BinOp::Divu | BinOp::Modu | BinOp::Mulhu);
-    let narrow32 = !is_mulh && crate::c5::codegen::passes::narrow::is_div32(&alloc.div32, v);
+    let narrow32 = !is_mulh && crate::c5::codegen::passes::narrow::is_div32(&func.div32, v);
 
     // rax receives the lhs and the quotient / low half, rdx the high half and
     // the remainder; a register rd overwrites anyway is not saved.
@@ -1790,6 +1797,7 @@ pub(super) fn emit_binop_imm(
     dst: Place,
     lhs: u32,
     rhs_imm: i64,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -1954,9 +1962,9 @@ pub(super) fn emit_binop_imm(
     // `test rn, rn`, whose ZF / SF / CF / OF match. A 32-bit compare reads
     // the immediate's low word alone.
     if let Some(cc) = int_cmp_cc(op)
-        && (imm_fits_i32 || cmp_width(alloc, v) == 4)
+        && (imm_fits_i32 || cmp_width(func, v) == 4)
     {
-        let w = cmp_width(alloc, v);
+        let w = cmp_width(func, v);
         if rhs_imm == 0 {
             super::encode::emit_rr(code, Mnem::Test, w, rn, rn);
         } else {
@@ -2007,7 +2015,7 @@ pub(super) fn emit_binop_imm(
     if let Some(m) = alu_mnem(op) {
         emit_rr(code, m, 8, rd, t);
     } else if let Some(cc) = int_cmp_cc(op) {
-        emit_rr(code, Mnem::Cmp, cmp_width(alloc, v), rn, t);
+        emit_rr(code, Mnem::Cmp, cmp_width(func, v), rn, t);
         if finish_int_cmp(code, v, cc, rd, alloc) {
             return Ok(());
         }
@@ -2036,9 +2044,6 @@ impl super::ssa::emit_common::FlagStepTarget for X86Steps {
     }
     fn encodes(k: i64) -> bool {
         i32::try_from(k).is_ok() && k != i64::from(i32::MIN)
-    }
-    fn narrow_cmp(alloc: &Allocation, v: super::super::ir::ValueId) -> bool {
-        cmp_width(alloc, v) == 4
     }
 }
 

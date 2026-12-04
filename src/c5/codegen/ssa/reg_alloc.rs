@@ -165,13 +165,6 @@ pub(crate) struct Allocation {
     pub high_clear: core::cell::OnceCell<Vec<bool>>,
     /// The wide merges' positions, filled by [`Allocation::incoming_at`].
     pub merge_at: core::cell::OnceCell<super::mem2reg::MergeIndex>,
-    /// Per-value comparison operand width (see
-    /// `passes::narrow`). True marks an integer comparison the emit
-    /// issues in the 32-bit register form. Empty or out-of-range
-    /// entries default to the 64-bit form.
-    pub cmp32: Vec<bool>,
-    /// `FunctionSsa::div32`.
-    pub div32: Vec<bool>,
     /// Per value: its vector width ([`wide_values`]).
     pub wide: Vec<VecWidth>,
     /// Registers an `Inst::InlineAsm` statement must preserve around its
@@ -2314,8 +2307,6 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             emit_only: core::cell::OnceCell::new(),
             high_clear: Vec::new().into(),
             merge_at: Default::default(),
-            cmp32: Vec::new(),
-            div32: Vec::new(),
             wide: Vec::new(),
             asm_preserve: (u32::MAX, u32::MAX),
             call_saves: Vec::new(),
@@ -3062,8 +3053,6 @@ impl RoundInput<'_> {
             emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
             merge_at: core::cell::OnceCell::new(),
-            cmp32: func.cmp32.to_vec(),
-            div32: func.div32.to_vec(),
             wide,
             asm_preserve,
             call_saves: saves_at,

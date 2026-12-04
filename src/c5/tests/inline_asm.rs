@@ -1730,6 +1730,92 @@ fn asm_emit(
     emit_native_with_options(&program, target, opts).map_err(|e| e.to_string())
 }
 
+/// The COFF form of `.section` on a PE target: the flag letters name the
+/// section's characteristics, `discard` makes a COMDAT section keyed by its
+/// symbol, and `associative` keeps a section with that symbol's, so both
+/// join the symbol's `GRP_COMDAT` group. A selection that checks the
+/// duplicates, which a group cannot carry, and the COFF form on an ELF
+/// target are refused.
+#[cfg(feature = "native-emit")]
+#[test]
+fn the_coff_section_form_names_flags_and_comdat_groups() {
+    use crate::c5::linker::object::{Elf64Ehdr, Elf64Shdr, read_struct};
+    use crate::c5::object::elf_abi::{
+        SHF_ALLOC, SHF_EXECINSTR, SHF_GROUP, SHF_WRITE, SHT_GROUP, SHT_NOBITS,
+    };
+    use crate::{CompileOptions, NativeOptions, OutputKind, Target, emit_native_with_options};
+    let emit = |src: &str, target: Target| -> Result<Vec<u8>, String> {
+        let copts = CompileOptions::default().with_no_entry_point(true);
+        let program = crate::Compiler::assemble(src, target, copts).map_err(|e| e.to_string())?;
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            ..Default::default()
+        };
+        emit_native_with_options(&program, target, opts).map_err(|e| e.to_string())
+    };
+    let src = ".section .text$f,\"xr\",discard,f\n.globl f\nf:\nret\n\
+               .section .CRT$XCU,\"dr\",associative,f\n.p2align 3\n.quad f\n\
+               .section .data$w,\"dw\"\n.long 1\n\
+               .section .bss$z,\"b\"\n.zero 8\n\
+               .section .drectve,\"yn\"\n.ascii \" /DEFAULTLIB:x\"\n";
+    let o = emit(src, Target::WindowsX64).expect("emit");
+    let ehdr: Elf64Ehdr = read_struct(&o, 0).unwrap();
+    let shdrs: Vec<Elf64Shdr> = (0..ehdr.e_shnum as usize)
+        .map(|i| read_struct(&o, ehdr.e_shoff as usize + i * 64).unwrap())
+        .collect();
+    let shstr = shdrs[ehdr.e_shstrndx as usize].sh_offset as usize;
+    let name = |s: &Elf64Shdr| {
+        let at = shstr + s.sh_name as usize;
+        let end = at + o[at..].iter().position(|&b| b == 0).unwrap();
+        String::from(core::str::from_utf8(&o[at..end]).unwrap())
+    };
+    let section = |want: &str| shdrs.iter().find(|s| name(s) == want).expect(want);
+    let attrs = |want: &str| {
+        let s = section(want);
+        (
+            s.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_GROUP),
+            s.sh_type == SHT_NOBITS,
+        )
+    };
+    assert_eq!(
+        attrs(".text$f"),
+        (SHF_ALLOC | SHF_EXECINSTR | SHF_GROUP, false)
+    );
+    assert_eq!(attrs(".CRT$XCU"), (SHF_ALLOC | SHF_GROUP, false));
+    assert_eq!(attrs(".data$w"), (SHF_ALLOC | SHF_WRITE, false));
+    assert_eq!(attrs(".bss$z"), (SHF_ALLOC | SHF_WRITE, true));
+    assert_eq!(attrs(".drectve"), (0, false));
+    let groups: Vec<&Elf64Shdr> = shdrs.iter().filter(|s| s.sh_type == SHT_GROUP).collect();
+    assert_eq!(groups.len(), 1);
+    let words: Vec<u32> = (o[groups[0].sh_offset as usize..][..groups[0].sh_size as usize]
+        .chunks(4))
+    .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+    .collect();
+    let members: Vec<String> = words[1..]
+        .iter()
+        .map(|&m| name(&shdrs[m as usize]))
+        .collect();
+    assert_eq!(
+        (words[0], members),
+        (
+            1,
+            vec![".text$f".into(), ".CRT$XCU".into(), ".rela.CRT$XCU".into()]
+        )
+    );
+    let err = emit(
+        ".section .text$g,\"xr\",one_only,g\ng:\nret\n",
+        Target::WindowsX64,
+    )
+    .expect_err("one_only");
+    assert!(err.contains("COMDAT selection `one_only`"), "{err}");
+    let err = emit(
+        ".section .text$g,\"ax\",discard,g\ng:\nret\n",
+        Target::LinuxX64,
+    )
+    .expect_err("ELF target");
+    assert!(err.contains("COMDAT selection `discard`"), "{err}");
+}
+
 /// An assembled `G` section joins the group its argument names (System V
 /// gABI, "Section Groups"): one `SHT_GROUP` section per group ahead of its
 /// members, linked to `.symtab`, `GRP_COMDAT` under `comdat`; each member

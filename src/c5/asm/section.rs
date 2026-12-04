@@ -390,11 +390,60 @@ pub(crate) struct AsmSectionBlock {
 }
 
 /// A `G` section's group: its signature name, and whether the `comdat`
-/// linkage makes it a `GRP_COMDAT` group.
+/// linkage makes it a `GRP_COMDAT` group. `selection` is the COFF COMDAT
+/// selection the COFF form of the directive names, `None` for the ELF form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AsmSectionGroup {
     pub name: alloc::string::String,
     pub comdat: bool,
+    pub selection: Option<ComdatSelection>,
+}
+
+/// A COFF COMDAT selection (PE/COFF, "COMDAT Sections"), as the COFF form
+/// `.section NAME, "FLAGS", SELECTION, SYMBOL` spells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComdatSelection {
+    /// `IMAGE_COMDAT_SELECT_NODUPLICATES`.
+    OneOnly,
+    /// `IMAGE_COMDAT_SELECT_ANY`.
+    Discard,
+    /// `IMAGE_COMDAT_SELECT_SAME_SIZE`.
+    SameSize,
+    /// `IMAGE_COMDAT_SELECT_EXACT_MATCH`.
+    SameContents,
+    /// `IMAGE_COMDAT_SELECT_ASSOCIATIVE`: kept with the section of `SYMBOL`.
+    Associative,
+    /// `IMAGE_COMDAT_SELECT_LARGEST`.
+    Largest,
+    /// `IMAGE_COMDAT_SELECT_NEWEST`.
+    Newest,
+}
+
+impl ComdatSelection {
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::OneOnly => "one_only",
+            Self::Discard => "discard",
+            Self::SameSize => "same_size",
+            Self::SameContents => "same_contents",
+            Self::Associative => "associative",
+            Self::Largest => "largest",
+            Self::Newest => "newest",
+        }
+    }
+
+    pub(crate) fn from_keyword(word: &str) -> Option<Self> {
+        Some(match word {
+            "one_only" => Self::OneOnly,
+            "discard" => Self::Discard,
+            "same_size" => Self::SameSize,
+            "same_contents" => Self::SameContents,
+            "associative" => Self::Associative,
+            "largest" => Self::Largest,
+            "newest" => Self::Newest,
+            _ => return None,
+        })
+    }
 }
 
 impl AsmSectionBlock {

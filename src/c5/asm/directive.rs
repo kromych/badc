@@ -919,10 +919,27 @@ fn parse_section_directive(
                 group = Some(AsmSectionGroup {
                     name: alloc::string::String::from(g),
                     comdat,
+                    selection: None,
                 });
             }
             _ => flags.retain(|c| c != 'G'),
         }
+    }
+    // The COFF form names a COMDAT selection and the symbol whose section
+    // decides it; the section joins that symbol's group.
+    if group.is_none()
+        && let Some(selection) = parts.peek().and_then(|p| ComdatSelection::from_keyword(p))
+    {
+        parts.next();
+        let symbol = parts
+            .next()
+            .map(|s| unquote(s).unwrap_or(s))
+            .unwrap_or(name);
+        group = Some(AsmSectionGroup {
+            name: alloc::string::String::from(symbol),
+            comdat: true,
+            selection: Some(selection),
+        });
     }
     if let Some(p) = parts.next() {
         return Err(bad(p));

@@ -146,6 +146,48 @@ fn relocated_data_offsets(
     out
 }
 
+/// The `SHF_*` flags an assembled section's flag letters ask for, and
+/// whether they ask for uninitialized storage. ELF reads each letter as one
+/// flag. A PE target reads the COFF letters as the characteristics they
+/// name (PE/COFF, "Section Flags"): `x` code, `d` initialized data, `b`
+/// uninitialized data, `r` read-only, `w` writable, `n` and `e` not loaded,
+/// and `y` not readable, which only a section not loaded can be. Such a
+/// section is allocated unless not loaded, and writable when `w` says so
+/// or when it holds data `r` does not make read-only.
+fn asm_section_flags(name: &str, letters: &str, pe: bool) -> Result<(u64, bool), C5Error> {
+    let has = |c: char| letters.contains(c);
+    let mut flags: u64 = 0;
+    for c in letters.chars() {
+        flags |= match c {
+            'a' => SHF_ALLOC,
+            'w' => SHF_WRITE,
+            'x' => SHF_EXECINSTR,
+            'M' => SHF_MERGE,
+            'S' => SHF_STRINGS,
+            'o' => SHF_LINK_ORDER,
+            'G' => SHF_GROUP,
+            'T' => SHF_TLS,
+            'd' | 'b' | 'r' | 'n' | 'e' if pe => 0,
+            'y' if pe && (has('n') || has('e')) => 0,
+            _ => return Err(asm_section_err(name, &alloc::format!("section flag `{c}`"))),
+        };
+    }
+    let nobits = pe && has('b');
+    if pe {
+        let loaded = !has('n') && !has('e');
+        if loaded && "xdbrw".chars().any(has) {
+            flags |= SHF_ALLOC;
+        }
+        if !loaded {
+            flags &= !SHF_ALLOC;
+        }
+        if (has('d') || has('b')) && !has('r') {
+            flags |= SHF_WRITE;
+        }
+    }
+    Ok((flags, nobits))
+}
+
 /// Diagnostic for an assembler `.section` / `.pushsection` argument the
 /// relocatable writer cannot reproduce faithfully.
 fn asm_section_err(name: &str, what: &str) -> C5Error {
@@ -1593,28 +1635,21 @@ impl<'a> RelocWriter<'a> {
 
     /// Inline-asm `.pushsection` payloads join the same table.
     fn place_asm_sections(&mut self) -> Result<(), C5Error> {
+        let pe = self.target.binary_format() == crate::c5::codegen::BinaryFormat::Pe;
         for s in self.asm_sections {
-            let mut flags: u64 = 0;
-            for c in s.flags.bytes() {
-                match c {
-                    b'a' => flags |= SHF_ALLOC,
-                    b'w' => flags |= SHF_WRITE,
-                    b'x' => flags |= SHF_EXECINSTR,
-                    b'M' => flags |= SHF_MERGE,
-                    b'S' => flags |= SHF_STRINGS,
-                    b'o' => flags |= SHF_LINK_ORDER,
-                    b'G' => flags |= SHF_GROUP,
-                    b'T' => flags |= SHF_TLS,
-                    _ => {
-                        return Err(asm_section_err(
-                            &s.name,
-                            &alloc::format!("section flag `{}`", c as char),
-                        ));
-                    }
+            let (mut flags, nobits) = asm_section_flags(&s.name, &s.flags, pe)?;
+            if let Some(selection) = s.group.as_ref().and_then(|g| g.selection) {
+                use crate::c5::asm::ComdatSelection::{Associative, Discard};
+                // An ELF group keeps one member of a signature and drops the
+                // rest; a selection that checks the duplicates has no form in it.
+                if !pe || !matches!(selection, Discard | Associative) {
+                    let what = alloc::format!("the COMDAT selection `{}`", selection.keyword());
+                    return Err(asm_section_err(&s.name, &what));
                 }
+                flags |= SHF_GROUP;
             }
             let sh_type = match s.sh_type.as_deref() {
-                None if is_bss_family(&s.name) => SHT_NOBITS,
+                None if nobits || is_bss_family(&s.name) => SHT_NOBITS,
                 None | Some("progbits") => SHT_PROGBITS,
                 Some("nobits") => SHT_NOBITS,
                 Some("note") => SHT_NOTE,

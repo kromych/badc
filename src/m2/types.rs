@@ -1,0 +1,727 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::span::Span;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct M2TypeId(pub u32);
+
+impl M2TypeId {
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntWidth {
+    I8,
+    I16,
+    I32,
+    I64,
+}
+
+impl IntWidth {
+    pub const fn bytes(self) -> u64 {
+        match self {
+            IntWidth::I8 => 1,
+            IntWidth::I16 => 2,
+            IntWidth::I32 => 4,
+            IntWidth::I64 => 8,
+        }
+    }
+
+    pub const fn bits(self) -> u32 {
+        (self.bytes() * 8) as u32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RealWidth {
+    F32,
+    F64,
+}
+
+impl RealWidth {
+    pub const fn bytes(self) -> u64 {
+        match self {
+            RealWidth::F32 => 4,
+            RealWidth::F64 => 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordField {
+    pub name: String,
+    pub ty: M2TypeId,
+    pub offset: u64,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamSig {
+    pub is_var: bool,
+    pub allow_nil: bool,
+    pub ty: M2TypeId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcSig {
+    pub params: Vec<ParamSig>,
+    pub return_type: Option<M2TypeId>,
+}
+
+#[derive(Debug, Clone)]
+pub enum M2TypeKind {
+    Error,
+    Void,
+    Nil,
+    IntLit,
+    RealLit,
+    ComplexLit,
+    StringLit {
+        len: u64,
+    },
+    Boolean,
+    Char,
+    Int {
+        width: IntWidth,
+        signed: bool,
+    },
+    Real(RealWidth),
+    Complex(RealWidth),
+    Address,
+    Word,
+    Byte,
+    Enum {
+        variants: Vec<String>,
+        width: IntWidth,
+    },
+    Subrange {
+        base: M2TypeId,
+        low: i128,
+        high: i128,
+    },
+    Array {
+        index: M2TypeId,
+        low: i128,
+        len: u64,
+        elem: M2TypeId,
+        elem_stride: u64,
+    },
+    OpenArray {
+        dims: u32,
+        elem: M2TypeId,
+    },
+    Record {
+        fields: Vec<RecordField>,
+    },
+    Set {
+        base: M2TypeId,
+        low: i128,
+        high: i128,
+        packed: bool,
+        width: IntWidth,
+        words: u32,
+    },
+    Pointer {
+        target: M2TypeId,
+    },
+    Procedure(ProcSig),
+    Opaque {
+        module: String,
+        name: String,
+        concrete: Option<M2TypeId>,
+    },
+    Alias(M2TypeId),
+    ForwardPlaceholder,
+}
+
+#[derive(Debug, Clone)]
+pub struct M2Type {
+    pub kind: M2TypeKind,
+    pub size: u64,
+    pub align: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeTable {
+    types: Vec<M2Type>,
+    pub ty_error: M2TypeId,
+    pub ty_void: M2TypeId,
+    pub ty_nil: M2TypeId,
+    pub ty_int_lit: M2TypeId,
+    pub ty_real_lit: M2TypeId,
+    pub ty_complex_lit: M2TypeId,
+    pub ty_boolean: M2TypeId,
+    pub ty_bool16: M2TypeId,
+    pub ty_bool32: M2TypeId,
+    pub ty_char: M2TypeId,
+    pub ty_shortint: M2TypeId,
+    pub ty_int16: M2TypeId,
+    pub ty_integer: M2TypeId,
+    pub ty_longint: M2TypeId,
+    pub ty_shortcard: M2TypeId,
+    pub ty_card16: M2TypeId,
+    pub ty_cardinal: M2TypeId,
+    pub ty_longcard: M2TypeId,
+    pub ty_real: M2TypeId,
+    pub ty_longreal: M2TypeId,
+    pub ty_complex: M2TypeId,
+    pub ty_longcomplex: M2TypeId,
+    pub ty_bitset: M2TypeId,
+    pub ty_proc: M2TypeId,
+    pub ty_address: M2TypeId,
+    pub ty_word: M2TypeId,
+    pub ty_word32: M2TypeId,
+    pub ty_byte: M2TypeId,
+}
+
+impl Default for TypeTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeTable {
+    pub fn new() -> Self {
+        let mut types = Vec::new();
+        let mut push = |kind: M2TypeKind, size: u64, align: u64| -> M2TypeId {
+            let id = M2TypeId(types.len() as u32);
+            types.push(M2Type { kind, size, align });
+            id
+        };
+        let ty_error = push(M2TypeKind::Error, 0, 1);
+        let ty_void = push(M2TypeKind::Void, 0, 1);
+        let ty_nil = push(M2TypeKind::Nil, 8, 8);
+        let ty_int_lit = push(M2TypeKind::IntLit, 8, 8);
+        let ty_real_lit = push(M2TypeKind::RealLit, 8, 8);
+        let ty_boolean = push(M2TypeKind::Boolean, 1, 1);
+        let ty_bool16 = push(M2TypeKind::Boolean, 2, 2);
+        let ty_bool32 = push(M2TypeKind::Boolean, 4, 4);
+        let ty_char = push(M2TypeKind::Char, 1, 1);
+        let ty_shortint = push(
+            M2TypeKind::Int {
+                width: IntWidth::I8,
+                signed: true,
+            },
+            1,
+            1,
+        );
+        let ty_int16 = push(
+            M2TypeKind::Int {
+                width: IntWidth::I16,
+                signed: true,
+            },
+            2,
+            2,
+        );
+        let ty_integer = push(
+            M2TypeKind::Int {
+                width: IntWidth::I32,
+                signed: true,
+            },
+            4,
+            4,
+        );
+        let ty_longint = push(
+            M2TypeKind::Int {
+                width: IntWidth::I64,
+                signed: true,
+            },
+            8,
+            8,
+        );
+        let ty_shortcard = push(
+            M2TypeKind::Int {
+                width: IntWidth::I8,
+                signed: false,
+            },
+            1,
+            1,
+        );
+        let ty_card16 = push(
+            M2TypeKind::Int {
+                width: IntWidth::I16,
+                signed: false,
+            },
+            2,
+            2,
+        );
+        let ty_cardinal = push(
+            M2TypeKind::Int {
+                width: IntWidth::I32,
+                signed: false,
+            },
+            4,
+            4,
+        );
+        let ty_longcard = push(
+            M2TypeKind::Int {
+                width: IntWidth::I64,
+                signed: false,
+            },
+            8,
+            8,
+        );
+        let ty_real = push(M2TypeKind::Real(RealWidth::F32), 4, 4);
+        let ty_longreal = push(M2TypeKind::Real(RealWidth::F64), 8, 8);
+        let ty_complex = push(M2TypeKind::Complex(RealWidth::F32), 8, 4);
+        let ty_longcomplex = push(M2TypeKind::Complex(RealWidth::F64), 16, 8);
+        let ty_complex_lit = push(M2TypeKind::ComplexLit, 16, 8);
+        let bitset_range = push(
+            M2TypeKind::Subrange {
+                base: ty_cardinal,
+                low: 0,
+                high: 63,
+            },
+            4,
+            4,
+        );
+        let ty_bitset = push(
+            M2TypeKind::Set {
+                base: bitset_range,
+                low: 0,
+                high: 63,
+                packed: false,
+                width: IntWidth::I64,
+                words: 1,
+            },
+            8,
+            8,
+        );
+        let ty_proc = push(
+            M2TypeKind::Procedure(ProcSig {
+                params: Vec::new(),
+                return_type: None,
+            }),
+            8,
+            8,
+        );
+        let ty_address = push(M2TypeKind::Address, 8, 8);
+        let ty_word = push(M2TypeKind::Word, 8, 8);
+        let ty_word32 = push(
+            M2TypeKind::Int {
+                width: IntWidth::I32,
+                signed: false,
+            },
+            4,
+            4,
+        );
+        let ty_byte = push(M2TypeKind::Byte, 1, 1);
+
+        Self {
+            types,
+            ty_error,
+            ty_void,
+            ty_nil,
+            ty_int_lit,
+            ty_real_lit,
+            ty_complex_lit,
+            ty_boolean,
+            ty_bool16,
+            ty_bool32,
+            ty_char,
+            ty_shortint,
+            ty_int16,
+            ty_integer,
+            ty_longint,
+            ty_shortcard,
+            ty_card16,
+            ty_cardinal,
+            ty_longcard,
+            ty_real,
+            ty_longreal,
+            ty_complex,
+            ty_longcomplex,
+            ty_bitset,
+            ty_proc,
+            ty_address,
+            ty_word,
+            ty_word32,
+            ty_byte,
+        }
+    }
+
+    pub fn add(&mut self, kind: M2TypeKind, size: u64, align: u64) -> M2TypeId {
+        let id = M2TypeId(self.types.len() as u32);
+        self.types.push(M2Type { kind, size, align });
+        id
+    }
+
+    pub fn get(&self, id: M2TypeId) -> &M2Type {
+        &self.types[id.index()]
+    }
+
+    pub fn get_mut(&mut self, id: M2TypeId) -> &mut M2Type {
+        &mut self.types[id.index()]
+    }
+
+    pub fn add_string_lit(&mut self, len: u64) -> M2TypeId {
+        self.add(M2TypeKind::StringLit { len }, len, 1)
+    }
+
+    pub fn resolve_opaque(&self, id: M2TypeId) -> M2TypeId {
+        let mut cur = id;
+        for _ in 0..self.types.len() {
+            match self.get(cur).kind {
+                M2TypeKind::Opaque {
+                    concrete: Some(inner),
+                    ..
+                }
+                | M2TypeKind::Alias(inner) => {
+                    cur = inner;
+                }
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    pub fn base_type(&self, id: M2TypeId) -> M2TypeId {
+        let mut cur = self.resolve_opaque(id);
+        for _ in 0..self.types.len() {
+            if let M2TypeKind::Subrange { base, .. } = self.get(cur).kind {
+                cur = self.resolve_opaque(base);
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    pub fn is_integer(&self, id: M2TypeId) -> bool {
+        let base = self.base_type(id);
+        matches!(
+            self.get(base).kind,
+            M2TypeKind::Int { .. } | M2TypeKind::IntLit
+        )
+    }
+
+    pub fn is_signed_int(&self, id: M2TypeId) -> bool {
+        let base = self.base_type(id);
+        matches!(
+            self.get(base).kind,
+            M2TypeKind::Int { signed: true, .. } | M2TypeKind::IntLit
+        )
+    }
+
+    pub fn is_real(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Real(_) | M2TypeKind::RealLit
+        )
+    }
+
+    pub fn is_boolean(&self, id: M2TypeId) -> bool {
+        matches!(self.get(self.base_type(id)).kind, M2TypeKind::Boolean)
+    }
+
+    pub fn is_ordinal(&self, id: M2TypeId) -> bool {
+        let base = self.base_type(id);
+        matches!(
+            self.get(base).kind,
+            M2TypeKind::Boolean
+                | M2TypeKind::Char
+                | M2TypeKind::Int { .. }
+                | M2TypeKind::IntLit
+                | M2TypeKind::Enum { .. }
+        )
+    }
+
+    pub fn is_set(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Set { .. }
+        )
+    }
+
+    pub fn is_pointer(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Pointer { .. }
+                | M2TypeKind::Address
+                | M2TypeKind::Nil
+                | M2TypeKind::Opaque { .. }
+        )
+    }
+
+    pub fn is_complex(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Complex(_) | M2TypeKind::ComplexLit
+        )
+    }
+
+    pub fn complex_width(&self, id: M2TypeId) -> Option<RealWidth> {
+        match self.get(self.resolve_opaque(id)).kind {
+            M2TypeKind::Complex(w) => Some(w),
+            M2TypeKind::ComplexLit => Some(RealWidth::F64),
+            _ => None,
+        }
+    }
+
+    pub fn set_info(&self, id: M2TypeId) -> Option<(i128, i128, u32)> {
+        match self.get(self.resolve_opaque(id)).kind {
+            M2TypeKind::Set {
+                low, high, words, ..
+            } => Some((low, high, words)),
+            _ => None,
+        }
+    }
+
+    pub fn is_wide_set(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Set { words, .. } if words > 1
+        )
+    }
+
+    pub fn is_structured(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Array { .. } | M2TypeKind::Record { .. }
+        )
+    }
+
+    pub fn is_aggregate(&self, id: M2TypeId) -> bool {
+        matches!(
+            self.get(self.resolve_opaque(id)).kind,
+            M2TypeKind::Array { .. }
+                | M2TypeKind::Record { .. }
+                | M2TypeKind::Complex(_)
+                | M2TypeKind::ComplexLit
+                | M2TypeKind::Set { words: 2.., .. }
+        )
+    }
+
+    pub fn ordinal_bounds(&self, id: M2TypeId) -> Option<(i128, i128)> {
+        match &self.get(self.resolve_opaque(id)).kind {
+            M2TypeKind::Boolean => Some((0, 1)),
+            M2TypeKind::Char => Some((0, 255)),
+            M2TypeKind::Int { width, signed } => Some(match (width, signed) {
+                (IntWidth::I8, true) => (i8::MIN as i128, i8::MAX as i128),
+                (IntWidth::I8, false) => (0, u8::MAX as i128),
+                (IntWidth::I16, true) => (i16::MIN as i128, i16::MAX as i128),
+                (IntWidth::I16, false) => (0, u16::MAX as i128),
+                (IntWidth::I32, true) => (i32::MIN as i128, i32::MAX as i128),
+                (IntWidth::I32, false) => (0, u32::MAX as i128),
+                (IntWidth::I64, true) => (i64::MIN as i128, i64::MAX as i128),
+                (IntWidth::I64, false) => (0, u64::MAX as i128),
+            }),
+            M2TypeKind::Enum { variants, .. } => {
+                if variants.is_empty() {
+                    None
+                } else {
+                    Some((0, (variants.len() - 1) as i128))
+                }
+            }
+            M2TypeKind::Subrange { low, high, .. } => Some((*low, *high)),
+            _ => None,
+        }
+    }
+
+    pub fn same_type(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let mut seen = alloc::collections::BTreeSet::new();
+        self.same_type_rec(a, b, &mut seen)
+    }
+
+    fn same_type_rec(
+        &self,
+        a: M2TypeId,
+        b: M2TypeId,
+        seen: &mut alloc::collections::BTreeSet<(M2TypeId, M2TypeId)>,
+    ) -> bool {
+        let a = self.resolve_opaque(a);
+        let b = self.resolve_opaque(b);
+        if a == b {
+            return true;
+        }
+        if !seen.insert((a, b)) {
+            return true;
+        }
+        match (&self.get(a).kind, &self.get(b).kind) {
+            (M2TypeKind::Procedure(pa), M2TypeKind::Procedure(pb)) => {
+                pa.params.len() == pb.params.len()
+                    && pa.params.iter().zip(&pb.params).all(|(x, y)| {
+                        x.is_var == y.is_var && self.same_formal_type_rec(x.ty, y.ty, seen)
+                    })
+                    && match (pa.return_type, pb.return_type) {
+                        (Some(ra), Some(rb)) => self.same_type_rec(ra, rb, seen),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            (M2TypeKind::Pointer { target: ta }, M2TypeKind::Pointer { target: tb }) => {
+                self.same_type_rec(*ta, *tb, seen)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn same_formal_type(&self, a: M2TypeId, b: M2TypeId) -> bool {
+        let mut seen = alloc::collections::BTreeSet::new();
+        self.same_formal_type_rec(a, b, &mut seen)
+    }
+
+    fn same_formal_type_rec(
+        &self,
+        a: M2TypeId,
+        b: M2TypeId,
+        seen: &mut alloc::collections::BTreeSet<(M2TypeId, M2TypeId)>,
+    ) -> bool {
+        match (&self.get(a).kind, &self.get(b).kind) {
+            (
+                M2TypeKind::OpenArray { dims: da, elem: ea },
+                M2TypeKind::OpenArray { dims: db, elem: eb },
+            ) => da == db && self.same_type_rec(*ea, *eb, seen),
+            _ => self.same_type_rec(a, b, seen),
+        }
+    }
+
+    pub fn is_assignable(&self, dst: M2TypeId, src: M2TypeId) -> bool {
+        let dst = self.resolve_opaque(dst);
+        let src = self.resolve_opaque(src);
+        if dst == self.ty_error || src == self.ty_error {
+            return true;
+        }
+        if self.same_type(dst, src) {
+            return true;
+        }
+        let dst_base = self.base_type(dst);
+        let src_base = self.base_type(src);
+        if self.same_type(dst_base, src_base) {
+            return true;
+        }
+        match (&self.get(dst_base).kind, &self.get(src_base).kind) {
+            (M2TypeKind::Boolean, M2TypeKind::Boolean) => true,
+            (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => true,
+            (M2TypeKind::Int { .. }, M2TypeKind::Int { .. }) => true,
+            (M2TypeKind::Real(_), M2TypeKind::RealLit) => true,
+            (M2TypeKind::Real(_), M2TypeKind::Real(_)) => true,
+            (M2TypeKind::Complex(_), M2TypeKind::ComplexLit) => true,
+            (M2TypeKind::Char, M2TypeKind::StringLit { len: 0 | 1 }) => true,
+            (M2TypeKind::Pointer { target }, M2TypeKind::StringLit { .. })
+                if self.base_type(*target) == self.ty_char =>
+            {
+                true
+            }
+            (
+                M2TypeKind::Array {
+                    low: la,
+                    len: na,
+                    elem: ea,
+                    ..
+                },
+                M2TypeKind::Array {
+                    low: lb,
+                    len: nb,
+                    elem: eb,
+                    ..
+                },
+            ) if la == lb && na == nb && self.same_type(*ea, *eb) => true,
+            (M2TypeKind::Array { len, elem, .. }, M2TypeKind::Char)
+                if self.base_type(*elem) == self.ty_char && *len >= 1 =>
+            {
+                true
+            }
+            (M2TypeKind::Array { len, elem, .. }, M2TypeKind::StringLit { len: slen })
+                if self.base_type(*elem) == self.ty_char && *slen <= *len =>
+            {
+                true
+            }
+            (
+                M2TypeKind::Pointer { .. }
+                | M2TypeKind::Procedure(_)
+                | M2TypeKind::Address
+                | M2TypeKind::Opaque { .. },
+                M2TypeKind::Nil,
+            ) => true,
+            (M2TypeKind::Address, M2TypeKind::Pointer { .. })
+            | (M2TypeKind::Pointer { .. }, M2TypeKind::Address) => true,
+            (M2TypeKind::Word, _)
+                if src_base != self.ty_void
+                    && self.get(src).size > 0
+                    && self.get(src).size <= 8 =>
+            {
+                true
+            }
+            (_, M2TypeKind::Word)
+                if dst_base != self.ty_void
+                    && self.get(dst).size > 0
+                    && self.get(dst).size <= 8 =>
+            {
+                true
+            }
+            (M2TypeKind::Byte, _) if self.get(src).size == 1 => true,
+            (_, M2TypeKind::Byte) if self.get(dst).size == 1 => true,
+            _ => false,
+        }
+    }
+
+    pub fn common_numeric(&self, a: M2TypeId, b: M2TypeId) -> Option<M2TypeId> {
+        let a = self.base_type(a);
+        let b = self.base_type(b);
+        if a == self.ty_error || b == self.ty_error {
+            return Some(self.ty_error);
+        }
+        if a == b && (self.is_integer(a) || self.is_real(a)) {
+            return Some(a);
+        }
+        match (&self.get(a).kind, &self.get(b).kind) {
+            (M2TypeKind::IntLit, M2TypeKind::Int { .. }) => Some(b),
+            (M2TypeKind::Int { .. }, M2TypeKind::IntLit) => Some(a),
+            (M2TypeKind::RealLit, M2TypeKind::Real(_)) => Some(b),
+            (M2TypeKind::Real(_), M2TypeKind::RealLit) => Some(a),
+            (M2TypeKind::Address, M2TypeKind::Int { .. } | M2TypeKind::IntLit) => Some(a),
+            (M2TypeKind::Int { .. } | M2TypeKind::IntLit, M2TypeKind::Address) => Some(b),
+            (M2TypeKind::Address, M2TypeKind::Address) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn materialize_lit(&self, id: M2TypeId) -> M2TypeId {
+        match self.get(id).kind {
+            M2TypeKind::IntLit => self.ty_integer,
+            M2TypeKind::RealLit => self.ty_longreal,
+            M2TypeKind::ComplexLit => self.ty_longcomplex,
+            _ => id,
+        }
+    }
+
+    pub fn load_width(&self, id: M2TypeId) -> Option<(IntWidth, bool)> {
+        let base = self.base_type(id);
+        match self.get(base).kind {
+            M2TypeKind::Boolean => {
+                let w = match self.get(base).size {
+                    2 => IntWidth::I16,
+                    4 => IntWidth::I32,
+                    8 => IntWidth::I64,
+                    _ => IntWidth::I8,
+                };
+                Some((w, false))
+            }
+            M2TypeKind::Char | M2TypeKind::Byte => Some((IntWidth::I8, false)),
+            M2TypeKind::Int { width, signed } => Some((width, signed)),
+            M2TypeKind::Enum { width, .. } => Some((width, false)),
+            M2TypeKind::Set {
+                width, words: 1, ..
+            } => Some((width, false)),
+            M2TypeKind::Pointer { .. }
+            | M2TypeKind::Procedure(_)
+            | M2TypeKind::Address
+            | M2TypeKind::Word
+            | M2TypeKind::Nil
+            | M2TypeKind::IntLit => Some((IntWidth::I64, false)),
+            _ => None,
+        }
+    }
+
+    pub fn real_width(&self, id: M2TypeId) -> Option<RealWidth> {
+        match self.get(self.resolve_opaque(id)).kind {
+            M2TypeKind::Real(w) => Some(w),
+            M2TypeKind::RealLit => Some(RealWidth::F64),
+            _ => None,
+        }
+    }
+}

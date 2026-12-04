@@ -1048,6 +1048,95 @@ fn parse_and_lex_limits_and_malformed_input() {
 }
 
 #[test]
+fn sema_cyclic_types_dag_layout_and_const_eval_safety() {
+    use super::sema::analyze_unit;
+
+    // Cyclic pointer and procedure types must not stack-overflow type equivalence.
+    let cyclic_src = "
+MODULE Cyc;
+TYPE
+  A = POINTER TO B;
+  B = POINTER TO A;
+  F = PROCEDURE(F);
+VAR
+  a: A;
+  b: B;
+  f: F;
+BEGIN
+  IF a = a THEN END;
+  IF b = b THEN END;
+  IF f = f THEN END
+END Cyc.
+";
+    let u = parse_ok(cyclic_src);
+    assert!(analyze_unit(&u).is_ok());
+
+    // 32-level diamond record DAG must finish immediately via layout memoization.
+    let mut dag = String::from("MODULE Dag; TYPE R0 = RECORD END;\n");
+    for i in 1..=32 {
+        use core::fmt::Write;
+        let _ = writeln!(dag, "  R{i} = RECORD a, b: R{} END;", i - 1);
+    }
+    dag.push_str("VAR top: R32; BEGIN END Dag.");
+    let dag_u = parse_ok(&dag);
+    assert!(analyze_unit(&dag_u).is_ok());
+
+    // Constant evaluation overflow and huge array/constructor bounds must return errors.
+    for bad in [
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = A DIV (-1); END M.",
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = -A; END M.",
+        "MODULE M; CONST A = MIN(LONGINT) * 9223372036854775808 * 2; X = ABS(A); END M.",
+        "MODULE M; CONST X = 0FFFFFFFFFFFFFFFFH * 0FFFFFFFFFFFFFFFFH * 2; END M.",
+        "MODULE M; TYPE A = ARRAY [0..4000000000000000000] OF LONGINT; VAR a: A; END M.",
+        "MODULE M; TYPE A = ARRAY [0..10000000] OF LONGINT; CONST C = A{10000001 BY 0}; END M.",
+        "MODULE M; PROCEDURE P(VAR x: LONGINT); BEGIN x := 1 END P; VAR s: SHORTINT; BEGIN P(s) END M.",
+        "MODULE M; VAR a: POINTER TO INTEGER; b: POINTER TO REAL; BEGIN IF a = b THEN END END M.",
+        "MODULE M; TYPE S1 = SET OF [0..7]; S2 = SET OF [0..15]; VAR a: S1; b: S2; BEGIN a := a + b END M.",
+        "MODULE M; PROCEDURE Outer; PROCEDURE Inner; FORWARD; BEGIN END Outer; BEGIN END M.",
+        "MODULE M; CONST X = TRUNC(1.0E30); END M.",
+    ] {
+        let u = parse_ok(bad);
+        assert!(
+            analyze_unit(&u).is_err(),
+            "expected semantic error for: {bad}"
+        );
+    }
+
+    // ParseOptions forwards defines and undefines to conditional pragmas.
+    let def_src = "
+MODULE DefOpts;
+CONST
+<* IF FLAG & (VER = 2) & ~DEFINED(BADC) THEN *>
+  V = 42;
+<* ELSE *>
+  V = 0;
+<* END *>
+BEGIN
+END DefOpts.
+";
+    let u_def = parse_with_options(
+        def_src,
+        ParseOptions::iso()
+            .with_define("FLAG", "1")
+            .with_define("VER", "2")
+            .with_undefine("BADC"),
+    )
+    .expect("parse with defines and undefines");
+    let UnitKind::Program(m) = &u_def.kind else {
+        panic!("expected program");
+    };
+    assert_eq!(m.block.decls.len(), 1);
+    let DeclKind::Const(cd) = &u_def.decl(m.block.decls[0]).kind else {
+        panic!("expected const");
+    };
+    assert_eq!(cd.name.name, "V");
+    assert!(matches!(
+        u_def.expr(cd.value).kind,
+        ExprKind::Int { value: 42, .. }
+    ));
+}
+
+#[test]
 fn parse_win32_dialect_extensions() {
     // Lowercase hex literals, trailing [EXPORT, OSCall] attributes, FUNC call
     // discard, contextual BOR/BAND/BXOR/BNOT (while still allowing them as
@@ -1106,6 +1195,45 @@ END SbpAndXds.
     assert!(dumped_prog.contains("(BNOT 0)"));
 }
 
+/// An operator chain is built in a loop, so the nesting limit does not bound
+/// its height: one longer than a walk of its tree has stack for is refused
+/// with a diagnostic, and one well under it is analyzed.
+#[test]
+fn a_long_operator_chain_is_refused_not_walked() {
+    use super::sema::analyze_unit;
+    let most = crate::c5::expr_depth_limit() as usize;
+    let module =
+        |rhs: String| format!("MODULE P;\nVAR x: INTEGER; b: BOOLEAN;\nBEGIN\n  {rhs}\nEND P.\n");
+    for (lhs, term, op) in [("x", "x", " + "), ("x", "x", " * "), ("b", "b", " OR ")] {
+        let long = module(format!("{lhs} := {}", alloc::vec![term; most + 2].join(op)));
+        let errs = parse(&long).expect_err("the chain is past the limit");
+        assert!(
+            errs.iter()
+                .any(|e| e.kind == ErrorKind::Limit && e.message.contains("levels of operands")),
+            "{op}: {errs:?}"
+        );
+        // The shared depth limit allows a level 16 KiB of stack: a 200-level
+        // walk runs on a thread of 200 times that, as the driver sizes its own.
+        let short = module(format!("{lhs} := {}", alloc::vec![term; 200].join(op)));
+        let walk = std::thread::Builder::new().stack_size(200 * 16 * 1024);
+        let ok = walk.spawn(move || analyze_unit(&parse_ok(&short)).is_ok());
+        assert!(ok.expect("spawn").join().expect("join"), "{op}");
+    }
+}
+
+/// `VAL` takes a scalar type and value (ISO 10514-1), and a type transfer
+/// between an array or record and another type needs equal sizes.
+#[test]
+fn val_and_a_type_transfer_to_a_record_are_checked() {
+    use super::sema::analyze_unit;
+    for src in [
+        "MODULE V; TYPE R = RECORD f: INTEGER END; VAR r: R; BEGIN r := VAL(R, 1) END V.",
+        "MODULE V; TYPE R = RECORD f, g: INTEGER END; VAR r: R; BEGIN r := R(1) END V.",
+    ] {
+        assert!(analyze_unit(&parse_ok(src)).is_err(), "{src}");
+    }
+}
+
 /// A relation in a conditional-compilation pragma does not chain, so a run
 /// of them is read without recursing once per operator.
 #[test]
@@ -1113,6 +1241,186 @@ fn a_run_of_pragma_relations_does_not_recurse() {
     let cond = alloc::vec!["1"; 200_000].join(" = ");
     let src = format!("<* IF {cond} THEN *>\nMODULE P; BEGIN END P.\n<* END *>\n");
     assert!(parse(&src).is_ok());
+}
+
+/// A standard procedure's value operand is checked against its class (ISO
+/// 10514-1, the standard functions and procedures), and the diagnostic
+/// points at the operand.
+#[test]
+fn standard_procedure_operands_are_checked() {
+    use super::sema::analyze_unit;
+    let module = |stmt: &str| {
+        format!(
+            "MODULE P;\nVAR x: REAL; i: INTEGER; c: CHAR; b: BOOLEAN;\n  r: RECORD f: INTEGER END;\nBEGIN\n  {stmt}\nEND P.\n"
+        )
+    };
+    for (stmt, operand, msg) in [
+        (
+            "i := ORD(x)",
+            "x",
+            "ORD takes an ordinal value or a one-word set",
+        ),
+        (
+            "i := ORD(r)",
+            "r",
+            "ORD takes an ordinal value or a one-word set",
+        ),
+        ("b := ODD(x)", "x", "ODD takes a whole number"),
+        ("i := TRUNC(i)", "i", "TRUNC takes a real number"),
+        ("x := FLOAT(c)", "c", "FLOAT takes a whole or real number"),
+        ("c := CHR(x)", "x", "CHR takes a whole number"),
+        ("c := CAP(i)", "i", "CAP takes a character"),
+        ("INC(x)", "x", "INC takes an ordinal or address variable"),
+        ("DEC(r)", "r", "DEC takes an ordinal or address variable"),
+        ("INC(i, x)", "x", "INC takes a whole number"),
+    ] {
+        let src = module(stmt);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(stmt);
+        let at = src.find(stmt).unwrap() + stmt.rfind(operand).unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.message == msg && e.span.start as usize == at),
+            "{stmt}: {errs:?}"
+        );
+    }
+    let valid = module(
+        "i := ORD(c); b := ODD(i); i := TRUNC(x); x := FLOAT(i); c := CHR(65);\n  c := CAP(c); INC(i, 2); DEC(c); i := ORD(\"a\"); i := INT(x)",
+    );
+    assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+}
+
+/// A set constructor's elements are of the set's base type, a CASE label of
+/// the selector's type, and no value labels two CASE branches (ISO
+/// 10514-1, set constructors and case statements).
+#[test]
+fn set_elements_and_case_labels_are_checked() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE P;\nTYPE Color = (red, green, blue); CS = SET OF Color;\nVAR s: CS; x: REAL; c: CHAR; i: INTEGER;\nBEGIN\n  {body}\nEND P.\n"
+        )
+    };
+    for (body, at, msg) in [
+        (
+            "s := CS{1, 2}",
+            "1",
+            "a set element is not of the set's base type",
+        ),
+        (
+            "s := CS{red, x}",
+            "x",
+            "a set element is not of the set's base type",
+        ),
+        (
+            "CASE c OF 1: i := 1 END",
+            "1:",
+            "a CASE label is not of the selector's type",
+        ),
+        (
+            "CASE i OF 1: i := 1 | 0..2: i := 2 END",
+            "0..2",
+            "a CASE label repeats a value of an earlier label",
+        ),
+        (
+            "CASE i OF 1, 3: i := 1 | 3: i := 2 END",
+            "3:",
+            "a CASE label repeats a value of an earlier label",
+        ),
+    ] {
+        let src = module(body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        let pos = src.find(body).unwrap() + body.rfind(at).unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.message == msg && e.span.start as usize == pos),
+            "{body}: {errs:?}"
+        );
+    }
+    let valid = module(
+        "s := CS{red, blue}; CASE c OF 'a'..'z': i := 1 | 'A': i := 2 END;\n  CASE i OF 0..2: i := 1 | 3, 5: i := 2 END",
+    );
+    assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+}
+
+/// A whole-number constant is checked against the range of the type it
+/// takes, in an assignment, a comparison and a constant expression, so it
+/// is diagnosed rather than wrapped.
+#[test]
+fn a_constant_outside_its_type_is_diagnosed() {
+    use super::sema::analyze_unit;
+    let module = |decls: &str, body: &str| {
+        format!(
+            "MODULE P;\n{decls}\nVAR c: CARDINAL; i: INTEGER; a: [10..20];\nBEGIN\n  {body}\nEND P.\n"
+        )
+    };
+    for (decls, body, at, msg) in [
+        (
+            "",
+            "c := 4294967296",
+            "4294967296",
+            "the constant 4294967296 is outside the type's range 0..4294967295",
+        ),
+        (
+            "",
+            "i := 3000000000",
+            "3000000000",
+            "the constant 3000000000 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "",
+            "IF i <= 9223372036854775808 THEN END",
+            "9223372036854775808",
+            "the constant 9223372036854775808 is outside the type's range -2147483648..2147483647",
+        ),
+        (
+            "",
+            "a := 8",
+            "8",
+            "the constant 8 is outside the type's range 10..20",
+        ),
+        (
+            "CONST b = MAX(LONGCARD) + 1;",
+            "",
+            "MAX",
+            "the constant 18446744073709551616 is outside the type's range 0..18446744073709551615",
+        ),
+    ] {
+        let src = module(decls, body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        let pos = src.find(at).unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.message == msg && e.span.start as usize == pos),
+            "{decls}{body}: {errs:?}"
+        );
+    }
+    let valid = module(
+        "CONST m = MAX(CARDINAL);",
+        "c := m; i := -2147483648; a := 20",
+    );
+    assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+}
+
+/// Declarations resolve in dependency order whatever their textual order:
+/// a chain of 20,000 constants and of 2,000 types, each naming the one
+/// declared after it, resolves in one pass, and a cycle stays unresolved.
+#[test]
+fn declarations_resolve_in_dependency_order() {
+    use super::sema::analyze_unit;
+    let n = 20_000;
+    let mut src = String::from("MODULE P;\nCONST\n");
+    for i in 0..n {
+        src.push_str(&format!("  c{i} = c{} + 1;\n", i + 1));
+    }
+    src.push_str(&format!("  c{n} = 0;\nTYPE\n"));
+    for i in 0..2_000 {
+        src.push_str(&format!("  T{i} = T{};\n", i + 1));
+    }
+    src.push_str("  T2000 = INTEGER;\nVAR x: T0;\nBEGIN\n  x := c0\nEND P.\n");
+    let typed = analyze_unit(&parse_ok(&src)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(typed.globals.len(), 1);
+    let cycle = "MODULE Q;\nCONST a = b + 1; b = a + 1;\nBEGIN\nEND Q.\n";
+    assert!(analyze_unit(&parse_ok(cycle)).is_err());
 }
 
 /// `<* *>` is a pragma in the PIM dialect too, so a PIM definition module
@@ -1132,4 +1440,108 @@ fn a_pim_pragma_is_read_as_a_pragma() {
         ]
     );
     let _ = parse_pim_ok("DEFINITION MODULE L;\nPROCEDURE abort <* noreturn *> ;\nEND L.\n");
+}
+
+/// What a definition module imports is visible in its implementation
+/// module, which may then name it without importing it again.
+#[test]
+fn a_definition_modules_imports_are_visible_in_its_implementation() {
+    use super::sema::analyze_modules;
+    let def = parse_ok(
+        "DEFINITION MODULE B;\nFROM SYSTEM IMPORT ADDRESS;\nPROCEDURE P(a: ADDRESS): ADDRESS;\nEND B.\n",
+    );
+    let imp = parse_ok(
+        "IMPLEMENTATION MODULE B;\nPROCEDURE P(a: ADDRESS): ADDRESS;\nBEGIN\n  RETURN a\nEND P;\nEND B.\n",
+    );
+    let main = parse_ok("MODULE M;\nIMPORT B;\nBEGIN\nEND M.\n");
+    if let Err(errs) = analyze_modules(&[&def], &[&imp], &main) {
+        panic!("{errs:?}");
+    }
+}
+
+/// Operands of an arithmetic or relational operator are expression
+/// compatible (ISO 10514-1, 6.4.1): two distinct whole number types, such
+/// as INTEGER and CARDINAL, do not mix without a conversion.
+#[test]
+fn distinct_whole_number_types_do_not_mix() {
+    use super::sema::analyze_unit;
+    let module = |body: &str| {
+        format!(
+            "MODULE P;\nVAR c: CARDINAL; i: INTEGER; l: LONGINT; s: [0..9];\nBEGIN\n  {body}\nEND P.\n"
+        )
+    };
+    for (body, at) in [
+        ("i := i + c", "i + c"),
+        ("IF i < c THEN END", "i < c"),
+        ("l := l * i", "l * i"),
+        ("c := c DIV l", "c DIV l"),
+    ] {
+        let src = module(body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        let pos = src.find(at).unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.message == "incompatible binary operand types"
+                    && e.span.start as usize == pos),
+            "{body}: {errs:?}"
+        );
+    }
+    let valid = module(
+        "i := i + 1; c := c * 2 + s; l := l + VAL(LONGINT, i); i := VAL(INTEGER, c) - i; IF c > s THEN END; IF -3 + 2 = c THEN END; IF -1 < c THEN END; c := 7 - 2 * 3",
+    );
+    assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+}
+
+/// REAL and LONGREAL are distinct real number types, so their operands are
+/// not expression compatible (ISO 10514-1, 6.4.1), in a constant expression
+/// as elsewhere; a real literal is compatible with both.
+#[test]
+fn real_and_longreal_do_not_mix() {
+    use super::sema::analyze_unit;
+    let module = |decl: &str, body: &str| {
+        format!("MODULE P;\n{decl}VAR r: REAL; l: LONGREAL;\nBEGIN\n  {body}\nEND P.\n")
+    };
+    for (decl, body, at, msg) in [
+        ("", "l := r + l", "r + l", "incompatible real operand types"),
+        (
+            "",
+            "IF l > r THEN END",
+            "l > r",
+            "incompatible real operand types",
+        ),
+        (
+            "CONST c = FLOAT(1) * LFLOAT(2);\n",
+            "l := c",
+            "FLOAT(1) * LFLOAT(2)",
+            "incompatible constant operand types",
+        ),
+    ] {
+        let src = module(decl, body);
+        let errs = analyze_unit(&parse_ok(&src)).expect_err(body);
+        let pos = src.find(at).unwrap();
+        assert!(
+            errs.iter()
+                .any(|e| e.message == msg && e.span.start as usize == pos),
+            "{body}: {errs:?}"
+        );
+    }
+    let valid = module(
+        "CONST k = 0.5; c = LFLOAT(1) + k;\n",
+        "l := l + LFLOAT(r) + k + c; r := r * 2.0 + FLOAT(1); IF l > 1.0 THEN END",
+    );
+    assert!(analyze_unit(&parse_ok(&valid)).is_ok());
+}
+
+/// A UTF-8 byte order mark at the start of a source is skipped, and spans
+/// after it keep their byte offsets in the source.
+#[test]
+fn a_byte_order_mark_is_skipped() {
+    let src = "\u{feff}MODULE P;\nVAR x: INTEGER;\nBEGIN\n  x := y\nEND P.\n";
+    let out = lex(src, Dialect::Iso);
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    assert_eq!(out.tokens[0].kind, TokenKind::Module);
+    assert_eq!(out.tokens[0].span.start, 3);
+    let errs = super::sema::analyze_unit(&parse_ok(src)).expect_err("undeclared y");
+    let pos = src.find("y\n").unwrap() as u32;
+    assert!(errs.iter().any(|e| e.span.start == pos), "{errs:?}");
 }

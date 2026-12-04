@@ -1,12 +1,16 @@
-//! Modula-2 frontend: lexer, arena-backed AST and recursive-descent parser.
+//! Modula-2 frontend: lexer, arena-backed AST, recursive-descent parser and
+//! semantic analyzer.
 
 pub mod ast;
 pub mod diag;
 pub mod dump;
+pub mod hir;
 pub mod lexer;
 pub mod parser;
+pub mod sema;
 pub mod span;
 pub mod token;
+pub mod types;
 
 #[cfg(test)]
 mod tests;
@@ -21,10 +25,13 @@ pub use ast::{
 };
 pub use diag::{ErrorKind, ParseError, to_c5_error};
 pub use dump::dump_ast;
+pub use hir::{TypedProc, TypedProgram};
 pub use lexer::{LexOutput, lex, lex_with_defines, lex_with_defines_and_undefines};
 pub use parser::{
     DEFAULT_MAX_NESTING_DEPTH, ParseOptions, ParseOutput, parse, parse_recovering,
     parse_with_options,
 };
+pub use sema::{analyze_modules, analyze_modules_opt, analyze_modules_with_external, analyze_unit};
 pub use span::{LineCol, LineMap, Span};
 pub use token::{Dialect, IntRadix, Pragma, QuoteKind, Token, TokenKind};
+pub use types::{IntWidth, M2Type, M2TypeId, M2TypeKind, ParamSig, ProcSig, RealWidth, TypeTable};

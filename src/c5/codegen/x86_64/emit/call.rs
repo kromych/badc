@@ -100,6 +100,10 @@ fn expand_parts(
 /// copy.
 const GPR_SCRATCH_MARK: u8 = 0x80;
 
+/// The size from which a stack-passed aggregate is copied by a loop rather
+/// than one load and store per unit.
+const STACK_COPY_LOOP_FROM: u32 = 256;
+
 /// One call's argument marshalling: the plan and the operands it reads.
 struct Marshal<'a> {
     plan: &'a super::CallPlan,
@@ -257,6 +261,31 @@ impl Marshal<'_> {
             if self.arg_into(code, i, base).is_err() {
                 return self.fail("by-stack aggregate base not in int reg / spill");
             }
+            // Past a few lines a loop moves 16 bytes a step through the FP
+            // scratch, indexed by a count from minus the length up to zero, so
+            // a call's code does not grow with the aggregate.
+            let xmm = self.frame.fp_scratch[0];
+            let looped = if size >= STACK_COPY_LOOP_FROM
+                && !self.func.general_regs_only
+                && xmm != super::ssa::reg_alloc::NO_FP_SCRATCH
+            {
+                let len = size / 16 * 16;
+                super::encode::emit_ri(code, Mnem::Add, 8, base, len as i32);
+                super::encode::emit_mov_r_imm64(code, t, -i64::from(len));
+                let top = code.len();
+                super::encode::emit_movups_sib(code, false, Reg(xmm), (base, t, 1, 0));
+                let dst = (Reg::RSP, t, 1, (off + len) as i32);
+                super::encode::emit_movups_sib(code, true, Reg(xmm), dst);
+                super::encode::emit_ri(code, Mnem::Add, 8, t, 16);
+                super::encode::emit_jcc_rel32(code, super::encode::Cc::Ne, 0);
+                let rel = (top as i64 - code.len() as i64) as i32;
+                let at = code.len() - 4;
+                code[at..at + 4].copy_from_slice(&rel.to_le_bytes());
+                len
+            } else {
+                0
+            };
+            let (off, size) = (off + looped, size - looped);
             // The outgoing slot is 8-aligned (System V AMD64 3.2.3); the
             // source is the caller's object, so its alignment bounds the unit.
             let unit = super::super::access_chunk(align, self.abi.strict_align, 8);
@@ -754,7 +783,8 @@ pub(super) fn emit_call(
     };
     let plan = windowed(&plan, frame)?;
     if plan.scratch_bytes > 0 {
-        emit_stack_alloc(code, plan.scratch_bytes, None);
+        let counter = scratch(code, S0);
+        emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
     }
     marshal_args(
         code,
@@ -842,7 +872,8 @@ pub(super) fn emit_call_ext(
     let xmm_used = xmm_arg_count(&plan);
     let plan = windowed(&plan, frame)?;
     if plan.scratch_bytes > 0 {
-        emit_stack_alloc(code, plan.scratch_bytes, None);
+        let counter = scratch(code, S0);
+        emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
     }
     marshal_args(
         code,
@@ -1029,7 +1060,8 @@ pub(super) fn emit_call_indirect(
         }
         let plan = windowed(&plan, frame)?;
         if plan.scratch_bytes > 0 {
-            emit_stack_alloc(code, plan.scratch_bytes, None);
+            let counter = scratch(code, S0);
+            emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
         }
         marshal_args(
             code,
@@ -1101,7 +1133,8 @@ pub(super) fn emit_call_indirect(
             emit_sub_rsp(code, slot_bytes);
             emit_mov_mem_r(code, Reg::RSP, 0, target_r);
             if plan.scratch_bytes > 0 {
-                emit_stack_alloc(code, plan.scratch_bytes, None);
+                let counter = scratch(code, S0);
+                emit_stack_alloc(code, plan.scratch_bytes, Some(counter));
             }
             // The slot joins the rsp shift the marshal applies to its spilled-source
             // reloads.

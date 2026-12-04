@@ -10259,6 +10259,36 @@ fn strict_align_narrows_the_under_aligned_member_access() {
     );
 }
 
+/// System V AMD64 3.2.3: the copy of a MEMORY-class argument into the
+/// outgoing area and the allocation of that area take code of bounded
+/// size, so a 1 MiB aggregate passed by value compiles to a short call.
+#[test]
+fn a_large_stack_aggregate_argument_takes_bounded_code() {
+    use crate::{NativeOptions, OutputKind, Target, emit_native_with_options};
+    let src = "struct big { char b[1 << 20]; };\n\
+               void take(struct big);\n\
+               void f(struct big *p) { take(*p); }\n";
+    for optimize in [false, true] {
+        let prog = crate::Compiler::with_options(
+            src.into(),
+            Target::LinuxX64,
+            crate::CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(optimize),
+        )
+        .compile()
+        .expect("compile");
+        let opts = NativeOptions {
+            output_kind: OutputKind::Relocatable,
+            optimize,
+            ..NativeOptions::default()
+        };
+        let obj = emit_native_with_options(&prog, Target::LinuxX64, opts).expect("emit");
+        let len = elf_text(&obj).len();
+        assert!(len < 160, "-O {optimize}: {len} bytes of code");
+    }
+}
+
 /// Minimal ELF64 section walk returning the `.text` bytes.
 fn elf_text(bytes: &[u8]) -> alloc::vec::Vec<u8> {
     let u16le = |o: usize| u16::from_le_bytes(bytes[o..o + 2].try_into().unwrap()) as usize;

@@ -1189,6 +1189,38 @@ pub(crate) fn emit_fp_mov_sib(
     });
 }
 
+/// `MOVUPS` between `xmm` and `[base + index * scale + disp]`: `0F 10 /r`
+/// loading, `0F 11 /r` storing, with no alignment requirement. `index` is
+/// not rsp.
+pub(crate) fn emit_movups_sib(
+    code: &mut CodeBuf,
+    store: bool,
+    xmm: Reg,
+    (base, index, scale, disp): (Reg, Reg, u8, i32),
+) {
+    let at = code.len();
+    let mem = Mem::Base {
+        base,
+        index: Some((index, scale)),
+        disp,
+    }
+    .operand();
+    let ops = if store {
+        [mem, vx(xmm)]
+    } else {
+        [vx(xmm), mem]
+    };
+    super::simd::encode_into(code, SMnem::Movups, &ops);
+    code.describe(at, || {
+        let mem = t::mem(Some(base.0), Some(index.0), scale, disp);
+        if store {
+            format!("movups {}, {mem}", t::xmm(xmm.0))
+        } else {
+            format!("movups {mem}, {}", t::xmm(xmm.0))
+        }
+    });
+}
+
 /// A memory operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mem {

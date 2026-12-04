@@ -2461,6 +2461,14 @@ fn struct_arg_by_stack() {
 }
 
 #[test]
+fn struct_arg_by_stack_large() {
+    // System V AMD64 3.2.3: MEMORY-class aggregates past the size the copy
+    // loops at, each leaving a different tail, reach the callee whole and
+    // leave the caller's object and the register arguments as they were.
+    assert_eq!(run_fixture("struct_arg_by_stack_large.c"), 0);
+}
+
+#[test]
 fn wide_char_utf8() {
     // A multibyte UTF-8 code point decodes to its scalar value in a
     // wide char constant and survives the preprocessor in a narrow

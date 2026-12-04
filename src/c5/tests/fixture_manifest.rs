@@ -579,6 +579,7 @@ pub(crate) const FIXTURES: &[Fixture] = &[
     row("compound_literal_block.c", 0),
     row("struct_arg_in_registers.c", 0),
     row("struct_arg_by_stack.c", 0),
+    row("struct_arg_by_stack_large.c", 0),
     row("wide_char_utf8.c", 0),
     row("scanf_family_reads_percent_a_as_a_floating_conversion.c", 0),
     row("select_and_getrusage_have_the_posix_types.c", 0)

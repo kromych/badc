@@ -7932,3 +7932,30 @@ fn a_weak_declaration_must_be_public() {
         .compile()
         .expect("public weak declarations");
 }
+
+/// C17 7.23p2: `<stdnoreturn.h>` defines the macro `noreturn`; without it,
+/// `noreturn` is an ordinary identifier (6.4.2.1). `_Noreturn` is the
+/// keyword (6.4.1), and the GNU and C23 attributes take either spelling.
+#[test]
+fn noreturn_is_an_identifier_without_stdnoreturn_h() {
+    let as_ident = "struct flags { unsigned noreturn : 1; };\n\
+                    int f(int noreturn) {\n\
+                        struct flags s = { .noreturn = (unsigned)noreturn };\n\
+                        return (int)s.noreturn;\n\
+                    }\n\
+                    __attribute__((noreturn)) void die(void) { for (;;) {} }\n\
+                    [[noreturn]] void halt(void) { for (;;) {} }\n\
+                    int g(void) { die(); }\n\
+                    int h(void) { halt(); }\n\
+                    int main(void) { return f(1); }\n";
+    assert_eq!(super::run_str(as_ident), 1);
+
+    let with_header = "#include <stdnoreturn.h>\n\
+                       noreturn void die_kw(void);\n\
+                       __attribute__((noreturn)) void die_attr(void);\n\
+                       int g(int x) { if (x) die_kw(); die_attr(); }\n\
+                       int main(void) { return 0; }\n";
+    Compiler::new(with_header.into())
+        .compile()
+        .expect("the <stdnoreturn.h> macro and the attribute");
+}

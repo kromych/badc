@@ -1100,8 +1100,8 @@ impl Compiler {
     /// flags that take an operand must be read back before the next name.
     fn note_attribute_name(&self, f: &mut AttrFlags) {
         use crate::c5::attr::{Attr, attribute};
-        // The bare `noreturn` spelling lexes as the <stdnoreturn.h>
-        // keyword token, not an identifier; both name this attribute.
+        // Under <stdnoreturn.h> the `noreturn` attribute name expands to
+        // the `_Noreturn` keyword; otherwise it is an identifier.
         if self.lex.tk == Token::Noreturn {
             f.noreturn = true;
             return;

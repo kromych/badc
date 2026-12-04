@@ -3323,3 +3323,24 @@ fn a_loaded_program_exposes_its_external_definitions() {
         assert_eq!(seen, 7, "dropping the module ran the destructor");
     }
 }
+
+/// `__builtin_exp10` and `__builtin_exp10f` raise 10 to the operand through
+/// `pow` and `powf`, and the `float` forms of the C99 math functions (7.12)
+/// call the host library under their `__builtin_` spellings.
+#[test]
+fn exp10_and_float_math_builtins_call_the_library() {
+    let src = "int main(void) {\n\
+                   volatile double d = 2.0;\n\
+                   volatile float f = 3.0f, z = 0.0f, eight = 8.0f, v = 2.75f;\n\
+                   float ip = 0.0f;\n\
+                   if (__builtin_exp10(d) != 100.0) return 1;\n\
+                   if (__builtin_exp10f(f) != 1000.0f) return 2;\n\
+                   if (__builtin_coshf(z) != 1.0f || __builtin_sinhf(z) != 0.0f) return 3;\n\
+                   if (__builtin_tanhf(z) != 0.0f || __builtin_log2f(eight) != 3.0f) return 4;\n\
+                   if (__builtin_modff(v, &ip) != 0.75f || ip != 2.0f) return 5;\n\
+                   if (__builtin_lrintf(v) != 3 || __builtin_llrintf(v) != 3) return 6;\n\
+                   if (__builtin_lroundf(v) != 3 || __builtin_llroundf(v) != 3) return 7;\n\
+                   return 0;\n\
+               }\n";
+    assert_eq!(jit_exit(src, &[]), 0);
+}

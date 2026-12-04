@@ -9504,3 +9504,72 @@ fn a_library_function_slot_holds_the_address_code_takes_under_the_vm() {
                int main(void) { lenfn d = strlen; return (t == s) * 4 + (s == d) * 2 + (t == d); }\n";
     assert_eq!(super::run_str(src), 7);
 }
+
+#[test]
+fn builtin_exp10_and_float_math_builtins_compile_and_fold() {
+    // `__builtin_exp10{,f,l}` fold in static initializers and call
+    // `pow{,f,l}(10.0, x)` otherwise; the `float` forms of the C99 math
+    // functions (7.12) have `__builtin_` spellings on every target.
+    let fold_src = "#if !__has_builtin(__builtin_exp10) || !__has_builtin(__builtin_exp10f) || !__has_builtin(__builtin_exp10l)\n\
+                    #error missing exp10 builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_coshf) || !__has_builtin(__builtin_sinhf) || !__has_builtin(__builtin_tanhf)\n\
+                    #error missing hyperbolic float builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_log2f) || !__has_builtin(__builtin_modff)\n\
+                    #error missing log2f/modff builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_lrintf) || !__has_builtin(__builtin_llrintf)\n\
+                    #error missing lrintf/llrintf builtins\n\
+                    #endif\n\
+                    #if !__has_builtin(__builtin_lroundf) || !__has_builtin(__builtin_llroundf)\n\
+                    #error missing lroundf/llroundf builtins\n\
+                    #endif\n\
+                    static double d100 = __builtin_exp10(2.0);\n\
+                    static float f1000 = __builtin_exp10f(3.0f);\n\
+                    static long double l10 = __builtin_exp10l(1.0L);\n\
+                    int main(void) {\n\
+                        if (d100 != 100.0) return 1;\n\
+                        if (f1000 != 1000.0f) return 2;\n\
+                        if (l10 != 10.0L) return 3;\n\
+                        return 0;\n\
+                    }\n";
+    assert_eq!(super::run_str(fold_src), 0);
+
+    #[cfg(all(
+        feature = "native-emit",
+        feature = "optimizer",
+        feature = "target-aarch64",
+        feature = "target-x86_64"
+    ))]
+    {
+        use crate::{CompileOptions, Compiler, NativeOptions, OutputKind, Target};
+        let runtime_src = "double r_exp10(double x) { return __builtin_exp10(x); }\n\
+                           float r_exp10f(float x) { return __builtin_exp10f(x); }\n\
+                           long double r_exp10l(long double x) { return __builtin_exp10l(x); }\n\
+                           float r_hyp(float x) { return __builtin_coshf(x) + __builtin_sinhf(x) + __builtin_tanhf(x) + __builtin_log2f(x); }\n\
+                           long long r_rnd(float x, float *ip) {\n\
+                               float frac = __builtin_modff(x, ip);\n\
+                               return __builtin_lrintf(frac) + __builtin_llrintf(x) + __builtin_lroundf(x) + __builtin_llroundf(x);\n\
+                           }\n";
+        for target in [
+            Target::MacOSAarch64,
+            Target::LinuxAarch64,
+            Target::LinuxX64,
+            Target::WindowsX64,
+            Target::WindowsAarch64,
+        ] {
+            let opts = CompileOptions::default()
+                .with_no_entry_point(true)
+                .with_optimize(true);
+            let program = Compiler::with_options(runtime_src.into(), target, opts)
+                .compile()
+                .unwrap_or_else(|e| panic!("{target:?} compile: {e}"));
+            let mut native = NativeOptions::new().with_optimize().with_verify_ssa();
+            native.output_kind = OutputKind::Relocatable;
+            let bytes = crate::emit_native_with_options(&program, target, native)
+                .unwrap_or_else(|e| panic!("{target:?} emit: {e}"));
+            assert!(!bytes.is_empty(), "{target:?}");
+        }
+    }
+}

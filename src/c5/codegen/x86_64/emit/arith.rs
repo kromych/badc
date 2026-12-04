@@ -494,10 +494,11 @@ pub(super) fn emit_fma(
     c: u32,
     (neg_product, neg_addend): (bool, bool),
     mem: Option<Mem>,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     // The form with the fewest moves: into `dd`, into an xmm for vvvv, out of a gpr for r/m.
     let dd = match dst {
         Place::FpReg(r) => Reg(r),
@@ -710,6 +711,7 @@ pub(super) fn emit_fp_sign(
     v: super::super::ir::ValueId,
     value: u32,
     clear: bool,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<(usize, u64, u8)> {
@@ -720,7 +722,7 @@ pub(super) fn emit_fp_sign(
     let Some(dn) = materialize_fp(code, src_place, dd, frame) else {
         return fail("fp sign: value not fp reg / spill / int reg");
     };
-    let sign: u64 = if alloc.is_f32(v) { 1 << 31 } else { 1 << 63 };
+    let sign: u64 = if func.is_f32(v) { 1 << 31 } else { 1 << 63 };
     let (op, mask) = if clear {
         (SMnem::Vandpd, (sign << 1).wrapping_sub(1) & !sign)
     } else {
@@ -739,6 +741,7 @@ pub(super) fn emit_fp_unary(
     v: super::super::ir::ValueId,
     value: u32,
     kind: super::super::op::Intrinsic,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -751,7 +754,7 @@ pub(super) fn emit_fp_unary(
     let Some(dn) = materialize_fp(code, src_place, dd, frame) else {
         return fail("fp_unary: value not fp reg / spill / int reg");
     };
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     match kind {
         // The SSE scalar forms merge into the destination's other lanes and
         // so read it; apart from the source, the VEX forms take those lanes
@@ -800,6 +803,7 @@ pub(super) fn emit_fp_cast(
     v: super::super::ir::ValueId,
     kind: FpCastKind,
     value: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -818,7 +822,7 @@ pub(super) fn emit_fp_cast(
             emit_xorps(code, dd, dd);
             // C99 6.3.1.4: a `float` result converts directly to single
             // precision (one rounding) rather than to double + narrow.
-            if alloc.is_f32(v) {
+            if func.is_f32(v) {
                 emit_cvtsi2ss(code, dd, rn);
             } else {
                 emit_cvtsi2sd(code, dd, rn);
@@ -841,7 +845,7 @@ pub(super) fn emit_fp_cast(
             let rn = scratch(code, S0);
             let t = scratch(code, S1);
             // C99 6.3.1.4: a `float` result converts in single precision.
-            let res_f32 = alloc.is_f32(v);
+            let res_f32 = func.is_f32(v);
             // Break the false dependency the converts carry on `dd`;
             // covers both branch targets since it precedes the test.
             emit_xorps(code, dd, dd);
@@ -884,7 +888,7 @@ pub(super) fn emit_fp_cast(
             // C99 6.3.1.4: a `float` source truncates directly to the
             // integer (`cvttss2si` reads the single in the low dword)
             // rather than widening to double first.
-            if alloc.is_f32(value) {
+            if func.is_f32(value) {
                 emit_cvttss2si(code, rd, dn);
             } else {
                 emit_cvttsd2si(code, rd, dn);
@@ -1040,7 +1044,7 @@ pub(super) fn emit_binop(
         return emit_fp_binop(
             code,
             opcode,
-            alloc.is_f32(v),
+            func.is_f32(v),
             dst,
             lhs_place,
             rhs_place,
@@ -1048,7 +1052,8 @@ pub(super) fn emit_binop(
         );
     }
     if let Some((cc, nan_fix)) = fp_compare_cc(op) {
-        return emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, alloc, frame).map(|_| ());
+        return emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, func, alloc, frame)
+            .map(|_| ());
     }
     let Some(rd) = int_or_spill_dst(code, dst) else {
         return fail("Binop: dst not int reg / spill");
@@ -1174,13 +1179,14 @@ pub(super) fn emit_fp_compare_folded(
     dst: Place,
     lhs: u32,
     rhs: u32,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
     let Some((cc, nan_fix)) = fp_compare_cc(op) else {
         return fail("Fcmp: no condition for the operator");
     };
-    emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, alloc, frame)
+    emit_fp_compare(code, op, v, dst, lhs, rhs, cc, nan_fix, func, alloc, frame)
 }
 
 /// FP comparison: `ucomisd` / `ucomiss` sets ZF / CF / PF, PF=1 signaling
@@ -1199,6 +1205,7 @@ fn emit_fp_compare(
     rhs: u32,
     cc: Cc,
     nan_fix: FpCmpNanFix,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit<Option<usize>> {
@@ -1223,7 +1230,7 @@ fn emit_fp_compare(
         .unwrap_or(false);
     // The compare width follows the operands' precision (C99 6.3.1.8); a
     // relational operator signals on any NaN: `comisd` (C99 F.3).
-    let f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
+    let f32 = func.is_f32(lhs) || func.is_f32(rhs);
     let signals = crate::c5::ir::fp_compare_signals(op);
     let mut literal = None;
     if alloc.fp_mem_operand(second) {

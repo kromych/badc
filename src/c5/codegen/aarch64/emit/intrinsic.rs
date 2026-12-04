@@ -150,7 +150,7 @@ pub(super) fn emit_intrinsic(
         | I::Ceil
         | I::Ceilf
         | I::Trunc
-        | I::Truncf => emit_unary_fp(code, intrinsic, args, dst, v, alloc, frame),
+        | I::Truncf => emit_unary_fp(code, intrinsic, args, dst, v, func, alloc, frame),
         // __builtin_frame_address(0); a level above 0 adds a load chain.
         I::FrameAddress => emit_frame_register(code, dst, frame, Reg(29), "FrameAddress"),
         I::FuncletFrame => emit_frame_register(code, dst, frame, Reg(29), "FuncletFrame"),
@@ -549,6 +549,7 @@ fn emit_unary_fp(
     args: &[u32],
     dst: Place,
     v: super::super::ir::ValueId,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
@@ -560,14 +561,14 @@ fn emit_unary_fp(
     if args.len() != 1 {
         return fail("unary FP intrinsic: expected 1 arg");
     }
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     let Some(dn) = materialize_fp_for(
         code,
         args[0],
         place_of(alloc, args[0]),
         frame.fp_scratch[0],
         frame,
-        alloc,
+        func,
     ) else {
         return fail("unary FP intrinsic: arg not fp reg / spill");
     };

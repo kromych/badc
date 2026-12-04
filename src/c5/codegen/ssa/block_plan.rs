@@ -679,7 +679,6 @@ mod tests {
             implicit_live: alloc::vec::Vec::new(),
             #[cfg(test)]
             hints: alloc::vec![None; n],
-            f32_values: alloc::vec![false; n],
             emit_only: core::cell::OnceCell::new(),
             high_clear: Vec::new().into(),
             merge_at: Default::default(),

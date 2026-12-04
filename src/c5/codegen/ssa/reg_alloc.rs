@@ -148,13 +148,6 @@ pub(crate) struct Allocation {
     /// pre-passes left it; the coloring reads its own copy.
     #[cfg(test)]
     pub hints: Vec<Option<u8>>,
-    /// Per-value single-precision marker copied from
-    /// [`FunctionSsa::f32_values`]. `true` when the value's FP register
-    /// holds an `f32` pattern (C99 6.3.1.8). The per-arch emit consults
-    /// this to pick the single- vs double-precision FP encoder and to
-    /// reinterpret an f32-typed `Imm` through a 32-bit `fmov` / `movd`.
-    /// Empty (all-false) for SSA built outside the walker.
-    pub f32_values: Vec<bool>,
     /// What only emission reads, filled once by [`Allocation::prepare_emit`]
     /// for the allocation that is emitted: a trial allocation, which LICM
     /// and range splitting weigh by its places and saves, never computes it.
@@ -317,12 +310,6 @@ impl Allocation {
         site: ValueId,
     ) -> Vec<(usize, Place)> {
         asm_output_places(func, site, &self.places, &self.use_counts)
-    }
-
-    /// True when value `v` holds a single-precision `f32` pattern.
-    /// Out-of-range / unmarked values are double-precision.
-    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
-        self.f32_values.get(v as usize).copied().unwrap_or(false)
     }
 
     /// True when the `Inst::BitCount` at `v` reads an operand that cannot
@@ -2303,7 +2290,6 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             implicit_live: Vec::new(),
             #[cfg(test)]
             hints,
-            f32_values: Vec::new(),
             emit_only: core::cell::OnceCell::new(),
             high_clear: Vec::new().into(),
             merge_at: Default::default(),
@@ -3049,7 +3035,6 @@ impl RoundInput<'_> {
             implicit_live,
             #[cfg(test)]
             hints: self.hints.clone(),
-            f32_values: func.f32_values.to_vec(),
             emit_only: core::cell::OnceCell::new(),
             high_clear: core::cell::OnceCell::new(),
             merge_at: core::cell::OnceCell::new(),

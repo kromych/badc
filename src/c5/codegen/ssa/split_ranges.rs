@@ -625,7 +625,6 @@ mod tests {
             fp_const: vec![false; n],
             implicit_live: Vec::new(),
             hints: vec![None; n],
-            f32_values: vec![false; n],
             emit_only: core::cell::OnceCell::new(),
             high_clear: Vec::new().into(),
             merge_at: Default::default(),

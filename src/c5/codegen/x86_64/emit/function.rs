@@ -1211,7 +1211,7 @@ impl FnEmit<'_, '_> {
                     super::encode::emit_xorps(code, Reg(d), Reg(d));
                 }
             } else {
-                let single = alloc.is_f32(v);
+                let single = func.is_f32(v);
                 let prefix = if single { 0xF3 } else { 0xF2 };
                 let field = super::encode::emit_fp_mov_rip(
                     code,

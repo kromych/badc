@@ -27,11 +27,6 @@ use alloc::vec::Vec;
 
 use crate::c5::ir::{BinOp, FunctionSsa, Inst, ValueId};
 
-/// f32 marker for a value, defaulting to f64 when unrecorded.
-fn is_f32(func: &FunctionSsa, idx: ValueId) -> bool {
-    func.f32_values.get(idx as usize).copied().unwrap_or(false)
-}
-
 /// Return `(a, b)` when `idx` is a product of the requested precision the
 /// add or subtract may contract: `Binop(FmulContractible, a, b)`, or any
 /// `Binop(Fmul, a, b)` when `fast`; `None` otherwise.
@@ -44,7 +39,7 @@ fn as_fmul(
     match func.insts.get(idx as usize)? {
         Inst::Binop { op, lhs, rhs }
             if (*op == BinOp::FmulContractible || fast && *op == BinOp::Fmul)
-                && is_f32(func, idx) == want_f32 =>
+                && func.is_f32(idx) == want_f32 =>
         {
             Some((*lhs, *rhs))
         }
@@ -60,7 +55,7 @@ fn match_fma(
     idx: usize,
     fast: bool,
 ) -> Option<(Inst, ValueId)> {
-    let want_f32 = is_f32(func, idx as ValueId);
+    let want_f32 = func.is_f32(idx as ValueId);
     let (op, lhs, rhs) = match &func.insts[idx] {
         Inst::Binop {
             op: op @ (BinOp::Fadd | BinOp::Fsub),
@@ -78,7 +73,7 @@ fn match_fma(
         as_fmul(func, m, want_f32, fast).map(|(a, b)| (a, b, m))
     };
     // The addend must match precision too.
-    let addend_ok = |c: ValueId| is_f32(func, c) == want_f32;
+    let addend_ok = |c: ValueId| func.is_f32(c) == want_f32;
     match op {
         BinOp::Fadd => {
             if let Some((a, b, m)) = single_use_fmul(lhs)

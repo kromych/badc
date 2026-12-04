@@ -670,8 +670,9 @@ mod fma_tests {
                 c,
                 (false, false),
                 None,
+                &func,
                 &alloc,
-                frame
+                frame,
             )
             .is_ok(),
             "emit_fma bailed"
@@ -882,6 +883,7 @@ mod indexed_tests {
                 (scale, 0),
                 value,
                 kind,
+                &func,
                 &alloc,
                 frame,
                 None,

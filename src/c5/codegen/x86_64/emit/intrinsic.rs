@@ -855,7 +855,7 @@ pub(super) fn emit_intrinsic(
             if args.len() != 1 {
                 return fail("unary FP intrinsic: expected 1 arg");
             }
-            emit_fp_unary(code, dst, v, args[0], intrinsic, alloc, frame)
+            emit_fp_unary(code, dst, v, args[0], intrinsic, func, alloc, frame)
         }
         // `__builtin_frame_address(0)`: the frame pointer. A level above 0
         // reaches here as this plus a load chain.

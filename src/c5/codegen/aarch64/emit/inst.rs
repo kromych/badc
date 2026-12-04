@@ -68,7 +68,7 @@ fn emit_memory_inst(
                 *addr,
                 *disp,
                 *kind,
-                alloc.is_f32(v),
+                func.is_f32(v),
                 alloc,
                 frame,
                 scratch,
@@ -94,6 +94,7 @@ fn emit_memory_inst(
                 *disp,
                 *value,
                 *kind,
+                func,
                 alloc,
                 frame,
                 scratch,
@@ -110,7 +111,7 @@ fn emit_memory_inst(
             *off,
             *disp,
             *kind,
-            alloc.is_f32(v),
+            func.is_f32(v),
             func,
             frame,
             scratch,
@@ -150,7 +151,7 @@ fn emit_memory_inst(
             (*index, *index_ext),
             *scale,
             *kind,
-            alloc.is_f32(v),
+            func.is_f32(v),
             alloc,
             frame,
             scratch,
@@ -172,6 +173,7 @@ fn emit_memory_inst(
             *scale,
             *value,
             *kind,
+            func,
             alloc,
             frame,
             scratch,
@@ -485,7 +487,7 @@ pub(super) fn emit_inst(
             frame,
             scratch,
         ),
-        Inst::Fneg(src) => emit_fneg(code, *src, v, dst, alloc, frame),
+        Inst::Fneg(src) => emit_fneg(code, *src, v, dst, func, alloc, frame),
         Inst::Simd { op, imm, args } => {
             emit_a64_simd(code, (*op, *imm), args, alloc, frame, scratch)
         }
@@ -559,6 +561,7 @@ pub(super) fn emit_inst(
             *neg_addend,
             v,
             dst,
+            func,
             alloc,
             frame,
         ),
@@ -573,7 +576,7 @@ pub(super) fn emit_inst(
         }
         Inst::Copy { value, is_fp } => emit_copy(code, dst, *value, *is_fp, alloc, frame, scratch),
         Inst::FpCast { kind, value } => {
-            emit_fp_cast(code, *kind, *value, v, dst, alloc, frame, scratch)
+            emit_fp_cast(code, *kind, *value, v, dst, func, alloc, frame, scratch)
         }
         Inst::TlsAddr(offset) => emit_tls_addr(
             code,
@@ -942,7 +945,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
             {
                 continue;
             }
-            let f32_ok = |k: LoadKind| k != LoadKind::F32 || alloc.is_f32(value);
+            let f32_ok = |k: LoadKind| k != LoadKind::F32 || func.is_f32(value);
             fused[value as usize] = match (&func.insts[i], &func.insts[value as usize]) {
                 (
                     Inst::VecInsert { .. },
@@ -1000,7 +1003,7 @@ fn post_indexed_op(func: &FunctionSsa, alloc: &Allocation, a: usize) -> Option<(
             let (rt, fp) = reg(a as super::super::ir::ValueId)?;
             let op = match kind {
                 LoadKind::F64 => LDR_D,
-                LoadKind::F32 if alloc.is_f32(a as super::super::ir::ValueId) => LDR_S,
+                LoadKind::F32 if func.is_f32(a as super::super::ir::ValueId) => LDR_S,
                 k => int_load_op(k)?,
             };
             (fp == matches!(kind, LoadKind::F32 | LoadKind::F64)).then_some((op, rt, disp))
@@ -1564,17 +1567,18 @@ fn emit_fneg(
     src: u32,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     let Some(dn) = materialize_fp_for(
         code,
         src,
         place_of(alloc, src),
         frame.fp_scratch[0],
         frame,
-        alloc,
+        func,
     ) else {
         return fail("Fneg: value not fp reg / spill");
     };
@@ -1604,10 +1608,11 @@ fn emit_fma(
     neg_addend: bool,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
 ) -> Emit {
-    let is_f32 = alloc.is_f32(v);
+    let is_f32 = func.is_f32(v);
     let mut regs = [0u8; 3];
     for (k, &src) in [a, b, c].iter().enumerate() {
         let Some(d) = materialize_fp_for(
@@ -1616,7 +1621,7 @@ fn emit_fma(
             place_of(alloc, src),
             frame.fp_scratch[k],
             frame,
-            alloc,
+            func,
         ) else {
             return fail("Fma: operand not fp reg / spill");
         };
@@ -1647,6 +1652,7 @@ fn emit_fp_cast(
     value: u32,
     v: super::super::ir::ValueId,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1661,7 +1667,7 @@ fn emit_fp_cast(
             let Some(dd) = fp_or_spill_dst(dst, frame) else {
                 return fail("FpCast IntToFp / UIntToFp: dst not fp reg / spill");
             };
-            let res_f32 = alloc.is_f32(v);
+            let res_f32 = func.is_f32(v);
             let enc = match (matches!(kind, FpCastKind::UIntToFp), res_f32) {
                 (true, true) => enc_ucvtf_s_x(dd, rn),
                 (true, false) => enc_ucvtf_d_x(dd, rn),
@@ -1673,7 +1679,7 @@ fn emit_fp_cast(
             Ok(())
         }
         FpCastKind::FpToInt | FpCastKind::UFpToInt => {
-            let src_f32 = alloc.is_f32(value);
+            let src_f32 = func.is_f32(value);
             let dn = if src_f32 {
                 materialize_fp_f32(code, src_place, frame.fp_scratch[0], frame)
             } else {

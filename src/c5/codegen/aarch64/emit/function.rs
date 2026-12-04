@@ -1112,7 +1112,7 @@ impl FunctionEmitter<'_, '_> {
         if let (Inst::Imm(bits), Place::FpReg(d)) = (inst, place)
             && !alloc.imm_held(v)
         {
-            let (x, single) = (self.fcx.scratch.primary, alloc.is_f32(v));
+            let (x, single) = (self.fcx.scratch.primary, func.is_f32(v));
             let literals = &mut self.fp_literals;
             emit_fp_imm(self.cx.code, d, *bits as u64, single, x, literals);
             return Ok(());

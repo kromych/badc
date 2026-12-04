@@ -1239,6 +1239,7 @@ fn int_store_source(
     kind: StoreKind,
     value: u32,
     dst: Place,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
 ) -> Option<(MemOp, Reg)> {
     let op = int_store_op_any_kind(kind)?;
@@ -1256,7 +1257,7 @@ fn int_store_source(
     }
     match (kind, place_of(alloc, value)) {
         (StoreKind::F64, Place::IntReg(r)) => Some((op, Reg(r))),
-        (StoreKind::F32, Place::IntReg(r)) if alloc.is_f32(value) => Some((op, Reg(r))),
+        (StoreKind::F32, Place::IntReg(r)) if func.is_f32(value) => Some((op, Reg(r))),
         _ => None,
     }
 }
@@ -1530,12 +1531,12 @@ pub(super) fn emit_store_local(
     let loc = local_slot(off, func, frame).shifted(disp);
     let t = scratch.secondary;
     let value_place = place_of(alloc, value);
-    if let Some((op, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    if let Some((op, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         emit_frame_mem(code, op, rs.0, loc, t);
         return propagate_int(code, frame, dst, rs);
     }
     if matches!(kind, StoreKind::F32) {
-        return emit_store_local_f32(code, dst, loc, value, value_place, alloc, frame, scratch);
+        return emit_store_local_f32(code, dst, loc, value, value_place, func, frame, scratch);
     }
     if matches!(kind, StoreKind::V128) {
         let Some(qn) = materialize_v128(
@@ -1600,12 +1601,12 @@ fn emit_store_local_f32(
     loc: FrameLoc,
     value: u32,
     value_place: Place,
-    alloc: &Allocation,
+    func: &super::super::ir::FunctionSsa,
     frame: Frame,
     scratch: &ScratchPool,
 ) -> Emit {
     let t = scratch.secondary;
-    if alloc.is_f32(value) {
+    if func.is_f32(value) {
         let Some(sn) = materialize_fp_f32(code, value_place, frame.fp_scratch[0], frame) else {
             return fail("StoreLocal F32: value not fp reg / spill");
         };
@@ -1783,6 +1784,7 @@ pub(super) fn emit_store_indexed(
     scale: u8,
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1807,7 +1809,7 @@ pub(super) fn emit_store_indexed(
             return fail("StoreIndexed: value not fp reg / spill / int reg");
         };
         let single = kind == StoreKind::F32;
-        let src = if single && !alloc.is_f32(value) {
+        let src = if single && !func.is_f32(value) {
             emit(code, super::encode::enc_fcvt_s_d(frame.fp_scratch[1], dn));
             frame.fp_scratch[1]
         } else {
@@ -1878,7 +1880,7 @@ pub(super) fn emit_store_indexed(
         addr_reg = Some(scratch.primary);
         vscratch = scratch.secondary;
     }
-    let rv = if let Some((_, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    let rv = if let Some((_, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         rs
     } else if let StoreKind::I64 = kind
         && let Place::FpReg(dr) = value_place
@@ -1926,6 +1928,7 @@ pub(super) fn emit_store(
     disp: i32,
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     scratch: &ScratchPool,
@@ -1939,7 +1942,7 @@ pub(super) fn emit_store(
     let Some(rn) = materialize_int(code, place_of(alloc, addr), scratch.primary, frame) else {
         return fail("Store: addr not int reg / spill");
     };
-    if let Some((op, rs)) = int_store_source(v, kind, value, dst, alloc) {
+    if let Some((op, rs)) = int_store_source(v, kind, value, dst, func, alloc) {
         emit_int_store(code, op, rs, rn, disp, bound, scratch, frame.fixed_regs)?;
         return propagate_int(code, frame, dst, rs);
     }
@@ -1958,7 +1961,7 @@ pub(super) fn emit_store(
         // A single-precision value stores as is (C99 6.3.1.8); a double (the
         // archive-reload boundary, or an un-narrowed `double` assigned to a
         // `float` lvalue) narrows through `fcvt Sd, Dn`.
-        if alloc.is_f32(value) {
+        if func.is_f32(value) {
             let Some(sn) = fp_value(code, true) else {
                 return fail("Store F32: value not fp reg / spill");
             };
@@ -2252,9 +2255,9 @@ pub(super) fn materialize_fp_for(
     place: Place,
     scratch_d: u8,
     frame: Frame,
-    alloc: &Allocation,
+    func: &super::super::ir::FunctionSsa,
 ) -> Option<u8> {
-    if alloc.is_f32(v) {
+    if func.is_f32(v) {
         materialize_fp_f32(code, place, scratch_d, frame)
     } else {
         materialize_fp(code, place, scratch_d, frame)

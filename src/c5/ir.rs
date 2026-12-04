@@ -3208,11 +3208,17 @@ impl FunctionSsa {
         changed
     }
 
+    /// Whether value `v` holds a single-precision pattern
+    /// ([`FunctionSsa::f32_values`]); a value past the table does not.
+    pub(crate) fn is_f32(&self, v: ValueId) -> bool {
+        self.f32_values.get(v as usize).copied().unwrap_or(false)
+    }
+
     /// What value `v` is besides its instruction, from the per-value tables.
     pub(crate) fn marks(&self, v: ValueId) -> Marks {
         use super::codegen::passes::narrow;
         Marks {
-            f32: self.f32_values.get(v as usize).copied().unwrap_or(false),
+            f32: self.is_f32(v),
             cmp32: narrow::is_cmp32(&self.cmp32, v),
             div32: narrow::is_narrow_div(self, v),
         }

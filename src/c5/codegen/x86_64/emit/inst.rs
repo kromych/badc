@@ -405,21 +405,16 @@ pub(super) fn emit_inst(
             if crate::c5::ir::is_fp_comparison_op(*op)
                 && (alloc.fp_mem_operand(*rhs) || alloc.fp_mem_operand(*lhs)) =>
         {
-            let end =
-                super::arith::emit_fp_compare_folded(code, *op, v, dst, *lhs, *rhs, alloc, frame)?;
+            let end = super::arith::emit_fp_compare_folded(
+                code, *op, v, dst, *lhs, *rhs, func, alloc, frame,
+            )?;
             if let Some(end) = end {
                 let folded = if alloc.fp_mem_operand(*rhs) {
                     *rhs
                 } else {
                     *lhs
                 };
-                note_literal(
-                    &mut out.fp_literals,
-                    end,
-                    func,
-                    folded,
-                    alloc.is_f32(folded),
-                );
+                note_literal(&mut out.fp_literals, end, func, folded, func.is_f32(folded));
             }
             Ok(())
         }
@@ -437,8 +432,8 @@ pub(super) fn emit_inst(
             };
             let held = place_of(alloc, held);
             let end =
-                super::arith::emit_fp_binop_mem(code, *op, alloc.is_f32(v), dst, held, mem, frame)?;
-            note_folded(out, end, func, folded, alloc.is_f32(v));
+                super::arith::emit_fp_binop_mem(code, *op, func.is_f32(v), dst, held, mem, frame)?;
+            note_folded(out, end, func, folded, func.is_f32(v));
             Ok(())
         }
         Inst::Binop { op, lhs, rhs } => {
@@ -540,7 +535,8 @@ pub(super) fn emit_inst(
                     Some(crate::c5::op::Intrinsic::Fabs | crate::c5::op::Intrinsic::Fabsf)
                 ) =>
         {
-            let literal = super::arith::emit_fp_sign(code, dst, v, args[0], true, alloc, frame)?;
+            let literal =
+                super::arith::emit_fp_sign(code, dst, v, args[0], true, func, alloc, frame)?;
             out.fp_literals.push(literal);
             Ok(())
         }
@@ -594,7 +590,8 @@ pub(super) fn emit_inst(
             super::arith::emit_select(code, dst, (v, *cond, *a, *b, *kind), func, alloc, frame)
         }
         Inst::Fneg(value) => {
-            let literal = super::arith::emit_fp_sign(code, dst, v, *value, false, alloc, frame)?;
+            let literal =
+                super::arith::emit_fp_sign(code, dst, v, *value, false, func, alloc, frame)?;
             out.fp_literals.push(literal);
             Ok(())
         }
@@ -614,9 +611,9 @@ pub(super) fn emit_inst(
                 None => None,
             };
             let negate = (*neg_product, *neg_addend);
-            let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, alloc, frame)?;
+            let end = emit_fma(code, dst, v, *a, *b, *c, negate, mem, func, alloc, frame)?;
             if let (Some(f), Some(end)) = (folded, end) {
-                note_folded(out, end, func, f, alloc.is_f32(v));
+                note_folded(out, end, func, f, func.is_f32(v));
             }
             Ok(())
         }
@@ -642,7 +639,9 @@ pub(super) fn emit_inst(
             frame,
         ),
         Inst::Copy { value, is_fp } => emit_copy(code, dst, *value, *is_fp, alloc, frame),
-        Inst::FpCast { kind, value } => emit_fp_cast(code, dst, v, *kind, *value, alloc, frame),
+        Inst::FpCast { kind, value } => {
+            emit_fp_cast(code, dst, v, *kind, *value, func, alloc, frame)
+        }
         Inst::TlsAddr(offset) => emit_tls_addr(
             code,
             dst,
@@ -719,7 +718,7 @@ fn emit_mem_inst(
             *disp,
             *kind,
             None,
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             alloc,
             frame,
@@ -741,6 +740,7 @@ fn emit_mem_inst(
             *value,
             *kind,
             None,
+            func,
             alloc,
             frame,
             narrow_bound(*align, abi),
@@ -754,7 +754,7 @@ fn emit_mem_inst(
             0,
             *kind,
             seg_prefix(*seg),
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             alloc,
             frame,
@@ -775,6 +775,7 @@ fn emit_mem_inst(
             *value,
             *kind,
             seg_prefix(*seg),
+            func,
             alloc,
             frame,
             None,
@@ -787,7 +788,7 @@ fn emit_mem_inst(
             *off,
             *disp,
             *kind,
-            alloc.is_f32(v),
+            func.is_f32(v),
             !alloc.high_dead(v),
             frame,
             func,
@@ -817,7 +818,7 @@ fn emit_mem_inst(
             (*index, *index_ext),
             (*scale, *disp),
             *kind,
-            (!alloc.high_dead(v), alloc.is_f32(v)),
+            (!alloc.high_dead(v), func.is_f32(v)),
             alloc,
             frame,
             frame_object_base(func, *base, frame, abi),
@@ -839,6 +840,7 @@ fn emit_mem_inst(
             (*scale, *disp),
             *value,
             *kind,
+            func,
             alloc,
             frame,
             frame_object_base(func, *base, frame, abi),

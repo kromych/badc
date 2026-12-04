@@ -669,7 +669,7 @@ pub(super) fn emit_store_local(
             code,
             dst,
             value_place,
-            alloc.is_f32(value),
+            func.is_f32(value),
             kind,
             base,
             disp,
@@ -880,6 +880,7 @@ pub(super) fn emit_store_indexed(
     (scale, extra_disp): (u8, i32),
     value: u32,
     kind: StoreKind,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     frame_base: Option<(Reg, i32)>,
@@ -910,7 +911,7 @@ pub(super) fn emit_store_indexed(
             return fail("StoreIndexed: value not fp reg / spill / int reg");
         };
         let single = kind == StoreKind::F32;
-        let src = if single && !alloc.is_f32(value) {
+        let src = if single && !func.is_f32(value) {
             let narrow = Reg(frame.fp_scratch[1]);
             emit_cvtsd2ss(code, narrow, dn);
             narrow
@@ -1359,7 +1360,7 @@ pub(super) fn emit_pc_rel(
                 frame.wide_regs,
             );
             record(code, field);
-            if single && !alloc.is_f32(v) {
+            if single && !func.is_f32(v) {
                 emit_cvtss2sd(code, dd, dd);
             }
             fp_spill_dst_to_slot(code, dst, dd, frame);
@@ -1383,7 +1384,7 @@ pub(super) fn emit_pc_rel(
                 return fail("Store: value not fp reg / spill / int reg");
             };
             let single = *kind == StoreKind::F32;
-            let src = if single && !alloc.is_f32(*value) {
+            let src = if single && !func.is_f32(*value) {
                 emit_cvtsd2ss(code, Reg(frame.fp_scratch[1]), dn);
                 Reg(frame.fp_scratch[1])
             } else {
@@ -1462,6 +1463,7 @@ pub(super) fn emit_store(
     value: u32,
     kind: StoreKind,
     seg: Option<u8>,
+    func: &super::super::ir::FunctionSsa,
     alloc: &Allocation,
     frame: Frame,
     bound: Option<u32>,
@@ -1477,7 +1479,7 @@ pub(super) fn emit_store(
             code,
             dst,
             value_place,
-            alloc.is_f32(value),
+            func.is_f32(value),
             kind,
             base,
             disp,

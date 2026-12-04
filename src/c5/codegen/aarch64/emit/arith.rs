@@ -203,7 +203,7 @@ pub(super) fn emit_select(
                 place_of(alloc, src),
                 frame.fp_scratch[k],
                 frame,
-                alloc,
+                func,
             ) else {
                 return fail("Select: arm not fp reg / spill");
             };
@@ -561,12 +561,12 @@ pub(super) fn emit_binop(
     // reloaded into the FP scratches; no integer materialization runs here.
     if fp_arith_enc(op).is_some() {
         // C99 6.3.1.8: the encoder follows the result's precision.
-        let is_f32 = alloc.is_f32(v);
-        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, alloc) {
+        let is_f32 = func.is_f32(v);
+        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, func) {
             Some(r) => r,
             None => return fail("Fbinop: lhs not fp reg / spill"),
         };
-        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, alloc) {
+        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, func) {
             Some(r) => r,
             None => return fail("Fbinop: rhs not fp reg / spill"),
         };
@@ -600,12 +600,12 @@ pub(super) fn emit_binop(
     }
     if crate::c5::ir::is_fp_comparison_op(op) {
         // The compare width follows the operands' precision.
-        let is_f32 = alloc.is_f32(lhs) || alloc.is_f32(rhs);
-        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, alloc) {
+        let is_f32 = func.is_f32(lhs) || func.is_f32(rhs);
+        let dn = match materialize_fp_for(code, lhs, lhs_place, frame.fp_scratch[0], frame, func) {
             Some(r) => r,
             None => return fail("Fcmp: lhs not fp reg / spill"),
         };
-        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, alloc) {
+        let dm = match materialize_fp_for(code, rhs, rhs_place, frame.fp_scratch[1], frame, func) {
             Some(r) => r,
             None => return fail("Fcmp: rhs not fp reg / spill"),
         };

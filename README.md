@@ -66,9 +66,11 @@ exercises.
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
   `qemu-system-x86_64` boot Linux through UEFI firmware to a shell under TCG.
-* _Toolchains_: [chibicc](./demos/chibicc/), [TinyCC](./demos/tinycc/), and
-  the [nasm](./demos/nasm/) and [yasm](./demos/yasm/) assemblers, each run
-  against its own test suite.
+* _Toolchains_: [chibicc](./demos/chibicc/), [TinyCC](./demos/tinycc/),
+  [Hare](./demos/hare/) (`harec` 0.26.3 and QBE 1.3, assembling and linking
+  Hare's test suite and driver with badc's own assembler and linker), and the
+  [nasm](./demos/nasm/) and [yasm](./demos/yasm/) assemblers, each run against
+  its own test suite.
 * _Firmware and kernels_:
   * [edk2](./demos/edk2/): badc builds the OVMF and AAVMF UEFI firmware from
     source, and the CI boots run under that firmware.

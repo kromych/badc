@@ -2,12 +2,17 @@
 //!
 //! Runs under `no_std + alloc` (`--no-default-features --features c3`) as well as with `full`.
 
+pub mod ast;
 pub mod diag;
+pub mod dump;
 pub mod lexer;
+pub mod parser;
 pub mod span;
 pub mod token;
 
 pub use diag::{C3Error, Phase};
+pub use dump::dump_file;
+pub use parser::parse;
 pub use span::{LineCol, LineMap, Span};
 
 #[cfg(test)]

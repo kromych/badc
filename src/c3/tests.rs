@@ -1,5 +1,6 @@
 //! Unit and end-to-end tests for the C3 frontend.
 
+use super::*;
 use crate::c3::lexer::lex;
 use crate::c3::token::TokenKind;
 
@@ -63,4 +64,22 @@ fn lexer_comments_literals_and_ident_classes() {
         toks.iter()
             .any(|t| matches!(&t.kind, TokenKind::StringLit(b) if b == br"hello\nworld"))
     );
+}
+
+#[test]
+fn parser_and_ast_dump() {
+    let src = r#"
+        module sample;
+        struct Vec2 { int x; int y; }
+        fn int Vec2.dot(&self, Vec2 o) => self.x * o.x + self.y * o.y;
+        fn int main() {
+            Vec2 a = { 3, 4 };
+            return a.dot({ 2, 5 });
+        }
+    "#;
+    let ast = parse(src).expect("parse ok");
+    let dumped = dump_file(&ast);
+    assert!(dumped.contains("module sample"));
+    assert!(dumped.contains("struct Vec2"));
+    assert!(dumped.contains("fn"));
 }

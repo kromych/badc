@@ -5,7 +5,7 @@
 //! `tools/gen_isa.py`); this module interprets a form against concrete
 //! operands to produce machine bytes. It is the single encoder shared by the
 //! GP / system surface: the general-instruction lowering and the extended
-//! inline-asm path resolve their operands to [`Opnd`]s and call [`encode`].
+//! inline-asm path resolve their operands to [`Opnd`]s and call [`encode`](super::asm::encode).
 //!
 //! Operand order is Intel (`dst, src`), matching the database signatures. The
 //! caller passes operands already resolved to architectural register numbers.
@@ -193,7 +193,7 @@ pub(crate) struct Form {
     pub width: u8,
 }
 
-/// A resolved operand handed to [`encode`]. Register numbers are architectural
+/// A resolved operand handed to [`encode`](super::asm::encode). Register numbers are architectural
 /// (0..16). Memory is a `disp(%base, %index, scale)` form: `base` holds the
 /// address, `disp` is a byte displacement (0 for the bare form), and an optional
 /// scaled `index` selects a SIB encoding (`scale` in {1,2,4,8}).

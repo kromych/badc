@@ -129,8 +129,8 @@ pub(crate) fn value_live_in(
 
 /// Least fixed point of the backward liveness equations
 ///
-///   live_out[b] = exit_seed[b] + U live_in[s] for s in succ(b)
-///   live_in[b]  = use_seed[b] + (live_out[b] minus kill[b])
+///   `live_out[b]` = `exit_seed[b]` + U `live_in[s]` for s in succ(b)
+///   `live_in[b]`  = `use_seed[b]` + (`live_out[b]` minus `kill[b]`)
 ///
 /// over an arbitrary element domain. The result is one ascending row of
 /// element ids per block, so a membership query is a binary search and
@@ -241,7 +241,7 @@ impl SparseLive {
 /// live-in or live-out set.
 ///
 /// The sets are held one of two ways, chosen per function by
-/// [`BlockLiveness::compute`]: a bit row per block, whose area is
+/// [`BlockLiveness::compute_reading`]: a bit row per block, whose area is
 /// `blocks * ceil(universe / 64)` words, or one ascending row of live
 /// ranks per block. The bit rows are the compact and faster form while
 /// that area stays within the function's own size; past it the area is
@@ -366,8 +366,8 @@ impl BlockLiveness {
     /// worklist: a block is revisited only when a successor's live-in
     /// grew, so the iteration count tracks loop depth rather than the
     /// block count.
-    ///   live_out[b] = phi_live_out[b] | U live_in[succ];
-    ///   live_in[b]  = used_set[b] | (live_out[b] & ~kill[b]).
+    ///   `live_out[b] = phi_live_out[b] | U live_in[succ]`;
+    ///   `live_in[b]`  = `used_set[b]` | (`live_out[b]` & ~`kill[b]`).
     fn solve_dense(
         func: &FunctionSsa,
         reads: &[bool],
@@ -1150,7 +1150,7 @@ impl Liveness {
     /// one point and each is given with all of them live: one parallel
     /// copy per incoming edge writes every phi, a dead one included. This
     /// is the relation [`Liveness::interference`] builds its graph from and
-    /// [`Liveness::interfere`] answers a pair at a time.
+    /// `Liveness::interfere` answers a pair at a time.
     #[cfg(any(test, feature = "codegen_test", all(debug_assertions, feature = "std")))]
     pub(crate) fn for_each_point(
         &self,

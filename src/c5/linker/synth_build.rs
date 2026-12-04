@@ -5,7 +5,7 @@
 //!
 //! The single-TU compile path produces `(Program, Build)` directly;
 //! the multi-TU `.o` link path produces [`MergedNative`] via
-//! [`link_native_objects`] + `emit_*_plt`. This module bridges the
+//! [`link_native_objects`](crate::c5::linker::link::link_native_objects) + `emit_*_plt`. This module bridges the
 //! shapes so a single writer family handles both.
 //!
 //! Limitations of the baseline. The synthesizer carries enough state

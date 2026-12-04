@@ -442,7 +442,7 @@ impl Stripped {
     }
 }
 
-/// [`unfold_and_strip`] with the positions of the retained bytes.
+/// `unfold_and_strip` with the positions of the retained bytes.
 pub(super) fn unfold_and_strip_placed(source: &str) -> Stripped {
     let bytes = source.as_bytes();
     let n = bytes.len();

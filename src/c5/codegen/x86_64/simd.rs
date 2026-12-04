@@ -34,7 +34,7 @@ pub(crate) const EXT: u8 = 0x80;
 /// One catalog entry. `pp` and `map` are in VEX's coding (none / `66` / `F3`
 /// / `F2`; `0F` / `0F38` / `0F3A`), and a legacy form takes `pp` as its
 /// mandatory prefix. `reg` (or `EXT | digit`), `rm`, `vvvv` and `is4` are the
-/// indices of the operands ModRM.reg, ModRM.rm, VEX.vvvv and imm8[7:4] encode.
+/// indices of the operands ModRM.reg, ModRM.rm, VEX.vvvv and `imm8[7:4]` encode.
 #[derive(Debug)]
 pub(crate) struct VForm {
     pub mnemonic: &'static str,

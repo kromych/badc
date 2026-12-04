@@ -767,7 +767,7 @@ impl RmwPlace {
     }
 
     /// [`Self::store`] of a value whose overflow is undefined when `nsw`,
-    /// which a local slot records (see [`Inst::StoreLocal`]).
+    /// which a local slot records (see [`Inst::StoreLocal`](crate::c5::ir::Inst::StoreLocal)).
     pub(super) fn store_marked(
         &self,
         b: &mut SsaBuilder,

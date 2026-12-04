@@ -54,7 +54,7 @@ pub(crate) fn displacement_fits(disp: i64, w: u8) -> bool {
     disp >= 0 && disp % w as i64 == 0 && disp + w as i64 <= disp_unit(w) * 4096
 }
 
-/// [`load_width`] restricted to the integer kinds, `None` for the
+/// [`LoadKind::bytes`](crate::c5::ir::LoadKind::bytes) restricted to the integer kinds, `None` for the
 /// floating kinds.
 fn int_load_width(kind: LoadKind) -> Option<u8> {
     match kind {
@@ -63,7 +63,7 @@ fn int_load_width(kind: LoadKind) -> Option<u8> {
     }
 }
 
-/// [`store_width`] restricted to the integer kinds; the scaled-index
+/// [`StoreKind::bytes`](crate::c5::ir::StoreKind::bytes) restricted to the integer kinds; the scaled-index
 /// emit and the narrowing-store rewrite apply to integer values only.
 fn int_store_width(kind: StoreKind) -> Option<u8> {
     match kind {

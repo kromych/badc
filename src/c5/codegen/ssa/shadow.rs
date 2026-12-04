@@ -1227,7 +1227,7 @@ fn image_bytes(data: &[u8], lo: usize, hi: usize) -> (&[u8], usize) {
 /// every offset surface -- symbol values, relocation slots, relocation
 /// targets and their anchors, AST data references, recorded padding and
 /// alignment marks, object starts -- onto the new layout. Split out of
-/// [`compact_program_data`] so a caller holding a later, sharper live set
+/// `compact_program_data` so a caller holding a later, sharper live set
 /// (post-inline reachability) applies it through the same code.
 ///
 /// The program is taken by value: this is a whole-program rewrite, and

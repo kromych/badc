@@ -1238,7 +1238,7 @@ fn const_for_load(bits: i64, kind: LoadKind) -> Option<i64> {
 }
 
 /// Byte ranges `[a, a+aw)` and `[b, b+bw)` overlap, at the widened
-/// displacements [`base_disp`] produces.
+/// displacements [`resolve_base_offset`](super::byteload::resolve_base_offset) produces.
 fn overlaps64(a: i64, aw: u8, b: i64, bw: u8) -> bool {
     a < b + bw as i64 && b < a + aw as i64
 }
@@ -1367,7 +1367,7 @@ fn writes_memory(inst: &Inst) -> bool {
 
 /// Drop each store or zero fill a later one in its block overwrites, with
 /// no access between that may read the bytes: nothing reads what it
-/// writes. Two writes through one base ([`base_disp`]), or with `slots`
+/// writes. Two writes through one base ([`resolve_base_offset`](super::byteload::resolve_base_offset)), or with `slots`
 /// to one frame slot, compare by their byte ranges. A load through that base or of that
 /// slot keeps the stores whose bytes it reads; any other read of memory --
 /// a load through another base or of another slot, a call, an asm

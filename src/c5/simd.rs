@@ -617,19 +617,19 @@ pub(crate) enum Sem {
     /// Lane `i` of the second operand where immediate bit `i` is set; past
     /// eight lanes the bits repeat (`vpblendw` on each 128-bit lane).
     Blend(u8),
-    /// The sum of the products of the lanes imm8[7:4] selects, the others
-    /// +0.0, added in pairs and the pair sums added, in each lane imm8[3:0]
+    /// The sum of the products of the lanes `imm8[7:4]` selects, the others
+    /// +0.0, added in pairs and the pair sums added, in each lane `imm8[3:0]`
     /// selects and +0.0 in the others, per 128-bit part (`dpps`, `dppd`).
     DotFloat(u8),
-    /// Lane imm8[7:6] of the second operand into lane imm8[5:4] of the
-    /// first, then the lanes imm8[3:0] names cleared (`insertps`).
+    /// Lane `imm8[7:6]` of the second operand into lane `imm8[5:4]` of the
+    /// first, then the lanes `imm8[3:0]` names cleared (`insertps`).
     InsertPs,
     /// The least unsigned word in word 0 and the index of its first
     /// occurrence in word 1, the rest zero (`phminposuw`).
     MinPos,
     /// Eight sums of the absolute differences between the four bytes of
-    /// the second operand at 4 * imm8[1:0] and the four-byte windows of the
-    /// first from 4 * imm8[2] on (`mpsadbw`).
+    /// the second operand at 4 * `imm8[1:0]` and the four-byte windows of the
+    /// first from 4 * `imm8[2]` on (`mpsadbw`).
     MpSad,
     /// Each lane of the width taken from the lane of the first operand's
     /// 128-bit part that the same lane of the second selects, by its bits
@@ -637,7 +637,7 @@ pub(crate) enum Sem {
     /// (`vpermilps`, `vpermilpd` by a register).
     PermilVar(u8),
     /// Each lane, or lane 0 of the second operand over the first when
-    /// `true`, rounded to an integral value in the direction imm8[1:0]
+    /// `true`, rounded to an integral value in the direction `imm8[1:0]`
     /// names (to nearest even, down, up, toward zero), or MXCSR's when
     /// imm8 bit 2 is set; inexact unless imm8 bit 3 suppresses it
     /// (`roundps`, `roundsd`).

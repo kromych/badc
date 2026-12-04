@@ -1530,7 +1530,7 @@ enum Entry {
     },
 }
 
-/// One ELF image's writer. [`write`] runs the phases in order.
+/// One ELF image's writer. [`write`](fn@write) runs the phases in order.
 struct ElfImageWriter<'a> {
     program: &'a Program,
     build: &'a Build,

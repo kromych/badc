@@ -50,8 +50,7 @@ use super::{FixedRegs, Target};
 /// Where the allocator placed an SSA value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
-    /// Integer / pointer GPR. Index is into the per-arch GPR
-    /// table (see [`Allocation::int_pool`]).
+    /// Integer / pointer GPR, by its architectural number.
     IntReg(u8),
     /// Floating-point register (d-reg on aarch64, xmm on x86_64).
     FpReg(u8),
@@ -178,7 +177,7 @@ pub(crate) struct Allocation {
     pub scratch_sites: Option<ScratchSites>,
 }
 
-/// What a call's marshaling sets an argument from ([`Allocation::call_set`]).
+/// What a call's marshaling sets an argument from ([`FoldedOperands::call_set`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArgSet {
     /// A constant.
@@ -4627,14 +4626,14 @@ pub(crate) fn with_pool_size_override<R>(
 
 /// Per-bank register count caps. Both default to `usize::MAX` (no cap),
 /// so a production build allocates over the full register file. The
-/// per-thread override (set by [`with_pool_size_override`]) always
+/// per-thread override (set by `with_pool_size_override`) always
 /// takes precedence. Under the `codegen_test` feature the
 /// `BADC_MAX_GPR` / `BADC_MAX_FPR` environment variables truncate the
 /// integer / FP banks; without the feature they are ignored.
 /// Whether the codegen-test environment asks for the x86-64 scratch pair
 /// at the front of the caller-saved bank (`BADC_X86_SCRATCH_FIRST`), so
 /// every lowering that takes scratch meets a register a value holds. A
-/// test that sets the bank sizes ([`with_pool_size_override`]) keeps the
+/// test that sets the bank sizes (`with_pool_size_override`) keeps the
 /// order.
 fn scratch_pair_first() -> bool {
     #[cfg(feature = "codegen_test")]
@@ -6079,7 +6078,7 @@ fn place_crowded(
 
 /// The constants and the local, data and code addresses every reader of
 /// which is an integer argument of a call that sets it
-/// ([`Allocation::call_set`]): a constant the call places on the stack; a
+/// ([`FoldedOperands::call_set`]): a constant the call places on the stack; a
 /// value the call sets in one instruction, the move a register holding it
 /// would take; a value whose reading calls lie in its own block, which
 /// sets it as often; or a value one call reads once, in a block of no
@@ -6175,7 +6174,7 @@ fn call_set_arguments(
 }
 
 /// AArch64: the constants every reader of which is an integer select's
-/// arm, which the select sets ([`Allocation::select_set`]): zero, which it
+/// arm, which the select sets ([`FoldedOperands::select_set`]): zero, which it
 /// reads as `xzr`, and a constant one instruction sets that one select
 /// reads in a block of no deeper loop, set there instead of at its
 /// definition.

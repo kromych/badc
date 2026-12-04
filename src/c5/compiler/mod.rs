@@ -2699,7 +2699,7 @@ pub struct Compiler {
     @[hand]
     data_relocs: Vec<crate::c5::program::DataReloc>,
     /// Pointer-to-extern-data static initializers; the target symbol is
-    /// resolved by name at link time. See [`program::ExternDataReloc`].
+    /// resolved by name at link time. See [`program::ExternDataReloc`](crate::c5::program::ExternDataReloc).
     @[hand]
     pub(super) extern_data_relocs: Vec<crate::c5::program::ExternDataReloc>,
     /// Function-pointer relocations for static initializers like
@@ -2713,7 +2713,7 @@ pub struct Compiler {
     @[hand]
     code_relocs: Vec<crate::c5::program::CodeReloc>,
     /// Address-constant initializers of `_Thread_local` objects. Slots are
-    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`].
+    /// `tls_data` offsets; see [`program::Program::tls_data_relocs`](crate::c5::program::Program::tls_data_relocs).
     @[len]
     pub(super) tls_data_relocs: Vec<crate::c5::program::DataReloc>,
     /// [`Self::extern_data_relocs`] whose slot is in `tls_data`.
@@ -3064,7 +3064,7 @@ pub struct Compiler {
 
     /// The unit's default inline linkage model, from
     /// [`CompileOptions::gnu89_inline`]. A function carrying
-    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`]
+    /// `__attribute__((gnu_inline))` uses [`InlineModel::Gnu89`](crate::c5::symbol::InlineModel::Gnu89)
     /// regardless.
     @[keep Unit]
     inline_model: crate::c5::symbol::InlineModel,

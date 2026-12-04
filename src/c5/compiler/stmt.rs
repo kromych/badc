@@ -1808,8 +1808,8 @@ impl Compiler {
     }
 
     /// Parse the operand lists of a GNU C extended-asm statement into an
-    /// [`ast::AsmBlockAst`] and emit an [`ast::Expr::InlineAsm`] (or an
-    /// [`ast::Stmt::AsmGoto`] for `asm goto`). The grammar is
+    /// [`ast::AsmBlockAst`](crate::c5::ast::AsmBlockAst) and emit an [`ast::Expr::InlineAsm`](crate::c5::ast::Expr::InlineAsm) (or an
+    /// [`ast::Stmt::AsmGoto`](crate::c5::ast::Stmt::AsmGoto) for `asm goto`). The grammar is
     /// `: outputs : inputs : clobbers`, plus `: labels` for `asm goto`;
     /// each operand is a constraint string and a parenthesised
     /// expression (an lvalue for an output, an rvalue for an input); a
@@ -2563,7 +2563,7 @@ impl Compiler {
     }
 
     /// Classify an asm operand constraint string into an
-    /// [`ir::AsmConstraint`] and whether it is a read-write (`+`)
+    /// [`ir::AsmConstraint`](crate::c5::ir::AsmConstraint) and whether it is a read-write (`+`)
     /// output. `is_output` selects the output vs input grammar;
     /// `n_outputs` is the count of outputs already parsed, so a digit
     /// (matching) constraint resolves to an earlier output. `is_x86`
@@ -2633,7 +2633,7 @@ impl Compiler {
     /// Constraints", i386 family). Each admits only an integer constant in
     /// the stated range; `text` is the range as it appears in a diagnostic.
     /// `L` admits a three-value set rather than an interval, so it carries
-    /// no bounds and is tested against [`X86_IMM_L_VALUES`]. The band
+    /// no bounds and is tested against [`Self::X86_IMM_L_VALUES`]. The band
     /// `I`..`P` is reserved for machine-dependent immediates; x86 leaves
     /// `P` undefined, so it stays unrecognized here.
     const X86_IMM_CONSTRAINTS: &'static [(char, i64, i64, &'static str)] = &[

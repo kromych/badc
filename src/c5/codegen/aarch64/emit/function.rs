@@ -2587,7 +2587,7 @@ fn emit_parts_return(
 
 /// Host-ABI aggregate return (AAPCS64 6.9). `value` is the struct's
 /// address, or an `AggParts` of the registers' values. An HFA returns
-/// member k in v[k]; an aggregate of at most 16 bytes returns its
+/// member k in `v[k]`; an aggregate of at most 16 bytes returns its
 /// eightbytes in x0/x1; a larger one is copied through the caller-supplied
 /// x8 pointer (saved to `indirect_result_slot` by the prologue) and that
 /// pointer is returned in x0.

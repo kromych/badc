@@ -1928,7 +1928,7 @@ fn slot_vmaddr(l: &Layout, slot: PointerSlot) -> u64 {
     }
 }
 
-/// One Mach-O image's writer. [`write`] runs the phases in order: the
+/// One Mach-O image's writer. [`write`](fn@write) runs the phases in order: the
 /// load-command sizes, the segment layout, the `__LINKEDIT` tables, the
 /// `__DWARF` and `__LINKEDIT` placement, the load commands, then the
 /// emission of each segment.

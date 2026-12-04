@@ -148,7 +148,7 @@ impl IntModifiers {
     /// Pick the `char` tag: `signed char`, `unsigned char`, or plain
     /// `char`, the third character type of C99 6.2.5p15, whose loads
     /// extend by the target's implementation-defined signedness
-    /// ([`Target::plain_char_signed`]).
+    /// ([`Target::plain_char_signed`](crate::c5::codegen::Target::plain_char_signed)).
     pub fn char_tag(&self, plain_char_signed: bool) -> i64 {
         if self.saw_signed {
             Ty::Char as i64

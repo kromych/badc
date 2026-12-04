@@ -676,7 +676,7 @@ pub(crate) fn emit_mov_mem_r8(code: &mut CodeBuf, base: Reg, disp: i32, src: Reg
 }
 
 /// `MOVSXD r64, [base + disp]` -- 32-bit load sign-extended into a
-/// 64-bit destination. Encoding: `REX.W + 63 /r`. Used by [`LoadKind::I32`]
+/// 64-bit destination. Encoding: `REX.W + 63 /r`. Used by [`LoadKind::I32`](crate::c5::ir::LoadKind::I32)
 /// for signed `int` lvalue reads -- C signed semantics require the
 /// high bit of the 4-byte slot to propagate.
 pub(crate) fn emit_movsxd_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
@@ -686,7 +686,7 @@ pub(crate) fn emit_movsxd_r_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i
 /// `MOV r32, [base + disp]` -- 32-bit load. The CPU implicitly
 /// zero-extends every write to a 32-bit GPR into the full 64-bit
 /// register, so this doubles as a zero-extending u32 load. Used by
-/// [`LoadKind::U32`] for `unsigned int` lvalue reads. Encoding: no REX.W,
+/// [`LoadKind::U32`](crate::c5::ir::LoadKind::U32) for `unsigned int` lvalue reads. Encoding: no REX.W,
 /// just `8B /r` (with REX only if any operand needs the high bank).
 pub(crate) fn emit_mov_r32_mem(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Mov, Some(4), &[rw(dst, 4), mw(base, disp, 4)]);
@@ -763,14 +763,14 @@ pub(crate) fn emit_mi_sib(
 }
 
 /// `MOVSX r64, [base + disp]` (16-bit memory source) -- 16-bit load
-/// sign-extended into a 64-bit register. Used by [`LoadKind::I16`] for
+/// sign-extended into a 64-bit register. Used by [`LoadKind::I16`](crate::c5::ir::LoadKind::I16) for
 /// `short` lvalue reads. Encoding: `REX.W + 0F BF /r`.
 pub(crate) fn emit_movsx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Movsx, None, &[rw(dst, 8), mw(base, disp, 2)]);
 }
 
 /// `MOVZX r64, [base + disp]` (16-bit memory source) -- 16-bit load
-/// zero-extended into a 64-bit register. Used by [`LoadKind::U16`] for
+/// zero-extended into a 64-bit register. Used by [`LoadKind::U16`](crate::c5::ir::LoadKind::U16) for
 /// `unsigned short` / `u16` lvalue reads. Encoding: `REX.W + 0F B7 /r`.
 pub(crate) fn emit_movzx_r_mem16(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Movzx, None, &[rw(dst, 8), mw(base, disp, 2)]);
@@ -1684,7 +1684,7 @@ pub(crate) fn emit_vex_fp_arith_mem(
 
 /// `SHLX` / `SHRX` / `SARX`: `dst = src OP count` with the count in any
 /// register and no flags written (BMI2, part of the x86-64-v3 baseline).
-/// VEX.NDD.LZ.<pp>.0F38.W0/1 F7 /r with `count` in vvvv and `src` in
+/// `VEX.NDD.LZ.<pp>.0F38.W0/1 F7 /r` with `count` in vvvv and `src` in
 /// ModR/M.r/m; `pp` selects the row: 01 -> 66 (SHLX), 11 -> F2 (SHRX),
 /// 10 -> F3 (SARX).
 pub(crate) fn emit_vex_shift(
@@ -1790,7 +1790,7 @@ pub(crate) fn emit_xorps(code: &mut CodeBuf, dst: Reg, src: Reg) {
 
 /// `MOVSS xmm, [base+disp]` -- load 4 bytes (single-precision) into
 /// the low dword of an XMM register, zeroing the rest. Encoding:
-/// `F3 0F 10 /r`. Used by [`LoadKind::F32`] to pull a `float`-typed lvalue
+/// `F3 0F 10 /r`. Used by [`LoadKind::F32`](crate::c5::ir::LoadKind::F32) to pull a `float`-typed lvalue
 /// out of its 4-byte storage before the widening `cvtss2sd`.
 pub(crate) fn emit_movss_xmm_mem(code: &mut CodeBuf, xmm: Reg, base: Reg, disp: i32) {
     let at = code.len();
@@ -2029,7 +2029,7 @@ pub(crate) fn emit_movzx_r_mem8(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i
 }
 
 /// `MOVSX r64, byte ptr [base + disp]` -- load a byte sign-extended
-/// into a 64-bit register. Used by [`LoadKind::I8`] for `signed char`
+/// into a 64-bit register. Used by [`LoadKind::I8`](crate::c5::ir::LoadKind::I8) for `signed char`
 /// lvalue reads. Encoding: `REX.W + 0F BE /r`.
 pub(crate) fn emit_movsx_r_mem8(code: &mut CodeBuf, dst: Reg, base: Reg, disp: i32) {
     super::table::encode_into(code, Mnem::Movsx, None, &[rw(dst, 8), mw(base, disp, 1)]);

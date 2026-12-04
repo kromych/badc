@@ -5,9 +5,9 @@
 //!
 //! ## Pipeline
 //!
-//! [`Program`] -> [`ssa_shadow::produce_ssa_funcs`] (per-function
+//! [`Program`] -> [`ssa::shadow::produce_ssa_funcs`] (per-function
 //! SSA + CFG, sourced from the walker / cached `user_ssa_funcs`) ->
-//! [`ssa_alloc::allocate`] (graph-coloring register allocation) ->
+//! [`ssa::reg_alloc::allocate`] (graph-coloring register allocation) ->
 //! per-arch SSA emit (`ssa_emit_aarch64` / `ssa_emit_x86_64`) ->
 //! raw machine code -> per-OS image writer -> bytes on disk.
 //!
@@ -2385,8 +2385,7 @@ pub(crate) struct Build {
     pub entry_offset: usize,
     /// Each entry records a placeholder reference (adrp + ldr) the
     /// codegen left for the image writer to patch with the resolved
-    /// address of the matching __got slot. See [`aarch64::IMPORTS`] for
-    /// the symbol order; the writer relies on the same indexing.
+    /// address of the __got slot of import `import_index`.
     pub got_fixups: Vec<GotFixup>,
     /// Each entry records an `adrp + add` placeholder pair the codegen
     /// left for a load-of-data-address sequence. The writer patches it
@@ -3425,7 +3424,7 @@ pub(crate) struct GotFixup {
     pub instr_offset: usize,
     /// Fields of the reference this record covers.
     pub part: AddrPart,
-    /// Index into [`aarch64::IMPORTS`].
+    /// The import whose __got slot the reference loads.
     pub import_index: usize,
     /// True when the site is a data-import reference that must read
     /// the IAT slot's value rather than branch to a call thunk. On
@@ -5788,7 +5787,7 @@ pub(crate) fn print_ssa_dump(dump: &str) {
     let _ = dump;
 }
 
-/// [`lower_for`] with the SSA bodies supplied instead of walked. Used by
+/// `lower_for` with the SSA bodies supplied instead of walked. Used by
 /// the compaction retry, whose bodies are the post-inline ones the
 /// dropped-data report was derived from; the ASTs still describe the
 /// pre-inline program and cannot be re-walked against the new `.data`.
@@ -6312,8 +6311,8 @@ pub(crate) struct Abi {
     /// `variadic_on_stack` (Apple's all-stack flavor).
     pub variadic_int_only: bool,
     /// Win64 places each arg in the register at its argument
-    /// position (arg 0 -> int_arg_regs[0] / xmm0, arg 1 ->
-    /// int_arg_regs[1] / xmm1, ...) -- the type of arg 1 doesn't
+    /// position (arg 0 -> `int_arg_regs[0]` / xmm0, arg 1 ->
+    /// `int_arg_regs[1]` / xmm1, ...) -- the type of arg 1 doesn't
     /// shift arg 2's register. SysV / AAPCS64 instead advance
     /// independent int and FP counters, so an FP arg in the
     /// middle of an int sequence doesn't burn an int reg slot.

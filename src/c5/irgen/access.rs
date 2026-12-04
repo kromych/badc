@@ -7,7 +7,7 @@ use crate::c5::ast::{expr_ty, mem_transfer_unit};
 
 impl<'a> Walker<'a> {
     /// Alignment the address of the member at `field_off` in the
-    /// aggregate `obj` names is proven to satisfy, as [`Inst::Load`]
+    /// aggregate `obj` names is proven to satisfy, as [`Inst::Load`](crate::c5::ir::Inst::Load)
     /// records it: zero when it already covers `width`. C99 6.3.2.3p7
     /// lets the aggregate's own alignment stand for the base address,
     /// and an unresolved layout keeps the natural assumption.
@@ -178,7 +178,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// Alignment `at` as [`Inst::Load`] records it for a `width`-byte
+/// Alignment `at` as [`Inst::Load`](crate::c5::ir::Inst::Load) records it for a `width`-byte
 /// access: zero once it already covers the width.
 pub(super) fn access_align(at: u32, width: u32) -> u8 {
     if at >= width { 0 } else { at as u8 }

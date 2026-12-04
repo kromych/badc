@@ -177,7 +177,7 @@ impl<'a> Walker<'a> {
     /// arithmetic `Shr`. The count reduces mod 128, matching the
     /// per-arch shifter's mod-64 rule one level up, and both count
     /// ranges are computed branchlessly and selected by mask.
-    /// Sub-shifts stay in [0,63] so every 64-bit shift is defined on
+    /// Sub-shifts stay in `[0,63]` so every 64-bit shift is defined on
     /// all backends: `x >> (64-t)` is written `(x >> (63-t)) >> 1`,
     /// which is 0 at `t = 0` as required.
     pub(super) fn int128_shift(b: &mut SsaBuilder, op: BinOp, a: Halves, count: ValueId) -> Halves {
@@ -595,7 +595,7 @@ impl<'a> Walker<'a> {
     /// One-based index of the most significant set bit of `x`, and 1
     /// for `x == 0`. A branchless binary search, the IR having no
     /// count-leading-zeros opcode; every step shifts by a value in
-    /// [0,63], so the per-arch mod-64 rule never applies.
+    /// `[0,63]`, so the per-arch mod-64 rule never applies.
     fn bit_length_64(b: &mut SsaBuilder, x: ValueId) -> ValueId {
         let mut len = b.imm(1);
         let mut cur = x;

@@ -13,7 +13,7 @@ use super::Compiler;
 impl Compiler {
     /// Open a fresh `break` + `continue` scope for a `while` /
     /// `for` / `do-while` body. The caller finishes with
-    /// [`Self::patch_loop_continues`] then [`Self::patch_loop_breaks`].
+    /// [`Self::close_loop_continues`] then [`Self::close_loop_breaks`].
     pub(super) fn enter_loop(&mut self) {
         self.loop_break_depth += 1;
         self.loop_continue_depth += 1;

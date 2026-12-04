@@ -690,7 +690,7 @@ impl Compiler {
     }
 
     /// Read the source line of each of `e`'s diagnostics that left it to
-    /// be read ([`Diagnostic::with_pending_echo`]).
+    /// be read ([`Diagnostic::with_pending_echo`](crate::c5::diag::Diagnostic::with_pending_echo)).
     pub(super) fn with_echoes(&self, e: C5Error) -> C5Error {
         e.map_diagnostics(|d| {
             if core::mem::take(&mut d.echo_pending) {
@@ -847,7 +847,7 @@ impl Compiler {
             })
     }
 
-    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`]
+    /// `ty` with one more pointer level. A type past [`MAX_PTR_LEVELS`](crate::c5::compiler::types::MAX_PTR_LEVELS)
     /// is refused at the next token.
     pub(super) fn ptr_level(&self, ty: i64) -> i64 {
         if super::types::ptr_depth_of(ty) >= super::types::MAX_PTR_LEVELS {

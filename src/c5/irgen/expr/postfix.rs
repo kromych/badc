@@ -839,8 +839,8 @@ impl<'a> Walker<'a> {
             .map(|f| f.params.types.as_slice())
     }
 
-    /// Record `call`'s [`Inst::Call::low_word_args`] and
-    /// [`Inst::Call::arg_widths`]: `exprs` pass `named` of the parameters
+    /// Record `call`'s `low_word_args` and
+    /// `arg_widths` ([`Inst::Call`](crate::c5::ir::Inst::Call)): `exprs` pass `named` of the parameters
     /// `params`, the rest promoted, `shift` positions up past a hidden
     /// leading argument. With the prototype unknown the parse converted
     /// no argument, so each keeps its own type and its whole register.

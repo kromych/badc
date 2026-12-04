@@ -4,7 +4,7 @@
 //! [`parse_template`] turns a template into a sequence of [`AsmInsnA64`]s with
 //! symbolic operand references (`%N` / `%wN` / `%xN`), explicit registers
 //! (`x5`, `w5`, `sp`, `xzr`), and immediates (`#imm`). The emitter
-//! ([`super::emit`]) assigns a machine register to each register operand per
+//! ([`super::emit`](mod@super::emit)) assigns a machine register to each register operand per
 //! [`assign_operand_regs`], resolves each reference, and encodes the
 //! register-concrete instruction through the table encoder
 //! ([`super::table`]). Raw-byte pieces (a `.byte` directive or a hex-byte run)

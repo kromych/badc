@@ -64,7 +64,7 @@ pub enum Intrinsic {
     /// `Inst::Intrinsic`, so the three operands reach codegen as a
     /// single fused node. Double precision.
     Fma = 8,
-    /// `fmaf(x, y, z)` -- the single-precision partner of [`Fma`]; the
+    /// `fmaf(x, y, z)` -- the single-precision partner of [`Fma`](Self::Fma); the
     /// operands and result are `float`.
     Fmaf = 9,
     /// `__builtin_trap()` -- execute an architecture trap instruction

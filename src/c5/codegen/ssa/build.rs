@@ -785,7 +785,7 @@ impl SsaBuilder {
         self.own_slot(slot).unwrap_or(slot)
     }
 
-    /// Record the call's [`Inst::Call::arg_widths`].
+    /// Record the call's `arg_widths` ([`Inst::Call`]).
     pub(crate) fn set_call_arg_widths(&mut self, v: ValueId, widths: crate::c5::ir::ArgWidths) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }
@@ -798,7 +798,7 @@ impl SsaBuilder {
         }
     }
 
-    /// Record the call's [`Inst::Call::low_word_args`].
+    /// Record the call's `low_word_args` ([`Inst::Call`]).
     pub(crate) fn set_call_low_word_args(&mut self, v: ValueId, mask: u64) {
         match &mut self.func.insts[v as usize] {
             Inst::Call { call, .. }

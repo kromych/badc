@@ -1,5 +1,5 @@
 //! GNU-ld-compatible driver. Entered when badc is invoked as `ld`
-//! (argv[0] basename `ld` / `ld.badc` / `*-ld`) or with a leading
+//! (`argv[0]` basename `ld` / `ld.badc` / `*-ld`) or with a leading
 //! `--ld`, so a build system can set `LD=badc` unchanged.
 //!
 //! Two link kinds share one option surface and one input resolver:

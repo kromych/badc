@@ -7541,7 +7541,7 @@ impl Compiler {
 }
 
 /// C11 6.5.1.1p2 type match for a generic association: compare the flat
-/// type tags without the conservative [`VOLATILE_BIT`]. `unsigned`-ness,
+/// type tags without the conservative [`VOLATILE_BIT`](crate::c5::compiler::types::VOLATILE_BIT). `unsigned`-ness,
 /// each level's `const` and `volatile` and the pointer level / aggregate
 /// identity stay significant, so `unsigned int`, `const T *`,
 /// `T *volatile *` and `T **` select distinct associations; an
@@ -7966,7 +7966,7 @@ fn array_dims_match(a: &[i64], b: &[i64]) -> bool {
 
 /// A type-specific checked-arithmetic builtin
 /// (`__builtin_{s,u}{add,sub,mul}{,l,ll}_overflow`), as
-/// `(op, unsigned, rank)`; `op` matches [`Expr::CheckedArith`] and `rank`
+/// `(op, unsigned, rank)`; `op` matches [`Expr::CheckedArith`](crate::c5::ast::Expr::CheckedArith) and `rank`
 /// is `i` / `l` / `q` for int / long / long long. The generic three take
 /// any integer type instead.
 fn typed_overflow_builtin(name: &str) -> Option<(i64, bool, u8)> {

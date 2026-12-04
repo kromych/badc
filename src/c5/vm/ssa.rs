@@ -1012,7 +1012,7 @@ pub(super) fn run_program_with_args<H: Host>(
     )
 }
 
-/// Same as [`run_program_with_args`] with an explicit
+/// Same as `run_program_with_args` with an explicit
 /// `track_pointers` flag, which `super::Vm::with_pointer_tracking`
 /// forwards for the watchful load / store / Mcpy checks, and the
 /// `trace` flag `super::Vm::with_trace` forwards.
@@ -6014,7 +6014,7 @@ fn sve_pattern_count(pattern: u8, lanes: usize) -> usize {
     }
 }
 
-/// [`simd::eval`] or its floating form over the run's vector length, 16
+/// [`simd::eval`](crate::c5::simd::eval) or its floating form over the run's vector length, 16
 /// bytes at a time. A floating operation computes the `w`-byte lanes
 /// `active` names alone, one at a time, so an inactive lane raises no
 /// exception, as none does under a predicated instruction; the others are

@@ -5285,7 +5285,7 @@ impl Compiler {
     }
 
     /// Emit the store sequence for a local-variable initializer:
-    ///   Lea local_val ; Psh ; <init expr> ; Si | Sc | Mcpy
+    ///   `Lea local_val ; Psh ; <init expr> ; Si | Sc | Mcpy`
     /// On entry `tk` is positioned just past the `=`; on exit it
     /// is at the comma or semicolon following the initializer.
     pub(super) fn emit_local_init_store(

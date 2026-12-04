@@ -439,7 +439,7 @@ fn emit_setjmp(
 }
 
 /// c5 binds <setjmp.h>'s longjmp() to this intrinsic on Windows aarch64.
-/// args[0] = env, args[1] = val. The helper restores the saved register
+/// `args[0]` = env, `args[1]` = val. The helper restores the saved register
 /// set, materializes x19 = (val != 0) ? val : 1 per C99 7.13.2.1p2, and
 /// branches to the saved PC.
 fn emit_longjmp(

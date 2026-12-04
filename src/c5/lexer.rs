@@ -1017,7 +1017,7 @@ impl Lexer {
     /// constant. The integer hex digits occupy `[mant_start,
     /// self.pos)`; `self.pos` points at the `.` or the binary-
     /// exponent letter `p`/`P`. Consumes the optional fractional
-    /// digits, the mandatory `p`/`P` [sign] decimal exponent, and an
+    /// digits, the mandatory `p`/`P`, optionally signed, decimal exponent, and an
     /// optional `f`/`F`/`l`/`L` suffix, returning the value as f64.
     fn lex_hex_float(&mut self, mant_start: usize) -> Result<f64, C5Error> {
         let hex_val = |b: u8| -> Option<u32> {

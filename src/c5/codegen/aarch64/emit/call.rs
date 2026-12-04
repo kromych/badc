@@ -6,7 +6,7 @@ use crate::c5::ir::CallOperands;
 pub(super) const TARGET_SCRATCH_CANDIDATES: &[u8] = &[9, 10, 11, 12, 13, 14, 15];
 
 /// AAPCS64 `va_start` (Appendix B): initialize the 32-byte `__va_list`
-/// at args[0] (args[1], `&last`, is unused; the named counts come from
+/// at `args[0]` (`args[1]`, `&last`, is unused; the named counts come from
 /// the prototype):
 ///   __stack   (+0)  = first incoming stack argument
 ///   __gr_top  (+8)  = high edge of the general save area
@@ -137,7 +137,7 @@ pub(super) fn va_arg_cursor_takes_third_scratch(
 /// arm64, 8-byte stride): return `*ap` and advance it by the argument's
 /// eightbyte span. The stride is the target's `va_list` layout, not the
 /// current function's, so a non-variadic forwarder walks the same
-/// stride. args[1] is the packed `VaArgDesc`.
+/// stride. `args[1]` is the packed `VaArgDesc`.
 pub(super) fn emit_va_arg_cursor(
     code: &mut CodeBuf,
     func: &FunctionSsa,
@@ -207,7 +207,7 @@ fn va_arg_result(code: &mut CodeBuf, dst: Place, src: Reg, frame: Frame) -> Emit
 }
 
 /// AAPCS64 `va_copy`: a 32-byte `__va_list` struct copy (Appendix B),
-/// three pointers plus two offsets. args[0] = &dst struct, args[1] = &src
+/// three pointers plus two offsets. `args[0]` = &dst struct, `args[1]` = &src
 /// struct.
 pub(super) fn emit_va_copy_aapcs64(
     code: &mut CodeBuf,

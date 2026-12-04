@@ -526,7 +526,7 @@ struct SectionOperandRefs<'a> {
     /// The form of an operand that is neither a register nor a constant.
     form: &'a dyn Fn(u8) -> alloc::string::String,
     /// The value an operand expression already has at this point of the
-    /// stream, when the walk's [`AsmParseFold`] can prove it is a constant.
+    /// stream, when the walk's [`AsmParseFold`](crate::c5::asm::AsmParseFold) can prove it is a constant.
     /// A folded immediate or displacement encodes as a literal, taking the
     /// narrow field.
     fold: &'a dyn Fn(&str) -> Option<i64>,

@@ -1747,7 +1747,7 @@ pub(crate) fn is_pointer_ty(ty: i64) -> bool {
 ///     (because the pointee is itself a pointer)
 ///   * `float*` / `double*` -> 8 (c5 keeps FP at 8 bytes; the
 ///     IEEE 754 single-precision narrowing is future work)
-/// Pointer-to-struct goes through [`Compiler::pointee_size`]
+/// Pointer-to-struct goes through [`Compiler::pointee_size`](crate::c5::compiler::Compiler::pointee_size)
 /// instead so the scale picks up the struct's real size.
 pub(super) fn pointee_size_no_struct(ty: i64) -> i64 {
     if ptr_depth_of(ty) > 1 && is_ptr32_ty(pointee_ty(ty)) {

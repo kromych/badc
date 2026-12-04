@@ -212,7 +212,7 @@ pub(crate) fn compute_frame(
     compute_frame_with_tail_calls(func, alloc, abi, target, (max_call_scratch, (0, 0)), &[])
 }
 
-/// [`compute_frame`] for a body whose calls at `tail_calls` are tail calls.
+/// `compute_frame` for a body whose calls at `tail_calls` are tail calls.
 pub(crate) fn compute_frame_with_tail_calls(
     func: &FunctionSsa,
     alloc: &Allocation,
@@ -446,7 +446,7 @@ fn x19_overwritten(func: &FunctionSsa, fixed: super::FixedRegs) -> bool {
 /// included) and the binary128 conversion sequences' register borrows.
 /// The two never run concurrently, so the maximum covers both; a frame
 /// whose sp stays put reserves it once in the prologue
-/// ([`compute_frame`]) and every site addresses its slice at fixed
+/// (`compute_frame`) and every site addresses its slice at fixed
 /// offsets from sp.
 pub(super) fn outgoing_bytes(
     func: &FunctionSsa,

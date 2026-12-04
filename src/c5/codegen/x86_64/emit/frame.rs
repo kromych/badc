@@ -281,7 +281,7 @@ pub(crate) fn compute_frame(
     compute_frame_with_tail_calls(func, alloc, abi, target, &[], 0)
 }
 
-/// [`compute_frame`] for a body whose calls at `tail_calls` are tail calls,
+/// `compute_frame` for a body whose calls at `tail_calls` are tail calls,
 /// reserving the keep slots `keep` names where they take frame bytes.
 pub(crate) fn compute_frame_with_tail_calls(
     func: &FunctionSsa,

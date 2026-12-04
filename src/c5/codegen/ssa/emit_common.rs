@@ -872,7 +872,7 @@ pub(crate) trait EmitBackend {
     );
     /// Store integer register `src` to spill slot `slot`, resolving an
     /// out-of-reach slot address from a backend-internal scratch register
-    /// (unlike [`int_spill_store`], the caller supplies no base). Used to write
+    /// (unlike [`Self::int_spill_store`], the caller supplies no base). Used to write
     /// a computed result back to its spill home.
     fn int_spill_store_auto(&self, code: &mut CodeBuf, frame: Self::Frame, slot: u32, src: u8);
     /// Load a raw integer immediate into integer register `dst`.

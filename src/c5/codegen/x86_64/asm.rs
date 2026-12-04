@@ -107,9 +107,11 @@ pub(crate) enum Mnemonic {
     /// general register in ModR/M.reg and the source the r/m; the AT&T size
     /// suffix is the source width, and only `q` widens the accumulator.
     Crc32,
-    /// A string primitive (`movs` / `cmps` / `stos` / `lods` / `scas`). Its
-    /// operands are the fixed `%rsi` / `%rdi` / accumulator pair, so the AT&T
-    /// size suffix alone picks the opcode and the operand-size prefix.
+    /// A string primitive (`movs` / `cmps` / `stos` / `lods` / `scas`), or
+    /// `xlat`. Its operands are the fixed `%rsi` / `%rdi` (`%rbx` for `xlat`)
+    /// / accumulator registers, so the AT&T size suffix alone picks the opcode
+    /// and the operand-size prefix; a written memory operand names the
+    /// address size and the segment.
     StringOp {
         opcode: u8,
         /// Operand width in bytes the size letter names, 0 for an unsuffixed
@@ -886,6 +888,14 @@ pub(super) fn string_op_name(opcode: u8) -> Option<&'static str> {
 }
 
 fn string_op(name: &str) -> Option<Mnemonic> {
+    // `xlat` replaces AL with the byte at rBX + AL; its one width is the byte.
+    if matches!(name, "xlat" | "xlatb") {
+        return Some(Mnemonic::StringOp {
+            opcode: 0xD7,
+            opw: 1,
+            quad: false,
+        });
+    }
     if let Some(&(_, opcode, quad)) = STRING_OPS.iter().find(|(n, ..)| *n == name) {
         return Some(Mnemonic::StringOp {
             opcode,
@@ -3793,6 +3803,31 @@ mod tests {
     /// The stack-adjusting returns (`ret $imm` C2 iw, `lret` / `retf` `$imm`
     /// CA iw) and the bespoke single-memory-operand forms over an absolute
     /// address.
+    /// `xlat` reads the byte at rBX + AL (SDM, XLAT). Its operand, when
+    /// written, is that table: the base register's width is the address
+    /// size and its segment the override, as for a string primitive.
+    #[test]
+    fn xlat_takes_its_table_as_an_operand() {
+        use super::super::table::Mode::{Bits16, Bits32, Bits64};
+        let cases: &[(super::super::table::Mode, &[u8], &[u8])] = &[
+            (Bits64, b"xlat", &[0xD7]),
+            (Bits64, b"xlatb", &[0xD7]),
+            (Bits64, b"xlat (%%rbx)", &[0xD7]),
+            (Bits64, b"xlatb (%%ebx)", &[0x67, 0xD7]),
+            (Bits64, b"xlat %%ds:(%%rbx)", &[0x3E, 0xD7]),
+            (Bits64, b"xlat %%es:(%%rbx)", &[0x26, 0xD7]),
+            (Bits32, b"xlat (%%ebx)", &[0xD7]),
+            (Bits32, b"xlat (%%bx)", &[0x67, 0xD7]),
+            (Bits16, b"xlat (%%bx)", &[0xD7]),
+            (Bits16, b"xlat %%cs:(%%ebx)", &[0x2E, 0x67, 0xD7]),
+        ];
+        for (mode, tmpl, want) in cases {
+            let got = mode_asm_bytes(*mode, tmpl).unwrap();
+            let text = core::str::from_utf8(tmpl).unwrap();
+            assert_eq!(got.as_slice(), *want, "{mode:?} {text}");
+        }
+    }
+
     #[test]
     fn ret_imm_and_absolute_memory_forms_assemble() {
         use super::super::table::Mode::{Bits16, Bits32, Bits64};

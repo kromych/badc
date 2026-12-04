@@ -371,8 +371,6 @@ pub(crate) enum Mnem {
     Xchg,
     Xend,
     Xgetbv,
-    Xlat,
-    Xlatb,
     Xor,
     Xresldtrk,
     Xrstor,
@@ -982,8 +980,6 @@ pub(crate) static FORMS: &[Form] = &[
     Form { mnem: Xchg, mnemonic: "xchg", ops: &[Reg(W::V), Rm(W::V)], pp: &[], map: Map::Legacy, opcode: &[0x87], plus_r: false, rexw: ByWidth, reg: FromOp(0), rm: 1, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xchg rv rv/mv
     Form { mnem: Xend, mnemonic: "xend", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xD5], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xend
     Form { mnem: Xgetbv, mnemonic: "xgetbv", ops: &[], pp: &[], map: Map::Op0F, opcode: &[0x01, 0xD0], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xgetbv edx eax ecx
-    Form { mnem: Xlat, mnemonic: "xlat", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xD7], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xlat
-    Form { mnem: Xlatb, mnemonic: "xlatb", ops: &[], pp: &[], map: Map::Legacy, opcode: &[0xD7], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xlatb
     Form { mnem: Xor, mnemonic: "xor", ops: &[Fixed(0, W::B), Imm(ImmC::Ib)], pp: &[], map: Map::Legacy, opcode: &[0x34], plus_r: false, rexw: W0, reg: NoReg, rm: 255, imm: Some(ImmC::Ib), imm_op: 1, imm2: None, legacy: false, width: 0 },  // xor al imm8
     Form { mnem: Xor, mnemonic: "xor", ops: &[Fixed(0, W::V), Imm(ImmC::Iv)], pp: &[], map: Map::Legacy, opcode: &[0x35], plus_r: false, rexw: ByWidth, reg: NoReg, rm: 255, imm: Some(ImmC::Iv), imm_op: 1, imm2: None, legacy: false, width: 0 },  // xor axv immv
     Form { mnem: Xor, mnemonic: "xor", ops: &[Rm(W::B), Reg(W::B)], pp: &[], map: Map::Legacy, opcode: &[0x30], plus_r: false, rexw: W0, reg: FromOp(1), rm: 0, imm: None, imm_op: 255, imm2: None, legacy: false, width: 0 },  // xor r8/m8 r8

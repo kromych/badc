@@ -31,6 +31,8 @@ DENY = {
     'ljmp': 'the indirect far branch takes its width from the suffix, which its '
             'width-free operand cannot carry; the bespoke far-branch encoder places it',
     'lcall': 'as ljmp',
+    'xlatb': 'its table is an implicit memory operand at rBX, which the string '
+             'primitives\' encoder reads with its address size and segment',
 }
 # Database spelling fixes: (mnemonic, prefix+opcode byte string) -> AT&T
 # mnemonic. The database folds jrcxz (E3 in 64-bit mode) under `jecxz` (the

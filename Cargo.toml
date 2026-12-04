@@ -159,6 +159,11 @@ codegen_test = ["std"]
 # It builds under `--no-default-features --features modula2` (`no_std +
 # alloc`).
 modula2 = []
+# Opt-in Hare frontend (`badc::hare`: lexer, parser, type checker, SSA
+# lowering onto `Program`, and the driver's `--hare` modes). Excluded from
+# both `default` and `full` so callers must enable it explicitly. Works
+# under `--no-default-features --features hare` (`no_std + alloc`).
+hare = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

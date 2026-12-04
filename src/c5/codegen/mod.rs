@@ -487,24 +487,47 @@ impl Target {
     /// The target `--target=...` names, or the host when the flag is
     /// absent; `None` for a spelling no target takes.
     pub fn parse(spec: Option<&str>) -> Option<Self> {
+        let Some(spec) = spec else {
+            return Some(Target::host());
+        };
         match spec {
-            None => Some(Target::host()),
-            Some("macos-aarch64") | Some("aarch64-apple-darwin") => Some(Target::MacOSAarch64),
-            Some("linux-aarch64") | Some("aarch64-unknown-linux-gnu") => Some(Target::LinuxAarch64),
-            Some("linux-x64") | Some("linux-x86-64") | Some("x86_64-unknown-linux-gnu") => {
-                Some(Target::LinuxX64)
+            "macos-aarch64" | "aarch64-apple-darwin" | "arm64-apple-darwin" => {
+                Some(Target::MacOSAarch64)
             }
-            Some("windows-x64")
-            | Some("windows-x86-64")
-            | Some("x86_64-pc-windows-gnu")
-            | Some("x86_64-pc-windows-msvc") => Some(Target::WindowsX64),
-            Some("windows-arm64")
-            | Some("windows-aarch64")
-            | Some("aarch64-pc-windows-gnullvm")
-            | Some("aarch64-pc-windows-msvc") => Some(Target::WindowsAarch64),
-            Some(_) => None,
+            "linux-aarch64" | "aarch64-unknown-linux-gnu" => Some(Target::LinuxAarch64),
+            "linux-x64" | "linux-x86-64" | "x86_64-unknown-linux-gnu" => Some(Target::LinuxX64),
+            "windows-x64"
+            | "windows-x86-64"
+            | "x86_64-pc-windows-gnu"
+            | "x86_64-pc-windows-msvc" => Some(Target::WindowsX64),
+            "windows-arm64"
+            | "windows-aarch64"
+            | "aarch64-pc-windows-gnullvm"
+            | "aarch64-pc-windows-msvc" => Some(Target::WindowsAarch64),
+            _ if is_versioned_macos_aarch64_triple(spec) => Some(Target::MacOSAarch64),
+            _ => None,
         }
     }
+}
+
+/// Clang's versioned Darwin triples (`aarch64-apple-macosx12.0.0`,
+/// `arm64-apple-macos14`, `aarch64-apple-darwin24.1`, etc.).
+fn is_versioned_macos_aarch64_triple(spec: &str) -> bool {
+    const PREFIXES: [&str; 6] = [
+        "aarch64-apple-macosx",
+        "aarch64-apple-macos",
+        "aarch64-apple-darwin",
+        "arm64-apple-macosx",
+        "arm64-apple-macos",
+        "arm64-apple-darwin",
+    ];
+    PREFIXES.iter().any(|p| {
+        spec.strip_prefix(p).is_some_and(|v| {
+            v.is_empty()
+                || (v.as_bytes()[0].is_ascii_digit()
+                    && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        })
+    })
 }
 
 /// ELF machine type discriminator -- which instruction set the

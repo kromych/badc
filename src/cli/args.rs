@@ -1354,16 +1354,22 @@ impl Parser {
             s if s.starts_with("--badc-home=") => {
                 self.badc_home = Some(PathBuf::from(&s["--badc-home=".len()..]));
             }
-            // `--sysroot=<dir>` names the target's root; an empty operand
-            // withdraws `$SDKROOT`.
-            "--sysroot" => {
+            // `--sysroot=<dir>` and clang's `-isysroot <dir>` name the
+            // target's root; an empty operand withdraws `$SDKROOT`.
+            "--sysroot" | "-isysroot" => {
                 self.sysroot = Some(PathBuf::from(operand(
                     iter,
-                    "badc: error: --sysroot requires a directory",
+                    &format!("badc: error: {arg} requires a directory"),
                 )?));
             }
             s if s.starts_with("--sysroot=") => {
                 self.sysroot = Some(PathBuf::from(&s["--sysroot=".len()..]));
+            }
+            "--target" | "-target" => {
+                self.target_spec = Some(operand(
+                    iter,
+                    &format!("badc: error: {arg} requires a target"),
+                )?);
             }
             "--dump-pp" | "-E" => self.claim(Mode::DumpPp)?,
             s if s.starts_with("-print-file-name=") => {
@@ -1748,6 +1754,15 @@ impl Parser {
                         )));
                     }
                 };
+            }
+            // badc makes no type-based aliasing assumption (C17 6.5p7) and
+            // has no `-ffast-math`; `-fno-fast-math` withdraws an earlier
+            // `-ffp-contract=fast`.
+            "-fno-strict-aliasing" => {}
+            "-fno-fast-math" => {
+                if front.fp_contract == badc::FpContract::Fast {
+                    front.fp_contract = badc::FpContract::On;
+                }
             }
             // `-fno-builtin`: a call spelled with a library function's own
             // name is an ordinary call the compiler may not fold; the
@@ -5888,5 +5903,60 @@ mod tests {
         );
         let (message, _) = reject(&["-finline-stringops=strlen", "a.c"]);
         assert!(message.contains("strlen"), "{message}");
+    }
+
+    #[test]
+    fn aliasing_fast_math_isysroot_and_target_spellings() {
+        // `-fno-strict-aliasing` is a no-op because aliasing is not assumed;
+        // `-fno-fast-math` clears a `Fast` FP contract without disturbing an
+        // explicit `Off`.
+        let _ = parse(&["-fno-strict-aliasing", "a.c"]);
+        assert_eq!(
+            parse(&["-ffp-contract=fast", "-fno-fast-math", "a.c"])
+                .front
+                .fp_contract,
+            badc::FpContract::On
+        );
+        assert_eq!(
+            parse(&["-ffp-contract=off", "-fno-fast-math", "a.c"])
+                .front
+                .fp_contract,
+            badc::FpContract::Off
+        );
+
+        // `-isysroot <dir>` aliases `--sysroot <dir>`.
+        assert_eq!(
+            parse(&["-isysroot", "/sdk", "a.c"]).sysroot.as_deref(),
+            Some(std::path::Path::new("/sdk"))
+        );
+        assert!(reject(&["a.c", "-isysroot"]).0.contains("-isysroot"));
+
+        // `-target <spec>` and `--target <spec>` alias `--target=<spec>`, and
+        // Clang's versioned Darwin triples map to `macos-aarch64`.
+        for spec in [
+            "aarch64-apple-macosx12.0.0",
+            "aarch64-apple-macos15",
+            "aarch64-apple-darwin24.1",
+            "arm64-apple-macosx14.5",
+            "arm64-apple-darwin",
+        ] {
+            assert_eq!(
+                parse(&["-target", spec, "-c", "a.c"]).target.id_str(),
+                "macos-aarch64",
+                "{spec}"
+            );
+        }
+        assert_eq!(
+            parse(&["--target", "linux-x64", "-c", "a.c"])
+                .target
+                .id_str(),
+            "linux-x64"
+        );
+        assert!(
+            reject(&["-target", "aarch64-apple-macosxfoo", "-c", "a.c"])
+                .0
+                .contains("unknown target")
+        );
+        assert!(reject(&["a.c", "-target"]).0.contains("-target"));
     }
 }

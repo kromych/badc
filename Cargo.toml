@@ -169,6 +169,11 @@ modula2 = []
 # both `default` and `full` so callers must enable it explicitly. Works
 # under `--no-default-features --features hare` (`no_std + alloc`).
 hare = []
+# The C3 frontend (`badc::c3`: lexer, parser, semantic analysis and SSA
+# lowering onto `Program`) and the driver's `.c3` / `.c3i` inputs. Excluded
+# from `default` and `full`; builds under `--no-default-features --features
+# c3` (`no_std + alloc`).
+c3 = []
 
 [dependencies]
 # `hashbrown` is the no_std-friendly hash table the preprocessor uses

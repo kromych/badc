@@ -2198,8 +2198,7 @@ pub(super) fn memory_destinations(
 ) -> Vec<Option<MemDest>> {
     use super::super::ir::ValueId;
     let mut out = alloc::vec![None; func.insts.len()];
-    let silent =
-        |u: ValueId| super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc);
+    let silent = |u: ValueId| super::ssa::emit_common::inst_emits_nothing(func, u, alloc);
     let single = |v: ValueId| alloc.use_counts.get(v as usize) == Some(&1);
     let in_reg = |v: ValueId| match place_of(alloc, v) {
         Place::IntReg(r) => Some(r),

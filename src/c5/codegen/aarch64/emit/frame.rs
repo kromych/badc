@@ -389,7 +389,7 @@ fn local_base_wins(
     for block in &func.blocks {
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             match inst {
@@ -476,7 +476,7 @@ pub(super) fn outgoing_bytes(
     for block in &func.blocks {
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             match inst {
@@ -1177,7 +1177,7 @@ fn writes_x19(func: &FunctionSsa, alloc: &Allocation, abi: super::Abi) -> bool {
         .flat_map(|b| b.inst_range.clone())
         .any(|v| {
             let inst = &func.insts[v as usize];
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 return false;
             }
             match inst {

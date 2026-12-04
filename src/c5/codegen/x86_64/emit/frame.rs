@@ -1383,7 +1383,7 @@ fn param_home_clobber_set(
             Inst::ParamPart { kind, .. } => (None, *kind),
             _ => return None,
         };
-        if super::ssa::emit_common::is_dead_pure(inst, vid as super::super::ir::ValueId, alloc) {
+        if super::ssa::emit_common::is_dead_pure(func, vid as super::super::ir::ValueId, alloc) {
             return None;
         }
         Some((home, kind))

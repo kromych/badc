@@ -907,11 +907,7 @@ pub(super) fn lane_memory(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     let single = |v: super::super::ir::ValueId| alloc.use_counts.get(v as usize) == Some(&1);
     let quiet = |from: super::super::ir::ValueId, to: usize| {
         (from as usize + 1..to).all(|u| {
-            super::ssa::emit_common::inst_emits_nothing(
-                &func.insts[u],
-                u as super::super::ir::ValueId,
-                alloc,
-            )
+            super::ssa::emit_common::inst_emits_nothing(func, u as super::super::ir::ValueId, alloc)
         })
     };
     let aligned = |align: u8, w: u8| align == 0 || align >= w;
@@ -1057,13 +1053,12 @@ pub(super) fn post_indexed(func: &FunctionSsa, alloc: &Allocation) -> Vec<Option
                 || !matches!(r, Place::IntReg(x) if x != 31)
                 || place_of(alloc, p) != r
                 || alloc.high_dead(v)
-                || super::ssa::emit_common::inst_emits_nothing(&func.insts[v as usize], v, alloc)
+                || super::ssa::emit_common::inst_emits_nothing(func, v, alloc)
             {
                 continue;
             }
-            let next = (v + 1..block.inst_range.end).find(|&u| {
-                !super::ssa::emit_common::inst_emits_nothing(&func.insts[u as usize], u, alloc)
-            });
+            let next = (v + 1..block.inst_range.end)
+                .find(|&u| !super::ssa::emit_common::inst_emits_nothing(func, u, alloc));
             let Some(a) = next else { continue };
             let addr = match func.insts[a as usize] {
                 Inst::Load { addr, .. } | Inst::Store { addr, .. } => addr,

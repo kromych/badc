@@ -810,7 +810,7 @@ impl FunctionEmitter<'_, '_> {
                 continue;
             };
             let v = vid as super::super::ir::ValueId;
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             let dst = place_of(alloc, vid as u32);
@@ -866,7 +866,7 @@ impl FunctionEmitter<'_, '_> {
             ) {
                 continue;
             }
-            if super::ssa::emit_common::is_dead_pure(inst, vid as super::super::ir::ValueId, alloc)
+            if super::ssa::emit_common::is_dead_pure(func, vid as super::super::ir::ValueId, alloc)
             {
                 continue;
             }
@@ -1081,7 +1081,7 @@ impl FunctionEmitter<'_, '_> {
         let inst = &func.insts[v as usize];
         let place = place_of(alloc, v);
         self.cx.code.begin_instruction();
-        if super::ssa::emit_common::inst_emits_nothing(inst, v, alloc) {
+        if super::ssa::emit_common::inst_emits_nothing(func, v, alloc) {
             return Ok(());
         }
         // The terminator lowers the tail call.

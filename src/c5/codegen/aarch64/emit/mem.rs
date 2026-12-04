@@ -1409,7 +1409,7 @@ pub(super) fn page_only_data(
         _ => true,
     };
     for (v, inst) in func.insts.iter().enumerate() {
-        if super::ssa::emit_common::is_dead_pure(inst, v as u32, alloc) {
+        if super::ssa::emit_common::is_dead_pure(func, v as u32, alloc) {
             continue;
         }
         match inst {

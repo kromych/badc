@@ -335,7 +335,7 @@ impl BlockPlan {
         let range = block.inst_range.clone();
         let computes = |v: ValueId| {
             let inst = &func.insts[v as usize];
-            emits_nothing(inst, v, alloc)
+            emits_nothing(func, v, alloc)
                 || matches!(
                     inst,
                     Inst::Imm(_)
@@ -481,7 +481,7 @@ fn test_only(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> Vec<ValueId>
     let mut only = Vec::new();
     for v in range.clone().rev() {
         let inst = &func.insts[v as usize];
-        if emits_nothing(inst, v, alloc) || readers[(v - range.start) as usize] != 0 {
+        if emits_nothing(func, v, alloc) || readers[(v - range.start) as usize] != 0 {
             continue;
         }
         only.push(v);
@@ -512,10 +512,12 @@ fn back_arm(p: usize, t: BlockId, f: BlockId) -> Option<bool> {
 }
 
 /// `b` emits nothing and its one unconditional edge moves nothing.
-/// Whether `inst` lowers to no code: `emit_common::inst_emits_nothing`, or a
-/// lifetime marker, which only bounds a slot's sharing.
-fn emits_nothing(inst: &Inst, v: ValueId, alloc: &Allocation) -> bool {
-    matches!(inst, Inst::LifetimeEnd(_)) || super::emit_common::inst_emits_nothing(inst, v, alloc)
+/// Whether value `v`'s instruction lowers to no code:
+/// `emit_common::inst_emits_nothing`, or a lifetime marker, which only bounds
+/// a slot's sharing.
+fn emits_nothing(func: &FunctionSsa, v: ValueId, alloc: &Allocation) -> bool {
+    matches!(func.insts[v as usize], Inst::LifetimeEnd(_))
+        || super::emit_common::inst_emits_nothing(func, v, alloc)
 }
 
 fn forwards_to(func: &FunctionSsa, alloc: &Allocation, b: BlockId) -> Option<BlockId> {
@@ -526,7 +528,7 @@ fn forwards_to(func: &FunctionSsa, alloc: &Allocation, b: BlockId) -> Option<Blo
     let silent = block
         .inst_range
         .clone()
-        .all(|v| emits_nothing(&func.insts[v as usize], v, alloc));
+        .all(|v| emits_nothing(func, v, alloc));
     (t != b && silent && edge_moves(func, alloc, b, t).is_empty() && !alloc.loop_saves.touches(b))
         .then_some(t)
 }
@@ -556,7 +558,7 @@ fn repeatable_arms(
     let mut live = 0;
     for v in block.inst_range.clone() {
         let inst = &func.insts[v as usize];
-        if emits_nothing(inst, v, alloc) {
+        if emits_nothing(func, v, alloc) {
             continue;
         }
         let recomputable = matches!(
@@ -596,7 +598,7 @@ fn repeatable_indirect(func: &FunctionSsa, alloc: &Allocation, h: BlockId) -> bo
         && block
             .inst_range
             .clone()
-            .all(|v| emits_nothing(&func.insts[v as usize], v, alloc))
+            .all(|v| emits_nothing(func, v, alloc))
         && func
             .computed_goto_targets
             .iter()
@@ -662,7 +664,6 @@ mod tests {
         let n = places.len();
         Allocation {
             places,
-            fenv_access: false,
             spill_count: 0,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),

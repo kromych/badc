@@ -509,7 +509,7 @@ pub(crate) fn compute_frame_base(
     }
     for (idx, i) in func.insts.iter().enumerate() {
         if let Some(off) = local_named(i)
-            && !is_dead_pure(i, idx as super::super::ir::ValueId, alloc)
+            && !is_dead_pure(func, idx as super::super::ir::ValueId, alloc)
         {
             note(off);
         }
@@ -686,7 +686,7 @@ pub(crate) fn param_cell_written_first(
         match inst {
             Inst::LocalAddr(_) => escapes[cell] = true,
             Inst::LoadLocal { disp, kind, .. } => {
-                if !is_dead_pure(inst, idx as super::super::ir::ValueId, alloc) {
+                if !is_dead_pure(func, idx as super::super::ir::ValueId, alloc) {
                     let end = i64::from(*disp) + i64::from(u32::from(kind.bytes()));
                     widest_load[cell] = widest_load[cell].max(end.max(0) as u32);
                 }
@@ -1862,7 +1862,7 @@ pub(crate) fn naked_refusal(
         }
         for v in block.inst_range.clone() {
             let inst = &func.insts[v as usize];
-            if is_dead_pure(inst, v, alloc) {
+            if is_dead_pure(func, v, alloc) {
                 continue;
             }
             if matches!(
@@ -1871,7 +1871,7 @@ pub(crate) fn naked_refusal(
             ) {
                 return Some("a naked function has no frame to spill a value to");
             }
-            if inst_emits_nothing(inst, v, alloc) {
+            if inst_emits_nothing(func, v, alloc) {
                 continue;
             }
             let frame_operand = |args: &[u32], asm: &super::super::ir::AsmBlock| {
@@ -2313,18 +2313,19 @@ pub(crate) fn transfer_accesses(bytes: u32, widest: u32) -> u32 {
     bytes / widest + (bytes % widest).count_ones()
 }
 
-/// True when an SSA inst can be skipped entirely because its
+/// True when value `v`'s instruction can be skipped entirely because its
 /// result has no consumers and the inst itself has no side effects.
 /// Per-arch emit dispatch checks this before invoking `emit_inst`;
 /// dead pure values produce no machine code. Side-effectful insts
 /// (stores, calls, intrinsics, alloca init, vstack spills) are
 /// always emitted regardless of use count.
 pub(crate) fn is_dead_pure(
-    inst: &super::super::ir::Inst,
+    func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     alloc: &super::reg_alloc::Allocation,
 ) -> bool {
-    !(alloc.fenv_access && inst.touches_fenv()) && inst.is_pure() && read_none(v, &alloc.use_counts)
+    let inst = &func.insts[v as usize];
+    !(func.fenv_access && inst.touches_fenv()) && inst.is_pure() && read_none(v, &alloc.use_counts)
 }
 
 /// The parameter reads the entry parallel copy may place: the `ParamRef`s
@@ -2410,7 +2411,7 @@ pub(crate) fn tail_call_site(
     }
     let emits = |p: u32| {
         let inst = &func.insts[p as usize];
-        !inst.is_lifetime_marker() && !inst_emits_nothing(inst, p, alloc)
+        !inst.is_lifetime_marker() && !inst_emits_nothing(func, p, alloc)
     };
     let void = ret.is_none();
     let v = match ret {
@@ -2493,7 +2494,7 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
         } => rhs_imm.checked_neg().map(|k| (lhs, k)),
         _ => None,
     };
-    let silent = |u: ValueId| inst_emits_nothing(&func.insts[u as usize], u, alloc);
+    let silent = |u: ValueId| inst_emits_nothing(func, u, alloc);
     let in_reg =
         |v: ValueId| T::takes_reg(alloc.places.get(v as usize).copied().unwrap_or(Place::None));
     for (b, block) in func.blocks.iter().enumerate().skip(1) {
@@ -2550,20 +2551,20 @@ pub(crate) fn flag_steps<T: FlagStepTarget>(
     out
 }
 
-/// Whether `inst` lowers to no machine code and records nothing: a phi,
+/// Whether value `v`'s instruction lowers to no machine code and records nothing: a phi,
 /// whose value the predecessors' exit moves place, an undefined value, or
 /// a dead pure value.
 /// The one definition both emitters skip by and the block plan reads, so a
 /// block the plan leaves out is one neither emitter would have written.
 pub(crate) fn inst_emits_nothing(
-    inst: &super::super::ir::Inst,
+    func: &super::super::ir::FunctionSsa,
     v: super::super::ir::ValueId,
     alloc: &super::reg_alloc::Allocation,
 ) -> bool {
     matches!(
-        inst,
+        func.insts[v as usize],
         super::super::ir::Inst::Phi { .. } | super::super::ir::Inst::Undef
-    ) || is_dead_pure(inst, v, alloc)
+    ) || is_dead_pure(func, v, alloc)
 }
 
 /// [`is_dead_pure`] over a bare use-count slice. The allocator applies

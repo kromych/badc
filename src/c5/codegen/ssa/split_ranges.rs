@@ -609,7 +609,6 @@ mod tests {
         places[0] = Place::Spill(0);
         Allocation {
             places,
-            fenv_access: false,
             spill_count: 1,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),

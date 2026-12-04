@@ -100,9 +100,6 @@ impl Place {
 pub(crate) struct Allocation {
     /// Where each SSA value lives.
     pub places: Vec<Place>,
-    /// The function's `FunctionSsa::fenv_access`, for the emit's
-    /// dead-value skip ([`super::emit_common::is_dead_pure`]).
-    pub fenv_access: bool,
     /// Total spill slots reserved (in 8-byte units). The emit
     /// pass adds `vstack_slots * 8 + 8 * spill_count` bytes to
     /// the function's `locals_bytes` reservation.
@@ -1551,7 +1548,7 @@ fn x86_scratch_starved(
         let v = v as ValueId;
         if matches!(inst, Inst::Phi { .. })
             || is_call_site(inst, tls)
-            || super::emit_common::is_dead_pure(inst, v, alloc)
+            || super::emit_common::is_dead_pure(func, v, alloc)
             || !starved(&X86_SCRATCH_ORDER, sites.masks.touched[v as usize])
         {
             continue;
@@ -1636,7 +1633,7 @@ fn x86_scratch_borrowed_in_loops(
         if !looped
             || matches!(inst, Inst::Phi { .. })
             || is_call_site(inst, tls)
-            || super::emit_common::is_dead_pure(inst, v as ValueId, alloc)
+            || super::emit_common::is_dead_pure(func, v as ValueId, alloc)
             || scratch_room(
                 &X86_SCRATCH_ORDER,
                 sites.writable,
@@ -2276,7 +2273,6 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     if n_insts == 0 {
         return Allocation {
             places: Vec::new(),
-            fenv_access: func.fenv_access,
             spill_count: 0,
             gpr_used: Vec::new(),
             fp_used: Vec::new(),
@@ -3021,7 +3017,6 @@ impl RoundInput<'_> {
         });
         Allocation {
             places,
-            fenv_access: func.fenv_access,
             spill_count,
             fp_scratch: banks.fp_scratch,
             gpr_used: gpr_used_callee,
@@ -8743,7 +8738,7 @@ int main(void) { return 0; }
                 } => {
                     volatile_loads += 1;
                     assert!(
-                        !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc),
+                        !super::super::emit_common::is_dead_pure(main, v as ValueId, &alloc),
                         "volatile Load v{v} must not be skipped as dead"
                     );
                     assert_ne!(
@@ -8754,7 +8749,7 @@ int main(void) { return 0; }
                 Inst::LoadLocal { volatile: true, .. } => {
                     volatile_loads += 1;
                     assert!(
-                        !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc),
+                        !super::super::emit_common::is_dead_pure(main, v as ValueId, &alloc),
                         "volatile LoadLocal v{v} must not be skipped as dead"
                     );
                 }
@@ -8808,7 +8803,7 @@ int main(void) { return 0; }
         let alloc = allocate(&f, Target::LinuxX64);
         for v in [0usize, 1, 3, 4] {
             assert!(
-                super::super::emit_common::is_dead_pure(&f.insts[v], v as ValueId, &alloc),
+                super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc),
                 "v{v} is dead and pure, so emit must skip it: {:?}",
                 f.insts[v]
             );
@@ -8966,9 +8961,7 @@ int main(void) { return 0; }
         let alloc = with_pool_size_override(2, 2, || allocate(&f, Target::LinuxX64));
         assert_eq!(alloc.places[dead as usize], Place::None);
         let live_end = (f.insts.iter().enumerate())
-            .filter(|&(v, inst)| {
-                !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc)
-            })
+            .filter(|&(v, _)| !super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc))
             .filter_map(|(v, _)| match alloc.places[v] {
                 Place::Spill(s) => Some(s + 1),
                 _ => None,
@@ -8986,15 +8979,15 @@ int main(void) { return 0; }
         let alloc =
             with_pool_size_override(usize::MAX, usize::MAX, || allocate(&f, Target::LinuxX64));
         assert!(
-            super::super::emit_common::is_dead_pure(&f.insts[dead as usize], dead, &alloc),
+            super::super::emit_common::is_dead_pure(&f, dead, &alloc),
             "the unread shift must be dead-pure"
         );
         assert_eq!(alloc.places[dead as usize], Place::None);
         for &r in &alloc.gpr_used {
             assert!(
-                f.insts.iter().enumerate().any(|(v, inst)| {
+                f.insts.iter().enumerate().any(|(v, _)| {
                     alloc.places[v] == Place::IntReg(r)
-                        && !super::super::emit_common::is_dead_pure(inst, v as ValueId, &alloc)
+                        && !super::super::emit_common::is_dead_pure(&f, v as ValueId, &alloc)
                 }),
                 "gpr {r} in the save list with no emitted writer"
             );
@@ -9400,7 +9393,7 @@ int main(void) { return 0; }
                     assert_eq!(*p, Place::None, "inst {i} is read by its call");
                     continue;
                 }
-                if super::super::emit_common::is_dead_pure(&f.insts[i], i as ValueId, &alloc) {
+                if super::super::emit_common::is_dead_pure(f, i as ValueId, &alloc) {
                     continue;
                 }
                 let dead_dst = alloc.use_counts.get(i).copied().unwrap_or(0) == 0

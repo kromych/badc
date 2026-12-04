@@ -537,7 +537,7 @@ fn frame_bases_only(func: &FunctionSsa, alloc: &Allocation) -> Vec<bool> {
     for (u, inst) in func.insts.iter().enumerate() {
         // A phi emits nothing, but its predecessors' exit moves read its operands.
         if !matches!(inst, Inst::Phi { .. })
-            && super::ssa::emit_common::inst_emits_nothing(inst, u as u32, alloc)
+            && super::ssa::emit_common::inst_emits_nothing(func, u as u32, alloc)
         {
             continue;
         }
@@ -871,7 +871,7 @@ impl FnEmit<'_, '_> {
             // A dead read is skipped by the per-inst path; an FP home stays
             // on that path too.
             let v = vid as super::super::ir::ValueId;
-            if super::ssa::emit_common::is_dead_pure(inst, v, alloc) {
+            if super::ssa::emit_common::is_dead_pure(func, v, alloc) {
                 continue;
             }
             let dst = alloc.places.get(vid).copied().unwrap_or(Place::None);
@@ -1164,7 +1164,7 @@ impl FnEmit<'_, '_> {
         let inst = &func.insts[v as usize];
         let place = place_of(alloc, v);
         self.out.cx.code.begin_instruction();
-        if super::ssa::emit_common::inst_emits_nothing(inst, v, alloc) {
+        if super::ssa::emit_common::inst_emits_nothing(func, v, alloc) {
             return Ok(());
         }
         if self.param_prebatched[v as usize] {

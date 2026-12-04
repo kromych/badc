@@ -48,6 +48,7 @@ project's identifier for the release:
 | pc-bios-x86| qemu 11.1.2 release tarball `pc-bios/`  | tarball-sha256  |
 | linux      | cdn.kernel.org release tarball          | tarball-sha256  |
 | edk2-mdepkg| edk2-stable tag; MdePkg subset packed   | packed-sha256   |
+| edk2-tree  | edk2-stable tag and its firmware submodules, packed | packed-sha256 |
 | uemacs     | github torvalds/uemacs `master` commit  | git             |
 | picocom    | github npat-efault/picocom tag tarball  | tarball-sha256  |
 | screen     | ftp.gnu.org screen release tarball      | tarball-sha256  |
@@ -141,6 +142,25 @@ python3 scripts/vendor_deps/build_edk2_subset.py \
 
 The `202502` assets predate the packer and are kept for the commits
 that name them.
+
+## EDK II tree (`edk2-tree`)
+
+`demos/edk2/build_ovmf.py` and `build_badc_selfhost.py`, which builds CI's
+OVMF and AAVMF, build from the whole tree of their `edk2-stable` tag with the
+seven submodules the firmware DSCs read. `build_edk2_tree.py` packs a
+checkout of the tag with those submodules initialized, without `.git` and
+without the submodules' tests, fuzzers, documentation, programs and non-C
+bindings, which no `.inf`, `.dsc`, `.dec`, `.fdf` or BaseTools makefile
+names. The asset name carries the tag's `YYYYMM` and the first 8 hex digits
+of the packed file's own sha256, which `build_ovmf.py` pins:
+
+```sh
+git clone --depth 1 --branch edk2-stable202508 \
+    https://github.com/tianocore/edk2.git edk2
+git -C edk2 submodule update --init --depth 1 <each submodule the packer lists>
+python3 scripts/vendor_deps/build_edk2_tree.py --tree edk2 \
+    --version 202508 --out /tmp/edk2
+```
 
 ## x86 ROM set (`pc-bios-x86`)
 

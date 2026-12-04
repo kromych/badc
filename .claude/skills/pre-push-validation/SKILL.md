@@ -18,9 +18,11 @@ There are local boxes available via ssh, plus the macOS host itself, which is a 
 (`--box NAME=macos`) rather than a driver only: macOS is the matrix's only Mach-O and
 only SDK-libc target. `./scripts/validate_local_boxes.py` runs:
 
-  * on the Linux lanes, `cargo clippy` with `--features full` and
+  * on the Linux lanes, `cargo clippy` with `--features full`,
+    `cargo doc --document-private-items` with warnings denied (every
+    documentation link names an item that exists), and
     `scripts/harness_self_tests.py`, the demo and script harnesses' own
-    checks, as CI's `fmt + clippy` job runs both
+    checks, as CI's `fmt + clippy` job runs all three
   * on the Linux lanes, `scripts/feature_combos.py`, as CI's `feature combos`
     job runs it: the default build, no features, each feature of Cargo.toml
     alone, the examples and all features, with warnings as errors, in

@@ -633,6 +633,12 @@ def posix_steps(
         # Linux-gated path passes every local check and fails in CI. Debug
         # profile, matching the `fmt + clippy` job.
         steps.append("step cargo clippy --all-targets --features full -- -D warnings")
+        # The same job's documentation links: Linux-gated items are
+        # documented only here.
+        steps.append(
+            'step env "RUSTDOCFLAGS=-D warnings -A rustdoc::private_intra_doc_links" '
+            "cargo doc --no-deps --features full --document-private-items"
+        )
         # The harness self-checks of the same CI job.
         steps.append("step python3 scripts/harness_self_tests.py")
         # CI's `feature combos` job: every other build here is `full`, where

@@ -94,6 +94,13 @@ jobs:
       # full` so `main.rs` and the full-only targets are linted too.
       - name: cargo clippy (full)
         run: cargo clippy --all-targets --features full -- -D warnings
+      # Every documentation link names an item that exists, so a rename or
+      # a removal that leaves a comment naming the old item fails here.
+      # Private items are documented, so a link to one resolves.
+      - name: cargo doc (links)
+        run: cargo doc --no-deps --features full --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
       # The kernel gate's KASLR harness writes a device tree and reads the
       # displacement back out of a boot log, and its banner reading decides
       # whether the booted image names badc as compiler and linker; all are

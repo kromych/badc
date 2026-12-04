@@ -3749,6 +3749,9 @@ impl Compiler {
         if self.pending.attrs.is_noinline {
             self.symbols[id_idx].is_noinline = true;
         }
+        if self.pending.attrs.returns_twice {
+            self.symbols[id_idx].is_returns_twice = true;
+        }
         Ok(())
     }
 }

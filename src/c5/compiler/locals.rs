@@ -1168,6 +1168,7 @@ impl Compiler {
                 (sym.fn_type.conv, sym.fn_type.conv_named) = (conv, conv_named);
             }
             sym.is_noreturn |= self.pending.attrs.noreturn;
+            sym.is_returns_twice |= self.pending.attrs.returns_twice;
         }
         self.apply_symbol_attributes(ent)?;
         self.apply_dllimport(ent, Default::default())?;

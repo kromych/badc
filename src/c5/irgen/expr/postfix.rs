@@ -137,7 +137,7 @@ impl<'a> Walker<'a> {
         }
         if through_slot
             && let Expr::Ident { sym, .. } = self.ast.expr(callee)
-            && crate::c5::ir::returns_twice_fn_name(&self.symbols[*sym as usize].name)
+            && self.symbols[*sym as usize].is_returns_twice_callee()
         {
             b.mark_returns_twice();
         }
@@ -172,6 +172,9 @@ impl<'a> Walker<'a> {
         conv: crate::c5::codegen::CallConv,
         ty: i64,
     ) -> Result<ValueId, WalkError> {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
+            b.mark_returns_twice();
+        }
         let (result_slot, out_arg) = self.out_ptr_arg(b, ty);
         let variadic = self.fun_is_variadic(sym);
         let hidden = self.hidden_result_ptr_is_host(conv);
@@ -256,7 +259,7 @@ impl<'a> Walker<'a> {
         // A returns-twice callee reached through a declaration of its own
         // rather than through the header binding (`call_binding`) marks
         // the caller just the same: the frame is re-entered either way.
-        if crate::c5::ir::returns_twice_fn_name(&self.symbols[sym as usize].name) {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
             b.mark_returns_twice();
         }
         let callee_variadic = self.fun_is_variadic(sym);
@@ -626,7 +629,7 @@ impl<'a> Walker<'a> {
     ) -> Result<ValueId, WalkError> {
         // A returns-twice callee (the setjmp family, vfork) disables
         // spill-slot sharing in this function.
-        if crate::c5::ir::returns_twice_fn_name(&self.symbols[sym as usize].name) {
+        if self.symbols[sym as usize].is_returns_twice_callee() {
             b.mark_returns_twice();
         }
         // A by-value struct argument to a libc binding is packed into

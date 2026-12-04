@@ -3384,16 +3384,29 @@ pub(crate) fn sp_asm_reachers(funcs: &[FunctionSsa]) -> alloc::collections::BTre
         .collect()
 }
 
-/// External functions that may return twice into the caller's frame:
-/// the setjmp family (C99 7.13.1.1) plus vfork(2). Matched on the
-/// c5-side symbol name; `__c5_msvcrt_setjmp` is the target of the
-/// Windows `setjmp` macro (libc/include/setjmp.h). The AArch64 inline
-/// setjmp an in-process image takes is an intrinsic, recognized
-/// structurally by `codegen::ssa::reg_alloc::is_setjmp_barrier`.
+/// External functions that may return twice into the caller's frame, as
+/// GCC treats them without the attribute: `setjmp` and `sigsetjmp` (C99
+/// 7.13.1.1, POSIX) under up to two leading underscores, `vfork`,
+/// `getcontext` and `savectx`; the Windows CRT's `_setjmpex`; and
+/// `__c5_msvcrt_setjmp`, the target of the Windows `setjmp` macro
+/// (libc/include/setjmp.h). `Symbol::is_returns_twice_callee` matches the C
+/// name and an `asm` label alike. The AArch64 inline setjmp an in-process
+/// image takes is an intrinsic, recognized structurally by
+/// `codegen::ssa::reg_alloc::is_setjmp_barrier`.
 pub(crate) fn returns_twice_fn_name(name: &str) -> bool {
     matches!(
         name,
-        "setjmp" | "_setjmp" | "sigsetjmp" | "__sigsetjmp" | "__c5_msvcrt_setjmp" | "vfork"
+        "setjmp"
+            | "_setjmp"
+            | "__setjmp"
+            | "_setjmpex"
+            | "sigsetjmp"
+            | "_sigsetjmp"
+            | "__sigsetjmp"
+            | "__c5_msvcrt_setjmp"
+            | "vfork"
+            | "getcontext"
+            | "savectx"
     )
 }
 

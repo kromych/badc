@@ -2931,448 +2931,13 @@ impl RoundInput<'_> {
                     & super::super::x86_64::emit::bound_scratch_candidates(asm, fixed);
             }
         }
-        // Recognize the c5 sign-narrow shape:
-        //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
-        // The shift's rhs may arrive either as a `BinopI` (with the
-        // immediate folded into the inst) or as a `Binop` whose `rhs`
-        // names an `Imm(K)` value -- the walker produces the latter
-        // because the parser emits the narrow as wrapping `Expr::Binary`
-        // nodes carrying an `IntLit(K)` rhs. Decrement the producer
-        // counts so DCE removes the Shl, the Shr, and the Imm(s);
-        // the emit pass picks sxtw / sxth / sxtb via `sxtw_source`.
-        let mut sxtw_source: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
-        let mut sxtw_k: Vec<i64> = vec![0; func.insts.len()];
-        let shift_shape = |inst: &Inst| -> Option<(BinOp, ValueId, i64, Option<ValueId>)> {
-            match inst {
-                Inst::BinopI { op, lhs, rhs_imm } => Some((*op, *lhs, *rhs_imm, None)),
-                Inst::Binop { op, lhs, rhs } => {
-                    if let Some(Inst::Imm(k)) = func.insts.get(*rhs as usize) {
-                        Some((*op, *lhs, *k, Some(*rhs)))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        };
-        // The fold reads `places[shl_src]` when the Shr is emitted, past the
-        // source's coloring-visible live range (its last use is the Shl). It
-        // is sound only when nothing between the pair can change that place:
-        // both insts in one block, every intervening inst free of fixed
-        // emit-level clobbers (calls, div/mod, register-count shifts,
-        // atomics, mcpy), and no intervening definition colored onto the
-        // same place.
-        let mut block_of: Vec<u32> = vec![0; func.insts.len()];
-        for (b, blk) in func.blocks.iter().enumerate() {
-            for v in blk.inst_range.clone() {
-                block_of[v as usize] = b as u32;
-            }
-        }
-        let clobber_free = |inst: &Inst| -> bool {
-            match inst {
-                Inst::Imm(_)
-                | Inst::Undef
-                | Inst::ExceptionCode
-                | Inst::ParentLocalAddr { .. }
-                | Inst::ImmData(_)
-                | Inst::ImmCode(_)
-                | Inst::ImmExtCode(_)
-                | Inst::BlockAddr(_)
-                | Inst::LocalAddr(_)
-                | Inst::Extend { .. }
-                | Inst::Bswap { .. }
-                | Inst::BitCount { .. }
-                | Inst::Copy { .. }
-                | Inst::FpCast { .. }
-                | Inst::Neg(_)
-                | Inst::Fneg(_)
-                | Inst::Fma { .. }
-                | Inst::ShiftOp { .. }
-                | Inst::BitField { .. }
-                | Inst::Load { .. }
-                | Inst::LoadLocal { .. }
-                | Inst::LoadIndexed { .. }
-                | Inst::Store { .. }
-                | Inst::StoreLocal { .. }
-                | Inst::StoreIndexed { .. }
-                | Inst::SegLoad { .. }
-                | Inst::SegStore { .. }
-                | Inst::SimdVal { .. }
-                | Inst::VecBinop { .. }
-                | Inst::VecInsert { .. }
-                | Inst::VecSplat { .. }
-                | Inst::VecConst { .. }
-                | Inst::VecExtract { .. }
-                | Inst::Select { .. } => true,
-                // AArch64 `madd` / `msub` write only the result; the x86-64
-                // lowering may form the product in a multiplicand's register.
-                Inst::MulAdd { .. } => !target.is_x86_64(),
-                Inst::BinopI { op, .. } => {
-                    !matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu)
-                }
-                // Mulh / Mulhu join the divides: on x86_64 all six hijack
-                // rdx:rax and push / pop around the sequence.
-                Inst::Binop { op, .. } => !matches!(
-                    op,
-                    BinOp::Div
-                        | BinOp::Divu
-                        | BinOp::Mod
-                        | BinOp::Modu
-                        | BinOp::Mulh
-                        | BinOp::Mulhu
-                        | BinOp::Shl
-                        | BinOp::Shr
-                        | BinOp::Shru
-                ),
-                Inst::TlsAddr(_)
-                | Inst::Udiv128 { .. }
-                | Inst::Call { .. }
-                | Inst::CallIndirect { .. }
-                | Inst::CallExt { .. }
-                | Inst::Mzero { .. }
-                | Inst::Mcpy { .. }
-                | Inst::AtomicRmw { .. }
-                | Inst::AtomicCas { .. }
-                | Inst::AtomicCas16 { .. }
-                | Inst::AtomicLoad { .. }
-                | Inst::AtomicStore { .. }
-                | Inst::Intrinsic { .. }
-                | Inst::Simd { .. }
-                | Inst::InlineAsm { .. }
-                | Inst::AllocaInit(_)
-                | Inst::LifetimeEnd(_)
-                | Inst::ParamRef { .. }
-                | Inst::ParamPart { .. }
-                | Inst::RetPart { .. }
-                | Inst::AsmOut { .. }
-                | Inst::AggParts { .. }
-                | Inst::Phi { .. } => false,
-            }
-        };
-        let fold_preserves_source = |shl_pc: ValueId, shr_pc: ValueId| -> bool {
-            if block_of[shl_pc as usize] != block_of[shr_pc as usize] {
-                return false;
-            }
-            let src_place = match func.insts.get(shl_pc as usize) {
-                Some(inst) => match shift_shape(inst) {
-                    Some((_, src, _, _)) => {
-                        places.get(src as usize).copied().unwrap_or(Place::None)
-                    }
-                    None => return false,
-                },
-                None => return false,
-            };
-            for p in (shl_pc + 1)..shr_pc {
-                let inst_p = &func.insts[p as usize];
-                if !clobber_free(inst_p) {
-                    return false;
-                }
-                if produces_value(inst_p)
-                    && places.get(p as usize).copied().unwrap_or(Place::None) == src_place
-                {
-                    return false;
-                }
-            }
-            true
-        };
-        for (i, inst) in func.insts.iter().enumerate() {
-            let Some((shr_op, shr_lhs, shr_k, shr_imm_v)) = shift_shape(inst) else {
-                continue;
-            };
-            // An unread `Shr` is not emitted; the one reader the `Shl`'s count
-            // then holds is another instruction.
-            if shr_op != BinOp::Shr || !matches!(shr_k, 32 | 48 | 56) || use_counts[i] == 0 {
-                continue;
-            }
-            let Some(shl_inst) = func.insts.get(shr_lhs as usize) else {
-                continue;
-            };
-            let Some((shl_op, shl_src, shl_k, shl_imm_v)) = shift_shape(shl_inst) else {
-                continue;
-            };
-            if shl_op != BinOp::Shl || shl_k != shr_k {
-                continue;
-            }
-            if use_counts.get(shr_lhs as usize).copied().unwrap_or(0) != 1 {
-                continue;
-            }
-            if !fold_preserves_source(shr_lhs, i as ValueId) {
-                continue;
-            }
-            sxtw_source[i] = shl_src;
-            sxtw_k[i] = shr_k;
-            use_counts[shr_lhs as usize] = 0;
-            if let Some(v) = shl_imm_v {
-                let slot = &mut use_counts[v as usize];
-                *slot = slot.saturating_sub(1);
-            }
-            if let Some(v) = shr_imm_v {
-                let slot = &mut use_counts[v as usize];
-                *slot = slot.saturating_sub(1);
-            }
-        }
-        // Likewise the increment an aarch64 select alone reads, of its other arm.
-        let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
-        for (s, inst) in func.insts.iter().enumerate() {
-            let Inst::Select {
-                a,
-                b,
-                kind: LoadKind::I64,
-                ..
-            } = *inst
-            else {
-                continue;
-            };
-            if !target.is_aarch64() || use_counts[s] == 0 {
-                continue;
-            }
-            for (inc, x) in [(a, b), (b, a)] {
-                if use_counts[inc as usize] == 1
-                    && matches!(func.insts[inc as usize],
-                    Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
-                {
-                    use_counts[inc as usize] = 0;
-                    use_counts[x as usize] -= 1;
-                    select_inc[s] = true;
-                    break;
-                }
-            }
-        }
-        // Recognize comparison-feeding-branch sites. The terminator's cond
-        // must be a Binop / BinopI comparison defined in the same block
-        // with the terminator as its single consumer, and every following
-        // instruction the emit produces code for must leave the host flags
-        // untouched, so the branch reads the flags the comparison set. The
-        // emit drops the `cset` / `setcc` materialization and the
-        // terminator branches on the condition directly (`b.cond` / `jcc`,
-        // with the per-arch FP forms covering the unordered cases). The
-        // phi predecessor moves emitted between the body and the
-        // terminator use only flag-transparent instructions (mov / xchg /
-        // spill load / store / movz / fmov) except the case guarded below.
-        let is_compare_op = crate::c5::ir::is_comparison_op;
-        let is_x86 = target.is_x86_64();
-        let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
-        // Whether the edge `pred -> succ` carries an FP-classed phi income
-        // that is the integer constant zero: its predecessor-exit move
-        // re-materializes the bits through the integer scratch, which on
-        // x86_64 is a flag-writing `xor`.
-        let fp_zero_phi_income =
-            |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
-                let Some(block) = func.blocks.get(succ as usize) else {
-                    return false;
-                };
-                for i in block.inst_range.clone() {
-                    let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
-                        break;
-                    };
-                    if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
-                        continue;
-                    }
-                    if incoming.iter().any(|&(p, s)| {
-                        p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
-                    }) {
-                        return true;
-                    }
-                }
-                false
-            };
-        let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
-        for (bidx, block) in func.blocks.iter().enumerate() {
-            let (cond, target_blk, fall_through) = match block.terminator {
-                super::super::ir::Terminator::Bz {
-                    cond,
-                    target,
-                    fall_through,
-                }
-                | super::super::ir::Terminator::Bnz {
-                    cond,
-                    target,
-                    fall_through,
-                } => (cond, target, fall_through),
-                _ => continue,
-            };
-            if cond == NO_VALUE || !block.inst_range.contains(&cond) {
-                continue;
-            }
-            if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
-                continue;
-            }
-            // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
-            // place of a load that only the branch reads -- at the load's
-            // width, so not for a quadword the branch tests the low word of --
-            // and its `test $imm` in place of a mask. aarch64 branches on a
-            // one-bit mask with `tbz` / `tbnz`, which read the masked register
-            // at the branch, so nothing may be emitted in between.
-            let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
-            let (sets_flags, masked) = match func.insts.get(cond as usize) {
-                Some(Inst::BinopI {
-                    op: BinOp::And,
-                    rhs_imm,
-                    ..
-                }) => {
-                    let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
-                    (fuses && is_x86, fuses && !is_x86)
-                }
-                Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
-                    is_compare_op(*op)
-                        && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
-                    false,
-                ),
-                Some(inst) => {
-                    let quad = matches!(
-                        inst,
-                        Inst::Load {
-                            kind: LoadKind::I64,
-                            ..
-                        } | Inst::LoadLocal {
-                            kind: LoadKind::I64,
-                            ..
-                        } | Inst::LoadIndexed {
-                            kind: LoadKind::I64,
-                            ..
-                        }
-                    );
-                    (
-                        is_x86 && zero_testable_load(inst) && !(low_word && quad),
-                        false,
-                    )
-                }
-                None => (false, false),
-            };
-            if !sets_flags && !masked {
-                continue;
-            }
-            let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
-                let inst = &func.insts[p as usize];
-                // A dead pure inst and a lifetime marker emit no code.
-                inst.is_lifetime_marker()
-                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                    || (sets_flags && flags_survive(inst))
-            });
-            if !window_ok {
-                continue;
-            }
-            if is_x86
-                && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
-                    || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
-            {
-                continue;
-            }
-            branch_fused[cond as usize] = true;
-        }
-        // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
-        // holds, or an x86-64 load compared with zero in memory, that only later
-        // selects in its block read.
-        let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
-        // Per value, the selects later in its block reading it as the condition.
-        let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> =
-            Default::default();
-        for block in &func.blocks {
-            for p in block.inst_range.clone() {
-                if let Inst::Select { cond, .. } = func.insts[p as usize]
-                    && block.inst_range.contains(&cond)
-                    && cond < p
-                {
-                    selects_of.entry(cond).or_default().push(p);
-                }
-            }
-        }
-        for block in &func.blocks {
-            for c in block.inst_range.clone() {
-                let (fuses, tests) = match func.insts[c as usize] {
-                    Inst::BinopI {
-                        op: BinOp::And,
-                        rhs_imm,
-                        ..
-                    } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
-                    Inst::BinopI {
-                        op: BinOp::And,
-                        rhs_imm,
-                        ..
-                    } => {
-                        let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
-                            rhs_imm as u64,
-                            true,
-                        );
-                        (tst.is_some(), true)
-                    }
-                    Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
-                        is_compare_op(op)
-                            && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
-                        false,
-                    ),
-                    ref load if is_x86 && zero_testable_load(load) => (true, false),
-                    _ => (false, false),
-                };
-                if !fuses || branch_fused[c as usize] {
-                    continue;
-                }
-                // `cmp $0, mem` tests a load at its width, not a quadword's low
-                // word a select tests.
-                let quad = matches!(
-                    func.insts[c as usize],
-                    Inst::Load {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadLocal {
-                        kind: LoadKind::I64,
-                        ..
-                    } | Inst::LoadIndexed {
-                        kind: LoadKind::I64,
-                        ..
-                    }
-                );
-                let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
-                let low_word_reader = (selects.iter())
-                    .any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
-                if quad && low_word_reader {
-                    continue;
-                }
-                let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
-                let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
-                if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
-                    continue;
-                }
-                let window_ok = ((c + 1)..last).all(|p| {
-                    let inst = &func.insts[p as usize];
-                    reads(p)
-                        || inst.is_lifetime_marker()
-                        || (func.is_pure(inst) && use_counts[p as usize] == 0)
-                        || flags_survive(inst)
-                });
-                if window_ok {
-                    branch_fused[c as usize] = true;
-                    mask_tests[c as usize] = tests;
-                }
-            }
-        }
-        // Drop the "value-also-in-acc" propagate slot for stores and copies
-        // whose defined value is unread. c5 store ops leave the stored value
-        // in the accumulator and a copy yields its destination; if nothing
-        // downstream reads it, the emit path's mov-to-dst is dead work.
-        // Setting the Place to None makes the propagate skip. An atomic's
-        // unread prior contents take no register either, which lets a bitwise
-        // read-modify-write keep none. A phi nothing reads has no reader to
-        // place either: None drops its predecessor-exit moves in
-        // `edge_moves`.
-        for (v, inst) in func.insts.iter().enumerate() {
-            if use_counts[v] == 0
-                && matches!(
-                    inst,
-                    Inst::Store { .. }
-                        | Inst::StoreLocal { .. }
-                        | Inst::StoreIndexed { .. }
-                        | Inst::SegStore { .. }
-                        | Inst::Mcpy { .. }
-                        | Inst::AtomicRmw { .. }
-                        | Inst::AtomicCas { .. }
-                        | Inst::AtomicCas16 { .. }
-                        | Inst::Phi { .. }
-                )
-            {
-                places[v] = Place::None;
-            }
-        }
+        let SelectionPlan {
+            sxtw_source,
+            sxtw_k,
+            select_inc,
+            branch_fused,
+            mask_tests,
+        } = plan_selection(func, target, &mut use_counts, &mut places);
         // The used-register sets are collected per value from the final
         // places and use counts, skipping the values the emit skips
         // (`is_dead_pure`): a skipped value writes no register, so its
@@ -3584,6 +3149,474 @@ impl RoundInput<'_> {
             sve,
             scratch_sites,
         }
+    }
+}
+
+/// What the emitter selects from a coloring rather than reads off it: the
+/// sign-narrowing shifts it folds, the increments an aarch64 select alone
+/// reads, the comparisons fused into their branch, and the mask tests.
+struct SelectionPlan {
+    sxtw_source: Vec<ValueId>,
+    sxtw_k: Vec<i64>,
+    select_inc: Vec<bool>,
+    branch_fused: Vec<bool>,
+    mask_tests: Vec<bool>,
+}
+
+/// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
+/// comparison no longer reads its operands, so their use counts and places
+/// change with it.
+fn plan_selection(
+    func: &FunctionSsa,
+    target: Target,
+    use_counts: &mut [u32],
+    places: &mut [Place],
+) -> SelectionPlan {
+    // Recognize the c5 sign-narrow shape:
+    //   Shl(X, K) ; Shr(_, K)   with K in {32, 48, 56}
+    // The shift's rhs may arrive either as a `BinopI` (with the
+    // immediate folded into the inst) or as a `Binop` whose `rhs`
+    // names an `Imm(K)` value -- the walker produces the latter
+    // because the parser emits the narrow as wrapping `Expr::Binary`
+    // nodes carrying an `IntLit(K)` rhs. Decrement the producer
+    // counts so DCE removes the Shl, the Shr, and the Imm(s);
+    // the emit pass picks sxtw / sxth / sxtb via `sxtw_source`.
+    let mut sxtw_source: Vec<ValueId> = vec![NO_VALUE; func.insts.len()];
+    let mut sxtw_k: Vec<i64> = vec![0; func.insts.len()];
+    let shift_shape = |inst: &Inst| -> Option<(BinOp, ValueId, i64, Option<ValueId>)> {
+        match inst {
+            Inst::BinopI { op, lhs, rhs_imm } => Some((*op, *lhs, *rhs_imm, None)),
+            Inst::Binop { op, lhs, rhs } => {
+                if let Some(Inst::Imm(k)) = func.insts.get(*rhs as usize) {
+                    Some((*op, *lhs, *k, Some(*rhs)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    // The fold reads `places[shl_src]` when the Shr is emitted, past the
+    // source's coloring-visible live range (its last use is the Shl). It
+    // is sound only when nothing between the pair can change that place:
+    // both insts in one block, every intervening inst free of fixed
+    // emit-level clobbers (calls, div/mod, register-count shifts,
+    // atomics, mcpy), and no intervening definition colored onto the
+    // same place.
+    let mut block_of: Vec<u32> = vec![0; func.insts.len()];
+    for (b, blk) in func.blocks.iter().enumerate() {
+        for v in blk.inst_range.clone() {
+            block_of[v as usize] = b as u32;
+        }
+    }
+    let clobber_free = |inst: &Inst| -> bool {
+        match inst {
+            Inst::Imm(_)
+            | Inst::Undef
+            | Inst::ExceptionCode
+            | Inst::ParentLocalAddr { .. }
+            | Inst::ImmData(_)
+            | Inst::ImmCode(_)
+            | Inst::ImmExtCode(_)
+            | Inst::BlockAddr(_)
+            | Inst::LocalAddr(_)
+            | Inst::Extend { .. }
+            | Inst::Bswap { .. }
+            | Inst::BitCount { .. }
+            | Inst::Copy { .. }
+            | Inst::FpCast { .. }
+            | Inst::Neg(_)
+            | Inst::Fneg(_)
+            | Inst::Fma { .. }
+            | Inst::ShiftOp { .. }
+            | Inst::BitField { .. }
+            | Inst::Load { .. }
+            | Inst::LoadLocal { .. }
+            | Inst::LoadIndexed { .. }
+            | Inst::Store { .. }
+            | Inst::StoreLocal { .. }
+            | Inst::StoreIndexed { .. }
+            | Inst::SegLoad { .. }
+            | Inst::SegStore { .. }
+            | Inst::SimdVal { .. }
+            | Inst::VecBinop { .. }
+            | Inst::VecInsert { .. }
+            | Inst::VecSplat { .. }
+            | Inst::VecConst { .. }
+            | Inst::VecExtract { .. }
+            | Inst::Select { .. } => true,
+            // AArch64 `madd` / `msub` write only the result; the x86-64
+            // lowering may form the product in a multiplicand's register.
+            Inst::MulAdd { .. } => !target.is_x86_64(),
+            Inst::BinopI { op, .. } => {
+                !matches!(op, BinOp::Div | BinOp::Divu | BinOp::Mod | BinOp::Modu)
+            }
+            // Mulh / Mulhu join the divides: on x86_64 all six hijack
+            // rdx:rax and push / pop around the sequence.
+            Inst::Binop { op, .. } => !matches!(
+                op,
+                BinOp::Div
+                    | BinOp::Divu
+                    | BinOp::Mod
+                    | BinOp::Modu
+                    | BinOp::Mulh
+                    | BinOp::Mulhu
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Shru
+            ),
+            Inst::TlsAddr(_)
+            | Inst::Udiv128 { .. }
+            | Inst::Call { .. }
+            | Inst::CallIndirect { .. }
+            | Inst::CallExt { .. }
+            | Inst::Mzero { .. }
+            | Inst::Mcpy { .. }
+            | Inst::AtomicRmw { .. }
+            | Inst::AtomicCas { .. }
+            | Inst::AtomicCas16 { .. }
+            | Inst::AtomicLoad { .. }
+            | Inst::AtomicStore { .. }
+            | Inst::Intrinsic { .. }
+            | Inst::Simd { .. }
+            | Inst::InlineAsm { .. }
+            | Inst::AllocaInit(_)
+            | Inst::LifetimeEnd(_)
+            | Inst::ParamRef { .. }
+            | Inst::ParamPart { .. }
+            | Inst::RetPart { .. }
+            | Inst::AsmOut { .. }
+            | Inst::AggParts { .. }
+            | Inst::Phi { .. } => false,
+        }
+    };
+    let fold_preserves_source = |shl_pc: ValueId, shr_pc: ValueId| -> bool {
+        if block_of[shl_pc as usize] != block_of[shr_pc as usize] {
+            return false;
+        }
+        let src_place = match func.insts.get(shl_pc as usize) {
+            Some(inst) => match shift_shape(inst) {
+                Some((_, src, _, _)) => places.get(src as usize).copied().unwrap_or(Place::None),
+                None => return false,
+            },
+            None => return false,
+        };
+        for p in (shl_pc + 1)..shr_pc {
+            let inst_p = &func.insts[p as usize];
+            if !clobber_free(inst_p) {
+                return false;
+            }
+            if produces_value(inst_p)
+                && places.get(p as usize).copied().unwrap_or(Place::None) == src_place
+            {
+                return false;
+            }
+        }
+        true
+    };
+    for (i, inst) in func.insts.iter().enumerate() {
+        let Some((shr_op, shr_lhs, shr_k, shr_imm_v)) = shift_shape(inst) else {
+            continue;
+        };
+        // An unread `Shr` is not emitted; the one reader the `Shl`'s count
+        // then holds is another instruction.
+        if shr_op != BinOp::Shr || !matches!(shr_k, 32 | 48 | 56) || use_counts[i] == 0 {
+            continue;
+        }
+        let Some(shl_inst) = func.insts.get(shr_lhs as usize) else {
+            continue;
+        };
+        let Some((shl_op, shl_src, shl_k, shl_imm_v)) = shift_shape(shl_inst) else {
+            continue;
+        };
+        if shl_op != BinOp::Shl || shl_k != shr_k {
+            continue;
+        }
+        if use_counts.get(shr_lhs as usize).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        if !fold_preserves_source(shr_lhs, i as ValueId) {
+            continue;
+        }
+        sxtw_source[i] = shl_src;
+        sxtw_k[i] = shr_k;
+        use_counts[shr_lhs as usize] = 0;
+        if let Some(v) = shl_imm_v {
+            let slot = &mut use_counts[v as usize];
+            *slot = slot.saturating_sub(1);
+        }
+        if let Some(v) = shr_imm_v {
+            let slot = &mut use_counts[v as usize];
+            *slot = slot.saturating_sub(1);
+        }
+    }
+    // Likewise the increment an aarch64 select alone reads, of its other arm.
+    let mut select_inc: Vec<bool> = vec![false; func.insts.len()];
+    for (s, inst) in func.insts.iter().enumerate() {
+        let Inst::Select {
+            a,
+            b,
+            kind: LoadKind::I64,
+            ..
+        } = *inst
+        else {
+            continue;
+        };
+        if !target.is_aarch64() || use_counts[s] == 0 {
+            continue;
+        }
+        for (inc, x) in [(a, b), (b, a)] {
+            if use_counts[inc as usize] == 1
+                && matches!(func.insts[inc as usize],
+                Inst::BinopI { op: BinOp::Add, lhs, rhs_imm: 1 } if lhs == x)
+            {
+                use_counts[inc as usize] = 0;
+                use_counts[x as usize] -= 1;
+                select_inc[s] = true;
+                break;
+            }
+        }
+    }
+    // Recognize comparison-feeding-branch sites. The terminator's cond
+    // must be a Binop / BinopI comparison defined in the same block
+    // with the terminator as its single consumer, and every following
+    // instruction the emit produces code for must leave the host flags
+    // untouched, so the branch reads the flags the comparison set. The
+    // emit drops the `cset` / `setcc` materialization and the
+    // terminator branches on the condition directly (`b.cond` / `jcc`,
+    // with the per-arch FP forms covering the unordered cases). The
+    // phi predecessor moves emitted between the body and the
+    // terminator use only flag-transparent instructions (mov / xchg /
+    // spill load / store / movz / fmov) except the case guarded below.
+    let is_compare_op = crate::c5::ir::is_comparison_op;
+    let is_x86 = target.is_x86_64();
+    let flags_survive = |inst: &Inst| flags_survive(inst, is_x86);
+    // Whether the edge `pred -> succ` carries an FP-classed phi income
+    // that is the integer constant zero: its predecessor-exit move
+    // re-materializes the bits through the integer scratch, which on
+    // x86_64 is a flag-writing `xor`.
+    let fp_zero_phi_income =
+        |succ: super::super::ir::BlockId, pred: super::super::ir::BlockId| -> bool {
+            let Some(block) = func.blocks.get(succ as usize) else {
+                return false;
+            };
+            for i in block.inst_range.clone() {
+                let Some(Inst::Phi { incoming, kind }) = func.insts.get(i as usize) else {
+                    break;
+                };
+                if !matches!(kind, LoadKind::F32 | LoadKind::F64) {
+                    continue;
+                }
+                if incoming.iter().any(|&(p, s)| {
+                    p == pred && matches!(func.insts.get(s as usize), Some(Inst::Imm(0)))
+                }) {
+                    return true;
+                }
+            }
+            false
+        };
+    let mut branch_fused: Vec<bool> = vec![false; func.insts.len()];
+    for (bidx, block) in func.blocks.iter().enumerate() {
+        let (cond, target_blk, fall_through) = match block.terminator {
+            super::super::ir::Terminator::Bz {
+                cond,
+                target,
+                fall_through,
+            }
+            | super::super::ir::Terminator::Bnz {
+                cond,
+                target,
+                fall_through,
+            } => (cond, target, fall_through),
+            _ => continue,
+        };
+        if cond == NO_VALUE || !block.inst_range.contains(&cond) {
+            continue;
+        }
+        if use_counts.get(cond as usize).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        // A comparison sets the flags; so do x86-64's `cmp $0, mem` in
+        // place of a load that only the branch reads -- at the load's
+        // width, so not for a quadword the branch tests the low word of --
+        // and its `test $imm` in place of a mask. aarch64 branches on a
+        // one-bit mask with `tbz` / `tbnz`, which read the masked register
+        // at the branch, so nothing may be emitted in between.
+        let low_word = func.low_word_tests.get(bidx).copied().unwrap_or(false);
+        let (sets_flags, masked) = match func.insts.get(cond as usize) {
+            Some(Inst::BinopI {
+                op: BinOp::And,
+                rhs_imm,
+                ..
+            }) => {
+                let fuses = branch_mask_fuses(*rhs_imm, low_word, is_x86);
+                (fuses && is_x86, fuses && !is_x86)
+            }
+            Some(Inst::Binop { op, .. } | Inst::BinopI { op, .. }) => (
+                is_compare_op(*op)
+                    && (is_x86 || crate::c5::codegen::aarch64::emit::branch_fuses(*op)),
+                false,
+            ),
+            Some(inst) => {
+                let quad = matches!(
+                    inst,
+                    Inst::Load {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadLocal {
+                        kind: LoadKind::I64,
+                        ..
+                    } | Inst::LoadIndexed {
+                        kind: LoadKind::I64,
+                        ..
+                    }
+                );
+                (
+                    is_x86 && zero_testable_load(inst) && !(low_word && quad),
+                    false,
+                )
+            }
+            None => (false, false),
+        };
+        if !sets_flags && !masked {
+            continue;
+        }
+        let window_ok = ((cond + 1)..block.inst_range.end).all(|p| {
+            let inst = &func.insts[p as usize];
+            // A dead pure inst and a lifetime marker emit no code.
+            inst.is_lifetime_marker()
+                || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                || (sets_flags && flags_survive(inst))
+        });
+        if !window_ok {
+            continue;
+        }
+        if is_x86
+            && (fp_zero_phi_income(target_blk, bidx as super::super::ir::BlockId)
+                || fp_zero_phi_income(fall_through, bidx as super::super::ir::BlockId))
+        {
+            continue;
+        }
+        branch_fused[cond as usize] = true;
+    }
+    // Likewise a comparison, a mask one `test` / `bt` or aarch64 `tst`
+    // holds, or an x86-64 load compared with zero in memory, that only later
+    // selects in its block read.
+    let mut mask_tests: Vec<bool> = vec![false; func.insts.len()];
+    // Per value, the selects later in its block reading it as the condition.
+    let mut selects_of: alloc::collections::BTreeMap<ValueId, Vec<ValueId>> = Default::default();
+    for block in &func.blocks {
+        for p in block.inst_range.clone() {
+            if let Inst::Select { cond, .. } = func.insts[p as usize]
+                && block.inst_range.contains(&cond)
+                && cond < p
+            {
+                selects_of.entry(cond).or_default().push(p);
+            }
+        }
+    }
+    for block in &func.blocks {
+        for c in block.inst_range.clone() {
+            let (fuses, tests) = match func.insts[c as usize] {
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } if is_x86 => (branch_mask_fuses(rhs_imm, false, true), false),
+                Inst::BinopI {
+                    op: BinOp::And,
+                    rhs_imm,
+                    ..
+                } => {
+                    let tst = crate::c5::codegen::aarch64::encode::encode_logical_imm(
+                        rhs_imm as u64,
+                        true,
+                    );
+                    (tst.is_some(), true)
+                }
+                Inst::Binop { op, .. } | Inst::BinopI { op, .. } => (
+                    is_compare_op(op)
+                        && (is_x86 || crate::c5::codegen::aarch64::emit::compare_fuses(op)),
+                    false,
+                ),
+                ref load if is_x86 && zero_testable_load(load) => (true, false),
+                _ => (false, false),
+            };
+            if !fuses || branch_fused[c as usize] {
+                continue;
+            }
+            // `cmp $0, mem` tests a load at its width, not a quadword's low
+            // word a select tests.
+            let quad = matches!(
+                func.insts[c as usize],
+                Inst::Load {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadLocal {
+                    kind: LoadKind::I64,
+                    ..
+                } | Inst::LoadIndexed {
+                    kind: LoadKind::I64,
+                    ..
+                }
+            );
+            let selects = selects_of.get(&c).map_or(&[][..], |s| &s[..]);
+            let low_word_reader =
+                (selects.iter()).any(|&p| super::super::passes::narrow::is_cmp32(&func.cmp32, p));
+            if quad && low_word_reader {
+                continue;
+            }
+            let reads = |p: ValueId| matches!(func.insts[p as usize], Inst::Select { cond, .. } if cond == c);
+            let (n, last) = (selects.len() as u32, selects.last().copied().unwrap_or(c));
+            if n == 0 || use_counts.get(c as usize).copied().unwrap_or(0) != n {
+                continue;
+            }
+            let window_ok = ((c + 1)..last).all(|p| {
+                let inst = &func.insts[p as usize];
+                reads(p)
+                    || inst.is_lifetime_marker()
+                    || (func.is_pure(inst) && use_counts[p as usize] == 0)
+                    || flags_survive(inst)
+            });
+            if window_ok {
+                branch_fused[c as usize] = true;
+                mask_tests[c as usize] = tests;
+            }
+        }
+    }
+    // Drop the "value-also-in-acc" propagate slot for stores and copies
+    // whose defined value is unread. c5 store ops leave the stored value
+    // in the accumulator and a copy yields its destination; if nothing
+    // downstream reads it, the emit path's mov-to-dst is dead work.
+    // Setting the Place to None makes the propagate skip. An atomic's
+    // unread prior contents take no register either, which lets a bitwise
+    // read-modify-write keep none. A phi nothing reads has no reader to
+    // place either: None drops its predecessor-exit moves in
+    // `edge_moves`.
+    for (v, inst) in func.insts.iter().enumerate() {
+        if use_counts[v] == 0
+            && matches!(
+                inst,
+                Inst::Store { .. }
+                    | Inst::StoreLocal { .. }
+                    | Inst::StoreIndexed { .. }
+                    | Inst::SegStore { .. }
+                    | Inst::Mcpy { .. }
+                    | Inst::AtomicRmw { .. }
+                    | Inst::AtomicCas { .. }
+                    | Inst::AtomicCas16 { .. }
+                    | Inst::Phi { .. }
+            )
+        {
+            places[v] = Place::None;
+        }
+    }
+    SelectionPlan {
+        sxtw_source,
+        sxtw_k,
+        select_inc,
+        branch_fused,
+        mask_tests,
     }
 }
 

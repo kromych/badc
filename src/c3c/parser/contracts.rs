@@ -388,18 +388,28 @@ impl Parser {
         is_ensure: bool,
         spec: &mut DocContractSpec,
     ) -> bool {
+        let mut param_filter: Option<String> = None;
         if !is_ensure && !cur.at_eol() && *cur.peek_kind() == TokenKind::LBracket {
             cur.bump();
             if cur.at_eol() {
                 self.err(cur.doc_span, "Expected parameter name in '@require [...]'.");
                 return false;
             }
-            match cur.peek_kind() {
-                TokenKind::Ident(_)
-                | TokenKind::CtIdent(_)
-                | TokenKind::CtTypeIdent(_)
-                | TokenKind::HashIdent(_)
-                | TokenKind::Ellipsis => {
+            match cur.peek_kind().clone() {
+                TokenKind::Ident(s) => {
+                    param_filter = Some(s);
+                    cur.bump();
+                }
+                TokenKind::CtIdent(s) | TokenKind::CtTypeIdent(s) => {
+                    param_filter = Some(alloc::format!("${s}"));
+                    cur.bump();
+                }
+                TokenKind::HashIdent(s) => {
+                    param_filter = Some(alloc::format!("#{s}"));
+                    cur.bump();
+                }
+                TokenKind::Ellipsis => {
+                    param_filter = Some(String::from("..."));
                     cur.bump();
                 }
                 _ => {
@@ -466,6 +476,7 @@ impl Parser {
                 };
                 spec.clauses.push(ContractClause {
                     is_ensure,
+                    param_filter: param_filter.clone(),
                     cond,
                     cond_text,
                     msg: msg.clone(),

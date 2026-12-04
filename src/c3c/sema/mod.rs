@@ -8,6 +8,8 @@ mod stmt;
 mod types_resolve;
 mod validate;
 mod validate_casts;
+mod validate_contracts;
+mod validate_flow;
 mod validate_types;
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -57,9 +59,13 @@ pub(crate) struct FnSig {
     pub is_external_linkage: bool,
     pub is_stdlib: bool,
     pub is_noreturn: bool,
+    pub is_nodiscard: bool,
+    pub is_maydiscard: bool,
     pub is_test: bool,
     pub init_priority: Option<Option<u32>>,
     pub is_finalizer: bool,
+    pub opt_returns: Option<Vec<FaultId>>,
+    pub requires: Vec<ContractClause>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +75,7 @@ pub(crate) struct FnParamSig {
     pub default: Option<super::ast::Expr>,
     pub vararg_elem: Option<TypeId>,
     pub is_vararg_untyped: bool,
+    pub inout_mode: super::ast::ParamInOutMode,
 }
 
 #[derive(Debug, Clone)]
@@ -428,6 +435,8 @@ pub(crate) struct Analyzer {
     pub(crate) macro_ret_stack: Vec<MacroReturnTarget>,
     /// Active macro defining `(module_name, unit_idx)` stack for visibility checks inside macros.
     pub(crate) macro_owner_stack: Vec<(String, usize)>,
+    /// Minimum visible `self.scopes` index per active macro body for lexical hygiene.
+    pub(crate) macro_scope_floors: Vec<usize>,
     /// Active compile-time `$var` and `$Type` bindings (for `$for`/`$foreach` and macro `$` params).
     pub(crate) ct_var_env: BTreeMap<String, ConstVal>,
     pub(crate) ct_var_types: BTreeMap<String, TypeId>,
@@ -468,6 +477,30 @@ pub(crate) struct Analyzer {
     pub(crate) unresolved_typedef_ids: BTreeSet<TypeId>,
     pub(crate) pending_vector_elem_checks: Vec<(usize, TypeId, Span)>,
     pub(crate) pending_generic_doc_contracts: Vec<PendingGenericDocContract>,
+    pub(crate) defer_stack: Vec<(usize, usize)>,
+    pub(crate) cur_fn_is_naked: bool,
+    pub(crate) cur_fn_param_locals: BTreeSet<LocalId>,
+    pub(crate) in_inline_asm: bool,
+    pub(crate) cur_fn_opt_returns: Option<Vec<FaultId>>,
+    pub(crate) local_inout: BTreeMap<LocalId, super::ast::ParamInOutMode>,
+    pub(crate) const_locals: BTreeSet<LocalId>,
+    pub(crate) temp_stack_locals: BTreeSet<LocalId>,
+    pub(crate) ct_uninit_vars: BTreeSet<String>,
+    pub(crate) ct_uninit_types: BTreeSet<String>,
+    pub(crate) evaluating_global: Option<GlobalId>,
+    pub(crate) evaluating_local_init: Option<LocalId>,
+    pub(crate) macro_unbound_ellipsis_params: BTreeSet<String>,
+    pub(crate) macro_unbound_frames: Vec<BTreeSet<String>>,
+    pub(crate) macro_bound_frames: Vec<BTreeSet<String>>,
+    pub(crate) in_addr_of_operand: u32,
+    pub(crate) in_write_lhs: u32,
+    pub(crate) fn_type_call_meta:
+        BTreeMap<TypeId, (String, Vec<Option<String>>, Vec<Option<super::ast::Expr>>)>,
+    pub(crate) fn_raw_opt_returns: BTreeMap<FnId, (String, Vec<super::ast::Expr>)>,
+    pub(crate) fn_format_attrs: BTreeMap<FnId, Vec<super::ast::Attribute>>,
+    pub(crate) alias_opt_returns: BTreeMap<(String, String), Vec<super::ast::Expr>>,
+    pub(crate) switch_nextcases: Vec<(u32, Vec<(TypedExpr, Span)>)>,
+    pub(crate) lifted_opt_call_spans: BTreeSet<Span>,
 }
 
 #[derive(Debug, Clone)]
@@ -508,11 +541,16 @@ pub(crate) struct LambdaCtEnv {
     pub var_types: BTreeMap<String, TypeId>,
     pub untyped_vars: BTreeSet<String>,
     pub types: BTreeMap<String, TypeId>,
+    pub uninit_vars: BTreeSet<String>,
+    pub uninit_types: BTreeSet<String>,
+    pub unbound_ellipsis_params: BTreeSet<String>,
+    pub macro_depth: u32,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct MacroContextSnapshot {
     pub scopes: Vec<BTreeMap<String, ScopeBinding>>,
+    pub scope_floors: Vec<usize>,
     pub expr_frames: Vec<BTreeMap<String, Option<MacroExprBinding>>>,
     pub ret_stack: Vec<MacroReturnTarget>,
     pub owner_stack: Vec<(String, usize)>,
@@ -545,6 +583,9 @@ pub(crate) struct MacroReturnTarget {
     pub result_local: Option<LocalId>,
     pub result_ty: Option<TypeId>,
     pub used_return: bool,
+    pub ensures: Vec<ContractClause>,
+    pub opt_returns: Option<Vec<FaultId>>,
+    pub is_always_const: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -666,6 +707,7 @@ impl Analyzer {
             macro_va_frames: Vec::new(),
             macro_ret_stack: Vec::new(),
             macro_owner_stack: Vec::new(),
+            macro_scope_floors: Vec::new(),
             ct_var_env: BTreeMap::new(),
             ct_var_types: BTreeMap::new(),
             ct_untyped_vars: BTreeSet::new(),
@@ -704,6 +746,29 @@ impl Analyzer {
             unresolved_typedef_ids: BTreeSet::new(),
             pending_vector_elem_checks: Vec::new(),
             pending_generic_doc_contracts: Vec::new(),
+            defer_stack: Vec::new(),
+            cur_fn_is_naked: false,
+            cur_fn_param_locals: BTreeSet::new(),
+            in_inline_asm: false,
+            cur_fn_opt_returns: None,
+            local_inout: BTreeMap::new(),
+            const_locals: BTreeSet::new(),
+            temp_stack_locals: BTreeSet::new(),
+            ct_uninit_vars: BTreeSet::new(),
+            ct_uninit_types: BTreeSet::new(),
+            evaluating_global: None,
+            evaluating_local_init: None,
+            macro_unbound_ellipsis_params: BTreeSet::new(),
+            macro_unbound_frames: Vec::new(),
+            macro_bound_frames: Vec::new(),
+            in_addr_of_operand: 0,
+            in_write_lhs: 0,
+            fn_type_call_meta: BTreeMap::new(),
+            fn_raw_opt_returns: BTreeMap::new(),
+            fn_format_attrs: BTreeMap::new(),
+            alias_opt_returns: BTreeMap::new(),
+            switch_nextcases: Vec::new(),
+            lifted_opt_call_spans: BTreeSet::new(),
         };
         a.seed_target_features(target);
         a.seed_builtin_aliases();
@@ -883,18 +948,26 @@ impl Analyzer {
         for (mname, uidx, cond, msg, span) in asserts {
             self.cur_mod = mname;
             self.cur_unit_idx = uidx;
-            if let Some(v) = self.eval_const_expr(&cond)
-                && !const_is_truthy(&v)
-            {
-                let m = msg
-                    .as_ref()
-                    .and_then(|e| self.eval_const_expr(e))
-                    .and_then(|cv| match cv {
-                        ConstVal::String(b) => String::from_utf8(b).ok(),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| String::from("$assert failed"));
-                self.err(span, m);
+            let err_before = self.errors.len();
+            match self.eval_const_expr(&cond) {
+                Some(v) if !const_is_truthy(&v) => {
+                    let m = msg
+                        .as_ref()
+                        .and_then(|e| self.eval_const_expr(e))
+                        .and_then(|cv| match cv {
+                            ConstVal::String(b) => String::from_utf8(b).ok(),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| String::from("$assert failed"));
+                    self.err(span, m);
+                }
+                None if self.errors.len() == err_before => {
+                    self.err(
+                        cond.span,
+                        "Compile time evaluation requires a compile time constant value.",
+                    );
+                }
+                _ => {}
             }
         }
         let echos = core::mem::take(&mut self.pending_ct_echos);
@@ -922,7 +995,6 @@ impl Analyzer {
                 self.in_top_level_ct_expand = true;
                 let expand_res = self.eval_const_expr(&expr);
                 self.in_top_level_ct_expand = false;
-                self.check_ct_expand_out_of_order_generics();
                 let Some(ConstVal::String(bytes)) = expand_res else {
                     self.err(span, "$expand requires a compile-time string");
                     continue;
@@ -1552,6 +1624,7 @@ impl Analyzer {
         }
         self.pass4_complete = true;
         self.resolve_pending_types_and_consts();
+        self.check_ct_expand_out_of_order_generics();
         self.validate_post_pass4();
         let all_aliases = core::mem::take(&mut self.all_aliases);
         for (mname, uidx, al, sec_attrs) in all_aliases {
@@ -1589,21 +1662,40 @@ impl Analyzer {
                 let saved_cvt = core::mem::replace(&mut self.ct_var_types, env.var_types);
                 let saved_cuv = core::mem::replace(&mut self.ct_untyped_vars, env.untyped_vars);
                 let saved_ct = core::mem::replace(&mut self.ct_type_env, env.types);
+                let saved_uiv = core::mem::replace(&mut self.ct_uninit_vars, env.uninit_vars);
+                let saved_uit = core::mem::replace(&mut self.ct_uninit_types, env.uninit_types);
+                let saved_ub = core::mem::replace(
+                    &mut self.macro_unbound_ellipsis_params,
+                    env.unbound_ellipsis_params,
+                );
+                let saved_md = core::mem::replace(&mut self.macro_depth, env.macro_depth);
+                let saved_ml = core::mem::replace(&mut self.macro_limit_exceeded, false);
                 self.check_fn_body(&mname, fid, &decl);
                 self.ct_var_env = saved_cv;
                 self.ct_var_types = saved_cvt;
                 self.ct_untyped_vars = saved_cuv;
                 self.ct_type_env = saved_ct;
+                self.ct_uninit_vars = saved_uiv;
+                self.ct_uninit_types = saved_uit;
+                self.macro_unbound_ellipsis_params = saved_ub;
+                self.macro_depth = saved_md;
+                self.macro_limit_exceeded = saved_ml;
             } else {
                 self.ct_var_env.clear();
                 self.ct_var_types.clear();
                 self.ct_untyped_vars.clear();
                 self.ct_type_env.clear();
+                self.ct_uninit_vars.clear();
+                self.ct_uninit_types.clear();
+                self.macro_unbound_ellipsis_params.clear();
                 self.check_fn_body(&mname, fid, &decl);
                 self.ct_var_env.clear();
                 self.ct_var_types.clear();
                 self.ct_untyped_vars.clear();
                 self.ct_type_env.clear();
+                self.ct_uninit_vars.clear();
+                self.ct_uninit_types.clear();
+                self.macro_unbound_ellipsis_params.clear();
             }
         }
         if !self.fatal_errors.is_empty() {
@@ -2431,6 +2523,7 @@ impl Analyzer {
                         default: p.default.clone(),
                         vararg_elem,
                         is_vararg_untyped: p.is_vararg_untyped,
+                        inout_mode: super::ast::ParamInOutMode::Any,
                     });
                 }
                 self.iface_method_params
@@ -2588,6 +2681,12 @@ impl Analyzer {
             for (mname, uidx, al) in rem_aliases {
                 self.cur_mod = mname.clone();
                 self.cur_unit_idx = uidx;
+                if let Some(ref dc) = al.doc_contracts
+                    && !dc.opt_returns.is_empty()
+                {
+                    self.alias_opt_returns
+                        .insert((mname.clone(), al.name.clone()), dc.opt_returns.clone());
+                }
                 let if_status = self.eval_if_attrs_status(&al.attrs);
                 if if_status == Some(false) {
                     continue;
@@ -2786,7 +2885,11 @@ impl Analyzer {
                             | super::ast::TypeExprKind::InferredVector(_)
                     )
                 }) && !self.pending_structs.is_empty());
-            let eval_res = if !is_agg_init {
+            let has_later_types = !self.pending_bitstructs.is_empty()
+                || !self.pending_structs.is_empty()
+                || !enums.is_empty();
+            let err_mark = self.errors.len();
+            let mut eval_res = if !is_agg_init {
                 let typed_enum = c.ty.as_ref().and_then(|t| {
                     let resolved = self.resolve_type(t);
                     let unw = self.types.unwrap_distinct(resolved);
@@ -2801,6 +2904,10 @@ impl Analyzer {
             } else {
                 None
             };
+            if has_later_types && self.errors.len() > err_mark {
+                self.errors.truncate(err_mark);
+                eval_res = None;
+            }
             if let Some((eval_ty, val)) = eval_res {
                 let ty =
                     c.ty.as_ref()
@@ -2849,125 +2956,7 @@ impl Analyzer {
         }
 
         self.resolve_pending_structs_fixpoint();
-
-        // Now resolve deferred aggregate/runtime consts (struct/bitstruct/array literals or address-of).
-        // Process explicitly-typed consts before untyped ones so `const A = mod::B;` sees `mod::B`'s
-        // type and value regardless of file ordering (e.g. `cshake::USABLE_LEVELS = shake::USABLE_LEVELS`).
-        let (typed_deferred, untyped_deferred): (Vec<_>, Vec<_>) = deferred_consts
-            .into_iter()
-            .partition(|(_, _, _, c)| c.ty.is_some());
-        for (mname, uidx, cty, c) in typed_deferred.into_iter().chain(untyped_deferred) {
-            self.cur_mod = mname.clone();
-            self.cur_unit_idx = uidx;
-            let err_mark = self.errors.len();
-            let pre_eval = if c.ty.as_ref().is_some_and(|t| {
-                matches!(
-                    t.kind,
-                    super::ast::TypeExprKind::InferredArray(_)
-                        | super::ast::TypeExprKind::InferredVector(_)
-                )
-            }) {
-                self.eval_const_typed(&c.value)
-            } else {
-                None
-            };
-            let ty = if let Some(ref ty_ast) = c.ty {
-                if let Some((et, ref ev)) = pre_eval
-                    && let Some((_, n)) = self.types.array_info(et)
-                    && n > 0
-                {
-                    match &ty_ast.kind {
-                        super::ast::TypeExprKind::InferredArray(elem_te) => {
-                            let elem_ty = self.resolve_type(elem_te);
-                            if !matches!(ev, ConstVal::Bytes(_) | ConstVal::String(_)) {
-                                self.types.make_array(elem_ty, n)
-                            } else {
-                                self.resolve_const_type(ty_ast, &c.value, Some(ev))
-                            }
-                        }
-                        super::ast::TypeExprKind::InferredVector(elem_te) => {
-                            let elem_ty = self.resolve_type(elem_te);
-                            if !matches!(ev, ConstVal::Bytes(_) | ConstVal::String(_)) {
-                                self.types.make_vector(elem_ty, n)
-                            } else {
-                                self.resolve_const_type(ty_ast, &c.value, Some(ev))
-                            }
-                        }
-                        _ => self.resolve_const_type(ty_ast, &c.value, Some(ev)),
-                    }
-                } else {
-                    self.resolve_const_type(ty_ast, &c.value, pre_eval.as_ref().map(|(_, v)| v))
-                }
-            } else {
-                cty.unwrap_or_else(|| self.resolve_type_or_expr_type(&c.value))
-            };
-            if !self.pass4_complete && self.errors.len() > err_mark {
-                self.errors.truncate(err_mark);
-                self.pending_consts.push((mname, uidx, c));
-                continue;
-            }
-            if let Some(val) = self.eval_const_for_type(&c.value, ty) {
-                self.insert_mod_const(&mname, uidx, &c, ty, val);
-            } else {
-                // Runtime-initialized `const` (e.g. `const int* P = &g[1];` or struct with vector slices).
-                let gid = GlobalId(self.globals.len() as u32);
-                let link_name = mangle_sym(&mname, &c.name);
-                let is_ext = self.unit_external_only.get(uidx).copied().unwrap_or(false);
-                self.globals.push(GlobalInfo {
-                    id: gid,
-                    name: c.name.clone(),
-                    link_name,
-                    ty,
-                    is_const: true,
-                    is_tlocal: false,
-                    is_extern: is_ext,
-                    is_exported: false,
-                    is_external_linkage: false,
-                    is_stdlib: is_stdlib_module_name(&mname),
-                });
-                self.global_inits.push(None);
-                let is_local = self
-                    .modules
-                    .get(&mname)
-                    .is_some_and(|m| m.local_vis.contains(&(uidx, c.name.clone())));
-                let is_builtin = has_attr(&c.attrs, "builtin");
-                let m = self
-                    .modules
-                    .entry(mname.clone())
-                    .or_insert_with(ModuleScope::new);
-                if is_local {
-                    m.local_globals.insert((uidx, c.name.clone()), gid);
-                } else {
-                    m.globals.insert(c.name.clone(), gid);
-                }
-                if is_builtin {
-                    self.modules
-                        .entry(String::from("__prelude__"))
-                        .or_insert_with(ModuleScope::new)
-                        .globals
-                        .insert(c.name.clone(), gid);
-                }
-                if !is_ext {
-                    self.pending_globals.push((
-                        mname,
-                        uidx,
-                        gid,
-                        VarDecl {
-                            ty: c.ty,
-                            name: c.name,
-                            init: Some(c.value),
-                            is_const: true,
-                            is_static: false,
-                            is_tlocal: false,
-                            is_extern: false,
-                            no_init: false,
-                            attrs: c.attrs,
-                            span: c.span,
-                        },
-                    ));
-                }
-            }
-        }
+        let retry_after_enums = self.resolve_deferred_consts(deferred_consts, !enums.is_empty());
 
         // Finish enum variants and associated values now that struct layouts are complete.
         for (mname, uidx, tid, edecl) in enums {
@@ -2983,6 +2972,209 @@ impl Analyzer {
                 self.pending_enums.push((mname, uidx, tid, edecl));
             }
         }
+        if !retry_after_enums.is_empty() {
+            let _ = self.resolve_deferred_consts(retry_after_enums, false);
+        }
+    }
+
+    fn resolve_deferred_consts(
+        &mut self,
+        deferred_consts: Vec<(String, usize, Option<TypeId>, ConstDecl)>,
+        defer_unresolved_for_enums: bool,
+    ) -> Vec<(String, usize, Option<TypeId>, ConstDecl)> {
+        let (typed_deferred, untyped_deferred): (Vec<_>, Vec<_>) = deferred_consts
+            .into_iter()
+            .partition(|(_, _, _, c)| c.ty.is_some());
+        let mut queue: Vec<(String, usize, Option<TypeId>, ConstDecl)> =
+            typed_deferred.into_iter().chain(untyped_deferred).collect();
+        for _ in 0..4 {
+            if queue.is_empty() {
+                return Vec::new();
+            }
+            let mut next_queue = Vec::new();
+            let mut progressed = false;
+            for (mname, uidx, cty, c) in queue {
+                self.cur_mod = mname.clone();
+                self.cur_unit_idx = uidx;
+                let err_mark = self.errors.len();
+                let pre_eval = if c.ty.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.kind,
+                        super::ast::TypeExprKind::InferredArray(_)
+                            | super::ast::TypeExprKind::InferredVector(_)
+                    )
+                }) {
+                    self.eval_const_typed(&c.value)
+                } else {
+                    None
+                };
+                let ty = if let Some(ref ty_ast) = c.ty {
+                    if let Some((et, ref ev)) = pre_eval
+                        && let Some((_, n)) = self.types.array_info(et)
+                        && n > 0
+                    {
+                        match &ty_ast.kind {
+                            super::ast::TypeExprKind::InferredArray(elem_te) => {
+                                let elem_ty = self.resolve_type(elem_te);
+                                if !matches!(ev, ConstVal::Bytes(_) | ConstVal::String(_)) {
+                                    self.types.make_array(elem_ty, n)
+                                } else {
+                                    self.resolve_const_type(ty_ast, &c.value, Some(ev))
+                                }
+                            }
+                            super::ast::TypeExprKind::InferredVector(elem_te) => {
+                                let elem_ty = self.resolve_type(elem_te);
+                                if !matches!(ev, ConstVal::Bytes(_) | ConstVal::String(_)) {
+                                    self.types.make_vector(elem_ty, n)
+                                } else {
+                                    self.resolve_const_type(ty_ast, &c.value, Some(ev))
+                                }
+                            }
+                            _ => self.resolve_const_type(ty_ast, &c.value, Some(ev)),
+                        }
+                    } else {
+                        self.resolve_const_type(ty_ast, &c.value, pre_eval.as_ref().map(|(_, v)| v))
+                    }
+                } else {
+                    cty.unwrap_or_else(|| self.resolve_type_or_expr_type(&c.value))
+                };
+                if self.errors.len() > err_mark {
+                    self.errors.truncate(err_mark);
+                    next_queue.push((mname, uidx, None, c));
+                    continue;
+                }
+                let eval_val = self.eval_const_for_type(&c.value, ty);
+                if let Some(val) = eval_val
+                    && self.errors.len() == err_mark
+                {
+                    self.insert_mod_const(&mname, uidx, &c, ty, val);
+                    progressed = true;
+                } else {
+                    let keep_ct_err = !defer_unresolved_for_enums
+                        && self.errors[err_mark..]
+                            .iter()
+                            .any(|e| e.message.contains("cannot be evaluated at compile time"));
+                    if !keep_ct_err {
+                        self.errors.truncate(err_mark);
+                    }
+                    next_queue.push((mname, uidx, Some(ty), c));
+                }
+            }
+            queue = next_queue;
+            if !progressed {
+                break;
+            }
+        }
+        if defer_unresolved_for_enums {
+            return queue;
+        }
+        let mut active: Vec<bool> = alloc::vec![true; queue.len()];
+        loop {
+            let mut active_by_mod: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for (idx, (mname, _, _, c)) in queue.iter().enumerate() {
+                if active[idx] {
+                    active_by_mod
+                        .entry(mname.clone())
+                        .or_default()
+                        .insert(c.name.clone());
+                }
+            }
+            let mut pruned = false;
+            for (idx, (mname, _, _, c)) in queue.iter().enumerate() {
+                if active[idx] {
+                    let has_dep = active_by_mod
+                        .get(mname)
+                        .is_some_and(|names| self.expr_mentions_any_name(&c.value, names));
+                    if !has_dep {
+                        active[idx] = false;
+                        pruned = true;
+                    }
+                }
+            }
+            if !pruned {
+                break;
+            }
+        }
+        for (idx, (mname, uidx, cty, c)) in queue.into_iter().enumerate() {
+            self.cur_mod = mname.clone();
+            self.cur_unit_idx = uidx;
+            if !self.pass4_complete && (active[idx] || cty.is_none()) {
+                self.pending_consts.push((mname, uidx, c));
+                continue;
+            }
+            if self.pass4_complete && active[idx] {
+                self.err(
+                    c.value.span,
+                    "This looks like the initialization of the variable was circular.",
+                );
+            }
+            let ty = if active[idx] && cty.is_none() && c.ty.is_none() {
+                TypeId::INT
+            } else {
+                cty.unwrap_or_else(|| {
+                    c.ty.as_ref()
+                        .map(|t| self.resolve_const_type(t, &c.value, None))
+                        .unwrap_or_else(|| self.resolve_type_or_expr_type(&c.value))
+                })
+            };
+            let gid = GlobalId(self.globals.len() as u32);
+            let link_name = mangle_sym(&mname, &c.name);
+            let is_ext = self.unit_external_only.get(uidx).copied().unwrap_or(false);
+            self.globals.push(GlobalInfo {
+                id: gid,
+                name: c.name.clone(),
+                link_name,
+                ty,
+                is_const: true,
+                is_tlocal: false,
+                is_extern: is_ext,
+                is_exported: false,
+                is_external_linkage: false,
+                is_stdlib: is_stdlib_module_name(&mname),
+            });
+            self.global_inits.push(None);
+            let is_local = self
+                .modules
+                .get(&mname)
+                .is_some_and(|m| m.local_vis.contains(&(uidx, c.name.clone())));
+            let is_builtin = has_attr(&c.attrs, "builtin");
+            let m = self
+                .modules
+                .entry(mname.clone())
+                .or_insert_with(ModuleScope::new);
+            if is_local {
+                m.local_globals.insert((uidx, c.name.clone()), gid);
+            } else {
+                m.globals.insert(c.name.clone(), gid);
+            }
+            if is_builtin {
+                self.modules
+                    .entry(String::from("__prelude__"))
+                    .or_insert_with(ModuleScope::new)
+                    .globals
+                    .insert(c.name.clone(), gid);
+            }
+            if !is_ext {
+                self.pending_globals.push((
+                    mname,
+                    uidx,
+                    gid,
+                    VarDecl {
+                        ty: c.ty,
+                        name: c.name,
+                        init: Some(c.value),
+                        is_const: true,
+                        is_static: false,
+                        is_tlocal: false,
+                        is_extern: false,
+                        no_init: false,
+                        attrs: c.attrs,
+                        span: c.span,
+                    },
+                ));
+            }
+        }
+        Vec::new()
     }
 
     fn resolve_pending_typedefs(&mut self) {
@@ -3472,12 +3664,22 @@ impl Analyzer {
             } else {
                 (TypeId::VOID_PTR, None)
             };
+            let inout_mode = p
+                .name
+                .as_deref()
+                .and_then(|pn| {
+                    f.doc_contracts
+                        .as_ref()
+                        .and_then(|dc| dc.params.iter().find(|cp| cp.name == pn).map(|cp| cp.mode))
+                })
+                .unwrap_or(super::ast::ParamInOutMode::Any);
             params.push(FnParamSig {
                 name: p.name.clone(),
                 ty: pty,
                 default: p.default.clone(),
                 vararg_elem,
                 is_vararg_untyped: p.is_vararg_untyped,
+                inout_mode,
             });
         }
 
@@ -3536,7 +3738,29 @@ impl Analyzer {
                     || (has_attr(sec_attrs, "benchmark") && receiver.is_none()))
                     && !self.features.contains("BENCHMARK")));
 
+        let is_nodiscard = has_attr(&f_attrs, "nodiscard");
+        let is_maydiscard = has_attr(&f_attrs, "maydiscard");
+        let opt_returns = f
+            .doc_contracts
+            .as_ref()
+            .filter(|dc| !dc.opt_returns.is_empty())
+            .map(|dc| self.resolve_doc_opt_returns(&dc.opt_returns));
+        let requires: Vec<ContractClause> = f
+            .contracts
+            .iter()
+            .filter(|c| !c.is_ensure)
+            .cloned()
+            .collect();
         let fid = FnId(self.fn_sigs.len() as u32);
+        if let Some(ref dc) = f.doc_contracts
+            && !dc.opt_returns.is_empty()
+        {
+            self.fn_raw_opt_returns
+                .insert(fid, (String::from(mname), dc.opt_returns.clone()));
+        }
+        if f_attrs.iter().any(|a| a.name == "format") {
+            self.fn_format_attrs.insert(fid, f_attrs.clone());
+        }
         let sig = FnSig {
             is_extern: is_extern_effective,
             module: String::from(mname),
@@ -3553,9 +3777,13 @@ impl Analyzer {
                 && !skip_benchtest_body,
             is_stdlib: is_stdlib_module_name(mname),
             is_noreturn,
+            is_nodiscard,
+            is_maydiscard,
             is_test,
             init_priority,
             is_finalizer,
+            opt_returns,
+            requires,
         };
         self.fn_sigs.push(sig);
         if let Some(recv) = receiver {
@@ -3775,8 +4003,11 @@ impl Analyzer {
                     expr,
                     cases,
                     default,
-                    ..
+                    span,
                 } => {
+                    if !defer_pass2_if {
+                        self.validate_ct_switch(expr.as_ref(), cases, *span);
+                    }
                     let mut chosen: Option<&[TopDecl]> = None;
                     if let Some(scrut) = expr {
                         if let Some((sty, sv)) = self.eval_const_typed(scrut) {
@@ -4594,7 +4825,9 @@ impl Analyzer {
             };
             (assign, gref)
         } else {
+            self.check_stack_object_size(ty, false, span);
             let lid = self.alloc_local(String::from(prefix), ty, false);
+            self.temp_stack_locals.insert(lid);
             let stmt = TypedStmt {
                 kind: TypedStmtKind::VarInit {
                     local: lid,
@@ -5052,7 +5285,8 @@ pub(crate) fn const_is_truthy(v: &ConstVal) -> bool {
         ConstVal::Uint(n) => *n != 0,
         ConstVal::Float(f) => *f != 0.0,
         ConstVal::Null => false,
-        ConstVal::String(s) | ConstVal::Bytes(s) => !s.is_empty(),
+        ConstVal::String(s) => !s.is_empty(),
+        ConstVal::Bytes(s) => s.iter().any(|&b| b != 0),
         ConstVal::Fault(f) => *f != 0,
         ConstVal::Typeid(t) => *t != 0,
         ConstVal::List(v) => !v.is_empty(),

@@ -674,7 +674,7 @@ impl Parser {
         loop {
             match self.peek_kind() {
                 TokenKind::LParen => {
-                    let (args, body_params, mut end) = self.parse_call_args();
+                    let (args, body_params, body_param_types, mut end) = self.parse_call_args();
                     let is_macro_callee = !body_params.is_empty()
                         || match &expr.kind {
                             ExprKind::Ident(s) => s.starts_with('@'),
@@ -688,7 +688,11 @@ impl Parser {
                     {
                         let (stmts, bspan) = self.parse_block_stmts();
                         end = bspan;
-                        Some((body_params, stmts))
+                        Some(crate::c3c::ast::TrailingBody {
+                            params: body_params,
+                            param_types: body_param_types,
+                            stmts,
+                        })
                     } else {
                         None
                     };
@@ -933,14 +937,23 @@ impl Parser {
         }
     }
 
-    fn parse_call_args(&mut self) -> (Vec<CallArg>, Vec<String>, Span) {
+    fn parse_call_args(
+        &mut self,
+    ) -> (
+        Vec<CallArg>,
+        Vec<String>,
+        Vec<Option<crate::c3c::ast::TypeExpr>>,
+        Span,
+    ) {
         self.expect(&TokenKind::LParen, "`(`");
         let mut args = Vec::new();
         let mut body_params = Vec::new();
+        let mut body_param_types = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Semi) {
                 while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                    let (_bty, bp) = self.parse_body_param_item(false);
+                    let (bty, bp) = self.parse_body_param_item(false);
+                    body_param_types.push(bty);
                     body_params.push(bp);
                     if !self.eat(&TokenKind::Comma) {
                         break;
@@ -993,7 +1006,7 @@ impl Parser {
             }
         }
         let end = self.expect(&TokenKind::RParen, "`)`");
-        (args, body_params, end)
+        (args, body_params, body_param_types, end)
     }
 
     fn looks_like_ct_eval_named_arg(&self) -> bool {

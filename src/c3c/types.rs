@@ -38,6 +38,16 @@ impl TypeId {
     pub const STRING: TypeId = TypeId(23); // char[] (String)
     pub const FLOAT16: TypeId = TypeId(24); // IEEE-754 binary16 (2 bytes)
     pub const BFLOAT: TypeId = TypeId(25); // bfloat16 (2 bytes)
+    pub const CT_UNTYPED_LIST: TypeId = TypeId(26);
+    pub const CT_MEMBER_REF: TypeId = TypeId(27);
+    pub const CT_REFLECT_REF: TypeId = TypeId(28);
+
+    pub fn is_ct_only(self) -> bool {
+        matches!(
+            self,
+            Self::CT_UNTYPED_LIST | Self::CT_MEMBER_REF | Self::CT_REFLECT_REF
+        )
+    }
 
     pub fn index(self) -> usize {
         self.0 as usize
@@ -363,11 +373,44 @@ impl TypeTable {
             2,
             2,
         ); // 25 BFLOAT
+        let ct_ul = t.push_raw(
+            TypeKind::Distinct {
+                name: String::from("untypedlist"),
+                inner: TypeId::VOID,
+                is_inline: false,
+                is_constinit: false,
+            },
+            0,
+            1,
+        ); // 26 CT_UNTYPED_LIST
+        let ct_mr = t.push_raw(
+            TypeKind::Distinct {
+                name: String::from("member_ref"),
+                inner: TypeId::VOID,
+                is_inline: false,
+                is_constinit: false,
+            },
+            0,
+            1,
+        ); // 27 CT_MEMBER_REF
+        let ct_rr = t.push_raw(
+            TypeKind::Distinct {
+                name: String::from("reflection_ref"),
+                inner: TypeId::VOID,
+                is_inline: false,
+                is_constinit: false,
+            },
+            0,
+            1,
+        ); // 28 CT_REFLECT_REF
         debug_assert_eq!(vp, TypeId::VOID_PTR);
         debug_assert_eq!(cp, TypeId::CHAR_PTR);
         debug_assert_eq!(st, TypeId::STRING);
         debug_assert_eq!(f16, TypeId::FLOAT16);
         debug_assert_eq!(bf16, TypeId::BFLOAT);
+        debug_assert_eq!(ct_ul, TypeId::CT_UNTYPED_LIST);
+        debug_assert_eq!(ct_mr, TypeId::CT_MEMBER_REF);
+        debug_assert_eq!(ct_rr, TypeId::CT_REFLECT_REF);
         t
     }
 

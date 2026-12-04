@@ -140,6 +140,7 @@ pub struct DocContractSpec {
 #[derive(Debug, Clone)]
 pub struct ContractClause {
     pub is_ensure: bool,
+    pub param_filter: Option<String>,
     pub cond: Expr,
     pub cond_text: String,
     pub msg: Option<String>,
@@ -435,6 +436,8 @@ pub enum TypeExprKind {
     FnPtr {
         ret: Box<TypeExpr>,
         params: Vec<TypeExpr>,
+        param_names: Vec<Option<String>>,
+        param_defaults: Vec<Option<Expr>>,
         variadic: bool,
     },
     Typeof(Box<Expr>),
@@ -497,6 +500,7 @@ pub enum StmtKind {
     Switch {
         label: Option<String>,
         expr: Option<Expr>,
+        attrs: Vec<Attribute>,
         cases: Vec<SwitchCase>,
     },
     Break(Option<String>),
@@ -763,7 +767,7 @@ pub enum ExprKind {
     Call {
         callee: Box<Expr>,
         args: Vec<CallArg>,
-        trailing_body: Option<(Vec<String>, Vec<Stmt>)>,
+        trailing_body: Option<TrailingBody>,
         is_pure_call: bool,
     },
     Field {
@@ -828,4 +832,11 @@ pub enum ExprKind {
     Comma(Vec<Expr>),
     /// Inline statement expression / macro block value: `{| ... |}`.
     StmtExpr(Vec<Stmt>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TrailingBody {
+    pub params: Vec<String>,
+    pub param_types: Vec<Option<TypeExpr>>,
+    pub stmts: Vec<Stmt>,
 }

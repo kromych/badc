@@ -80,6 +80,18 @@ impl Analyzer {
                 span,
             },
             ExprKind::CharLit(v, w) => {
+                if let Some(et) = expected {
+                    let et_u = self.types.unwrap_distinct(self.types.unwrap_optional(et));
+                    if self.types.is_int(et_u) && u64::from(*w) > self.types.size_of(et_u) {
+                        self.err(
+                            span,
+                            format!(
+                                "This unicode character does not fit in '{}'.",
+                                super::eval::short_type_display(&self.types, et)
+                            ),
+                        );
+                    }
+                }
                 let ty = match w {
                     0 | 1 => TypeId::CHAR,
                     2 => TypeId::USHORT,
@@ -368,6 +380,10 @@ impl Analyzer {
                             .map(|(e, _)| e)
                             .or_else(|| self.types.vector_info(bty).map(|(e, _)| e))
                             .or_else(|| self.types.slice_elem(bty))
+                    } else if let ExprKind::TypeProp { ty, prop } = &base.kind
+                        && prop == "values"
+                    {
+                        Some(self.resolve_type(ty))
                     } else {
                         None
                     };
@@ -472,6 +488,9 @@ impl Analyzer {
                         last = Some(self.check_expr(e, expected));
                     } else {
                         let te = self.check_expr(e, None);
+                        if self.types.is_optional(te.ty) {
+                            self.check_discarded_stmt_expr(e, &te);
+                        }
                         stmts.push(TypedStmt {
                             kind: TypedStmtKind::Expr(te),
                             span: e.span,
@@ -1084,6 +1103,12 @@ impl Analyzer {
                 }
             }
             ExprKind::CtVacount => {
+                if self.macro_va_frames.is_empty() {
+                    self.err(
+                        span,
+                        "'$vacount' can only be used inside of a macro with untyped varargs.",
+                    );
+                }
                 let n = self
                     .macro_va_frames
                     .last()
@@ -1092,6 +1117,17 @@ impl Analyzer {
                 self.check_int_lit(n, IntSuffix::None, expected, span)
             }
             ExprKind::CtVaarg(idx_e) => {
+                if self.macro_va_frames.is_empty() {
+                    self.err(
+                        span,
+                        "'$vaarg' can only be used inside of a macro with untyped varargs.",
+                    );
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: expected.unwrap_or(TypeId::INT),
+                        span,
+                    };
+                }
                 let Some(idx_i) = self.eval_const_int(idx_e) else {
                     self.err(span, "$vaarg index must be a compile-time integer");
                     return TypedExpr {
@@ -1272,7 +1308,30 @@ impl Analyzer {
         } else {
             Vec::new()
         };
+        let popped_floors = if self.macro_scope_floors.len() > owner_depth {
+            self.macro_scope_floors.split_off(owner_depth)
+        } else {
+            Vec::new()
+        };
+        let popped_bound = if self.macro_bound_frames.len() > owner_depth {
+            self.macro_bound_frames.split_off(owner_depth)
+        } else {
+            Vec::new()
+        };
+        let restored_unbound = if owner_depth == 0 {
+            alloc::collections::BTreeSet::new()
+        } else {
+            self.macro_unbound_frames
+                .get(owner_depth - 1)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let saved_unbound =
+            core::mem::replace(&mut self.macro_unbound_ellipsis_params, restored_unbound);
         let res = f(self);
+        self.macro_unbound_ellipsis_params = saved_unbound;
+        self.macro_bound_frames.extend(popped_bound);
+        self.macro_scope_floors.extend(popped_floors);
         self.macro_owner_stack.extend(popped_owners);
         self.macro_ret_stack.extend(popped_rets);
         self.scopes.extend(popped_scopes);
@@ -1291,15 +1350,36 @@ impl Analyzer {
         if let Some(ref snap) = binding.snapshot {
             let saved_mod = core::mem::replace(&mut self.cur_mod, binding.eval_mod.clone());
             let saved_scopes = core::mem::replace(&mut self.scopes, snap.scopes.clone());
+            let saved_floors =
+                core::mem::replace(&mut self.macro_scope_floors, snap.scope_floors.clone());
             let saved_expr_frames =
                 core::mem::replace(&mut self.macro_expr_frames, snap.expr_frames.clone());
             let saved_rets = core::mem::replace(&mut self.macro_ret_stack, snap.ret_stack.clone());
+            let od = snap.owner_stack.len();
+            let restored_unbound = if od == 0 {
+                alloc::collections::BTreeSet::new()
+            } else {
+                self.macro_unbound_frames
+                    .get(od - 1)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let saved_unbound =
+                core::mem::replace(&mut self.macro_unbound_ellipsis_params, restored_unbound);
+            let popped_bound = if self.macro_bound_frames.len() > od {
+                self.macro_bound_frames.split_off(od)
+            } else {
+                Vec::new()
+            };
             let saved_owners =
                 core::mem::replace(&mut self.macro_owner_stack, snap.owner_stack.clone());
             let res = f(self);
             self.macro_owner_stack = saved_owners;
+            self.macro_bound_frames.extend(popped_bound);
+            self.macro_unbound_ellipsis_params = saved_unbound;
             self.macro_ret_stack = saved_rets;
             self.macro_expr_frames = saved_expr_frames;
+            self.macro_scope_floors = saved_floors;
             self.scopes = saved_scopes;
             self.cur_mod = saved_mod;
             return res;
@@ -1325,15 +1405,44 @@ impl Analyzer {
                 this.check_expr(&binding.expr, expected)
             });
         }
+        if !self.in_defined_probe && self.ct_uninit_vars.contains(name) {
+            self.err(
+                span,
+                format!("The compile time variable '{name}' has not been initialized yet."),
+            );
+        }
+        if !self.in_defined_probe && self.ct_uninit_types.contains(name) {
+            self.err(span, format!("You need to assign a type to '{name}'."));
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: expected.unwrap_or(TypeId::TYPEID),
+                span,
+            };
+        }
         if name.starts_with('$')
             && let Some(cv) = self.ct_var_env.get(name).cloned()
         {
             let explicit_ty = self.ct_var_types.get(name).copied();
             return self.materialize_const_val(cv, explicit_ty, expected, span);
         }
+        if self.macro_unbound_ellipsis_params.contains(name) {
+            self.err(span, format!("'{name}' could not be found."));
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: expected.unwrap_or(TypeId::INT),
+                span,
+            };
+        }
         if let Some((binding, ty)) = self.lookup_scope(name) {
             return match binding {
                 ScopeBinding::Local(lid) => {
+                    if self.evaluating_local_init == Some(lid) && self.in_addr_of_operand == 0 {
+                        self.err(
+                            span,
+                            "This looks like the initialization of the variable was circular.",
+                        );
+                    }
+                    self.check_naked_param_access(lid, span);
                     let local_expr = TypedExpr {
                         kind: TypedExprKind::Local(lid),
                         ty,
@@ -1395,6 +1504,12 @@ impl Analyzer {
             };
         }
         if let Some((owner, gid)) = self.lookup_global_in_scope_with_mod(name) {
+            if self.evaluating_global == Some(gid) && self.in_addr_of_operand == 0 {
+                self.err(
+                    span,
+                    "This looks like the initialization of the variable was circular.",
+                );
+            }
             self.check_visibility(&owner, name, span);
             self.check_pure_global(gid, span);
             let ty = self.globals[gid.0 as usize].ty;
@@ -1444,6 +1559,15 @@ impl Analyzer {
             .get(name)
             .or_else(|| self.generic_type_env.get(name))
         {
+            if tid.is_ct_only() {
+                self.err(
+                    span,
+                    format!(
+                        "You cannot take the typeid of a compile time type '{}'.",
+                        super::eval::short_type_display(&self.types, tid)
+                    ),
+                );
+            }
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
                 ty: TypeId::TYPEID,
@@ -1451,6 +1575,15 @@ impl Analyzer {
             };
         }
         if let Some((_, tid)) = self.check_ambiguous_unqualified_type(name, span) {
+            if tid.is_ct_only() {
+                self.err(
+                    span,
+                    format!(
+                        "You cannot take the typeid of a compile time type '{}'.",
+                        super::eval::short_type_display(&self.types, tid)
+                    ),
+                );
+            }
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Typeid(self.types.stable_typeid(tid))),
                 ty: TypeId::TYPEID,
@@ -1473,6 +1606,16 @@ impl Analyzer {
         generic_args: &[GenericArg],
         span: Span,
     ) -> TypedExpr {
+        if segments.len() == 2 && generic_args.is_empty() && segments[0] == "untypedlist" {
+            let te = crate::c3c::ast::TypeExpr {
+                kind: crate::c3c::ast::TypeExprKind::Named {
+                    path: alloc::vec![String::from("untypedlist")],
+                    generic_args: Vec::new(),
+                },
+                span,
+            };
+            return self.check_type_prop(&te, &segments[1], None, span);
+        }
         if segments.len() == 1 && !generic_args.is_empty() {
             let name = &segments[0];
             if let Some((owner_mod, item_name)) = self.find_generic_item_in_scope(name) {
@@ -1763,10 +1906,18 @@ impl Analyzer {
                     );
                     TypeId::INT
                 });
+                if matches!(e.kind, TypedExprKind::Const(ConstVal::Null)) {
+                    self.err(
+                        sub.span,
+                        "This value is known to be null so you cannot dereference it.",
+                    );
+                }
                 if elem == TypeId::VOID {
                     self.err(span, "cannot dereference `void*`");
                 }
-                self.wrap_deref_safety(e, elem, ptr_name, span)
+                let res = self.wrap_deref_safety(e, elem, ptr_name, span);
+                self.check_out_param_read(&res, span);
+                res
             }
             UnaryOp::MaybeDeref => {
                 let ptr_name = Self::expr_display_name(sub);
@@ -1774,22 +1925,45 @@ impl Analyzer {
                 if self.types.is_optional(e.ty) {
                     return self.lift_one_opt(e, span, |this, inner| {
                         if let Some(elem) = this.types.ptr_elem(inner.ty) {
-                            this.wrap_deref_safety(inner, elem, ptr_name, span)
+                            let res = this.wrap_deref_safety(inner, elem, ptr_name, span);
+                            this.check_out_param_read(&res, span);
+                            res
                         } else {
                             inner
                         }
                     });
                 }
                 if let Some(elem) = self.types.ptr_elem(e.ty) {
-                    self.wrap_deref_safety(e, elem, ptr_name, span)
+                    let res = self.wrap_deref_safety(e, elem, ptr_name, span);
+                    self.check_out_param_read(&res, span);
+                    res
                 } else {
                     e
                 }
             }
             UnaryOp::Pos => {
                 let e = self.check_expr(sub, expected);
-                let u = self.types.underlying_repr(self.types.unwrap_optional(e.ty));
-                let ok_pos = self.types.is_int(u)
+                let non_opt = self.types.unwrap_optional(e.ty);
+                let u = self.types.underlying_repr(non_opt);
+                let has_neg_ov = {
+                    let em = self.errors.len();
+                    let lm = self.cur_locals.len();
+                    let sc = self.scopes.clone();
+                    let dummy = TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: non_opt,
+                        span,
+                    };
+                    let found = self
+                        .try_unary_operator(OperatorKind::Neg, dummy, span)
+                        .is_some();
+                    self.errors.truncate(em);
+                    self.cur_locals.truncate(lm);
+                    self.scopes = sc;
+                    found
+                };
+                let ok_pos = has_neg_ov
+                    || self.types.is_int(u)
                     || self.types.is_float(u)
                     || self.types.vector_info(u).is_some_and(|(ve, _)| {
                         let vu = self.types.underlying_repr(ve);
@@ -1897,7 +2071,16 @@ impl Analyzer {
                 {
                     return res;
                 }
+                if self.check_optional_mutation_lhs(sub, span) {
+                    return TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::Int(0)),
+                        ty: expected.unwrap_or(TypeId::INT),
+                        span,
+                    };
+                }
                 let e = self.check_lvalue_expr(sub);
+                self.check_out_param_read(&e, span);
+                self.check_lvalue_write_allowed(&e, span);
                 if let TypedExprKind::VectorSwizzle {
                     ref base,
                     ref lanes,
@@ -2298,6 +2481,17 @@ impl Analyzer {
         }
         if op == BinaryOp::CtConcat {
             return self.check_ct_concat(lhs, rhs, expected, span);
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+            && matches!(lhs.kind, ExprKind::InitList(_))
+            && matches!(rhs.kind, ExprKind::InitList(_))
+        {
+            self.err(span, "Both sides are untyped and cannot be compared.");
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Bool(false)),
+                ty: TypeId::BOOL,
+                span,
+            };
         }
         if matches!(op, BinaryOp::LogAnd | BinaryOp::LogOr) {
             let l = self.check_expr(lhs, None);
@@ -3712,6 +3906,23 @@ impl Analyzer {
     }
 
     fn check_assign(&mut self, op: AssignOp, lhs: &Expr, rhs: &Expr, span: Span) -> TypedExpr {
+        if op == AssignOp::Assign {
+            self.in_write_lhs += 1;
+        }
+        let res = self.check_assign_inner(op, lhs, rhs, span);
+        if op == AssignOp::Assign {
+            self.in_write_lhs -= 1;
+        }
+        res
+    }
+
+    fn check_assign_inner(
+        &mut self,
+        op: AssignOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> TypedExpr {
         let eval_lhs: Option<Expr> = if let ExprKind::CtEval(inner) = &lhs.kind {
             self.eval_const_str_name(inner)
                 .filter(|s| !s.contains("::"))
@@ -3812,6 +4023,16 @@ impl Analyzer {
             return self.check_expr(lhs, None);
         }
 
+        if self.check_optional_mutation_lhs(lhs, span) {
+            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
+            let _ = self.check_expr(rhs, None);
+            self.in_write_lhs = sw;
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Int(0)),
+                ty: TypeId::INT,
+                span,
+            };
+        }
         // Single-pass LHS evaluation: check `Field` / `Index` once, handling swizzles and
         // `@operator([]=)` / `@operator(&[])` before falling through with the already-checked LHS.
         let mut prechecked_lhs: Option<TypedExpr> = macro_bound_lhs;
@@ -3845,81 +4066,7 @@ impl Analyzer {
                 && let Some(lanes) = parse_swizzle(name, vlen)
                 && lanes.len() > 1
             {
-                let mut seen = 0u32;
-                let mut dup = false;
-                for &lane in &lanes {
-                    let bit = 1u32 << lane;
-                    if seen & bit != 0 {
-                        dup = true;
-                    }
-                    seen |= bit;
-                }
-                if dup {
-                    self.err(
-                        span,
-                        format!("duplicate lane in swizzle assignment `.{name}`"),
-                    );
-                }
-                if !self.is_mutable_lvalue(&bobj) {
-                    self.err(
-                        span,
-                        "cannot assign to non-lvalue or constant vector swizzle",
-                    );
-                }
-                let swiz_ty = self.types.make_vector(elem_ty, lanes.len() as u64);
-                let r = self.check_expr(rhs, Some(swiz_ty));
-                let r = self.coerce_expr(r, swiz_ty);
-                if op == AssignOp::Assign {
-                    return TypedExpr {
-                        kind: TypedExprKind::VectorSwizzleAssign {
-                            base: Box::new(bobj),
-                            lanes,
-                            rhs: Box::new(r),
-                        },
-                        ty: swiz_ty,
-                        span,
-                    };
-                }
-                let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
-                let bin_op = assign_to_binary_op(op);
-                let cur = TypedExpr {
-                    kind: TypedExprKind::VectorSwizzle {
-                        base: Box::new(bobj_once.clone()),
-                        lanes: lanes.clone(),
-                    },
-                    ty: swiz_ty,
-                    span,
-                };
-                let final_rhs = TypedExpr {
-                    kind: TypedExprKind::Binary {
-                        op: bin_op,
-                        lhs: Box::new(cur),
-                        rhs: Box::new(r),
-                    },
-                    ty: swiz_ty,
-                    span,
-                };
-                let assign = TypedExpr {
-                    kind: TypedExprKind::VectorSwizzleAssign {
-                        base: Box::new(bobj_once),
-                        lanes,
-                        rhs: Box::new(final_rhs),
-                    },
-                    ty: swiz_ty,
-                    span,
-                };
-                return if setup.is_empty() {
-                    assign
-                } else {
-                    TypedExpr {
-                        kind: TypedExprKind::BlockExpr {
-                            stmts: setup,
-                            value: Some(Box::new(assign)),
-                        },
-                        ty: swiz_ty,
-                        span,
-                    }
-                };
+                return self.check_swizzle_assign(op, bobj, elem_ty, name, lanes, rhs, span);
             }
             prechecked_lhs = Some(if self.types.is_optional(raw_base.ty) {
                 self.lift_one_opt(raw_base, lhs.span, |this, inner| {
@@ -3945,7 +4092,9 @@ impl Analyzer {
             && let Some((ScopeBinding::Local(lid), full_ty)) = self.lookup_scope(name)
             && self.unwrapped_opt_locals.contains_key(&lid)
         {
+            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
             let r = self.check_expr(rhs, Some(full_ty));
+            self.in_write_lhs = sw;
             if self.types.is_optional(r.ty) || r.ty == TypeId::FAULT {
                 self.unwrapped_opt_locals.remove(&lid);
             }
@@ -3966,17 +4115,28 @@ impl Analyzer {
         // Slice copy / fill assignment: `a[2..3] = b[..]` or `a[5..7] = 5`.
         if op == AssignOp::Assign && matches!(lhs.kind, ExprKind::Slice { .. }) {
             let dst = self.check_expr(lhs, None);
+            self.check_lvalue_write_allowed(&dst, span);
             if let Some(elem_ty) = self.types.slice_elem(dst.ty) {
-                return self.lower_slice_assign(dst, elem_ty, rhs, span);
+                let sw = core::mem::replace(&mut self.in_write_lhs, 0);
+                let out = self.lower_slice_assign(dst, elem_ty, rhs, span);
+                self.in_write_lhs = sw;
+                return out;
             }
         }
         let l = prechecked_lhs.unwrap_or_else(|| self.check_lvalue_expr(lhs));
-        if !self.is_mutable_lvalue(&l) {
+        let err_before_mut = self.errors.len();
+        self.check_lvalue_write_allowed(&l, span);
+        if op != AssignOp::Assign {
+            self.check_out_param_read(&l, span);
+        }
+        if self.errors.len() == err_before_mut && !self.is_mutable_lvalue(&l) {
             self.err(span, "cannot assign to non-lvalue or constant expression");
         }
         let lty = l.ty;
         if op == AssignOp::Assign {
+            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
             let r = self.check_expr(rhs, Some(lty));
+            self.in_write_lhs = sw;
             let r = self.coerce_expr(r, lty);
             return TypedExpr {
                 kind: TypedExprKind::Assign {
@@ -4264,7 +4424,7 @@ impl Analyzer {
         &mut self,
         callee: &Expr,
         args: &[CallArg],
-        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing_body: Option<&crate::c3c::ast::TrailingBody>,
         is_pure_call: bool,
         expected: Option<TypeId>,
         span: Span,
@@ -4307,24 +4467,9 @@ impl Analyzer {
             && prop == "is_generic"
         {
             let tid = self.resolve_type(ty);
-            let target_name = match &args[0].value.kind {
-                ExprKind::Ident(n) => Some(n.as_str()),
-                ExprKind::Path { segments, .. } => segments.last().map(String::as_str),
-                ExprKind::TypeProp {
-                    ty: arg_ty,
-                    prop: arg_prop,
-                } if arg_prop == "typeid" => match &arg_ty.kind {
-                    crate::c3c::ast::TypeExprKind::Named { path, .. } => {
-                        path.last().map(String::as_str)
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
+            let val = self.validate_and_eval_is_generic(tid, &args[0].value);
             return TypedExpr {
-                kind: TypedExprKind::Const(ConstVal::Bool(
-                    self.type_is_generic_of(tid, target_name),
-                )),
+                kind: TypedExprKind::Const(ConstVal::Bool(val)),
                 ty: TypeId::BOOL,
                 span,
             };
@@ -4401,7 +4546,18 @@ impl Analyzer {
                     );
                 }
             }
-            let idx = self.coerce_index_expr(idx, backing, false);
+            let idx_u = self.types.unwrap_distinct(idx.ty);
+            let idx_is_int_or_enum = self.types.is_int(idx_u)
+                || matches!(
+                    self.types.get(idx_u).kind,
+                    TypeKind::Enum(ref el)
+                        if !el.is_constset && self.types.is_int(self.types.underlying_repr(el.backing))
+                );
+            let idx = if idx_is_int_or_enum || self.is_diverging_expr(&idx) {
+                self.cast_internal(idx, backing)
+            } else {
+                self.coerce_index_expr(idx, backing, false)
+            };
             return TypedExpr {
                 kind: TypedExprKind::Cast {
                     expr: Box::new(idx),
@@ -4775,6 +4931,7 @@ impl Analyzer {
         let mut inferred: BTreeMap<String, TypeId> = BTreeMap::new();
         let err_mark = self.errors.len();
         let locals_mark = self.cur_locals.len();
+        let scopes_saved = self.scopes.clone();
         for (i, a) in args.iter().enumerate() {
             let Some(p) = f.params.get(i) else {
                 break;
@@ -4796,6 +4953,7 @@ impl Analyzer {
         }
         self.errors.truncate(err_mark);
         self.cur_locals.truncate(locals_mark);
+        self.scopes = scopes_saved;
         if inferred.len() != f.generic_params.len() {
             return None;
         }
@@ -4849,6 +5007,7 @@ impl Analyzer {
         let mut inferred: BTreeMap<String, TypeId> = BTreeMap::new();
         let err_mark = self.errors.len();
         let locals_mark = self.cur_locals.len();
+        let scopes_saved = self.scopes.clone();
         for (i, a) in args.iter().enumerate() {
             let Some(p) = m.params.get(i) else {
                 break;
@@ -4879,6 +5038,7 @@ impl Analyzer {
         }
         self.errors.truncate(err_mark);
         self.cur_locals.truncate(locals_mark);
+        self.scopes = scopes_saved;
         if inferred.len() != m.generic_params.len() {
             return None;
         }
@@ -5007,7 +5167,7 @@ impl Analyzer {
         mmod: &str,
         mdecl: &MacroDecl,
         args: &[CallArg],
-        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing_body: Option<&crate::c3c::ast::TrailingBody>,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -5051,7 +5211,7 @@ impl Analyzer {
         rty: TypeId,
         method_name: &str,
         args: &[CallArg],
-        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing_body: Option<&crate::c3c::ast::TrailingBody>,
         expected: Option<TypeId>,
         span: Span,
     ) -> Option<TypedExpr> {
@@ -5125,7 +5285,7 @@ impl Analyzer {
         base: &Expr,
         method_name: &str,
         args: &[CallArg],
-        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing_body: Option<&crate::c3c::ast::TrailingBody>,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -5150,7 +5310,7 @@ impl Analyzer {
         recv: TypedExpr,
         method_name: &str,
         args: &[CallArg],
-        trailing_body: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing_body: Option<&crate::c3c::ast::TrailingBody>,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -5658,6 +5818,21 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let sig = self.fn_sigs[fid.0 as usize].clone();
+        let param_offset = usize::from(receiver.is_some() && !sig.params.is_empty());
+        if let Some(fattrs) = self.fn_format_attrs.get(&fid).cloned() {
+            let va_start_param = sig
+                .params
+                .iter()
+                .position(|p| p.vararg_elem.is_some())
+                .or_else(|| sig.is_variadic.then_some(sig.params.len()));
+            self.check_format_attr_call(&fattrs, args, param_offset, va_start_param);
+        }
+        self.check_named_args_in_order(args, |aname| {
+            sig.params
+                .iter()
+                .position(|p| p.name.as_deref() == Some(aname))
+                .map(|i| i.saturating_sub(param_offset))
+        });
         let mut ordered: Vec<Option<TypedExpr>> = alloc::vec![None; sig.params.len()];
         let mut extra_variadic: Vec<TypedExpr> = Vec::new();
         let mut pos_idx = 0usize;
@@ -5698,17 +5873,25 @@ impl Analyzer {
             if a.is_splat
                 && a.name.is_none()
                 && (pos_idx >= sig.params.len() || sig.params[pos_idx].vararg_elem.is_none())
-                && let Some(elems) = self.try_expand_runtime_splat(a, &mut splat_setup)
             {
-                for elem_e in elems {
-                    if pos_idx < sig.params.len() {
-                        let pty = sig.params[pos_idx].ty;
-                        ordered[pos_idx] = Some(self.coerce_expr(elem_e, pty));
-                        pos_idx += 1;
-                    } else {
-                        extra_variadic.push(elem_e);
+                if let Some(elems) = self.try_expand_runtime_splat(a, &mut splat_setup) {
+                    for elem_e in elems {
+                        if pos_idx < sig.params.len() {
+                            let pty = sig.params[pos_idx].ty;
+                            ordered[pos_idx] = Some(self.coerce_expr(elem_e, pty));
+                            pos_idx += 1;
+                        } else {
+                            extra_variadic.push(elem_e);
+                        }
                     }
+                    arg_idx += 1;
+                    continue;
                 }
+                let _ = self.check_expr(&a.value, None);
+                self.err(
+                    a.span,
+                    "Only a value with a length known at compile time can be splatted.",
+                );
                 arg_idx += 1;
                 continue;
             }
@@ -5812,8 +5995,15 @@ impl Analyzer {
             }
         }
         final_args.extend(extra_variadic);
+        for (i, p) in sig.params.iter().enumerate() {
+            if let Some(arg_e) = final_args.get(i) {
+                self.check_call_arg_inout_and_const(p.inout_mode, arg_e, arg_e.span);
+            }
+        }
+        self.check_fn_static_requires(fid, &final_args, span);
 
         let call_expr = if has_lifted_opt {
+            self.lifted_opt_call_spans.insert(span);
             self.wrap_lifted_opt_call(fid, &sig, final_args, span)
         } else {
             TypedExpr {
@@ -6487,6 +6677,14 @@ impl Analyzer {
             BTreeMap::new();
         let mut body_ct_vars: Vec<(String, Option<TypeId>, ConstVal)> = Vec::new();
         let mut body_ct_types: Vec<(String, TypeId)> = Vec::new();
+        for a in args {
+            if a.name.is_some() {
+                self.err(
+                    a.span,
+                    "Named arguments are not supported for body parameters.",
+                );
+            }
+        }
         let mut arg_vals: Vec<Option<TypedExpr>> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let bname = frame.params.get(i).map(String::as_str).unwrap_or("");
@@ -6501,6 +6699,7 @@ impl Analyzer {
                         eval_mod: macro_mod.clone(),
                         snapshot: Some(super::MacroContextSnapshot {
                             scopes: self.scopes.clone(),
+                            scope_floors: self.macro_scope_floors.clone(),
                             expr_frames: self.macro_expr_frames.clone(),
                             ret_stack: self.macro_ret_stack.clone(),
                             owner_stack: self.macro_owner_stack.clone(),
@@ -6623,6 +6822,36 @@ impl Analyzer {
         arg_steps: &mut Vec<MacroArgStep>,
     ) -> Vec<CallArg> {
         if let ExprKind::Ident(ref name) = arg.value.kind {
+            if self.macro_unbound_ellipsis_params.contains(name) {
+                return Vec::new();
+            }
+            if name.starts_with('$')
+                && let Some(cv) = self.ct_var_env.get(name).cloned()
+            {
+                if let ConstVal::List(items) = cv {
+                    return items
+                        .iter()
+                        .filter_map(|it| {
+                            super::eval::const_val_to_ast_expr(it, arg.span).map(|e| CallArg {
+                                name: None,
+                                name_expr: None,
+                                value: e,
+                                is_splat: false,
+                                span: arg.span,
+                            })
+                        })
+                        .collect();
+                }
+                if let Some(e) = super::eval::const_val_to_ast_expr(&cv, arg.span) {
+                    return alloc::vec![CallArg {
+                        name: arg.name.clone(),
+                        name_expr: arg.name_expr.clone(),
+                        value: e,
+                        is_splat: false,
+                        span: arg.span,
+                    }];
+                }
+            }
             let defined = self.lookup_scope(name).is_some()
                 || self.lookup_global_in_scope(name).is_some()
                 || self.lookup_const_in_scope(name).is_some()
@@ -6635,8 +6864,31 @@ impl Analyzer {
                     .is_some_and(|o| o.is_some())
                 || self.lookup_fn_in_scope(name).is_some();
             if !defined {
+                self.err(arg.value.span, format!("'{name}' could not be found."));
                 return Vec::new();
             }
+            if self
+                .macro_bound_frames
+                .last()
+                .is_some_and(|s| s.contains(name))
+            {
+                return alloc::vec![CallArg {
+                    name: arg.name.clone(),
+                    name_expr: arg.name_expr.clone(),
+                    value: arg.value.clone(),
+                    is_splat: false,
+                    span: arg.span,
+                }];
+            }
+        }
+        if arg.name.is_some() || arg.name_expr.is_some() {
+            return alloc::vec![CallArg {
+                name: arg.name.clone(),
+                name_expr: arg.name_expr.clone(),
+                value: arg.value.clone(),
+                is_splat: false,
+                span: arg.span,
+            }];
         }
         if let ExprKind::InitList(ref elems) = arg.value.kind {
             return elems
@@ -6847,6 +7099,15 @@ impl Analyzer {
     ) {
         match mp.kind {
             MacroParamKind::Expr => {
+                if mp.ty.is_some() {
+                    let pty = self.resolve_macro_param_ty_for_arg(owner_mod, mp, &arg.value);
+                    let saved_ct = self.ct_var_env.clone();
+                    let ce = self.check_expr(&arg.value, pty);
+                    if let Some(pt) = pty {
+                        let _ = self.coerce_expr(ce, pt);
+                    }
+                    self.ct_var_env = saved_ct;
+                }
                 expr_frame.insert(
                     mp.name.clone(),
                     Some(super::MacroExprBinding {
@@ -6860,22 +7121,43 @@ impl Analyzer {
                 );
             }
             MacroParamKind::CtType => {
+                if let ExprKind::Ident(ref n) = arg.value.kind
+                    && !self.in_defined_probe
+                    && self.ct_uninit_types.contains(n)
+                {
+                    self.err(arg.span, format!("You need to assign a type to '{n}'."));
+                }
                 let tid = self.resolve_type_or_expr_type(&arg.value);
                 new_ct_types.push((mp.name.clone(), tid));
             }
             MacroParamKind::CtValue => {
+                if self.is_extern_const_expr(&arg.value) {
+                    self.err(
+                        arg.span,
+                        "A compile-time parameter requires a value known at compile time. Did you mistakenly pass a runtime variable?",
+                    );
+                    return;
+                }
                 let param_ty = self.resolve_macro_param_ty(owner_mod, mp);
                 if let (Some(pt), ExprKind::Ident(vn)) = (param_ty, &arg.value.kind)
                     && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
                 {
                     new_ct_vars.push((mp.name.clone(), pt, ev));
-                } else if let Some((eval_ty, cv)) = self.eval_const_typed(&arg.value) {
-                    let stored_ty = if param_ty.is_none() && matches!(cv, ConstVal::List(_)) {
-                        TypeId::VOID
-                    } else {
-                        param_ty.unwrap_or(eval_ty)
-                    };
-                    new_ct_vars.push((mp.name.clone(), stored_ty, cv));
+                } else {
+                    let err_before = self.errors.len();
+                    if let Some((eval_ty, cv)) = self.eval_const_typed(&arg.value) {
+                        let stored_ty = if param_ty.is_none() && matches!(cv, ConstVal::List(_)) {
+                            TypeId::VOID
+                        } else {
+                            param_ty.unwrap_or(eval_ty)
+                        };
+                        new_ct_vars.push((mp.name.clone(), stored_ty, cv));
+                    } else if self.errors.len() == err_before {
+                        self.err(
+                            arg.span,
+                            "A compile-time parameter requires a value known at compile time.",
+                        );
+                    }
                 }
             }
             MacroParamKind::Normal | MacroParamKind::Ref => {
@@ -7180,7 +7462,7 @@ impl Analyzer {
         mdecl: &MacroDecl,
         receiver: Option<TypedExpr>,
         args: &[CallArg],
-        trailing: Option<&(Vec<String>, Vec<crate::c3c::ast::Stmt>)>,
+        trailing: Option<&crate::c3c::ast::TrailingBody>,
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -7195,6 +7477,31 @@ impl Analyzer {
                 span,
             };
         }
+        let exp_m_attrs = self.expand_attrs(&mdecl.attrs);
+        let param_off = usize::from(receiver.is_some() && !mdecl.params.is_empty());
+        let macro_va_start = mdecl
+            .params
+            .iter()
+            .position(|p| p.is_vararg_typed)
+            .or_else(|| {
+                mdecl.is_variadic.then(|| {
+                    mdecl
+                        .params
+                        .iter()
+                        .position(|p| p.is_kw_only)
+                        .unwrap_or(mdecl.params.len())
+                })
+            });
+        self.check_format_attr_call(&exp_m_attrs, args, param_off, macro_va_start);
+        self.check_named_args_in_order(args, |aname| {
+            mdecl
+                .params
+                .iter()
+                .position(|p| {
+                    p.name == aname || p.name.strip_prefix(['#', '$', '&']) == Some(aname)
+                })
+                .map(|i| i.saturating_sub(param_off))
+        });
         let saved_call_site = self.macro_call_site.clone();
         if self.macro_call_site.is_none() {
             self.macro_call_site = Some((span, self.cur_mod.clone(), self.cur_unit_idx));
@@ -7210,6 +7517,8 @@ impl Analyzer {
         let saved_ct_var_tys = self.ct_var_types.clone();
         let saved_ct_untyped = self.ct_untyped_vars.clone();
         let saved_ct_types = self.ct_type_env.clone();
+        let saved_uninit_vars = self.ct_uninit_vars.clone();
+        let saved_uninit_types = self.ct_uninit_types.clone();
         let mut expr_frame: BTreeMap<String, Option<super::MacroExprBinding>> = BTreeMap::new();
         let mut pending_locals: Vec<(String, crate::c3c::hir::LocalId)> = Vec::new();
         let mut arg_steps: Vec<MacroArgStep> = Vec::new();
@@ -7220,9 +7529,36 @@ impl Analyzer {
         let mut bound = alloc::vec![false; mdecl.params.len()];
         let mut pos_pi = 0usize;
 
+        let param_inout_mode = |mp_name: &str| -> crate::c3c::ast::ParamInOutMode {
+            let clean = mp_name.strip_prefix(['#', '$', '&']).unwrap_or(mp_name);
+            mdecl
+                .doc_contracts
+                .as_ref()
+                .and_then(|dc| {
+                    dc.params
+                        .iter()
+                        .find(|p| p.name == mp_name || p.name == clean)
+                })
+                .map_or(crate::c3c::ast::ParamInOutMode::Any, |p| p.mode)
+        };
+
         if let Some(recv) = receiver
             && let Some(mp0) = mdecl.params.first()
         {
+            let mode0 = param_inout_mode(&mp0.name);
+            if mode0 != crate::c3c::ast::ParamInOutMode::Any {
+                let recv_chk = if self.types.is_ptr(recv.ty) {
+                    recv.clone()
+                } else {
+                    let pty = self.types.make_ptr(recv.ty);
+                    TypedExpr {
+                        kind: TypedExprKind::AddrOf(Box::new(recv.clone())),
+                        ty: pty,
+                        span,
+                    }
+                };
+                self.check_call_arg_inout_and_const(mode0, &recv_chk, span);
+            }
             self.bind_macro_receiver(
                 owner.0,
                 mp0,
@@ -7256,8 +7592,17 @@ impl Analyzer {
                 if mp.kind == MacroParamKind::CtValue {
                     let mut items = Vec::new();
                     while arg_i < args.len() && args[arg_i].name.is_none() {
-                        if let Some(cv) = self.eval_const_expr(&args[arg_i].value) {
+                        let cur_a = &args[arg_i];
+                        if cur_a.is_splat {
+                            if let Some(ConstVal::List(sub)) = self.eval_const_expr(&cur_a.value) {
+                                items.extend(sub);
+                            } else {
+                                self.err(cur_a.span, "The splat must be a compile time value.");
+                            }
+                        } else if let Some(cv) = self.eval_const_expr(&cur_a.value) {
                             items.push(cv);
+                        } else {
+                            self.err(cur_a.span, "All vaargs must be constant values.");
                         }
                         arg_i += 1;
                     }
@@ -7316,17 +7661,18 @@ impl Analyzer {
                         // Named splat forwarding (`fill_with: ...fill_with`, `#init: ...#init`):
                         // forward the value as-is when defined, or leave unbound when omitted.
                         let is_defined = if let ExprKind::Ident(ref name) = a.value.kind {
-                            self.lookup_scope(name).is_some()
-                                || self.lookup_global_in_scope(name).is_some()
-                                || self.lookup_const_in_scope(name).is_some()
-                                || self.ct_var_env.contains_key(name)
-                                || self
-                                    .macro_expr_frames
-                                    .iter()
-                                    .rev()
-                                    .find_map(|f| f.get(name))
-                                    .is_some_and(|o| o.is_some())
-                                || self.lookup_fn_in_scope(name).is_some()
+                            !self.macro_unbound_ellipsis_params.contains(name)
+                                && (self.lookup_scope(name).is_some()
+                                    || self.lookup_global_in_scope(name).is_some()
+                                    || self.lookup_const_in_scope(name).is_some()
+                                    || self.ct_var_env.contains_key(name)
+                                    || self
+                                        .macro_expr_frames
+                                        .iter()
+                                        .rev()
+                                        .find_map(|f| f.get(name))
+                                        .is_some_and(|o| o.is_some())
+                                    || self.lookup_fn_in_scope(name).is_some())
                         } else {
                             true
                         };
@@ -7417,14 +7763,251 @@ impl Analyzer {
             }
         }
 
-        // Fill unbound parameters from defaults (evaluated after explicit args).
+        let saved_unbound_ellipsis = core::mem::take(&mut self.macro_unbound_ellipsis_params);
+        self.fill_unbound_macro_defaults(
+            owner.0,
+            mdecl,
+            &bound,
+            caller_macro_ret_depth,
+            caller_owner_depth,
+            &mut expr_frame,
+            &mut new_ct_types,
+            &mut new_ct_vars,
+            &mut unset_ct_vars,
+            &mut pending_locals,
+            &mut arg_steps,
+            span,
+        );
+
+        for step in &arg_steps {
+            if let MacroArgStep::Stmt(TypedStmt {
+                kind:
+                    TypedStmtKind::VarInit {
+                        local,
+                        init: Some(init_e),
+                        ..
+                    },
+                span: st_span,
+            }) = step
+                && let Some((pname, _)) = pending_locals.iter().find(|(_, lid)| lid == local)
+            {
+                let mode = param_inout_mode(pname);
+                if mode != crate::c3c::ast::ParamInOutMode::Any {
+                    self.check_call_arg_inout_and_const(mode, init_e, *st_span);
+                }
+            }
+        }
+
+        self.scopes.push(BTreeMap::new());
+        for (name, tid) in new_ct_types {
+            self.ct_uninit_types.remove(&name);
+            self.ct_type_env.insert(name, tid);
+        }
+        for name in unset_ct_vars {
+            self.ct_var_env.remove(&name);
+            self.ct_var_types.remove(&name);
+            self.ct_untyped_vars.remove(&name);
+        }
+        for (name, vty, cv) in new_ct_vars {
+            self.ct_uninit_vars.remove(&name);
+            if vty == TypeId::VOID && matches!(cv, ConstVal::List(_)) {
+                self.ct_untyped_vars.insert(name.clone());
+                self.ct_var_types.remove(&name);
+                self.ct_var_env.insert(name, cv);
+            } else {
+                self.ct_untyped_vars.remove(&name);
+                self.ct_var_env.insert(name.clone(), cv);
+                self.ct_var_types.insert(name, vty);
+            }
+        }
+        for (name, lid) in &pending_locals {
+            let lty = self.cur_locals[lid.0 as usize].ty;
+            if mdecl.ref_params.contains(name)
+                && matches!(self.types.get(lty).kind, TypeKind::Ptr(_))
+                && self.safe_mode_panic_enabled()
+            {
+                arg_steps.push(MacroArgStep::Stmt(
+                    self.build_ref_param_null_check(*lid, lty, name, true, false, span),
+                ));
+            }
+            self.bind_local(name.clone(), *lid);
+        }
+
+        self.macro_expr_frames.push(expr_frame);
+        if !mdecl.is_variadic && !va_exprs.is_empty() {
+            self.err(span, "Too many arguments in macro call.");
+        }
+        let has_untyped_va = mdecl.is_variadic && !mdecl.params.iter().any(|p| p.is_vararg_typed);
+        let pushed_va = if has_untyped_va {
+            self.macro_va_frames.push(super::MacroVaFrame {
+                args: va_exprs,
+                caller_scope_depth,
+                caller_ret_depth: caller_macro_ret_depth,
+                caller_owner_depth,
+                caller_mod: caller_mod.clone(),
+            });
+            true
+        } else {
+            false
+        };
+        let pushed_body = self.push_macro_trailing_body(
+            owner.0,
+            mdecl,
+            trailing,
+            caller_scope_depth,
+            caller_macro_ret_depth,
+            caller_owner_depth,
+            &caller_mod,
+        );
+        let cur_bound_ellipsis = collect_bound_ellipsis_params(mdecl, &bound);
+        self.macro_owner_stack
+            .push((String::from(owner.0), owner.1));
+        self.macro_scope_floors
+            .push(self.scopes.len().saturating_sub(1));
+        self.macro_unbound_frames
+            .push(self.macro_unbound_ellipsis_params.clone());
+        self.macro_bound_frames.push(cur_bound_ellipsis);
+        self.cur_mod = String::from(owner.0);
+        let req_stmts = self.check_macro_requires(mdecl, span, true);
+        for rs in req_stmts {
+            arg_steps.push(MacroArgStep::Stmt(rs));
+        }
+        for (name, lid) in pending_locals {
+            let mode = param_inout_mode(&name);
+            if mode != crate::c3c::ast::ParamInOutMode::Any {
+                self.local_inout.insert(lid, mode);
+            }
+        }
+        let is_const_macro = super::has_attr(&exp_m_attrs, "const");
+        let ct_folded = if is_const_macro
+            && arg_steps.is_empty()
+            && let FnBody::Block(ref bstmts, _) = mdecl.body
+            && let Some(cv) = self.eval_ct_stmts(bstmts)
+        {
+            let explicit_ret = mdecl.ret.as_ref().map(|t| self.resolve_type(t));
+            Some(self.materialize_const_val(cv, explicit_ret, expected, span))
+        } else {
+            None
+        };
+        let did_ct_fold = ct_folded.is_some();
+        let result =
+            ct_folded.unwrap_or_else(|| self.eval_macro_body(mdecl, &exp_m_attrs, expected, span));
+        self.cur_mod = caller_mod;
+        self.macro_bound_frames.pop();
+        self.macro_unbound_frames.pop();
+        self.macro_scope_floors.pop();
+        self.macro_owner_stack.pop();
+        if pushed_body {
+            self.macro_body_frames.pop();
+        }
+        if pushed_va {
+            self.macro_va_frames.pop();
+        }
+        self.macro_expr_frames.pop();
+        self.ct_var_env = saved_ct_vars;
+        self.ct_var_types = saved_ct_var_tys;
+        self.ct_untyped_vars = saved_ct_untyped;
+        self.ct_type_env = saved_ct_types;
+        self.ct_uninit_vars = saved_uninit_vars;
+        self.ct_uninit_types = saved_uninit_types;
+        self.macro_unbound_ellipsis_params = saved_unbound_ellipsis;
+        self.scopes.pop(); // macro body scope
+        self.scopes.pop(); // splat temp scope
+        self.macro_depth -= 1;
+        self.macro_call_site = saved_call_site;
+        if arg_steps
+            .iter()
+            .any(|s| matches!(s, MacroArgStep::OptCheck { .. }))
+        {
+            self.lifted_opt_call_spans.insert(span);
+        }
+        let wrapped = self.wrap_macro_arg_steps(arg_steps, result, span);
+        if is_const_macro
+            && !did_ct_fold
+            && matches!(
+                wrapped.kind,
+                TypedExprKind::BlockExpr { ref stmts, .. } if !stmts.is_empty()
+            )
+        {
+            self.err(
+                mdecl.span,
+                "The macro failed to fold to a constant value, despite being '@const'.",
+            );
+        }
+        wrapped
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_macro_trailing_body(
+        &mut self,
+        owner_mod: &str,
+        mdecl: &MacroDecl,
+        trailing: Option<&crate::c3c::ast::TrailingBody>,
+        caller_scope_depth: usize,
+        caller_macro_ret_depth: usize,
+        caller_owner_depth: usize,
+        caller_mod: &str,
+    ) -> bool {
+        let Some(tb) = trailing else {
+            return false;
+        };
+        let names = if tb.params.is_empty() {
+            mdecl.body_param.clone().unwrap_or_default()
+        } else {
+            tb.params.clone()
+        };
+        let max_p = mdecl.body_param_types.len().max(tb.param_types.len());
+        let mut param_types = Vec::with_capacity(max_p);
+        for i in 0..max_p {
+            let caller_t = tb
+                .param_types
+                .get(i)
+                .and_then(|o| o.as_ref())
+                .map(|te| self.resolve_type(te));
+            let prev_mod = core::mem::replace(&mut self.cur_mod, String::from(owner_mod));
+            let decl_t = mdecl
+                .body_param_types
+                .get(i)
+                .and_then(|o| o.as_ref())
+                .map(|te| self.resolve_type(te));
+            self.cur_mod = prev_mod;
+            param_types.push(caller_t.or(decl_t));
+        }
+        self.macro_body_frames.push(super::MacroBodyFrame {
+            params: names,
+            param_types,
+            stmts: tb.stmts.clone(),
+            caller_depth: caller_scope_depth,
+            caller_ret_depth: caller_macro_ret_depth,
+            caller_owner_depth,
+            caller_mod: String::from(caller_mod),
+        });
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fill_unbound_macro_defaults(
+        &mut self,
+        owner_mod: &str,
+        mdecl: &MacroDecl,
+        bound: &[bool],
+        caller_macro_ret_depth: usize,
+        caller_owner_depth: usize,
+        expr_frame: &mut BTreeMap<String, Option<super::MacroExprBinding>>,
+        new_ct_types: &mut Vec<(String, TypeId)>,
+        new_ct_vars: &mut Vec<(String, TypeId, ConstVal)>,
+        unset_ct_vars: &mut Vec<String>,
+        pending_locals: &mut Vec<(String, crate::c3c::hir::LocalId)>,
+        arg_steps: &mut Vec<MacroArgStep>,
+        span: Span,
+    ) {
         for (pi, mp) in mdecl.params.iter().enumerate() {
             if bound[pi] {
                 continue;
             }
             if mp.is_vararg_typed {
                 let elem_ty = self
-                    .resolve_macro_param_ty(owner.0, mp)
+                    .resolve_macro_param_ty(owner_mod, mp)
                     .unwrap_or(TypeId::ANY);
                 let slice_ty = self.types.make_slice(elem_ty);
                 let empty = self.pack_typed_varargs(elem_ty, slice_ty, &[], false, span);
@@ -7450,7 +8033,7 @@ impl Analyzer {
                                 caller_scope_depth: 0,
                                 caller_ret_depth: caller_macro_ret_depth,
                                 caller_owner_depth,
-                                eval_mod: String::from(owner.0),
+                                eval_mod: String::from(owner_mod),
                                 snapshot: None,
                             }),
                         );
@@ -7460,16 +8043,18 @@ impl Analyzer {
                 }
                 MacroParamKind::CtType => {
                     if let Some(ref def) = mp.default {
-                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner_mod));
                         let tid = self.resolve_type_or_expr_type(def);
                         self.cur_mod = prev;
                         new_ct_types.push((mp.name.clone(), tid));
+                    } else if mp.is_optional_ellipsis {
+                        self.macro_unbound_ellipsis_params.insert(mp.name.clone());
                     }
                 }
                 MacroParamKind::CtValue => {
-                    let param_ty = self.resolve_macro_param_ty(owner.0, mp);
+                    let param_ty = self.resolve_macro_param_ty(owner_mod, mp);
                     if let Some(ref def) = mp.default {
-                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner_mod));
                         let evaluated = if let (Some(pt), ExprKind::Ident(vn)) =
                             (param_ty, &def.kind)
                             && let Some(ev) = self.lookup_enum_variant_const(pt, vn)
@@ -7489,20 +8074,24 @@ impl Analyzer {
                             new_ct_vars.push((mp.name.clone(), stored_ty, cv));
                         }
                     } else {
+                        if mp.is_optional_ellipsis {
+                            self.macro_unbound_ellipsis_params.insert(mp.name.clone());
+                        }
                         unset_ct_vars.push(mp.name.clone());
                     }
                 }
                 MacroParamKind::Normal | MacroParamKind::Ref => {
                     if mp.default.is_none() && mp.is_optional_ellipsis {
+                        self.macro_unbound_ellipsis_params.insert(mp.name.clone());
                         continue;
                     }
                     let pty = if let Some(ref def) = mp.default {
-                        self.resolve_macro_param_ty_for_arg(owner.0, mp, def)
+                        self.resolve_macro_param_ty_for_arg(owner_mod, mp, def)
                     } else {
-                        self.resolve_macro_param_ty(owner.0, mp)
+                        self.resolve_macro_param_ty(owner_mod, mp)
                     };
                     let val_expr = if let Some(ref def) = mp.default {
-                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
+                        let prev = core::mem::replace(&mut self.cur_mod, String::from(owner_mod));
                         let saved_scopes = core::mem::take(&mut self.scopes);
                         let saved_mos = core::mem::take(&mut self.macro_owner_stack);
                         let de = self.check_expr(def, pty);
@@ -7549,101 +8138,6 @@ impl Analyzer {
                 }
             }
         }
-
-        self.scopes.push(BTreeMap::new());
-        for (name, tid) in new_ct_types {
-            self.ct_type_env.insert(name, tid);
-        }
-        for name in unset_ct_vars {
-            self.ct_var_env.remove(&name);
-            self.ct_var_types.remove(&name);
-            self.ct_untyped_vars.remove(&name);
-        }
-        for (name, vty, cv) in new_ct_vars {
-            if vty == TypeId::VOID && matches!(cv, ConstVal::List(_)) {
-                self.ct_untyped_vars.insert(name.clone());
-                self.ct_var_types.remove(&name);
-                self.ct_var_env.insert(name, cv);
-            } else {
-                self.ct_untyped_vars.remove(&name);
-                self.ct_var_env.insert(name.clone(), cv);
-                self.ct_var_types.insert(name, vty);
-            }
-        }
-        for (name, lid) in pending_locals {
-            let lty = self.cur_locals[lid.0 as usize].ty;
-            if mdecl.ref_params.contains(&name)
-                && matches!(self.types.get(lty).kind, TypeKind::Ptr(_))
-                && self.safe_mode_panic_enabled()
-            {
-                arg_steps.push(MacroArgStep::Stmt(
-                    self.build_ref_param_null_check(lid, lty, &name, true, false, span),
-                ));
-            }
-            self.bind_local(name, lid);
-        }
-
-        self.macro_expr_frames.push(expr_frame);
-        let pushed_va = if mdecl.is_variadic || !va_exprs.is_empty() {
-            self.macro_va_frames.push(super::MacroVaFrame {
-                args: va_exprs,
-                caller_scope_depth,
-                caller_ret_depth: caller_macro_ret_depth,
-                caller_owner_depth,
-                caller_mod: caller_mod.clone(),
-            });
-            true
-        } else {
-            false
-        };
-        let pushed_body = if let Some((bparams, bstmts)) = trailing {
-            let names = if bparams.is_empty() {
-                mdecl.body_param.clone().unwrap_or_default()
-            } else {
-                bparams.clone()
-            };
-            let prev_mod = core::mem::replace(&mut self.cur_mod, String::from(owner.0));
-            let param_types: Vec<Option<TypeId>> = mdecl
-                .body_param_types
-                .iter()
-                .map(|opt_te| opt_te.as_ref().map(|te| self.resolve_type(te)))
-                .collect();
-            self.cur_mod = prev_mod;
-            self.macro_body_frames.push(super::MacroBodyFrame {
-                params: names,
-                param_types,
-                stmts: bstmts.clone(),
-                caller_depth: caller_scope_depth,
-                caller_ret_depth: caller_macro_ret_depth,
-                caller_owner_depth,
-                caller_mod: caller_mod.clone(),
-            });
-            true
-        } else {
-            false
-        };
-        self.macro_owner_stack
-            .push((String::from(owner.0), owner.1));
-        self.cur_mod = String::from(owner.0);
-        let result = self.eval_macro_body(mdecl, expected, span);
-        self.cur_mod = caller_mod;
-        self.macro_owner_stack.pop();
-        if pushed_body {
-            self.macro_body_frames.pop();
-        }
-        if pushed_va {
-            self.macro_va_frames.pop();
-        }
-        self.macro_expr_frames.pop();
-        self.ct_var_env = saved_ct_vars;
-        self.ct_var_types = saved_ct_var_tys;
-        self.ct_untyped_vars = saved_ct_untyped;
-        self.ct_type_env = saved_ct_types;
-        self.scopes.pop(); // macro body scope
-        self.scopes.pop(); // splat temp scope
-        self.macro_depth -= 1;
-        self.macro_call_site = saved_call_site;
-        self.wrap_macro_arg_steps(arg_steps, result, span)
     }
 
     fn collect_macro_return_candidates<'a>(
@@ -7901,6 +8395,9 @@ impl Analyzer {
                 result_local: None,
                 result_ty: None,
                 used_return: false,
+                ensures: Vec::new(),
+                opt_returns: None,
+                is_always_const: false,
             });
             let te = self.check_expr(e, None);
             let dummy = self.macro_ret_stack.pop().unwrap();
@@ -7961,6 +8458,7 @@ impl Analyzer {
     fn eval_macro_body(
         &mut self,
         mdecl: &MacroDecl,
+        exp_m_attrs: &[crate::c3c::ast::Attribute],
         expected: Option<TypeId>,
         span: Span,
     ) -> TypedExpr {
@@ -7974,6 +8472,18 @@ impl Analyzer {
                     TypeKind::Vector { len: 0, .. } | TypeKind::Array { len: 0, .. }
                 )
             });
+        let m_ensures: Vec<crate::c3c::ast::ContractClause> = mdecl
+            .doc_contracts
+            .as_ref()
+            .map(|dc| dc.clauses.iter().filter(|c| c.is_ensure).cloned().collect())
+            .unwrap_or_default();
+        let m_opt_returns = mdecl
+            .doc_contracts
+            .as_ref()
+            .filter(|dc| !dc.opt_returns.is_empty())
+            .map(|dc| self.resolve_doc_opt_returns(&dc.opt_returns));
+        let is_always_const = super::has_attr(exp_m_attrs, "const");
+        let is_noreturn = super::has_attr(exp_m_attrs, "noreturn");
         let ret_ty = explicit_ret.or(expected);
         match &mdecl.body {
             FnBody::Expr(e)
@@ -7993,6 +8503,9 @@ impl Analyzer {
                     result_local: None,
                     result_ty: None,
                     used_return: false,
+                    ensures: m_ensures,
+                    opt_returns: m_opt_returns,
+                    is_always_const,
                 });
                 let body_expr = self.check_expr(e, ret_ty);
                 let target = self
@@ -8025,11 +8538,18 @@ impl Analyzer {
             }
             FnBody::Expr(e) => {
                 let checked = self.check_expr(e, ret_ty);
-                if let Some(eret) = explicit_ret {
+                let res = if let Some(eret) = explicit_ret {
                     self.coerce_expr(checked, eret)
                 } else {
                     checked
+                };
+                if let Some(ref allowed) = m_opt_returns {
+                    self.check_return_fault_contract(&res, Some(allowed.as_slice()), e.span);
                 }
+                if !m_ensures.is_empty() {
+                    self.check_static_ensure_on_return(e, &res, &m_ensures, e.span);
+                }
+                res
             }
             FnBody::Block(stmts, _) => {
                 let inferred_ret = explicit_ret.or_else(|| self.preinfer_macro_block_ret_ty(stmts));
@@ -8041,7 +8561,11 @@ impl Analyzer {
                     result_local: None,
                     result_ty: None,
                     used_return: false,
+                    ensures: m_ensures,
+                    opt_returns: m_opt_returns,
+                    is_always_const,
                 });
+                let err_before_mbody = self.errors.len();
                 let mut macro_body = Vec::new();
                 for s in stmts {
                     if self.macro_limit_exceeded {
@@ -8049,10 +8573,38 @@ impl Analyzer {
                     }
                     macro_body.push(self.check_stmt(s));
                 }
+                if is_noreturn {
+                    macro_body.push(TypedStmt {
+                        kind: TypedStmtKind::Trap,
+                        span,
+                    });
+                }
                 let target = self
                     .macro_ret_stack
                     .pop()
                     .expect("macro return target balanced");
+                if !target.used_return
+                    && !is_noreturn
+                    && !self.macro_limit_exceeded
+                    && self.errors.len() == err_before_mbody
+                    && explicit_ret.is_some_and(|t| self.types.unwrap_optional(t) != TypeId::VOID)
+                    && !self.stmts_always_exit_fn(&macro_body)
+                {
+                    self.err(mdecl.span, "Missing return in macro.");
+                }
+                if inferred_ret.is_none()
+                    && target.used_return
+                    && mdecl
+                        .params
+                        .iter()
+                        .any(|p| matches!(p.kind, MacroParamKind::Normal | MacroParamKind::Ref))
+                    && stmts_return_untyped_init_list(stmts)
+                {
+                    self.err(
+                        mdecl.span,
+                        "The macro returns an untyped list, but the macro did not evaluate to a constant.",
+                    );
+                }
                 let default_ret = if target.result_local.is_some() {
                     TypeId::INT
                 } else {
@@ -8094,6 +8646,12 @@ impl Analyzer {
         };
         let name = resolved_ct_name.as_deref().unwrap_or(name);
         if matches!(base.kind, ExprKind::CtVasplat(None)) && name == "len" {
+            if self.macro_va_frames.is_empty() {
+                self.err(
+                    span,
+                    "'$vasplat' can only be used inside of a macro with untyped varargs.",
+                );
+            }
             let n = self
                 .macro_va_frames
                 .last()
@@ -8133,7 +8691,10 @@ impl Analyzer {
                 }
                 return self.typed_expr_from_const_val(cv, span);
             }
-            self.err(span, format!("unknown `$reflect` property `{name}`"));
+            self.err(
+                span,
+                format!("There is no property '{name}' available for the reflected expression."),
+            );
             return TypedExpr {
                 kind: TypedExprKind::Const(ConstVal::Int(0)),
                 ty: TypeId::INT,
@@ -8264,6 +8825,41 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let tid = self.resolve_type(ty);
+        if tid.is_ct_only() {
+            if prop == "typeid" {
+                let tdisp = super::eval::short_type_display(&self.types, tid);
+                let msg = if span == ty.span {
+                    format!("You cannot take the typeid of a compile time type '{tdisp}'.")
+                } else {
+                    format!("Cannot get typeid of '{tdisp}'.")
+                };
+                self.err(span, msg);
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: expected.unwrap_or(TypeId::TYPEID),
+                    span,
+                };
+            }
+            let allowed = if tid == TypeId::CT_UNTYPED_LIST {
+                matches!(prop, "kindof" | "kind" | "name" | "qname")
+            } else {
+                matches!(prop, "kindof" | "kind" | "qname")
+            };
+            if !allowed {
+                self.err(
+                    span,
+                    format!(
+                        "'{prop}' is not a valid property for '{}'.",
+                        super::eval::short_type_display(&self.types, tid)
+                    ),
+                );
+                return TypedExpr {
+                    kind: TypedExprKind::Const(ConstVal::Int(0)),
+                    ty: expected.unwrap_or(TypeId::TYPEID),
+                    span,
+                };
+            }
+        }
         if let Some(cv) = self.eval_type_prop_const(tid, prop) {
             if prop == "kind" {
                 let tk_ty = self
@@ -8571,6 +9167,12 @@ impl Analyzer {
         }
         // Auto-dereference pointer for field access (`p.x` == `(*p).x`).
         if let Some(elem) = self.types.ptr_elem(obj.ty) {
+            if matches!(obj.kind, TypedExprKind::Const(ConstVal::Null)) {
+                self.err(
+                    obj.span,
+                    "This value is known to be null so you cannot dereference it.",
+                );
+            }
             obj = self.wrap_deref_safety(obj, elem, None, span);
         }
         let oty = obj.ty;
@@ -9108,8 +9710,10 @@ impl Analyzer {
 
     fn check_index(&mut self, base: &Expr, index: &Expr, from_end: bool, span: Span) -> TypedExpr {
         let obj = self.check_lvalue_expr(base);
-        let idx_hint = self.operator_index_param_ty(obj.ty).or(Some(TypeId::ISZ));
+        let idx_hint = self.operator_index_param_ty(obj.ty);
+        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
         let idx = self.check_expr(index, idx_hint);
+        self.in_write_lhs = sw;
         if self.types.is_optional(obj.ty) {
             return self.lift_one_opt(obj, span, |this, inner| {
                 if this.types.is_optional(idx.ty) {
@@ -9788,20 +10392,33 @@ impl Analyzer {
             .array_info(oty)
             .or_else(|| self.types.vector_info(oty))
         {
-            let arr_lval = if matches!(
-                obj.kind,
+            let arr_lval = match obj.kind {
                 TypedExprKind::Local(_)
-                    | TypedExprKind::Global(_)
-                    | TypedExprKind::Field { .. }
-                    | TypedExprKind::Index { .. }
-                    | TypedExprKind::Deref(_)
-            ) {
-                obj
-            } else {
-                let (init_s, tmp_ref) =
-                    self.alloc_temp_storage("__slice_arr_tmp", oty, obj, false, base_span);
-                init_setup.push(init_s);
-                tmp_ref
+                | TypedExprKind::Global(_)
+                | TypedExprKind::Field { .. }
+                | TypedExprKind::Index { .. }
+                | TypedExprKind::Deref(_) => obj,
+                TypedExprKind::BlockExpr {
+                    stmts,
+                    value: Some(val),
+                } if matches!(
+                    val.kind,
+                    TypedExprKind::Local(_)
+                        | TypedExprKind::Global(_)
+                        | TypedExprKind::Field { .. }
+                        | TypedExprKind::Index { .. }
+                        | TypedExprKind::Deref(_)
+                ) =>
+                {
+                    init_setup.extend(stmts);
+                    *val
+                }
+                _ => {
+                    let (init_s, tmp_ref) =
+                        self.alloc_temp_storage("__slice_arr_tmp", oty, obj, false, base_span);
+                    init_setup.push(init_s);
+                    tmp_ref
+                }
             };
             let pty = self.types.make_ptr(elem);
             (
@@ -9968,6 +10585,57 @@ impl Analyzer {
             .array_info(oty)
             .or_else(|| self.types.vector_info(oty))
             .map(|(_, n)| i128::from(n));
+        if let Some(total) = known_total
+            && total > 0
+        {
+            let s_opt: Option<i128> = match start {
+                None => Some(0),
+                Some(e) => self
+                    .eval_const_int(e)
+                    .map(|v| if start_from_end { total - v } else { v }),
+            };
+            if let Some(s_idx) = s_opt {
+                if s_idx < 0 || s_idx > total {
+                    self.err(
+                        span,
+                        format!(
+                            "Start index out of bounds, was {s_idx}, exceeding max index {}.",
+                            total - 1
+                        ),
+                    );
+                } else if is_len {
+                    if let Some(len_v) = end.and_then(|e| self.eval_const_int(e)) {
+                        if len_v < 0 {
+                            self.err(span, "Negative length is not allowed.");
+                        } else if len_v > 0 {
+                            let end_idx = s_idx.saturating_add(len_v) - 1;
+                            if end_idx >= total {
+                                self.err(
+                                    span,
+                                    format!(
+                                        "End index out of bounds, was {end_idx}, exceeding max index {}.",
+                                        total - 1
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                } else if let Some(ev) = end.and_then(|e| self.eval_const_int(e)) {
+                    let end_idx = if end_from_end { total - ev } else { ev };
+                    if end_idx + 1 < s_idx || end_idx < -1 {
+                        self.err(span, "End index cannot be less than start index.");
+                    } else if end_idx >= total {
+                        self.err(
+                            span,
+                            format!(
+                                "End index out of bounds, was {end_idx}, exceeding max index {}.",
+                                total - 1
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         let const_slice_len: Option<u64> = if is_len {
             end.and_then(|e| self.eval_const_int(e))
                 .and_then(|n| u64::try_from(n).ok())
@@ -10461,7 +11129,9 @@ impl Analyzer {
             }
             TypedExprKind::Deref(_) | TypedExprKind::Index { .. } => true,
             TypedExprKind::Field { base, .. } => self.is_mutable_lvalue(base),
-            TypedExprKind::BlockExpr { value: Some(v), .. } => self.is_mutable_lvalue(v),
+            TypedExprKind::OptionalVal(v) | TypedExprKind::BlockExpr { value: Some(v), .. } => {
+                self.is_mutable_lvalue(v)
+            }
             _ => false,
         }
     }
@@ -10486,14 +11156,25 @@ impl Analyzer {
         let mut out_vals: Vec<TypedExpr> = Vec::new();
         for el in elems {
             if el.is_splat {
-                if let Some((sty, cv)) = self.eval_const_typed(&el.value)
-                    && let Some((se_opt, items)) = self.unpack_ct_seq(sty, &cv)
-                {
-                    for item in items {
-                        let ch = self.materialize_const_val(item, se_opt, Some(elem_ty), el.span);
-                        out_vals.push(self.coerce_expr(ch, elem_ty));
+                if let Some((sty, cv)) = self.eval_const_typed(&el.value) {
+                    let unpacked = if self.types.unwrap_distinct(sty) == TypeId::STRING
+                        && let ConstVal::String(ref b) = cv
+                    {
+                        Some((
+                            Some(TypeId::CHAR),
+                            b.iter().map(|&c| ConstVal::Uint(u128::from(c))).collect(),
+                        ))
+                    } else {
+                        self.unpack_ct_seq(sty, &cv)
+                    };
+                    if let Some((se_opt, items)) = unpacked {
+                        for item in items {
+                            let ch =
+                                self.materialize_const_val(item, se_opt, Some(elem_ty), el.span);
+                            out_vals.push(self.coerce_expr(ch, elem_ty));
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 let sv = self.check_expr(&el.value, None);
                 if let Some((se, slen)) = self
@@ -10617,8 +11298,9 @@ impl Analyzer {
             }
             out_vals.truncate(len as usize);
         }
+        let out_len = out_vals.len() as u64;
         let lit_ty = if is_slice {
-            self.types.make_array(elem_ty, out_vals.len() as u64)
+            self.types.make_array(elem_ty, out_len)
         } else {
             target_ty
         };
@@ -10628,7 +11310,7 @@ impl Analyzer {
             span,
         };
         let final_val = if is_slice {
-            self.coerce_expr(arr_lit, target_ty)
+            self.coerce_seq_to_slice(arr_lit, elem_ty, out_len, target_ty, span)
         } else {
             arr_lit
         };
@@ -11406,6 +12088,21 @@ impl Analyzer {
         }
         match self.types.get(base).kind.clone() {
             TypeKind::Struct(s) => {
+                if !s.is_union
+                    && !elems.is_empty()
+                    && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+                {
+                    let needed = self
+                        .struct_direct_members
+                        .get(&base)
+                        .map_or(s.fields.len(), Vec::len);
+                    if elems.len() < needed {
+                        self.err(
+                            elems.last().map_or(span, |e| e.span),
+                            "Too few elements in initializer, there should be elements after this one.",
+                        );
+                    }
+                }
                 let mut raw_fields = Vec::new();
                 let mut has_opt = false;
                 let mut next_idx = 0usize;
@@ -11465,6 +12162,15 @@ impl Analyzer {
                 }
             }
             TypeKind::Bitstruct(b) => {
+                if !elems.is_empty()
+                    && elems.iter().all(|e| e.designator.is_none() && !e.is_splat)
+                    && elems.len() < b.fields.len()
+                {
+                    self.err(
+                        elems.last().map_or(span, |e| e.span),
+                        "Too few elements in initializer, there should be elements after this one.",
+                    );
+                }
                 let mut fields = Vec::new();
                 let mut next_idx = 0usize;
                 for el in elems {
@@ -11523,78 +12229,7 @@ impl Analyzer {
             }
             TypeKind::Array { elem, len } | TypeKind::Vector { elem, len } => {
                 if elems.iter().any(|e| e.designator.is_some()) {
-                    let esz = self.types.size_of(elem);
-                    let mut fields = Vec::new();
-                    let mut idx = 0u64;
-                    for el in elems {
-                        match &el.designator {
-                            Some(Designator::IndexRange(lo_e, hi_e)) => {
-                                if let (Some(lo), Some(hi)) =
-                                    (self.eval_const_int(lo_e), self.eval_const_int(hi_e))
-                                {
-                                    if lo < 0 || hi < lo || len == 0 || (hi as u64) >= len {
-                                        self.err(
-                                            el.span,
-                                            format!(
-                                                "array designator range `{lo}..{hi}` out of bounds for length {len}"
-                                            ),
-                                        );
-                                    } else {
-                                        let lo_u = lo as u64;
-                                        let hi_u = hi as u64;
-                                        for i in lo_u..=hi_u {
-                                            let ce = self.check_expr(&el.value, Some(elem));
-                                            if let Some(off) = i.checked_mul(esz) {
-                                                fields.push((
-                                                    off,
-                                                    None,
-                                                    self.coerce_expr(ce, elem),
-                                                ));
-                                            }
-                                        }
-                                        idx = hi_u.saturating_add(1);
-                                    }
-                                }
-                            }
-                            Some(Designator::Index(ie)) => {
-                                if let Some(i) = self.eval_const_int(ie) {
-                                    if i < 0 || (i as u64) >= len {
-                                        self.err(
-                                            el.span,
-                                            format!(
-                                                "array designator index `{i}` out of bounds for length {len}"
-                                            ),
-                                        );
-                                    } else {
-                                        let iu = i as u64;
-                                        let ce = self.check_expr(&el.value, Some(elem));
-                                        if let Some(off) = iu.checked_mul(esz) {
-                                            fields.push((off, None, self.coerce_expr(ce, elem)));
-                                        }
-                                        idx = iu.saturating_add(1);
-                                    }
-                                }
-                            }
-                            Some(des) => {
-                                for (off, fty, bf) in self.resolve_designator_paths(base, des) {
-                                    let ce = self.check_expr(&el.value, Some(fty));
-                                    fields.push((off, bf, self.coerce_expr(ce, fty)));
-                                }
-                            }
-                            None => {
-                                if idx < len {
-                                    let ce = self.check_expr(&el.value, Some(elem));
-                                    fields.push((idx * esz, None, self.coerce_expr(ce, elem)));
-                                    idx += 1;
-                                }
-                            }
-                        }
-                    }
-                    TypedExpr {
-                        kind: TypedExprKind::StructLit { fields },
-                        ty: target_ty,
-                        span,
-                    }
+                    self.check_designated_seq_init(elems, base, elem, len, target_ty, span)
                 } else {
                     if !elems.is_empty() && len > 0 && (elems.len() as u64) != len {
                         self.err(
@@ -11885,6 +12520,18 @@ impl Analyzer {
     ) -> TypedExpr {
         match cv {
             ConstVal::String(bytes) => {
+                if let Some(pt) = explicit_ty.or(expected).filter(|&t| {
+                    matches!(
+                        self.types.get(self.types.unwrap_distinct(t)).kind,
+                        TypeKind::Ptr(e) if e == TypeId::CHAR
+                    )
+                }) {
+                    return TypedExpr {
+                        kind: TypedExprKind::CStringLit(bytes),
+                        ty: pt,
+                        span,
+                    };
+                }
                 let sty = explicit_ty
                     .filter(|&t| {
                         t != TypeId::STRING && self.types.unwrap_distinct(t) == TypeId::STRING
@@ -12068,19 +12715,31 @@ impl Analyzer {
                     span,
                 })
             } else if let Some(elem_ty) = self.types.slice_elem(ut) {
-                let item_exp = item_explicit_from_parent.then_some(elem_ty);
-                let mut elems = Vec::with_capacity(items.len());
-                for item in &items {
-                    let e = self.materialize_const_val(item.clone(), item_exp, Some(elem_ty), span);
-                    elems.push(self.coerce_expr(e, elem_ty));
+                if let Some(gid) = self.alloc_const_slice_backing(&items, elem_ty) {
+                    Some(TypedExpr {
+                        kind: TypedExprKind::Const(ConstVal::GlobalSlice {
+                            gid: gid.0,
+                            len: items.len() as u64,
+                        }),
+                        ty: ut,
+                        span,
+                    })
+                } else {
+                    let item_exp = item_explicit_from_parent.then_some(elem_ty);
+                    let mut elems = Vec::with_capacity(items.len());
+                    for item in &items {
+                        let e =
+                            self.materialize_const_val(item.clone(), item_exp, Some(elem_ty), span);
+                        elems.push(self.coerce_expr(e, elem_ty));
+                    }
+                    let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
+                    let arr = TypedExpr {
+                        kind: TypedExprKind::ArrayLit(elems),
+                        ty: arr_ty,
+                        span,
+                    };
+                    Some(self.coerce_expr(arr, ut))
                 }
-                let arr_ty = self.types.make_array(elem_ty, elems.len() as u64);
-                let arr = TypedExpr {
-                    kind: TypedExprKind::ArrayLit(elems),
-                    ty: arr_ty,
-                    span,
-                };
-                Some(self.coerce_expr(arr, ut))
             } else if let TypeKind::Struct(s) = self.types.get(ut).kind.clone() {
                 let mut flat_items = Vec::with_capacity(s.fields.len());
                 if let Some(dm) = self.struct_direct_members.get(&ut).cloned()
@@ -12239,6 +12898,7 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                inout_mode: crate::c3c::ast::ParamInOutMode::Any,
             });
         }
         let ret_ty = ret.map(|t| self.resolve_type(t)).unwrap_or(exp_ret);
@@ -12248,7 +12908,7 @@ impl Analyzer {
             .map(|t| self.types.unwrap_optional(t))
             .filter(|&t| {
                 matches!(self.types.get(t).kind, TypeKind::Distinct { .. })
-                    && self.types.unwrap_distinct(t) == fty
+                    && self.can_implicitly_convert(fty, self.types.unwrap_distinct(t))
             })
             .unwrap_or(fty);
 
@@ -12256,12 +12916,14 @@ impl Analyzer {
         // so `square(3) == square(3)` and `static` locals inside them share one function instance.
         let cache_key = if self.macro_depth > 0 {
             let ct_sig = format!(
-                "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                "{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
                 self.cur_mod,
+                self.macro_depth,
                 self.ct_var_env,
                 self.ct_var_types,
                 self.ct_untyped_vars,
                 self.ct_type_env,
+                self.macro_unbound_ellipsis_params,
                 ret_ty,
                 param_tys
             );
@@ -12294,9 +12956,13 @@ impl Analyzer {
             is_external_linkage: false,
             is_stdlib: super::is_stdlib_module_name(&self.cur_mod),
             is_noreturn: false,
+            is_nodiscard: false,
+            is_maydiscard: false,
             is_test: false,
             init_priority: None,
             is_finalizer: false,
+            opt_returns: None,
+            requires: Vec::new(),
         });
         let expanded_attrs = self.expand_attrs(attrs);
         let tags: Vec<crate::c3c::ast::Attribute> = expanded_attrs
@@ -12307,12 +12973,16 @@ impl Analyzer {
         if !tags.is_empty() {
             self.fn_tags.insert(fid, tags);
         }
+        let synthetic_ret = ret.cloned().unwrap_or_else(|| crate::c3c::ast::TypeExpr {
+            kind: crate::c3c::ast::TypeExprKind::Named {
+                path: alloc::vec![String::from("<inferred>")],
+                generic_args: Vec::new(),
+            },
+            span,
+        });
         let synthetic_decl = crate::c3c::ast::FnDecl {
             is_extern: false,
-            ret: crate::c3c::ast::TypeExpr {
-                kind: crate::c3c::ast::TypeExprKind::Prim(crate::c3c::ast::PrimType::Void),
-                span,
-            },
+            ret: synthetic_ret,
             receiver_type: None,
             name,
             generic_params: Vec::new(),
@@ -12325,10 +12995,14 @@ impl Analyzer {
             body: Some(body.clone()),
             span,
         };
-        if !self.ct_var_env.is_empty()
+        if self.macro_depth > 0
+            || !self.ct_var_env.is_empty()
             || !self.ct_var_types.is_empty()
             || !self.ct_untyped_vars.is_empty()
             || !self.ct_type_env.is_empty()
+            || !self.ct_uninit_vars.is_empty()
+            || !self.ct_uninit_types.is_empty()
+            || !self.macro_unbound_ellipsis_params.is_empty()
         {
             self.lambda_ct_envs.insert(
                 fid,
@@ -12337,14 +13011,22 @@ impl Analyzer {
                     var_types: self.ct_var_types.clone(),
                     untyped_vars: self.ct_untyped_vars.clone(),
                     types: self.ct_type_env.clone(),
+                    uninit_vars: self.ct_uninit_vars.clone(),
+                    uninit_types: self.ct_uninit_types.clone(),
+                    unbound_ellipsis_params: self.macro_unbound_ellipsis_params.clone(),
+                    macro_depth: self.macro_depth,
                 },
             );
         }
         if let Some(k) = cache_key {
             self.lambda_cache.insert(k, fid);
         }
-        self.pending_fn_bodies
-            .push((self.cur_mod.clone(), self.cur_unit_idx, fid, synthetic_decl));
+        self.pending_fn_bodies.push((
+            self.cur_mod.clone(),
+            self.eff_unit_idx(),
+            fid,
+            synthetic_decl,
+        ));
         TypedExpr {
             kind: TypedExprKind::FnRef(fid),
             ty: out_fn_ty,
@@ -13720,6 +14402,8 @@ impl Analyzer {
     }
 
     fn check_rethrow_expr(&mut self, sub: &Expr, span: Span) -> TypedExpr {
+        self.check_naked_rethrow(span);
+        self.check_defer_rethrow(span);
         let oe = self.check_expr(sub, None);
         if !self.types.is_optional(oe.ty) {
             self.err(
@@ -13730,6 +14414,16 @@ impl Analyzer {
                 ),
             );
             return oe;
+        }
+        if !self.in_defined_probe
+            && self.macro_ret_stack.is_empty()
+            && self.cur_fn_id.is_some()
+            && !self.types.is_optional(self.cur_fn_ret)
+        {
+            self.err(
+                span,
+                "Rethrow '!' can only be used in functions returning an optional.",
+            );
         }
         let inner = self.types.unwrap_optional(oe.ty);
         // Check if we are inside a macro with an optional return type (or non-optional enclosing fn).
@@ -13954,12 +14648,28 @@ impl Analyzer {
         };
         // Canonical C3 evaluates the RHS value/slice BEFORE evaluating the LHS slice expression.
         let mut stmts: Vec<TypedStmt> = Vec::new();
+        let rhs_is_slice_expr = matches!(rhs.kind, ExprKind::Slice { .. });
+        let elem_is_agg = matches!(
+            self.types.get(self.types.unwrap_distinct(elem_ty)).kind,
+            TypeKind::Struct(_)
+                | TypeKind::Bitstruct(_)
+                | TypeKind::Array { .. }
+                | TypeKind::Vector { .. }
+        );
+        if matches!(&rhs.kind, ExprKind::InitList(es) if !es.is_empty()) && !elem_is_agg {
+            self.err(
+                rhs.span,
+                "Cannot assign an initializer list to a slice. Maybe you wanted to do a slice copy?",
+            );
+            return dst;
+        }
         let rhs_hint = match &rhs.kind {
             ExprKind::InitList(_) => Some(elem_ty),
             ExprKind::Slice { .. } => Some(dst_ty),
             _ => None,
         };
         let rv = self.check_expr(rhs, rhs_hint);
+        self.check_out_param_read(&rv, rhs.span);
         let idx_lid = self.alloc_local(String::from("__sl_i"), TypeId::USZ, false);
         let idx_ref = TypedExpr {
             kind: TypedExprKind::Local(idx_lid),
@@ -13989,21 +14699,16 @@ impl Analyzer {
             span,
         };
 
-        let is_direct_elem_fill = self.types.underlying_repr(rv.ty)
+        let rhs_fills_elem_directly = self.types.underlying_repr(rv.ty)
             == self.types.underlying_repr(elem_ty)
-            || self.can_implicitly_convert(rv.ty, elem_ty);
-        let src_elem_opt = if is_direct_elem_fill {
-            None
-        } else {
+            || (self.types.is_slice(elem_ty) && self.can_implicitly_convert(rv.ty, elem_ty));
+        let src_elem_opt = if rhs_is_slice_expr && !rhs_fills_elem_directly {
             self.types
                 .slice_elem(rv.ty)
                 .or_else(|| self.types.array_info(rv.ty).map(|(e, _)| e))
                 .or_else(|| self.types.vector_info(rv.ty).map(|(e, _)| e))
-                .or_else(|| {
-                    self.types
-                        .ptr_elem(rv.ty)
-                        .and_then(|p| self.types.array_info(p).map(|(e, _)| e))
-                })
+        } else {
+            None
         };
 
         if let Some(src_elem) = src_elem_opt {
@@ -14347,35 +15052,117 @@ impl Analyzer {
         span: Span,
     ) -> TypedExpr {
         let base_ty = self.types.unwrap_distinct(cexpr.ty);
-        if let TypeKind::FnPtr { ret, params, .. } = self.types.get(base_ty).kind.clone() {
+        if let TypeKind::FnPtr {
+            ret,
+            params,
+            variadic,
+        } = self.types.get(base_ty).kind.clone()
+        {
+            let call_meta: Option<(String, Vec<Option<String>>, Vec<Option<Expr>>)> =
+                if let TypedExprKind::FnRef(fid) = cexpr.kind {
+                    let s = &self.fn_sigs[fid.0 as usize];
+                    Some((
+                        s.module.clone(),
+                        s.params.iter().map(|p| p.name.clone()).collect(),
+                        s.params.iter().map(|p| p.default.clone()).collect(),
+                    ))
+                } else if let Some(&fid) = self
+                    .fn_type_origin
+                    .get(&cexpr.ty)
+                    .or_else(|| self.fn_type_origin.get(&base_ty))
+                {
+                    let s = &self.fn_sigs[fid.0 as usize];
+                    Some((
+                        s.module.clone(),
+                        s.params.iter().map(|p| p.name.clone()).collect(),
+                        s.params.iter().map(|p| p.default.clone()).collect(),
+                    ))
+                } else {
+                    self.fn_type_call_meta
+                        .get(&cexpr.ty)
+                        .or_else(|| self.fn_type_call_meta.get(&base_ty))
+                        .cloned()
+                };
             let (mut chk_stmts, checked_callee) =
                 self.wrap_fnptr_null_check(cexpr, callee_name, span);
-            let mut targs = Vec::new();
+            let mut slot_args: Vec<Option<TypedExpr>> = alloc::vec![None; params.len()];
+            let mut extra_args: Vec<TypedExpr> = Vec::new();
             let mut pos_idx = 0usize;
             for a in args {
+                if let Some(ref aname) = a.name
+                    && let Some((_, ref pnames, _)) = call_meta
+                    && let Some(pi) = pnames
+                        .iter()
+                        .position(|n| n.as_deref() == Some(aname.as_str()))
+                {
+                    let pt = params.get(pi).copied();
+                    let ce = self.check_expr(&a.value, pt);
+                    slot_args[pi] = Some(if let Some(p) = pt {
+                        self.coerce_expr(ce, p)
+                    } else {
+                        ce
+                    });
+                    continue;
+                }
                 if a.is_splat
                     && a.name.is_none()
                     && let Some(elems) = self.try_expand_runtime_splat(a, &mut chk_stmts)
                 {
                     for elem_e in elems {
-                        let pt = params.get(pos_idx).copied();
-                        pos_idx += 1;
-                        targs.push(if let Some(p) = pt {
-                            self.coerce_expr(elem_e, p)
+                        while pos_idx < slot_args.len() && slot_args[pos_idx].is_some() {
+                            pos_idx += 1;
+                        }
+                        if pos_idx < params.len() {
+                            let pt = params[pos_idx];
+                            slot_args[pos_idx] = Some(self.coerce_expr(elem_e, pt));
+                            pos_idx += 1;
                         } else {
-                            elem_e
-                        });
+                            extra_args.push(elem_e);
+                        }
                     }
                     continue;
                 }
+                while pos_idx < slot_args.len() && slot_args[pos_idx].is_some() {
+                    pos_idx += 1;
+                }
                 let pt = params.get(pos_idx).copied();
-                pos_idx += 1;
                 let ce = self.check_expr(&a.value, pt);
-                targs.push(if let Some(p) = pt {
-                    self.coerce_expr(ce, p)
+                if pos_idx < params.len() {
+                    slot_args[pos_idx] = Some(if let Some(p) = pt {
+                        self.coerce_expr(ce, p)
+                    } else {
+                        ce
+                    });
+                    pos_idx += 1;
                 } else {
-                    ce
-                });
+                    extra_args.push(ce);
+                }
+            }
+            let mut targs = Vec::with_capacity(params.len() + extra_args.len());
+            let mut missing_required = false;
+            for (pi, slot) in slot_args.into_iter().enumerate() {
+                if let Some(te) = slot {
+                    targs.push(te);
+                } else if let Some((ref dmod, _, ref pdefs)) = call_meta
+                    && let Some(Some(def_e)) = pdefs.get(pi)
+                {
+                    let pt = params[pi];
+                    let prev_m = core::mem::replace(&mut self.cur_mod, dmod.clone());
+                    let de = self.check_expr(def_e, Some(pt));
+                    self.cur_mod = prev_m;
+                    targs.push(self.coerce_expr(de, pt));
+                } else {
+                    missing_required = true;
+                }
+            }
+            targs.extend(extra_args);
+            if !variadic && targs.len() > params.len() {
+                self.err(
+                    args.last().map_or(span, |a| a.span),
+                    "This argument would exceed the number of parameters.",
+                );
+            } else if missing_required || targs.len() < params.len() {
+                self.err(span, "Too few arguments in function pointer call.");
             }
             let call = TypedExpr {
                 kind: TypedExprKind::Call {
@@ -14697,7 +15484,8 @@ impl Analyzer {
                 }
                 !id.starts_with('$')
                     && (self.lookup_scope(id).is_some()
-                        || self.lookup_global_in_scope(id).is_some())
+                        || self.lookup_global_in_scope(id).is_some()
+                        || self.lookup_const_in_scope(id).is_some())
             }
             ExprKind::Field { .. }
             | ExprKind::Index { .. }
@@ -14716,6 +15504,22 @@ impl Analyzer {
             } => {
                 self.err(span, "cannot take address of bitfield");
             }
+            TypedExprKind::Field {
+                bitfield: None,
+                base,
+                ..
+            } if !self.in_addr_of_deref => {
+                self.reject_non_addressable_target(base, span);
+            }
+            TypedExprKind::Call { .. }
+                if !self.in_addr_of_deref
+                    && !matches!(self.types.get(e.ty).kind, TypeKind::FnPtr { .. }) =>
+            {
+                self.err(
+                    span,
+                    "Cannot take the address of a temporary value, use '&&' instead of '&'.",
+                );
+            }
             TypedExprKind::VectorSwizzle { .. } => {
                 self.err(span, "cannot take address of vector swizzle");
             }
@@ -14727,6 +15531,34 @@ impl Analyzer {
     }
 
     fn check_addr_of(&mut self, sub: &Expr, span: Span) -> TypedExpr {
+        self.in_addr_of_operand += 1;
+        let res = self.check_addr_of_inner(sub, span);
+        self.in_addr_of_operand -= 1;
+        res
+    }
+
+    fn check_addr_of_inner(&mut self, sub: &Expr, span: Span) -> TypedExpr {
+        if matches!(&sub.kind, ExprKind::BuiltinCall { name, .. } if name != "FUNCTION") {
+            self.err(span, "You cannot take the address of a builtin function.");
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: TypeId::VOID_PTR,
+                span,
+            };
+        }
+        if let ExprKind::TypeProp { prop, .. } = &sub.kind
+            && matches!(
+                prop.as_str(),
+                "from_ordinal" | "is_generic" | "has_tag" | "tagof" | "get_tag"
+            )
+        {
+            self.err(span, "You cannot take the address of a type function.");
+            return TypedExpr {
+                kind: TypedExprKind::Const(ConstVal::Null),
+                ty: TypeId::VOID_PTR,
+                span,
+            };
+        }
         if let ExprKind::Ident(name) = &sub.kind
             && let Some(binding) = self
                 .macro_expr_frames
@@ -15466,7 +16298,9 @@ impl Analyzer {
                     && self.has_inline_operator(inner_ty, OperatorKind::IndexRef)
                 {
                     let idx_hint = self.operator_index_param_ty(inner_ty);
+                    let sw = core::mem::replace(&mut self.in_write_lhs, 0);
                     let idx = self.check_expr(index, idx_hint);
+                    self.in_write_lhs = sw;
                     if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
                         let (t_obj, ref_fid) = self
                             .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
@@ -15537,7 +16371,9 @@ impl Analyzer {
                 && self.has_inline_operator(inner_ty, OperatorKind::IndexAssign))
         {
             let idx_hint = self.operator_index_param_ty(inner_ty);
+            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
             let idx = self.check_expr(index, idx_hint);
+            self.in_write_lhs = sw;
             if !self.types.is_optional(obj.ty) && !self.types.is_optional(idx.ty) {
                 let (t_obj, ref_fid) = self
                     .unwrap_inline_for_operator(obj, OperatorKind::IndexRef, span)
@@ -15570,8 +16406,29 @@ impl Analyzer {
             && self.has_inline_operator(inner_ty, OperatorKind::IndexAssign)
             && (op == AssignOp::Assign || self.has_inline_operator(inner_ty, OperatorKind::Index))
         {
+            if let Some(set_fid) = self.find_operator(inner_ty, OperatorKind::IndexAssign)
+                && self.fn_sigs[set_fid.0 as usize]
+                    .params
+                    .first()
+                    .is_some_and(|p| self.types.is_ptr(p.ty))
+                && !self.is_mutable_lvalue(&obj)
+            {
+                if let Some(outer_ty) = self.index_rvalue_receiver_ty(base) {
+                    self.err(
+                        lhs_span,
+                        format!(
+                            "'@operator(&[])' is not defined for '{}'.",
+                            super::eval::short_type_display(&self.types, outer_ty)
+                        ),
+                    );
+                } else if self.is_const_write_target(&obj) {
+                    self.err(lhs_span, "cannot assign through non-lvalue expression");
+                }
+            }
             let idx_hint = self.operator_index_param_ty(inner_ty);
+            let sw = core::mem::replace(&mut self.in_write_lhs, 0);
             let idx = self.check_expr(index, idx_hint);
+            self.in_write_lhs = sw;
             let run = |this: &mut Self, target: TypedExpr, idx_val: TypedExpr| -> TypedExpr {
                 let (t_obj, set_fid) = this
                     .unwrap_inline_for_operator(target, OperatorKind::IndexAssign, span)
@@ -15580,7 +16437,9 @@ impl Analyzer {
                     let (setup, obj_once, final_idx) =
                         this.prepare_operator_index(t_obj, idx_val, from_end, span);
                     let val_expected = this.fn_sigs[set_fid.0 as usize].params.get(2).map(|p| p.ty);
+                    let sw_r = core::mem::replace(&mut this.in_write_lhs, 0);
                     let val = this.check_expr(rhs, val_expected);
+                    this.in_write_lhs = sw_r;
                     let call = if this.types.is_optional(val.ty)
                         && !val_expected.is_some_and(|t| this.types.is_optional(t))
                     {
@@ -15834,4 +16693,296 @@ fn parse_swizzle(name: &str, vec_len: u64) -> Option<Vec<u8>> {
         lanes.push(lane);
     }
     Some(lanes)
+}
+
+impl Analyzer {
+    fn index_rvalue_receiver_ty(&mut self, expr: &Expr) -> Option<TypeId> {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                let binding = self
+                    .macro_expr_frames
+                    .last()
+                    .and_then(|f| f.get(name))
+                    .and_then(|o| o.as_ref())
+                    .cloned()?;
+                self.with_macro_binding_context(&binding, |this| {
+                    this.index_rvalue_receiver_ty(&binding.expr)
+                })
+            }
+            ExprKind::Index { base, .. } => {
+                let em = self.errors.len();
+                let b = self.check_expr(base, None);
+                self.errors.truncate(em);
+                let ty = self.types.unwrap_optional(b.ty);
+                let ty = self.types.ptr_elem(ty).unwrap_or(ty);
+                (!self.has_inline_operator(ty, OperatorKind::IndexRef)
+                    && self.has_inline_operator(ty, OperatorKind::Index))
+                .then_some(ty)
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_swizzle_assign(
+        &mut self,
+        op: AssignOp,
+        bobj: TypedExpr,
+        elem_ty: TypeId,
+        name: &str,
+        lanes: Vec<u8>,
+        rhs: &Expr,
+        span: Span,
+    ) -> TypedExpr {
+        let mut seen = 0u32;
+        let mut dup = false;
+        for &lane in &lanes {
+            let bit = 1u32 << lane;
+            if seen & bit != 0 {
+                dup = true;
+            }
+            seen |= bit;
+        }
+        if dup {
+            let msg = format!("duplicate lane in swizzle assignment `.{name}`");
+            if self.in_defined_probe {
+                self.fatal_err(span, msg);
+            } else {
+                self.err(span, msg);
+            }
+        }
+        self.check_lvalue_write_allowed(&bobj, span);
+        if op != AssignOp::Assign {
+            self.check_out_param_read(&bobj, span);
+        }
+        if !self.is_mutable_lvalue(&bobj) {
+            self.err(
+                span,
+                "cannot assign to non-lvalue or constant vector swizzle",
+            );
+        }
+        let swiz_ty = self.types.make_vector(elem_ty, lanes.len() as u64);
+        let sw = core::mem::replace(&mut self.in_write_lhs, 0);
+        let r = self.check_expr(rhs, Some(swiz_ty));
+        self.in_write_lhs = sw;
+        let r = self.coerce_expr(r, swiz_ty);
+        if op == AssignOp::Assign {
+            return TypedExpr {
+                kind: TypedExprKind::VectorSwizzleAssign {
+                    base: Box::new(bobj),
+                    lanes,
+                    rhs: Box::new(r),
+                },
+                ty: swiz_ty,
+                span,
+            };
+        }
+        let (setup, bobj_once) = self.stabilize_lvalue(bobj, span);
+        let bin_op = assign_to_binary_op(op);
+        let cur = TypedExpr {
+            kind: TypedExprKind::VectorSwizzle {
+                base: Box::new(bobj_once.clone()),
+                lanes: lanes.clone(),
+            },
+            ty: swiz_ty,
+            span,
+        };
+        let final_rhs = TypedExpr {
+            kind: TypedExprKind::Binary {
+                op: bin_op,
+                lhs: Box::new(cur),
+                rhs: Box::new(r),
+            },
+            ty: swiz_ty,
+            span,
+        };
+        let assign = TypedExpr {
+            kind: TypedExprKind::VectorSwizzleAssign {
+                base: Box::new(bobj_once),
+                lanes,
+                rhs: Box::new(final_rhs),
+            },
+            ty: swiz_ty,
+            span,
+        };
+        if setup.is_empty() {
+            assign
+        } else {
+            TypedExpr {
+                kind: TypedExprKind::BlockExpr {
+                    stmts: setup,
+                    value: Some(Box::new(assign)),
+                },
+                ty: swiz_ty,
+                span,
+            }
+        }
+    }
+
+    fn check_designated_seq_init(
+        &mut self,
+        elems: &[InitElem],
+        base: TypeId,
+        elem: TypeId,
+        len: u64,
+        target_ty: TypeId,
+        span: Span,
+    ) -> TypedExpr {
+        let esz = self.types.size_of(elem);
+        let mut raw_fields = Vec::new();
+        let mut has_opt = false;
+        let mut idx = 0u64;
+        for el in elems {
+            match &el.designator {
+                Some(Designator::IndexRange(lo_e, hi_e)) => {
+                    if let (Some(lo), Some(hi)) =
+                        (self.eval_const_int(lo_e), self.eval_const_int(hi_e))
+                    {
+                        if lo < 0 || hi < lo || len == 0 || (hi as u64) >= len {
+                            self.err(
+                                el.span,
+                                format!(
+                                    "array designator range `{lo}..{hi}` out of bounds for length {len}"
+                                ),
+                            );
+                        } else {
+                            let lo_u = lo as u64;
+                            let hi_u = hi as u64;
+                            for i in lo_u..=hi_u {
+                                let ce = self.check_expr(&el.value, Some(elem));
+                                if self.types.is_optional(ce.ty) && !self.types.is_optional(elem) {
+                                    has_opt = true;
+                                }
+                                if let Some(off) = i.checked_mul(esz) {
+                                    raw_fields.push((off, None, elem, ce));
+                                }
+                            }
+                            idx = hi_u.saturating_add(1);
+                        }
+                    }
+                }
+                Some(Designator::Index(ie)) => {
+                    if let Some(i) = self.eval_const_int(ie) {
+                        if i < 0 || (i as u64) >= len {
+                            self.err(
+                                el.span,
+                                format!(
+                                    "array designator index `{i}` out of bounds for length {len}"
+                                ),
+                            );
+                        } else {
+                            let iu = i as u64;
+                            let ce = self.check_expr(&el.value, Some(elem));
+                            if self.types.is_optional(ce.ty) && !self.types.is_optional(elem) {
+                                has_opt = true;
+                            }
+                            if let Some(off) = iu.checked_mul(esz) {
+                                raw_fields.push((off, None, elem, ce));
+                            }
+                            idx = iu.saturating_add(1);
+                        }
+                    }
+                }
+                Some(des) => {
+                    for (off, fty, bf) in self.resolve_designator_paths(base, des) {
+                        let ce = self.check_expr(&el.value, Some(fty));
+                        if self.types.is_optional(ce.ty) && !self.types.is_optional(fty) {
+                            has_opt = true;
+                        }
+                        raw_fields.push((off, bf, fty, ce));
+                    }
+                }
+                None => {
+                    if idx < len {
+                        let ce = self.check_expr(&el.value, Some(elem));
+                        if self.types.is_optional(ce.ty) && !self.types.is_optional(elem) {
+                            has_opt = true;
+                        }
+                        raw_fields.push((idx * esz, None, elem, ce));
+                        idx += 1;
+                    }
+                }
+            }
+        }
+        if has_opt {
+            return self.lift_opt_struct_init(raw_fields, target_ty, span);
+        }
+        let fields = raw_fields
+            .into_iter()
+            .map(|(off, bf, fty, ce)| (off, bf, self.coerce_expr(ce, fty)))
+            .collect();
+        TypedExpr {
+            kind: TypedExprKind::StructLit { fields },
+            ty: target_ty,
+            span,
+        }
+    }
+}
+
+fn collect_bound_ellipsis_params(
+    mdecl: &MacroDecl,
+    bound: &[bool],
+) -> alloc::collections::BTreeSet<String> {
+    let mut out = alloc::collections::BTreeSet::new();
+    for (i, mp) in mdecl.params.iter().enumerate() {
+        if bound.get(i).copied().unwrap_or(false) && mp.is_optional_ellipsis {
+            out.insert(mp.name.clone());
+        }
+    }
+    out
+}
+
+fn stmts_return_untyped_init_list(stmts: &[crate::c3c::ast::Stmt]) -> bool {
+    let mut has_init_ret = false;
+    let mut has_typed_ret = false;
+    scan_macro_returns(stmts, &mut has_init_ret, &mut has_typed_ret);
+    has_init_ret && !has_typed_ret
+}
+
+fn scan_macro_returns(
+    stmts: &[crate::c3c::ast::Stmt],
+    has_init_ret: &mut bool,
+    has_typed_ret: &mut bool,
+) {
+    use crate::c3c::ast::StmtKind;
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Return(Some(e)) => {
+                if matches!(e.kind, ExprKind::InitList(_)) {
+                    *has_init_ret = true;
+                } else {
+                    *has_typed_ret = true;
+                }
+            }
+            StmtKind::Block(inner) => scan_macro_returns(inner, has_init_ret, has_typed_ret),
+            StmtKind::CtIf {
+                then_stmts,
+                else_stmts,
+                ..
+            } => {
+                scan_macro_returns(then_stmts, has_init_ret, has_typed_ret);
+                scan_macro_returns(else_stmts, has_init_ret, has_typed_ret);
+            }
+            StmtKind::If {
+                then_br, else_br, ..
+            } => {
+                scan_macro_returns(core::slice::from_ref(then_br), has_init_ret, has_typed_ret);
+                if let Some(eb) = else_br {
+                    scan_macro_returns(core::slice::from_ref(eb), has_init_ret, has_typed_ret);
+                }
+            }
+            StmtKind::Switch { cases, .. } => {
+                for c in cases {
+                    scan_macro_returns(&c.stmts, has_init_ret, has_typed_ret);
+                }
+            }
+            StmtKind::CtSwitch { cases, default, .. } => {
+                for (_, cs) in cases {
+                    scan_macro_returns(cs, has_init_ret, has_typed_ret);
+                }
+                scan_macro_returns(default, has_init_ret, has_typed_ret);
+            }
+            _ => {}
+        }
+    }
 }

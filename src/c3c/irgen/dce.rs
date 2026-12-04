@@ -137,9 +137,11 @@ fn walk_const_val(
         ConstVal::GlobalAddr { gid, .. }
         | ConstVal::GlobalSlice { gid, .. }
         | ConstVal::GlobalValue(gid) => {
-            let id = GlobalId(*gid);
-            if reachable.globals.insert(id) {
-                glob_queue.push_back(id);
+            if *gid != u32::MAX {
+                let id = GlobalId(*gid);
+                if reachable.globals.insert(id) {
+                    glob_queue.push_back(id);
+                }
             }
         }
         ConstVal::Fn(fid) => {

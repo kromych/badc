@@ -158,6 +158,8 @@ impl Parser {
         let ret = self.parse_type();
         self.expect(&TokenKind::LParen, "`(`");
         let mut params = Vec::new();
+        let mut param_names = Vec::new();
+        let mut param_defaults = Vec::new();
         let mut variadic = false;
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Ellipsis) {
@@ -167,7 +169,7 @@ impl Parser {
             if matches!(self.peek_kind(), TokenKind::Ident(_))
                 && *self.peek_at(1) == TokenKind::Ellipsis
             {
-                let (_, nsp) = self.expect_any_ident("parameter name");
+                let (pname, nsp) = self.expect_any_ident("parameter name");
                 let esp = self.bump().span;
                 params.push(TypeExpr {
                     kind: TypeExprKind::Slice(Box::new(TypeExpr {
@@ -176,6 +178,8 @@ impl Parser {
                     })),
                     span: nsp.merge(esp),
                 });
+                param_names.push(Some(pname));
+                param_defaults.push(None);
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
@@ -189,14 +193,20 @@ impl Parser {
                     span: sp,
                 };
             }
-            // Optional parameter name and default value in function-pointer types
-            if matches!(self.peek_kind(), TokenKind::Ident(_)) {
+            let pname = if let TokenKind::Ident(s) = self.peek_kind().clone() {
                 self.bump();
-            }
-            if self.eat(&TokenKind::Eq) {
-                let _def = self.parse_expr();
-            }
+                Some(s)
+            } else {
+                None
+            };
+            let pdef = if self.eat(&TokenKind::Eq) {
+                Some(self.parse_expr())
+            } else {
+                None
+            };
             params.push(pty);
+            param_names.push(pname);
+            param_defaults.push(pdef);
             if !self.eat(&TokenKind::Comma) {
                 break;
             }
@@ -206,6 +216,8 @@ impl Parser {
             kind: TypeExprKind::FnPtr {
                 ret: Box::new(ret),
                 params,
+                param_names,
+                param_defaults,
                 variadic,
             },
             span: start.merge(end),

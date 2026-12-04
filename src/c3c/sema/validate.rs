@@ -344,10 +344,61 @@ impl Analyzer {
                     );
                 }
             }
-            // Validate module aliases and `compiler-rt` restrictions in this section.
+            // Validate module aliases, panic-module reserved names, `@const` macros, and `compiler-rt` restrictions.
             let is_rt = self.is_compiler_rt_mod(mname);
+            let is_panic_mod = mname == "std::core::runtime::panics";
+            let sec_is_local = has_attr(&sec.attrs, "local");
             let decls = self.flatten_ct_top_decls_inner(&sec.decls, true);
             for decl in &decls {
+                if is_panic_mod {
+                    let (dname, dattrs, dspan) = match decl {
+                        TopDecl::Fn(f) if f.receiver_type.is_none() => {
+                            (Some(f.name.as_str()), &f.attrs[..], f.span)
+                        }
+                        TopDecl::GlobalVar(gv) => (Some(gv.name.as_str()), &gv.attrs[..], gv.span),
+                        TopDecl::Const(c) => (Some(c.name.as_str()), &c.attrs[..], c.span),
+                        TopDecl::Macro(m) if m.receiver_type.is_none() => {
+                            (Some(m.name.as_str()), &m.attrs[..], m.span)
+                        }
+                        _ => (None, &[][..], sec.span),
+                    };
+                    if let Some(nm) = dname {
+                        let exp = self.expand_attrs(dattrs);
+                        self.check_panic_module_reserved_name(
+                            nm,
+                            sec_is_local || has_attr(&exp, "local"),
+                            dspan,
+                        );
+                    }
+                }
+                if let TopDecl::Macro(m) = decl {
+                    if let Some(ref dc) = m.doc_contracts {
+                        self.check_contracts_no_rethrow(&dc.clauses);
+                    }
+                    let m_attrs = self.expand_attrs(&m.attrs);
+                    if has_attr(&m_attrs, "const") {
+                        if let Some(ref rt) = m.ret {
+                            if matches!(
+                                rt.kind,
+                                TypeExprKind::Prim(crate::c3c::ast::PrimType::Void)
+                            ) {
+                                self.err(m.span, "'@const' macros must return a constant value.");
+                            } else if let TypeExprKind::Optional(ref inner) = rt.kind
+                                && matches!(
+                                    inner.kind,
+                                    TypeExprKind::Prim(crate::c3c::ast::PrimType::Void)
+                                )
+                            {
+                                self.err(m.span, "'@const' macros may not return 'void?'.");
+                            }
+                        }
+                        if let crate::c3c::ast::FnBody::Block(ref stmts, _) = m.body
+                            && stmts_contain_bare_return(stmts)
+                        {
+                            self.err(m.span, "'@const' macros must provide a return value.");
+                        }
+                    }
+                }
                 match decl {
                     TopDecl::Alias(al) => {
                         if let AliasTarget::Module(ref path) = al.target {
@@ -548,6 +599,21 @@ impl Analyzer {
             return;
         }
         self.check_common_decl_attrs(f_attrs, Some(f.is_extern || f.body.is_none()), f.span);
+        self.check_contracts_no_rethrow(&f.contracts);
+        let unw_ret = self.types.unwrap_optional(ret);
+        if unw_ret == TypeId::CT_UNTYPED_LIST {
+            self.err(
+                f.ret.span,
+                "A function may not return an untyped list, only macros may do so.",
+            );
+        } else if unw_ret == TypeId::CT_MEMBER_REF {
+            self.err(f.ret.span, "A function may not return a member reference.");
+        } else if unw_ret.is_ct_only() {
+            self.err(
+                f.ret.span,
+                "A function may not return a compile-time-only type.",
+            );
+        }
         if let Some(ref dc) = f.doc_contracts {
             if dc.is_pure {
                 self.pure_fns.insert(fid);
@@ -1499,4 +1565,40 @@ impl Analyzer {
 #[allow(dead_code)]
 fn _keep_type_expr(_: &TypeExpr, _: &dyn Fn(&[Attribute], &str) -> Option<String>) {
     let _ = attr_string;
+}
+
+fn stmts_contain_bare_return(stmts: &[crate::c3c::ast::Stmt]) -> bool {
+    use crate::c3c::ast::StmtKind;
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Return(None) => return true,
+            StmtKind::Block(ss) => {
+                if stmts_contain_bare_return(ss) {
+                    return true;
+                }
+            }
+            StmtKind::If {
+                then_br, else_br, ..
+            } => {
+                if stmts_contain_bare_return(core::slice::from_ref(then_br))
+                    || else_br
+                        .as_deref()
+                        .is_some_and(|eb| stmts_contain_bare_return(core::slice::from_ref(eb)))
+                {
+                    return true;
+                }
+            }
+            StmtKind::CtIf {
+                then_stmts,
+                else_stmts,
+                ..
+            } => {
+                if stmts_contain_bare_return(then_stmts) || stmts_contain_bare_return(else_stmts) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }

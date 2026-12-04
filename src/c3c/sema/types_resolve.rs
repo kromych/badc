@@ -46,6 +46,20 @@ impl Analyzer {
             },
             TypeExprKind::Ptr(inner) => {
                 let e = self.resolve_type(inner);
+                if e == TypeId::CT_UNTYPED_LIST {
+                    self.fatal_err(
+                        te.span,
+                        "It's not possible to create a pointer to an untyped list.",
+                    );
+                } else if e.is_ct_only() {
+                    self.fatal_err(
+                        te.span,
+                        format!(
+                            "It's not possible to create a pointer to '{}'.",
+                            self.types.type_name(e)
+                        ),
+                    );
+                }
                 self.types.make_ptr(e)
             }
             TypeExprKind::Slice(inner) => {
@@ -91,9 +105,17 @@ impl Analyzer {
                     self.pending_array_elem_checks
                         .push((self.cur_unit_idx, e, te.span));
                 }
+                let len_err_before = self.errors.len();
                 let len = match self.eval_const_int(len_expr) {
                     None => {
-                        self.err(len_expr.span, "array length must be a constant integer");
+                        if self.in_defined_probe {
+                            // Unknown identifier inside a type's array length (`$defined(int[y])`)
+                            // is a hard error even inside `$defined(...)`!
+                            self.check_unknown_ident_in_type_len(len_expr);
+                        }
+                        if self.errors.len() == len_err_before {
+                            self.err(len_expr.span, "array length must be a constant integer");
+                        }
                         1
                     }
                     Some(n) if n < 0 => {
@@ -210,11 +232,34 @@ impl Analyzer {
             TypeExprKind::FnPtr {
                 ret,
                 params,
+                param_names,
+                param_defaults,
                 variadic,
             } => {
                 let r = self.resolve_type(ret);
                 let ps: Vec<TypeId> = params.iter().map(|p| self.resolve_type(p)).collect();
-                self.types.make_fn_ptr(r, ps, *variadic)
+                if param_names.iter().any(Option::is_some)
+                    || param_defaults.iter().any(Option::is_some)
+                {
+                    let tid = self.types.make_unique_fn_ptr(r, ps, *variadic);
+                    let pnames: Vec<String> = param_names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, n)| n.clone().unwrap_or_else(|| format!("__anon_{i}")))
+                        .collect();
+                    self.fn_type_param_names.insert(tid, pnames);
+                    self.fn_type_call_meta.insert(
+                        tid,
+                        (
+                            self.cur_mod.clone(),
+                            param_names.clone(),
+                            param_defaults.clone(),
+                        ),
+                    );
+                    tid
+                } else {
+                    self.types.make_fn_ptr(r, ps, *variadic)
+                }
             }
             TypeExprKind::Typeof(e) => self.resolve_typeof_preserving_fn(e),
             TypeExprKind::EvalType(e) => {
@@ -342,7 +387,11 @@ impl Analyzer {
         if path.len() == 1 {
             let name = &path[0];
             if name == "untypedlist" {
-                return TypeId::VOID;
+                return TypeId::CT_UNTYPED_LIST;
+            }
+            if self.ct_uninit_types.contains(name) {
+                self.err(span, format!("You need to assign a type to '{name}'."));
+                return TypeId::INT;
             }
             if let Some(rest) = name.strip_prefix('$')
                 && let Some(&tid) = self
@@ -1382,14 +1431,18 @@ impl Analyzer {
 
         // Wrap non-optional `T` into `T?`.
         if self.types.is_optional(target_ty) && !self.types.is_optional(expr.ty) {
-            let inner = self.types.unwrap_optional(target_ty);
             if expr.ty == TypeId::FAULT {
+                self.err(
+                    span,
+                    "You need to add a trailing '~' to turn the fault into an optional.",
+                );
                 return TypedExpr {
                     kind: TypedExprKind::OptionalErr(Box::new(expr)),
                     ty: target_ty,
                     span,
                 };
             }
+            let inner = self.types.unwrap_optional(target_ty);
             let inner_expr = self.coerce_expr(expr, inner);
             return TypedExpr {
                 kind: TypedExprKind::OptionalOk(Box::new(inner_expr)),
@@ -1591,7 +1644,7 @@ impl Analyzer {
             };
         }
 
-        // Fixed array `T[N]` (or vector `T[<N>]`) -> slice `T[]` (canonical C3 `RVASL`).
+        // Fixed array `T[N]` (or vector `T[<N>]`) -> slice `T[]` (canonical C3 `rule_vecarr_to_slice`: only on constant arrays!).
         if let Some(slice_elem) = self.types.slice_elem(target_ty)
             && let Some((arr_elem, len)) = self
                 .types
@@ -1599,6 +1652,12 @@ impl Analyzer {
                 .or_else(|| self.types.vector_info(expr.ty))
             && self.types.underlying_repr(arr_elem) == self.types.underlying_repr(slice_elem)
         {
+            if !self.is_runtime_const_typed_expr(&expr, None) {
+                self.err(
+                    span,
+                    "Conversions from arrays or vectors to slices are only permitted on constant arrays, use `&arr` or `arr[..]` instead.",
+                );
+            }
             return self.coerce_seq_to_slice(expr, slice_elem, len, target_ty, span);
         }
 
@@ -1768,7 +1827,18 @@ impl Analyzer {
                         .is_some_and(|s| s.is_noreturn)
             }
             TypedExprKind::BlockExpr { stmts, value: None } => {
-                expr.ty == TypeId::VOID && stmts.iter().any(|s| self.stmt_always_exits(s, None))
+                expr.ty == TypeId::VOID
+                    && stmts.iter().any(|s| {
+                        matches!(
+                            s.kind,
+                            TypedStmtKind::Trap
+                                | TypedStmtKind::Return(_)
+                                | TypedStmtKind::Break(_)
+                                | TypedStmtKind::BreakCatch(_)
+                                | TypedStmtKind::Continue(_)
+                                | TypedStmtKind::Nextcase { .. }
+                        )
+                    })
             }
             _ => false,
         }
@@ -1857,7 +1927,7 @@ impl Analyzer {
         false
     }
 
-    fn coerce_seq_to_slice(
+    pub(crate) fn coerce_seq_to_slice(
         &mut self,
         expr: TypedExpr,
         slice_elem: TypeId,
@@ -2414,6 +2484,51 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, prop) {
                 return self.wrap_fn_typeof_tid(fid);
             }
+            if inner.span != ty.span
+                && !matches!(
+                    prop.as_str(),
+                    "typeid"
+                        | "type"
+                        | "sizeof"
+                        | "size"
+                        | "alignof"
+                        | "alignment"
+                        | "kind"
+                        | "kindof"
+                        | "name"
+                        | "qname"
+                        | "cname"
+                        | "min"
+                        | "max"
+                        | "len"
+                        | "elements"
+                        | "values"
+                        | "names"
+                        | "inner"
+                        | "associated"
+                        | "members"
+                        | "params"
+                        | "returns"
+                        | "param_struct"
+                        | "tags"
+                        | "inf"
+                        | "nan"
+                )
+            {
+                let unw_rty = self.types.unwrap_distinct(rty);
+                let is_member = self.types.lookup_field(unw_rty, prop).is_some()
+                    || matches!(
+                        &self.types.get(unw_rty).kind,
+                        TypeKind::Bitstruct(bl) if bl.fields.iter().any(|f| f.0 == *prop)
+                    )
+                    || matches!(
+                        &self.types.get(unw_rty).kind,
+                        TypeKind::Enum(el) if el.assoc_fields.iter().any(|f| f.0 == *prop)
+                    );
+                if is_member {
+                    return TypeId::CT_MEMBER_REF;
+                }
+            }
         }
         if let ExprKind::TypePropEval { ty, prop_expr } = &inner.kind
             && let Some(prop) = self.eval_const_str_name(prop_expr)
@@ -2422,6 +2537,16 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, &prop) {
                 return self.wrap_fn_typeof_tid(fid);
             }
+        }
+        if matches!(e.kind, ExprKind::InitList(_)) {
+            return TypeId::CT_UNTYPED_LIST;
+        }
+        if let ExprKind::Call { callee, args, .. } = &inner.kind
+            && let ExprKind::Ident(ref cname) = callee.kind
+            && cname == "$reflect"
+            && args.len() == 1
+        {
+            return TypeId::CT_REFLECT_REF;
         }
         if let ExprKind::Field { base, name } = &inner.kind
             && let Some(rty) = self.try_resolve_expr_as_type_id(base)
@@ -2445,6 +2570,19 @@ impl Analyzer {
             if let Some((fid, _)) = self.find_method_for_type(rty, name) {
                 return self.wrap_fn_typeof_tid(fid);
             }
+            let unw_rty = self.types.unwrap_distinct(rty);
+            let is_member = self.types.lookup_field(unw_rty, name).is_some()
+                || matches!(
+                    &self.types.get(unw_rty).kind,
+                    TypeKind::Bitstruct(bl) if bl.fields.iter().any(|f| f.0 == *name)
+                )
+                || matches!(
+                    &self.types.get(unw_rty).kind,
+                    TypeKind::Enum(el) if el.assoc_fields.iter().any(|f| f.0 == *name)
+                );
+            if is_member {
+                return TypeId::CT_MEMBER_REF;
+            }
         }
         if let ExprKind::FieldEval { base, name_expr } = &inner.kind
             && let Some(prop) = self.eval_const_str_name(name_expr)
@@ -2453,7 +2591,17 @@ impl Analyzer {
         {
             return self.wrap_fn_typeof_tid(fid);
         }
+        self.in_write_lhs += 1;
         let typed = self.check_expr(e, None);
+        self.in_write_lhs -= 1;
+        if matches!(
+            &typed.kind,
+            TypedExprKind::ForceUnwrap(sub) | TypedExprKind::Rethrow(sub)
+                if matches!(sub.kind, TypedExprKind::OptionalErr(_))
+        ) {
+            self.err(e.span, "This expression lacks a concrete type.");
+            return TypeId::VOID;
+        }
         match &typed.kind {
             TypedExprKind::FnRef(fid) => self.wrap_fn_typeof_tid(*fid),
             TypedExprKind::AddrOf(sub) => {
@@ -2510,6 +2658,7 @@ impl Analyzer {
                 default: None,
                 vararg_elem: None,
                 is_vararg_untyped: false,
+                inout_mode: crate::c3c::ast::ParamInOutMode::Any,
             });
             psigs.extend(raw_psigs);
             let sname = format!("{}::__params_{}", self.types.type_name(iface_tid), mname);
@@ -2540,6 +2689,7 @@ impl Analyzer {
                     default: None,
                     vararg_elem: None,
                     is_vararg_untyped: false,
+                    inout_mode: crate::c3c::ast::ParamInOutMode::Any,
                 })
                 .collect();
             let sname = format!("__fnptr_params_{}", tid.0);
@@ -2604,6 +2754,31 @@ impl Analyzer {
             },
         );
         stid
+    }
+
+    fn check_unknown_ident_in_type_len(&mut self, expr: &crate::c3c::ast::Expr) {
+        use crate::c3c::ast::ExprKind;
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if !name.starts_with('$')
+                    && self.lookup_scope(name).is_none()
+                    && self.lookup_const_in_scope(name).is_none()
+                    && self.lookup_global_in_scope(name).is_none()
+                    && !self.generic_const_env.contains_key(name)
+                {
+                    self.fatal_err(
+                        expr.span,
+                        format!("'{name}' could not be found, did you spell it right?"),
+                    );
+                }
+            }
+            ExprKind::Unary { expr: sub, .. } => self.check_unknown_ident_in_type_len(sub),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.check_unknown_ident_in_type_len(lhs);
+                self.check_unknown_ident_in_type_len(rhs);
+            }
+            _ => {}
+        }
     }
 }
 

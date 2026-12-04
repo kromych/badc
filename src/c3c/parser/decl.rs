@@ -1614,8 +1614,12 @@ impl Parser {
         let mut cases = Vec::new();
         let mut default = Vec::new();
         let mut fallthrough_to_default: Vec<Vec<crate::c3c::ast::CasePattern>> = Vec::new();
+        let mut saw_default: Option<Span> = None;
         while !self.at_eof() && *self.peek_kind() != TokenKind::CtEndswitch {
             if self.eat(&TokenKind::CtCase) {
+                if let Some(dsp) = saw_default {
+                    self.err(dsp, "$default must be last in a $switch.");
+                }
                 let mut pats = Vec::new();
                 loop {
                     loop {
@@ -1653,6 +1657,12 @@ impl Parser {
                     cases.push((pats, decls));
                 }
             } else if self.eat(&TokenKind::CtDefault) {
+                let cur_dsp = self.prev_span();
+                if let Some(dsp) = saw_default {
+                    self.err(dsp, "$default must be last in a $switch.");
+                } else {
+                    saw_default = Some(cur_dsp);
+                }
                 self.eat(&TokenKind::Colon);
                 let mut def_decls = Vec::new();
                 while !self.at_eof()

@@ -281,6 +281,61 @@ impl Analyzer {
     ) -> TypedStmt {
         let ce = self.check_expr(cond, Some(TypeId::BOOL));
         let ce = self.coerce_to_bool(ce);
+        let sty = self
+            .lookup_type_in_scope("String")
+            .unwrap_or(TypeId::STRING);
+        let checked_msg = msg.map(|m| {
+            let me = self.check_expr(m, Some(sty));
+            self.coerce_expr(me, sty)
+        });
+        let mut targs = Vec::with_capacity(args.len());
+        for a in args {
+            let mut raw_a = a;
+            let mut rebound: Option<Expr>;
+            while let ExprKind::Ident(ref hn) = raw_a.kind {
+                if !hn.starts_with('#') {
+                    break;
+                }
+                let Some(b) = self
+                    .macro_expr_frames
+                    .iter()
+                    .rev()
+                    .find_map(|f| f.get(hn))
+                    .and_then(|o| o.as_ref())
+                else {
+                    break;
+                };
+                rebound = Some(b.expr.clone());
+                raw_a = rebound.as_ref().unwrap();
+            }
+            if matches!(raw_a.kind, ExprKind::InitList(_)) {
+                self.err(
+                    a.span,
+                    "The type of an untyped list cannot be inferred here.",
+                );
+                continue;
+            }
+            let ta = self.check_expr(a, None);
+            if matches!(ta.kind, TypedExprKind::Rethrow(ref inner) if matches!(inner.kind, TypedExprKind::OptionalErr(_)))
+            {
+                self.err(
+                    a.span,
+                    "This value is always rethrown and doesn't have a definite type. This is not valid.",
+                );
+                continue;
+            }
+            if ta.ty == TypeId::VOID || ta.ty.is_ct_only() {
+                self.err(
+                    a.span,
+                    format!(
+                        "This expression is of type '{}' and cannot be passed as an assert argument.",
+                        self.types.type_name(ta.ty)
+                    ),
+                );
+                continue;
+            }
+            targs.push(ta);
+        }
         if !self.safe_mode_panic_enabled() {
             let text = msg
                 .and_then(|e| self.eval_const_expr(e))
@@ -298,12 +353,7 @@ impl Analyzer {
             };
         }
         let is_const_false = matches!(ce.kind, TypedExprKind::Const(ConstVal::Bool(false)));
-        let panic_stmt = if let Some(m) = msg {
-            let sty = self
-                .lookup_type_in_scope("String")
-                .unwrap_or(TypeId::STRING);
-            let m_expr = self.check_expr(m, Some(sty));
-            let m_expr = self.coerce_expr(m_expr, sty);
+        let panic_stmt = if let Some(m_expr) = checked_msg {
             if args.is_empty() {
                 let empty_fmt = TypedExpr {
                     kind: TypedExprKind::StringLit(Vec::new()),
@@ -312,10 +362,6 @@ impl Analyzer {
                 };
                 self.build_safe_panic_stmt_exprs(m_expr, empty_fmt, Vec::new(), span)
             } else {
-                let mut targs = Vec::with_capacity(args.len());
-                for a in args {
-                    targs.push(self.check_expr(a, None));
-                }
                 let summary_expr = TypedExpr {
                     kind: TypedExprKind::StringLit(b"Assert violation".to_vec()),
                     ty: sty,

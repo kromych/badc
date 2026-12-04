@@ -401,6 +401,23 @@ impl Analyzer {
                 let rv = self.eval_typed_const_num_rec(rhs, temp_locals, depth + 1)?;
                 eval_typed_binop(&self.types, *op, lv, rv, u_ty)
             }
+            TypedExprKind::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                let cv = self.eval_typed_const_num_rec(cond, temp_locals, depth + 1)?;
+                let take_then = match cv {
+                    EvalNum::Signed(n) => n != 0,
+                    EvalNum::Unsigned(u) => u != 0,
+                    EvalNum::Float(f) => f != 0.0,
+                };
+                if take_then {
+                    self.eval_typed_const_num_rec(then_expr, temp_locals, depth + 1)
+                } else {
+                    self.eval_typed_const_num_rec(else_expr, temp_locals, depth + 1)
+                }
+            }
             TypedExprKind::BlockExpr { stmts, value } => {
                 let val = value.as_deref()?;
                 for st in stmts {
@@ -436,6 +453,7 @@ impl Analyzer {
                     Some(EvalNum::Unsigned(*u))
                 }
             }
+            ConstVal::Bool(b) => Some(EvalNum::Unsigned(u128::from(*b))),
             ConstVal::Float(f) => Some(EvalNum::Float(*f)),
             _ => None,
         }
@@ -951,6 +969,22 @@ impl Analyzer {
                     ),
                 );
             }
+            return;
+        }
+
+        // `(T[])arr` / `(String)arr`: non-constant array/vector cannot be cast directly to a slice.
+        if self.types.is_slice(to_u)
+            && (self.types.array_info(from_u).is_some() || self.types.vector_info(from_u).is_some())
+            && !self.is_runtime_const_typed_expr(inner, None)
+        {
+            self.err(
+                span,
+                format!(
+                    "To convert a '{}' array to a '{}', you first have to take its address.",
+                    self.types.type_name(inner.ty),
+                    self.types.type_name(to)
+                ),
+            );
             return;
         }
 

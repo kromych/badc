@@ -242,9 +242,51 @@ impl Analyzer {
             "abs" if args.len() == 1 => match self.eval_const_expr(&args[0])? {
                 ConstVal::Int(n) => return Some(ConstVal::Int(n.wrapping_abs())),
                 ConstVal::Uint(n) => return Some(ConstVal::Uint(n)),
-                ConstVal::Float(f) => return Some(ConstVal::Float(if f < 0.0 { -f } else { f })),
+                ConstVal::Float(f) => {
+                    return Some(ConstVal::Float(f64::from_bits(f.to_bits() & !(1u64 << 63))));
+                }
                 _ => return None,
             },
+            "ceil" | "floor" | "trunc" | "round" if args.len() == 1 => {
+                return match self.eval_const_expr(&args[0])? {
+                    ConstVal::Float(f) => Some(ConstVal::Float(ct_f64_round_op(name, f))),
+                    ConstVal::List(items) => {
+                        let out: Option<Vec<ConstVal>> = items
+                            .into_iter()
+                            .map(|it| match it {
+                                ConstVal::Float(f) => {
+                                    Some(ConstVal::Float(ct_f64_round_op(name, f)))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        out.map(ConstVal::List)
+                    }
+                    _ => None,
+                };
+            }
+            "copysign" if args.len() == 2 => {
+                let ConstVal::Float(mag) = self.eval_const_expr(&args[0])? else {
+                    return None;
+                };
+                let ConstVal::Float(sgn) = self.eval_const_expr(&args[1])? else {
+                    return None;
+                };
+                let bits = (mag.to_bits() & !(1u64 << 63)) | (sgn.to_bits() & (1u64 << 63));
+                return Some(ConstVal::Float(f64::from_bits(bits)));
+            }
+            "fma" if args.len() == 3 => {
+                let ConstVal::Float(a) = self.eval_const_expr(&args[0])? else {
+                    return None;
+                };
+                let ConstVal::Float(b) = self.eval_const_expr(&args[1])? else {
+                    return None;
+                };
+                let ConstVal::Float(c) = self.eval_const_expr(&args[2])? else {
+                    return None;
+                };
+                return Some(ConstVal::Float(a * b + c));
+            }
             _ => {}
         }
         None
@@ -286,6 +328,7 @@ impl Analyzer {
             args
         };
         // 1. Slice constants (`$$AUTHORS`, `$$AUTHOR_EMAILS`, `$$TEST_*`, `$$BENCHMARK_*`)
+        self.validate_builtin_call_rules(name, args, span);
         if matches!(
             name,
             "AUTHORS" | "AUTHOR_EMAILS" | "TEST_NAMES" | "BENCHMARK_NAMES"
@@ -2511,4 +2554,56 @@ fn ct_sprintf(fmt: &str, vals: &[ConstVal]) -> String {
         }
     }
     out
+}
+
+fn ct_f64_trunc(f: f64) -> f64 {
+    let bits = f.to_bits();
+    let sign = (bits >> 63) != 0;
+    let exp = ((bits >> 52) & 0x7FF) as i32 - 1023;
+    if exp >= 52 {
+        f
+    } else if exp < 0 {
+        if sign { -0.0 } else { 0.0 }
+    } else {
+        let mask = (1u64 << (52 - exp)) - 1;
+        f64::from_bits(bits & !mask)
+    }
+}
+
+fn ct_f64_round_op(op: &str, f: f64) -> f64 {
+    if f.is_nan() || !f.is_finite() {
+        return f;
+    }
+    let t = ct_f64_trunc(f);
+    match op {
+        "trunc" => t,
+        "ceil" => {
+            if f == t {
+                f
+            } else if f > 0.0 {
+                t + 1.0
+            } else if t == 0.0 {
+                -0.0
+            } else {
+                t
+            }
+        }
+        "floor" => {
+            if f == t {
+                f
+            } else if f < 0.0 {
+                t - 1.0
+            } else {
+                t
+            }
+        }
+        "round" => {
+            let sign = (f.to_bits() >> 63) != 0;
+            let a = f64::from_bits(f.to_bits() & !(1u64 << 63));
+            let ta = ct_f64_trunc(a);
+            let r = if a - ta >= 0.5 { ta + 1.0 } else { ta };
+            if sign { -r } else { r }
+        }
+        _ => f,
+    }
 }

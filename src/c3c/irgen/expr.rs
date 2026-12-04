@@ -438,7 +438,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                 }
             }
             TypedExprKind::Const(ConstVal::GlobalSlice { gid, len }) => {
-                let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                let ptr = if *gid == u32::MAX {
+                    self.b.imm(0)
+                } else {
+                    self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
+                };
                 let lv = self.b.imm(*len as i64);
                 self.b.store(dst, ptr, StoreKind::I64);
                 let laddr = self.b.binop_imm(BinOp::Add, dst, 8);
@@ -3503,7 +3507,11 @@ impl<'a, 'b> FuncIrGen<'a, 'b> {
                     let next = self.b.new_block();
                     self.b.branch_nonzero(cmp, hit, next);
                     self.b.switch_to(hit);
-                    let ptr = self.emit_global_addr(crate::c3c::hir::GlobalId(*gid));
+                    let ptr = if *gid == u32::MAX {
+                        self.b.imm(0)
+                    } else {
+                        self.emit_global_addr(crate::c3c::hir::GlobalId(*gid))
+                    };
                     let lv = self.b.imm(*len as i64);
                     self.b.store(dst, ptr, StoreKind::I64);
                     let laddr = self.b.binop_imm(BinOp::Add, dst, 8);

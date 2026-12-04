@@ -1633,8 +1633,8 @@ fn collect_expr_embeds(expr: &super::ast::Expr, out: &mut Vec<String>) {
         } => {
             collect_expr_embeds(callee, out);
             args.iter().for_each(|a| collect_expr_embeds(&a.value, out));
-            if let Some((_, stmts)) = trailing_body {
-                stmts.iter().for_each(|s| collect_stmt_embeds(s, out));
+            if let Some(tb) = trailing_body {
+                tb.stmts.iter().for_each(|s| collect_stmt_embeds(s, out));
             }
         }
         ExprKind::Index { base, index, .. } => {

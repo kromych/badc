@@ -3610,3 +3610,132 @@ fn adversarial_audit_high_fixes() {
     "#;
     assert_eq!(run_all(src), 100);
 }
+
+#[test]
+#[cfg(feature = "std")]
+fn wave_n3_flow_contract_and_ct_checks() {
+    for bad in [
+        // Discarded optional and @nodiscard return values
+        "faultdef E; fn int? f() => E~; fn void main() { f(); }",
+        "fn int f() @nodiscard => 1; fn void main() { f(); }",
+        // @param [in] write and @param [out] read
+        "<* @param [in] p *> fn void f(int* p) { *p = 1; }",
+        "<* @param [out] p *> fn int f(int* p) { return *p; }",
+        // @return? undeclared fault
+        "faultdef A, B; <* @return? A *> fn int? f() { return B~; }",
+        // @format arity mismatch
+        r#"fn void logf(String fmt, args...) @format(0) {} fn void main() { logf("%d %d", 1); }"#,
+        r#"fn void logf(String fmt, args...) @format(0) {} fn void main() { logf("%d", 1, 2); }"#,
+        // Macro lexical hygiene isolates caller locals
+        "macro int peek() { return secret; } fn int main() { int secret = 7; return peek(); }",
+        // Self-referential local initializer
+        "fn int main() { int x = x + 1; return x; }",
+        // Missing return & stack-escape return
+        "fn int f(bool c) { if (c) return 1; } fn int main() => f(true);",
+        "fn int* f() { int x = 5; return &x; } fn int main() => *f();",
+        // Inferred-return lambda coerced to void function pointer
+        "alias VoidFn = fn void(); fn void main() { VoidFn f = fn() => 0; f(); }",
+    ] {
+        assert!(
+            compile_source(bad).is_err(),
+            "expected Wave N3 compile error for: {bad}"
+        );
+    }
+
+    let src = r#"
+    module w3;
+
+    struct Pair2 { int a; int b; }
+
+    macro int sum_pair_opt(int base, fill = ...) {
+        return sum_pair_inner(base, fill: ...fill);
+    }
+    macro int sum_pair_inner(int base, fill = ...) {
+        $if $defined(fill):
+            return base + fill.a + fill.b;
+        $else
+            return base;
+        $endif
+    }
+
+    macro pick_wide(bool z) {
+        int128 m = int128::max;
+        if (z) return 0;
+        return m;
+    }
+    macro pick_byte(int mode, char c) {
+        switch (mode) {
+            case 1: return c;
+            default: $$unreachable();
+        }
+        return 0;
+    }
+
+    fn int*[] slice_deref_arr(int*[2]* arr) {
+        return (*arr)[..];
+    }
+
+    fn void run_void_cb(fn void() cb) {
+        cb();
+    }
+
+    int side_effect = 0;
+    fn int bump_side() {
+        side_effect += 7;
+        return side_effect;
+    }
+
+    fn int classify_u128(uint128 x) {
+        switch (x) {
+            case 0..uint128::max / 2: return 1;
+            case uint128::max / 2 + 1..uint128::max: return 2;
+        }
+        return 0;
+    }
+
+    fn int main() {
+        // 1. void*[] = void*[] slice copy preserves null & element pointers
+        int v = 42;
+        void*[2] src = { null, &v };
+        void*[2] dst;
+        dst[0:2] = src[..];
+        if (dst[0] != null || dst[1] != &v) return 1;
+
+        // 2. (*arr)[..] returns live caller array slice (not stack temp)
+        int a = 11;
+        int b = 22;
+        int*[2] backing = { &a, &b };
+        int*[] sl = slice_deref_arr(&backing);
+        if (sl.len != 2 || *sl[0] != 11 || *sl[1] != 22) return 2;
+
+        // 3. Untyped macro return unification (`0` + `int128`, switch `char` + fallback `0`)
+        int128 wide = pick_wide(false);
+        int128 wide_zero = pick_wide(true);
+        if (wide != int128::max || wide_zero != 0) return 3;
+        char ch = pick_byte(1, 'Z');
+        if (ch != 'Z') return 4;
+
+        // 4. uint128 full-width switch ranges
+        if (classify_u128(5) != 1 || classify_u128(uint128::max) != 2) return 5;
+
+        // 5. Bound `= ...` macro parameter forwards struct without field splatting
+        Pair2 p = { 10, 20 };
+        if (sum_pair_opt(5) != 5 || sum_pair_opt(5, p) != 35) return 6;
+
+        // 6. Compile-time float rounding builtins
+        $assert $$ceil(-123.1) == -123.0;
+        $assert $$ceil(0.1) == 1.0;
+        $assert $$floor(-0.1) == -1.0;
+        $assert $$trunc(-3.9) == -3.0;
+        $assert $$round(-2.5) == -3.0;
+
+        // 7. Explicit `fn void() => expr` short-body lambda
+        side_effect = 0;
+        run_void_cb(fn void() => bump_side());
+        if (side_effect != 7) return 7;
+
+        return 100;
+    }
+    "#;
+    assert_eq!(run_all(src), 100);
+}

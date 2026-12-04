@@ -3529,71 +3529,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         carry(&p.callee.extern_tls_refs, &p.callee_remap, &mut tls_refs);
     }
 
-    // Relocate each callee's own local slots into the caller frame region
-    // at its `region_base` (the emission shifts each slot by it; relocated
-    // parameter cells follow below the shifted locals); grow the frame and
-    // carry the callee's multi-cell (struct/union) slot records at their
-    // shifted ids, skipping the duplicates a shared region re-records per
-    // site. The array-holding and vector objects follow the same
-    // relocation. A callee's over-aligned region merges behind the
-    // caller's, at the caller's region size rounded up to the callee's
-    // alignment, so every member keeps its alignment; the merged region
-    // takes the larger alignment, which the caller's prologue realigns sp
-    // to. A shared per-callee record replays the same relocated slots at a
-    // later site; those entries already exist and grow nothing.
-    let mut merged_locals = original.locals;
-    let mut merged_multi_cell = core::mem::take(&mut original.multi_cell_slots);
-    let mut merged_array_slots = core::mem::take(&mut original.array_slots);
-    let mut merged_vector_objects = core::mem::take(&mut original.vector_objects);
-    let mut merged_over_aligned = core::mem::take(&mut original.over_aligned);
-    let mut merged_frame_align = original.frame_align;
-    let mut merged_region_bytes = original.realign_region_bytes;
-    let mut ssp = original.ssp;
-    let mut fenv_access = original.fenv_access;
-    for p in &plans {
-        let (callee, base) = (p.callee, p.region_base);
-        merged_locals = merged_locals.max(base + p.needed);
-        for &(slot, size) in &callee.multi_cell_slots {
-            let rec = (slot - base, size);
-            if !merged_multi_cell.contains(&rec) {
-                merged_multi_cell.push(rec);
-            }
-        }
-        for (from, to) in [
-            (&callee.array_slots, &mut merged_array_slots),
-            (&callee.vector_objects, &mut merged_vector_objects),
-        ] {
-            for &slot in from {
-                if !to.contains(&(slot - base)) {
-                    to.push(slot - base);
-                }
-            }
-        }
-        if !callee.over_aligned.is_empty() {
-            let align = callee.frame_align.max(16);
-            let base_off = (merged_region_bytes + align - 1) & !(align - 1);
-            let mut appended = false;
-            for m in &callee.over_aligned {
-                let rec = crate::c5::ir::RegionMember {
-                    slot: m.slot - base,
-                    off: base_off + m.off,
-                    ..*m
-                };
-                if !merged_over_aligned.iter().any(|o| o.slot == rec.slot) {
-                    merged_over_aligned.push(rec);
-                    appended = true;
-                }
-            }
-            if appended {
-                merged_frame_align = merged_frame_align.max(callee.frame_align);
-                merged_region_bytes = base_off + callee.realign_region_bytes;
-            }
-        }
-        ssp.merge(callee.ssp);
-        // A body translated with `FENV_ACCESS` on keeps its operations as
-        // they are wherever it is spliced.
-        fenv_access |= callee.fenv_access;
-    }
+    let frame = merge_frames(&mut original, &plans);
 
     // The caller's own rows -- switch tables and asm-goto edge lists alike
     // -- name block entries; each callee's rows follow, shifted into its
@@ -3623,7 +3559,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         name: original.name,
         ent_pc: original.ent_pc,
         end_pc: original.end_pc,
-        locals: merged_locals,
+        locals: frame.locals,
         // Neither side of an inline holds a `__try` region.
         seh_scopes: Vec::new(),
         block_seh: Vec::new(),
@@ -3631,7 +3567,7 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
         funclet_slots: Vec::new(),
         // The caller's frame now holds the callees' automatic objects, so it
         // inherits their stack-protector classification.
-        ssp,
+        ssp: frame.ssp,
         n_params: original.n_params,
         is_variadic: original.is_variadic,
         is_inline: original.is_inline,
@@ -3690,22 +3626,106 @@ fn splice_sites(caller: &mut FunctionSsa, sites: &[Site<'_>], whole_vector: u32,
             .collect(),
         jump_tables: merged_jump_tables,
         synthetic_base: original.synthetic_base,
-        multi_cell_slots: merged_multi_cell,
-        array_slots: merged_array_slots,
-        vector_objects: merged_vector_objects,
+        multi_cell_slots: frame.multi_cell_slots,
+        array_slots: frame.array_slots,
+        vector_objects: frame.vector_objects,
         // The callee's parameters are the call's arguments here.
         owned_params: original.owned_params,
-        over_aligned: merged_over_aligned,
-        frame_align: merged_frame_align,
-        realign_region_bytes: merged_region_bytes,
+        over_aligned: frame.over_aligned,
+        frame_align: frame.frame_align,
+        realign_region_bytes: frame.realign_region_bytes,
         // The candidate filter rejects returns-twice callees, so only the
         // caller's own flag can be set here.
         has_returns_twice_call: original.has_returns_twice_call,
         did_unroll: original.did_unroll,
         did_inline: original.did_inline,
         frees_rbp: original.frees_rbp,
-        fenv_access,
+        fenv_access: frame.fenv_access,
     };
+}
+
+/// The caller's frame records with the spliced callees' merged in.
+struct MergedFrame {
+    locals: i64,
+    multi_cell_slots: Vec<(i64, i64)>,
+    array_slots: Vec<i64>,
+    vector_objects: Vec<i64>,
+    over_aligned: Vec<crate::c5::ir::RegionMember>,
+    frame_align: i64,
+    realign_region_bytes: i64,
+    ssp: crate::c5::ir::SspFacts,
+    fenv_access: bool,
+}
+
+/// Relocate each callee's own local slots into the caller frame region
+/// at its `region_base` (the emission shifts each slot by it; relocated
+/// parameter cells follow below the shifted locals); grow the frame and
+/// carry the callee's multi-cell (struct/union) slot records at their
+/// shifted ids, skipping the duplicates a shared region re-records per
+/// site. The array-holding and vector objects follow the same
+/// relocation. A callee's over-aligned region merges behind the
+/// caller's, at the caller's region size rounded up to the callee's
+/// alignment, so every member keeps its alignment; the merged region
+/// takes the larger alignment, which the caller's prologue realigns sp
+/// to. A shared per-callee record replays the same relocated slots at a
+/// later site; those entries already exist and grow nothing.
+fn merge_frames(original: &mut FunctionSsa, plans: &[SitePlan<'_>]) -> MergedFrame {
+    let mut m = MergedFrame {
+        locals: original.locals,
+        multi_cell_slots: core::mem::take(&mut original.multi_cell_slots),
+        array_slots: core::mem::take(&mut original.array_slots),
+        vector_objects: core::mem::take(&mut original.vector_objects),
+        over_aligned: core::mem::take(&mut original.over_aligned),
+        frame_align: original.frame_align,
+        realign_region_bytes: original.realign_region_bytes,
+        ssp: original.ssp,
+        fenv_access: original.fenv_access,
+    };
+    for p in plans {
+        let (callee, base) = (p.callee, p.region_base);
+        m.locals = m.locals.max(base + p.needed);
+        for &(slot, size) in &callee.multi_cell_slots {
+            let rec = (slot - base, size);
+            if !m.multi_cell_slots.contains(&rec) {
+                m.multi_cell_slots.push(rec);
+            }
+        }
+        for (from, to) in [
+            (&callee.array_slots, &mut m.array_slots),
+            (&callee.vector_objects, &mut m.vector_objects),
+        ] {
+            for &slot in from {
+                if !to.contains(&(slot - base)) {
+                    to.push(slot - base);
+                }
+            }
+        }
+        if !callee.over_aligned.is_empty() {
+            let align = callee.frame_align.max(16);
+            let base_off = (m.realign_region_bytes + align - 1) & !(align - 1);
+            let mut appended = false;
+            for member in &callee.over_aligned {
+                let rec = crate::c5::ir::RegionMember {
+                    slot: member.slot - base,
+                    off: base_off + member.off,
+                    ..*member
+                };
+                if !m.over_aligned.iter().any(|o| o.slot == rec.slot) {
+                    m.over_aligned.push(rec);
+                    appended = true;
+                }
+            }
+            if appended {
+                m.frame_align = m.frame_align.max(callee.frame_align);
+                m.realign_region_bytes = base_off + callee.realign_region_bytes;
+            }
+        }
+        m.ssp.merge(callee.ssp);
+        // A body translated with `FENV_ACCESS` on keeps its operations as
+        // they are wherever it is spliced.
+        m.fenv_access |= callee.fenv_access;
+    }
+    m
 }
 
 /// Resolve a callee parameter read of `kind` -- a `ParamRef(idx, kind)`

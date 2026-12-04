@@ -20731,3 +20731,62 @@ fn macos_realpath_binds_darwin_extsn_symbol() {
         assert_eq!(bound, Some("_realpath$DARWIN_EXTSN"), "{header}");
     }
 }
+
+/// GCC's `crtbegin.o` supplies the hidden `__dso_handle` on ELF targets, the
+/// token glibc's `libc_nonshared.a` passes to `__cxa_atexit`; badc's runtime
+/// supplies it, in a member of its own, so a reference links.
+#[cfg(feature = "linker")]
+#[test]
+fn a_reference_to_dso_handle_links_on_linux() {
+    use crate::{CompileOptions, Compiler, NativeOptions, Target};
+    let src = "extern void *__dso_handle;\n\
+               int main(void) { return __dso_handle != &__dso_handle; }\n";
+    for target in [Target::LinuxX64, Target::LinuxAarch64] {
+        let program = Compiler::with_options(src.into(), target, CompileOptions::default())
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        super::link_executable_with_runtime(&program, target, NativeOptions::default())
+            .unwrap_or_else(|e| panic!("{target:?} link: {e}"));
+    }
+}
+
+/// The `__dso_handle` member defines that one hidden name on Linux, so
+/// pulling it adds nothing a C library archive also defines, and nothing
+/// on the other targets.
+#[test]
+fn the_dso_handle_member_defines_only_the_hidden_token() {
+    use crate::c5::program::SymVisibility;
+    use crate::c5::symbol::Linkage;
+    use crate::c5::token::Token;
+    use crate::{CompileOptions, Compiler, Target};
+    let (_, body) = crate::embedded_compiler_rt()
+        .iter()
+        .find(|&&(name, _)| name == "dso_handle.c")
+        .expect("dso_handle.c is a runtime member");
+    for target in [
+        Target::LinuxX64,
+        Target::LinuxAarch64,
+        Target::MacOSAarch64,
+        Target::WindowsX64,
+        Target::WindowsAarch64,
+    ] {
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options((*body).to_string(), target, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?}: {e}"));
+        let defined: alloc::vec::Vec<_> = (program.symbols.iter())
+            .filter(|s| {
+                (s.is_fun_entity() || s.class == Token::Glo as i64)
+                    && s.defined_here
+                    && s.linkage == Linkage::External
+            })
+            .collect();
+        if matches!(target, Target::LinuxX64 | Target::LinuxAarch64) {
+            assert_eq!(defined.len(), 1, "{target:?}");
+            assert_eq!(defined[0].link_name(), "__dso_handle");
+            assert_eq!(defined[0].visibility, Some(SymVisibility::Hidden));
+        } else {
+            assert!(defined.is_empty(), "{target:?}");
+        }
+    }
+}

@@ -1,5 +1,4 @@
 use super::*;
-use crate::c5::ir::CallOperands;
 
 /// Read-only per-function context threaded through the per-instruction
 /// lowering.
@@ -33,6 +32,152 @@ pub(super) struct FnCtx<'a> {
     /// Per value: a call after which nothing runs
     /// (`emit_common::calls_ending_paths`).
     pub(super) ends_path: &'a [bool],
+}
+
+/// The loads and stores of [`emit_inst`]: through a pointer, of a frame
+/// slot, and indexed.
+fn emit_memory_inst(
+    cx: &mut super::ssa::emit_common::EmitCtx,
+    inst: &Inst,
+    v: super::super::ir::ValueId,
+    dst: Place,
+    fcx: &FnCtx,
+    binary128_calls: &mut super::binary128::HelperCalls,
+) -> Emit {
+    let FnCtx {
+        func,
+        alloc,
+        frame,
+        scratch,
+        abi,
+        ..
+    } = *fcx;
+    let code = &mut *cx.code;
+    match inst {
+        Inst::Load {
+            addr,
+            disp,
+            kind,
+            align,
+            ..
+        } => {
+            let start = code.len();
+            emit_load(
+                code,
+                dst,
+                *addr,
+                *disp,
+                *kind,
+                alloc.is_f32(v),
+                alloc,
+                frame,
+                scratch,
+                narrow_bound(*align, abi),
+                binary128_calls,
+            )?;
+            note_in_page(cx, fcx, *addr, start)
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            align,
+            ..
+        } => {
+            let start = code.len();
+            emit_store(
+                code,
+                v,
+                dst,
+                *addr,
+                *disp,
+                *value,
+                *kind,
+                alloc,
+                frame,
+                scratch,
+                narrow_bound(*align, abi),
+                binary128_calls,
+            )?;
+            note_in_page(cx, fcx, *addr, start)
+        }
+        Inst::LoadLocal {
+            off, disp, kind, ..
+        } => emit_load_local(
+            code,
+            dst,
+            *off,
+            *disp,
+            *kind,
+            alloc.is_f32(v),
+            func,
+            frame,
+            scratch,
+            binary128_calls,
+        ),
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            ..
+        } => emit_store_local(
+            code,
+            v,
+            dst,
+            *off,
+            *disp,
+            *value,
+            *kind,
+            alloc,
+            func,
+            frame,
+            scratch,
+            binary128_calls,
+        ),
+        Inst::LoadIndexed {
+            base,
+            index,
+            index_ext,
+            scale,
+            kind,
+            ..
+        } => emit_load_indexed(
+            code,
+            dst,
+            *base,
+            (*index, *index_ext),
+            *scale,
+            *kind,
+            alloc.is_f32(v),
+            alloc,
+            frame,
+            scratch,
+        ),
+        Inst::StoreIndexed {
+            base,
+            index,
+            index_ext,
+            scale,
+            value,
+            kind,
+            ..
+        } => emit_store_indexed(
+            code,
+            v,
+            dst,
+            *base,
+            (*index, *index_ext),
+            *scale,
+            *value,
+            *kind,
+            alloc,
+            frame,
+            scratch,
+        ),
+        _ => fail("a memory access was expected"),
+    }
 }
 
 /// Emit one SSA instruction. An op with no lowering is an `Err`, so the
@@ -185,128 +330,12 @@ pub(super) fn emit_inst(
             store_spilled_int(code, frame, dst, rd);
             Ok(())
         }
-        Inst::Load {
-            addr,
-            disp,
-            kind,
-            align,
-            ..
-        } => {
-            let start = code.len();
-            emit_load(
-                code,
-                dst,
-                *addr,
-                *disp,
-                *kind,
-                alloc.is_f32(v),
-                alloc,
-                frame,
-                scratch,
-                narrow_bound(*align, abi),
-                binary128_calls,
-            )?;
-            note_in_page(cx, fcx, *addr, start)
-        }
-        Inst::Store {
-            addr,
-            disp,
-            value,
-            kind,
-            align,
-            ..
-        } => {
-            let start = code.len();
-            emit_store(
-                code,
-                v,
-                dst,
-                *addr,
-                *disp,
-                *value,
-                *kind,
-                alloc,
-                frame,
-                scratch,
-                narrow_bound(*align, abi),
-                binary128_calls,
-            )?;
-            note_in_page(cx, fcx, *addr, start)
-        }
-        Inst::LoadLocal {
-            off, disp, kind, ..
-        } => emit_load_local(
-            code,
-            dst,
-            *off,
-            *disp,
-            *kind,
-            alloc.is_f32(v),
-            func,
-            frame,
-            scratch,
-            binary128_calls,
-        ),
-        Inst::StoreLocal {
-            off,
-            disp,
-            value,
-            kind,
-            ..
-        } => emit_store_local(
-            code,
-            v,
-            dst,
-            *off,
-            *disp,
-            *value,
-            *kind,
-            alloc,
-            func,
-            frame,
-            scratch,
-            binary128_calls,
-        ),
-        Inst::LoadIndexed {
-            base,
-            index,
-            index_ext,
-            scale,
-            kind,
-            ..
-        } => emit_load_indexed(
-            code,
-            dst,
-            *base,
-            (*index, *index_ext),
-            *scale,
-            *kind,
-            alloc.is_f32(v),
-            alloc,
-            frame,
-            scratch,
-        ),
-        Inst::StoreIndexed {
-            base,
-            index,
-            index_ext,
-            scale,
-            value,
-            kind,
-            ..
-        } => emit_store_indexed(
-            code,
-            v,
-            dst,
-            *base,
-            (*index, *index_ext),
-            *scale,
-            *value,
-            *kind,
-            alloc,
-            frame,
-            scratch,
-        ),
+        Inst::Load { .. }
+        | Inst::Store { .. }
+        | Inst::LoadLocal { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::LoadIndexed { .. }
+        | Inst::StoreIndexed { .. } => emit_memory_inst(cx, inst, v, dst, fcx, binary128_calls),
         Inst::Binop { op, lhs, rhs } => {
             emit_binop(code, *op, v, dst, *lhs, *rhs, alloc, frame, scratch)
         }
@@ -338,105 +367,44 @@ pub(super) fn emit_inst(
         ),
         Inst::Call {
             target_pc, call, ..
-        } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                fixed_args,
-                fp_arg_mask,
-                fp_return,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } = &**call;
-            emit_call(
-                code,
-                dst,
-                fcx,
-                CallSite {
-                    args,
-                    fp_arg_mask,
-                    arg_widths: *arg_widths,
-                    arg_aggs,
-                    ret_agg: *ret_agg,
-                    ret_slot_off: *ret_slot_local,
-                    ends_path: fcx.ends_path[v as usize],
-                },
-                *target_pc,
-                *fixed_args,
-                fixups,
-                variadic_targets.contains(target_pc),
-                *fp_return,
-            )
-        }
+        } => emit_call(
+            code,
+            dst,
+            fcx,
+            CallSite::of(call, fcx.ends_path[v as usize]),
+            *target_pc,
+            call.fixed_args,
+            fixups,
+            variadic_targets.contains(target_pc),
+            call.fp_return,
+        ),
         Inst::CallExt {
             binding_idx, call, ..
-        } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                fp_arg_mask,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } = &**call;
-            emit_call_ext(
-                code,
-                dst,
-                v,
-                fcx,
-                CallSite {
-                    args,
-                    fp_arg_mask,
-                    arg_widths: *arg_widths,
-                    arg_aggs,
-                    ret_agg: *ret_agg,
-                    ret_slot_off: *ret_slot_local,
-                    ends_path: fcx.ends_path[v as usize],
-                },
-                *binding_idx,
-                cx.plt_call_fixups,
-            )
-        }
+        } => emit_call_ext(
+            code,
+            dst,
+            v,
+            fcx,
+            CallSite::of(call, fcx.ends_path[v as usize]),
+            *binding_idx,
+            cx.plt_call_fixups,
+        ),
         Inst::CallIndirect {
             target,
             callee_variadic,
             call,
             ..
-        } => {
-            let CallOperands {
-                arg_aggs,
-                arg_widths,
-                args,
-                fixed_args,
-                fp_arg_mask,
-                fp_return,
-                ret_agg,
-                ret_slot_local,
-                ..
-            } = &**call;
-            emit_call_indirect(
-                code,
-                dst,
-                fcx,
-                CallSite {
-                    args,
-                    fp_arg_mask,
-                    arg_widths: *arg_widths,
-                    arg_aggs,
-                    ret_agg: *ret_agg,
-                    ret_slot_off: *ret_slot_local,
-                    ends_path: fcx.ends_path[v as usize],
-                },
-                *target,
-                *callee_variadic,
-                *fixed_args,
-                *fp_return,
-                &mut *cx.user_extern_data_refs,
-            )
-        }
+        } => emit_call_indirect(
+            code,
+            dst,
+            fcx,
+            CallSite::of(call, fcx.ends_path[v as usize]),
+            *target,
+            *callee_variadic,
+            call.fixed_args,
+            call.fp_return,
+            &mut *cx.user_extern_data_refs,
+        ),
         Inst::Mcpy {
             dst: d,
             src: s,

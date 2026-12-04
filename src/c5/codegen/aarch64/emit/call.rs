@@ -456,6 +456,21 @@ pub(super) struct CallSite<'a> {
     pub(super) ends_path: bool,
 }
 
+impl<'a> CallSite<'a> {
+    /// The operands of `call`; `ends_path` when nothing runs after it.
+    pub(super) fn of(call: &'a crate::c5::ir::CallOperands, ends_path: bool) -> Self {
+        Self {
+            args: &call.args,
+            fp_arg_mask: &call.fp_arg_mask,
+            arg_widths: call.arg_widths,
+            arg_aggs: &call.arg_aggs,
+            ret_agg: call.ret_agg,
+            ret_slot_off: call.ret_slot_local,
+            ends_path,
+        }
+    }
+}
+
 impl CallSite<'_> {
     /// The placement of the arguments, the same for every call form: the
     /// leading [`super::named_args`] of them as named, the rest by the

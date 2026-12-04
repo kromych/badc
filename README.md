@@ -58,6 +58,10 @@ exercises.
 * _Language interpreters_: [Python](./demos/python/) 3.15 on all five
   targets, [Lua](./demos/lua/), [QuickJS](./demos/quickjs/),
   [Tcl](./demos/tcl/).
+* _Language frontends_: badc's [Modula-2](./demos/modula2/) frontend (ISO,
+  PIM, gm2), behind the opt-in feature `modula2`, runs gcc 14.2.0's gm2
+  testsuite and libraries and the Amsterdam Compiler Kit's Modula-2 library
+  and programs.
 * _Systems software_: [SQLite](./demos/sqlite3/), [curl](./demos/curl/),
   [QEMU](./demos/qemu/). QEMU is over a thousand units per target, linked by
   badc's own linker. The badc-built `qemu-system-aarch64` and
@@ -150,6 +154,9 @@ exit(0) cycle = 11152710
 * [`--interp` and `--jit`](./doc/interpreter.md): running C without writing
   an image, and the interpreter's pointer checks.
 * [Library and `no_std`](./doc/library-and-no-std.md): using badc from Rust.
+* [Modula-2 frontend](./src/m2/README.md): the opt-in ISO/IEC 10514-1 and
+  PIM Modula-2 front end (`--features modula2`), its bundled library, and
+  calls between Modula-2 and C.
 * [Testing](./doc/testing.md): the suites, fixtures, snapshots, fuzzing,
   benchmarks, and CI.
 * [Tools](./doc/tools.md): the helper programs under `tools/` and `scripts/`.

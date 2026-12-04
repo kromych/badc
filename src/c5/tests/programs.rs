@@ -9620,3 +9620,25 @@ fn a_read_of_zero_bytes_returns_at_once_under_the_interpreter() {
         .expect("run");
     assert_eq!(rc, 0);
 }
+
+/// The interpreter runs the Microsoft C runtime's `_write`, `_read` and
+/// `_fileno`, the names a Windows program calls `write`, `read` and `fileno`
+/// by.
+#[test]
+fn the_interpreter_runs_the_crt_write_read_and_fileno() {
+    use crate::{Compiler, Target};
+    let src = "#include <stdio.h>\n\
+               int _write(int fd, const void *buf, unsigned n);\n\
+               int _read(int fd, void *buf, unsigned n);\n\
+               int main(void) {\n\
+               \x20   char c;\n\
+               \x20   return _write(1, \"\", 0) + _read(0, &c, 0) + (_fileno(stdout) != 1);\n\
+               }\n";
+    for target in [Target::WindowsX64, Target::WindowsAarch64] {
+        let program = Compiler::with_options(src.to_string(), target, Default::default())
+            .compile()
+            .expect("compile");
+        let rc = super::Vm::new(program).run().expect("run");
+        assert_eq!(rc, 0, "{target:?}");
+    }
+}

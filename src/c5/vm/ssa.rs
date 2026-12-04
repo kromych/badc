@@ -3281,7 +3281,9 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "memset"
                 | "memcmp"
                 | "write"
+                | "_write"
                 | "read"
+                | "_read"
                 | "pread"
                 | "pwrite"
                 | "lseek"
@@ -3303,6 +3305,7 @@ pub(super) fn interp_supplies(name: &str) -> bool {
                 | "fwrite"
                 | "fflush"
                 | "fileno"
+                | "_fileno"
                 | "putchar"
                 | "open"
                 | "getenv"
@@ -3520,10 +3523,11 @@ fn dispatch_callext<H: Host>(
             }
             Ok(0)
         }
-        // `ssize_t write(int fd, const void *buf, size_t count)`.
+        // `ssize_t write(int fd, const void *buf, size_t count)`, and the
+        // Microsoft C runtime's `int _write(int, const void *, unsigned)`.
         // Routes through `host.write`; fd 1 / 2 land on stdout /
         // stderr by convention.
-        "write" => {
+        "write" | "_write" => {
             if args.len() < 3 {
                 return Err(C5Error::Runtime("vm_ssa: write expects 3 args".to_string()));
             }
@@ -3544,8 +3548,8 @@ fn dispatch_callext<H: Host>(
             let owned: alloc::vec::Vec<u8> = slice.to_vec();
             Ok(host.write(fd, &owned))
         }
-        // `ssize_t read(int fd, void *buf, size_t count)`.
-        "read" => {
+        // `ssize_t read(int fd, void *buf, size_t count)`, and `_read`.
+        "read" | "_read" => {
             if args.len() < 3 {
                 return Err(C5Error::Runtime("vm_ssa: read expects 3 args".to_string()));
             }
@@ -3742,7 +3746,7 @@ fn dispatch_callext<H: Host>(
             Ok(if size == 0 { 0 } else { n as i64 })
         }
         "fflush" => Ok(0),
-        "fileno" => stream_fd(name, args, 0, mem),
+        "fileno" | "_fileno" => stream_fd(name, args, 0, mem),
         // `int putchar(int c)` -- write one byte to stdout, returns
         // the byte (or EOF on error; we return the byte unconditionally).
         "putchar" => {
@@ -7237,7 +7241,9 @@ mod tests {
             "memset",
             "memcmp",
             "write",
+            "_write",
             "read",
+            "_read",
             "pread",
             "pwrite",
             "lseek",
@@ -7259,6 +7265,7 @@ mod tests {
             "fwrite",
             "fflush",
             "fileno",
+            "_fileno",
             "putchar",
             "open",
             "getenv",

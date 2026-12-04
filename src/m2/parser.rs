@@ -922,6 +922,7 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         let mut is_variadic = false;
         let mut return_type = None;
+        let mut optional_return = false;
 
         if self.eat(TokenKind::LParen).is_some() {
             if !self.at(TokenKind::RParen) {
@@ -959,9 +960,10 @@ impl<'a> Parser<'a> {
             }
             end = self.expect(TokenKind::RParen)?.span;
             if self.eat(TokenKind::Colon).is_some() {
-                let ret = self.parse_qual_ident()?;
-                end = ret.span;
+                let (ret, optional, ret_end) = self.parse_formal_return()?;
+                end = ret_end;
                 return_type = Some(ret);
+                optional_return = optional;
             }
         }
         if let Some(attr_end) = self.eat_lang_tag() {
@@ -973,8 +975,23 @@ impl<'a> Parser<'a> {
             params,
             is_variadic,
             return_type,
+            optional_return,
             span: start.merge(end),
         })
+    }
+
+    /// The result type after `:`, and whether it is written `[T]`: under
+    /// GNU Modula-2's extensions an optional result, which a call may
+    /// discard.
+    fn parse_formal_return(&mut self) -> Result<(QualIdent, bool, Span), ()> {
+        if self.options.dialect.gm2() && self.eat(TokenKind::LBracket).is_some() {
+            let ret = self.parse_qual_ident()?;
+            let end = self.expect(TokenKind::RBracket)?.span;
+            return Ok((ret, true, end));
+        }
+        let ret = self.parse_qual_ident()?;
+        let end = ret.span;
+        Ok((ret, false, end))
     }
 
     fn parse_fp_section(&mut self) -> Result<ParamSection, ()> {
@@ -1195,6 +1212,7 @@ impl<'a> Parser<'a> {
         let mut end = start;
         let mut params = Vec::new();
         let mut return_type = None;
+        let mut optional_return = false;
 
         if self.eat(TokenKind::LParen).is_some() {
             if !self.at(TokenKind::RParen) {
@@ -1255,9 +1273,10 @@ impl<'a> Parser<'a> {
             }
             end = self.expect(TokenKind::RParen)?.span;
             if self.eat(TokenKind::Colon).is_some() {
-                let ret = self.parse_qual_ident()?;
-                end = ret.span;
+                let (ret, optional, ret_end) = self.parse_formal_return()?;
+                end = ret_end;
                 return_type = Some(ret);
+                optional_return = optional;
             }
         }
         if let Some(attr_end) = self.eat_lang_tag() {
@@ -1268,6 +1287,7 @@ impl<'a> Parser<'a> {
             kind: TypeKind::Procedure {
                 params,
                 return_type,
+                optional_return,
             },
             span: start.merge(end),
         }))

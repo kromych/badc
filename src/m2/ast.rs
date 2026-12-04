@@ -240,6 +240,8 @@ pub struct ProcHeading {
     pub params: Vec<ParamSection>,
     pub is_variadic: bool,
     pub return_type: Option<QualIdent>,
+    /// A result written `: [T]`, which a call may discard (GNU Modula-2).
+    pub optional_return: bool,
     pub span: Span,
 }
 
@@ -300,6 +302,7 @@ pub enum TypeKind {
     Procedure {
         params: Vec<ProcTypeParam>,
         return_type: Option<QualIdent>,
+        optional_return: bool,
     },
 }
 

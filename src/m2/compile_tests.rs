@@ -6,7 +6,18 @@ use super::*;
 
 fn run_all_backends(source: &str, expected: i32) {
     let prog = compile(source).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, expected);
+}
 
+/// [`run_all_backends`] for a program in `dialect`.
+fn run_all_backends_in(dialect: Dialect, source: &str, expected: i32) {
+    let opts = CompileOptions::default().with_dialect(dialect);
+    let prog =
+        compile_with_options(source, opts).unwrap_or_else(|e| panic!("compile failed: {e:?}"));
+    run_program(prog, expected);
+}
+
+fn run_program(prog: Program, expected: i32) {
     let vm_res = Vm::new(prog.clone())
         .run()
         .unwrap_or_else(|e| panic!("VM failed: {e}"));
@@ -4617,4 +4628,48 @@ END BaseLibs.
     );
     run_all_backends(&src, 100);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// GNU Modula-2's `: [T]` marks a result a call may discard: the procedure
+/// runs as a statement, through a procedure variable of such a type too,
+/// and its type stays compatible with the type written `: T`.
+#[test]
+fn exec_gm2_optional_result_is_discarded_by_a_statement_call() {
+    let src = r#"
+MODULE OptionalResult;
+TYPE
+  Get = PROCEDURE (INTEGER): [INTEGER];
+  Plain = PROCEDURE (INTEGER): INTEGER;
+VAR
+  calls, r: INTEGER;
+  g: Get;
+  p: Plain;
+
+PROCEDURE Bump (n: INTEGER): [INTEGER];
+BEGIN
+  INC(calls, n);
+  RETURN calls
+END Bump;
+
+BEGIN
+  calls := 0;
+  Bump(1);
+  r := Bump(2);
+  g := Bump;
+  g(4);
+  p := Bump;
+  r := r + p(5);
+  HALT(r + calls)
+END OptionalResult.
+"#;
+    run_all_backends_in(Dialect::Gm2Pim, src, 27);
+    run_all_backends_in(Dialect::Gm2Iso, src, 27);
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        assert!(compile_with_options(src, opts).is_err(), "{dialect:?}");
+    }
+    let discarded = "MODULE D; PROCEDURE F(): INTEGER; BEGIN RETURN 1 END F; \
+                     BEGIN F() END D.";
+    let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
+    assert!(compile_with_options(discarded, opts).is_err());
 }

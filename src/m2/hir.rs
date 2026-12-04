@@ -88,6 +88,8 @@ pub struct TypedProc {
     pub name: String,
     pub params: Vec<ParamVar>,
     pub return_type: Option<M2TypeId>,
+    /// The result is written `: [T]`; see `ProcSig::optional_result`.
+    pub optional_result: bool,
     pub locals: Vec<LocalVar>,
     pub body: Vec<TypedStmt>,
     pub except_body: Option<Vec<TypedStmt>>,

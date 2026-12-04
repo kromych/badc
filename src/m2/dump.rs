@@ -261,7 +261,17 @@ impl<'a> Dumper<'a> {
         self.out.push(')');
         if let Some(ret) = &h.return_type {
             self.out.push_str(" -> ");
-            self.dump_qual_ident(ret);
+            self.dump_return(ret, h.optional_return);
+        }
+    }
+
+    fn dump_return(&mut self, ret: &QualIdent, optional: bool) {
+        if optional {
+            self.out.push('[');
+        }
+        self.dump_qual_ident(ret);
+        if optional {
+            self.out.push(']');
         }
     }
 
@@ -335,6 +345,7 @@ impl<'a> Dumper<'a> {
             TypeKind::Procedure {
                 params,
                 return_type,
+                optional_return,
             } => {
                 self.out.push_str("(proc-type (");
                 for (i, p) in params.iter().enumerate() {
@@ -349,7 +360,7 @@ impl<'a> Dumper<'a> {
                 self.out.push(')');
                 if let Some(ret) = return_type {
                     self.out.push_str(" -> ");
-                    self.dump_qual_ident(ret);
+                    self.dump_return(ret, *optional_return);
                 }
                 self.out.push(')');
             }

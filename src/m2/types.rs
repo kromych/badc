@@ -69,6 +69,9 @@ pub struct ParamSig {
 pub struct ProcSig {
     pub params: Vec<ParamSig>,
     pub return_type: Option<M2TypeId>,
+    /// The result may be discarded by calling the procedure as a statement
+    /// (GNU Modula-2's `: [T]`); it does not enter type compatibility.
+    pub optional_result: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -294,6 +297,7 @@ impl TypeTable {
             M2TypeKind::Procedure(ProcSig {
                 params: Vec::new(),
                 return_type: None,
+                optional_result: false,
             }),
             8,
             8,

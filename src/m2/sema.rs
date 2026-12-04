@@ -1060,6 +1060,7 @@ impl Sema {
                 is_main: true,
                 module_priority: self.current_module_priority,
                 span: block.span,
+                optional_result: false,
             });
             self.proc_stack.push(ProcCtx {
                 id: main_id,
@@ -1128,6 +1129,7 @@ impl Sema {
             is_main: false,
             module_priority: self.current_module_priority,
             span,
+            optional_result: false,
         });
         self.proc_stack.push(ProcCtx {
             id: pid,
@@ -1404,6 +1406,7 @@ impl Sema {
             TypeKind::Procedure {
                 params,
                 return_type,
+                ..
             } => {
                 params
                     .iter()
@@ -1920,6 +1923,7 @@ impl Sema {
                             })
                             .collect(),
                         return_type: prev.return_type,
+                        optional_result: prev.optional_result,
                     },
                 )
             };
@@ -1946,6 +1950,7 @@ impl Sema {
                 } else {
                     self.procs[pid.index()].params = params;
                     self.procs[pid.index()].return_type = sig.return_type;
+                    self.procs[pid.index()].optional_result |= sig.optional_result;
                     self.procs[pid.index()].defined = true;
                     self.procs[pid.index()].module_priority = self.current_module_priority;
                 }
@@ -1993,6 +1998,7 @@ impl Sema {
             is_main: false,
             module_priority: self.current_module_priority,
             span: pd.heading.span,
+            optional_result: sig.optional_result,
         });
         self.define(
             pd.heading.name.name.clone(),
@@ -2030,6 +2036,7 @@ impl Sema {
         ProcSig {
             params,
             return_type,
+            optional_result: h.optional_return,
         }
     }
 
@@ -2421,6 +2428,7 @@ impl Sema {
             TypeKind::Procedure {
                 params,
                 return_type,
+                optional_return,
             } => {
                 let mut sig_params = Vec::new();
                 for p in params {
@@ -2436,6 +2444,7 @@ impl Sema {
                     M2TypeKind::Procedure(ProcSig {
                         params: sig_params,
                         return_type: ret,
+                        optional_result: *optional_return,
                     }),
                     8,
                     8,
@@ -4574,7 +4583,7 @@ impl Sema {
         }
         let (call_target, sig) = self.resolve_callee(unit, callee)?;
         let is_c_foreign = matches!(call_target, Callee::Foreign { c_abi: true, .. });
-        if sig.return_type.is_some() && !discard_result && !is_c_foreign {
+        if sig.return_type.is_some() && !discard_result && !is_c_foreign && !sig.optional_result {
             self.error(
                 ErrorKind::Type,
                 span,
@@ -5324,38 +5333,47 @@ impl Sema {
             ExternPrim::Malloc => ProcSig {
                 params: alloc::vec![vp(self.types.ty_longcard)],
                 return_type: Some(self.types.ty_address),
+                optional_result: false,
             },
             ExternPrim::Free => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::PutChar | ExternPrim::Exit => ProcSig {
                 params: alloc::vec![vp(self.types.ty_integer)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::GetChar => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::Fflush => ProcSig {
                 params: Vec::new(),
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::FOpen => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address), vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_address),
+                optional_result: false,
             },
             ExternPrim::FClose => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::FGetC => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::FPutC => ProcSig {
                 params: alloc::vec![vp(self.types.ty_integer), vp(self.types.ty_address)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::FRead | ExternPrim::FWrite => ProcSig {
                 params: alloc::vec![
@@ -5365,6 +5383,7 @@ impl Sema {
                     vp(self.types.ty_address),
                 ],
                 return_type: Some(self.types.ty_longcard),
+                optional_result: false,
             },
             ExternPrim::FSeek => ProcSig {
                 params: alloc::vec![
@@ -5373,22 +5392,27 @@ impl Sema {
                     vp(self.types.ty_integer),
                 ],
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::FTell => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_longint),
+                optional_result: false,
             },
             ExternPrim::FflushStream => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::Sqrt => ProcSig {
                 params: alloc::vec![vp(self.types.ty_longreal)],
                 return_type: Some(self.types.ty_longreal),
+                optional_result: false,
             },
             ExternPrim::SqrtF32 => ProcSig {
                 params: alloc::vec![vp(self.types.ty_real)],
                 return_type: Some(self.types.ty_real),
+                optional_result: false,
             },
             ExternPrim::ExcAllocSource
             | ExternPrim::ExcCurrentNumber
@@ -5396,10 +5420,12 @@ impl Sema {
             | ExternPrim::ArgCount => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_cardinal),
+                optional_result: false,
             },
             ExternPrim::ExcIsHandling => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_boolean),
+                optional_result: false,
             },
             ExternPrim::ExcRaise => ProcSig {
                 params: alloc::vec![
@@ -5409,10 +5435,12 @@ impl Sema {
                     vp(self.types.ty_cardinal),
                 ],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::ExcGetMessage => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address), vp(self.types.ty_cardinal)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::ArgGet => ProcSig {
                 params: alloc::vec![
@@ -5421,6 +5449,7 @@ impl Sema {
                     vp(self.types.ty_cardinal),
                 ],
                 return_type: Some(self.types.ty_cardinal),
+                optional_result: false,
             },
             ExternPrim::CoroInit => ProcSig {
                 params: alloc::vec![
@@ -5430,34 +5459,42 @@ impl Sema {
                     vp(self.types.ty_longcard),
                 ],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::CoroSwitch => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address), vp(self.types.ty_address)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::ProtGet => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::ProtSet => ProcSig {
                 params: alloc::vec![vp(self.types.ty_integer)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::M2Trap => ProcSig {
                 params: alloc::vec![vp(self.types.ty_cardinal)],
                 return_type: None,
+                optional_result: false,
             },
             ExternPrim::Time => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_longint),
+                optional_result: false,
             },
             ExternPrim::TermIsTerminating | ExternPrim::TermHasHalted => ProcSig {
                 params: Vec::new(),
                 return_type: Some(self.types.ty_boolean),
+                optional_result: false,
             },
             ExternPrim::StrLen => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_cardinal),
+                optional_result: false,
             },
             ExternPrim::WriteFd => ProcSig {
                 params: alloc::vec![
@@ -5466,10 +5503,12 @@ impl Sema {
                     vp(self.types.ty_longcard)
                 ],
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
             ExternPrim::FileNo => ProcSig {
                 params: alloc::vec![vp(self.types.ty_address)],
                 return_type: Some(self.types.ty_integer),
+                optional_result: false,
             },
         }
     }
@@ -5506,6 +5545,7 @@ impl Sema {
                         })
                         .collect(),
                     return_type: p.return_type,
+                    optional_result: p.optional_result,
                 };
                 let target_depth = p.depth;
                 let static_link = if target_depth == 0 {
@@ -6786,6 +6826,7 @@ impl Sema {
                                             })
                                             .collect(),
                                         return_type: p.return_type,
+                                        optional_result: false,
                                     },
                                 )
                             };

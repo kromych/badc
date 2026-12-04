@@ -447,6 +447,7 @@ impl<'a> ModuleIrGen<'a> {
                     },
                 ],
                 return_type: Some(self.typed.types.ty_integer),
+                optional_result: false,
             };
             build_sig_abi(&self.typed.types, &sig, false)
         } else {
@@ -4774,6 +4775,7 @@ impl<'m, 'a, 'b> FuncIrGen<'m, 'a, 'b> {
                     _ => ProcSig {
                         params: Vec::new(),
                         return_type: None,
+                        optional_result: false,
                     },
                 };
                 let abi = build_sig_abi(&self.module.typed.types, &sig, false);
@@ -4951,6 +4953,7 @@ fn build_proc_abi(types: &TypeTable, proc: &TypedProc) -> AbiSig {
             })
             .collect(),
         return_type: proc.return_type,
+        optional_result: false,
     };
     build_sig_abi(types, &sig, proc.needs_static_link)
 }

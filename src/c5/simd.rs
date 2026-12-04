@@ -1985,6 +1985,287 @@ pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) ->
                 set_lane(&mut o, w, i, if gt { mask(w) } else { 0 });
             }
         }
+        Sem::Shl(..)
+        | Sem::Shr(..)
+        | Sem::Sar(..)
+        | Sem::ShlVar(..)
+        | Sem::ShrVar(..)
+        | Sem::SarVar(..) => return eval_shift(sem, a, b, count),
+        Sem::InsertPs
+        | Sem::MinPos
+        | Sem::MpSad
+        | Sem::PermilVar(..)
+        | Sem::ShlBytes
+        | Sem::ShrBytes
+        | Sem::PackSigned(..)
+        | Sem::PackUnsigned(..)
+        | Sem::UnpackLo(..)
+        | Sem::UnpackHi(..)
+        | Sem::ShufD
+        | Sem::ShufHi
+        | Sem::ShufLo
+        | Sem::ShufB => return eval_shuffle(sem, a, b, imm, count),
+        Sem::Abs(w) => {
+            for i in 0..16 / w as usize {
+                set_lane(&mut o, w, i, slane(a, w, i).unsigned_abs() & mask(w));
+            }
+        }
+        Sem::Sign(w) => {
+            for i in 0..16 / w as usize {
+                let x = match slane(b, w, i).signum() {
+                    -1 => slane(a, w, i).wrapping_neg(),
+                    0 => 0,
+                    _ => slane(a, w, i),
+                };
+                set_lane(&mut o, w, i, x as u64 & mask(w));
+            }
+        }
+        Sem::HAdd(w, sat) | Sem::HSub(w, sat) => {
+            let bits = 8 * w as u32;
+            let pairs = 8 / w as usize;
+            for i in 0..2 * pairs {
+                let src = if i < pairs { a } else { b };
+                let k = 2 * (i % pairs);
+                let (x, y) = (
+                    i128::from(slane(src, w, k)),
+                    i128::from(slane(src, w, k + 1)),
+                );
+                let mut r = if matches!(sem, Sem::HAdd(..)) {
+                    x + y
+                } else {
+                    x - y
+                };
+                if sat {
+                    r = r.clamp(-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+                }
+                set_lane(&mut o, w, i, r as u64 & mask(w));
+            }
+        }
+        Sem::PairMax(w, signed) | Sem::PairMin(w, signed) => {
+            let pairs = 8 / w as usize;
+            for i in 0..2 * pairs {
+                let src = if i < pairs { a } else { b };
+                let k = 2 * (i % pairs);
+                let less = if signed {
+                    slane(src, w, k) < slane(src, w, k + 1)
+                } else {
+                    lane(src, w, k) < lane(src, w, k + 1)
+                };
+                let first = less == matches!(sem, Sem::PairMin(..));
+                set_lane(&mut o, w, i, lane(src, w, if first { k } else { k + 1 }));
+            }
+        }
+        Sem::Neg(w) | Sem::NegSat(w) | Sem::AbsSat(w) => {
+            let bits = 8 * w as u32;
+            let (lo, hi) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+            for i in 0..16 / w as usize {
+                let x = i128::from(slane(a, w, i));
+                let r = match sem {
+                    Sem::Neg(_) => -x,
+                    Sem::NegSat(_) => (-x).clamp(lo, hi),
+                    _ => x.abs().clamp(lo, hi),
+                };
+                set_lane(&mut o, w, i, r as u64 & mask(w));
+            }
+        }
+        Sem::Clz(w) | Sem::Cls(w) => {
+            let bits = 8 * u32::from(w);
+            for i in 0..16 / w as usize {
+                let x = lane(a, w, i) << (64 - bits);
+                let n = match sem {
+                    Sem::Clz(_) => x.leading_zeros().min(bits),
+                    // The bits after the sign that equal it: bit `k` of
+                    // `x ^ x << 1` compares bits `k` and `k - 1`, and the
+                    // set bit past the lane stops the count at its end.
+                    _ => ((x ^ (x << 1)) | (1u64 << (64 - bits))).leading_zeros(),
+                };
+                set_lane(&mut o, w, i, u64::from(n));
+            }
+        }
+        Sem::PopCnt(w) => {
+            for i in 0..16 / w as usize {
+                set_lane(&mut o, w, i, u64::from(lane(a, w, i).count_ones()));
+            }
+        }
+        // A 64-bit polynomial product fills the 128-bit result.
+        Sem::Long(..)
+        | Sem::Wide(..)
+        | Sem::ShlReg(..)
+        | Sem::Across(..)
+        | Sem::PairAddLong(..)
+        | Sem::ShrRound(..)
+        | Sem::ShlSat(..)
+        | Sem::ShlSatU(..)
+        | Sem::PairAddLongAcc(..)
+        | Sem::ShrNarrow(..)
+        | Sem::Tbl(..)
+        | Sem::ShrAcc(..)
+        | Sem::ShiftInsert(..)
+        | Sem::DupLane(..)
+        | Sem::Ext(..)
+        | Sem::Perm(..)
+        | Sem::Rev(..)
+        | Sem::Narrow(..) => return eval_lane_shape(sem, a, b, imm, count),
+        Sem::FAbs(w) | Sem::FNeg(w) => {
+            let sign = 1u64 << (8 * u32::from(w) - 1);
+            for i in 0..16 / w as usize {
+                let x = lane(a, w, i);
+                let r = if matches!(sem, Sem::FAbs(_)) {
+                    x & !sign
+                } else {
+                    x ^ sign
+                };
+                set_lane(&mut o, w, i, r);
+            }
+        }
+        Sem::Not => {
+            for i in 0..16 {
+                o[i] = !a[i];
+            }
+        }
+        Sem::MulHrs => {
+            for i in 0..8 {
+                let p = slane(a, 2, i) * slane(b, 2, i);
+                set_lane(&mut o, 2, i, (((p >> 14) + 1) >> 1) as u64 & mask(2));
+            }
+        }
+        Sem::AlignR => {
+            let n = imm as usize;
+            for (i, byte) in o.iter_mut().enumerate() {
+                *byte = match i + n {
+                    k if k < 16 => b[k],
+                    k if k < 32 => a[k - 16],
+                    _ => 0,
+                };
+            }
+        }
+        Sem::ShufPd => {
+            set_lane(&mut o, 8, 0, lane(a, 8, (imm & 1) as usize));
+            set_lane(&mut o, 8, 1, lane(b, 8, ((imm >> 1) & 1) as usize));
+        }
+        Sem::ClMul
+        | Sem::AesEnc
+        | Sem::AesEncLast
+        | Sem::AesDec
+        | Sem::AesDecLast
+        | Sem::AesImc
+        | Sem::AesRound(..)
+        | Sem::AesMix
+        | Sem::Sha512Su0
+        | Sem::Sha1Su1
+        | Sem::Sha256Su0
+        | Sem::Rax1
+        | Sem::Xar
+        | Sem::AesKeygen => return eval_crypto(sem, a, b, imm),
+        Sem::MulEven(signed) => {
+            for i in 0..2 {
+                let x = if signed {
+                    (slane(a, 4, 2 * i) * slane(b, 4, 2 * i)) as u64
+                } else {
+                    lane(a, 4, 2 * i) * lane(b, 4, 2 * i)
+                };
+                set_lane(&mut o, 8, i, x);
+            }
+        }
+        Sem::Extend(from, to, signed, high) => {
+            let base = if high { 8 / from as usize } else { 0 };
+            for i in 0..16 / to as usize {
+                let x = if signed {
+                    slane(a, from, base + i) as u64
+                } else {
+                    lane(a, from, base + i)
+                };
+                set_lane(&mut o, to, i, x << count.min(63) & mask(to));
+            }
+        }
+        Sem::Blend(w) => {
+            for i in 0..16 / w as usize {
+                let src = if imm >> i & 1 != 0 { b } else { a };
+                set_lane(&mut o, w, i, lane(src, w, i));
+            }
+        }
+        Sem::Move | Sem::Rand => o = *a,
+        Sem::SatDoublingMulHigh(w, round) => {
+            let bits = 8 * u32::from(w);
+            let max = (1i128 << (bits - 1)) - 1;
+            for i in 0..16 / w as usize {
+                let p = 2 * i128::from(slane(a, w, i)) * i128::from(slane(b, w, i));
+                let r = (p + if round { 1 << (bits - 1) } else { 0 }) >> bits;
+                set_lane(&mut o, w, i, r.clamp(-max - 1, max) as u64 & mask(w));
+            }
+        }
+        Sem::NarrowHigh(w, sub, round) => {
+            let half = 4 * u32::from(w);
+            for i in 0..16 / w as usize {
+                let (x, y) = (lane(a, w, i), lane(b, w, i));
+                let s = if sub {
+                    x.wrapping_sub(y)
+                } else {
+                    x.wrapping_add(y)
+                };
+                let s = s.wrapping_add(if round { 1 << (half - 1) } else { 0 }) & mask(w);
+                set_lane(&mut o, w / 2, i, s >> half);
+            }
+        }
+        Sem::SatAccMixed(w, signed_acc) => {
+            let bits = 8 * u32::from(w);
+            for i in 0..16 / w as usize {
+                let (x, y) = match signed_acc {
+                    true => (i128::from(slane(a, w, i)), i128::from(lane(b, w, i))),
+                    false => (i128::from(lane(a, w, i)), i128::from(slane(b, w, i))),
+                };
+                let (low, high) = match signed_acc {
+                    true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+                    false => (0, (1i128 << bits) - 1),
+                };
+                set_lane(&mut o, w, i, (x + y).clamp(low, high) as u64 & mask(w));
+            }
+        }
+        Sem::BitReverse => {
+            for i in 0..16 {
+                o[i] = a[i].reverse_bits();
+            }
+        }
+        Sem::FractionEstimate(w, sqrt) => {
+            for i in 0..16 / usize::from(w) {
+                let x = lane(a, w, i);
+                let r = match (x >> (31 - u32::from(sqrt)), sqrt) {
+                    (0, _) => 0xFFFF_FFFF,
+                    (_, false) => u64::from(recip_estimate(x >> 23)) << 23,
+                    (_, true) => u64::from(rsqrt_estimate(x >> 23)) << 23,
+                };
+                set_lane(&mut o, w, i, r);
+            }
+        }
+        // `eval_float` computes these in a floating-point environment,
+        // `eval_acc` the accumulating forms, and `eval_wide` the
+        // permutations across a 32-byte vector.
+        Sem::Float(..) | Sem::FloatCmp(..) | Sem::Convert(_) | Sem::ToInt(..) => {}
+        Sem::MulAcc(_) | Sem::MulSub(_) | Sem::AbsDiffAcc(..) | Sem::BitSelect | Sem::Tbx(_) => {}
+        Sem::BlendVar(_) | Sem::RoundImm(..) | Sem::DotFloat(_) => {}
+        Sem::Eor3 | Sem::Bcax | Sem::Sha256Hash(_) | Sem::Sha256Su1 => {}
+        Sem::Sha1Hash(_) | Sem::Sha1Su0 | Sem::Sha512Hash(_) | Sem::Sha512Su1 => {}
+        Sem::FloatRel(..) | Sem::FloatFma(..) | Sem::LongAcc(..) => {}
+        Sem::Estimate(..) | Sem::Step(..) | Sem::FloatPair(..) | Sem::FloatAcross(..) => {}
+        Sem::RoundInt(..) | Sem::RoundIntN(..) | Sem::SatRoundingDoublingMulAcc(..) => {}
+        Sem::ByElement(..) | Sem::Dot(..) | Sem::MatMul(..) | Sem::FloatAbsRel(..) => {}
+        Sem::RecipExponent(_) => {}
+        Sem::Perm4x64
+        | Sem::PermVar32
+        | Sem::Perm2x128
+        | Sem::ShufLanes128
+        | Sem::DotBytes(_)
+        | Sem::DotWords(_)
+        | Sem::TernLog
+        | Sem::CmpPred(..) => {}
+    }
+    o
+}
+
+/// The shifts of [`eval`]: by an immediate or `count`, and by a vector of counts.
+fn eval_shift(sem: Sem, a: &[u8; 16], b: &[u8; 16], count: u64) -> [u8; 16] {
+    let mut o = [0u8; 16];
+    match sem {
         Sem::Shl(w) => {
             for i in 0..16 / w as usize {
                 let x = if count >= 8 * w as u64 {
@@ -2025,6 +2306,16 @@ pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) ->
                 set_lane(&mut o, w, i, x);
             }
         }
+        _ => unreachable!("eval_shift takes its own operations"),
+    }
+    o
+}
+
+/// The element moves and byte shuffles of [`eval`]: inserts, packs, unpacks, and
+/// the shuffles by immediate and by control vector.
+fn eval_shuffle(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
+    let mut o = [0u8; 16];
+    match sem {
         Sem::InsertPs => {
             o = *a;
             set_lane(
@@ -2131,89 +2422,17 @@ pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) ->
                 };
             }
         }
-        Sem::Abs(w) => {
-            for i in 0..16 / w as usize {
-                set_lane(&mut o, w, i, slane(a, w, i).unsigned_abs() & mask(w));
-            }
-        }
-        Sem::Sign(w) => {
-            for i in 0..16 / w as usize {
-                let x = match slane(b, w, i).signum() {
-                    -1 => slane(a, w, i).wrapping_neg(),
-                    0 => 0,
-                    _ => slane(a, w, i),
-                };
-                set_lane(&mut o, w, i, x as u64 & mask(w));
-            }
-        }
-        Sem::HAdd(w, sat) | Sem::HSub(w, sat) => {
-            let bits = 8 * w as u32;
-            let pairs = 8 / w as usize;
-            for i in 0..2 * pairs {
-                let src = if i < pairs { a } else { b };
-                let k = 2 * (i % pairs);
-                let (x, y) = (
-                    i128::from(slane(src, w, k)),
-                    i128::from(slane(src, w, k + 1)),
-                );
-                let mut r = if matches!(sem, Sem::HAdd(..)) {
-                    x + y
-                } else {
-                    x - y
-                };
-                if sat {
-                    r = r.clamp(-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
-                }
-                set_lane(&mut o, w, i, r as u64 & mask(w));
-            }
-        }
-        Sem::PairMax(w, signed) | Sem::PairMin(w, signed) => {
-            let pairs = 8 / w as usize;
-            for i in 0..2 * pairs {
-                let src = if i < pairs { a } else { b };
-                let k = 2 * (i % pairs);
-                let less = if signed {
-                    slane(src, w, k) < slane(src, w, k + 1)
-                } else {
-                    lane(src, w, k) < lane(src, w, k + 1)
-                };
-                let first = less == matches!(sem, Sem::PairMin(..));
-                set_lane(&mut o, w, i, lane(src, w, if first { k } else { k + 1 }));
-            }
-        }
-        Sem::Neg(w) | Sem::NegSat(w) | Sem::AbsSat(w) => {
-            let bits = 8 * w as u32;
-            let (lo, hi) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
-            for i in 0..16 / w as usize {
-                let x = i128::from(slane(a, w, i));
-                let r = match sem {
-                    Sem::Neg(_) => -x,
-                    Sem::NegSat(_) => (-x).clamp(lo, hi),
-                    _ => x.abs().clamp(lo, hi),
-                };
-                set_lane(&mut o, w, i, r as u64 & mask(w));
-            }
-        }
-        Sem::Clz(w) | Sem::Cls(w) => {
-            let bits = 8 * u32::from(w);
-            for i in 0..16 / w as usize {
-                let x = lane(a, w, i) << (64 - bits);
-                let n = match sem {
-                    Sem::Clz(_) => x.leading_zeros().min(bits),
-                    // The bits after the sign that equal it: bit `k` of
-                    // `x ^ x << 1` compares bits `k` and `k - 1`, and the
-                    // set bit past the lane stops the count at its end.
-                    _ => ((x ^ (x << 1)) | (1u64 << (64 - bits))).leading_zeros(),
-                };
-                set_lane(&mut o, w, i, u64::from(n));
-            }
-        }
-        Sem::PopCnt(w) => {
-            for i in 0..16 / w as usize {
-                set_lane(&mut o, w, i, u64::from(lane(a, w, i).count_ones()));
-            }
-        }
-        // A 64-bit polynomial product fills the 128-bit result.
+        _ => unreachable!("eval_shuffle takes its own operations"),
+    }
+    o
+}
+
+/// The lane-shaping operations of [`eval`]: lengthening and widening, shifts by
+/// register, across-lane reductions, pairwise sums, narrowing, and the table
+/// and permute forms.
+fn eval_lane_shape(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) -> [u8; 16] {
+    let mut o = [0u8; 16];
+    match sem {
         Sem::Long(LongOp::PolyMul, 8, _, high) => {
             let (lo, hi) = clmul(lane(a, 8, high as usize), lane(b, 8, high as usize));
             set_lane(&mut o, 8, 0, lo);
@@ -2422,43 +2641,15 @@ pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) ->
                 set_lane(&mut o, h, i, r as u64 & mask(h));
             }
         }
-        Sem::FAbs(w) | Sem::FNeg(w) => {
-            let sign = 1u64 << (8 * u32::from(w) - 1);
-            for i in 0..16 / w as usize {
-                let x = lane(a, w, i);
-                let r = if matches!(sem, Sem::FAbs(_)) {
-                    x & !sign
-                } else {
-                    x ^ sign
-                };
-                set_lane(&mut o, w, i, r);
-            }
-        }
-        Sem::Not => {
-            for i in 0..16 {
-                o[i] = !a[i];
-            }
-        }
-        Sem::MulHrs => {
-            for i in 0..8 {
-                let p = slane(a, 2, i) * slane(b, 2, i);
-                set_lane(&mut o, 2, i, (((p >> 14) + 1) >> 1) as u64 & mask(2));
-            }
-        }
-        Sem::AlignR => {
-            let n = imm as usize;
-            for (i, byte) in o.iter_mut().enumerate() {
-                *byte = match i + n {
-                    k if k < 16 => b[k],
-                    k if k < 32 => a[k - 16],
-                    _ => 0,
-                };
-            }
-        }
-        Sem::ShufPd => {
-            set_lane(&mut o, 8, 0, lane(a, 8, (imm & 1) as usize));
-            set_lane(&mut o, 8, 1, lane(b, 8, ((imm >> 1) & 1) as usize));
-        }
+        _ => unreachable!("eval_lane_shape takes its own operations"),
+    }
+    o
+}
+
+/// The carry-less multiply and the AES, SHA and SHA-3 rounds of [`eval`].
+fn eval_crypto(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8) -> [u8; 16] {
+    let mut o = [0u8; 16];
+    match sem {
         Sem::ClMul => {
             let x = lane(a, 8, ((imm & 1) != 0) as usize);
             let y = lane(b, 8, ((imm & 0x10) != 0) as usize);
@@ -2543,107 +2734,7 @@ pub(crate) fn eval(sem: Sem, a: &[u8; 16], b: &[u8; 16], imm: u8, count: u64) ->
             set_lane(&mut o, 4, 2, sub_word(x3) as u64);
             set_lane(&mut o, 4, 3, (rot_word(sub_word(x3)) ^ imm as u32) as u64);
         }
-        Sem::MulEven(signed) => {
-            for i in 0..2 {
-                let x = if signed {
-                    (slane(a, 4, 2 * i) * slane(b, 4, 2 * i)) as u64
-                } else {
-                    lane(a, 4, 2 * i) * lane(b, 4, 2 * i)
-                };
-                set_lane(&mut o, 8, i, x);
-            }
-        }
-        Sem::Extend(from, to, signed, high) => {
-            let base = if high { 8 / from as usize } else { 0 };
-            for i in 0..16 / to as usize {
-                let x = if signed {
-                    slane(a, from, base + i) as u64
-                } else {
-                    lane(a, from, base + i)
-                };
-                set_lane(&mut o, to, i, x << count.min(63) & mask(to));
-            }
-        }
-        Sem::Blend(w) => {
-            for i in 0..16 / w as usize {
-                let src = if imm >> i & 1 != 0 { b } else { a };
-                set_lane(&mut o, w, i, lane(src, w, i));
-            }
-        }
-        Sem::Move | Sem::Rand => o = *a,
-        Sem::SatDoublingMulHigh(w, round) => {
-            let bits = 8 * u32::from(w);
-            let max = (1i128 << (bits - 1)) - 1;
-            for i in 0..16 / w as usize {
-                let p = 2 * i128::from(slane(a, w, i)) * i128::from(slane(b, w, i));
-                let r = (p + if round { 1 << (bits - 1) } else { 0 }) >> bits;
-                set_lane(&mut o, w, i, r.clamp(-max - 1, max) as u64 & mask(w));
-            }
-        }
-        Sem::NarrowHigh(w, sub, round) => {
-            let half = 4 * u32::from(w);
-            for i in 0..16 / w as usize {
-                let (x, y) = (lane(a, w, i), lane(b, w, i));
-                let s = if sub {
-                    x.wrapping_sub(y)
-                } else {
-                    x.wrapping_add(y)
-                };
-                let s = s.wrapping_add(if round { 1 << (half - 1) } else { 0 }) & mask(w);
-                set_lane(&mut o, w / 2, i, s >> half);
-            }
-        }
-        Sem::SatAccMixed(w, signed_acc) => {
-            let bits = 8 * u32::from(w);
-            for i in 0..16 / w as usize {
-                let (x, y) = match signed_acc {
-                    true => (i128::from(slane(a, w, i)), i128::from(lane(b, w, i))),
-                    false => (i128::from(lane(a, w, i)), i128::from(slane(b, w, i))),
-                };
-                let (low, high) = match signed_acc {
-                    true => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
-                    false => (0, (1i128 << bits) - 1),
-                };
-                set_lane(&mut o, w, i, (x + y).clamp(low, high) as u64 & mask(w));
-            }
-        }
-        Sem::BitReverse => {
-            for i in 0..16 {
-                o[i] = a[i].reverse_bits();
-            }
-        }
-        Sem::FractionEstimate(w, sqrt) => {
-            for i in 0..16 / usize::from(w) {
-                let x = lane(a, w, i);
-                let r = match (x >> (31 - u32::from(sqrt)), sqrt) {
-                    (0, _) => 0xFFFF_FFFF,
-                    (_, false) => u64::from(recip_estimate(x >> 23)) << 23,
-                    (_, true) => u64::from(rsqrt_estimate(x >> 23)) << 23,
-                };
-                set_lane(&mut o, w, i, r);
-            }
-        }
-        // `eval_float` computes these in a floating-point environment,
-        // `eval_acc` the accumulating forms, and `eval_wide` the
-        // permutations across a 32-byte vector.
-        Sem::Float(..) | Sem::FloatCmp(..) | Sem::Convert(_) | Sem::ToInt(..) => {}
-        Sem::MulAcc(_) | Sem::MulSub(_) | Sem::AbsDiffAcc(..) | Sem::BitSelect | Sem::Tbx(_) => {}
-        Sem::BlendVar(_) | Sem::RoundImm(..) | Sem::DotFloat(_) => {}
-        Sem::Eor3 | Sem::Bcax | Sem::Sha256Hash(_) | Sem::Sha256Su1 => {}
-        Sem::Sha1Hash(_) | Sem::Sha1Su0 | Sem::Sha512Hash(_) | Sem::Sha512Su1 => {}
-        Sem::FloatRel(..) | Sem::FloatFma(..) | Sem::LongAcc(..) => {}
-        Sem::Estimate(..) | Sem::Step(..) | Sem::FloatPair(..) | Sem::FloatAcross(..) => {}
-        Sem::RoundInt(..) | Sem::RoundIntN(..) | Sem::SatRoundingDoublingMulAcc(..) => {}
-        Sem::ByElement(..) | Sem::Dot(..) | Sem::MatMul(..) | Sem::FloatAbsRel(..) => {}
-        Sem::RecipExponent(_) => {}
-        Sem::Perm4x64
-        | Sem::PermVar32
-        | Sem::Perm2x128
-        | Sem::ShufLanes128
-        | Sem::DotBytes(_)
-        | Sem::DotWords(_)
-        | Sem::TernLog
-        | Sem::CmpPred(..) => {}
+        _ => unreachable!("eval_crypto takes its own operations"),
     }
     o
 }

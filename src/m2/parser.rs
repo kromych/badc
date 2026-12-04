@@ -917,6 +917,9 @@ impl<'a> Parser<'a> {
     fn parse_proc_heading(&mut self) -> Result<ProcHeading, ()> {
         let start = self.expect(TokenKind::Procedure)?.span;
         self.eat_lang_tag();
+        if self.options.dialect.gm2() {
+            self.skip_builtin_mark();
+        }
         let name = self.expect_ident()?;
         let mut end = name.span;
         let mut params = Vec::new();
@@ -978,6 +981,36 @@ impl<'a> Parser<'a> {
             optional_return,
             span: start.merge(end),
         })
+    }
+
+    /// Skip GNU Modula-2's mark of a procedure the compiler may expand as a
+    /// built-in: `__BUILTIN__` or `__INLINE__` in a definition module,
+    /// `__ATTRIBUTE__ __BUILTIN__ ((name))` in an implementation. The mark
+    /// changes no meaning, and the procedure is called as declared.
+    fn skip_builtin_mark(&mut self) {
+        let ident = |p: &Self, k: usize| {
+            (p.tokens.get(p.pos + k))
+                .filter(|t| t.kind == TokenKind::Ident)
+                .map(|t| t.span.slice(p.source))
+        };
+        let kind = |p: &Self, k: usize| p.tokens.get(p.pos + k).map(|t| t.kind);
+        let skip = match ident(self, 0) {
+            Some("__BUILTIN__" | "__INLINE__") if ident(self, 1).is_some() => 1,
+            Some("__ATTRIBUTE__")
+                if ident(self, 1) == Some("__BUILTIN__")
+                    && kind(self, 2) == Some(TokenKind::LParen)
+                    && kind(self, 3) == Some(TokenKind::LParen)
+                    && ident(self, 4).is_some()
+                    && kind(self, 5) == Some(TokenKind::RParen)
+                    && kind(self, 6) == Some(TokenKind::RParen) =>
+            {
+                7
+            }
+            _ => 0,
+        };
+        for _ in 0..skip {
+            self.advance();
+        }
     }
 
     /// The result type after `:`, and whether it is written `[T]`: under

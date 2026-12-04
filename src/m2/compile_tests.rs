@@ -4673,3 +4673,31 @@ END OptionalResult.
     let opts = CompileOptions::default().with_dialect(Dialect::Gm2Pim);
     assert!(compile_with_options(discarded, opts).is_err());
 }
+
+/// GNU Modula-2's built-in marks, `__BUILTIN__` in a definition and
+/// `__ATTRIBUTE__ __BUILTIN__ ((name))` in an implementation, leave the
+/// procedure called as declared.
+#[test]
+fn exec_gm2_builtin_marks_leave_the_procedure_as_declared() {
+    let src = r#"
+MODULE BuiltinMark;
+PROCEDURE __ATTRIBUTE__ __BUILTIN__ ((__builtin_abs)) Magnitude (x: INTEGER): INTEGER;
+BEGIN
+  IF x < 0 THEN RETURN -x END;
+  RETURN x
+END Magnitude;
+BEGIN
+  HALT(Magnitude(-5) + Magnitude(3))
+END BuiltinMark.
+"#;
+    run_all_backends_in(Dialect::Gm2Pim, src, 8);
+    let opts = CompileOptions::default().with_dialect(Dialect::Pim);
+    assert!(compile_with_options(src, opts).is_err());
+    let def = "DEFINITION MODULE Maths; PROCEDURE __BUILTIN__ sinf (x: REAL): REAL; \
+               PROCEDURE __INLINE__ cosf (x: REAL): REAL; END Maths.";
+    let gm2 = ParseOptions {
+        dialect: Dialect::Gm2Iso,
+        ..ParseOptions::iso()
+    };
+    parse_with_options(def, gm2).expect("gm2 reads __BUILTIN__ and __INLINE__");
+}

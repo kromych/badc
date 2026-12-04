@@ -54,6 +54,26 @@ VAR
   handlers: ARRAY [0..MaxSources - 1] OF COROUTINE;
   attached: ARRAY [0..MaxSources - 1] OF BOOLEAN;
   i: CARDINAL;
+  ending: BOOLEAN;
+  endMessage: ARRAY [0..255] OF CHAR;
+
+(* Report an exception a coroutine left unhandled as the program body
+   reports one, its message on standard error, and stop. *)
+PROCEDURE ReportAndHalt;
+  VAR
+    note: ARRAY [0..19] OF CHAR;
+    len: CARDINAL;
+    nl: CHAR;
+BEGIN
+  note := 'uncaught exception: ';
+  nl := 12C;
+  len := 0;
+  WHILE (len <= HIGH(endMessage)) & (endMessage[len] # 0C) DO INC(len) END;
+  IF __M2RT.WriteFd(2, SYSTEM.ADR(note), VAL(LONGCARD, SIZE(note))) < 0 THEN END;
+  IF __M2RT.WriteFd(2, SYSTEM.ADR(endMessage), VAL(LONGCARD, len)) < 0 THEN END;
+  IF __M2RT.WriteFd(2, SYSTEM.ADR(nl), 1) < 0 THEN END;
+  HALT(1)
+END ReportAndHalt;
 
 PROCEDURE CoroTrampoline;
   VAR
@@ -64,9 +84,16 @@ BEGIN
   __M2RT.ProtSet(cur^.prot);
   body := cur^.body;
   body();
-  HALT(1)
+  (* A coroutine's body does not return: coException. *)
+  __M2RT.M2Trap(13)
 EXCEPT
-  HALT(1)
+  (* Nothing below the trampoline handles what the body left unhandled.
+     The main coroutine reports it and stops, on the thread's own stack: a
+     workspace may hold too little for the C library's write. *)
+  __M2RT.ExcGetMessage(SYSTEM.ADR(endMessage), SIZE(endMessage));
+  ending := TRUE;
+  currentCoro := SYSTEM.ADR(mainCoro);
+  __M2RT.CoroSwitch(SYSTEM.ADR(cur^.ctx), SYSTEM.ADR(mainCoro.ctx))
 END CoroTrampoline;
 
 PROCEDURE NEWCOROUTINE(procBody: PROC; workspace: SYSTEM.ADDRESS;
@@ -118,6 +145,7 @@ BEGIN
     __M2RT.ProtSet(to^.prot);
     __M2RT.CoroSwitch(SYSTEM.ADR(prev^.ctx), SYSTEM.ADR(to^.ctx))
   END;
+  IF ending THEN ReportAndHalt END;
   __M2RT.ProtSet(currentCoro^.prot)
 END TRANSFER;
 

@@ -2225,3 +2225,62 @@ fn cli_modula2_coroutine_runs_on_the_stack_its_teb_describes() {
         String::from_utf8_lossy(&jit.stderr)
     );
 }
+
+/// A coroutine's body does not return: one that does raises coException
+/// (ISO/IEC 10514-1 COROUTINES, M2EXCEPTION's coException). An exception
+/// the body leaves unhandled, coException among them, ends the program as
+/// one the program body leaves does: its message on standard error and
+/// status 1. Under the interpreter, the JIT and a native executable.
+#[test]
+fn cli_modula2_a_coroutine_body_that_returns_or_raises_is_reported() {
+    let dir = TempDir::new("m2-coro-end");
+    let program = |name: &str, body: &str| {
+        dir.write(
+            &format!("{name}.mod"),
+            &format!(
+                "MODULE {name};\nIMPORT COROUTINES, SYSTEM;\n\
+                 VAR m, w: COROUTINES.COROUTINE;\n    ws: ARRAY [0..16383] OF SYSTEM.LOC;\n\
+                 PROCEDURE Body;\n  VAR a: ARRAY [0..1] OF INTEGER; i: INTEGER;\n\
+                 BEGIN\n{body}\nEND Body;\n\
+                 BEGIN\n  COROUTINES.NEWCOROUTINE(Body, SYSTEM.ADR(ws), SIZE(ws), w, 0);\n\
+                 \x20 COROUTINES.TRANSFER(m, w);\n  HALT(7)\nEND {name}.\n"
+            ),
+        )
+    };
+    let cases = [
+        (
+            program("CoroReturns", "  i := 1"),
+            "uncaught exception: coroutine runtime exception",
+        ),
+        (
+            program("CoroRaises", "  i := 5;\n  a[i] := 1"),
+            "uncaught exception: array index out of bounds",
+        ),
+    ];
+    for (src, message) in &cases {
+        let src = src.to_str().unwrap();
+        let exe = dir
+            .path
+            .join(format!("coro-end{}", std::env::consts::EXE_SUFFIX));
+        let build = Command::new(badc_bin())
+            .args([src, "-o", exe.to_str().unwrap()])
+            .output()
+            .expect("build");
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let runs = [
+            Command::new(badc_bin()).args(["--interp", src]).output(),
+            Command::new(badc_bin()).args(["--jit", src]).output(),
+            Command::new(&exe).output(),
+        ];
+        for out in runs {
+            let out = out.expect("run");
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{src}: {stderr}");
+            assert!(stderr.contains(message), "{src}: {stderr}");
+        }
+    }
+}

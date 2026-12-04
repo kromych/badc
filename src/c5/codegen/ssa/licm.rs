@@ -388,7 +388,7 @@ fn plan_of(
                 continue;
             }
             let sym = |m: &HashMap<u32, u32>| m.get(&v).copied().unwrap_or(NO_SYM);
-            let f32 = || func.f32_values.get(v as usize).copied().unwrap_or(false);
+            let f32 = || func.is_f32(v);
             let (key, cost, unfold) = match func.insts[v as usize] {
                 Inst::LocalAddr(o) if frame => (Key::Local(o), 1, false),
                 Inst::Imm(k) if frame && fp_imm.get(v as usize).copied().unwrap_or(false) => {
@@ -467,7 +467,7 @@ fn plain_key(
         Inst::ImmCode(t) => Key::Code(t, sym(code_sym)),
         Inst::ImmExtCode(import) => Key::ExtCode(import),
         Inst::TlsAddr(o) => Key::Tls(o, sym(tls_sym)),
-        Inst::Imm(k) => Key::Imm(k, func.f32_values.get(v as usize).copied().unwrap_or(false)),
+        Inst::Imm(k) => Key::Imm(k, func.is_f32(v)),
         _ => return None,
     })
 }
@@ -713,7 +713,7 @@ fn plan_loads(
                 None => out.push(LoadHoist {
                     at,
                     remat,
-                    is_f32: func.f32_values.get(v as usize).copied().unwrap_or(false),
+                    is_f32: func.is_f32(v),
                     inst,
                     profit: weights[b as usize].saturating_sub(weights[dest as usize]),
                     redirect: alloc::vec![v],
@@ -1016,7 +1016,7 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
                     ins.push(Insertion {
                         at: At::Before(h.at),
                         inst: Inst::Imm(k),
-                        is_f32: func.f32_values.get(*o as usize).copied().unwrap_or(false),
+                        is_f32: func.is_f32(*o),
                         copy_of: Some(*o),
                     });
                     *o = imm_id;
@@ -1032,7 +1032,7 @@ fn apply_pure(func: &mut FunctionSsa, hoists: &[PureHoist]) -> (Undo, Vec<ValueI
         ins.push(Insertion {
             at: At::Before(h.at),
             inst,
-            is_f32: func.f32_values.get(site as usize).copied().unwrap_or(false),
+            is_f32: func.is_f32(site),
             copy_of: Some(site),
         });
     }

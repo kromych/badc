@@ -573,11 +573,7 @@ fn store_immediate(func: &FunctionSsa, inst: &Inst, target: Target) -> Option<Va
     let Some(Inst::Imm(k)) = func.insts.get(value as usize) else {
         return None;
     };
-    let is_f32 = func
-        .f32_values
-        .get(value as usize)
-        .copied()
-        .unwrap_or(false);
+    let is_f32 = func.is_f32(value);
     // What the sub-word and the full-width forms reach on this target.
     let (narrow, wide) = if target.is_x86_64() {
         (true, i32::try_from(*k).is_ok())
@@ -630,7 +626,7 @@ pub(crate) fn fp_constants(func: &FunctionSsa, target: Target, reads: &[bool]) -
 /// `f(v, fp)` per operand `v` of `inst`: `fp` when the lowering reads
 /// `v` in an FP register at `v`'s precision. Rebuilt phi incomes are skipped.
 fn operand_files(func: &FunctionSsa, inst: &Inst, f: &mut impl FnMut(ValueId, bool)) {
-    let single = |v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let single = |v: ValueId| func.is_f32(v);
     // A float store takes either precision; a wider store a double.
     let fp_store = |kind: StoreKind, v: ValueId| match kind {
         StoreKind::F32 => true,
@@ -6149,7 +6145,7 @@ fn call_set_arguments(
                     (Some(_), ArgPlacement::IntReg(_) | ArgPlacement::Stack(_)) => false,
                     _ => continue,
                 };
-                if !fp.has(i) && !func.f32_values.get(v as usize).copied().unwrap_or(false) {
+                if !fp.has(i) && !func.is_f32(v) {
                     let r = readers.entry(v).or_insert((0, true, b));
                     *r = (r.0 + 1, r.1 && cheap, b);
                 }
@@ -6259,7 +6255,7 @@ fn fp_memory_loads<'a>(
     use_counts: &'a [u32],
     literals: &'a alloc::collections::BTreeSet<ValueId>,
 ) -> impl Iterator<Item = (ValueId, ValueId)> + 'a {
-    let f32 = |v: usize| func.f32_values.get(v).copied().unwrap_or(false);
+    let f32 = |v: usize| func.is_f32(v as ValueId);
     let mut out = Vec::new();
     for block in &func.blocks {
         for v in block.inst_range.start..block.inst_range.end.saturating_sub(1) {
@@ -6352,7 +6348,7 @@ fn fp_literal_operands(
     func: &FunctionSsa,
     use_counts: &[u32],
 ) -> alloc::collections::BTreeSet<ValueId> {
-    let f32 = |v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let f32 = |v: ValueId| func.is_f32(v);
     let literal = |v: ValueId| {
         matches!(func.insts.get(v as usize), Some(Inst::Imm(bits)) if *bits != 0)
             && use_counts.get(v as usize).is_some_and(|&n| n > 0)

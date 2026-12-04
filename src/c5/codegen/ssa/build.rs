@@ -825,11 +825,7 @@ impl SsaBuilder {
 
     /// True when value `v` was previously marked single-precision.
     pub(crate) fn is_f32(&self, v: ValueId) -> bool {
-        self.func
-            .f32_values
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
+        self.func.is_f32(v)
     }
 
     /// Set the source position stamped on every subsequent [`Self::push`]

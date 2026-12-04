@@ -132,9 +132,7 @@ impl Expansion {
 
 fn sites(func: &FunctionSsa) -> Vec<Site> {
     let imm = |v: ValueId| match func.insts.get(v as usize) {
-        Some(Inst::Imm(k)) if !func.f32_values.get(v as usize).copied().unwrap_or(false) => {
-            Some(*k)
-        }
+        Some(Inst::Imm(k)) if !func.is_f32(v) => Some(*k),
         _ => None,
     };
     let mut out = Vec::new();

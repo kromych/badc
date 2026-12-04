@@ -99,7 +99,7 @@ pub(crate) fn reads_alike(
     phi: ValueId,
     v: ValueId,
 ) -> bool {
-    let is_f32 = |x: ValueId| func.f32_values.get(x as usize).copied().unwrap_or(false);
+    let is_f32 = |x: ValueId| func.is_f32(x);
     let fp = produces_fp_result(&func.insts[phi as usize]);
     if fp != produces_fp_result(&func.insts[v as usize]) || is_f32(phi) != is_f32(v) {
         return false;

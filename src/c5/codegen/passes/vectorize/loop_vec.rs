@@ -257,7 +257,7 @@ impl LoopCandidate {
 }
 
 fn is_f32_consistent(func: &FunctionSsa, v: ValueId, lane: VecLane) -> bool {
-    let f32_tag = func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let f32_tag = func.is_f32(v);
     match lane {
         VecLane::F32 => f32_tag,
         VecLane::F64 => !f32_tag,
@@ -2182,9 +2182,8 @@ fn parse_cmp_mask(
 
     let cmp_is_32 = is_cmp32(&func.cmp32, cur_c);
     let cmp_lane = if is_fp_comparison_op(cmp_op) {
-        let is_f32 = func.f32_values.get(lhs as usize).copied().unwrap_or(false);
-        if rhs != NO_VALUE && func.f32_values.get(rhs as usize).copied().unwrap_or(false) != is_f32
-        {
+        let is_f32 = func.is_f32(lhs);
+        if rhs != NO_VALUE && func.is_f32(rhs) != is_f32 {
             return None;
         }
         if is_f32 { VecLane::F32 } else { VecLane::F64 }
@@ -3258,13 +3257,7 @@ impl<'a> EmitCtx<'a> {
             !matches!(inst, Inst::Phi { .. }),
             "cannot clone phi into preheader"
         );
-        let is_f32 = self
-            .b
-            .func
-            .f32_values
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false);
+        let is_f32 = self.b.func.is_f32(v);
         inst.for_each_operand_mut(|op| {
             if *op != NO_VALUE {
                 *op = self.ensure_scalar(*op);

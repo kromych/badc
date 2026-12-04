@@ -119,8 +119,7 @@ fn compared_truncations(func: &mut FunctionSsa) {
             }
         });
     }
-    let f32 =
-        |func: &FunctionSsa, v: ValueId| func.f32_values.get(v as usize).copied().unwrap_or(false);
+    let f32 = |func: &FunctionSsa, v: ValueId| func.is_f32(v);
     for i in 0..n {
         let Inst::FpCast {
             kind: FpCastKind::IntToFp,
@@ -739,7 +738,7 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
     if depth == 0 || v == NO_VALUE {
         return false;
     }
-    if matches!(func.f32_values.get(v as usize), Some(true)) {
+    if func.is_f32(v) {
         return false;
     }
     match func.insts.get(v as usize) {
@@ -765,14 +764,14 @@ fn is_bool_value(func: &FunctionSsa, v: ValueId, depth: u32) -> bool {
 /// normalized -- an integer operation by its identity constant, `x & x` /
 /// `x | x`, and a copy between general registers.
 fn forwarded_operand(func: &FunctionSsa, idx: usize) -> Option<ValueId> {
-    if matches!(func.f32_values.get(idx), Some(true)) {
+    if func.is_f32(idx as ValueId) {
         return None;
     }
     if let Inst::Copy {
         value,
         is_fp: false,
     } = func.insts[idx]
-        && !matches!(func.f32_values.get(value as usize), Some(true))
+        && !func.is_f32(value)
         && func
             .insts
             .get(value as usize)
@@ -935,7 +934,7 @@ fn fold_fp_compare(func: &FunctionSsa, v: ValueId, op: BinOp, l: i64, r: i64) ->
     let Inst::Binop { lhs, .. } = *func.insts.get(v as usize)? else {
         return None;
     };
-    let single = func.f32_values.get(lhs as usize).copied().unwrap_or(false);
+    let single = func.is_f32(lhs);
     let value = |bits: i64| {
         if single {
             f64::from(f32::from_bits(bits as u32))
@@ -983,7 +982,7 @@ fn eval_with(
     if let Some(k) = imm_of(func, v) {
         return Some(k);
     }
-    if matches!(func.f32_values.get(v as usize), Some(true)) {
+    if func.is_f32(v) {
         return None;
     }
     match *func.insts.get(v as usize)? {
@@ -1116,7 +1115,7 @@ pub(crate) fn fold_selects(func: &mut FunctionSsa) -> bool {
             ) {
                 continue;
             }
-            if !matches!(func.f32_values.get(u as usize), Some(true)) {
+            if !func.is_f32(u) {
                 let mut uniform = None;
                 for &bind in values {
                     let mut budget = SELECT_EVAL_BUDGET;
@@ -1624,7 +1623,7 @@ fn fold_round(func: &mut FunctionSsa) -> bool {
     };
     let mut changed = false;
     for idx in 0..func.insts.len() {
-        let f32 = |v: usize| matches!(func.f32_values.get(v), Some(true));
+        let f32 = |v: usize| func.is_f32(v as ValueId);
         // IEEE 754 negation flips the sign bit, exactly for every value;
         // an f32 `Imm` holds its pattern in the low word.
         if let Inst::Fneg(src) = func.insts[idx]

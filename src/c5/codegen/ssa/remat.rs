@@ -431,7 +431,7 @@ pub(crate) fn split_across_calls(func: &mut FunctionSsa, target: Target) {
             ins.push(Insertion {
                 at: runs[k].at,
                 inst: func.insts[m as usize].clone(),
-                is_f32: func.f32_values.get(m as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(m),
                 copy_of: None,
             });
             members.push(m);

@@ -302,11 +302,7 @@ pub(crate) fn apply(
     let mut homes: Vec<BlockId> = Vec::new();
     let mut at: BTreeMap<BlockId, Vec<ValueId>> = BTreeMap::new();
     for (k, (r, p)) in items.iter().zip(plans).enumerate() {
-        let is_f32 = func
-            .f32_values
-            .get(r.value as usize)
-            .copied()
-            .unwrap_or(false);
+        let is_f32 = func.is_f32(r.value);
         for &b in p.phis.keys() {
             let n = func.insts.len();
             for (table, value) in [
@@ -423,7 +419,7 @@ pub(crate) fn settle(func: &mut FunctionSsa, pending: Pending) {
             Insertion {
                 at,
                 inst,
-                is_f32: func.f32_values.get(v as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(v),
                 copy_of: None,
             }
         })

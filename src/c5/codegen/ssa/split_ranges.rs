@@ -206,11 +206,7 @@ fn apply(func: &mut FunctionSsa, runs: &[Run]) -> Undo {
                     value: r.src,
                     is_fp: r.is_fp,
                 },
-                is_f32: func
-                    .f32_values
-                    .get(r.src as usize)
-                    .copied()
-                    .unwrap_or(false),
+                is_f32: func.is_f32(r.src),
                 copy_of: None,
             }
         })
@@ -367,11 +363,7 @@ fn apply_heads(func: &mut FunctionSsa, heads: &[Head]) -> Undo {
                 value: h.src,
                 is_fp: h.is_fp,
             },
-            is_f32: func
-                .f32_values
-                .get(h.src as usize)
-                .copied()
-                .unwrap_or(false),
+            is_f32: func.is_f32(h.src),
             copy_of: None,
         })
         .collect();

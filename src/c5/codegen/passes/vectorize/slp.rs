@@ -166,11 +166,7 @@ impl<'o> Facts<'o> {
 
 impl BlockCtx<'_, '_> {
     fn is_f32(&self, v: ValueId) -> bool {
-        self.func
-            .f32_values
-            .get(v as usize)
-            .copied()
-            .unwrap_or(false)
+        self.func.is_f32(v)
     }
 
     fn is_dead_pure(&self, v: ValueId) -> bool {

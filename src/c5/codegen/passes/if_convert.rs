@@ -279,7 +279,7 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
             ins.push(Insertion {
                 at,
                 inst,
-                is_f32: func.f32_values.get(v as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(v),
                 copy_of: Some(v),
             });
         }
@@ -294,7 +294,7 @@ fn apply(func: &mut FunctionSsa, plan: &[Conversion]) {
                     b: mapped(b),
                     kind,
                 },
-                is_f32: func.f32_values.get(phi as usize).copied().unwrap_or(false),
+                is_f32: func.is_f32(phi),
                 copy_of: None,
             });
         }

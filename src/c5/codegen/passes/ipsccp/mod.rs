@@ -89,7 +89,7 @@ fn is_int_value(func: &FunctionSsa, v: ValueId) -> bool {
     let Some(inst) = func.insts.get(idx) else {
         return false;
     };
-    !func.f32_values.get(idx).copied().unwrap_or(false) && !produces_fp_result(inst)
+    !func.is_f32(idx as ValueId) && !produces_fp_result(inst)
 }
 
 /// Per-function solver state.

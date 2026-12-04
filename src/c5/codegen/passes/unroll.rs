@@ -904,7 +904,7 @@ pub(crate) fn eval_value(
     if let Some(&c) = cache.get(&v) {
         return c;
     }
-    if func.f32_values.get(v as usize).copied().unwrap_or(false) {
+    if func.is_f32(v) {
         return None;
     }
     let narrow = super::narrow::is_cmp32(cmp32, v);
@@ -984,7 +984,7 @@ pub(crate) fn bind_phis_of(
         );
         let input = incoming.iter().find(|(from, _)| *from == pred).map(|i| i.1);
         let value = input.filter(|_| !fp).and_then(|src| {
-            let f32 = func.f32_values.get(src as usize).copied().unwrap_or(false);
+            let f32 = func.is_f32(src);
             match func.insts[src as usize] {
                 Inst::Imm(k) if !f32 => Some(k),
                 Inst::Phi { .. } => state.get(&src).copied().flatten(),
@@ -1395,7 +1395,7 @@ fn phi_kind(func: &FunctionSsa, v: ValueId) -> Option<LoadKind> {
         | Inst::SegLoad { kind, .. }
         | Inst::ParamRef { kind, .. }
         | Inst::Phi { kind, .. } => Some(*kind),
-        _ if func.f32_values.get(v as usize).copied().unwrap_or(false) => Some(LoadKind::F32),
+        _ if func.is_f32(v) => Some(LoadKind::F32),
         _ => None,
     }
 }
@@ -1618,7 +1618,7 @@ fn emit_outside(
                 continue;
             }
             let incoming = plan.edge_values(ob, v, clone_ids, cur, rebuilt);
-            let f32 = func.f32_values.get(v as usize).copied().unwrap_or(false);
+            let f32 = func.is_f32(v);
             rebuilt.insert((ob, v), tape.add(Inst::Phi { incoming, kind }, src, f32));
         }
     }

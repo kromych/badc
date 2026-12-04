@@ -912,7 +912,7 @@ fn narrow_int_load(insts: &[Inst], v: ValueId) -> Option<(u32, bool)> {
 fn low_word_mask_operand(func: &FunctionSsa, inst: &Inst) -> Option<ValueId> {
     let keeps_low_word = |v: ValueId| {
         matches!(func.insts.get(v as usize), Some(Inst::Imm(k)) if *k as u32 == u32::MAX)
-            && !func.f32_values.get(v as usize).copied().unwrap_or(false)
+            && !func.is_f32(v)
     };
     match *inst {
         Inst::BinopI {
@@ -1074,9 +1074,7 @@ fn drop_fitting(func: &mut FunctionSsa, assumed: &[Option<LoadKind>], ranges: Op
     );
     let ranges = ranges.unwrap_or_else(|| Ranges::compute(func, &[]));
     let imm = |v: ValueId| match func.insts.get(v as usize) {
-        Some(Inst::Imm(k)) if !func.f32_values.get(v as usize).copied().unwrap_or(false) => {
-            Some(*k)
-        }
+        Some(Inst::Imm(k)) if !func.is_f32(v) => Some(*k),
         _ => None,
     };
     let mut redirect: Vec<Option<ValueId>> = alloc::vec![None; func.insts.len()];

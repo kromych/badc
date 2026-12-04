@@ -276,9 +276,7 @@ pub(crate) fn strip_zero_test_conds(func: &mut FunctionSsa) -> bool {
             _ => return None,
         };
         let producer = func.insts.get(lhs as usize)?;
-        if crate::c5::codegen::ssa::reg_alloc::produces_fp_result(producer)
-            || matches!(func.f32_values.get(lhs as usize), Some(true))
-        {
+        if crate::c5::codegen::ssa::reg_alloc::produces_fp_result(producer) || func.is_f32(lhs) {
             return None;
         }
         Some((lhs, negate, super::narrow::is_cmp32(&func.cmp32, v)))

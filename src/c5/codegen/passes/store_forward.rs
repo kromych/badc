@@ -96,11 +96,7 @@ fn store_origin(func: &FunctionSsa, kind: StoreKind, value: ValueId) -> Option<O
     };
     let fp = crate::c5::codegen::ssa::reg_alloc::produces_fp_result(inst);
     // A single-precision value is not the double a load reads back.
-    let single = func
-        .f32_values
-        .get(value as usize)
-        .copied()
-        .unwrap_or(false);
+    let single = func.is_f32(value);
     let double = fp && !single && !matches!(inst, Inst::Imm(_));
     let vector = match kind {
         // An integer store of an FP register's value writes its bits: an

@@ -616,6 +616,17 @@ impl Program {
         self.tls_data.len() + self.tls_zero_fill_len
     }
 
+    /// Name a shared library `path` the JIT opens when it loads the program,
+    /// so the names it exports resolve in the process.
+    pub fn add_runtime_dylib(&mut self, name: String, path: String) {
+        self.dylibs.push(DylibSpec {
+            name,
+            path,
+            bindings: Vec::new(),
+            own_header: false,
+        });
+    }
+
     /// Move the objects the parser placed in the zero region past `data`, on
     /// the region's alignment, as the image's zero-filled storage.
     pub(crate) fn place_zero_region(&mut self, region: crate::c5::layout::ZeroRegion) {

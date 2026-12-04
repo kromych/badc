@@ -221,7 +221,7 @@ fn pull_members(
             .cloned(),
     );
     let mut units = alloc::vec![user];
-    if undefined.is_empty() {
+    if undefined.is_empty() && !sources.has_extra_programs() {
         return Ok(units);
     }
     let members = sources.members()?;

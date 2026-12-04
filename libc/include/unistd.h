@@ -298,7 +298,9 @@
 #pragma binding(libc::getenv,    "_getenv")
 #pragma binding(libc::setenv,    "_setenv")
 #pragma binding(libc::unsetenv,  "_unsetenv")
-#pragma binding(libc::realpath,  "_realpath")
+// The SDK declares `realpath` with `__DARWIN_EXTSN`: the symbol that takes
+// a null buffer and allocates the result.
+#pragma binding(libc::realpath,  "_realpath$DARWIN_EXTSN")
 #pragma binding(libc::fchdir,    "_fchdir")
 #pragma binding(libc::getopt,    "_getopt")
 #pragma binding(data libc::optarg, "_optarg")

@@ -735,7 +735,9 @@ static inline void __clear_cache(void *__begin, void *__end) {
 #pragma binding(libc::seed48, "_seed48")
 #pragma binding(libc::initstate, "_initstate")
 #pragma binding(libc::setstate, "_setstate")
-#pragma binding(libc::realpath, "_realpath")
+// The SDK declares `realpath` with `__DARWIN_EXTSN`: the symbol that takes
+// a null buffer and allocates the result.
+#pragma binding(libc::realpath, "_realpath$DARWIN_EXTSN")
 #pragma binding(libc::setkey, "_setkey")
 #endif
 #ifdef __linux__

@@ -20706,3 +20706,28 @@ fn builtin_arg_forwarding_preserves_fp_register_bank() {
         }
     }
 }
+
+/// The macOS SDK declares `realpath` with `__DARWIN_EXTSN(realpath)`, which
+/// names `_realpath$DARWIN_EXTSN`: the entry that allocates the result for a
+/// null buffer.
+#[test]
+fn macos_realpath_binds_darwin_extsn_symbol() {
+    use crate::{CompileOptions, Compiler, Target};
+    for header in ["<stdlib.h>", "<unistd.h>"] {
+        let src = format!(
+            "#include {header}\n\
+             char *f(const char *p) {{ return realpath(p, (char *)0); }}\n"
+        );
+        let opts = CompileOptions::default().with_no_entry_point(true);
+        let program = Compiler::with_options(src, Target::MacOSAarch64, opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{header}: {e}"));
+        let bound = program
+            .dylibs
+            .iter()
+            .flat_map(|d| &d.bindings)
+            .find(|b| b.local_name == "realpath")
+            .map(|b| b.real_symbol.as_str());
+        assert_eq!(bound, Some("_realpath$DARWIN_EXTSN"), "{header}");
+    }
+}

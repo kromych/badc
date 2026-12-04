@@ -155,3 +155,7 @@ pub(crate) fn zeroed_bytes(len: usize) -> Option<alloc::vec::Vec<u8>> {
 /// Picked well above `STACK_BASE` (0x1000_0000) so a runaway data segment
 /// can't accidentally collide with code addresses.
 pub(crate) const CODE_BASE: usize = 0x2000_0000;
+
+/// The bytes above [`CODE_BASE`] that code addresses take; no data object,
+/// heap block included, lies in them.
+pub(crate) const CODE_WINDOW: usize = 1 << 20;

@@ -129,6 +129,10 @@ struct Memory {
     /// regardless of `track_pointers` so the lists stay
     /// consistent across feature toggles.
     allocations: Vec<Allocation>,
+    /// The freed blocks a new allocation may take, by capacity, as indices
+    /// into `allocations`; kept only while pointers are not tracked, so a
+    /// tracked run still reports an access after `free`.
+    free_blocks: alloc::collections::BTreeMap<usize, Vec<usize>>,
     /// Monotonic allocation id; surfaces in error messages so
     /// the offending heap region is identifiable even after
     /// addresses get reused.
@@ -189,8 +193,25 @@ struct Memory {
 struct Allocation {
     start: usize,
     len: usize,
+    /// The bytes the block holds, which a later allocation may reuse.
+    cap: usize,
     freed: bool,
     id: u64,
+}
+
+/// `base`, or the first address past the code window when `size` bytes
+/// from `base` would reach into it: the heap steps over the addresses code
+/// takes.
+fn past_code_window(base: usize, size: usize) -> usize {
+    let (code, code_end) = (
+        super::super::CODE_BASE,
+        super::super::CODE_BASE + super::super::CODE_WINDOW,
+    );
+    if base < code_end && base.saturating_add(size) > code {
+        code_end
+    } else {
+        base
+    }
 }
 
 /// Direction of a tracked access. Used purely for diagnostic
@@ -235,6 +256,7 @@ impl Memory {
             heap_top: heap_base,
             stack_base: data_end,
             allocations: Vec::new(),
+            free_blocks: alloc::collections::BTreeMap::new(),
             next_alloc_id: 1,
             track_pointers: false,
             stdio: 0,
@@ -316,16 +338,74 @@ impl Memory {
             .filter(|&i| self.allocations[i].start == p)
     }
 
-    fn record_allocation(&mut self, start: usize, len: usize) {
+    fn record_allocation(&mut self, start: usize, len: usize, cap: usize) {
         debug_assert!(self.allocations.last().is_none_or(|a| a.start < start));
         let id = self.next_alloc_id;
         self.next_alloc_id += 1;
         self.allocations.push(Allocation {
             start,
             len,
+            cap,
             freed: false,
             id,
         });
+    }
+
+    /// Mark allocation `at` freed; an untracked run keeps its block for
+    /// reuse.
+    fn release(&mut self, at: usize) {
+        let a = &mut self.allocations[at];
+        a.freed = true;
+        if !self.track_pointers {
+            self.free_blocks.entry(a.cap).or_default().push(at);
+        }
+    }
+
+    /// `void free(void *p)`: the block is reused by a later allocation,
+    /// except under `track_pointers`, which keeps it to report an access
+    /// after the free, a second free and an unknown pointer.
+    fn free(&mut self, p: usize) -> Result<(), C5Error> {
+        if p == 0 {
+            return Ok(());
+        }
+        let found = self.allocation_at(p);
+        if !self.track_pointers {
+            if let Some(at) = found.filter(|&at| !self.allocations[at].freed) {
+                self.release(at);
+            }
+            return Ok(());
+        }
+        match found.map(|at| &mut self.allocations[at]) {
+            Some(alloc) if alloc.freed => Err(C5Error::Runtime(format!(
+                "double free: allocation #{} at 0x{p:x} freed twice",
+                alloc.id
+            ))),
+            Some(alloc) => {
+                alloc.freed = true;
+                Ok(())
+            }
+            None => Err(C5Error::Runtime(format!(
+                "free of unknown pointer 0x{p:x} (not returned by malloc)"
+            ))),
+        }
+    }
+
+    /// The smallest freed block of at least `size` bytes, taken back for an
+    /// allocation of `n` bytes: its start, zeroed through `size`.
+    fn reuse(&mut self, size: usize, n: usize) -> Option<usize> {
+        let cap = *self.free_blocks.range(size..).next()?.0;
+        let list = self.free_blocks.get_mut(&cap)?;
+        let at = list.pop()?;
+        if list.is_empty() {
+            self.free_blocks.remove(&cap);
+        }
+        let id = self.next_alloc_id;
+        self.next_alloc_id += 1;
+        let a = &mut self.allocations[at];
+        (a.len, a.freed, a.id) = (n, false, id);
+        let start = a.start;
+        self.bytes[start..start + size].fill(0);
+        Some(start)
     }
 
     /// Validate a `[addr, addr+len)` access. C99 doesn't pin
@@ -405,11 +485,19 @@ impl Memory {
     /// [`Self::MAX_ALIGN`] bytes, so each pointer returned is distinct
     /// (C99 7.20.3p1).
     fn heap_alloc(&mut self, n: u64) -> usize {
-        let base = self.heap_top;
-        let next = n
-            .max(1)
+        let Some(size) = (n.max(1))
             .checked_next_multiple_of(Self::MAX_ALIGN as u64)
-            .and_then(|size| (base as u64).checked_add(size))
+            .filter(|&size| size <= Self::LIMIT)
+            .map(|size| size as usize)
+        else {
+            return 0;
+        };
+        if let Some(start) = self.reuse(size, n as usize) {
+            return start;
+        }
+        let base = past_code_window(self.heap_top, size);
+        let next = (base as u64)
+            .checked_add(size as u64)
             .filter(|&end| end <= Self::LIMIT)
             .and_then(|end| usize::try_from(end).ok());
         let Some(next) = next else {
@@ -428,7 +516,7 @@ impl Memory {
         // zeroed memory but it's friendlier than uninitialised).
         self.bytes[base..next].fill(0);
         self.heap_top = next;
-        self.record_allocation(base, n as usize);
+        self.record_allocation(base, n as usize, size);
         base
     }
 
@@ -2212,7 +2300,7 @@ fn run_inst<H: Host>(
             if a & CODE_ADDR_MASK != 0
                 || a < 0
                 || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + (1usize << 20))
+                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
             {
                 return Err(C5Error::Runtime(format!(
                     "vm_ssa: Load: addr 0x{a:016x} is not a data pointer (code is not data)",
@@ -2238,7 +2326,7 @@ fn run_inst<H: Host>(
             if a & CODE_ADDR_MASK != 0
                 || a < 0
                 || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + (1usize << 20))
+                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
             {
                 return Err(C5Error::Runtime(format!(
                     "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
@@ -3249,38 +3337,15 @@ fn dispatch_callext<H: Host>(
             let base = guest_alloc(mem, Some(n));
             if base != 0 {
                 mem.copy_within(base as usize, p, len.min(n as usize))?;
-                mem.allocations[old].freed = true;
+                if !freed {
+                    mem.release(old);
+                }
             }
             Ok(base)
         }
-        // `void free(void *p)` -- no actual reclamation (the
-        // bump-pointer heap only grows). Under `track_pointers`,
-        // flips the matching allocation to `freed`; subsequent
-        // accesses surface a use-after-free. Errors on double-
-        // free or an unknown pointer.
-        "free" => {
-            let ptr = args.first().copied().unwrap_or(0);
-            if ptr == 0 || !mem.track_pointers {
-                return Ok(0);
-            }
-            let p = ptr as usize;
-            let found = mem.allocation_at(p);
-            match found.map(|at| &mut mem.allocations[at]) {
-                Some(alloc) if alloc.freed => {
-                    return Err(C5Error::Runtime(format!(
-                        "double free: allocation #{} at 0x{p:x} freed twice",
-                        alloc.id
-                    )));
-                }
-                Some(alloc) => alloc.freed = true,
-                None => {
-                    return Err(C5Error::Runtime(format!(
-                        "free of unknown pointer 0x{p:x} (not returned by malloc)"
-                    )));
-                }
-            }
-            Ok(0)
-        }
+        "free" => mem
+            .free(args.first().copied().unwrap_or(0) as usize)
+            .map(|()| 0),
         // The bundled headers reach a stream through its data symbol (`dlsym`
         // below) or `__iob_func()`, and `errno` through `errno_location()`.
         "__iob_func" => Ok(mem.stdio() as i64),
@@ -5829,7 +5894,7 @@ fn atomic_addr_check(addr: i64, op: &str) -> Result<(), C5Error> {
     if addr & CODE_ADDR_MASK != 0
         || addr < 0
         || ((addr as usize) >= super::super::CODE_BASE
-            && (addr as usize) < super::super::CODE_BASE + (1usize << 20))
+            && (addr as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
     {
         return Err(C5Error::Runtime(format!(
             "vm_ssa: {op}: addr 0x{addr:016x} is not a data pointer (code is not data)",
@@ -6605,6 +6670,56 @@ mod tests {
                  int main(void) { exit(7); return 1; }",
             ),
             7,
+        );
+    }
+
+    /// A freed block goes to the next allocation it fits, unless pointers
+    /// are tracked, which keep it to report an access after the free.
+    #[test]
+    fn a_freed_block_is_reused_unless_pointers_are_tracked() {
+        for tracked in [false, true] {
+            let mut mem = Memory::with_stdio(&[], crate::c5::codegen::Target::LinuxX64)
+                .with_track_pointers(tracked);
+            let a = mem.heap_alloc(1000);
+            mem.bytes[a] = 7;
+            mem.release(mem.allocation_at(a).unwrap());
+            let b = mem.heap_alloc(1000);
+            assert_eq!((b == a, mem.bytes[b]), (!tracked, 0), "tracked: {tracked}");
+        }
+    }
+
+    /// The heap's next block starts past the code window when it would
+    /// reach into it, and where it was otherwise.
+    #[test]
+    fn the_heap_steps_over_the_code_window() {
+        let (code, window) = (
+            super::super::super::CODE_BASE,
+            super::super::super::CODE_WINDOW,
+        );
+        assert_eq!(past_code_window(code - 32, 16), code - 32);
+        assert_eq!(past_code_window(code - 32, 64), code + window);
+        assert_eq!(past_code_window(code + 16, 16), code + window);
+        assert_eq!(past_code_window(code + window, 16), code + window);
+    }
+
+    /// Repeated allocations that are freed take the same memory again, so a
+    /// loop of them stays within the heap however long it runs.
+    #[test]
+    fn freed_allocations_keep_a_loop_within_the_heap() {
+        assert_eq!(
+            run_full_program(
+                "#include <stdlib.h>
+                 int main(void) {
+                     for (int i = 0; i < 1000; i++) {
+                         char *q = malloc(1 << 20);
+                         if (!q) return 1;
+                         q[0] = 1;
+                         free(q);
+                     }
+                     return 0;
+                 }",
+            ),
+            0,
         );
     }
 

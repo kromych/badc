@@ -2194,6 +2194,271 @@ fn run_call<H: Host>(
     }
 }
 
+/// The loads, stores, block copies and atomic operations of [`run_inst`].
+fn run_memory_inst(
+    prog: &Program<'_>,
+    mem: &mut Memory,
+    frame: &mut Frame<'_>,
+    v: ValueId,
+) -> Result<(), C5Error> {
+    let inst = &frame.func.insts[v as usize];
+    match inst {
+        Inst::Load { volatile: true, .. }
+        | Inst::Store { volatile: true, .. }
+        | Inst::LoadLocal { volatile: true, .. }
+        | Inst::StoreLocal { volatile: true, .. }
+            if prog.ctfe =>
+        {
+            Err(C5Error::Runtime(
+                "CTFE: volatile access is not permitted".to_string(),
+            ))
+        }
+        Inst::Load {
+            addr, disp, kind, ..
+        } => {
+            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
+            if a & CODE_ADDR_MASK != 0
+                || a < 0
+                || ((a as usize) >= super::super::CODE_BASE
+                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
+            {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Load: addr 0x{a:016x} is not a data pointer (code is not data)",
+                )));
+            }
+            mem.check_data_access(a as usize, load_width(*kind), AccessKind::Read)?;
+            if matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512) {
+                let bytes = mem.read_bytes(a as usize, load_width(*kind))?;
+                frame.set_vbytes(v, bytes);
+                return Ok(());
+            }
+            frame.regs[v as usize] = load_from_memory(mem, a as usize, *kind)?;
+            Ok(())
+        }
+        Inst::Store {
+            addr,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
+            if a & CODE_ADDR_MASK != 0
+                || a < 0
+                || ((a as usize) >= super::super::CODE_BASE
+                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
+            {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
+                )));
+            }
+            mem.check_data_access(a as usize, usize::from(kind.bytes()), AccessKind::Write)?;
+            if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
+                let bytes = frame.vbytes(*value)?;
+                mem.write_bytes(a as usize, &bytes[..usize::from(kind.bytes())])?;
+                return Ok(());
+            }
+            let stored = narrow_store(frame.regs[*value as usize], *kind);
+            store_to_memory(mem, a as usize, stored, *kind)?;
+            // c5 Store leaves the stored value in the accumulator;
+            // downstream uses of this Inst id read that value.
+            frame.regs[v as usize] = stored;
+            Ok(())
+        }
+        Inst::LoadLocal {
+            off, disp, kind, ..
+        } => {
+            let addr = frame
+                .slot_addr(*off)
+                .map(|a| (a as i64 + i64::from(*disp)) as usize)
+                .ok_or_else(|| {
+                    C5Error::Runtime(format!("vm_ssa: LoadLocal: slot {off} out of range"))
+                })?;
+            frame.regs[v as usize] = load_from_memory(mem, addr, *kind)?;
+            Ok(())
+        }
+        Inst::StoreLocal {
+            off,
+            disp,
+            value,
+            kind,
+            ..
+        } => {
+            let addr = frame
+                .slot_addr(*off)
+                .map(|a| (a as i64 + i64::from(*disp)) as usize)
+                .ok_or_else(|| {
+                    C5Error::Runtime(format!("vm_ssa: StoreLocal: slot {off} out of range"))
+                })?;
+            let stored = narrow_store(frame.regs[*value as usize], *kind);
+            store_to_memory(mem, addr, stored, *kind)?;
+            frame.regs[v as usize] = stored;
+            Ok(())
+        }
+        Inst::Mcpy { dst, src, size, .. } => {
+            let dst_addr = frame.regs[*dst as usize];
+            let src_addr = frame.regs[*src as usize];
+            if dst_addr & CODE_ADDR_MASK != 0 || src_addr & CODE_ADDR_MASK != 0 {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: Mcpy: src or dst is a code pointer".to_string(),
+                ));
+            }
+            if dst_addr < 0 || src_addr < 0 || *size < 0 {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Mcpy: bad operands (dst=0x{dst_addr:x}, src=0x{src_addr:x}, size={size})",
+                )));
+            }
+            mem.check_data_access(src_addr as usize, *size as usize, AccessKind::Read)?;
+            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
+            mem.copy_within(dst_addr as usize, src_addr as usize, *size as usize)?;
+            // Mcpy returns the destination address (c5 model).
+            frame.regs[v as usize] = dst_addr;
+            Ok(())
+        }
+        Inst::Mzero { dst, size, .. } => {
+            let dst_addr = frame.regs[*dst as usize];
+            if dst_addr & CODE_ADDR_MASK != 0 {
+                return Err(C5Error::Runtime(
+                    "vm_ssa: Mzero: dst is a code pointer".to_string(),
+                ));
+            }
+            if dst_addr < 0 || *size < 0 {
+                return Err(C5Error::Runtime(format!(
+                    "vm_ssa: Mzero: bad operands (dst=0x{dst_addr:x}, size={size})",
+                )));
+            }
+            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
+            mem.fill_bytes(dst_addr as usize, 0, *size as usize)?;
+            Ok(())
+        }
+        Inst::AtomicRmw { .. }
+        | Inst::AtomicCas { .. }
+        | Inst::AtomicCas16 { .. }
+        | Inst::AtomicLoad { .. }
+        | Inst::AtomicStore { .. }
+            if prog.ctfe =>
+        {
+            Err(C5Error::Runtime(
+                "CTFE: atomic operation is not permitted".to_string(),
+            ))
+        }
+        Inst::AtomicRmw {
+            op,
+            addr,
+            value,
+            width,
+            ..
+        } => {
+            // C11 7.17.7. The interpreter is single-threaded, so a
+            // load-op-store reproduces the architectural effect, whatever
+            // the order; the prior contents are the result (7.17.7p2).
+            let a = frame.regs[*addr as usize];
+            let operand = frame.regs[*value as usize];
+            atomic_addr_check(a, "AtomicRmw")?;
+            let (lk, sk) = atomic_kinds(*width);
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
+            let old = load_from_memory(mem, a as usize, lk)?;
+            let new = match op {
+                AtomicRmwOp::Xchg => operand,
+                AtomicRmwOp::Add => old.wrapping_add(operand),
+                AtomicRmwOp::Sub => old.wrapping_sub(operand),
+                AtomicRmwOp::And => old & operand,
+                AtomicRmwOp::Or => old | operand,
+                AtomicRmwOp::Xor => old ^ operand,
+            };
+            store_to_memory(mem, a as usize, narrow_store(new, sk), sk)?;
+            frame.regs[v as usize] = old;
+            Ok(())
+        }
+        Inst::AtomicCas {
+            addr,
+            expected,
+            desired,
+            width,
+            ..
+        } => {
+            // C11 7.17.7.4. Single-threaded: load, compare the low `width`
+            // bytes with the comparand's, store `desired` on a match. The
+            // prior contents, zero-extended, are the result.
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicCas")?;
+            let (_, sk) = atomic_kinds(*width);
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
+            let cur = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
+            let mask = if *width < 8 {
+                (1i64 << (8 * *width)) - 1
+            } else {
+                -1
+            };
+            if cur == frame.regs[*expected as usize] & mask {
+                let des = frame.regs[*desired as usize];
+                store_to_memory(mem, a as usize, narrow_store(des, sk), sk)?;
+            }
+            frame.regs[v as usize] = cur;
+            Ok(())
+        }
+        Inst::AtomicCas16 {
+            addr,
+            expected,
+            desired,
+            ..
+        } => {
+            // C11 7.17.7.4 on 16 bytes, single-threaded: compare the object
+            // with the comparand, store the replacement on a match, else
+            // write the prior contents over the comparand.
+            let a = frame.regs[*addr as usize];
+            let (e, d) = (
+                frame.regs[*expected as usize],
+                frame.regs[*desired as usize],
+            );
+            atomic_addr_check(a, "AtomicCas16")?;
+            let pair = |mem: &mut Memory, at: i64| -> Result<[i64; 2], C5Error> {
+                Ok([
+                    load_from_memory(mem, at as usize, LoadKind::I64)?,
+                    load_from_memory(mem, at as usize + 8, LoadKind::I64)?,
+                ])
+            };
+            mem.check_data_access(a as usize, 16, AccessKind::Read)?;
+            mem.check_data_access(a as usize, 16, AccessKind::Write)?;
+            let cur = pair(mem, a)?;
+            let matched = cur == pair(mem, e)?;
+            let (to, val) = if matched {
+                (a, pair(mem, d)?)
+            } else {
+                (e, cur)
+            };
+            store_to_memory(mem, to as usize, val[0], StoreKind::I64)?;
+            store_to_memory(mem, to as usize + 8, val[1], StoreKind::I64)?;
+            frame.regs[v as usize] = i64::from(matched);
+            Ok(())
+        }
+        // C11 7.17.7.1 / 7.17.7.2. The order has no effect in the
+        // single-threaded interpreter; the load zero-extends as the
+        // native access does.
+        Inst::AtomicLoad { addr, width, .. } => {
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicLoad")?;
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
+            frame.regs[v as usize] = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
+            Ok(())
+        }
+        Inst::AtomicStore {
+            addr, value, width, ..
+        } => {
+            let a = frame.regs[*addr as usize];
+            atomic_addr_check(a, "AtomicStore")?;
+            let (_, sk) = atomic_kinds(*width);
+            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
+            let stored = narrow_store(frame.regs[*value as usize], sk);
+            store_to_memory(mem, a as usize, stored, sk)?;
+            Ok(())
+        }
+        _ => unreachable!("run_memory_inst takes a memory access"),
+    }
+}
+
 fn run_inst<H: Host>(
     prog: &Program<'_>,
     mem: &mut Memory,
@@ -2283,258 +2548,17 @@ fn run_inst<H: Host>(
             frame.regs[v as usize] = (prog.tls_base as i64).wrapping_add(*off);
             return Ok(());
         }
-        Inst::Load { volatile: true, .. }
-        | Inst::Store { volatile: true, .. }
-        | Inst::LoadLocal { volatile: true, .. }
-        | Inst::StoreLocal { volatile: true, .. }
-            if prog.ctfe =>
-        {
-            return Err(C5Error::Runtime(
-                "CTFE: volatile access is not permitted".to_string(),
-            ));
-        }
-        Inst::Load {
-            addr, disp, kind, ..
-        } => {
-            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
-            if a & CODE_ADDR_MASK != 0
-                || a < 0
-                || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
-            {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Load: addr 0x{a:016x} is not a data pointer (code is not data)",
-                )));
-            }
-            mem.check_data_access(a as usize, load_width(*kind), AccessKind::Read)?;
-            if matches!(kind, LoadKind::V128 | LoadKind::V256 | LoadKind::V512) {
-                let bytes = mem.read_bytes(a as usize, load_width(*kind))?;
-                frame.set_vbytes(v, bytes);
-                return Ok(());
-            }
-            frame.regs[v as usize] = load_from_memory(mem, a as usize, *kind)?;
-            return Ok(());
-        }
-        Inst::Store {
-            addr,
-            disp,
-            value,
-            kind,
-            ..
-        } => {
-            let a = frame.regs[*addr as usize].wrapping_add(*disp as i64);
-            if a & CODE_ADDR_MASK != 0
-                || a < 0
-                || ((a as usize) >= super::super::CODE_BASE
-                    && (a as usize) < super::super::CODE_BASE + super::super::CODE_WINDOW)
-            {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Store: addr 0x{a:016x} is not a data pointer (code is not data)",
-                )));
-            }
-            mem.check_data_access(a as usize, usize::from(kind.bytes()), AccessKind::Write)?;
-            if matches!(kind, StoreKind::V128 | StoreKind::V256 | StoreKind::V512) {
-                let bytes = frame.vbytes(*value)?;
-                mem.write_bytes(a as usize, &bytes[..usize::from(kind.bytes())])?;
-                return Ok(());
-            }
-            let stored = narrow_store(frame.regs[*value as usize], *kind);
-            store_to_memory(mem, a as usize, stored, *kind)?;
-            // c5 Store leaves the stored value in the accumulator;
-            // downstream uses of this Inst id read that value.
-            frame.regs[v as usize] = stored;
-            return Ok(());
-        }
-        Inst::LoadLocal {
-            off, disp, kind, ..
-        } => {
-            let addr = frame
-                .slot_addr(*off)
-                .map(|a| (a as i64 + i64::from(*disp)) as usize)
-                .ok_or_else(|| {
-                    C5Error::Runtime(format!("vm_ssa: LoadLocal: slot {off} out of range"))
-                })?;
-            frame.regs[v as usize] = load_from_memory(mem, addr, *kind)?;
-            return Ok(());
-        }
-        Inst::StoreLocal {
-            off,
-            disp,
-            value,
-            kind,
-            ..
-        } => {
-            let addr = frame
-                .slot_addr(*off)
-                .map(|a| (a as i64 + i64::from(*disp)) as usize)
-                .ok_or_else(|| {
-                    C5Error::Runtime(format!("vm_ssa: StoreLocal: slot {off} out of range"))
-                })?;
-            let stored = narrow_store(frame.regs[*value as usize], *kind);
-            store_to_memory(mem, addr, stored, *kind)?;
-            frame.regs[v as usize] = stored;
-            return Ok(());
-        }
-        Inst::Mcpy { dst, src, size, .. } => {
-            let dst_addr = frame.regs[*dst as usize];
-            let src_addr = frame.regs[*src as usize];
-            if dst_addr & CODE_ADDR_MASK != 0 || src_addr & CODE_ADDR_MASK != 0 {
-                return Err(C5Error::Runtime(
-                    "vm_ssa: Mcpy: src or dst is a code pointer".to_string(),
-                ));
-            }
-            if dst_addr < 0 || src_addr < 0 || *size < 0 {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Mcpy: bad operands (dst=0x{dst_addr:x}, src=0x{src_addr:x}, size={size})",
-                )));
-            }
-            mem.check_data_access(src_addr as usize, *size as usize, AccessKind::Read)?;
-            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
-            mem.copy_within(dst_addr as usize, src_addr as usize, *size as usize)?;
-            // Mcpy returns the destination address (c5 model).
-            frame.regs[v as usize] = dst_addr;
-            return Ok(());
-        }
-        Inst::Mzero { dst, size, .. } => {
-            let dst_addr = frame.regs[*dst as usize];
-            if dst_addr & CODE_ADDR_MASK != 0 {
-                return Err(C5Error::Runtime(
-                    "vm_ssa: Mzero: dst is a code pointer".to_string(),
-                ));
-            }
-            if dst_addr < 0 || *size < 0 {
-                return Err(C5Error::Runtime(format!(
-                    "vm_ssa: Mzero: bad operands (dst=0x{dst_addr:x}, size={size})",
-                )));
-            }
-            mem.check_data_access(dst_addr as usize, *size as usize, AccessKind::Write)?;
-            mem.fill_bytes(dst_addr as usize, 0, *size as usize)?;
-            return Ok(());
-        }
-        Inst::AtomicRmw { .. }
+        Inst::Load { .. }
+        | Inst::Store { .. }
+        | Inst::LoadLocal { .. }
+        | Inst::StoreLocal { .. }
+        | Inst::Mcpy { .. }
+        | Inst::Mzero { .. }
+        | Inst::AtomicRmw { .. }
         | Inst::AtomicCas { .. }
         | Inst::AtomicCas16 { .. }
         | Inst::AtomicLoad { .. }
-        | Inst::AtomicStore { .. }
-            if prog.ctfe =>
-        {
-            return Err(C5Error::Runtime(
-                "CTFE: atomic operation is not permitted".to_string(),
-            ));
-        }
-        Inst::AtomicRmw {
-            op,
-            addr,
-            value,
-            width,
-            ..
-        } => {
-            // C11 7.17.7. The interpreter is single-threaded, so a
-            // load-op-store reproduces the architectural effect, whatever
-            // the order; the prior contents are the result (7.17.7p2).
-            let a = frame.regs[*addr as usize];
-            let operand = frame.regs[*value as usize];
-            atomic_addr_check(a, "AtomicRmw")?;
-            let (lk, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let old = load_from_memory(mem, a as usize, lk)?;
-            let new = match op {
-                AtomicRmwOp::Xchg => operand,
-                AtomicRmwOp::Add => old.wrapping_add(operand),
-                AtomicRmwOp::Sub => old.wrapping_sub(operand),
-                AtomicRmwOp::And => old & operand,
-                AtomicRmwOp::Or => old | operand,
-                AtomicRmwOp::Xor => old ^ operand,
-            };
-            store_to_memory(mem, a as usize, narrow_store(new, sk), sk)?;
-            frame.regs[v as usize] = old;
-            return Ok(());
-        }
-        Inst::AtomicCas {
-            addr,
-            expected,
-            desired,
-            width,
-            ..
-        } => {
-            // C11 7.17.7.4. Single-threaded: load, compare the low `width`
-            // bytes with the comparand's, store `desired` on a match. The
-            // prior contents, zero-extended, are the result.
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicCas")?;
-            let (_, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let cur = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
-            let mask = if *width < 8 {
-                (1i64 << (8 * *width)) - 1
-            } else {
-                -1
-            };
-            if cur == frame.regs[*expected as usize] & mask {
-                let des = frame.regs[*desired as usize];
-                store_to_memory(mem, a as usize, narrow_store(des, sk), sk)?;
-            }
-            frame.regs[v as usize] = cur;
-            return Ok(());
-        }
-        Inst::AtomicCas16 {
-            addr,
-            expected,
-            desired,
-            ..
-        } => {
-            // C11 7.17.7.4 on 16 bytes, single-threaded: compare the object
-            // with the comparand, store the replacement on a match, else
-            // write the prior contents over the comparand.
-            let a = frame.regs[*addr as usize];
-            let (e, d) = (
-                frame.regs[*expected as usize],
-                frame.regs[*desired as usize],
-            );
-            atomic_addr_check(a, "AtomicCas16")?;
-            let pair = |mem: &mut Memory, at: i64| -> Result<[i64; 2], C5Error> {
-                Ok([
-                    load_from_memory(mem, at as usize, LoadKind::I64)?,
-                    load_from_memory(mem, at as usize + 8, LoadKind::I64)?,
-                ])
-            };
-            mem.check_data_access(a as usize, 16, AccessKind::Read)?;
-            mem.check_data_access(a as usize, 16, AccessKind::Write)?;
-            let cur = pair(mem, a)?;
-            let matched = cur == pair(mem, e)?;
-            let (to, val) = if matched {
-                (a, pair(mem, d)?)
-            } else {
-                (e, cur)
-            };
-            store_to_memory(mem, to as usize, val[0], StoreKind::I64)?;
-            store_to_memory(mem, to as usize + 8, val[1], StoreKind::I64)?;
-            frame.regs[v as usize] = i64::from(matched);
-            return Ok(());
-        }
-        // C11 7.17.7.1 / 7.17.7.2. The order has no effect in the
-        // single-threaded interpreter; the load zero-extends as the
-        // native access does.
-        Inst::AtomicLoad { addr, width, .. } => {
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicLoad")?;
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Read)?;
-            frame.regs[v as usize] = load_from_memory(mem, a as usize, atomic_load_kind(*width))?;
-            return Ok(());
-        }
-        Inst::AtomicStore {
-            addr, value, width, ..
-        } => {
-            let a = frame.regs[*addr as usize];
-            atomic_addr_check(a, "AtomicStore")?;
-            let (_, sk) = atomic_kinds(*width);
-            mem.check_data_access(a as usize, *width as usize, AccessKind::Write)?;
-            let stored = narrow_store(frame.regs[*value as usize], sk);
-            store_to_memory(mem, a as usize, stored, sk)?;
-            return Ok(());
-        }
+        | Inst::AtomicStore { .. } => return run_memory_inst(prog, mem, frame, v),
         Inst::LoadIndexed { .. } => "LoadIndexed",
         Inst::StoreIndexed { .. } => "StoreIndexed",
         Inst::Binop { op, lhs, rhs } => {

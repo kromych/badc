@@ -4,7 +4,8 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `bzip2`, `sqlite3`, `stb`, `chibicc`, `tinycc`, `tweetnacl`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
-`symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`)
+`symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`, and
+`csmith` for the fuzzer)
 fetch the upstream
 archive on first use. CI hitting the upstream hosts directly
 produced `RemoteDisconnected` failures from the GitHub release
@@ -56,6 +57,7 @@ project's identifier for the release:
 | coroutines | github tsoding/coroutines commit archive| git             |
 | libdill    | github sustrik/libdill commit archive   | git             |
 | libmill    | github sustrik/libmill commit archive   | git             |
+| csmith     | github csmith-project/csmith commit archive | git         |
 | openssl    | openssl release tarball                 | tarball-sha256  |
 | symcrypt   | github microsoft/SymCrypt tag archive   | tarball-sha256  |
 | systeminformer | github winsiderss/systeminformer tag archive | tarball-sha256 |

@@ -1,6 +1,7 @@
 """Fetch a vendor-deps release asset with optional token auth.
 
-Used by `demos/<lib>/setup.py`. Single source of truth for the
+Used by `demos/<lib>/setup.py`, and by workflows as
+`_fetch.py TAG ASSET SHA256 DST`. Single source of truth for the
 download path because the token handling has security
 implications: the token is only sent to `api.github.com` over
 TLS, never echoed in error messages, and never persisted.
@@ -176,3 +177,23 @@ def fetch_and_verify(
         sys.exit(
             f"sha256 mismatch on {asset_name}: expected {expected_sha256}, got {actual}"
         )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`_fetch.py TAG ASSET SHA256 DST`: the asset at DST, its sha256 verified."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("release_tag")
+    parser.add_argument("asset")
+    parser.add_argument("sha256")
+    parser.add_argument("dst", type=Path)
+    args = parser.parse_args(argv)
+    fetch_and_verify(
+        args.release_tag, args.asset, args.dst, args.sha256, lambda m: print(m, file=sys.stderr)
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

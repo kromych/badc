@@ -402,3 +402,15 @@ programs refused, and its run programs run under `--jit`. Each of the 21
 counts has a floor the smoke fails below. See
 [`modula2/README.md`](./modula2/README.md).
 
+## c3/
+
+The [C3](https://c3-lang.org/) compiler `c3c`, its no-LLVM C-backend build
+of 107 C translation units including `miniz` and `xz-embedded`, compiled and
+linked by badc at `-O0` and `-O --verify-ssa` on all five targets.
+`smoke.py` runs `c3c utest`, compares the C both builds emit for the
+upstream `test/unit` corpus, and compiles, links and runs the emitted C3
+unit suite with badc. `frontend_smoke.py` runs badc's C3 frontend
+(`--features c3`) over the same tree: the `test/test_suite` files checked
+with `-fsyntax-only`, the `test/unit` directories built and run, and the
+hosted `lib/std` modules built and linked, each count against a floor per
+host. See [`c3/README.md`](./c3/README.md).

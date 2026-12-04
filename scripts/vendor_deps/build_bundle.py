@@ -427,6 +427,17 @@ SOURCES = [
         upstream_sha="dcf1d7153df834715fd9a18cfc5fabf2eb2076db9c46833668d57f2622f8eb19",
         sha_kind="tarball-sha256",
     ),
+    Source(
+        # c3c -- the C3 language compiler (no-LLVM C-backend build). Pinned to
+        # master commit 119c67b0 (2026-11-30), which carries the C-backend
+        # Windows and cross-target support beyond 0.8.6.
+        name="c3c",
+        version="20261130",
+        url="https://github.com/c3lang/c3c/archive/119c67b02e88439d42c081fea62d40c727ca8265.tar.gz",
+        ext=".tar.gz",
+        upstream_sha="119c67b02e88439d42c081fea62d40c727ca8265",
+        sha_kind="git",
+    ),
     # Distribution kernel configurations, one per (distribution, architecture)
     # cloud image pinned in demos/linux/packages.py. They are not published
     # anywhere upstream: each is /boot/config-$(uname -r) taken out of the

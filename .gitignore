@@ -382,6 +382,14 @@ demos/modula2/*
 !demos/modula2/setup.py
 !demos/modula2/smoke.py
 !demos/modula2/README.md
+# c3 -- C3 language compiler (no-LLVM C-backend build). `setup.py` fetches
+# the pinned upstream commit archive from the vendor-deps mirror into `src/`;
+# only the runner scripts and README are committed.
+demos/c3/*
+!demos/c3/setup.py
+!demos/c3/smoke.py
+!demos/c3/frontend_smoke.py
+!demos/c3/README.md
 
 # csmith fuzzing -- the paths the CI job passes `scripts/csmith_fuzz.py` for
 # the offending sources and its report. `platform.info`, which csmith drops

@@ -2988,6 +2988,318 @@ fn reported(sink: &mut Sink) -> Result<alloc::vec::Vec<Diagnostic>, crate::c5::e
     Ok(out)
 }
 
+/// The branch fixups of a lowered unit: a call to a function another unit
+/// defines, or one the linker resolves by name, becomes a call site to
+/// relocate by name, and the rest are patched in place.
+fn resolve_call_fixups<B: LowerTarget>(
+    b: &mut B,
+    st: &mut LowerState,
+    extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
+    reloc_ctx: &super::RelocCalleeCtx,
+    pc_extent: usize,
+) -> Result<alloc::vec::Vec<super::UserExternCallSite>, crate::c5::error::C5Error> {
+    // Seeded with the inline-asm branch sites whose target this unit does
+    // not define; they take the same by-name relocation.
+    let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
+    let resolved_fixups: alloc::vec::Vec<B::Fixup> = {
+        let fixups = b.take_fixups();
+        let mut out = alloc::vec::Vec::with_capacity(fixups.len());
+        for f in fixups {
+            let instr_offset = B::fixup_native_offset(&f);
+            let target_ent_pc = B::fixup_target_ent_pc(&f);
+            let is_tail = B::fixup_is_tail(&f);
+            if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
+                user_extern_call_sites.push(super::UserExternCallSite {
+                    instr_offset,
+                    symbol_name: (*name).into(),
+                    is_tail,
+                });
+            } else if let Some(name) = reloc_ctx.reloc_callee(instr_offset, target_ent_pc) {
+                user_extern_call_sites.push(super::UserExternCallSite {
+                    instr_offset,
+                    symbol_name: name.into(),
+                    is_tail,
+                });
+            } else {
+                out.push(f);
+            }
+        }
+        out
+    };
+    B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
+    Ok(user_extern_call_sites)
+}
+
+/// The fixups of the function addresses a unit takes: the callee's body,
+/// or a reference by name to one another unit defines or that may be
+/// preempted.
+fn resolve_func_fixups<B: LowerTarget>(
+    st: &mut LowerState,
+    extern_pc_lookup: &alloc::collections::BTreeMap<usize, &str>,
+    reloc_ctx: &super::RelocCalleeCtx,
+    pc_extent: usize,
+) -> Result<alloc::vec::Vec<super::FuncFixup>, crate::c5::error::C5Error> {
+    use crate::c5::error::C5Error;
+    let mut func_fixups: alloc::vec::Vec<super::FuncFixup> =
+        alloc::vec::Vec::with_capacity(st.pending_func_fixups.len());
+    for (instr_offset, target_ent_pc) in core::mem::take(&mut st.pending_func_fixups) {
+        // Cross-TU target: the placeholder ent_pc has no entry in
+        // `pc_to_native`. Route to the same named-symbol channel that data
+        // extern refs use; the linker resolves the address pair to
+        // `text_vaddr + target` via the data_abs_relocs Text-section path.
+        if let Some(&name) = extern_pc_lookup.get(&target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: (*name).into(),
+                direct_pcrel: None,
+                import_slot: false,
+            });
+            continue;
+        }
+        // A weak definition another component may preempt is reached as
+        // any interposable one is, through its GOT entry.
+        if let Some(name) = reloc_ctx.interposable_target(target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: name.into(),
+                direct_pcrel: None,
+                import_slot: false,
+            });
+            continue;
+        }
+        if let Some(name) = reloc_ctx.weak_target(target_ent_pc) {
+            st.user_extern_data_refs.push(super::UserExternDataRef {
+                instr_offset,
+                symbol_name: name.into(),
+                direct_pcrel: B::WEAK_ADDR_PCREL,
+                import_slot: false,
+            });
+            continue;
+        }
+        if target_ent_pc > pc_extent {
+            return Err(C5Error::internal(alloc::format!(
+                "native codegen{tag}: function pointer target {target_ent_pc} past end of PC space",
+                tag = B::ERR_TAG,
+            )));
+        }
+        let target = st.pc_to_native[target_ent_pc];
+        if target == usize::MAX {
+            return Err(C5Error::internal(alloc::format!(
+                "native codegen{tag}: function pointer target {target_ent_pc} did not land on an instruction",
+                tag = B::ERR_TAG,
+            )));
+        }
+        func_fixups.push(super::FuncFixup {
+            instr_offset,
+            target_native_offset: target,
+            addend: 0,
+            part: super::AddrPart::Whole,
+        });
+    }
+    Ok(func_fixups)
+}
+
+/// The address of an import (C99 6.5.9p6) in a final image: the import
+/// from the GOT where the loader binds slots, else the slots' trampoline,
+/// else the PLT stub.
+fn import_address_fixups<B: LowerTarget>(
+    st: &mut LowerState,
+    program: &super::super::program::Program,
+    imports: &super::ResolvedImports,
+    plt_trampoline_offsets: &[usize],
+    func_fixups: &mut alloc::vec::Vec<super::FuncFixup>,
+) -> Result<(), crate::c5::error::C5Error> {
+    let slot_trampolines: alloc::collections::BTreeMap<i64, usize> =
+        (program.sys_trampolines.iter())
+            .filter_map(|&(pc, binding)| {
+                let at = *st.pc_to_native.get(pc as usize)?;
+                (at != usize::MAX).then_some((binding, at))
+            })
+            .collect();
+    for fx in st.plt_call_fixups.iter().filter(|fx| fx.is_addr) {
+        if program.bind_trampoline_slots {
+            B::address_to_slot_load(&mut st.code, fx.instr_offset)?;
+            st.got_fixups.push(super::GotFixup {
+                instr_offset: fx.instr_offset,
+                part: super::AddrPart::Whole,
+                import_index: fx.import_index,
+                is_data_load: true,
+            });
+            continue;
+        }
+        let binding = imports.imports[fx.import_index].binding_idx;
+        func_fixups.push(super::FuncFixup {
+            instr_offset: fx.instr_offset,
+            target_native_offset: (slot_trampolines.get(&binding).copied())
+                .unwrap_or(plt_trampoline_offsets[fx.import_index]),
+            addend: 0,
+            part: super::AddrPart::Whole,
+        });
+    }
+    Ok(())
+}
+
+/// The native offset of a unit's entry: none in an object or a unit without
+/// one, which takes the start of the text, else its instruction's.
+fn entry_offset<B: LowerTarget>(
+    st: &LowerState,
+    program: &super::super::program::Program,
+    native: &super::NativeOptions,
+) -> Result<usize, crate::c5::error::C5Error> {
+    use crate::c5::error::C5Error;
+    Ok(
+        if native.output_kind == super::OutputKind::Relocatable || program.entry_name.is_none() {
+            // Relocatable objects carry no entry point; the linker picks it once
+            // every TU is merged. Nor does a unit compiled without one. `entry_pc`
+            // may legitimately be 0 here (`--no-entry-point` / `-c` on a TU
+            // without `main`) and need not land on a real instruction.
+            st.pc_to_native
+                .get(program.entry_pc)
+                .copied()
+                .filter(|&n| n != usize::MAX)
+                .unwrap_or(0)
+        } else {
+            let off = B::entry_native_offset(&st.pc_to_native, program.entry_pc)?;
+            if off == usize::MAX {
+                return Err(C5Error::internal(alloc::format!(
+                    "native codegen{tag}: entry_pc {pc} did not align with any instruction start",
+                    tag = B::ERR_TAG,
+                    pc = program.entry_pc,
+                )));
+            }
+            off
+        },
+    )
+}
+
+/// Place a function's entry: align it, write the sanitizer prefix ahead of
+/// it, open its patchable no-op area, and record where it starts.
+fn place_entry<B: LowerTarget>(
+    b: &mut B,
+    st: &mut LowerState,
+    func_ssa: &crate::c5::ir::FunctionSsa,
+    entry: &super::FunctionEntry,
+    fn_align: usize,
+    code_aligns: &alloc::collections::BTreeMap<&str, usize>,
+) {
+    let ent_pc = func_ssa.ent_pc;
+    // `-fmin-function-alignment=N`: the function's first byte starts at a
+    // multiple of N, the gap filled with no-ops. Under
+    // `-fpatchable-function-entry` that byte opens the no-op area, of
+    // which `nops_before` precede the symbol.
+    let align = fn_align.max(
+        code_aligns
+            .get(func_ssa.name.as_str())
+            .copied()
+            .unwrap_or(1),
+    );
+    st.text_align = st.text_align.max(align);
+    // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
+    // the signature and the type hash, unless no-ops take them.
+    let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
+    b.align_entry(st, align, if prefix.is_some() { 8 } else { 0 });
+    if let Some(hash) = prefix {
+        st.text_data_ranges.push((st.code.len(), 8));
+        let signature = crate::c5::op::FUNCTION_PREFIX_SIGNATURE;
+        st.code.extend_from_slice(&signature.to_le_bytes());
+        st.code.extend_from_slice(&hash.to_le_bytes());
+    }
+    if entry.nops_before + entry.nops_after > 0 {
+        st.patchable_entries.push(super::EntryArea {
+            func: st.func_ent_pcs.len(),
+            start: st.code.len(),
+        });
+    }
+    b.entry_nops(&mut st.code, entry.nops_before);
+    st.pc_to_native[ent_pc] = st.code.len();
+    st.func_ent_pcs.push(ent_pc);
+    st.func_names.push(func_ssa.name.clone());
+}
+
+/// The names of the symbols a function's extern data and thread-local
+/// values reference, by value id, which its fixups carry.
+fn extern_symbol_names(
+    program: &super::super::program::Program,
+    func_ssa: &crate::c5::ir::FunctionSsa,
+) -> (
+    alloc::collections::BTreeMap<u32, alloc::string::String>,
+    alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef>,
+) {
+    // Pre-resolve every `imm_data_extern` and `tls_addr_extern` value id
+    // to its symbol name once per function so the emit can tag the
+    // matching fixup with the cross-TU name.
+    let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> = func_ssa
+        .extern_imm_data_refs
+        .iter()
+        .map(|(v, sym_idx)| (*v, program.symbols[*sym_idx as usize].link_name().into()))
+        .collect();
+    let extern_tls_names: alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef> =
+        func_ssa
+            .extern_tls_refs
+            .iter()
+            .map(|(v, sym_idx)| {
+                let sym = &program.symbols[*sym_idx as usize];
+                let name = sym.link_name().into();
+                (
+                    *v,
+                    super::super::TlsSymbolRef {
+                        name,
+                        defined_here: sym.defined_here,
+                    },
+                )
+            })
+            .collect();
+    (extern_data_names, extern_tls_names)
+}
+
+/// The diagnostics a lowered function raises: its frame past
+/// `-Wframe-larger-than`, a stack-protector gap, its calls' diagnostic
+/// attributes, and its asm statements' warnings.
+fn report_function_diagnostics(
+    sink: &mut Sink,
+    st: &mut LowerState,
+    program: &super::super::program::Program,
+    imports: &super::ResolvedImports,
+    native: &super::NativeOptions,
+    marked: &[&crate::c5::symbol::Symbol],
+    func_ssa: &crate::c5::ir::FunctionSsa,
+) {
+    if let Some(bound) = native.frame_larger_than
+        && let Some(stack) = st.frame_stack.get(&func_ssa.ent_pc)
+        && u64::from(stack.total()) > bound
+    {
+        sink.emit(
+            Code::FRAME_LARGER_THAN,
+            function_loc(program, func_ssa.ent_pc),
+            alloc::format!(
+                "function `{name}`: stack frame of {bytes} bytes exceeds the \
+                 {bound}-byte bound: {parts}",
+                name = func_ssa.name,
+                bytes = stack.total(),
+                parts = stack.describe(),
+            ),
+        );
+    }
+    if let Some(note) = stack_protector_gap(native.stack_protect, func_ssa) {
+        sink.emit(
+            Code::STACK_PROTECTOR,
+            function_loc(program, func_ssa.ent_pc),
+            note,
+        );
+    }
+    report_call_diagnostics(sink, program, imports, marked, func_ssa);
+    let mut asm_warnings = core::mem::take(&mut st.asm_warnings);
+    asm_warnings.dedup();
+    for (site, code, text) in asm_warnings {
+        let at = inst_loc(program, func_ssa, site as usize);
+        sink.emit(
+            code,
+            at.or_else(|| function_loc(program, func_ssa.ent_pc)),
+            text,
+        );
+    }
+}
+
 /// Lower one translation unit: SSA production, the optimizer pipeline,
 /// register allocation, the per-function walk, and the post-walk fixup and
 /// trampoline passes.
@@ -3265,63 +3577,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .collect();
     let marked = call_diagnostic_functions(program);
     for (func_ssa, alloc_for) in ssa_funcs.iter().zip(ssa_allocs.iter()) {
-        let ent_pc = func_ssa.ent_pc;
         let entry = super::FunctionEntry::of(func_ssa, &native);
-        // `-fmin-function-alignment=N`: the function's first byte starts at a
-        // multiple of N, the gap filled with no-ops. Under
-        // `-fpatchable-function-entry` that byte opens the no-op area, of
-        // which `nops_before` precede the symbol.
-        let align = fn_align.max(
-            code_aligns
-                .get(func_ssa.name.as_str())
-                .copied()
-                .unwrap_or(1),
-        );
-        st.text_align = st.text_align.max(align);
-        // Under `-fsanitize=function` the 8 bytes ahead of the symbol hold
-        // the signature and the type hash, unless no-ops take them.
-        let prefix = func_ssa.type_hash.filter(|_| entry.nops_before == 0);
-        b.align_entry(&mut st, align, if prefix.is_some() { 8 } else { 0 });
-        if let Some(hash) = prefix {
-            st.text_data_ranges.push((st.code.len(), 8));
-            let signature = crate::c5::op::FUNCTION_PREFIX_SIGNATURE;
-            st.code.extend_from_slice(&signature.to_le_bytes());
-            st.code.extend_from_slice(&hash.to_le_bytes());
-        }
-        if entry.nops_before + entry.nops_after > 0 {
-            st.patchable_entries.push(super::EntryArea {
-                func: st.func_ent_pcs.len(),
-                start: st.code.len(),
-            });
-        }
-        b.entry_nops(&mut st.code, entry.nops_before);
-        st.pc_to_native[ent_pc] = st.code.len();
-        st.func_ent_pcs.push(ent_pc);
-        st.func_names.push(func_ssa.name.clone());
-        // Pre-resolve every `imm_data_extern` and `tls_addr_extern` value id
-        // to its symbol name once per function so the emit can tag the
-        // matching fixup with the cross-TU name.
-        let extern_data_names: alloc::collections::BTreeMap<u32, alloc::string::String> = func_ssa
-            .extern_imm_data_refs
-            .iter()
-            .map(|(v, sym_idx)| (*v, program.symbols[*sym_idx as usize].link_name().into()))
-            .collect();
-        let extern_tls_names: alloc::collections::BTreeMap<u32, crate::c5::codegen::TlsSymbolRef> =
-            func_ssa
-                .extern_tls_refs
-                .iter()
-                .map(|(v, sym_idx)| {
-                    let sym = &program.symbols[*sym_idx as usize];
-                    let name = sym.link_name().into();
-                    (
-                        *v,
-                        super::super::TlsSymbolRef {
-                            name,
-                            defined_here: sym.defined_here,
-                        },
-                    )
-                })
-                .collect();
+        place_entry(b, &mut st, func_ssa, &entry, fn_align, &code_aligns);
+        let (extern_data_names, extern_tls_names) = extern_symbol_names(program, func_ssa);
         let inputs = FunctionInputs {
             program,
             extern_data_names: &extern_data_names,
@@ -3346,40 +3604,9 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         if let Err(e) = lowered {
             return Err(unsupported_error(&e, B::ARCH, &func_ssa.name));
         }
-        if let Some(bound) = native.frame_larger_than
-            && let Some(stack) = st.frame_stack.get(&func_ssa.ent_pc)
-            && u64::from(stack.total()) > bound
-        {
-            sink.emit(
-                Code::FRAME_LARGER_THAN,
-                function_loc(program, func_ssa.ent_pc),
-                alloc::format!(
-                    "function `{name}`: stack frame of {bytes} bytes exceeds the \
-                     {bound}-byte bound: {parts}",
-                    name = func_ssa.name,
-                    bytes = stack.total(),
-                    parts = stack.describe(),
-                ),
-            );
-        }
-        if let Some(note) = stack_protector_gap(native.stack_protect, func_ssa) {
-            sink.emit(
-                Code::STACK_PROTECTOR,
-                function_loc(program, func_ssa.ent_pc),
-                note,
-            );
-        }
-        report_call_diagnostics(&mut sink, program, imports, &marked, func_ssa);
-        let mut asm_warnings = core::mem::take(&mut st.asm_warnings);
-        asm_warnings.dedup();
-        for (site, code, text) in asm_warnings {
-            let at = inst_loc(program, func_ssa, site as usize);
-            sink.emit(
-                code,
-                at.or_else(|| function_loc(program, func_ssa.ent_pc)),
-                text,
-            );
-        }
+        report_function_diagnostics(
+            &mut sink, &mut st, program, imports, &native, &marked, func_ssa,
+        );
         st.func_ends.push(st.code.len());
     }
     b.after_functions(&mut st, &native);
@@ -3400,40 +3627,13 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         .iter()
         .map(|(pc, name)| (*pc, name.as_str()))
         .collect();
-    // Seeded with the inline-asm branch sites whose target this unit does
-    // not define; they take the same by-name relocation.
-    let mut user_extern_call_sites = core::mem::take(&mut st.asm_extern_call_sites);
     // A direct branch whose callee the linker resolves -- across a
     // named-section boundary, or to a weak definition a sibling unit
     // may override -- likewise becomes a by-name call relocation.
     let reloc_ctx =
         super::reloc_callee_ctx(program, &ssa_funcs, &st.pc_to_native, native.output_kind);
-    let resolved_fixups: alloc::vec::Vec<B::Fixup> = {
-        let fixups = b.take_fixups();
-        let mut out = alloc::vec::Vec::with_capacity(fixups.len());
-        for f in fixups {
-            let instr_offset = B::fixup_native_offset(&f);
-            let target_ent_pc = B::fixup_target_ent_pc(&f);
-            let is_tail = B::fixup_is_tail(&f);
-            if let Some(name) = extern_pc_lookup.get(&target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: (*name).into(),
-                    is_tail,
-                });
-            } else if let Some(name) = reloc_ctx.reloc_callee(instr_offset, target_ent_pc) {
-                user_extern_call_sites.push(super::UserExternCallSite {
-                    instr_offset,
-                    symbol_name: name.into(),
-                    is_tail,
-                });
-            } else {
-                out.push(f);
-            }
-        }
-        out
-    };
-    B::apply_fixups(&mut st.code, &resolved_fixups, &st.pc_to_native, pc_extent)?;
+    let user_extern_call_sites =
+        resolve_call_fixups(b, &mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
 
     // Capture the import call sites before the PLT pass rewrites their
     // displacement fields. The `OutputKind::Relocatable` writer reads these
@@ -3473,94 +3673,20 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     // the c5-stack-based ABI and reach only via indirect c5 callers that lay
     // args onto the c5 stack first; their fn-pointer fixups also land on the
     // body, which keeps that contract intact.
-    let mut func_fixups: alloc::vec::Vec<super::FuncFixup> =
-        alloc::vec::Vec::with_capacity(st.pending_func_fixups.len());
-    for (instr_offset, target_ent_pc) in core::mem::take(&mut st.pending_func_fixups) {
-        // Cross-TU target: the placeholder ent_pc has no entry in
-        // `pc_to_native`. Route to the same named-symbol channel that data
-        // extern refs use; the linker resolves the address pair to
-        // `text_vaddr + target` via the data_abs_relocs Text-section path.
-        if let Some(&name) = extern_pc_lookup.get(&target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: (*name).into(),
-                direct_pcrel: None,
-                import_slot: false,
-            });
-            continue;
-        }
-        // A weak definition another component may preempt is reached as
-        // any interposable one is, through its GOT entry.
-        if let Some(name) = reloc_ctx.interposable_target(target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: name.into(),
-                direct_pcrel: None,
-                import_slot: false,
-            });
-            continue;
-        }
-        if let Some(name) = reloc_ctx.weak_target(target_ent_pc) {
-            st.user_extern_data_refs.push(super::UserExternDataRef {
-                instr_offset,
-                symbol_name: name.into(),
-                direct_pcrel: B::WEAK_ADDR_PCREL,
-                import_slot: false,
-            });
-            continue;
-        }
-        if target_ent_pc > pc_extent {
-            return Err(C5Error::internal(alloc::format!(
-                "native codegen{tag}: function pointer target {target_ent_pc} past end of PC space",
-                tag = B::ERR_TAG,
-            )));
-        }
-        let target = st.pc_to_native[target_ent_pc];
-        if target == usize::MAX {
-            return Err(C5Error::internal(alloc::format!(
-                "native codegen{tag}: function pointer target {target_ent_pc} did not land on an instruction",
-                tag = B::ERR_TAG,
-            )));
-        }
-        func_fixups.push(super::FuncFixup {
-            instr_offset,
-            target_native_offset: target,
-            addend: 0,
-            part: super::AddrPart::Whole,
-        });
-    }
+    let mut func_fixups =
+        resolve_func_fixups::<B>(&mut st, &extern_pc_lookup, &reloc_ctx, pc_extent)?;
 
     // `&strcmp` (`Inst::ImmExtCode`) takes the address a data slot naming the
     // import holds (C99 6.5.9p6): the import from the GOT where the loader
     // binds slots, else the slots' trampoline, else the PLT stub.
     if native.output_kind != super::OutputKind::Relocatable {
-        let slot_trampolines: alloc::collections::BTreeMap<i64, usize> =
-            (program.sys_trampolines.iter())
-                .filter_map(|&(pc, binding)| {
-                    let at = *st.pc_to_native.get(pc as usize)?;
-                    (at != usize::MAX).then_some((binding, at))
-                })
-                .collect();
-        for fx in st.plt_call_fixups.iter().filter(|fx| fx.is_addr) {
-            if program.bind_trampoline_slots {
-                B::address_to_slot_load(&mut st.code, fx.instr_offset)?;
-                st.got_fixups.push(super::GotFixup {
-                    instr_offset: fx.instr_offset,
-                    part: super::AddrPart::Whole,
-                    import_index: fx.import_index,
-                    is_data_load: true,
-                });
-                continue;
-            }
-            let binding = imports.imports[fx.import_index].binding_idx;
-            func_fixups.push(super::FuncFixup {
-                instr_offset: fx.instr_offset,
-                target_native_offset: (slot_trampolines.get(&binding).copied())
-                    .unwrap_or(plt_trampoline_offsets[fx.import_index]),
-                addend: 0,
-                part: super::AddrPart::Whole,
-            });
-        }
+        import_address_fixups::<B>(
+            &mut st,
+            program,
+            imports,
+            &plt_trampoline_offsets,
+            &mut func_fixups,
+        )?;
     }
 
     if native.output_kind == super::OutputKind::Relocatable
@@ -3573,28 +3699,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             &mut st.user_extern_data_refs,
         );
     }
-    let entry_offset =
-        if native.output_kind == super::OutputKind::Relocatable || program.entry_name.is_none() {
-            // Relocatable objects carry no entry point; the linker picks it once
-            // every TU is merged. Nor does a unit compiled without one. `entry_pc`
-            // may legitimately be 0 here (`--no-entry-point` / `-c` on a TU
-            // without `main`) and need not land on a real instruction.
-            st.pc_to_native
-                .get(program.entry_pc)
-                .copied()
-                .filter(|&n| n != usize::MAX)
-                .unwrap_or(0)
-        } else {
-            let off = B::entry_native_offset(&st.pc_to_native, program.entry_pc)?;
-            if off == usize::MAX {
-                return Err(C5Error::internal(alloc::format!(
-                    "native codegen{tag}: entry_pc {pc} did not align with any instruction start",
-                    tag = B::ERR_TAG,
-                    pc = program.entry_pc,
-                )));
-            }
-            off
-        };
+    let entry_offset = entry_offset::<B>(&st, program, &native)?;
 
     let asm_err = |m| C5Error::hard(Code::ASSEMBLER, alloc::format!("<file-scope asm>: {m}"));
     st.asm_sections
@@ -3611,32 +3716,15 @@ pub(crate) fn lower_unit<B: LowerTarget>(
     let listing = st.code.take_listing();
     let mut build = super::Build {
         diagnostics: reported(&mut sink)?,
-        emitted_relocs: alloc::vec::Vec::new(),
-        named_sections: alloc::vec::Vec::new(),
-        named_code_sections: alloc::vec::Vec::new(),
-        export_forms: alloc::vec::Vec::new(),
-        import_hints: Default::default(),
         asm_unwind,
-        compact_unwind: alloc::vec::Vec::new(),
-        eh_frame: alloc::vec::Vec::new(),
-        data_import_binds: alloc::vec::Vec::new(),
-        tls_data_import_binds: alloc::vec::Vec::new(),
-        canonical_imports: alloc::vec::Vec::new(),
-        preemptible_imports: alloc::vec::Vec::new(),
         // The GOT base is a cross-unit link fact; the single-TU emit
         // has no table to name.
-        base_fixups: alloc::vec::Vec::new(),
-        image_rel_fields: alloc::vec::Vec::new(),
-        got_pcrel_fixups: alloc::vec::Vec::new(),
         asm_sections: asm_section_list,
         asm_sym_decls,
         text_data_ranges: st.text_data_ranges,
         asm_section_text_refs: st.asm_section_text_refs,
-        asm_text_abs_refs: alloc::vec::Vec::new(),
-        abs_addr_refs: alloc::vec::Vec::new(),
         asm_sym_fixups: st.asm_sym_fixups,
         asm_text_labels: st.asm_text_labels,
-        copy_relocs: alloc::vec::Vec::new(),
         text: st.code.into_bytes(),
         text_align: st.text_align,
         data: program.data.clone(),
@@ -3648,14 +3736,10 @@ pub(crate) fn lower_unit<B: LowerTarget>(
             .clamp(program.data_ro_len, program.data.len()),
         data_align: program.data_align,
         bss_size: program.zero_fill_len as i64,
-        init_fini_arrays: Default::default(),
         entry_offset,
         got_fixups: st.got_fixups,
         data_fixups: st.data_fixups,
         rodata: st.rodata,
-        data_pcrel_relocs: alloc::vec::Vec::new(),
-        text_pcrel_relocs: alloc::vec::Vec::new(),
-        text_abs_relocs: alloc::vec::Vec::new(),
         func_fixups,
         pc_to_native: st.pc_to_native.into(),
         func_ent_pcs: st.func_ent_pcs,
@@ -3663,9 +3747,7 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         patchable_entries: st.patchable_entries,
         mcount_sites: st.mcount_sites,
         early_returns: st.early_returns,
-        lookups: Default::default(),
         seh_rows: st.seh_rows,
-        seh_handler: None,
         func_names: st.func_names,
         func_prologue_native: st.func_prologue_native,
         promoted_local_slots,
@@ -3673,7 +3755,6 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         local_shift_bytes: st.local_shift_bytes,
         param_frame_offsets: st.param_frame_offsets,
         region_frame_offsets: st.region_frame_offsets,
-        fn_unwind: alloc::vec::Vec::new(),
         // The PE unwind tables and the frame descriptions read them.
         a64_unwind: if target.is_aarch64() {
             st.a64_unwind
@@ -3695,57 +3776,22 @@ pub(crate) fn lower_unit<B: LowerTarget>(
         tls_zero_fill_len: program.tls_zero_fill_len,
         tls_align: program.tls_align,
         tls_index_fixups: st.tls_index_fixups,
-        tls_index_slot: None,
-        delay_import_table: None,
-        pe_unwind: alloc::vec::Vec::new(),
-        guard_cf: None,
-        tls_got: alloc::vec::Vec::new(),
-        tls_got_fields: alloc::vec::Vec::new(),
-        static_tls: false,
-        data_relocs: alloc::vec::Vec::new(),
-        extern_data_relocs: alloc::vec::Vec::new(),
-        code_relocs: alloc::vec::Vec::new(),
-        tls_data_relocs: alloc::vec::Vec::new(),
-        tls_extern_data_relocs: alloc::vec::Vec::new(),
-        tls_code_relocs: alloc::vec::Vec::new(),
         label_relocs: st.label_relocs,
-        image_base_slots: alloc::vec::Vec::new(),
-        tls_image_base_slots: alloc::vec::Vec::new(),
-        exports: alloc::vec::Vec::new(),
-        dynamic_exports: alloc::vec::Vec::new(),
-        forwarded_exports: alloc::vec::Vec::new(),
-        protected_exports: Default::default(),
-        unique_symbols: Default::default(),
-        image_symbols: alloc::vec::Vec::new(),
         output_kind: super::OutputKind::Executable,
         pic_link: native.pic || native.pic_link,
-        exec_form: Default::default(),
-        elf: Default::default(),
-
         code_model: native.code_model,
         elf_class: native.elf_class,
         keep_local_labels: native.keep_local_labels,
-        shared_lib_name: None,
-        dllmain_pc: None,
-        macho_tlv_fixups: alloc::vec::Vec::new(),
-        macho_tlv_descriptors: alloc::vec::Vec::new(),
         elf_tpoff_fixups: st.elf_tpoff_fixups,
         // Overwritten by `lower_for` from `NativeOptions::debug_info`.
         debug_info: true,
-        unwind_tables: false,
-        merged_dwarf: None,
-        pdb_path: None,
-        resources: alloc::vec::Vec::new(),
-        pe: Default::default(),
-        mach_o: Default::default(),
         // Every import on this single-TU path gets a trampoline (data
         // imports ride `ResolvedImports::data_bindings`, not `imports`).
         plt_trampoline_offsets: plt_trampoline_offsets.into_iter().map(Some).collect(),
-        data_liveness: None,
-        stopped_at_data_liveness: false,
         ssa_dump,
         #[cfg(feature = "listing")]
         listing,
+        ..Default::default()
     };
     b.install(&mut build);
     Ok(build)

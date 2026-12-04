@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch tsoding/coroutines (minimal coroutine library) from upstream github.
+"""Fetch tsoding/coroutines (minimal coroutine library) from the vendor-deps mirror.
 
 Pins the head of `tsoding/coroutines@main` by full commit SHA and
 verifies a sha256 before extraction; the tree lands under
@@ -22,7 +22,6 @@ import argparse
 import shutil
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +31,9 @@ import _fetch  # noqa: E402
 UPSTREAM_SHA = "7d50b7162a58a1d7f136145de0cc9d46fb82a7f8"  # tsoding/coroutines @ main
 URL = f"https://github.com/tsoding/coroutines/archive/{UPSTREAM_SHA}.tar.gz"
 SHA256 = "066b1f66a5d17a5daa982657df4328a019b693564dce68e69ef841f838a50d52"
+VERSION = "20250823"  # the pinned commit's date
+RELEASE_TAG = "vendor-deps-v1"
+ASSET = f"coroutines-{VERSION}-{UPSTREAM_SHA[:8]}.tar.gz"
 SRC_DIRNAME = f"coroutines-{UPSTREAM_SHA}"
 
 
@@ -48,16 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     cache.mkdir(parents=True, exist_ok=True)
     tar_path = cache / f"coroutines-{UPSTREAM_SHA[:8]}.tar.gz"
 
-    if not (tar_path.is_file() and _fetch.sha256_of(tar_path) == SHA256):
-        log(f"fetching {URL}")
-        with _fetch._urlopen_retry(
-            lambda: urllib.request.urlopen(URL)
-        ) as resp, tar_path.open("wb") as out:
-            shutil.copyfileobj(resp, out)
-        actual = _fetch.sha256_of(tar_path)
-        if actual != SHA256:
-            tar_path.unlink(missing_ok=True)
-            sys.exit(f"sha256 mismatch on {URL}: expected {SHA256}, got {actual}")
+    _fetch.fetch_and_verify(RELEASE_TAG, ASSET, tar_path, SHA256, log, fallback_url=URL)
 
     src = cache / SRC_DIRNAME
     if src.exists():

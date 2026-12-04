@@ -4,7 +4,7 @@ Demos that pull a third-party library (`miniz`, `kissfft`,
 `bzip2`, `sqlite3`, `stb`, `chibicc`, `tinycc`, `tweetnacl`,
 `monocypher`, `bearssl`, `lua`, `curl`, `mbedtls`, `raylib`, `nasm`,
 `picocom`, `screen`, `vim`, `simplevisor`, `nuklear`, `openssl`,
-`symcrypt`, `systeminformer`)
+`symcrypt`, `systeminformer`, `coroutines`, `libdill`, `libmill`)
 fetch the upstream
 archive on first use. CI hitting the upstream hosts directly
 produced `RemoteDisconnected` failures from the GitHub release
@@ -52,7 +52,10 @@ project's identifier for the release:
 | screen     | ftp.gnu.org screen release tarball      | tarball-sha256  |
 | vim        | github vim/vim tag tarball              | tarball-sha256  |
 | simplevisor| github ionescu007/SimpleVisor commit    | git             |
-| nuklear    | github Immediate-Mode-UI tag tarball    | tarball-sha256  |
+| nuklear    | github Immediate-Mode-UI commit archive | tarball-sha256  |
+| coroutines | github tsoding/coroutines commit archive| git             |
+| libdill    | github sustrik/libdill commit archive   | git             |
+| libmill    | github sustrik/libmill commit archive   | git             |
 | openssl    | openssl release tarball                 | tarball-sha256  |
 | symcrypt   | github microsoft/SymCrypt tag archive   | tarball-sha256  |
 | systeminformer | github winsiderss/systeminformer tag archive | tarball-sha256 |

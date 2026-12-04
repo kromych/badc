@@ -20790,3 +20790,82 @@ fn the_dso_handle_member_defines_only_the_hidden_token() {
         }
     }
 }
+
+/// The Windows SDK's <winhttp.h>, <fileapi.h> and <sal.h>, and the
+/// `MEMORYSTATUSEX`, `CopyFile` and `MoveFile` declarations of <windows.h>,
+/// bind their DLLs with the SDK's record sizes; the CRT's <io.h> has
+/// `_findclose` and the `_A_*` attributes, and its <direct.h> the POSIX
+/// directory names. Under `--msvc`, as with MSVC's headers, <stdlib.h>
+/// includes <limits.h> and <io.h> leaves the directory calls to <direct.h>.
+#[test]
+fn windows_winhttp_fileapi_sal_and_memory_status_surfaces() {
+    let winhttp_imports = [
+        ("WinHttpCrackUrl", "WinHttpCrackUrl", "winhttp.dll"),
+        ("WinHttpOpen", "WinHttpOpen", "winhttp.dll"),
+        ("WinHttpSetOption", "WinHttpSetOption", "winhttp.dll"),
+        ("WinHttpConnect", "WinHttpConnect", "winhttp.dll"),
+        ("WinHttpOpenRequest", "WinHttpOpenRequest", "winhttp.dll"),
+        ("WinHttpSendRequest", "WinHttpSendRequest", "winhttp.dll"),
+        (
+            "WinHttpReceiveResponse",
+            "WinHttpReceiveResponse",
+            "winhttp.dll",
+        ),
+        ("WinHttpQueryHeaders", "WinHttpQueryHeaders", "winhttp.dll"),
+        ("WinHttpReadData", "WinHttpReadData", "winhttp.dll"),
+        ("WinHttpCloseHandle", "WinHttpCloseHandle", "winhttp.dll"),
+    ];
+    let kernel_imports = [
+        (
+            "GlobalMemoryStatusEx",
+            "GlobalMemoryStatusEx",
+            "kernel32.dll",
+        ),
+        ("CopyFileW", "CopyFileW", "kernel32.dll"),
+        ("MoveFileW", "MoveFileW", "kernel32.dll"),
+    ];
+    let layouts = "#include <windows.h>\n\
+                   #include <winhttp.h>\n\
+                   #include <fileapi.h>\n\
+                   #include <sal.h>\n\
+                   #include <io.h>\n\
+                   #include <direct.h>\n\
+                   _Static_assert(sizeof(MEMORYSTATUSEX) == 64, \"MEMORYSTATUSEX\");\n\
+                   _Static_assert(sizeof(URL_COMPONENTS) == 104, \"URL_COMPONENTS\");\n\
+                   _Static_assert(_A_SUBDIR == 0x10, \"_A_SUBDIR\");\n\
+                   void fmt(_In_ _Printf_format_string_ const char *s, ...) { (void)s; }\n\
+                   int main(void) {\n\
+                       char buf[16];\n\
+                       (void)getcwd(buf, 16);\n\
+                       return _findclose(-1) == 0;\n\
+                   }\n";
+    for target in [crate::Target::WindowsX64, crate::Target::WindowsAarch64] {
+        assert_windows_imports(target, "#include <winhttp.h>\n", &winhttp_imports);
+        assert_windows_imports(target, "#include <fileapi.h>\n", &kernel_imports);
+        assert_windows_unit_imports(
+            target,
+            layouts,
+            &[("_getcwd", "msvcrt.dll"), ("_findclose", "msvcrt.dll")],
+        );
+        // Under --msvc, <stdlib.h> exposes <limits.h> (INT_MAX) and <io.h>
+        // omits the directory calls (which live in <direct.h>), so a
+        // 2-argument POSIX mkdir macro does not collide with <io.h>.
+        let msvc_src = "#include <stdlib.h>\n\
+                        #include <direct.h>\n\
+                        #define mkdir(p, m) _mkdir(p)\n\
+                        #include <io.h>\n\
+                        _Static_assert(INT_MAX == 2147483647, \"INT_MAX\");\n\
+                        int main(void) { return mkdir(\"x\", 0755) + _findclose(-1); }\n";
+        let msvc_opts = crate::CompileOptions::default()
+            .with_msvc(true)
+            .with_no_entry_point(true);
+        let prog = crate::Compiler::with_options(msvc_src.into(), target, msvc_opts)
+            .compile()
+            .unwrap_or_else(|e| panic!("{target:?} msvc compile: {e}"));
+        let mut native = crate::NativeOptions::new();
+        native.output_kind = crate::OutputKind::Relocatable;
+        let bytes = crate::emit_native_with_options(&prog, target, native)
+            .unwrap_or_else(|e| panic!("{target:?} msvc emit: {e}"));
+        assert!(!bytes.is_empty(), "{target:?}");
+    }
+}

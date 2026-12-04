@@ -19,6 +19,10 @@
 // to know `<stddef.h>` is the underlying source. Re-include is
 // guarded by `<stddef.h>`'s own `#pragma once`.
 #include <stddef.h>
+#ifdef _WIN32
+// The UCRT and mingw-w64 <stdlib.h> include <limits.h>.
+#include <limits.h>
+#endif
 
 #ifndef NULL
 #define NULL 0

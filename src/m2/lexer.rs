@@ -72,18 +72,9 @@ pub fn lex_with_defines_and_undefines(
 
     let mut pragma_env = BTreeMap::new();
     pragma_env.insert(String::from("BADC"), PragmaVal::Bool(true));
-    pragma_env.insert(
-        String::from("ISO"),
-        PragmaVal::Bool(dialect == Dialect::Iso),
-    );
-    pragma_env.insert(
-        String::from("M2ISO"),
-        PragmaVal::Bool(dialect == Dialect::Iso),
-    );
-    pragma_env.insert(
-        String::from("PIM"),
-        PragmaVal::Bool(dialect == Dialect::Pim),
-    );
+    pragma_env.insert(String::from("ISO"), PragmaVal::Bool(dialect.iso()));
+    pragma_env.insert(String::from("M2ISO"), PragmaVal::Bool(dialect.iso()));
+    pragma_env.insert(String::from("PIM"), PragmaVal::Bool(dialect.pim()));
     for (k, v) in defines {
         let val = if v.is_empty() || v.eq_ignore_ascii_case("TRUE") {
             PragmaVal::Bool(true)
@@ -161,11 +152,11 @@ impl<'a> Lexer<'a> {
                 b'"' => self.scan_string(b'"', QuoteKind::Double),
                 b'(' => match self.peek(1) {
                     Some(b'*') => self.scan_comment(),
-                    Some(b':') if self.dialect == Dialect::Iso => {
+                    Some(b':') if self.dialect.iso() => {
                         self.pos += 2;
                         self.push(TokenKind::LBracket, start);
                     }
-                    Some(b'!') if self.dialect == Dialect::Iso => {
+                    Some(b'!') if self.dialect.iso() => {
                         self.pos += 2;
                         self.push(TokenKind::LBrace, start);
                     }
@@ -256,7 +247,7 @@ impl<'a> Lexer<'a> {
                         self.pos += 2;
                         self.push(TokenKind::Assign, start);
                     }
-                    Some(b')') if self.dialect == Dialect::Iso => {
+                    Some(b')') if self.dialect.iso() => {
                         self.pos += 2;
                         self.push(TokenKind::RBracket, start);
                     }
@@ -292,7 +283,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'!' => {
-                    if self.dialect == Dialect::Iso {
+                    if self.dialect.iso() {
                         if self.peek(1) == Some(b')') {
                             self.pos += 2;
                             self.push(TokenKind::RBrace, start);
@@ -310,7 +301,7 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'@' => {
-                    if self.dialect == Dialect::Iso {
+                    if self.dialect.iso() {
                         self.pos += 1;
                         self.push(TokenKind::Caret, start);
                     } else {

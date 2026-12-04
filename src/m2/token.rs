@@ -2,11 +2,32 @@ use alloc::string::String;
 
 use super::span::Span;
 
+/// The language a compilation reads: ISO/IEC 10514-1 or Wirth's PIM, each
+/// alone or with the extensions GNU Modula-2 accepts beyond it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
     Pim,
     #[default]
     Iso,
+    Gm2Pim,
+    Gm2Iso,
+}
+
+impl Dialect {
+    /// ISO/IEC 10514-1, with or without the GNU Modula-2 extensions.
+    pub const fn iso(self) -> bool {
+        matches!(self, Dialect::Iso | Dialect::Gm2Iso)
+    }
+
+    /// PIM, with or without the GNU Modula-2 extensions.
+    pub const fn pim(self) -> bool {
+        !self.iso()
+    }
+
+    /// Whether the GNU Modula-2 extensions are on.
+    pub const fn gm2(self) -> bool {
+        matches!(self, Dialect::Gm2Pim | Dialect::Gm2Iso)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,12 +190,12 @@ impl TokenKind {
             "VAR" => TokenKind::Var,
             "WHILE" => TokenKind::While,
             "WITH" => TokenKind::With,
-            "EXCEPT" if dialect == Dialect::Iso => TokenKind::Except,
-            "FINALLY" if dialect == Dialect::Iso => TokenKind::Finally,
-            "FORWARD" if dialect == Dialect::Iso => TokenKind::Forward,
-            "PACKEDSET" if dialect == Dialect::Iso => TokenKind::PackedSet,
-            "REM" if dialect == Dialect::Iso => TokenKind::Rem,
-            "RETRY" if dialect == Dialect::Iso => TokenKind::Retry,
+            "EXCEPT" if dialect.iso() => TokenKind::Except,
+            "FINALLY" if dialect.iso() => TokenKind::Finally,
+            "FORWARD" if dialect.iso() => TokenKind::Forward,
+            "PACKEDSET" if dialect.iso() => TokenKind::PackedSet,
+            "REM" if dialect.iso() => TokenKind::Rem,
+            "RETRY" if dialect.iso() => TokenKind::Retry,
             _ => return None,
         };
         Some(kind)

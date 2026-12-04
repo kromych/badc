@@ -411,6 +411,8 @@ impl<'a> Parser<'a> {
         let imports = self.parse_imports();
         let export = if self.at(TokenKind::Export) {
             let exp = self.parse_export().ok();
+            // ISO/IEC 10514-1 definition modules export everything they
+            // declare; GNU Modula-2 also reads PIM's EXPORT QUALIFIED there.
             if self.options.dialect == Dialect::Iso
                 && let Some(ref e) = exp
             {
@@ -1025,7 +1027,7 @@ impl<'a> Parser<'a> {
         }
         let base = self.parse_qual_ident()?;
         let span = start.merge(base.span);
-        if dims > 1 && self.options.dialect == Dialect::Pim {
+        if dims > 1 && self.options.dialect.pim() {
             self.error(
                 ErrorKind::Dialect,
                 span,
@@ -1366,7 +1368,7 @@ impl<'a> Parser<'a> {
                 (Some(first), self.parse_qual_ident()?)
             } else {
                 let qual = self.parse_qual_ident_tail(first)?;
-                if self.options.dialect == Dialect::Iso {
+                if self.options.dialect.iso() {
                     self.error(
                         ErrorKind::Dialect,
                         qual.span,
@@ -2099,7 +2101,7 @@ impl<'a> Parser<'a> {
                         span: first_span.merge(high_span),
                     });
                 } else if let Some(by_tok) = self.eat(TokenKind::By) {
-                    if self.options.dialect == Dialect::Pim {
+                    if self.options.dialect.pim() {
                         self.error(
                             ErrorKind::Dialect,
                             by_tok.span,

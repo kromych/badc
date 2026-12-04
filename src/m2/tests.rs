@@ -1559,3 +1559,21 @@ fn every_bundled_module_analyzes() {
         analyze_modules(&defs, &impls, &main).unwrap_or_else(|errs| panic!("{name}: {errs:?}"));
     }
 }
+
+/// ISO/IEC 10514-1 definition modules export all they declare and take no
+/// EXPORT list; GNU Modula-2 also reads PIM's EXPORT QUALIFIED in them.
+#[test]
+fn gm2_iso_reads_export_qualified_in_a_definition_module() {
+    let src = "DEFINITION MODULE D; EXPORT QUALIFIED P, T; TYPE T = INTEGER; \
+               PROCEDURE P; END D.";
+    assert!(parse_with_options(src, ParseOptions::iso()).is_err());
+    let gm2 = ParseOptions {
+        dialect: Dialect::Gm2Iso,
+        ..ParseOptions::iso()
+    };
+    let unit = parse_with_options(src, gm2).expect("gm2-iso reads EXPORT QUALIFIED");
+    let UnitKind::Definition(dm) = &unit.kind else {
+        panic!("a definition module");
+    };
+    assert!(dm.export.is_some());
+}

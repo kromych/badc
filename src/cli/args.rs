@@ -2044,9 +2044,14 @@ impl Parser {
             #[cfg(feature = "modula2")]
             "--m2-dialect=pim" => self.front.m2_dialect = badc::m2::Dialect::Pim,
             #[cfg(feature = "modula2")]
+            "--m2-dialect=gm2-iso" => self.front.m2_dialect = badc::m2::Dialect::Gm2Iso,
+            #[cfg(feature = "modula2")]
+            "--m2-dialect=gm2-pim" => self.front.m2_dialect = badc::m2::Dialect::Gm2Pim,
+            #[cfg(feature = "modula2")]
             s if s.starts_with("--m2-dialect=") => {
                 return Err(ParseError::diag(format!(
-                    "badc: error: unknown Modula-2 dialect `{}` (expected `iso` or `pim`)",
+                    "badc: error: unknown Modula-2 dialect `{}` (expected `iso`, `pim`, \
+                     `gm2-iso` or `gm2-pim`)",
                     &s["--m2-dialect=".len()..]
                 )));
             }
@@ -6175,5 +6180,8 @@ mod tests {
         assert!(cli.front.source_kind("j.mod") == c);
         assert!(cli.front.source_kind("k.txt") == m2_pim);
         assert!(cli.front.source_kind("l.c") == c);
+        let cli = parse(&["--m2-dialect=gm2-pim", "a.mod"]);
+        assert_eq!(cli.front.m2_dialect, badc::m2::Dialect::Gm2Pim);
+        assert!(reject(&["--m2-dialect=gnu", "a.mod"]).0.contains("gm2-iso"));
     }
 }

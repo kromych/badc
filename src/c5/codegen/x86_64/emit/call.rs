@@ -167,7 +167,7 @@ impl Marshal<'_> {
     fn arg_int(&self, code: &mut CodeBuf, i: usize, stage: impl Into<Stage>) -> Option<Reg> {
         let stage = stage.into();
         // A value the allocator left to the call (`Allocation::call_set`).
-        if let Some(&set) = self.alloc.call_set.get(&self.args[i]) {
+        if let Some(&set) = self.alloc.folded.call_set.get(&self.args[i]) {
             let scratch = stage.reg(code);
             match set {
                 ArgSet::Imm(k) => emit_mov_r_imm64(code, scratch, k),
@@ -199,7 +199,7 @@ impl Marshal<'_> {
         // A frame load it left to the call (`Allocation::stack_load`): an
         // ordinary local, at its rbp-relative home, extended as the load's
         // kind defines it, since the argument slot takes all 64 bits.
-        if let Some(&(off, disp, kind)) = self.alloc.stack_load.get(&self.args[i]) {
+        if let Some(&(off, disp, kind)) = self.alloc.folded.stack_load.get(&self.args[i]) {
             let fp_off =
                 super::ssa::emit_common::c5_slot_to_fp_offset(off, 16, self.frame.locals_shift());
             let disp = i32::try_from(fp_off + i64::from(disp)).ok()?;
@@ -234,7 +234,7 @@ impl Marshal<'_> {
             if let super::ArgPlacement::Stack(off) = placement {
                 // `mov m64, imm32` sign-extends: a constant in its range
                 // goes to the slot from the instruction itself.
-                if let Some(&ArgSet::Imm(k)) = self.alloc.call_set.get(&self.args[i])
+                if let Some(&ArgSet::Imm(k)) = self.alloc.folded.call_set.get(&self.args[i])
                     && let Ok(k) = i32::try_from(k)
                 {
                     super::encode::emit_mi(code, Mnem::Mov, 8, Reg::RSP, off as i32, k);

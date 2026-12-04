@@ -133,28 +133,10 @@ pub(crate) struct Allocation {
     /// What the emitter selects from the coloring rather than reads
     /// off it.
     pub selection: SelectionPlan,
-    /// True for a store, or an x86-64 locked read-modify-write, that takes
-    /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
-    /// Every reader of that `Imm` is such an instruction, so its use count
-    /// is zero and it is never materialized; the instruction's own value
-    /// is unread.
-    pub imm_store: Vec<bool>,
-    /// The constants and local addresses the calls reading them set
-    /// ([`call_set_arguments`]). Such a value takes no place: the call's
-    /// marshaling sets it from its encoding, so it holds no register ahead
-    /// of the call.
-    pub call_set: alloc::collections::BTreeMap<ValueId, ArgSet>,
-    /// AArch64: the constants the integer selects reading them set as an
-    /// arm ([`select_set_arms`]), taking no place as `call_set` does.
-    pub select_set: alloc::collections::BTreeSet<ValueId>,
-    /// The frame loads ([`stack_arg_loads`]) the call's marshaling performs
-    /// itself, as `(slot, disp, kind)`, taking no place as `call_set` does.
-    pub stack_load: alloc::collections::BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    /// The operands their readers take without a place: [`FoldedOperands`].
+    pub folded: FoldedOperands,
     /// Per value: an `Imm` placed in the FP file ([`fp_constants`]).
     pub fp_const: Vec<bool>,
-    /// x86-64: the floating constants every reader takes from memory
-    /// ([`fp_literal_operands`]), as the coloring found them.
-    pub fp_literals: alloc::collections::BTreeSet<ValueId>,
     /// Per instruction whose lowering writes registers besides its result,
     /// the mask of those holding a value live across it: the fixed registers
     /// of an x86-64 shift or division ([`x86_implicit_writes`]), a count
@@ -382,7 +364,7 @@ impl Allocation {
         self.emit_only.get_or_init(|| EmitOnly {
             imm_held: imm_already_held(func, &self.places, &self.use_counts, target),
             fp_mem_operand: if target.is_x86_64() {
-                fp_memory_operands(func, &self.use_counts, self.fp_literals.clone())
+                fp_memory_operands(func, &self.use_counts, self.folded.fp_literals.clone())
             } else {
                 alloc::collections::BTreeSet::new()
             },
@@ -2323,11 +2305,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
             block_weights: weights,
             last_use: Vec::new(),
             selection: SelectionPlan::unfolded(0),
-            imm_store: Vec::new(),
-            call_set: alloc::collections::BTreeMap::new(),
-            select_set: alloc::collections::BTreeSet::new(),
-            stack_load: alloc::collections::BTreeMap::new(),
-            fp_literals: alloc::collections::BTreeSet::new(),
+            folded: FoldedOperands::default(),
             fp_const,
             implicit_live: Vec::new(),
             #[cfg(test)]
@@ -2566,6 +2544,13 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
     let (max_gpr, max_fpr) = pool_size_limits();
     let loops = (!func.has_returns_twice_call)
         .then(|| super::loop_saves::analyze(func, &liveness, &node_of, &freqs));
+    let folded = FoldedOperands {
+        imm_store,
+        call_set,
+        select_set,
+        stack_load,
+        fp_literals,
+    };
     let input = RoundInput {
         func,
         target,
@@ -2579,11 +2564,7 @@ fn allocate_rounds(func: &FunctionSsa, target: Target, fixed: FixedRegs) -> Allo
         hints: &hints,
         use_counts: &use_counts,
         weights: &weights,
-        call_set: &call_set,
-        stack_load: &stack_load,
-        fp_literals: &fp_literals,
-        select_set: &select_set,
-        imm_store: &imm_store,
+        folded: &folded,
         fp_const: &fp_const,
         banks: &banks,
         liveness: &liveness,
@@ -2630,11 +2611,7 @@ struct RoundInput<'a> {
     hints: &'a Vec<Option<u8>>,
     use_counts: &'a Vec<u32>,
     weights: &'a Vec<u64>,
-    call_set: &'a alloc::collections::BTreeMap<u32, ArgSet>,
-    stack_load: &'a alloc::collections::BTreeMap<u32, (i64, i32, LoadKind)>,
-    fp_literals: &'a alloc::collections::BTreeSet<u32>,
-    select_set: &'a alloc::collections::BTreeSet<u32>,
-    imm_store: &'a Vec<bool>,
+    folded: &'a FoldedOperands,
     fp_const: &'a Vec<bool>,
     banks: &'a RegBanks,
     liveness: &'a super::liveness::Liveness,
@@ -2670,11 +2647,7 @@ impl RoundInput<'_> {
             max_fpr,
             use_counts,
             weights,
-            call_set,
-            stack_load,
-            fp_literals,
-            select_set,
-            imm_store,
+            folded,
             fp_const,
             banks,
             liveness,
@@ -2698,14 +2671,9 @@ impl RoundInput<'_> {
         #[cfg(test)]
         ROUND_WORK.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let mut asm_live = asm_live.clone();
-        let call_set = call_set.clone();
         let mut classes = classes.clone();
         let fp_const = fp_const.clone();
-        let fp_literals = fp_literals.clone();
-        let imm_store = imm_store.clone();
         let last_use = last_use.clone();
-        let select_set = select_set.clone();
-        let stack_load = stack_load.clone();
         let mut use_counts = use_counts.clone();
         let wide = wide.clone();
         let mut node_cons = node_cons.clone();
@@ -2820,7 +2788,10 @@ impl RoundInput<'_> {
             coloring = color(&node_cons);
         }
         let mut places = coloring.places;
-        for &v in call_set.keys().chain(stack_load.keys()).chain(&select_set) {
+        for &v in (folded.call_set.keys())
+            .chain(folded.stack_load.keys())
+            .chain(&folded.select_set)
+        {
             places[v as usize] = Place::None;
         }
         let mut spill_count = coloring.spill_count;
@@ -3066,7 +3037,7 @@ impl RoundInput<'_> {
             };
             let bits = |regs: &[u8]| regs.iter().fold(0u16, |m, &r| m | 1 << r);
             ScratchSites {
-                masks: scratch_site_masks(func, liveness, (&use_counts, &fp_literals), &reg),
+                masks: scratch_site_masks(func, liveness, (&use_counts, &folded.fp_literals), &reg),
                 borrow_slot: spill_count,
                 writable: bits(&conv_banks.caller_gprs) | bits(&gpr_used_callee),
             }
@@ -3082,11 +3053,7 @@ impl RoundInput<'_> {
             block_weights: weights.clone(),
             last_use,
             selection,
-            imm_store,
-            call_set,
-            select_set,
-            stack_load,
-            fp_literals,
+            folded: folded.clone(),
             fp_const,
             implicit_live,
             #[cfg(test)]
@@ -3159,6 +3126,34 @@ impl SelectionPlan {
             select_inc: alloc::vec![false; n],
         }
     }
+}
+
+/// The operands their readers take without a place: from the instruction's
+/// own encoding, from memory, or set by a call's or a select's marshaling.
+/// They are decided before coloring, so the values they cover take no
+/// register.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FoldedOperands {
+    /// True for a store, or an x86-64 locked read-modify-write, that takes
+    /// its operand, an `Imm`, from its own encoding ([`store_immediate`]).
+    /// Every reader of that `Imm` is such an instruction, so its use count
+    /// is zero and it is never materialized; the instruction's own value
+    /// is unread.
+    pub imm_store: Vec<bool>,
+    /// The constants and local addresses the calls reading them set
+    /// ([`call_set_arguments`]). Such a value takes no place: the call's
+    /// marshaling sets it from its encoding, so it holds no register ahead
+    /// of the call.
+    pub call_set: alloc::collections::BTreeMap<ValueId, ArgSet>,
+    /// AArch64: the constants the integer selects reading them set as an
+    /// arm ([`select_set_arms`]), taking no place as `call_set` does.
+    pub select_set: alloc::collections::BTreeSet<ValueId>,
+    /// The frame loads ([`stack_arg_loads`]) the call's marshaling performs
+    /// itself, as `(slot, disp, kind)`, taking no place as `call_set` does.
+    pub stack_load: alloc::collections::BTreeMap<ValueId, (i64, i32, LoadKind)>,
+    /// x86-64: the floating constants every reader takes from memory
+    /// ([`fp_literal_operands`]).
+    pub fp_literals: alloc::collections::BTreeSet<ValueId>,
 }
 
 /// [`SelectionPlan`] of a round's coloring. A folded shift or a fused
@@ -7914,7 +7909,7 @@ mod tests {
         let alloc = with_default_registers(|| super::allocate(func, target, FixedRegs::NONE));
         let reads = operands_read(func, &alloc.use_counts);
         let liveness = super::super::liveness::Liveness::compute_reading(func, reads);
-        let (load, reader) = fp_memory_loads(func, &alloc.use_counts, &alloc.fp_literals)
+        let (load, reader) = fp_memory_loads(func, &alloc.use_counts, &alloc.folded.fp_literals)
             .next()
             .expect("a folded load");
         let mut address = None;
@@ -7927,7 +7922,7 @@ mod tests {
         let masks = scratch_site_masks(
             func,
             &liveness,
-            (&alloc.use_counts, &alloc.fp_literals),
+            (&alloc.use_counts, &alloc.folded.fp_literals),
             &reg,
         );
         assert_ne!(
@@ -9425,8 +9420,8 @@ int main(void) { return 0; }
                 // reads in place, takes none either: the call's marshaling does.
                 // Nor does a value the emitters skip.
                 let kind = result_kind(&f.insts[i]);
-                let read_by_call = alloc.call_set.contains_key(&(i as u32))
-                    || alloc.stack_load.contains_key(&(i as u32));
+                let read_by_call = alloc.folded.call_set.contains_key(&(i as u32))
+                    || alloc.folded.stack_load.contains_key(&(i as u32));
                 if read_by_call {
                     assert_eq!(*p, Place::None, "inst {i} is read by its call");
                     continue;
@@ -10324,7 +10319,7 @@ int main(void) { return 0; }
             1,
         );
         let x64 = allocate(&func, Target::LinuxX64);
-        assert!(x64.imm_store[3] && x64.is_unread(2));
+        assert!(x64.folded.imm_store[3] && x64.is_unread(2));
         assert!(x64.selection.branch_fused[1]);
     }
 
@@ -10393,7 +10388,7 @@ int main(void) { return 0; }
         };
         let x64 = allocate(&build(), Target::LinuxX64);
         for (store, imm) in [(2, 1), (4, 3), (6, 5), (8, 7), (10, 9), (12, 11), (14, 13)] {
-            assert!(x64.imm_store[store], "store v{store}");
+            assert!(x64.folded.imm_store[store], "store v{store}");
             assert!(x64.is_unread(imm), "v{imm}");
             assert_eq!(
                 x64.places[imm as usize],
@@ -10401,11 +10396,12 @@ int main(void) { return 0; }
                 "v{imm} holds a place"
             );
         }
-        assert!(x64.imm_store[15]);
+        assert!(x64.folded.imm_store[15]);
         // AArch64 has no store immediate, but reads zero out of xzr / wzr,
         // so the F64 store of `Imm(0)` is the one store it marks.
         let a64 = allocate(&build(), Target::LinuxAarch64);
         let marked: alloc::vec::Vec<usize> = a64
+            .folded
             .imm_store
             .iter()
             .enumerate()
@@ -10452,7 +10448,7 @@ int main(void) { return 0; }
         f.f32_values[7] = true;
         let x64 = allocate(&f, Target::LinuxX64);
         for store in [2, 4, 6, 8, 10, 12, 14, 16, 18, 19] {
-            assert!(!x64.imm_store[store], "store v{store}");
+            assert!(!x64.folded.imm_store[store], "store v{store}");
         }
         for imm in [1, 3, 5, 7, 9, 11, 13, 15, 17] {
             assert!(!x64.is_unread(imm), "v{imm}");
@@ -10462,7 +10458,7 @@ int main(void) { return 0; }
         // no single-register form at all.
         let a64 = allocate(&f, Target::LinuxAarch64);
         for store in [2, 4, 6, 8, 10, 12, 14, 16, 18, 19] {
-            assert!(!a64.imm_store[store], "store v{store}");
+            assert!(!a64.folded.imm_store[store], "store v{store}");
         }
     }
 

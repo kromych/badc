@@ -1015,7 +1015,7 @@ fn post_indexed_op(func: &FunctionSsa, alloc: &Allocation, a: usize) -> Option<(
         } if place_of(alloc, a as super::super::ir::ValueId) == Place::None => {
             // A stored zero comes out of the zero register; the constant
             // has no register of its own (`Allocation::imm_store`).
-            let rt = if alloc.imm_store.get(a) == Some(&true) {
+            let rt = if alloc.folded.imm_store.get(a) == Some(&true) {
                 31
             } else {
                 let (r, false) = reg(value)? else {

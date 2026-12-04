@@ -1571,7 +1571,7 @@ mod imm_store_tests {
                 target,
                 crate::c5::codegen::FixedRegs::NONE,
             );
-            if let Some(v) = alloc.imm_store.iter().position(|&m| m) {
+            if let Some(v) = alloc.folded.imm_store.iter().position(|&m| m) {
                 alloc.spill_count = alloc.spill_count.max(2);
                 return (func, v as u32, alloc);
             }

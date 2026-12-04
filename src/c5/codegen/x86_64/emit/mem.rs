@@ -1255,7 +1255,7 @@ pub(super) fn emit_abs_indexed(
     let width = width as u8;
     let field = if marked(&alloc.selection.branch_fused) {
         super::encode::emit_mi_disp32(code, Mnem::Cmp, width, Disp32Mem::Index(ri, scale), 0)
-    } else if marked(&alloc.imm_store) {
+    } else if marked(&alloc.folded.imm_store) {
         let (_, imm) = store_imm_operand(inst, func)?;
         super::encode::emit_mi_disp32(code, Mnem::Mov, width, Disp32Mem::Index(ri, scale), imm)
     } else {
@@ -1339,7 +1339,7 @@ pub(super) fn emit_pc_rel(
         record(code, field);
         return Ok(());
     }
-    if marked(&alloc.imm_store) {
+    if marked(&alloc.folded.imm_store) {
         let (width, imm) = store_imm_operand(inst, func)?;
         let field = super::encode::emit_mi_disp32(code, Mnem::Mov, width, Disp32Mem::Rip, imm);
         record(code, field);

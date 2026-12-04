@@ -1970,7 +1970,13 @@ pub(super) fn emit_atomic_rmw(
             Op::Or => Mnem::Or,
             _ => Mnem::Xor,
         };
-        if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {
+        if alloc
+            .folded
+            .imm_store
+            .get(v as usize)
+            .copied()
+            .unwrap_or(false)
+        {
             let Some(imm) =
                 crate::c5::codegen::ssa::reg_alloc::atomic_immediate(func, value, width)
             else {

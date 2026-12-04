@@ -673,11 +673,10 @@ mod tests {
             cmp32: alloc::vec![false; n],
             div32: alloc::vec![false; n],
             selection: crate::c5::codegen::ssa::reg_alloc::SelectionPlan::unfolded(n),
-            imm_store: alloc::vec![false; n],
-            call_set: alloc::collections::BTreeMap::new(),
-            select_set: alloc::collections::BTreeSet::new(),
-            stack_load: alloc::collections::BTreeMap::new(),
-            fp_literals: alloc::collections::BTreeSet::new(),
+            folded: crate::c5::codegen::ssa::reg_alloc::FoldedOperands {
+                imm_store: alloc::vec![false; n],
+                ..Default::default()
+            },
             fp_const: alloc::vec![false; n],
             implicit_live: alloc::vec::Vec::new(),
             #[cfg(test)]

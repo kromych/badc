@@ -224,8 +224,8 @@ pub(super) fn emit_select(
     // A constant the select sets (`Allocation::select_set`): zero is
     // `xzr`, another takes the scratch a spilled arm loads into.
     let arm = |code: &mut CodeBuf, x: u32, into: Reg| match func.insts[x as usize] {
-        Inst::Imm(0) if alloc.select_set.contains(&x) => Some(Reg(31)),
-        Inst::Imm(k) if alloc.select_set.contains(&x) => {
+        Inst::Imm(0) if alloc.folded.select_set.contains(&x) => Some(Reg(31)),
+        Inst::Imm(k) if alloc.folded.select_set.contains(&x) => {
             load_imm64(code, into, k as u64);
             Some(into)
         }

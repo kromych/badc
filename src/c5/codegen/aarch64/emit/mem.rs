@@ -1242,7 +1242,13 @@ fn int_store_source(
     alloc: &Allocation,
 ) -> Option<(MemOp, Reg)> {
     let op = int_store_op_any_kind(kind)?;
-    if alloc.imm_store.get(v as usize).copied().unwrap_or(false) {
+    if alloc
+        .folded
+        .imm_store
+        .get(v as usize)
+        .copied()
+        .unwrap_or(false)
+    {
         return Some((op, Reg(31)));
     }
     if dst != Place::None {
@@ -1784,8 +1790,8 @@ pub(super) fn emit_store_indexed(
     // A floating zero the allocator left to the store (`Allocation::imm_store`)
     // comes out of xzr / wzr, the general store of its width writing it.
     let kind = match kind {
-        StoreKind::F64 if alloc.imm_store.get(v as usize) == Some(&true) => StoreKind::I64,
-        StoreKind::F32 if alloc.imm_store.get(v as usize) == Some(&true) => StoreKind::I32,
+        StoreKind::F64 if alloc.folded.imm_store.get(v as usize) == Some(&true) => StoreKind::I64,
+        StoreKind::F32 if alloc.folded.imm_store.get(v as usize) == Some(&true) => StoreKind::I32,
         kind => kind,
     };
     let base_place = place_of(alloc, base);

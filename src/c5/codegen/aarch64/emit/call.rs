@@ -1365,7 +1365,7 @@ impl CallArgs<'_> {
     fn arg_int(&self, code: &mut CodeBuf, i: usize, into: Reg) -> Option<Reg> {
         // A value the allocator left to the call (`Allocation::call_set`),
         // an sp-based address reaching over the call's sp lowering.
-        match self.alloc.call_set.get(&self.args[i]) {
+        match self.alloc.folded.call_set.get(&self.args[i]) {
             Some(&ArgSet::Imm(k)) => {
                 load_imm64(code, into, k as u64);
                 return Some(into);
@@ -1385,7 +1385,7 @@ impl CallArgs<'_> {
         }
         // A frame load it left to the call (`Allocation::stack_load`): an
         // ordinary local, read while sp stands lowered for the call.
-        if let Some(&(off, disp, kind)) = self.alloc.stack_load.get(&self.args[i]) {
+        if let Some(&(off, disp, kind)) = self.alloc.folded.stack_load.get(&self.args[i]) {
             let op = int_load_op(kind)?;
             let fp_off =
                 super::ssa::emit_common::c5_slot_to_fp_offset(off, 16, self.frame.locals_shift());
@@ -1430,7 +1430,7 @@ impl CallArgs<'_> {
                 emit_mem(code, op, dn, Reg(31), off.into(), self.scratch.primary);
             } else {
                 // A zero constant the call sets is stored from xzr / wzr.
-                let zero = self.alloc.call_set.get(&self.args[i]) == Some(&ArgSet::Imm(0));
+                let zero = self.alloc.folded.call_set.get(&self.args[i]) == Some(&ArgSet::Imm(0));
                 let src = if zero {
                     Reg(31)
                 } else {

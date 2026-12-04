@@ -4768,3 +4768,45 @@ END AddrPim.
     let errs = compile_with_options(src, opts).expect_err("ISO refuses ADDRESS arithmetic");
     assert!(errs[0].message.contains("ADDADR"), "{errs:?}");
 }
+
+/// GNU Modula-2 appends a nul to a string constant passed for an ARRAY OF
+/// CHAR parameter: HIGH of an n-character string is n and element n is 0C
+/// ("Behavior of the high procedure function"; PIM and ISO leave it open).
+/// An array passed keeps its own bound.
+#[test]
+fn exec_high_of_a_string_constant_counts_the_appended_nul() {
+    let src = r#"
+MODULE HighTests;
+CONST Four = "1234";
+VAR
+  str0: ARRAY [0..0] OF CHAR;
+  str2: ARRAY [0..2] OF CHAR;
+  code: INTEGER;
+
+PROCEDURE Check (a: ARRAY OF CHAR; expected: CARDINAL; first: CHAR; nul: BOOLEAN; tag: INTEGER);
+BEGIN
+  IF (HIGH(a) # expected) OR (a[0] # first) OR (nul & (a[HIGH(a)] # 0C)) THEN
+    code := tag
+  END
+END Check;
+
+BEGIN
+  code := 0;
+  str0 := '_';
+  str2 := '_2';
+  Check('', 0, 0C, TRUE, 1);
+  Check('1', 1, '1', TRUE, 2);
+  Check('12', 2, '1', TRUE, 3);
+  Check('123', 3, '1', TRUE, 4);
+  Check('1234', 4, '1', TRUE, 5);
+  Check(Four, 4, '1', TRUE, 6);
+  Check(str0, 0, '_', FALSE, 7);
+  Check(str2, 2, '_', TRUE, 8);
+  IF HIGH("1234") # 4 THEN code := 9 END;
+  IF HIGH(Four) # 4 THEN code := 10 END;
+  HALT(code)
+END HighTests.
+"#;
+    run_all_backends(src, 0);
+    run_all_backends_in(Dialect::Pim, src, 0);
+}

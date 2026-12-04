@@ -3785,11 +3785,15 @@ impl Sema {
                 let tid = self.resolve_type_or_var_type(unit, args[0]);
                 let resolved = self.types.resolve_opaque(tid);
                 match self.types.get(resolved).kind {
-                    M2TypeKind::Array { len, .. } | M2TypeKind::StringLit { len } => {
+                    M2TypeKind::Array { len, .. } => {
                         return (
                             ConstVal::Int(len.saturating_sub(1) as i128),
                             self.types.ty_cardinal,
                         );
+                    }
+                    // A string constant carries the nul GNU Modula-2 appends.
+                    M2TypeKind::StringLit { len } => {
+                        return (ConstVal::Int(len as i128), self.types.ty_cardinal);
                     }
                     _ => {}
                 }
@@ -5837,21 +5841,7 @@ impl Sema {
                 _ => None,
             };
             if let Some(value) = const_str {
-                let unit_sz = self.types.get(expected_elem).size.max(1);
-                let byte_len = if exp_res == self.types.ty_byte || exp_res == self.types.ty_word {
-                    value.len() as u64 + 1
-                } else if value.is_empty() {
-                    1
-                } else {
-                    value.len() as u64
-                };
-                let count = (byte_len / unit_sz).max(1);
-                return TypedArg::OpenArray {
-                    source: OpenArraySource::StringLit(value),
-                    dims: alloc::vec![OpenDimLen::Const(count - 1)],
-                    elem_ty: expected_elem,
-                    is_var,
-                };
+                return self.string_open_arg(value, expected_elem, is_var);
             }
         }
         let lval_opt = if is_var {
@@ -6013,21 +6003,7 @@ impl Sema {
                     || exp_res == self.types.ty_word)
                 && let TypedExprKind::String(value) = expr.kind
             {
-                let unit_sz = self.types.get(expected_elem).size.max(1);
-                let byte_len = if exp_res == self.types.ty_byte || exp_res == self.types.ty_word {
-                    value.len() as u64 + 1
-                } else if value.is_empty() {
-                    1
-                } else {
-                    value.len() as u64
-                };
-                let count = (byte_len / unit_sz).max(1);
-                return TypedArg::OpenArray {
-                    source: OpenArraySource::StringLit(value),
-                    dims: alloc::vec![OpenDimLen::Const(count - 1)],
-                    elem_ty: expected_elem,
-                    is_var,
-                };
+                return self.string_open_arg(value, expected_elem, is_var);
             }
             match self.types.get(ety).kind.clone() {
                 M2TypeKind::Array { .. } => {
@@ -7689,9 +7665,10 @@ impl Sema {
                         span,
                     };
                 }
+                // A string constant carries the nul GNU Modula-2 appends.
                 M2TypeKind::StringLit { len } => {
                     return TypedExpr {
-                        kind: TypedExprKind::Int(len.saturating_sub(1) as i128),
+                        kind: TypedExprKind::Int(len as i128),
                         ty: self.types.ty_cardinal,
                         line,
                         span,
@@ -8792,6 +8769,22 @@ impl Sema {
         let raw_compat = (lr == self.types.ty_byte && rr == self.types.ty_byte)
             || (lr == self.types.ty_word && rr == self.types.ty_word);
         ptr_compat || proc_compat || raw_compat
+    }
+
+    /// A string constant passed for an ARRAY OF parameter. GNU Modula-2
+    /// appends a nul to it, so HIGH of an n-character string is n and its
+    /// element n is 0C ("Behavior of the high procedure function"; PIM and
+    /// ISO leave the question open); an element wider than a byte takes as
+    /// many as the bytes and the nul fill.
+    fn string_open_arg(&self, value: String, elem: M2TypeId, is_var: bool) -> TypedArg {
+        let unit_sz = self.types.get(elem).size.max(1);
+        let count = ((value.len() as u64 + 1) / unit_sz).max(1);
+        TypedArg::OpenArray {
+            source: OpenArraySource::StringLit(value),
+            dims: alloc::vec![OpenDimLen::Const(count - 1)],
+            elem_ty: elem,
+            is_var,
+        }
     }
 
     fn is_address(&self, ty: M2TypeId) -> bool {

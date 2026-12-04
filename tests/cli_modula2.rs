@@ -2036,9 +2036,10 @@ fn cli_modula2_a_search_path_module_overrides_the_bundled_one() {
         .args(["--jit", "-I", lib_s, main.to_str().unwrap()])
         .output()
         .expect("run badc");
+    // HIGH('ab') is 2: the literal carries the nul GNU Modula-2 appends.
     assert_eq!(
         out.status.code(),
-        Some(41),
+        Some(42),
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );

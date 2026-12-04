@@ -797,7 +797,12 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             },
         ] = *ops
     {
-        return Ok(0x2A00_03E0 | ((rn as u32) << 16) | (rd as u32));
+        let w = |num| Opnd::Reg {
+            num,
+            is64: false,
+            sp: false,
+        };
+        return encode_catalog("orr", &[w(rd), w(31), w(rn)]);
     }
     // `mov` is an alias whose expansion is value-dependent, so the generator
     // omits it. A register move is `orr Rd, xzr, Rm`; a small immediate is
@@ -818,16 +823,18 @@ fn encode_written(mnemonic: &str, ops: &[Opnd]) -> Result<u32, String> {
             if size != 0 || s1 != 0 || q != q1 {
                 return Err(String::from("inline asm: vector mov must be 8b/16b"));
             }
-            return Ok((if q { 1u32 << 30 } else { 0 })
-                | 0x0EA0_1C00
-                | ((rn as u32) << 16)
-                | ((rn as u32) << 5)
-                | (rd as u32));
+            let src = Opnd::VecReg { num: rn, size, q };
+            return encode_catalog("orr", &[Opnd::VecReg { num: rd, size, q }, src, src]);
         }
         match *ops {
+            // The width is the destination's.
             [Opnd::Reg { num: rd, is64, .. }, Opnd::Reg { num: rm, .. }] => {
-                let base = if is64 { 0xAA00_03E0u32 } else { 0x2A00_03E0 };
-                return Ok(base | ((rm as u32) << 16) | (rd as u32));
+                let r = |num| Opnd::Reg {
+                    num,
+                    is64,
+                    sp: false,
+                };
+                return encode_catalog("orr", &[r(rd), r(31), r(rm)]);
             }
             [dst @ Opnd::Reg { is64, .. }, Opnd::Imm(v)] => return encode_mov_imm(dst, is64, v),
             _ => return Err(String::from("inline asm: bad mov operands")),

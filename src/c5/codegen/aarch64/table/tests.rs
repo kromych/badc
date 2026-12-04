@@ -4914,3 +4914,21 @@ fn frint_forms() {
     );
     assert!(encode("frintn", &[v(0, 3, false), v(1, 3, false)]).is_err());
 }
+
+/// MOV (register) and MOV (vector) are ORR aliases (Arm ARM): `orr Rd, ZR,
+/// Rm` and `orr Vd.T, Vn.T, Vn.T`; `uxtw Xd, Wn` is `orr Wd, WZR, Wn`, whose
+/// W-register write zeroes the upper half.
+#[test]
+fn the_move_aliases_encode_as_their_orr_forms() {
+    for (rd, rm) in (0..31u8).flat_map(|a| (0..31u8).map(move |b| (a, b))) {
+        let fields = (u32::from(rm) << 16) | u32::from(rd);
+        assert_eq!(enc("mov", &[x(rd), x(rm)]), 0xAA00_03E0 | fields);
+        assert_eq!(enc("mov", &[w(rd), w(rm)]), 0x2A00_03E0 | fields);
+        assert_eq!(enc("uxtw", &[x(rd), w(rm)]), 0x2A00_03E0 | fields);
+        for q in [false, true] {
+            let v = |num| Opnd::VecReg { num, size: 0, q };
+            let word = (u32::from(q) << 30) | 0x0EA0_1C00 | (u32::from(rm) << 5) | fields;
+            assert_eq!(enc("mov", &[v(rd), v(rm)]), word);
+        }
+    }
+}

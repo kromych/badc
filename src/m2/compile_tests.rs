@@ -4701,3 +4701,34 @@ END BuiltinMark.
     };
     parse_with_options(def, gm2).expect("gm2 reads __BUILTIN__ and __INLINE__");
 }
+
+/// GNU Modula-2's PIM reserves FINALLY as ISO does; badc's gm2-pim reads it
+/// as the keyword only where a module body's FINALLY section can start, so
+/// a PIM program may still name a variable FINALLY.
+#[test]
+fn exec_gm2_pim_reads_finally_where_a_module_finally_section_starts() {
+    let src = r#"
+MODULE Fin;
+VAR FINALLY: INTEGER;
+
+PROCEDURE Two (): INTEGER;
+  VAR FINALLY: INTEGER;
+BEGIN
+  FINALLY := 2;
+  RETURN FINALLY
+END Two;
+
+BEGIN
+  FINALLY := Two()
+FINALLY
+  HALT(FINALLY + 40)
+END Fin.
+"#;
+    run_all_backends_in(Dialect::Gm2Pim, src, 42);
+    for dialect in [Dialect::Pim, Dialect::Iso] {
+        let opts = CompileOptions::default().with_dialect(dialect);
+        assert!(compile_with_options(src, opts).is_err(), "{dialect:?}");
+    }
+    let no_body = "MODULE NoBody; VAR x: INTEGER; FINALLY HALT(7) END NoBody.";
+    run_all_backends_in(Dialect::Gm2Pim, no_body, 7);
+}

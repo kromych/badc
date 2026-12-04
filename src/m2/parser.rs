@@ -131,6 +131,8 @@ pub fn parse_recovering(source: &str, options: ParseOptions) -> ParseOutput {
         depth: 0,
         chain_nodes: 0,
         chain_start: 0,
+        seq_depth: 0,
+        module_body_seq: None,
     };
     let kind = parser.parse_compilation_unit();
     let unit = kind.map(|kind| {
@@ -166,6 +168,11 @@ struct Parser<'a> {
     /// operator chain, so the nesting depth does not bound its height.
     chain_nodes: u32,
     chain_start: u32,
+    /// The statement sequences entered and not left, and the count at
+    /// which the sequence is a module body's, where GNU Modula-2's PIM
+    /// reads FINALLY as the start of the FINALLY section.
+    seq_depth: u32,
+    module_body_seq: Option<u32>,
 }
 
 impl<'a> Parser<'a> {
@@ -610,10 +617,14 @@ impl<'a> Parser<'a> {
         let start = self.current().span;
         let decls = self.parse_decls();
         let init = if self.at(TokenKind::Begin) {
-            Some(self.parse_block_body(TokenKind::Begin))
+            let outer = self.module_body_seq.replace(self.seq_depth + 1);
+            let body = self.parse_block_body(TokenKind::Begin);
+            self.module_body_seq = outer;
+            Some(body)
         } else {
             None
         };
+        self.retag_finally(false);
         let finally = if self.at(TokenKind::Finally) {
             Some(self.parse_block_body(TokenKind::Finally))
         } else {
@@ -678,6 +689,7 @@ impl<'a> Parser<'a> {
 
     fn parse_decls(&mut self) -> Vec<DeclId> {
         let mut decls = Vec::new();
+        self.retag_finally(false);
         while !matches!(
             self.peek(),
             TokenKind::Begin | TokenKind::Finally | TokenKind::End | TokenKind::Eof
@@ -722,13 +734,14 @@ impl<'a> Parser<'a> {
             {
                 self.advance();
             }
+            self.retag_finally(false);
         }
         decls
     }
 
     fn parse_const_section(&mut self, decls: &mut Vec<DeclId>) {
         self.advance();
-        while self.at(TokenKind::Ident) {
+        while self.at(TokenKind::Ident) && !self.at_finally_section() {
             let before = self.pos;
             if let Ok(id) = self.parse_const_decl() {
                 decls.push(id);
@@ -755,7 +768,7 @@ impl<'a> Parser<'a> {
 
     fn parse_type_section(&mut self, decls: &mut Vec<DeclId>, allow_opaque: bool) {
         self.advance();
-        while self.at(TokenKind::Ident) {
+        while self.at(TokenKind::Ident) && !self.at_finally_section() {
             let before = self.pos;
             if let Ok(id) = self.parse_type_decl(allow_opaque) {
                 decls.push(id);
@@ -786,7 +799,7 @@ impl<'a> Parser<'a> {
 
     fn parse_var_section(&mut self, decls: &mut Vec<DeclId>) {
         self.advance();
-        while self.at(TokenKind::Ident) {
+        while self.at(TokenKind::Ident) && !self.at_finally_section() {
             let before = self.pos;
             if let Ok(id) = self.parse_var_decl() {
                 decls.push(id);
@@ -1484,10 +1497,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_stmt_seq(&mut self) -> Vec<StmtId> {
+        self.seq_depth += 1;
+        let stmts = self.parse_stmt_seq_items();
+        self.seq_depth -= 1;
+        stmts
+    }
+
+    fn parse_stmt_seq_items(&mut self) -> Vec<StmtId> {
         let mut stmts = Vec::new();
         loop {
             while self.eat(TokenKind::Semicolon).is_some() {}
-            if self.at_stmt_seq_end() {
+            if self.at_body_seq_end() {
                 break;
             }
             let before = self.pos;
@@ -1497,7 +1517,7 @@ impl<'a> Parser<'a> {
                     if self.eat(TokenKind::Semicolon).is_some() {
                         continue;
                     }
-                    if self.at_stmt_seq_end() {
+                    if self.at_body_seq_end() {
                         break;
                     }
                     let tok = self.current();
@@ -1518,6 +1538,55 @@ impl<'a> Parser<'a> {
             }
         }
         stmts
+    }
+
+    /// Under GNU Modula-2's PIM, which reserves FINALLY where ISO does,
+    /// read the identifier FINALLY as the keyword where a module body's
+    /// FINALLY section can start: after the declarations, or at a statement
+    /// of the module body's own sequence (`at_statement`) unless a
+    /// designator statement continues it. PIM keeps it an identifier
+    /// everywhere else.
+    fn retag_finally(&mut self, at_statement: bool) {
+        if self.options.dialect != Dialect::Gm2Pim
+            || !self.at(TokenKind::Ident)
+            || self.current().span.slice(self.source) != "FINALLY"
+        {
+            return;
+        }
+        let next = self.tokens.get(self.pos + 1).map(|t| t.kind);
+        let continues = matches!(
+            next,
+            Some(
+                TokenKind::Assign
+                    | TokenKind::LParen
+                    | TokenKind::Dot
+                    | TokenKind::LBracket
+                    | TokenKind::Caret
+            )
+        );
+        if !(at_statement && continues) {
+            self.tokens[self.pos].kind = TokenKind::Finally;
+        }
+    }
+
+    /// Under GNU Modula-2's PIM, whether the identifier FINALLY here starts
+    /// the FINALLY section instead of naming a constant, type or variable:
+    /// no `=`, `,` or `:` follows it.
+    fn at_finally_section(&self) -> bool {
+        self.options.dialect == Dialect::Gm2Pim
+            && self.current().span.slice(self.source) == "FINALLY"
+            && !matches!(
+                self.tokens.get(self.pos + 1).map(|t| t.kind),
+                Some(TokenKind::Eq | TokenKind::Comma | TokenKind::Colon)
+            )
+    }
+
+    /// `at_stmt_seq_end`, reading FINALLY first in a module body's sequence.
+    fn at_body_seq_end(&mut self) -> bool {
+        if self.module_body_seq == Some(self.seq_depth) {
+            self.retag_finally(true);
+        }
+        self.at_stmt_seq_end()
     }
 
     fn at_stmt_seq_end(&self) -> bool {

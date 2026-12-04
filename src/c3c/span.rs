@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 /// Half-open byte span `[start, end)` within a single source file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Span {
     pub start: u32,
     pub end: u32,

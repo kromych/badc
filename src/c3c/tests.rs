@@ -556,9 +556,9 @@ fn int128_full_ops_and_enum_struct_assoc() {
 fn interfaces_and_dynamic_dispatch() {
     let src = r#"
         interface Shape {
-            fn int area(&self);
-            fn int scaled(&self, int k);
-            fn int bonus(&self) @optional;
+            fn int area();
+            fn int scaled(int k);
+            fn int bonus() @optional;
         }
 
         struct Rect (Shape) {
@@ -602,7 +602,7 @@ fn interfaces_and_dynamic_dispatch() {
 
     // Missing required interface method on declared impl must error.
     let bad_decl = r#"
-        interface Greeter { fn int hi(&self); }
+        interface Greeter { fn int hi(); }
         struct Empty (Greeter) { int x; }
         fn int main() => 0;
     "#;
@@ -615,7 +615,7 @@ fn interfaces_and_dynamic_dispatch() {
 
     // Coercing non-implementing pointer to interface must also error.
     let bad_coerce = r#"
-        interface Greeter { fn int hi(&self); }
+        interface Greeter { fn int hi(); }
         struct Other { int x; }
         fn int main() {
             Other o = { 1 };
@@ -1814,7 +1814,8 @@ fn adversarial_review_regressions() {
         // #2: void fn with lifted optional arg + fn void? returning void fn
         int void_log = 0;
         fn void record_val(int x) { void_log += x; }
-        fn void? call_void_lifted(int? v) {
+        fn void? call_void_lifted(int base) {
+            int? v = base;
             record_val(v)!;
         }
 
@@ -1891,8 +1892,7 @@ fn adversarial_review_regressions() {
             if (CONST_S4.a != 0x1234 || CONST_S4.b != 0x5678) return 2;
 
             // #2: void fn with optional-lifted arg actually executes
-            int? ok42 = 42;
-            call_void_lifted(ok42)!!;
+            call_void_lifted(42)!!;
             if (void_log != 42) return 3;
 
             // #3 & #25: explicit casts to any / Interface / T? and null -> any / Interface
@@ -2623,9 +2623,11 @@ fn canonical_double_dollar_builtins_constants_and_ct_macros() {
 fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
     let src = r#"
     module pkg::gated @if(cfg::DISABLED);
+    import cfg;
     fn int platform_val() => 999;
 
     module pkg::gated @if(cfg::ENABLED);
+    import cfg;
     fn int platform_val() => 40;
 
     module cfg;
@@ -2639,6 +2641,7 @@ fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
     fn int secret_leaf() @private => 5;
 
     module pkg;
+    import cfg;
     alias ChosenInt = cfg::ENABLED ? int : long;
     fn int from_parent() => 10;
 
@@ -2658,7 +2661,7 @@ fn recursive_imports_at_if_bootstrap_and_wildcard_vectors() {
         // conditional alias picks `int` (size 4) using forward-referenced `cfg::ENABLED`.
         if (ChosenInt::size != 4) return 1;
         int[<*>] v = { 5, 10, 15 };
-        return from_parent() + from_leaf() + secret_leaf() + platform_val() + v.sum_elems();
+        return pkg::from_parent() + leaf::from_leaf() + leaf::secret_leaf() + gated::platform_val() + v.sum_elems();
     }
     "#;
     assert_eq!(run_all(src), 100);
@@ -2713,14 +2716,14 @@ fn canonical_constinit_reflect_expand_opt_methods_and_global_aliases() {
         // 2. `MyStr`/`MyZStr` string literals & `Slice -> void*`
         MyStr s = "hello";
         MyZStr z = "world";
-        if (!has_ptr(s) || !z) return 3;
+        if (!lib::has_ptr(s) || !z) return 3;
 
         // 3. Expected enum variant `ZERO` beats module `const int ZERO = 999`
-        if (take_mode(ZERO) != 5) return 4;
+        if (lib::take_mode(ZERO) != 5) return 4;
 
         // 4. Global path alias (`counter_alias` -> `backing_counter`)
-        counter_alias += 5;
-        if (backing_counter != 15) return 5;
+        lib::counter_alias += 5;
+        if (lib::backing_counter != 15) return 5;
 
         // 5. Type-qualified static method call (`Counter::add(&c, 7)`)
         Counter c = { 20 };
@@ -2732,7 +2735,7 @@ fn canonical_constinit_reflect_expand_opt_methods_and_global_aliases() {
         if ((lifted_ok ?? 0) != 23 || !catch(lifted_err)) return 7;
 
         // 7. `$reflect(x).size`, CT type var `$Ty = int;`, and `$expand(...)`
-        if (use_reflect_and_expand(c) != 5) return 8;
+        if (lib::use_reflect_and_expand(c) != 5) return 8;
 
         return 100;
     }
@@ -3434,7 +3437,7 @@ fn adversarial_audit_high_fixes() {
         // H9: Incompatible slice assignment rejected
         "struct S { int x; } fn void f(int[] a, S[] b) { a[0..1] = b[0..1]; }",
         // H12: Post-if optional narrowing invalidated when else reassigns
-        "faultdef E; fn int f(int? x) { if (catch x) { return 1; } else { x = E~; } return x; }",
+        "faultdef E; fn int f(int a) { int? x = a; if (catch x) { return 1; } else { x = E~; } return x; }",
     ] {
         assert!(
             compile_source(bad).is_err(),
@@ -3462,11 +3465,11 @@ fn adversarial_audit_high_fixes() {
     module helper;
     int def_val = 77;
     fn int with_default(int x = def_val) => x;
-    macro int apply_fn(#fn_expr, int arg) {
+    macro int apply_fn(#fn_expr, int arg) @safemacro {
         int local_x = arg + 1;
         return #fn_expr(local_x);
     }
-    macro int wrap_ret(#expr) {
+    macro int wrap_ret(#expr) @safemacro {
         int r = #expr;
         return r + 1;
     }

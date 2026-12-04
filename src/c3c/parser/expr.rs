@@ -194,6 +194,7 @@ impl Parser {
             self.bump();
             let rhs = self.parse_relational();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(op, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op,
@@ -219,6 +220,7 @@ impl Parser {
             self.bump();
             let rhs = self.parse_additive();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(op, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op,
@@ -261,6 +263,7 @@ impl Parser {
         while self.eat(&TokenKind::Pipe) {
             let rhs = self.parse_bit_xor();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(BinaryOp::BitOr, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op: BinaryOp::BitOr,
@@ -278,6 +281,7 @@ impl Parser {
         while self.eat(&TokenKind::Caret) {
             let rhs = self.parse_bit_and();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(BinaryOp::BitXor, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op: BinaryOp::BitXor,
@@ -295,6 +299,7 @@ impl Parser {
         while self.eat(&TokenKind::Amp) {
             let rhs = self.parse_shift();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(BinaryOp::BitAnd, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op: BinaryOp::BitAnd,
@@ -318,6 +323,7 @@ impl Parser {
             self.bump();
             let rhs = self.parse_mul();
             let span = lhs.span.merge(rhs.span);
+            self.check_binary_precedence(op, &lhs, &rhs, span);
             lhs = Expr {
                 kind: ExprKind::Binary {
                     op,
@@ -328,6 +334,40 @@ impl Parser {
             };
         }
         lhs
+    }
+
+    fn check_binary_precedence(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr, span: Span) {
+        let is_bit =
+            |o: BinaryOp| matches!(o, BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::BitAnd);
+        let is_cmp = |o: BinaryOp| {
+            matches!(
+                o,
+                BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+            )
+        };
+        let is_sh = |o: BinaryOp| matches!(o, BinaryOp::Shl | BinaryOp::Shr);
+        let bad_child = |child: &Expr| -> bool {
+            if self.grouped_spans.contains(&child.span) {
+                return false;
+            }
+            let ExprKind::Binary { op: cop, .. } = child.kind else {
+                return false;
+            };
+            (is_bit(op) && is_bit(cop) && cop != op)
+                || (is_cmp(op) && is_cmp(cop))
+                || (is_sh(op) && is_sh(cop))
+        };
+        if bad_child(lhs) || bad_child(rhs) {
+            self.err(
+                span,
+                "You need to add explicit parentheses to clarify precedence.",
+            );
+        }
     }
 
     fn parse_mul(&mut self) -> Expr {
@@ -652,15 +692,29 @@ impl Parser {
                     } else {
                         None
                     };
-                    if trailing_body.is_none()
-                        && matches!(
-                            self.peek_kind(),
-                            TokenKind::AtIdent(s)
-                                if matches!(s.as_str(), "inline" | "noinline" | "pure")
-                        )
-                    {
-                        let _call_attrs = self.parse_attributes();
-                        end = self.prev_span();
+                    let mut is_pure_call = false;
+                    if trailing_body.is_none() {
+                        let mut saw_inline = false;
+                        let mut saw_noinline = false;
+                        while let TokenKind::AtIdent(s) = self.peek_kind().clone() {
+                            if !matches!(s.as_str(), "inline" | "noinline" | "pure") {
+                                break;
+                            }
+                            let at_tok = self.bump();
+                            end = at_tok.span;
+                            match s.as_str() {
+                                "pure" => is_pure_call = true,
+                                "inline" => saw_inline = true,
+                                "noinline" => saw_noinline = true,
+                                _ => {}
+                            }
+                            if saw_inline && saw_noinline {
+                                self.err(
+                                    at_tok.span,
+                                    "'@inline' and '@noinline' cannot be combined.",
+                                );
+                            }
+                        }
                     }
                     let span = expr.span.merge(end);
                     expr = Expr {
@@ -668,6 +722,7 @@ impl Parser {
                             callee: Box::new(expr),
                             args,
                             trailing_body,
+                            is_pure_call,
                         },
                         span,
                     };
@@ -885,7 +940,7 @@ impl Parser {
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Semi) {
                 while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                    let (_bty, bp) = self.parse_body_param_item();
+                    let (_bty, bp) = self.parse_body_param_item(false);
                     body_params.push(bp);
                     if !self.eat(&TokenKind::Comma) {
                         break;
@@ -1032,8 +1087,10 @@ impl Parser {
             }
             TokenKind::LParen => {
                 self.bump();
-                let e = self.parse_expr();
-                self.expect(&TokenKind::RParen, "`)`");
+                let mut e = self.parse_expr();
+                let end = self.expect(&TokenKind::RParen, "`)`");
+                e.span = tok.span.merge(end);
+                self.grouped_spans.insert(e.span);
                 e
             }
             TokenKind::LBrace => {
@@ -1555,7 +1612,8 @@ impl Parser {
         } else {
             None
         };
-        let (params, _) = self.parse_param_list();
+        let (params, is_variadic) = self.parse_param_list();
+        self.validate_fn_params(&params, is_variadic, false, false, false, true, start);
         let attrs = self.parse_attributes();
         let body = if self.eat(&TokenKind::Implies) {
             FnBody::Expr(self.parse_expr())

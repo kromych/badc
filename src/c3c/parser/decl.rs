@@ -1,33 +1,61 @@
 //! Top-level declaration parsing for the C3 frontend.
 
+use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::Parser;
 use crate::c3c::ast::{
-    AliasDecl, AliasTarget, AttrDefDecl, BitstructDecl, BitstructField, ConstDecl, ContractClause,
-    CtIfTop, EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl,
+    AliasDecl, AliasTarget, AttrDefDecl, BitstructDecl, BitstructField, ConstDecl, CtIfTop,
+    DocContractSpec, EnumDecl, EnumVariant, FaultDefDecl, FnBody, FnDecl, InterfaceDecl, MacroDecl,
     MacroParam, MacroParamKind, Param, StructDecl, StructMember, TopDecl, TypeExpr, TypeExprKind,
     TypedefDecl, VarDecl,
 };
 use crate::c3c::span::Span;
 use crate::c3c::token::TokenKind;
 
+pub(crate) fn is_valid_const_name(s: &str) -> bool {
+    !s.bytes().any(|b| b.is_ascii_lowercase()) && s.bytes().any(|b| b.is_ascii_uppercase())
+}
+
 impl Parser {
-    pub(crate) fn parse_top_decls(&mut self, out: &mut Vec<TopDecl>) -> bool {
-        let mut contracts = Vec::new();
+    fn take_doc_contracts(&mut self) -> (Option<Box<DocContractSpec>>, Vec<String>) {
+        let mut spec = DocContractSpec::default();
         let mut ref_params = Vec::new();
+        let mut any = false;
         while let TokenKind::DocComment(body) = self.peek_kind().clone() {
+            any = true;
             let sp = self.bump().span;
-            self.parse_doc_contracts(&body, sp, &mut contracts, &mut ref_params);
+            self.parse_doc_contract_spec(&body, sp, &mut spec, &mut ref_params);
+        }
+        (any.then(|| Box::new(spec)), ref_params)
+    }
+
+    fn eat_member_docs_no_constraints(&mut self) {
+        let (doc_opt, _) = self.take_doc_contracts();
+        if let Some(spec) = doc_opt {
+            self.validate_non_callable_contracts(&spec, false);
+        }
+    }
+
+    pub(crate) fn parse_top_decls(&mut self, out: &mut Vec<TopDecl>) -> bool {
+        let (doc_opt, ref_params) = self.take_doc_contracts();
+        if doc_opt.is_some() && (self.at_eof() || *self.peek_kind() == TokenKind::Module) {
+            return true;
         }
         let single = match self.peek_kind() {
             TokenKind::Extern => {
                 self.bump(); // `extern`
                 if *self.peek_kind() == TokenKind::Fn {
-                    Some(TopDecl::Fn(self.parse_fn_decl(true, contracts, ref_params)))
+                    Some(TopDecl::Fn(
+                        self.parse_fn_decl(true, doc_opt, ref_params, false),
+                    ))
                 } else {
+                    if let Some(ref spec) = doc_opt {
+                        self.validate_non_callable_contracts(spec, false);
+                    }
                     for gv in self.parse_global_var_decls(true) {
                         out.push(TopDecl::GlobalVar(gv));
                     }
@@ -35,26 +63,62 @@ impl Parser {
                 }
             }
             TokenKind::Fn => Some(TopDecl::Fn(
-                self.parse_fn_decl(false, contracts, ref_params),
+                self.parse_fn_decl(false, doc_opt, ref_params, false),
             )),
-            TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl(ref_params))),
-            TokenKind::Struct => Some(TopDecl::Struct(self.parse_struct_decl(false))),
-            TokenKind::Union => Some(TopDecl::Struct(self.parse_struct_decl(true))),
-            TokenKind::Enum => Some(TopDecl::Enum(self.parse_enum_decl(false))),
-            TokenKind::Bitstruct => Some(TopDecl::Bitstruct(self.parse_bitstruct_decl())),
-            TokenKind::Faultdef => Some(TopDecl::FaultDef(self.parse_faultdef_decl())),
-            TokenKind::Ident(s) if s == "excuse" => {
+            TokenKind::Macro => Some(TopDecl::Macro(self.parse_macro_decl(doc_opt, ref_params))),
+            TokenKind::Struct => Some(TopDecl::Struct(self.parse_struct_decl(false, doc_opt))),
+            TokenKind::Union => Some(TopDecl::Struct(self.parse_struct_decl(true, doc_opt))),
+            TokenKind::Enum => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
+                Some(TopDecl::Enum(self.parse_enum_decl(false)))
+            }
+            TokenKind::Bitstruct => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
+                Some(TopDecl::Bitstruct(self.parse_bitstruct_decl()))
+            }
+            TokenKind::Faultdef => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
                 Some(TopDecl::FaultDef(self.parse_faultdef_decl()))
             }
-            TokenKind::Alias => Some(TopDecl::Alias(self.parse_alias_decl())),
-            TokenKind::Typedef => Some(TopDecl::Typedef(self.parse_typedef_decl())),
-            TokenKind::Interface => Some(TopDecl::Interface(self.parse_interface_decl())),
-            TokenKind::Const => Some(TopDecl::Const(self.parse_const_decl())),
+            TokenKind::Ident(s) if s == "excuse" => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
+                Some(TopDecl::FaultDef(self.parse_faultdef_decl()))
+            }
+            TokenKind::Alias => Some(TopDecl::Alias(self.parse_alias_decl(doc_opt))),
+            TokenKind::Typedef => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, true);
+                }
+                Some(TopDecl::Typedef(self.parse_typedef_decl()))
+            }
+            TokenKind::Interface => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, true);
+                }
+                Some(TopDecl::Interface(self.parse_interface_decl()))
+            }
+            TokenKind::Const => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
+                Some(TopDecl::Const(self.parse_const_decl()))
+            }
             TokenKind::Constdef | TokenKind::Constset => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
                 Some(TopDecl::Enum(self.parse_enum_decl(true)))
             }
-            TokenKind::Attrdef => self.parse_attrdef().map(TopDecl::AttrDef),
-            TokenKind::Ident(s) if s == "attrmacro" => self.parse_attrdef().map(TopDecl::AttrDef),
+            TokenKind::Attrdef => return self.parse_attrdef_into(out),
+            TokenKind::Ident(s) if s == "attrmacro" => return self.parse_attrdef_into(out),
             TokenKind::CtIf => Some(TopDecl::CtIf(self.parse_ct_if_top())),
             TokenKind::CtSwitch => Some(self.parse_ct_switch_top()),
             TokenKind::CtError => {
@@ -104,12 +168,18 @@ impl Parser {
                 })
             }
             TokenKind::Tlocal | TokenKind::Static => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
                 for gv in self.parse_global_var_decls(false) {
                     out.push(TopDecl::GlobalVar(gv));
                 }
                 return true;
             }
             _ if self.looks_like_var_decl() => {
+                if let Some(ref spec) = doc_opt {
+                    self.validate_non_callable_contracts(spec, false);
+                }
                 for gv in self.parse_global_var_decls(false) {
                     out.push(TopDecl::GlobalVar(gv));
                 }
@@ -125,108 +195,12 @@ impl Parser {
         }
     }
 
-    fn parse_doc_contracts(
-        &mut self,
-        body: &str,
-        span: Span,
-        out: &mut Vec<ContractClause>,
-        ref_params: &mut Vec<String>,
-    ) {
-        for raw_line in body.lines() {
-            let line = raw_line.trim().trim_start_matches('*').trim();
-            if let Some(p_rest) = line.strip_prefix("@param") {
-                let p_rest = p_rest.trim();
-                if let Some(after_lb) = p_rest.strip_prefix('[')
-                    && let Some(rb) = after_lb.find(']')
-                {
-                    let mode = after_lb[..rb].trim();
-                    if mode.starts_with('&') {
-                        let tail = after_lb[rb + 1..].trim();
-                        if let Some(pname) = tail
-                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                            .next()
-                            && !pname.is_empty()
-                        {
-                            ref_params.push(String::from(pname));
-                        }
-                    }
-                }
-                continue;
-            }
-            let (is_ensure, rest) = if let Some(r) = line.strip_prefix("@require") {
-                (false, r.trim())
-            } else if let Some(r) = line.strip_prefix("@ensure") {
-                (true, r.trim())
-            } else {
-                continue;
-            };
-            if rest.is_empty() {
-                continue;
-            }
-            // Optional leading `[param]` scope prefix on `@require [value] cond : "msg"`.
-            let rest = if let Some(after_lb) = rest.strip_prefix('[')
-                && let Some(rb) = after_lb.find(']')
-            {
-                after_lb[rb + 1..].trim()
-            } else {
-                rest
-            };
-            if rest.is_empty() {
-                continue;
-            }
-            // Split optional trailing `: "message"` outside parens/quotes.
-            let (cond_raw, msg) = split_contract_msg(rest);
-            // Allow C3 `@ensure return >= 0` by rewriting standalone `return` -> `__c3_ret_val`.
-            let cond_src = if is_ensure {
-                rewrite_contract_return(cond_raw)
-            } else {
-                String::from(cond_raw)
-            };
-            let Ok(toks) = crate::c3c::lexer::lex(&cond_src) else {
-                self.err(span, format!("invalid syntax in contract `{cond_raw}`"));
-                continue;
-            };
-            let mut sub = Parser::new(toks);
-            let mut exprs = Vec::new();
-            while !sub.at_eof() {
-                exprs.push(sub.parse_expr());
-                if !sub.eat(&TokenKind::Comma) {
-                    break;
-                }
-            }
-            if sub.errors.is_empty() && sub.at_eof() && !exprs.is_empty() {
-                for cond in exprs {
-                    let s0 = (cond.span.start as usize).min(cond_src.len());
-                    let s1 = (cond.span.end as usize).min(cond_src.len());
-                    let raw_piece = if s0 < s1 {
-                        cond_src[s0..s1].trim()
-                    } else {
-                        cond_raw.trim()
-                    };
-                    let cond_text = if is_ensure {
-                        raw_piece.replace("__c3_ret_val", "return")
-                    } else {
-                        String::from(raw_piece)
-                    };
-                    out.push(ContractClause {
-                        is_ensure,
-                        cond,
-                        cond_text,
-                        msg: msg.clone(),
-                        span,
-                    });
-                }
-            } else {
-                self.err(span, format!("invalid expression in contract `{cond_raw}`"));
-            }
-        }
-    }
-
     pub(crate) fn parse_fn_decl(
         &mut self,
         is_extern: bool,
-        contracts: Vec<ContractClause>,
+        doc_contracts: Option<Box<DocContractSpec>>,
         ref_params: Vec<String>,
+        is_interface_method: bool,
     ) -> FnDecl {
         let start = self.expect(&TokenKind::Fn, "`fn`");
         let ret = self.parse_type();
@@ -237,6 +211,29 @@ impl Parser {
             Vec::new()
         };
         let (params, is_variadic) = self.parse_param_list();
+        self.validate_fn_params(
+            &params,
+            is_variadic,
+            is_extern,
+            receiver_type.is_some(),
+            is_interface_method,
+            false,
+            start,
+        );
+        if let Some(ref spec) = doc_contracts {
+            let has_va = is_variadic
+                || params
+                    .iter()
+                    .any(|p| p.is_vararg_typed || p.is_vararg_untyped);
+            for cp in &spec.params {
+                if cp.name == "..." && !has_va {
+                    self.err(
+                        cp.span,
+                        "Variadic '@param ...' is only allowed on variadic functions and macros.",
+                    );
+                }
+            }
+        }
         if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
             generic_params = self.parse_optional_generic_params();
         }
@@ -261,6 +258,10 @@ impl Parser {
             let (stmts, bspan) = self.parse_block_stmts();
             Some(FnBody::Block(stmts, bspan))
         };
+        let contracts = doc_contracts
+            .as_ref()
+            .map(|d| d.clauses.clone())
+            .unwrap_or_default();
         let end = self.prev_span();
         FnDecl {
             is_extern,
@@ -273,6 +274,7 @@ impl Parser {
             attrs,
             contracts,
             ref_params,
+            doc_contracts,
             body,
             span: start.merge(end),
         }
@@ -482,7 +484,11 @@ impl Parser {
         (params, is_variadic)
     }
 
-    fn parse_macro_decl(&mut self, ref_params: Vec<String>) -> MacroDecl {
+    fn parse_macro_decl(
+        &mut self,
+        doc_contracts: Option<Box<DocContractSpec>>,
+        ref_params: Vec<String>,
+    ) -> MacroDecl {
         let start = self.expect(&TokenKind::Macro, "`macro`");
         // Optional return type: `macro int foo(...)` vs `macro foo(...)` vs `macro @foo(...)`
         let ret = if !self.is_macro_name_next()
@@ -516,6 +522,12 @@ impl Parser {
         let mut body_param_types = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
             if self.eat(&TokenKind::Ellipsis) {
+                if receiver_type.is_some() && params.is_empty() {
+                    self.err(
+                        self.prev_span(),
+                        "The first parameter to this method must be a regular argument, not '...'.",
+                    );
+                }
                 is_variadic = true;
                 if self.eat(&TokenKind::Comma) || *self.peek_kind() == TokenKind::Semi {
                     continue;
@@ -524,12 +536,36 @@ impl Parser {
             }
             if matches!(
                 self.peek_kind(),
-                TokenKind::Ident(_) | TokenKind::CtIdent(_) | TokenKind::HashIdent(_)
+                TokenKind::Ident(_)
+                    | TokenKind::CtIdent(_)
+                    | TokenKind::CtConstIdent(_)
+                    | TokenKind::HashIdent(_)
             ) && *self.peek_at(1) == TokenKind::Ellipsis
             {
                 let pstart = self.peek().span;
+                let is_ct_va = matches!(
+                    self.peek_kind(),
+                    TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_)
+                );
+                let is_hash_va = matches!(self.peek_kind(), TokenKind::HashIdent(_));
                 let (pname, _) = self.expect_any_ident("variadic macro parameter");
                 let pend = self.bump().span; // `...`
+                if is_ct_va {
+                    self.err(
+                        pstart.merge(pend),
+                        "Untyped constant vaargs are not supported. Use raw macro vaargs instead.",
+                    );
+                } else if is_hash_va {
+                    self.err(
+                        pstart.merge(pend),
+                        "Expression parameters may not be vaargs, use untyped macro vaargs '...' instead.",
+                    );
+                } else if receiver_type.is_some() && params.is_empty() {
+                    self.err(
+                        pstart.merge(pend),
+                        "The first parameter to this method must be a regular argument.",
+                    );
+                }
                 is_variadic = true;
                 params.push(MacroParam {
                     ty: None,
@@ -552,7 +588,7 @@ impl Parser {
                     let mut bparams = Vec::new();
                     if self.eat(&TokenKind::LParen) {
                         while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
-                            let (bty, bp) = self.parse_body_param_item();
+                            let (bty, bp) = self.parse_body_param_item(true);
                             body_param_types.push(bty);
                             bparams.push(bp);
                             if !self.eat(&TokenKind::Comma) {
@@ -562,6 +598,11 @@ impl Parser {
                         self.expect(&TokenKind::RParen, "`)`");
                     }
                     body_param = Some(bparams);
+                } else {
+                    self.err(
+                        self.peek().span,
+                        "Expected '@body' after ';' in macro parameter list.",
+                    );
                 }
                 break;
             }
@@ -571,6 +612,33 @@ impl Parser {
             let is_vararg_typed = param_vararg || trailing_vararg;
             if is_vararg_typed {
                 is_variadic = true;
+                if kind == MacroParamKind::Expr {
+                    self.err(
+                        pstart.merge(self.prev_span()),
+                        "Expression parameters may not be vaargs, use untyped macro vaargs '...' instead.",
+                    );
+                } else if pname.is_empty() {
+                    self.err(
+                        pstart.merge(self.prev_span()),
+                        "Typed macro vaargs must have a parameter name.",
+                    );
+                } else if receiver_type.is_some() && params.is_empty() {
+                    self.err(
+                        pstart.merge(self.prev_span()),
+                        "The first parameter to this method must be a regular argument.",
+                    );
+                }
+            }
+            if kind == MacroParamKind::Ref && (receiver_type.is_none() || !params.is_empty()) {
+                self.err(pstart, "Self parameters are only allowed on methods.");
+            }
+            if let Some(ref te) = ty {
+                if matches!(te.kind, TypeExprKind::Prim(crate::c3c::ast::PrimType::Void)) {
+                    self.err(pstart, "Parameters may not be of type 'void'.");
+                }
+                if matches!(te.kind, TypeExprKind::Optional(_)) {
+                    self.err(pstart, "Parameters may not be optional.");
+                }
             }
             let (default, is_optional_ellipsis) = if self.eat(&TokenKind::Eq) {
                 if self.eat(&TokenKind::Ellipsis) {
@@ -597,6 +665,12 @@ impl Parser {
             }
         }
         self.expect(&TokenKind::RParen, "`)`");
+        if params.len() > 255 {
+            self.err(start, "The number of params exceeded the maximum of 255.");
+        }
+        if receiver_type.is_some() && params.is_empty() {
+            self.err(start, "A method must start with an argument.");
+        }
         if generic_params.is_empty() && *self.peek_kind() == TokenKind::Lt {
             generic_params = self.parse_optional_generic_params();
         }
@@ -631,13 +705,20 @@ impl Parser {
             body_param_types,
             attrs,
             ref_params,
+            doc_contracts,
             body,
             span: start.merge(end),
         }
     }
 
-    pub(crate) fn parse_body_param_item(&mut self) -> (Option<TypeExpr>, String) {
+    pub(crate) fn parse_body_param_item(&mut self, is_decl: bool) -> (Option<TypeExpr>, String) {
         if self.eat(&TokenKind::Amp) {
+            if is_decl {
+                self.err(
+                    self.prev_span(),
+                    "Body parameters cannot be '&' parameters.",
+                );
+            }
             let (n, _) = self.expect_any_ident("body parameter");
             return (None, n);
         }
@@ -666,7 +747,12 @@ impl Parser {
             return (None, formatted);
         }
         let bty = self.parse_type();
-        let _by_ref = self.eat(&TokenKind::Amp);
+        if self.eat(&TokenKind::Amp) && is_decl {
+            self.err(
+                self.prev_span(),
+                "Body parameters cannot be '&' parameters.",
+            );
+        }
         if matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
             return (Some(bty), String::new());
         }
@@ -754,7 +840,14 @@ impl Parser {
         }
     }
 
-    fn parse_struct_decl(&mut self, is_union: bool) -> StructDecl {
+    fn parse_struct_decl(
+        &mut self,
+        is_union: bool,
+        doc_contracts: Option<Box<DocContractSpec>>,
+    ) -> StructDecl {
+        if let Some(ref spec) = doc_contracts {
+            self.validate_non_callable_contracts(spec, true);
+        }
         let start = self.bump().span;
         let (name, _) = self.expect_any_ident("struct name");
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
@@ -784,6 +877,7 @@ impl Parser {
             generic_params,
             interfaces,
             attrs,
+            doc_contracts,
             members,
             span: start.merge(end),
         }
@@ -797,9 +891,7 @@ impl Parser {
         self.bump();
         let mut members = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
-                self.bump();
-            }
+            self.eat_member_docs_no_constraints();
             if *self.peek_kind() == TokenKind::RBrace {
                 break;
             }
@@ -914,15 +1006,18 @@ impl Parser {
         let mut variants = Vec::new();
         let end = if self.eat(&TokenKind::LBrace) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-                while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
-                    self.bump();
-                }
+                self.eat_member_docs_no_constraints();
                 if *self.peek_kind() == TokenKind::RBrace {
                     break;
                 }
                 let vstart = self.peek().span;
                 let (vname, _) = self.expect_any_ident("enum variant");
-                let _vattrs = self.parse_attributes();
+                let vattrs = self.parse_attributes();
+                for va in &vattrs {
+                    if matches!(va.name.as_str(), "local" | "private" | "public") {
+                        self.err(va.span, format!("'@{}' cannot be used here.", va.name));
+                    }
+                }
                 let mut value = None;
                 let mut assoc_values = Vec::new();
                 if self.eat(&TokenKind::Eq) {
@@ -1020,9 +1115,7 @@ impl Parser {
         self.bump();
         let mut fields = Vec::new();
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-            while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
-                self.bump();
-            }
+            self.eat_member_docs_no_constraints();
             if *self.peek_kind() == TokenKind::RBrace {
                 break;
             }
@@ -1062,17 +1155,22 @@ impl Parser {
     fn parse_faultdef_decl(&mut self) -> FaultDefDecl {
         let start = self.bump().span; // `faultdef` or `excuse`
         let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut item_attrs = Vec::new();
         let mut attrs = Vec::new();
         let end = if self.eat(&TokenKind::LBrace) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
-                while matches!(self.peek_kind(), TokenKind::DocComment(_)) {
-                    self.bump();
-                }
+                self.eat_member_docs_no_constraints();
                 if *self.peek_kind() == TokenKind::RBrace {
                     break;
                 }
                 let (name, sp) = self.expect_any_ident("fault name");
+                if !seen.insert(name.clone()) {
+                    self.err(
+                        sp,
+                        format!("Fault `{name}` would shadow a previous declaration."),
+                    );
+                }
                 let fattrs = self.parse_attributes();
                 names.push((name, sp));
                 item_attrs.push(fattrs);
@@ -1086,7 +1184,14 @@ impl Parser {
             rb
         } else {
             loop {
+                self.eat_member_docs_no_constraints();
                 let (name, sp) = self.expect_any_ident("fault name");
+                if !seen.insert(name.clone()) {
+                    self.err(
+                        sp,
+                        format!("Fault `{name}` would shadow a previous declaration."),
+                    );
+                }
                 let fattrs = self.parse_attributes();
                 names.push((name, sp));
                 item_attrs.push(fattrs);
@@ -1105,24 +1210,26 @@ impl Parser {
         }
     }
 
-    fn parse_alias_decl(&mut self) -> AliasDecl {
+    fn parse_alias_decl(&mut self, doc_contracts: Option<Box<DocContractSpec>>) -> AliasDecl {
         let start = self.expect(&TokenKind::Alias, "`alias`");
         let is_at = matches!(
             self.peek_kind(),
             TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_) | TokenKind::AtConstIdent(_)
         );
-        let (raw_name, _) = self.expect_any_ident("alias name");
+        let name_tok_kind = self.peek_kind().clone();
+        let (raw_name, name_sp) = self.expect_any_ident("alias name");
         let name = if is_at {
             format!("@{raw_name}")
         } else {
-            raw_name
+            raw_name.clone()
         };
         let is_type_alias = !is_at
             && name
                 .trim_start_matches('_')
                 .bytes()
                 .next()
-                .is_some_and(|b| b.is_ascii_uppercase());
+                .is_some_and(|b| b.is_ascii_uppercase())
+            && !is_valid_const_name(&name);
         let generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -1131,11 +1238,11 @@ impl Parser {
         let mut attrs = self.parse_attributes();
         self.expect(&TokenKind::Eq, "`=`");
         let target = if self.eat(&TokenKind::Module) {
-            let (path, _) = self.parse_path();
-            AliasTarget::Path {
-                path,
-                generic_args: Vec::new(),
+            if !matches!(name_tok_kind, TokenKind::Ident(_)) {
+                self.err(name_sp, "A (lower case) module name was expected here.");
             }
+            let (path, _) = self.parse_module_path(true);
+            AliasTarget::Module(path)
         } else if is_type_alias {
             if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
                 AliasTarget::Type(self.parse_type())
@@ -1153,6 +1260,23 @@ impl Parser {
                 } else {
                     AliasTarget::ConstType(cond)
                 }
+            }
+        } else if *self.peek_kind() == TokenKind::Fn || self.starts_type() {
+            // Non-TypeIdent alias pointing at a type (`alias hello1 = int;`, `alias HELLO1 = Foo;`)
+            let saved = self.pos;
+            let saved_errs = self.errors.len();
+            let te = self.parse_type();
+            if self.errors.len() == saved_errs
+                && matches!(
+                    self.peek_kind(),
+                    TokenKind::Semi | TokenKind::AtIdent(_) | TokenKind::AtTypeIdent(_)
+                )
+            {
+                AliasTarget::Type(te)
+            } else {
+                self.pos = saved;
+                self.errors.truncate(saved_errs);
+                AliasTarget::Expr(self.parse_expr())
             }
         } else {
             let saved = self.pos;
@@ -1176,12 +1300,33 @@ impl Parser {
             }
         };
         attrs.extend(self.parse_attributes());
+        if matches!(target, AliasTarget::Module(_))
+            && (!attrs.is_empty() || !generic_params.is_empty())
+        {
+            self.err(
+                start,
+                "Module aliases cannot have attributes or generic parameters.",
+            );
+        }
+        if let Some(ref spec) = doc_contracts {
+            let is_fn_type_alias = matches!(
+                target,
+                AliasTarget::Type(TypeExpr {
+                    kind: TypeExprKind::FnPtr { .. },
+                    ..
+                })
+            );
+            if !is_fn_type_alias {
+                self.validate_non_callable_contracts(spec, true);
+            }
+        }
         let end = self.expect(&TokenKind::Semi, "`;`");
         AliasDecl {
             name,
             generic_params,
             target,
             attrs,
+            doc_contracts,
             span: start.merge(end),
         }
     }
@@ -1211,7 +1356,16 @@ impl Parser {
         self.expect(&TokenKind::Eq, "`=`");
         let is_inline = self.eat(&TokenKind::Inline);
         let target = self.parse_type();
-        attrs.extend(self.parse_attributes());
+        let trailing_attrs = self.parse_attributes();
+        for ta in &trailing_attrs {
+            if ta.name != "align" {
+                self.err(
+                    ta.span,
+                    "Expected only '@align' attribute after typedef target type.",
+                );
+            }
+        }
+        attrs.extend(trailing_attrs);
         let end = self.expect(&TokenKind::Semi, "`;`");
         TypedefDecl {
             name,
@@ -1242,20 +1396,35 @@ impl Parser {
             }
         }
         let attrs = self.parse_attributes();
-        let mut methods = Vec::new();
+        let mut methods: Vec<FnDecl> = Vec::new();
+        let mut seen_methods = BTreeSet::new();
         let end = if self.eat(&TokenKind::LBrace) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
                 let before = self.pos;
-                let mut contracts = Vec::new();
-                let mut ref_params = Vec::new();
-                while let TokenKind::DocComment(body) = self.peek_kind().clone() {
-                    let sp = self.bump().span;
-                    self.parse_doc_contracts(&body, sp, &mut contracts, &mut ref_params);
-                }
+                let (doc_opt, ref_params) = self.take_doc_contracts();
                 if *self.peek_kind() == TokenKind::RBrace {
                     break;
                 }
-                methods.push(self.parse_fn_decl(false, contracts, ref_params));
+                let m = self.parse_fn_decl(false, doc_opt, ref_params, true);
+                if m.body.is_some() {
+                    self.err(m.span, "An interface method cannot have a body.");
+                }
+                if matches!(m.name.as_str(), "type" | "ptr") {
+                    self.err(
+                        m.span,
+                        format!(
+                            "Interface method `{}` would shadow the built-in property '.{}'.",
+                            m.name, m.name
+                        ),
+                    );
+                }
+                if !seen_methods.insert(m.name.clone()) {
+                    self.err(
+                        m.span,
+                        format!("Duplicate definition of method `{}`.", m.name),
+                    );
+                }
+                methods.push(m);
                 if self.pos == before {
                     self.bump();
                 }
@@ -1276,18 +1445,21 @@ impl Parser {
 
     fn parse_const_decl(&mut self) -> ConstDecl {
         let start = self.expect(&TokenKind::Const, "`const`");
-        let (ty, name) = if matches!(self.peek_kind(), TokenKind::ConstIdent(_))
+        let (ty, name, nsp) = if matches!(self.peek_kind(), TokenKind::ConstIdent(_))
             && matches!(
                 self.peek_at(1),
                 TokenKind::Eq | TokenKind::AtIdent(_) | TokenKind::Lt
             ) {
-            let (n, _) = self.expect_any_ident("constant name");
-            (None, n)
+            let (n, sp) = self.expect_any_ident("constant name");
+            (None, n, sp)
         } else {
             let t = self.parse_type();
-            let (n, _) = self.expect_any_ident("constant name");
-            (Some(t), n)
+            let (n, sp) = self.expect_any_ident("constant name");
+            (Some(t), n, sp)
         };
+        if !is_valid_const_name(&name) {
+            self.err(nsp, "Constant names must be all uppercase.");
+        }
         let mut generic_params = if *self.peek_kind() == TokenKind::Lt {
             self.parse_optional_generic_params()
         } else {
@@ -1318,6 +1490,10 @@ impl Parser {
         let mut is_const = false;
         loop {
             if self.eat(&TokenKind::Static) {
+                self.err(
+                    self.prev_span(),
+                    "'static' is only used on local variables, not globals.",
+                );
                 is_static = true;
             } else if self.eat(&TokenKind::Tlocal) {
                 is_tlocal = true;
@@ -1335,7 +1511,10 @@ impl Parser {
             } else {
                 self.peek().span
             };
-            let (name, _) = self.expect_any_ident("variable name");
+            let (name, nsp) = self.expect_any_ident("variable name");
+            if is_const && !is_valid_const_name(&name) {
+                self.err(nsp, "Constant names must be all uppercase.");
+            }
             let mut attrs = self.parse_attributes();
             let init = if self.eat(&TokenKind::Eq) {
                 Some(self.parse_expr())
@@ -1344,6 +1523,12 @@ impl Parser {
             };
             attrs.extend(self.parse_attributes());
             let no_init = attrs.iter().any(|a| a.name == "noinit");
+            if is_extern && init.is_some() {
+                self.err(nsp, "Extern globals may not have initializers.");
+            }
+            if no_init && init.is_some() {
+                self.err(nsp, "'@noinit' variables may not have initializers.");
+            }
             let dend = self.prev_span();
             decls.push(VarDecl {
                 ty: Some(ty.clone()),
@@ -1498,27 +1683,30 @@ impl Parser {
         }
     }
 
-    fn parse_attrdef(&mut self) -> Option<AttrDefDecl> {
+    fn parse_attrdef_into(&mut self, out: &mut Vec<TopDecl>) -> bool {
         let start = self.peek().span;
         self.bump(); // `attrdef` / `attrmacro`
         let name = match self.peek_kind().clone() {
-            TokenKind::AtIdent(s) | TokenKind::AtTypeIdent(s) | TokenKind::AtConstIdent(s) => {
-                self.bump();
-                s
-            }
-            TokenKind::Ident(s) | TokenKind::TypeIdent(s) | TokenKind::ConstIdent(s) => {
+            TokenKind::AtTypeIdent(s) => {
                 self.bump();
                 s
             }
             _ => {
+                self.err(
+                    self.peek().span,
+                    "Expected an '@AttrName' (starting with '@' and an uppercase letter).",
+                );
                 while !self.at_eof() && !self.eat(&TokenKind::Semi) {
                     self.bump();
                 }
-                return None;
+                return true;
             }
         };
         let mut params = Vec::new();
         if self.eat(&TokenKind::LParen) {
+            if *self.peek_kind() == TokenKind::RParen {
+                self.err(self.peek().span, "At least one parameter was expected.");
+            }
             while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
                 // Optional type before param name (`String name` or `name`)
                 let first = self.peek_kind().clone();
@@ -1545,8 +1733,9 @@ impl Parser {
                     break;
                 }
             }
-            let _ = self.eat(&TokenKind::RParen);
+            self.expect(&TokenKind::RParen, "`)`");
         }
+        let _decl_attrs = self.parse_attributes();
         let mut body = Vec::new();
         if self.eat(&TokenKind::Eq) {
             while !self.at_eof() && *self.peek_kind() != TokenKind::Semi {
@@ -1558,95 +1747,29 @@ impl Parser {
                     body.extend(attrs);
                     let _ = self.eat(&TokenKind::Comma);
                 } else {
+                    self.err(
+                        self.peek().span,
+                        "Expected an attribute in `attrmacro` body.",
+                    );
                     self.bump();
                 }
             }
-        } else {
-            while !self.at_eof() && *self.peek_kind() != TokenKind::Semi {
-                self.bump();
+            if body.is_empty() {
+                self.err(self.peek().span, "Expected a list of attributes.");
             }
         }
-        let end = self.prev_span();
-        let _ = self.eat(&TokenKind::Semi);
-        Some(AttrDefDecl {
+        let end = self.expect(&TokenKind::Semi, "`;`");
+        out.push(TopDecl::AttrDef(AttrDefDecl {
             name,
             params,
             body,
             span: start.merge(end),
-        })
+        }));
+        true
     }
 }
 
-fn split_contract_msg(rest: &str) -> (&str, Option<String>) {
-    let bytes = rest.as_bytes();
-    let mut depth = 0i32;
-    let mut ternary_depth = 0i32;
-    let mut in_str = false;
-    let mut in_char = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if in_str {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_str = false;
-            }
-        } else if in_char {
-            if b == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b == b'\'' {
-                in_char = false;
-            }
-        } else {
-            match b {
-                b'"' => in_str = true,
-                b'\'' => in_char = true,
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => depth -= 1,
-                b'?' if depth == 0 => {
-                    // Distinguish ternary `?` from `??` / `???` / `?:`
-                    if bytes.get(i + 1) == Some(&b'?') {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes.get(i + 1) == Some(&b':') {
-                        i += 2;
-                        continue;
-                    }
-                    ternary_depth += 1;
-                }
-                b':' if depth == 0 => {
-                    if bytes.get(i + 1) == Some(&b':') {
-                        i += 2;
-                        continue;
-                    }
-                    if ternary_depth > 0 {
-                        ternary_depth -= 1;
-                    } else {
-                        let cond = rest[..i].trim();
-                        let raw_msg = rest[i + 1..].trim();
-                        let msg = raw_msg
-                            .strip_prefix('"')
-                            .and_then(|s| s.strip_suffix('"'))
-                            .map(String::from)
-                            .unwrap_or_else(|| String::from(raw_msg));
-                        return (cond, Some(msg));
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    (rest.trim(), None)
-}
-
-fn rewrite_contract_return(src: &str) -> String {
+pub(crate) fn rewrite_contract_return(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len() + 8);
     let mut chars = src.char_indices().peekable();

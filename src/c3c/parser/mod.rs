@@ -1,15 +1,18 @@
 //! Recursive-descent parser for C3 source files.
 
-mod decl;
+mod contracts;
+pub(crate) mod decl;
 mod expr;
 mod stmt;
 mod ty;
 
+use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::ast::{Attribute, GenericParam, ImportDecl, ModuleFile, ModuleSection};
+use super::ast::{Attribute, DocContractSpec, GenericParam, ImportDecl, ModuleFile, ModuleSection};
 use super::diag::{C3Error, Phase};
 use super::lexer::lex;
 use super::span::Span;
@@ -18,7 +21,7 @@ use super::token::{Token, TokenKind};
 /// Parse a C3 source string into a `ModuleFile`.
 pub fn parse(source: &str) -> Result<ModuleFile, Vec<C3Error>> {
     let tokens = lex(source)?;
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new_with_src(tokens, source);
     let file = parser.parse_file();
     if parser.errors.is_empty() {
         Ok(file)
@@ -32,7 +35,7 @@ pub(crate) fn parse_top_decls_snippet(
     source: &str,
 ) -> Result<Vec<super::ast::TopDecl>, Vec<C3Error>> {
     let tokens = lex(source)?;
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new_with_src(tokens, source);
     let mut decls = Vec::new();
     while !parser.at_eof() {
         let before = parser.pos;
@@ -50,7 +53,7 @@ pub(crate) fn parse_top_decls_snippet(
 /// Parse a C3 statement snippet produced by `$expand(...)`.
 pub(crate) fn parse_stmts_snippet(source: &str) -> Result<Vec<super::ast::Stmt>, Vec<C3Error>> {
     let tokens = lex(source)?;
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new_with_src(tokens, source);
     let mut stmts = Vec::new();
     while !parser.at_eof() {
         let before = parser.pos;
@@ -60,16 +63,20 @@ pub(crate) fn parse_stmts_snippet(source: &str) -> Result<Vec<super::ast::Stmt>,
         }
     }
     if parser.errors.is_empty() {
-        Ok(stmts)
+        Ok(decls_or_stmts_ok(stmts))
     } else {
         Err(parser.errors)
     }
 }
 
+fn decls_or_stmts_ok<T>(v: T) -> T {
+    v
+}
+
 /// Parse a C3 expression snippet produced by `$expand(...)`.
 pub(crate) fn parse_expr_snippet(source: &str) -> Result<super::ast::Expr, Vec<C3Error>> {
     let tokens = lex(source)?;
-    let mut parser = Parser::new(tokens);
+    let mut parser = Parser::new_with_src(tokens, source);
     let expr = parser.parse_expr();
     if parser.errors.is_empty() {
         Ok(expr)
@@ -83,23 +90,44 @@ const MAX_PARSE_DEPTH: u32 = 64;
 #[cfg(not(debug_assertions))]
 const MAX_PARSE_DEPTH: u32 = 256;
 
+const MAX_MODULE_NAME: usize = 31;
+const MAX_MODULE_PATH: usize = 63;
+
 pub(crate) struct Parser {
+    pub(crate) src: String,
     pub(crate) tokens: Vec<Token>,
     pub(crate) pos: usize,
     pub(crate) errors: Vec<C3Error>,
     pub(crate) depth: u32,
     pub(crate) depth_exceeded: bool,
+    pub(crate) grouped_spans: BTreeSet<Span>,
 }
 
 impl Parser {
     pub(crate) fn new(tokens: Vec<Token>) -> Self {
+        Self::new_with_src(tokens, "")
+    }
+
+    pub(crate) fn new_with_src(tokens: Vec<Token>, src: &str) -> Self {
         Self {
+            src: String::from(src),
             tokens,
             pos: 0,
             errors: Vec::new(),
             depth: 0,
             depth_exceeded: false,
+            grouped_spans: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn count_newlines_between(&self, a: Span, b: Span) -> usize {
+        let bytes = self.src.as_bytes();
+        let lo = (a.end as usize).min(bytes.len());
+        let hi = (b.start as usize).min(bytes.len());
+        if lo >= hi {
+            return 0;
+        }
+        bytes[lo..hi].iter().filter(|&&c| c == b'\n').count()
     }
 
     pub(crate) fn enter_depth(&mut self) -> bool {
@@ -218,6 +246,59 @@ impl Parser {
         (segs, span)
     }
 
+    pub(crate) fn parse_module_path(&mut self, check_limits: bool) -> (Vec<String>, Span) {
+        let mut segs = Vec::new();
+        let start = self.peek().span;
+        let mut span = start;
+        loop {
+            let tok = self.peek().clone();
+            match tok.kind {
+                TokenKind::Ident(s) => {
+                    self.bump();
+                    if check_limits && s.len() > MAX_MODULE_NAME {
+                        self.err(
+                            tok.span,
+                            format!(
+                                "The module name is too long ({} > {MAX_MODULE_NAME}).",
+                                s.len()
+                            ),
+                        );
+                    }
+                    segs.push(s);
+                    span = span.merge(tok.span);
+                }
+                TokenKind::TypeIdent(_) | TokenKind::ConstIdent(_) => {
+                    self.bump();
+                    self.err(
+                        tok.span,
+                        "The elements of a module path must consist of only lower case letters, 0-9 and '_'.",
+                    );
+                    segs.push(String::from("<error>"));
+                    span = span.merge(tok.span);
+                }
+                _ => {
+                    self.err(tok.span, "Expected a lower case module path segment here.");
+                    segs.push(String::from("<error>"));
+                    break;
+                }
+            }
+            if !self.eat(&TokenKind::Scope) {
+                break;
+            }
+        }
+        if check_limits {
+            let joined_len: usize =
+                segs.iter().map(|s| s.len()).sum::<usize>() + segs.len().saturating_sub(1) * 2;
+            if joined_len > MAX_MODULE_PATH {
+                self.err(
+                    span,
+                    format!("The full module path is too long ({joined_len} > {MAX_MODULE_PATH})."),
+                );
+            }
+        }
+        (segs, span)
+    }
+
     pub(crate) fn parse_attributes(&mut self) -> Vec<Attribute> {
         let mut attrs = Vec::new();
         while matches!(
@@ -229,13 +310,20 @@ impl Parser {
             let mut span = tok.span;
             let mut args = Vec::new();
             if self.eat(&TokenKind::LParen) {
-                if matches!(name.as_str(), "operator" | "operator_s" | "operator_r") {
+                if *self.peek_kind() == TokenKind::RParen {
+                    self.err(self.peek().span, "An expression was expected.");
+                } else if matches!(name.as_str(), "operator" | "operator_s" | "operator_r") {
                     let op_start = self.peek().span;
                     if let Some(op_str) = self.parse_operator_attr_arg() {
                         args.push(crate::c3c::ast::Expr {
                             kind: crate::c3c::ast::ExprKind::StringLit(op_str.into_bytes()),
                             span: op_start.merge(self.prev_span()),
                         });
+                    } else {
+                        self.err(op_start, "Invalid operator in `@operator`.");
+                        while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
+                            self.bump();
+                        }
                     }
                 } else {
                     while !self.at_eof() && *self.peek_kind() != TokenKind::RParen {
@@ -433,16 +521,46 @@ impl Parser {
         let mut name = Vec::new();
         let mut generic_params = Vec::new();
         let mut attrs = Vec::new();
+        let mut sec_docs: Option<Box<DocContractSpec>> = None;
 
-        while matches!(self.peek_kind(), TokenKind::DocComment(_))
-            && matches!(self.peek_at(1), TokenKind::Module)
-        {
-            self.bump();
+        if matches!(self.peek_kind(), TokenKind::DocComment(_)) {
+            let saved = self.pos;
+            let mut scan = self.pos;
+            while matches!(
+                self.tokens.get(scan).map(|t| &t.kind),
+                Some(TokenKind::DocComment(_))
+            ) {
+                scan += 1;
+            }
+            if matches!(
+                self.tokens.get(scan).map(|t| &t.kind),
+                Some(TokenKind::Module)
+            ) {
+                let mut spec = DocContractSpec::default();
+                let mut ref_params = Vec::new();
+                while let TokenKind::DocComment(body) = self.peek_kind().clone() {
+                    let sp = self.bump().span;
+                    self.parse_doc_contract_spec(&body, sp, &mut spec, &mut ref_params);
+                }
+                self.validate_non_callable_contracts(&spec, true);
+                sec_docs = Some(Box::new(spec));
+            } else {
+                self.pos = saved;
+            }
         }
         if self.eat(&TokenKind::Module) {
-            let (segs, _) = self.parse_path();
+            let (segs, _) = self.parse_module_path(true);
             name = segs;
             generic_params = self.parse_optional_generic_params();
+            if generic_params.is_empty()
+                && let Some(ref spec) = sec_docs
+                && !spec.clauses.is_empty()
+            {
+                self.err(
+                    spec.span.unwrap_or(start),
+                    "Contracts on `module` are only allowed on generic modules.",
+                );
+            }
             attrs = self.parse_attributes();
             self.expect(&TokenKind::Semi, "`;`");
         }
@@ -472,6 +590,7 @@ impl Parser {
             name,
             generic_params,
             attrs,
+            doc_contracts: sec_docs,
             imports,
             decls,
             span: start.merge(end),
@@ -511,17 +630,9 @@ impl Parser {
     fn parse_import_list(&mut self, out: &mut Vec<ImportDecl>) {
         let mut pending = Vec::new();
         loop {
-            let (mut path, mut span) = self.parse_path();
-            let mut is_recursive = true;
-            if self.eat(&TokenKind::Scope) {
-                if self.eat(&TokenKind::Star) {
-                    is_recursive = true;
-                } else {
-                    let (seg, sp) = self.expect_any_ident("module segment");
-                    path.push(seg);
-                    span = span.merge(sp);
-                }
-            }
+            let (path, span) = self.parse_module_path(true);
+            let is_recursive = true;
+            let mut is_recursive = is_recursive;
             let item_attrs = self.parse_attributes();
             let item_public = item_attrs.iter().any(|a| a.name == "public");
             if item_attrs.iter().any(|a| a.name == "norecurse") {
@@ -537,6 +648,9 @@ impl Parser {
         let trailing_norecurse = attrs.iter().any(|a| a.name == "norecurse");
         self.expect(&TokenKind::Semi, "`;`");
         for (path, is_recursive, item_public, span) in pending {
+            if out.iter().any(|prev| prev.path == path) {
+                self.err(span, "Module imported more than once.");
+            }
             out.push(ImportDecl {
                 path,
                 is_public: item_public || trailing_public,

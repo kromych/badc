@@ -351,8 +351,8 @@ impl Analyzer {
                 segments,
                 generic_args,
             } => self.eval_const_path_expr(segments, generic_args, expr.span),
-            ExprKind::TypedInit { ty, .. } => {
-                let target = self.resolve_type(ty);
+            ExprKind::TypedInit { ty, elems } => {
+                let target = self.resolve_typed_init_target(ty, elems);
                 self.eval_const_for_type(expr, target)
             }
             ExprKind::Assign { .. } => self.eval_const_assign_expr(expr),
@@ -501,7 +501,17 @@ impl Analyzer {
                 }
             }
             ExprKind::Cast { ty, expr: sub } => {
-                let target = self.resolve_type(ty);
+                let target = if let crate::c3c::ast::TypeExprKind::InferredArray(ref ete) = ty.kind
+                {
+                    let ety = self.resolve_type(ete);
+                    let len = self.infer_init_array_len(sub);
+                    self.types.make_array(ety, len)
+                } else {
+                    self.resolve_type(ty)
+                };
+                if matches!(sub.kind, ExprKind::InitList(_)) {
+                    return self.eval_const_for_type(sub, target);
+                }
                 let (src_ty, v) = self.eval_const_typed(sub)?;
                 self.cast_const_val_from(Some(src_ty), v, target)
             }
@@ -3055,13 +3065,24 @@ impl Analyzer {
                 Some((self.const_default_type(&v), v))
             }
             ExprKind::Cast { ty, expr: sub } => {
-                let target = self.resolve_type(ty);
+                let target = if let crate::c3c::ast::TypeExprKind::InferredArray(ref ete) = ty.kind
+                {
+                    let ety = self.resolve_type(ete);
+                    let len = self.infer_init_array_len(sub);
+                    self.types.make_array(ety, len)
+                } else {
+                    self.resolve_type(ty)
+                };
+                if matches!(sub.kind, ExprKind::InitList(_)) {
+                    let cv = self.eval_const_for_type(sub, target)?;
+                    return Some((target, cv));
+                }
                 let (src_ty, v) = self.eval_const_typed(sub)?;
                 let cv = self.cast_const_val_from(Some(src_ty), v, target)?;
                 Some((target, cv))
             }
-            ExprKind::TypedInit { ty, .. } => {
-                let target = self.resolve_type(ty);
+            ExprKind::TypedInit { ty, elems } => {
+                let target = self.resolve_typed_init_target(ty, elems);
                 let cv = self.eval_const_for_type(expr, target)?;
                 Some((target, cv))
             }
@@ -4612,68 +4633,51 @@ impl Analyzer {
         }
         let mut fallback: Option<(String, (TypeId, ConstVal))> = None;
         let eff_unit = self.eff_unit_idx();
-        if let Some(m) = self.modules.get(&self.cur_mod) {
-            if let Some(v) = m.local_consts.get(&(eff_unit, String::from(name))) {
-                return Some((self.cur_mod.clone(), v.clone()));
-            }
-            if let Some(v) = m.consts.get(name) {
-                if self.is_item_accessible(&self.cur_mod, name) {
-                    return Some((self.cur_mod.clone(), v.clone()));
+        let allowed = self.allowed_unqualified_symbol_modules();
+        if let Some(m) = self.modules.get(&self.cur_mod)
+            && !m.local_consts.is_empty()
+            && let Some(v) = m.local_consts.get(&(eff_unit, String::from(name)))
+        {
+            return Some((self.cur_mod.clone(), v.clone()));
+        }
+        for amod in &allowed {
+            let Some(im) = self.modules.get(amod) else {
+                continue;
+            };
+            if let Some(v) = im.consts.get(name) {
+                if amod == "__prelude__" || self.is_item_accessible(amod, name) {
+                    return Some((amod.clone(), v.clone()));
                 }
-                fallback = Some((self.cur_mod.clone(), v.clone()));
-            }
-            if let Some((alias_path, alias_gargs)) = m.fn_aliases.get(name)
+                if fallback.is_none() {
+                    fallback = Some((amod.clone(), v.clone()));
+                }
+            } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
                 && alias_gargs.is_empty()
+                && (amod == "__prelude__" || self.is_item_accessible(amod, name))
             {
                 if alias_path.len() == 1 {
-                    if alias_path[0] != name
-                        && let Some(res) =
-                            self.lookup_const_in_scope_with_mod_rec(&alias_path[0], depth + 1)
-                    {
-                        return Some(res);
+                    if alias_path[0] != name {
+                        if let Some(v) = im.consts.get(&alias_path[0]) {
+                            return Some((amod.clone(), v.clone()));
+                        }
+                        if amod == &self.cur_mod
+                            && let Some(res) =
+                                self.lookup_const_in_scope_with_mod_rec(&alias_path[0], depth + 1)
+                        {
+                            return Some(res);
+                        }
                     }
                 } else {
                     let p = alias_path[..alias_path.len() - 1].join("::");
-                    if let Some(res) =
-                        self.lookup_const_qualified_with_mod(&p, alias_path.last().unwrap())
-                    {
+                    if let Some(res) = self.lookup_const_qualified_with_mod_inner(
+                        &p,
+                        alias_path.last().unwrap(),
+                        false,
+                    ) {
                         return Some(res);
                     }
                 }
             }
-            for imp in &m.imports {
-                if let Some(im) = self.modules.get(imp) {
-                    if let Some(v) = im.consts.get(name) {
-                        if self.is_item_accessible(imp, name) {
-                            return Some((imp.clone(), v.clone()));
-                        }
-                        if fallback.is_none() {
-                            fallback = Some((imp.clone(), v.clone()));
-                        }
-                    } else if let Some((alias_path, alias_gargs)) = im.fn_aliases.get(name)
-                        && alias_gargs.is_empty()
-                        && self.is_item_accessible(imp, name)
-                    {
-                        if alias_path.len() == 1 {
-                            if let Some(v) = im.consts.get(&alias_path[0]) {
-                                return Some((imp.clone(), v.clone()));
-                            }
-                        } else {
-                            let p = alias_path[..alias_path.len() - 1].join("::");
-                            if let Some(res) =
-                                self.lookup_const_qualified_with_mod(&p, alias_path.last().unwrap())
-                            {
-                                return Some(res);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(ref gmod) = self.generic_infer_mod
-            && let Some(v) = self.modules.get(gmod).and_then(|m| m.consts.get(name))
-        {
-            return Some((gmod.clone(), v.clone()));
         }
         fallback
     }
@@ -4692,6 +4696,21 @@ impl Analyzer {
         prefix: &str,
         name: &str,
     ) -> Option<(String, (TypeId, ConstVal))> {
+        self.lookup_const_qualified_with_mod_inner(prefix, name, true)
+    }
+
+    fn lookup_const_qualified_with_mod_inner(
+        &self,
+        raw_prefix: &str,
+        name: &str,
+        check_vis: bool,
+    ) -> Option<(String, (TypeId, ConstVal))> {
+        let aliased = if check_vis {
+            self.resolve_module_alias_prefix(raw_prefix)
+        } else {
+            None
+        };
+        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
         let suffix = format!("::{prefix}");
         if self.cur_mod_matches_qualified(prefix, &suffix)
             && let Some(v) = self
@@ -4706,6 +4725,7 @@ impl Analyzer {
             for imp in &cur.imports {
                 if (imp == prefix || imp.ends_with(&suffix))
                     && let Some(v) = self.modules.get(imp).and_then(|m| m.consts.get(name))
+                    && (!check_vis || self.is_module_visible_from_current_unit(imp, false))
                 {
                     if self.is_item_accessible(imp, name) {
                         return Some((imp.clone(), v.clone()));
@@ -4721,7 +4741,9 @@ impl Analyzer {
         {
             return Some((String::from(gmod), v.clone()));
         }
-        if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name)) {
+        if let Some(v) = self.modules.get(prefix).and_then(|m| m.consts.get(name))
+            && (!check_vis || self.is_module_visible_from_current_unit(prefix, false))
+        {
             if self.is_item_accessible(prefix, name) {
                 return Some((String::from(prefix), v.clone()));
             }
@@ -4732,6 +4754,7 @@ impl Analyzer {
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(v) = m.consts.get(name)
+                && (!check_vis || self.is_module_visible_from_current_unit(mname, false))
             {
                 if self.is_item_accessible(mname, name) {
                     return Some((mname.clone(), v.clone()));
@@ -4744,23 +4767,35 @@ impl Analyzer {
         fallback
     }
 
+    pub(crate) fn resolve_typed_init_target(
+        &mut self,
+        ty: &crate::c3c::ast::TypeExpr,
+        elems: &[crate::c3c::ast::InitElem],
+    ) -> TypeId {
+        match &ty.kind {
+            crate::c3c::ast::TypeExprKind::InferredArray(ete) => {
+                let ety = self.resolve_type(ete);
+                let len = self.infer_init_elems_len(elems);
+                self.types.make_array(ety, len)
+            }
+            crate::c3c::ast::TypeExprKind::InferredVector(ete) => {
+                let ety = self.resolve_type(ete);
+                let len = self.infer_init_elems_len(elems);
+                self.types.make_vector(ety, len)
+            }
+            _ => self.resolve_type(ty),
+        }
+    }
+
     pub(crate) fn lookup_fault_in_scope(&self, name: &str) -> Option<crate::c3c::hir::FaultId> {
         let mut fallback = None;
-        if let Some(m) = self.modules.get(&self.cur_mod) {
-            if let Some(&f) = m.faults.get(name) {
-                if self.is_item_accessible(&self.cur_mod, name) {
+        for amod in self.allowed_unqualified_symbol_modules() {
+            if let Some(&f) = self.modules.get(&amod).and_then(|im| im.faults.get(name)) {
+                if amod == "__prelude__" || self.is_item_accessible(&amod, name) {
                     return Some(f);
                 }
-                fallback = Some(f);
-            }
-            for imp in &m.imports {
-                if let Some(&f) = self.modules.get(imp).and_then(|im| im.faults.get(name)) {
-                    if self.is_item_accessible(imp, name) {
-                        return Some(f);
-                    }
-                    if fallback.is_none() {
-                        fallback = Some(f);
-                    }
+                if fallback.is_none() {
+                    fallback = Some(f);
                 }
             }
         }
@@ -4769,9 +4804,11 @@ impl Analyzer {
 
     pub(crate) fn lookup_fault_qualified(
         &self,
-        prefix: &str,
+        raw_prefix: &str,
         name: &str,
     ) -> Option<crate::c3c::hir::FaultId> {
+        let aliased = self.resolve_module_alias_prefix(raw_prefix);
+        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
         let suffix = format!("::{prefix}");
         if self.cur_mod_matches_qualified(prefix, &suffix)
             && let Some(&f) = self
@@ -4786,6 +4823,7 @@ impl Analyzer {
             for imp in &cur.imports {
                 if (imp == prefix || imp.ends_with(&suffix))
                     && let Some(&f) = self.modules.get(imp).and_then(|m| m.faults.get(name))
+                    && self.is_module_visible_from_current_unit(imp, false)
                 {
                     if self.is_item_accessible(imp, name) {
                         return Some(f);
@@ -4801,7 +4839,9 @@ impl Analyzer {
         {
             return Some(f);
         }
-        if let Some(&f) = self.modules.get(prefix).and_then(|m| m.faults.get(name)) {
+        if let Some(&f) = self.modules.get(prefix).and_then(|m| m.faults.get(name))
+            && self.is_module_visible_from_current_unit(prefix, false)
+        {
             if self.is_item_accessible(prefix, name) {
                 return Some(f);
             }
@@ -4812,6 +4852,7 @@ impl Analyzer {
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&f) = m.faults.get(name)
+                && self.is_module_visible_from_current_unit(mname, false)
             {
                 if self.is_item_accessible(mname, name) {
                     return Some(f);

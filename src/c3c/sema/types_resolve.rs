@@ -236,7 +236,7 @@ impl Analyzer {
             {
                 return tid;
             }
-            if let Some((owner, tid)) = self.lookup_type_in_scope_with_mod(name) {
+            if let Some((owner, tid)) = self.check_ambiguous_unqualified_type(name, span) {
                 self.check_visibility(&owner, name, span);
                 return tid;
             }
@@ -317,42 +317,69 @@ impl Analyzer {
     }
 
     pub(crate) fn find_generic_item_in_scope(&self, item_name: &str) -> Option<(String, String)> {
-        if self
-            .generic_items
-            .contains_key(&(self.cur_mod.clone(), String::from(item_name)))
-        {
-            return Some((self.cur_mod.clone(), String::from(item_name)));
-        }
-        if let Some(m) = self.modules.get(&self.cur_mod) {
-            for imp in &m.imports {
+        if !self.generic_items.is_empty() {
+            for amod in self.allowed_unqualified_symbol_modules() {
+                if amod == "__prelude__" {
+                    continue;
+                }
                 if self
                     .generic_items
-                    .contains_key(&(imp.clone(), String::from(item_name)))
+                    .contains_key(&(amod.clone(), String::from(item_name)))
                 {
-                    return Some((imp.clone(), String::from(item_name)));
+                    return Some((amod, String::from(item_name)));
                 }
             }
         }
         if let Some(owner) = self.builtin_generic_items.get(item_name) {
             return Some((owner.clone(), String::from(item_name)));
         }
+        if !self.generic_items.is_empty()
+            && let Some(m) = self.modules.get(&self.cur_mod)
+        {
+            for ((gmod, iname), tmpl) in &self.generic_items {
+                if iname != item_name || !m.imports.iter().any(|imp| imp == gmod) {
+                    continue;
+                }
+                let is_type_decl = matches!(
+                    tmpl.decl,
+                    crate::c3c::ast::TopDecl::Struct(_)
+                        | crate::c3c::ast::TopDecl::Enum(_)
+                        | crate::c3c::ast::TopDecl::Bitstruct(_)
+                        | crate::c3c::ast::TopDecl::Typedef(_)
+                        | crate::c3c::ast::TopDecl::Interface(_)
+                        | crate::c3c::ast::TopDecl::Alias(_)
+                );
+                if is_type_decl && self.is_module_visible_from_current_unit(gmod, false) {
+                    return Some((gmod.clone(), String::from(item_name)));
+                }
+            }
+        }
         None
     }
 
     pub(crate) fn find_generic_item_qualified(
         &self,
-        prefix: &str,
+        raw_prefix: &str,
         item_name: &str,
     ) -> Option<(String, String)> {
+        if self.generic_items.is_empty() {
+            return None;
+        }
+        let aliased = self.resolve_module_alias_prefix(raw_prefix);
+        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
         if self
             .generic_items
             .contains_key(&(String::from(prefix), String::from(item_name)))
+            && self.is_module_visible_from_current_unit(prefix, false)
         {
             return Some((String::from(prefix), String::from(item_name)));
         }
         let suffix = format!("::{prefix}");
         for (mname, iname) in self.generic_items.keys() {
-            if iname == item_name && mname.ends_with(&suffix) {
+            if iname == item_name
+                && mname.ends_with(&suffix)
+                && self.is_module_visible_from_current_unit(mname, false)
+            {
                 return Some((mname.clone(), iname.clone()));
             }
         }
@@ -413,14 +440,18 @@ impl Analyzer {
             .copied()
     }
 
-    pub(crate) fn find_generic_template(&self, prefix: &str) -> Option<String> {
-        if self.generic_templates.contains_key(prefix) {
+    pub(crate) fn find_generic_template(&self, raw_prefix: &str) -> Option<String> {
+        let aliased = self.resolve_module_alias_prefix(raw_prefix);
+        let prefix = aliased.as_deref().unwrap_or(raw_prefix);
+        if self.generic_templates.contains_key(prefix)
+            && self.is_module_visible_from_current_unit(prefix, false)
+        {
             return Some(String::from(prefix));
         }
         let suffix = format!("::{prefix}");
         self.generic_templates
             .keys()
-            .find(|k| k.ends_with(&suffix))
+            .find(|k| k.ends_with(&suffix) && self.is_module_visible_from_current_unit(k, false))
             .cloned()
     }
 
@@ -432,7 +463,9 @@ impl Analyzer {
         let mut fallback: Option<(String, TypeId)> = None;
         let eff_unit = self.eff_unit_idx();
         if let Some(m) = self.modules.get(&self.cur_mod) {
-            if let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name))) {
+            if !m.local_types.is_empty()
+                && let Some(&tid) = m.local_types.get(&(eff_unit, String::from(name)))
+            {
                 return Some((self.cur_mod.clone(), tid));
             }
             if let Some(&tid) = m.types.get(name) {
@@ -443,7 +476,11 @@ impl Analyzer {
             }
             for imp in &m.imports {
                 if let Some(&tid) = self.modules.get(imp).and_then(|im| im.types.get(name)) {
-                    if self.is_item_accessible(imp, name) {
+                    if imp != "__prelude__" && !self.is_module_visible_from_current_unit(imp, false)
+                    {
+                        continue;
+                    }
+                    if imp == "__prelude__" || self.is_item_accessible(imp, name) {
                         return Some((imp.clone(), tid));
                     }
                     if fallback.is_none() {
@@ -469,9 +506,11 @@ impl Analyzer {
 
     pub(crate) fn lookup_type_qualified_with_mod(
         &self,
-        mod_prefix: &str,
+        raw_prefix: &str,
         name: &str,
     ) -> Option<(String, TypeId)> {
+        let aliased = self.resolve_module_alias_prefix(raw_prefix);
+        let mod_prefix = aliased.as_deref().unwrap_or(raw_prefix);
         let suffix = format!("::{mod_prefix}");
         if self.cur_mod_matches_qualified(mod_prefix, &suffix)
             && let Some(&tid) = self
@@ -486,6 +525,7 @@ impl Analyzer {
             for imp in &cur.imports {
                 if (imp == mod_prefix || imp.ends_with(&suffix))
                     && let Some(&tid) = self.modules.get(imp).and_then(|m| m.types.get(name))
+                    && self.is_module_visible_from_current_unit(imp, false)
                 {
                     if self.is_item_accessible(imp, name) {
                         return Some((imp.clone(), tid));
@@ -501,7 +541,9 @@ impl Analyzer {
         {
             return Some((String::from(gmod), tid));
         }
-        if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name)) {
+        if let Some(&tid) = self.modules.get(mod_prefix).and_then(|m| m.types.get(name))
+            && self.is_module_visible_from_current_unit(mod_prefix, false)
+        {
             if self.is_item_accessible(mod_prefix, name) {
                 return Some((String::from(mod_prefix), tid));
             }
@@ -512,6 +554,7 @@ impl Analyzer {
         for (mname, m) in &self.modules {
             if mname.ends_with(&suffix)
                 && let Some(&tid) = m.types.get(name)
+                && self.is_module_visible_from_current_unit(mname, false)
             {
                 if self.is_item_accessible(mname, name) {
                     return Some((mname.clone(), tid));

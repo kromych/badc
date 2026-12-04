@@ -387,15 +387,75 @@ impl Parser {
         self.looks_like_typed_var_bind()
     }
 
+    fn check_cond_unparenthesized_assign(&mut self, cond: &IfCond) {
+        if let IfCond::Expr(e) = cond {
+            let target = match &e.kind {
+                ExprKind::Comma(items) => items.last().unwrap_or(e),
+                _ => e,
+            };
+            if matches!(
+                target.kind,
+                ExprKind::Assign {
+                    op: crate::c3c::ast::AssignOp::Assign,
+                    ..
+                }
+            ) && !self.grouped_spans.contains(&target.span)
+            {
+                self.err(
+                    target.span,
+                    "An assignment in a conditional must have an extra parenthesis.",
+                );
+            }
+        }
+    }
+
+    fn check_not_bare_defer(&mut self, stmt: &Stmt) {
+        if matches!(stmt.kind, StmtKind::Defer { .. }) {
+            self.err(
+                stmt.span,
+                "'defer' is not allowed as a single statement without '{ }'.",
+            );
+        }
+    }
+
     fn parse_if_stmt(&mut self, start: Span, label: Option<String>) -> Stmt {
         self.bump(); // `if`
         let label = self.parse_optional_inline_label(label);
         self.expect(&TokenKind::LParen, "`(`");
         let cond = self.parse_if_cond();
+        self.check_cond_unparenthesized_assign(&cond);
         self.expect(&TokenKind::RParen, "`)`");
         let then_br = Box::new(self.parse_stmt());
+        self.check_not_bare_defer(&then_br);
         let else_br = if self.eat(&TokenKind::Else) {
-            Some(Box::new(self.parse_stmt()))
+            let eb = Box::new(self.parse_stmt());
+            self.check_not_bare_defer(&eb);
+            if !matches!(then_br.kind, StmtKind::Block(_)) {
+                self.err(
+                    then_br.span,
+                    "if-statements with an 'else' must use '{ }' even around a single statement.",
+                );
+            }
+            match &eb.kind {
+                StmtKind::Block(_) => {}
+                StmtKind::If {
+                    then_br: else_then, ..
+                } => {
+                    if !matches!(else_then.kind, StmtKind::Block(_)) {
+                        self.err(
+                            else_then.span,
+                            "An 'else if' must use '{ }' even around a single statement.",
+                        );
+                    }
+                }
+                _ => {
+                    self.err(
+                        eb.span,
+                        "An 'else' must use '{ }' even around a single statement.",
+                    );
+                }
+            }
+            Some(eb)
         } else {
             None
         };
@@ -416,8 +476,19 @@ impl Parser {
         let label = self.parse_optional_inline_label(label);
         self.expect(&TokenKind::LParen, "`(`");
         let cond = self.parse_if_cond();
-        self.expect(&TokenKind::RParen, "`)`");
+        self.check_cond_unparenthesized_assign(&cond);
+        let rp = self.expect(&TokenKind::RParen, "`)`");
+        let body_tok_sp = self.peek().span;
         let body = Box::new(self.parse_stmt());
+        self.check_not_bare_defer(&body);
+        if !matches!(body.kind, StmtKind::Block(_))
+            && self.count_newlines_between(rp, body_tok_sp) > 0
+        {
+            self.err(
+                body.span,
+                "A single statement after 'while' must be placed on the same line, or be enclosed in {}.",
+            );
+        }
         let end = self.prev_span();
         Stmt {
             kind: StmtKind::While { label, cond, body },
@@ -429,6 +500,12 @@ impl Parser {
         self.bump(); // `do`
         let label = self.parse_optional_inline_label(label);
         let body = Box::new(self.parse_stmt());
+        if !matches!(body.kind, StmtKind::Block(_)) {
+            self.err(
+                body.span,
+                "A 'do' statement body must be enclosed in '{ }'.",
+            );
+        }
         let cond = if self.eat(&TokenKind::While) {
             self.expect(&TokenKind::LParen, "`(`");
             let c = self.parse_expr();
@@ -601,8 +678,18 @@ impl Parser {
         } else {
             Some(self.parse_comma_expr())
         };
-        self.expect(&TokenKind::RParen, "`)`");
+        let rp = self.expect(&TokenKind::RParen, "`)`");
+        let body_tok_sp = self.peek().span;
         let body = Box::new(self.parse_stmt());
+        self.check_not_bare_defer(&body);
+        if !matches!(body.kind, StmtKind::Block(_))
+            && self.count_newlines_between(rp, body_tok_sp) > 0
+        {
+            self.err(
+                body.span,
+                "A single statement after 'for' must be placed on the same line, or be enclosed in {}.",
+            );
+        }
         let end = self.prev_span();
         Stmt {
             kind: StmtKind::For {
@@ -634,6 +721,7 @@ impl Parser {
         let collection = self.parse_expr();
         self.expect(&TokenKind::RParen, "`)`");
         let body = Box::new(self.parse_stmt());
+        self.check_not_bare_defer(&body);
         let end = self.prev_span();
         Stmt {
             kind: StmtKind::Foreach {
@@ -718,8 +806,8 @@ impl Parser {
         while !self.at_eof() && *self.peek_kind() != TokenKind::RBrace {
             let cstart = self.peek().span;
             let mut patterns = Vec::new();
-            if self.eat(&TokenKind::Default) {
-                self.expect(&TokenKind::Colon, "`:`");
+            let colon_span = if self.eat(&TokenKind::Default) {
+                self.expect(&TokenKind::Colon, "`:`")
             } else if self.eat(&TokenKind::Case) {
                 loop {
                     if self.starts_type()
@@ -740,13 +828,13 @@ impl Parser {
                         break;
                     }
                 }
-                self.expect(&TokenKind::Colon, "`:`");
+                self.expect(&TokenKind::Colon, "`:`")
             } else {
                 let sp = self.peek().span;
                 self.err(sp, "expected `case` or `default` inside `switch`");
                 self.bump();
                 continue;
-            }
+            };
             let mut stmts = Vec::new();
             while !self.at_eof()
                 && !matches!(
@@ -759,6 +847,15 @@ impl Parser {
                 if self.pos == before {
                     self.bump();
                 }
+            }
+            if stmts.is_empty()
+                && matches!(self.peek_kind(), TokenKind::Case | TokenKind::Default)
+                && self.count_newlines_between(colon_span, self.peek().span) > 1
+            {
+                self.err(
+                    colon_span,
+                    "Fallthrough cases may not have empty lines between them.",
+                );
             }
             let cend = self.prev_span();
             cases.push(SwitchCase {
@@ -832,6 +929,7 @@ impl Parser {
             (DeferKind::Always, None)
         };
         let body = Box::new(self.parse_stmt());
+        self.check_not_bare_defer(&body);
         let end = self.prev_span();
         Stmt {
             kind: StmtKind::Defer {
@@ -1601,14 +1699,22 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, _) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_any_ident("variable name");
             let name = if is_ct { format!("${raw}") } else { raw };
-            let attrs = self.parse_attributes();
+            if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
+                self.err(nsp, "Constant names must be all uppercase.");
+            }
+            let mut attrs = self.parse_attributes();
             let init = if self.eat(&TokenKind::Eq) {
                 Some(self.parse_expr())
             } else {
                 None
             };
+            attrs.extend(self.parse_attributes());
+            let no_init = attrs.iter().any(|a| a.name == "noinit");
+            if no_init && init.is_some() {
+                self.err(nsp, "'@noinit' variables may not have initializers.");
+            }
             let end = self.expect(&TokenKind::Semi, "`;`");
             return Stmt {
                 kind: StmtKind::VarDecl(VarDecl {
@@ -1618,7 +1724,7 @@ impl Parser {
                     is_tlocal,
                     is_extern: false,
                     is_const,
-                    no_init: false,
+                    no_init,
                     attrs,
                     init,
                     span: start.merge(end),
@@ -1637,8 +1743,11 @@ impl Parser {
                 self.peek_kind(),
                 TokenKind::CtIdent(_) | TokenKind::CtConstIdent(_) | TokenKind::CtTypeIdent(_)
             );
-            let (raw, _) = self.expect_any_ident("variable name");
+            let (raw, nsp) = self.expect_any_ident("variable name");
             let name = if is_ct { format!("${raw}") } else { raw };
+            if is_const && !is_ct && !super::decl::is_valid_const_name(&name) {
+                self.err(nsp, "Constant names must be all uppercase.");
+            }
             let mut attrs = self.parse_attributes();
             let init = if self.eat(&TokenKind::Eq) {
                 Some(self.parse_expr())
@@ -1647,6 +1756,9 @@ impl Parser {
             };
             attrs.extend(self.parse_attributes());
             let no_init = attrs.iter().any(|a| a.name == "noinit");
+            if no_init && init.is_some() {
+                self.err(nsp, "'@noinit' variables may not have initializers.");
+            }
             let dend = self.prev_span();
             decls.push(VarDecl {
                 ty: Some(cur_ty.clone()),

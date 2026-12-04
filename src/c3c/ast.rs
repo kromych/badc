@@ -19,6 +19,7 @@ pub struct ModuleSection {
     pub name: Vec<String>,
     pub generic_params: Vec<GenericParam>,
     pub attrs: Vec<Attribute>,
+    pub doc_contracts: Option<Box<DocContractSpec>>,
     pub imports: Vec<ImportDecl>,
     pub decls: Vec<TopDecl>,
     pub span: Span,
@@ -102,6 +103,40 @@ pub struct CtIfTop {
     pub span: Span,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamInOutMode {
+    Any,
+    In,
+    Out,
+    InOut,
+    Own,
+    Init,
+    Drop,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContractParamSpec {
+    pub name: String,
+    pub mode: ParamInOutMode,
+    pub is_ref: bool,
+    pub description: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DocContractSpec {
+    pub description: Option<String>,
+    pub clauses: Vec<ContractClause>,
+    pub params: Vec<ContractParamSpec>,
+    pub opt_returns: Vec<Expr>,
+    pub return_desc: Option<String>,
+    pub is_pure: bool,
+    pub is_deprecated: bool,
+    pub has_var_require: bool,
+    pub has_non_require: bool,
+    pub span: Option<Span>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContractClause {
     pub is_ensure: bool,
@@ -124,6 +159,7 @@ pub struct FnDecl {
     pub attrs: Vec<Attribute>,
     pub contracts: Vec<ContractClause>,
     pub ref_params: Vec<String>,
+    pub doc_contracts: Option<Box<DocContractSpec>>,
     pub body: Option<FnBody>,
     pub span: Span,
 }
@@ -146,6 +182,7 @@ pub struct MacroDecl {
     pub body_param_types: Vec<Option<TypeExpr>>,
     pub attrs: Vec<Attribute>,
     pub ref_params: Vec<String>,
+    pub doc_contracts: Option<Box<DocContractSpec>>,
     pub body: FnBody,
     pub span: Span,
 }
@@ -190,6 +227,7 @@ pub struct StructDecl {
     pub generic_params: Vec<GenericParam>,
     pub interfaces: Vec<TypeExpr>,
     pub attrs: Vec<Attribute>,
+    pub doc_contracts: Option<Box<DocContractSpec>>,
     pub members: Vec<StructMember>,
     pub span: Span,
 }
@@ -274,11 +312,13 @@ pub struct AliasDecl {
     pub generic_params: Vec<GenericParam>,
     pub target: AliasTarget,
     pub attrs: Vec<Attribute>,
+    pub doc_contracts: Option<Box<DocContractSpec>>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub enum AliasTarget {
+    Module(Vec<String>),
     Type(TypeExpr),
     Path {
         path: Vec<String>,
@@ -724,6 +764,7 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<CallArg>,
         trailing_body: Option<(Vec<String>, Vec<Stmt>)>,
+        is_pure_call: bool,
     },
     Field {
         base: Box<Expr>,

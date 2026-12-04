@@ -123,6 +123,7 @@ impl Analyzer {
         self.cur_fn_id = Some(fid);
         self.cur_fn_name = decl.name.clone();
         self.cur_fn_ret = sig.ret;
+        self.cur_fn_is_pure = self.pure_fns.contains(&fid);
         self.cur_fn_ensures = decl
             .contracts
             .iter()
@@ -1111,6 +1112,27 @@ impl Analyzer {
             .map(|te| self.resolve_local_type_with_init(te, vd.init.as_ref()));
 
         if vd.is_static || vd.is_tlocal {
+            if vd.is_tlocal && self.is_compiler_rt_mod(&self.cur_mod) {
+                self.err(vd.span, "Thread locals may not be used in compiler-rt.");
+            }
+            if super::has_attr(&vd.attrs, "export") {
+                self.err(
+                    vd.span,
+                    "'@export' is not a valid local static variable attribute.",
+                );
+            }
+            if vd.no_init
+                && let Some(t) = resolved_ty
+                && self.type_requires_mustinit(t)
+            {
+                self.err(
+                    vd.span,
+                    format!(
+                        "`{}` requires initialization ('@mustinit'); remove '@noinit'.",
+                        self.types.type_name(t)
+                    ),
+                );
+            }
             return self.check_static_local_var(vd, resolved_ty);
         }
 
@@ -1145,6 +1167,15 @@ impl Analyzer {
             }
         };
 
+        if vd.no_init && self.type_requires_mustinit(ty) {
+            self.err(
+                vd.span,
+                format!(
+                    "`{}` requires initialization ('@mustinit'); remove '@noinit'.",
+                    self.types.type_name(ty)
+                ),
+            );
+        }
         let lid = if let Some(existing) = prebound_lid {
             existing
         } else {

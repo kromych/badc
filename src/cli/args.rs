@@ -184,6 +184,9 @@ pub(crate) struct FrontEnd {
     /// `--c3-test`: synthesize a test runner `main` executing all `@test` functions.
     #[cfg(feature = "c3c")]
     pub(crate) c3_test: bool,
+    /// `--compiler-rt-module=<name>`: override the module prefix subject to `compiler-rt` restrictions.
+    #[cfg(feature = "c3c")]
+    pub(crate) c3_compiler_rt_module: Option<String>,
 }
 
 /// Code-generation options for the native emitters.
@@ -1695,6 +1698,17 @@ impl Parser {
             "--c3-no-checks" => front.c3_no_checks = true,
             #[cfg(feature = "c3c")]
             "--c3-test" => front.c3_test = true,
+            #[cfg(feature = "c3c")]
+            "--compiler-rt-module" => {
+                front.c3_compiler_rt_module = Some(operand(
+                    iter,
+                    "badc: error: --compiler-rt-module requires a module name",
+                )?);
+            }
+            #[cfg(feature = "c3c")]
+            s if s.starts_with("--compiler-rt-module=") => {
+                front.c3_compiler_rt_module = Some(s["--compiler-rt-module=".len()..].to_string());
+            }
             // `-fgnu89-inline`: make the GNU89 inline linkage model the
             // unit default in place of C99's.
             "-fgnu89-inline" => front.gnu89_inline = Some(true),

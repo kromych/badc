@@ -78,13 +78,13 @@ fn void __c3_format_out(String fmt, any[] args) {
             i++;
         }
         if (i >= fmt.len) {
-            for (usz k = start; k < fmt.len; k++) putchar((int)fmt.ptr[k]);
+            for (usz k = start; k < fmt.len; k++) { putchar((int)fmt.ptr[k]); }
             break;
         }
         char conv = fmt.ptr[i];
         i++;
         if (arg_i >= args.len) {
-            for (usz k = start; k < i; k++) putchar((int)fmt.ptr[k]);
+            for (usz k = start; k < i; k++) { putchar((int)fmt.ptr[k]); }
             continue;
         }
         any arg = args[arg_i];
@@ -229,7 +229,7 @@ fn void __c3_format_out(String fmt, any[] args) {
             void* pval = arg.ptr != null ? *(void**)arg.ptr : null;
             __c3_libc_printf(&spec[0], pval);
         } else {
-            for (usz k = start; k < i; k++) putchar((int)fmt.ptr[k]);
+            for (usz k = start; k < i; k++) { putchar((int)fmt.ptr[k]); }
         }
     }
 }
@@ -263,11 +263,11 @@ fn void println_double(double v) {
 const STD_CORE_BUILTIN_SRC: &str = r#"
 module std::core::builtin;
 
-faultdef NOT_FOUND, TYPE_MISMATCH, OVERFLOW, UNDERFLOW, INVALID_ARG, OUT_OF_BOUNDS, FORMAT_ERROR, IO_ERROR, MALFORMED_UTF8;
+faultdef NOT_FOUND @builtin, TYPE_MISMATCH @builtin, OVERFLOW @builtin, UNDERFLOW @builtin, INVALID_ARG @builtin, OUT_OF_BOUNDS @builtin, FORMAT_ERROR @builtin, IO_ERROR @builtin, MALFORMED_UTF8 @builtin;
 
 alias Allocator = void*;
-const void* mem @builtin = null;
-const void* tmem @builtin = null;
+void* mem @builtin = null;
+void* tmem @builtin = null;
 
 extern fn void* __c3_bi_malloc(usz size) @cname("malloc");
 extern fn void* __c3_bi_calloc(usz n, usz size) @cname("calloc");
@@ -543,7 +543,7 @@ macro double[<*>] double[<*>].copysign(double[<*>] mag, double[<*>] sgn) => $$co
 fn long? String.to_long(self) {
     if (self.len == 0) return FORMAT_ERROR~;
     usz i = 0;
-    while (i < self.len && (self.ptr[i] == ' ' || self.ptr[i] == '\t' || self.ptr[i] == '\n' || self.ptr[i] == '\r')) i++;
+    while (i < self.len && (self.ptr[i] == ' ' || self.ptr[i] == '\t' || self.ptr[i] == '\n' || self.ptr[i] == '\r')) { i++; }
     if (i >= self.len) return FORMAT_ERROR~;
     bool neg = false;
     if (self.ptr[i] == '-') { neg = true; i++; }
@@ -562,7 +562,7 @@ fn int? String.to_int(self) => (int)self.to_long()!;
 fn double? String.to_double(self) {
     if (self.len == 0) return FORMAT_ERROR~;
     char* buf = (char*)__c3_bi_malloc(self.len + 1);
-    for (usz i = 0; i < self.len; i++) buf[i] = self.ptr[i];
+    for (usz i = 0; i < self.len; i++) { buf[i] = self.ptr[i]; }
     buf[self.len] = 0;
     char* end = null;
     double v = __c3_bi_strtod(buf, &end);
@@ -593,12 +593,12 @@ fn bool String.ends_with(self, String suffix) {
 const STD_CORE_TEST_SRC: &str = r#"
 module std::core::test;
 
-macro eq(#left, #right) { assert(#left == #right); }
-macro ne(#left, #right) { assert(#left != #right); }
-macro gt(#left, #right) { assert(#left > #right); }
-macro ge(#left, #right) { assert(#left >= #right); }
-macro lt(#left, #right) { assert(#left < #right); }
-macro le(#left, #right) { assert(#left <= #right); }
+macro eq(#left, #right) @safemacro { assert(#left == #right); }
+macro ne(#left, #right) @safemacro { assert(#left != #right); }
+macro gt(#left, #right) @safemacro { assert(#left > #right); }
+macro ge(#left, #right) @safemacro { assert(#left >= #right); }
+macro lt(#left, #right) @safemacro { assert(#left < #right); }
+macro le(#left, #right) @safemacro { assert(#left <= #right); }
 macro @check(#cond, String fmt = "", args...) { assert(#cond); }
 macro check(bool cond, String fmt = "", args...) { assert(cond); }
 
@@ -612,7 +612,7 @@ macro @error(#expr, fault expected = {}) {
 
 fn double __c3_test_eps(int places) {
     double e = 1.0;
-    for (int i = 0; i < places; i++) e *= 0.1;
+    for (int i = 0; i < places; i++) { e *= 0.1; }
     return e;
 }
 
@@ -692,7 +692,7 @@ macro trunc(x) => $$trunc(x);
 macro round(x) => $$round(x);
 macro fma(a, b, c) => $$fma(a, b, c);
 macro copysign(mag, sgn) => $$copysign(mag, sgn);
-macro select(#mask, a, b) => $$select(#mask, a, b);
+macro select(#mask, a, b) @safemacro => $$select(#mask, a, b);
 macro int signbit(x) => $$copysign(1.0, (double)x) < 0.0 ? 1 : 0;
 macro bool is_nan(x) => x != x;
 macro bool is_finite(x) => (x - x) == 0;
@@ -792,8 +792,8 @@ fn void quicksort_int_range(int* a, isz lo, isz hi) {
     isz i = lo;
     isz j = hi;
     while (i <= j) {
-        while (a[i] < pivot) i++;
-        while (a[j] > pivot) j--;
+        while (a[i] < pivot) { i++; }
+        while (a[j] > pivot) { j--; }
         if (i <= j) {
             int tmp = a[i];
             a[i] = a[j];
@@ -1039,7 +1039,7 @@ fn bool keys_equal(Key a, Key b) {
 
 fn void HashMap.init(&self, usz initial_cap = 16) {
     usz cap = 16;
-    while (cap < initial_cap) cap *= 2;
+    while (cap < initial_cap) { cap *= 2; }
     self.table = (Entry*)calloc(cap, Entry.sizeof);
     self.count = 0;
     self.tombstones = 0;
@@ -1629,6 +1629,7 @@ fn collect_expr_embeds(expr: &super::ast::Expr, out: &mut Vec<String>) {
             callee,
             args,
             trailing_body,
+            ..
         } => {
             collect_expr_embeds(callee, out);
             args.iter().for_each(|a| collect_expr_embeds(&a.value, out));
@@ -1708,11 +1709,8 @@ pub fn resolve_stdlib_units(user_units: &[SourceUnit]) -> Vec<SourceUnit> {
         // Exact match or prefix match (e.g. `import std::collections;` pulls `std::collections::list`).
         for &(mname, src) in BUNDLED_MODULES {
             let matches = mname == name || mname.starts_with(&alloc::format!("{name}::"));
-            if matches
-                && !provided.contains(mname)
-                && loaded.insert(String::from(mname))
-                && let Ok(file) = parse(src)
-            {
+            if matches && !provided.contains(mname) && loaded.insert(String::from(mname)) {
+                let file = parse(src).expect("bundled C3 stdlib module must parse cleanly");
                 for imp in collect_unit_imports(&file) {
                     queue.push(imp);
                 }

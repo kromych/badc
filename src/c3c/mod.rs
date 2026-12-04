@@ -48,6 +48,7 @@ pub struct CompileOptions {
     pub debug_texts: Vec<String>,
     pub features: BTreeSet<String>,
     pub embedded_files: BTreeMap<String, Vec<u8>>,
+    pub compiler_rt_module: Option<String>,
 }
 
 impl Default for CompileOptions {
@@ -62,6 +63,7 @@ impl Default for CompileOptions {
             debug_texts: Vec::new(),
             features: BTreeSet::new(),
             embedded_files: BTreeMap::new(),
+            compiler_rt_module: None,
         }
     }
 }
@@ -109,6 +111,11 @@ impl CompileOptions {
 
     pub fn with_embedded_file(mut self, path: impl Into<String>, bytes: Vec<u8>) -> Self {
         self.embedded_files.insert(path.into(), bytes);
+        self
+    }
+
+    pub fn with_compiler_rt_module(mut self, module: impl Into<String>) -> Self {
+        self.compiler_rt_module = Some(module.into());
         self
     }
 }
@@ -176,6 +183,7 @@ pub fn compile_units(units: &[SourceUnit], opts: &CompileOptions) -> Result<Prog
         unit_line_maps: debug_sources.iter().map(|(_, m)| m.clone()).collect(),
         unit_sources,
         runtime_checks: opts.runtime_checks,
+        compiler_rt_module: opts.compiler_rt_module.clone(),
     };
     let typed = analyze_units_with_config(&all_units, opts.target, &sema_cfg)?;
     Ok(lower_to_program(

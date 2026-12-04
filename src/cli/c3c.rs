@@ -695,6 +695,9 @@ fn compile_c3_sources_with_siblings(
         .with_test_mode(cli.front.c3_test)
         .with_debug_sources(debug_sources)
         .with_debug_texts(debug_texts);
+    if let Some(ref rt_mod) = cli.front.c3_compiler_rt_module {
+        opts = opts.with_compiler_rt_module(rt_mod.clone());
+    }
     for (name, _) in &cli.front.defines {
         if !cli.front.undefines.iter().any(|u| u == name) {
             opts = opts.with_feature(name.clone());

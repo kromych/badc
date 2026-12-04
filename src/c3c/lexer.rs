@@ -129,10 +129,7 @@ impl<'a> Lexer<'a> {
                 }
                 if scan < bytes.len() {
                     let body = &self.src[start + 2..scan];
-                    if body.contains("@require")
-                        || body.contains("@ensure")
-                        || body.contains("@param [&")
-                    {
+                    if doc_comment_has_directive(body) {
                         break;
                     }
                     self.pos = scan + 2;
@@ -375,6 +372,9 @@ impl<'a> Lexer<'a> {
                     FloatSuffix::None
                 }
             };
+            if !val.is_finite() || (fsuf == FloatSuffix::F32 && !(val as f32).is_finite()) {
+                self.err(start, "The float value is out of range.");
+            }
             return Token {
                 kind: TokenKind::FloatLit(val, fsuf),
                 span: Span::new(start, self.pos as u32),
@@ -416,7 +416,7 @@ impl<'a> Lexer<'a> {
             let mut exp: i32 = 0;
             if matches!(self.peek(), b'p' | b'P') {
                 self.pos += 1;
-                let sign = if self.peek() == b'-' {
+                let sign: i32 = if self.peek() == b'-' {
                     self.pos += 1;
                     -1
                 } else {
@@ -436,7 +436,17 @@ impl<'a> Lexer<'a> {
                     .chars()
                     .filter(|&c| c != '_')
                     .collect();
-                exp = sign * exp_clean.parse::<i32>().unwrap_or(0);
+                exp = match exp_clean.parse::<i32>() {
+                    Ok(v) => sign.saturating_mul(v),
+                    Err(_) if !exp_clean.is_empty() => {
+                        if sign < 0 {
+                            i32::MIN
+                        } else {
+                            i32::MAX
+                        }
+                    }
+                    Err(_) => 0,
+                };
             } else {
                 self.err(start, "Hex floating points must end with 'p' or 'P'");
             }
@@ -454,6 +464,9 @@ impl<'a> Lexer<'a> {
                 }
             };
             let val = parse_hex_float(&self.src[dig_start..frac_end], exp);
+            if !val.is_finite() || (fsuf == FloatSuffix::F32 && !(val as f32).is_finite()) {
+                self.err(start, "The float value is out of range.");
+            }
             return Token {
                 kind: TokenKind::FloatLit(val, fsuf),
                 span: Span::new(start, self.pos as u32),
@@ -1063,6 +1076,40 @@ fn ct_keyword_of(s: &str) -> Option<TokenKind> {
         "vasplat" => TokenKind::CtVasplat,
         _ => return None,
     })
+}
+
+/// Returns the byte offset inside `body` where C3's contract directive section begins
+/// (matching canonical `parse_doc_start`: line-initial `@` followed by an ASCII lowercase letter,
+/// with only spaces/tabs/`\r` between `<*` or `\n` and `@`).
+pub(crate) fn find_doc_directive_start(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut may_have_contract = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                may_have_contract = true;
+                i += 1;
+            }
+            b' ' | b'\t' | b'\r' => {
+                i += 1;
+            }
+            b'@' if may_have_contract
+                && bytes.get(i + 1).is_some_and(|b| b.is_ascii_lowercase()) =>
+            {
+                return Some(i);
+            }
+            _ => {
+                may_have_contract = false;
+                i += 1;
+            }
+        }
+    }
+    None
+}
+
+fn doc_comment_has_directive(body: &str) -> bool {
+    find_doc_directive_start(body).is_some()
 }
 
 fn hex_digit(b: u8) -> Option<u32> {

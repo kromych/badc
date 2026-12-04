@@ -734,16 +734,6 @@ impl Inst {
         }
     }
 
-    /// Whether the inst's only effect is defining its result, so it can be
-    /// dropped when nothing reads that result. The allocator's use-count
-    /// fixed point and the per-arch emit's dead-value skip must agree on
-    /// this: an inst pure to one and not the other loses its operands'
-    /// materialization yet is still emitted, so the access reads whatever
-    /// the operand register happens to hold.
-    ///
-    /// A volatile load is an access the abstract machine performs even
-    /// when the value is unused (C99 5.1.2.3p2, 6.7.3p6), so it is never
-    /// pure.
     /// Whether the instruction raises a floating-point exception flag or
     /// reads a floating-point control mode (C17 7.6, F.9.1): floating
     /// arithmetic and comparisons, scalar or vector, a fused multiply-add,
@@ -759,6 +749,16 @@ impl Inst {
         }
     }
 
+    /// Whether the inst's only effect is defining its result, so it can be
+    /// dropped when nothing reads that result. The allocator's use-count
+    /// fixed point and the per-arch emit's dead-value skip must agree on
+    /// this: an inst pure to one and not the other loses its operands'
+    /// materialization yet is still emitted, so the access reads whatever
+    /// the operand register happens to hold.
+    ///
+    /// A volatile load is an access the abstract machine performs even
+    /// when the value is unused (C99 5.1.2.3p2, 6.7.3p6), so it is never
+    /// pure.
     pub(crate) fn is_pure(&self) -> bool {
         matches!(
             self,

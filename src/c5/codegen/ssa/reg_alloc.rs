@@ -5348,6 +5348,7 @@ pub(crate) fn is_setjmp_barrier(inst: &Inst) -> bool {
         inst,
         Inst::Intrinsic { kind, .. }
             if *kind == crate::c5::op::Intrinsic::SetjmpAArch64 as i64
+                || *kind == crate::c5::op::Intrinsic::CoroSwitch as i64
     )
 }
 
@@ -5747,7 +5748,13 @@ fn result_kind(inst: &Inst) -> ResultKind {
                 Some(i) => match i.sve_result() {
                     Some(LoadKind::SveVector) => ResultKind::Fp,
                     Some(_) => ResultKind::Pred,
-                    None if i == I::SveStoreZ || i == I::SveStoreP => ResultKind::None,
+                    None if matches!(
+                        i,
+                        I::SveStoreZ | I::SveStoreP | I::CoroInit | I::CoroSwitch
+                    ) =>
+                    {
+                        ResultKind::None
+                    }
                     None if i.sve_lanes().is_some() => ResultKind::None,
                     None => ResultKind::Int,
                 },

@@ -6435,6 +6435,14 @@ impl Abi {
     pub(crate) fn win_arm64_variadic(self) -> bool {
         matches!(self.arch, Arch::Aarch64) && self.variadic_int_only
     }
+
+    /// True when the thread's stack bounds are the TEB's `NT_TIB`
+    /// `StackBase` and `StackLimit`, which stack probes and unwinding check
+    /// the stack pointer against: the Windows targets, the ones with a
+    /// Win64 shadow space or the Microsoft ARM64 variadic convention.
+    pub(crate) fn teb_stack_bounds(self) -> bool {
+        self.shadow_space > 0 || self.win_arm64_variadic()
+    }
 }
 
 impl Default for Abi {

@@ -2389,6 +2389,47 @@ pub(crate) fn emit_fld_m64(code: &mut CodeBuf, base: Reg, disp: i32) {
     code.describe(at, || format!("fldl {}", t::mem_at(base.0, disp)));
 }
 
+/// A control-state store or load `[base + disp]` with no register
+/// operand: `stmxcsr` (0F AE /3), `ldmxcsr` (0F AE /2), `fnstcw` (D9 /7)
+/// and `fldcw` (D9 /5).
+pub(crate) fn emit_fp_control(code: &mut CodeBuf, mnem: &'static str, base: Reg, disp: i32) {
+    let (opcode, ext): (&[u8], u8) = match mnem {
+        "stmxcsr" => (&[0x0F, 0xAE], 3),
+        "ldmxcsr" => (&[0x0F, 0xAE], 2),
+        "fnstcw" => (&[0xD9], 7),
+        _ => (&[0xD9], 5),
+    };
+    let at = code.len();
+    if base.high() {
+        emit_byte(code, rex(false, false, false, true));
+    }
+    for &b in opcode {
+        emit_byte(code, b);
+    }
+    emit_modrm_mem(code, Reg(ext), base, disp);
+    code.describe(at, || format!("{mnem} {}", t::mem_at(base.0, disp)));
+}
+
+/// `MOV r64, gs:[disp]` (`65 REX.W 8B /r`, SIB absolute) or, with
+/// `store`, `MOV gs:[disp], r64` (`65 REX.W 89 /r`).
+pub(crate) fn emit_mov_gs(code: &mut CodeBuf, store: bool, r: Reg, disp: i32) {
+    let at = code.len();
+    emit_byte(code, 0x65);
+    emit_byte(code, rex(true, r.high(), false, false));
+    emit_byte(code, if store { 0x89 } else { 0x8B });
+    emit_byte(code, modrm(0b00, r.lo(), 4));
+    emit_byte(code, sib(0, 4, 5));
+    emit_i32(code, disp);
+    code.describe(at, || {
+        let (g, m) = (t::gpr(r.0, 8), format!("%gs:{disp:#x}"));
+        if store {
+            format!("movq {g}, {m}")
+        } else {
+            format!("movq {m}, {g}")
+        }
+    });
+}
+
 /// `FSTP qword [base+disp]` (DD /3) -- pop st(0) rounded to binary64
 /// (round to nearest, ties to even; the conversion ignores the x87
 /// precision-control field).
